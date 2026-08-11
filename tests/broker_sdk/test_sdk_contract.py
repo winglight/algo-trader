@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -9,7 +9,12 @@ from algo_trader_broker_sdk import (
     BrokerAdapterManifest,
     BrokerCapabilities,
     BrokerContractError,
+    BrokerHistoricalNewsRequest,
     OrderResult,
+    ScreenerDiscoveryRequest,
+    ScreenerPhysicalTask,
+    ScreenerSnapshot,
+    ScreenerSymbolRow,
     TradeUpdate,
     assert_manifest_compatible,
     dataclass_from_payload,
@@ -74,6 +79,78 @@ def test_capabilities_default_fail_closed() -> None:
     payload = dataclass_to_payload(capabilities)
     boolean_values = [value for value in payload.values() if isinstance(value, bool)]
     assert boolean_values and not any(boolean_values)
+
+
+def test_screener_capabilities_fail_closed_independently_from_native_scanner() -> None:
+    native_only = BrokerCapabilities(
+        adapter_name="test",
+        environment="PAPER",
+        supports_scanner=True,
+    )
+    assert native_only.supports_scanner is True
+    assert native_only.supports_screener is False
+
+
+def test_screener_request_and_snapshot_are_strongly_validated() -> None:
+    request = ScreenerDiscoveryRequest(
+        source_key="TOP_PERC_GAIN",
+        instrument="STK",
+        location_code="STK.US.MAJOR",
+        max_rows=50,
+        parameters={"priceAbove": 2, "priceBelow": 20},
+    )
+    snapshot = ScreenerSnapshot(
+        source_key=request.source_key,
+        rows=(ScreenerSymbolRow(rank=0, symbol="AAPL", contract_id=265598),),
+        received_at=datetime.now(UTC),
+    )
+
+    assert snapshot.replace is True
+    assert dataclass_to_payload(snapshot)["rows"][0]["symbol"] == "AAPL"
+
+    with pytest.raises(BrokerContractError, match="max_rows"):
+        ScreenerDiscoveryRequest("TOP_PERC_GAIN", "STK", "STK.US.MAJOR", max_rows=0)
+    with pytest.raises(BrokerContractError, match="requires symbol"):
+        ScreenerSymbolRow(rank=0, symbol="")
+
+
+def test_historical_news_request_requires_bounded_provider_query() -> None:
+    now = datetime.now(UTC)
+    request = BrokerHistoricalNewsRequest(
+        contract_id=123,
+        provider_codes=("DJNL",),
+        start_at=now - timedelta(days=7),
+        end_at=now,
+    )
+    assert request.provider_codes == ("DJNL",)
+
+    with pytest.raises(BrokerContractError, match="start_at"):
+        BrokerHistoricalNewsRequest(123, ("DJNL",), now, now - timedelta(days=1))
+
+
+def test_synthetic_rest_physical_task_uses_same_interval_contract() -> None:
+    task = ScreenerPhysicalTask(
+        task_type="DISCOVERY_REST_REFRESH",
+        logical_stage_key="discovery.source.1",
+        adapter_binding_id="binding-synthetic-rest",
+        input={"sourceKey": "MARKET_MOVERS"},
+        schedule={"mode": "INTERVAL", "seconds": 60},
+        budget={"requestsPerMinute": 1},
+        semantic_profile={"coverage": "SYNTHETIC_TEST_ONLY"},
+    )
+
+    assert task.task_type == "DISCOVERY_REST_REFRESH"
+    assert task.schedule["mode"] == "INTERVAL"
+    assert dataclass_to_payload(task)["output_contract"] == "screener.symbol_snapshot.v1"
+
+    with pytest.raises(BrokerContractError, match="schedule mode"):
+        ScreenerPhysicalTask(
+            task_type="DISCOVERY_REST_REFRESH",
+            logical_stage_key="discovery.source.1",
+            adapter_binding_id="binding-synthetic-rest",
+            input={},
+            schedule={"mode": "CRON"},
+        )
 
 
 def test_protocol_major_mismatch_is_rejected() -> None:

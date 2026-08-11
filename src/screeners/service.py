@@ -1,0 +1,580 @@
+"""Application service and dependency/readiness lifecycle."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import asdict
+from datetime import datetime, timedelta, timezone
+from typing import Any, Protocol
+
+from ati_shared_sdk.shared.service_config import ServiceConfigResolver
+from ati_shared_sdk.common.broker.errors import BrokerError
+
+from .repository import ScreenersRepository
+from .broker_runner_client import ScreenersBrokerRunnerClient
+from .capabilities import ScreenerCapabilityProfile, project_screener_capability
+from .catalog_sync import CatalogCoordinator, CatalogSyncResult
+from .compiler import (
+    CompiledScreenerPlan,
+    ScreenerDefinition,
+    ScreenersCompiler,
+)
+from .schemas import DependencyStatus, ReadinessResponse, RetentionResponse
+from .settings import ScreenersSettings
+from .preview import PreviewAccepted, PreviewCoordinator, PreviewRequest
+from .presets import SmallCapHodPresetRequest, build_small_cap_hod_preset
+from .runtime_coordinator import RuntimeCoordinator
+
+
+LOGGER = logging.getLogger(__name__)
+
+
+class RedisPing(Protocol):
+    async def ping(self) -> Any: ...
+
+
+class ScreenersService:
+    def __init__(
+        self,
+        *,
+        settings: ScreenersSettings,
+        repository: ScreenersRepository | None,
+        redis_client: RedisPing | None,
+        broker_runner_resolver: ServiceConfigResolver,
+        strategy_spec_resolver: ServiceConfigResolver,
+        broker_runner_client: ScreenersBrokerRunnerClient | None = None,
+        catalog_coordinator: CatalogCoordinator | None = None,
+        preview_coordinator: PreviewCoordinator | None = None,
+        runtime_coordinator: RuntimeCoordinator | None = None,
+    ) -> None:
+        self.settings = settings
+        self.repository = repository
+        self.redis_client = redis_client
+        self.broker_runner_resolver = broker_runner_resolver
+        self.strategy_spec_resolver = strategy_spec_resolver
+        self.broker_runner_client = broker_runner_client
+        self.catalog_coordinator = catalog_coordinator
+        self.preview_coordinator = preview_coordinator
+        self.runtime_coordinator = runtime_coordinator
+        self.compiler = ScreenersCompiler()
+        self.registry_ready = not settings.service_registry_enabled
+        self._retention_stop = asyncio.Event()
+        self._retention_task: asyncio.Task[None] | None = None
+
+    def start_background_tasks(self) -> None:
+        self.start_retention()
+        if self.catalog_coordinator is not None:
+            self.catalog_coordinator.start()
+
+    def start_retention(self) -> None:
+        if not self.settings.retention_cleanup_enabled or self.repository is None:
+            return
+        if self._retention_task is None or self._retention_task.done():
+            self._retention_stop.clear()
+            self._retention_task = asyncio.create_task(
+                self._retention_loop(), name="screeners-retention"
+            )
+
+    async def stop(self) -> None:
+        self._retention_stop.set()
+        task = self._retention_task
+        self._retention_task = None
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        if self.runtime_coordinator is not None:
+            await self.runtime_coordinator.close()
+        if self.catalog_coordinator is not None:
+            await self.catalog_coordinator.stop()
+        if self.preview_coordinator is not None:
+            await self.preview_coordinator.stop()
+        if self.broker_runner_client is not None:
+            await self.broker_runner_client.close()
+
+    async def adapter_capability(self) -> ScreenerCapabilityProfile:
+        if self.broker_runner_client is None:
+            raise RuntimeError("screeners_broker_runner_unavailable")
+        try:
+            async with asyncio.timeout(self.settings.dependency_timeout_seconds):
+                manifest = await self.broker_runner_client.manifest()
+        except TimeoutError as exc:
+            raise RuntimeError("screeners_broker_runner_unavailable") from exc
+        profile = project_screener_capability(manifest)
+        catalog_versions: dict[str, str] = {}
+        if self.repository is not None and profile.adapter.provider != "unknown":
+            active_loader = getattr(self.repository, "active_catalog", None)
+            if callable(active_loader):
+                active = await active_loader(profile.adapter.provider)
+                if active is not None:
+                    catalog_versions["active"] = str(active["version"])
+        if catalog_versions:
+            profile = project_screener_capability(
+                manifest, catalog_versions=catalog_versions
+            )
+        if self.repository is not None:
+            saver = getattr(self.repository, "save_capability_snapshot", None)
+            if callable(saver):
+                await saver(profile.model_dump(mode="json"))
+        return profile
+
+    async def catalog_status(self) -> dict[str, Any]:
+        if self.repository is None:
+            raise RuntimeError("screeners_database_unavailable")
+        active = await self.repository.active_catalog("ib")
+        if active is None:
+            return {
+                "status": "NOT_SYNCED",
+                "provider": "ib",
+                "version": None,
+                "sourceSha256": None,
+                "fetchedAt": None,
+                "lastCheckedAt": None,
+                "staleAfterHours": self.settings.catalog_stale_after_hours,
+                "lastSync": await self._latest_catalog_sync(),
+            }
+        checked_at = _as_utc(active.get("last_checked_at"))
+        stale = checked_at is None or datetime.now(timezone.utc) - checked_at > timedelta(
+            hours=self.settings.catalog_stale_after_hours
+        )
+        return {
+            "status": "STALE" if stale else "ACTIVE",
+            "provider": "ib",
+            "version": active.get("version"),
+            "sourceSha256": active.get("source_hash"),
+            "fetchedAt": _iso(active.get("fetched_at")),
+            "lastCheckedAt": _iso(active.get("last_checked_at")),
+            "staleAfterHours": self.settings.catalog_stale_after_hours,
+            "lastSync": await self._latest_catalog_sync(),
+        }
+
+    async def _latest_catalog_sync(self) -> dict[str, Any] | None:
+        if self.repository is None:
+            return None
+        loader = getattr(self.repository, "latest_catalog_sync", None)
+        if not callable(loader):
+            return None
+        return await loader("ib")
+
+    async def search_catalog(
+        self, *, query: str, kind: str | None, limit: int
+    ) -> list[dict[str, Any]]:
+        if self.repository is None:
+            raise RuntimeError("screeners_database_unavailable")
+        if await self.repository.active_catalog("ib") is None:
+            raise RuntimeError("screener_catalog_unavailable")
+        return await self.repository.search_catalog_items(
+            provider="ib", query=query, kind=kind, limit=limit
+        )
+
+    async def sync_catalog(self, *, idempotency_key: str) -> CatalogSyncResult:
+        if self.catalog_coordinator is None:
+            raise RuntimeError("screener_catalog_sync_unavailable")
+        try:
+            return await self.catalog_coordinator.sync(
+                idempotency_key=idempotency_key
+            )
+        except BrokerError as exc:
+            raise RuntimeError(exc.code) from exc
+
+    async def catalog_overrides(self, *, provider: str) -> list[dict[str, Any]]:
+        if self.repository is None:
+            raise RuntimeError("screeners_database_unavailable")
+        return await self.repository.catalog_overrides(provider)
+
+    async def create_catalog_override(
+        self, payload: dict[str, Any], *, actor: str
+    ) -> dict[str, Any]:
+        if self.repository is None:
+            raise RuntimeError("screeners_database_unavailable")
+        return await self.repository.create_catalog_override(
+            **payload, actor=actor
+        )
+
+    async def update_catalog_override(
+        self,
+        *,
+        provider: str,
+        kind: str,
+        item_key: str,
+        payload: dict[str, Any],
+        actor: str,
+    ) -> dict[str, Any]:
+        if self.repository is None:
+            raise RuntimeError("screeners_database_unavailable")
+        return await self.repository.update_catalog_override(
+            provider=provider,
+            kind=kind,
+            item_key=item_key,
+            **payload,
+            actor=actor,
+        )
+
+    async def disable_catalog_override(
+        self,
+        *,
+        provider: str,
+        kind: str,
+        item_key: str,
+        actor: str,
+    ) -> dict[str, Any]:
+        if self.repository is None:
+            raise RuntimeError("screeners_database_unavailable")
+        return await self.repository.disable_catalog_override(
+            provider=provider,
+            kind=kind,
+            item_key=item_key,
+            actor=actor,
+        )
+
+    async def create_definition(
+        self, definition: ScreenerDefinition, *, actor: str
+    ) -> dict[str, Any]:
+        if self.repository is None:
+            raise RuntimeError("screeners_database_unavailable")
+        if definition.revision != 1:
+            raise ValueError("screener_initial_revision_invalid")
+        exists = getattr(self.repository, "definition_exists", None)
+        if callable(exists) and await exists(definition.id):
+            raise RuntimeError("screener_definition_exists")
+        capability = await self.adapter_capability()
+        self.compiler._validate_binding(definition, capability)  # noqa: SLF001
+        return await self.repository.create_definition(definition, actor=actor)
+
+    async def create_small_cap_hod_preset(
+        self,
+        request: SmallCapHodPresetRequest,
+        *,
+        actor: str,
+    ) -> dict[str, Any]:
+        if self.repository is None:
+            raise RuntimeError("screeners_database_unavailable")
+        catalog_status = await self.catalog_status()
+        if catalog_status["status"] != "ACTIVE":
+            raise RuntimeError(
+                "screener_catalog_stale"
+                if catalog_status["status"] == "STALE"
+                else "screener_catalog_unavailable"
+            )
+        capability = await self.adapter_capability()
+        active_version, items = await self.repository.active_catalog_items(
+            capability.adapter.provider
+        )
+        definition = build_small_cap_hod_preset(
+            request,
+            capability=capability,
+            catalog_version=active_version,
+        )
+        exists = getattr(self.repository, "definition_exists", None)
+        if callable(exists) and await exists(definition.id):
+            raise RuntimeError("screener_definition_exists")
+        plan = self.compiler.compile(
+            definition,
+            capability=capability,
+            catalog_items=items,
+            active_catalog_version=active_version,
+            for_start=False,
+        )
+        await self.repository.create_definition(definition, actor=actor)
+        await self.repository.save_compiled_plan(
+            definition.id,
+            revision=definition.revision,
+            plan=plan,
+        )
+        return await self.repository.get_definition(definition.id)
+
+    async def update_definition(
+        self,
+        definition: ScreenerDefinition,
+        *,
+        expected_revision: int,
+        actor: str,
+    ) -> dict[str, Any]:
+        if self.repository is None:
+            raise RuntimeError("screeners_database_unavailable")
+        if definition.revision != expected_revision:
+            raise RuntimeError("screener_revision_conflict")
+        current = await self.repository.get_definition(definition.id)
+        current_definition = ScreenerDefinition.model_validate(current["definition"])
+        if current_definition.adapterBinding != definition.adapterBinding:
+            raise RuntimeError("screener_adapter_binding_immutable")
+        capability = await self.adapter_capability()
+        self.compiler._validate_binding(definition, capability)  # noqa: SLF001
+        return await self.repository.update_definition(
+            definition,
+            expected_revision=expected_revision,
+            actor=actor,
+        )
+
+    async def definition(self, screener_id: str) -> dict[str, Any]:
+        if self.repository is None:
+            raise RuntimeError("screeners_database_unavailable")
+        return await self.repository.get_definition(screener_id)
+
+    async def definitions(self) -> list[dict[str, Any]]:
+        if self.repository is None:
+            raise RuntimeError("screeners_database_unavailable")
+        return await self.repository.list_definitions()
+
+    async def compile_definition(
+        self, screener_id: str, *, for_start: bool = False
+    ) -> CompiledScreenerPlan:
+        if self.repository is None:
+            raise RuntimeError("screeners_database_unavailable")
+        if callable(getattr(self.repository, "active_catalog", None)):
+            catalog_status = await self.catalog_status()
+            if catalog_status["status"] == "STALE":
+                raise RuntimeError("screener_catalog_stale")
+            if catalog_status["status"] == "NOT_SYNCED":
+                raise RuntimeError("screener_catalog_unavailable")
+        record = await self.repository.get_definition(screener_id)
+        definition = ScreenerDefinition.model_validate(record["definition"])
+        capability = await self.adapter_capability()
+        active_version, items = await self.repository.active_catalog_items(
+            definition.adapterBinding.provider
+        )
+        plan = self.compiler.compile(
+            definition,
+            capability=capability,
+            catalog_items=items,
+            active_catalog_version=active_version,
+            for_start=for_start,
+        )
+        await self.repository.save_compiled_plan(
+            screener_id, revision=definition.revision, plan=plan
+        )
+        return plan
+
+    async def create_preview(
+        self, screener_id: str, request: PreviewRequest
+    ) -> PreviewAccepted:
+        if self.repository is None or self.preview_coordinator is None:
+            raise RuntimeError("screener_preview_unavailable")
+        record = await self.repository.get_definition(screener_id)
+        definition = ScreenerDefinition.model_validate(record["definition"])
+        plan = await self.compile_definition(screener_id, for_start=False)
+        return await self.preview_coordinator.submit(
+            definition=definition,
+            plan=plan,
+            request=request,
+        )
+
+    async def preview(self, run_id: str) -> dict[str, Any]:
+        if self.repository is None:
+            raise RuntimeError("screeners_database_unavailable")
+        return await self.repository.get_preview_run(run_id)
+
+    async def cancel_preview(self, run_id: str) -> dict[str, Any]:
+        if self.repository is None:
+            raise RuntimeError("screeners_database_unavailable")
+        return await self.repository.request_preview_cancel(run_id)
+
+    async def preview_stage_symbols(
+        self, run_id: str, stage_key: str, *, offset: int, limit: int
+    ) -> dict[str, Any]:
+        if self.repository is None:
+            raise RuntimeError("screeners_database_unavailable")
+        return await self.repository.preview_stage_symbols(
+            run_id, stage_key, offset=offset, limit=limit
+        )
+
+    async def start_runtime(self, screener_id: str) -> dict[str, Any]:
+        if self.repository is None or self.runtime_coordinator is None:
+            raise RuntimeError("screener_runtime_unavailable")
+        record = await self.repository.get_definition(screener_id)
+        definition = ScreenerDefinition.model_validate(record["definition"])
+        plan = await self.compile_definition(screener_id, for_start=True)
+        return asdict(
+            await self.runtime_coordinator.start(
+                definition=definition,
+                plan=plan,
+            )
+        )
+
+    async def pause_runtime(self, screener_id: str) -> dict[str, Any]:
+        if self.runtime_coordinator is None:
+            raise RuntimeError("screener_runtime_unavailable")
+        return asdict(await self.runtime_coordinator.pause(screener_id))
+
+    async def resume_runtime(self, screener_id: str) -> dict[str, Any]:
+        if self.runtime_coordinator is None:
+            raise RuntimeError("screener_runtime_unavailable")
+        return asdict(await self.runtime_coordinator.resume(screener_id))
+
+    async def stop_runtime(self, screener_id: str) -> dict[str, Any]:
+        if self.runtime_coordinator is None:
+            raise RuntimeError("screener_runtime_unavailable")
+        return asdict(await self.runtime_coordinator.stop(screener_id))
+
+    async def runtime_state(self, screener_id: str) -> dict[str, Any]:
+        if self.repository is None:
+            raise RuntimeError("screeners_database_unavailable")
+        return await self.repository.runtime_state(screener_id)
+
+    async def runtime_candidates(
+        self,
+        screener_id: str,
+        *,
+        lifecycle: str | None,
+        offset: int,
+        limit: int,
+    ) -> dict[str, Any]:
+        if self.repository is None:
+            raise RuntimeError("screeners_database_unavailable")
+        return await self.repository.runtime_candidates(
+            screener_id,
+            lifecycle=lifecycle,
+            offset=offset,
+            limit=limit,
+        )
+
+    async def runtime_events(
+        self, screener_id: str, *, offset: int, limit: int
+    ) -> dict[str, Any]:
+        if self.repository is None:
+            raise RuntimeError("screeners_database_unavailable")
+        return await self.repository.runtime_events(
+            screener_id, offset=offset, limit=limit
+        )
+
+    async def recover_runtimes(self) -> dict[str, int]:
+        if self.repository is None or self.runtime_coordinator is None:
+            return {"recovered": 0, "failed": 0}
+
+        async def load(
+            screener_id: str,
+        ) -> tuple[ScreenerDefinition, CompiledScreenerPlan]:
+            record = await self.repository.get_definition(screener_id)
+            definition = ScreenerDefinition.model_validate(record["definition"])
+            plan = await self.compile_definition(screener_id, for_start=True)
+            return definition, plan
+
+        return await self.runtime_coordinator.recover(definition_loader=load)
+
+    async def readiness(self) -> ReadinessResponse:
+        dependencies = {
+            "database": await self._database_status(),
+            "redis": await self._redis_status(),
+            "serviceRegistry": DependencyStatus(
+                required=self.settings.service_registry_enabled,
+                ready=self.registry_ready,
+                code=(None if self.registry_ready else "screeners_registry_unavailable"),
+            ),
+            "brokerRunner": await self._resolver_status(
+                self.broker_runner_resolver,
+                code="screeners_broker_runner_unavailable",
+            ),
+            "strategySpec": await self._resolver_status(
+                self.strategy_spec_resolver,
+                code="screeners_strategy_spec_unavailable",
+            ),
+        }
+        ready = all(not item.required or item.ready for item in dependencies.values())
+        return ReadinessResponse(
+            status="ready" if ready else "not_ready", dependencies=dependencies
+        )
+
+    async def retention(self, *, dry_run: bool) -> RetentionResponse:
+        if self.repository is None:
+            raise RuntimeError("screeners_database_unavailable")
+        cutoff = datetime.now(timezone.utc) - timedelta(days=self.settings.retention_days)
+        result = (
+            await self.repository.retention_plan(cutoff)
+            if dry_run
+            else await self.repository.cleanup_retention(cutoff)
+        )
+        return RetentionResponse(
+            dryRun=dry_run,
+            cutoff=cutoff.isoformat(),
+            stageSymbolResults=int(result.get("stage_symbol_results") or 0),
+            runStages=int(result.get("run_stages") or 0),
+        )
+
+    async def _database_status(self) -> DependencyStatus:
+        required = self.settings.database_required
+        if self.repository is None:
+            return DependencyStatus(
+                required=required,
+                ready=False,
+                code="screeners_database_unavailable",
+            )
+        try:
+            async with asyncio.timeout(self.settings.dependency_timeout_seconds):
+                ready = await self.repository.ping()
+        except Exception:
+            LOGGER.exception("Screeners database readiness check failed")
+            ready = False
+        return DependencyStatus(
+            required=required,
+            ready=ready,
+            code=None if ready else "screeners_database_unavailable",
+        )
+
+    async def _redis_status(self) -> DependencyStatus:
+        required = self.settings.redis_required
+        if self.redis_client is None:
+            return DependencyStatus(
+                required=required,
+                ready=False,
+                code="screeners_redis_unavailable",
+            )
+        try:
+            async with asyncio.timeout(self.settings.dependency_timeout_seconds):
+                ready = bool(await self.redis_client.ping())
+        except Exception:
+            LOGGER.exception("Screeners Redis readiness check failed")
+            ready = False
+        return DependencyStatus(
+            required=required,
+            ready=ready,
+            code=None if ready else "screeners_redis_unavailable",
+        )
+
+    async def _resolver_status(
+        self, resolver: ServiceConfigResolver, *, code: str
+    ) -> DependencyStatus:
+        try:
+            async with asyncio.timeout(self.settings.dependency_timeout_seconds):
+                config = await resolver.resolve(force=True)
+            ready = bool(config.base_url)
+        except Exception:
+            LOGGER.exception("Screeners dependency discovery failed", extra={"code": code})
+            ready = False
+        return DependencyStatus(required=True, ready=ready, code=None if ready else code)
+
+    async def _retention_loop(self) -> None:
+        while not self._retention_stop.is_set():
+            try:
+                await self.retention(dry_run=False)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                LOGGER.exception("Screeners retention cleanup failed")
+            try:
+                await asyncio.wait_for(
+                    self._retention_stop.wait(),
+                    timeout=self.settings.retention_cleanup_interval_seconds,
+                )
+            except asyncio.TimeoutError:
+                continue
+
+
+__all__ = ["ScreenersService"]
+
+
+def _as_utc(value: object) -> datetime | None:
+    if not isinstance(value, datetime):
+        return None
+    return (
+        value.replace(tzinfo=timezone.utc)
+        if value.tzinfo is None
+        else value.astimezone(timezone.utc)
+    )
+
+
+def _iso(value: object) -> str | None:
+    normalized = _as_utc(value)
+    return normalized.isoformat() if normalized else None

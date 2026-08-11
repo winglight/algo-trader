@@ -1,0 +1,393 @@
+from __future__ import annotations
+
+import asyncio
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+import pytest
+
+from algo_trader_broker_sdk.dto import (
+    HistoricalBar,
+    RealTimePrice,
+    ScreenerSnapshot,
+    ScreenerSymbolRow,
+)
+from src.screeners.compiler import CompiledScreenerPlan, ScreenerDefinition
+from src.screeners.runtime_coordinator import RuntimeCoordinator
+from src.screeners.settings import ScreenersSettings
+
+from .test_compiler import _definition
+
+
+class MemoryRuntimeRepository:
+    def __init__(self) -> None:
+        self.state = "STOPPED"
+        self.enabled = False
+        self.summary: dict[str, Any] = {}
+        self.transitions: list[str] = []
+        self.candidates: dict[str, dict[str, Any]] = {}
+        self.traces: list[dict[str, Any]] = []
+        self.events: list[dict[str, Any]] = []
+        self.event_created = asyncio.Event()
+        self.finished_runs: list[str] = []
+        self.recovery_records: list[dict[str, Any]] = []
+
+    async def prepare_runtime(self, screener_id: str, **kwargs: Any) -> dict[str, Any]:
+        assert screener_id == "small-cap-hod"
+        assert kwargs["max_active_definitions"] == 3
+        if self.state in {"PREPARING", "RUNNING", "PAUSED"}:
+            raise RuntimeError("screener_runtime_already_active")
+        self.state = "PREPARING"
+        self.enabled = True
+        return await self.runtime_state(screener_id)
+
+    async def transition_runtime(
+        self,
+        screener_id: str,
+        *,
+        expected_states: frozenset[str],
+        state: str,
+        summary: dict[str, Any],
+        enabled: bool | None = None,
+        **_kwargs: Any,
+    ) -> dict[str, Any]:
+        assert screener_id == "small-cap-hod"
+        if self.state not in expected_states:
+            raise RuntimeError("screener_runtime_state_conflict")
+        self.state = state
+        self.transitions.append(state)
+        self.summary = dict(summary)
+        if enabled is not None:
+            self.enabled = enabled
+        return await self.runtime_state(screener_id)
+
+    async def runtime_state(self, screener_id: str) -> dict[str, Any]:
+        return {
+            "screener_id": screener_id,
+            "state": self.state,
+            "enabled": self.enabled,
+            "summary": self.summary,
+        }
+
+    async def create_session_run(
+        self, screener_id: str, *, revision: int, session_date
+    ) -> dict[str, Any]:
+        return {
+            "run_id": f"session-{screener_id}-{revision}-{session_date.isoformat()}"
+        }
+
+    async def finish_session_run(
+        self, run_id: str, *, status: str, counts: dict[str, Any]
+    ) -> None:
+        self.finished_runs.append(f"{run_id}:{status}")
+
+    async def upsert_runtime_candidate(self, _screener_id: str, **kwargs: Any) -> None:
+        self.candidates[kwargs["symbol_key"]] = dict(kwargs)
+
+    async def delete_runtime_candidate(
+        self, _screener_id: str, *, symbol_key: str
+    ) -> None:
+        self.candidates.pop(symbol_key, None)
+
+    async def append_runtime_trace(self, _run_id: str, **kwargs: Any) -> None:
+        self.traces.append(dict(kwargs))
+
+    async def create_screener_event(
+        self, _screener_id: str, **kwargs: Any
+    ) -> bool:
+        if any(item["event_id"] == kwargs["event_id"] for item in self.events):
+            return False
+        self.events.append(dict(kwargs))
+        self.event_created.set()
+        return True
+
+    async def recoverable_runtimes(self) -> list[dict[str, Any]]:
+        return list(self.recovery_records)
+
+
+class MemoryRedis:
+    def __init__(self) -> None:
+        self.events: list[tuple[str, str]] = []
+
+    async def publish(self, channel: str, message: str) -> None:
+        self.events.append((channel, message))
+
+
+class FakeRuntimeBroker:
+    def __init__(self) -> None:
+        self.discovery_calls: dict[str, int] = {}
+        self.discovery_failure_once: set[str] = set()
+        self.closed_streams = 0
+        self.adapter_id = "ibkr_paper"
+
+    async def manifest(self) -> dict[str, Any]:
+        return {
+            "adapter_id": self.adapter_id,
+            "environment": "PAPER",
+            "capabilities": {"native": {"screener": {"provider": "ib"}}},
+        }
+
+    async def stream_discovery(self, request):
+        source = request.source_key
+        self.discovery_calls[source] = self.discovery_calls.get(source, 0) + 1
+        call = self.discovery_calls[source]
+
+        async def stream():
+            try:
+                if source in self.discovery_failure_once and call == 1:
+                    raise RuntimeError("screener_stream_sequence_gap")
+                yield ScreenerSnapshot(
+                    source_key=source,
+                    rows=(
+                        ScreenerSymbolRow(
+                            rank=0,
+                            symbol="TEST",
+                            contract_id=101,
+                            sec_type="STK",
+                            primary_exchange="NASDAQ",
+                            currency="USD",
+                        ),
+                    ),
+                    received_at=datetime(2026, 8, 11, 14, 0, tzinfo=timezone.utc),
+                )
+                await asyncio.Event().wait()
+            finally:
+                self.closed_streams += 1
+
+        return stream()
+
+    async def market_snapshot(self, contract, **_kwargs):
+        assert contract["conId"] == 101
+        return {
+            "bid": 9.99,
+            "ask": 10.01,
+            "last": 10.0,
+            "close": 8.0,
+            "high": 10.0,
+            "volume": 600.0,
+        }
+
+    async def historical_bars(self, contract, **_kwargs):
+        assert contract["conId"] == 101
+        start = datetime(2026, 7, 20, 14, 0, tzinfo=timezone.utc)
+        return [
+            HistoricalBar(
+                time=start + timedelta(days=index),
+                open=8.0,
+                high=10.0,
+                low=7.5,
+                close=9.0,
+                volume=600.0 if index == 20 else 100.0,
+                wap=None,
+                count=None,
+            )
+            for index in range(21)
+        ]
+
+    async def news_provider_codes(self):
+        return ("BRFG",)
+
+    async def historical_news(self, _request):
+        return [object()]
+
+    async def stream_realtime_price(self, contract):
+        assert contract["conId"] == 101
+
+        async def prices():
+            try:
+                yield RealTimePrice(
+                    symbol="TEST",
+                    bid=10.0,
+                    ask=10.02,
+                    last=10.01,
+                    last_size=100,
+                    close=8.0,
+                    high=10.01,
+                    low=9.0,
+                    volume=600.0,
+                    timestamp=datetime(2026, 8, 11, 14, 0, 1, tzinfo=timezone.utc),
+                )
+                await asyncio.Event().wait()
+            finally:
+                self.closed_streams += 1
+
+        return prices()
+
+
+def _plan(definition: ScreenerDefinition) -> CompiledScreenerPlan:
+    return CompiledScreenerPlan(
+        definitionId=definition.id,
+        definitionRevision=definition.revision,
+        definitionHash="runtime-test",
+        adapterBinding=definition.adapterBinding,
+        tasks=[],
+        featurePlan=[],
+        filters=[item.model_dump(mode="json") for item in definition.filters],
+        detector=definition.detector.model_dump(mode="json"),
+        runtime=definition.runtime.model_dump(mode="json"),
+        actions=definition.actions.model_dump(mode="json"),
+        estimatedCost={},
+    )
+
+
+def _settings() -> ScreenersSettings:
+    return replace(
+        ScreenersSettings(),
+        runtime_session_check_interval_seconds=0.01,
+        runtime_heartbeat_interval_seconds=0.01,
+        runtime_adapter_check_interval_seconds=0.02,
+        runtime_reconnect_initial_seconds=0.001,
+        runtime_reconnect_max_seconds=0.01,
+        runtime_detach_delay_seconds=0,
+    )
+
+
+@pytest.mark.asyncio
+async def test_runtime_runs_full_pipeline_emits_hod_and_closes_streams() -> None:
+    repository = MemoryRuntimeRepository()
+    broker = FakeRuntimeBroker()
+    redis = MemoryRedis()
+    definition = ScreenerDefinition.model_validate(_definition())
+    coordinator = RuntimeCoordinator(
+        settings=_settings(),
+        repository=repository,  # type: ignore[arg-type]
+        broker_runner=broker,  # type: ignore[arg-type]
+        redis=redis,
+        clock=lambda: datetime(2026, 8, 11, 14, 0, 2, tzinfo=timezone.utc),
+    )
+
+    accepted = await coordinator.start(definition=definition, plan=_plan(definition))
+    assert accepted.state == "PREPARING"
+    await asyncio.wait_for(repository.event_created.wait(), timeout=2)
+
+    assert repository.state == "RUNNING"
+    assert repository.events[0]["event_type"] == "NEW_HIGH_OF_DAY"
+    assert repository.candidates["conid:101"]["lifecycle"] == "WATCHING"
+    assert {trace["stage_key"] for trace in repository.traces} >= {
+        "DISCOVERY",
+        "FIELDS",
+        "FILTERS",
+        "DETECT",
+        "EVENT",
+    }
+    assert any(channel.endswith(":events") for channel, _message in redis.events)
+
+    paused = await coordinator.pause(definition.id)
+    assert paused.state == "PAUSED"
+    resumed = await coordinator.resume(definition.id)
+    assert resumed.state in {"PREPARING", "RUNNING"}
+    stopped = await coordinator.stop(definition.id)
+    assert stopped.state == "STOPPED"
+    assert stopped.enabled is False
+    assert broker.closed_streams >= 3
+    await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_runtime_reconnects_discovery_gap_and_process_restart() -> None:
+    repository = MemoryRuntimeRepository()
+    broker = FakeRuntimeBroker()
+    broker.discovery_failure_once.add("TOP_PERC_GAIN")
+    definition = ScreenerDefinition.model_validate(_definition())
+    coordinator = RuntimeCoordinator(
+        settings=_settings(),
+        repository=repository,  # type: ignore[arg-type]
+        broker_runner=broker,  # type: ignore[arg-type]
+        redis=None,
+        clock=lambda: datetime(2026, 8, 11, 14, 0, 2, tzinfo=timezone.utc),
+    )
+
+    await coordinator.start(definition=definition, plan=_plan(definition))
+    await asyncio.wait_for(repository.event_created.wait(), timeout=2)
+    assert "DEGRADED" in repository.transitions
+    assert "RECOVERING" in repository.transitions
+    assert repository.state == "RUNNING"
+    await coordinator.close()
+    assert repository.state == "RECOVERING"
+
+    repository.recovery_records = [
+        {
+            "screener_id": definition.id,
+            "revision": 1,
+            "state": "RECOVERING",
+            "session_date": None,
+            "summary": {},
+            "streamHandles": {},
+        }
+    ]
+    recovered = RuntimeCoordinator(
+        settings=_settings(),
+        repository=repository,  # type: ignore[arg-type]
+        broker_runner=broker,  # type: ignore[arg-type]
+        redis=None,
+        clock=lambda: datetime(2026, 8, 11, 14, 0, 2, tzinfo=timezone.utc),
+    )
+
+    async def load(_screener_id: str):
+        return definition, _plan(definition)
+
+    result = await recovered.recover(definition_loader=load)
+    assert result == {"recovered": 1, "failed": 0}
+    await asyncio.sleep(0.05)
+    assert repository.state in {"RUNNING", "DEGRADED", "RECOVERING"}
+    await recovered.stop(definition.id)
+    await recovered.close()
+
+
+@pytest.mark.asyncio
+async def test_runtime_blocks_active_adapter_change_without_mutating_binding() -> None:
+    repository = MemoryRuntimeRepository()
+    broker = FakeRuntimeBroker()
+    broker.adapter_id = "ccxt_crypto"
+    definition = ScreenerDefinition.model_validate(_definition())
+    coordinator = RuntimeCoordinator(
+        settings=_settings(),
+        repository=repository,  # type: ignore[arg-type]
+        broker_runner=broker,  # type: ignore[arg-type]
+        redis=None,
+        clock=lambda: datetime(2026, 8, 11, 14, 0, tzinfo=timezone.utc),
+    )
+
+    await coordinator.start(definition=definition, plan=_plan(definition))
+    for _ in range(100):
+        if repository.state == "ADAPTER_UNAVAILABLE":
+            break
+        await asyncio.sleep(0.01)
+    assert repository.state == "ADAPTER_UNAVAILABLE"
+    assert definition.adapterBinding.adapterId == "ibkr_paper"
+    await coordinator.stop(definition.id)
+    await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_scheduled_pause_is_not_treated_as_manual_pause() -> None:
+    repository = MemoryRuntimeRepository()
+    broker = FakeRuntimeBroker()
+    definition = ScreenerDefinition.model_validate(_definition())
+    coordinator = RuntimeCoordinator(
+        settings=_settings(),
+        repository=repository,  # type: ignore[arg-type]
+        broker_runner=broker,  # type: ignore[arg-type]
+        redis=None,
+        clock=lambda: datetime(2026, 8, 11, 2, 0, tzinfo=timezone.utc),
+    )
+
+    await coordinator.start(definition=definition, plan=_plan(definition))
+    for _ in range(100):
+        if repository.state == "PAUSED":
+            break
+        await asyncio.sleep(0.01)
+    assert repository.summary["reason"] == "outside_session"
+
+    with pytest.raises(RuntimeError, match="screener_runtime_not_paused"):
+        await coordinator.resume(definition.id)
+
+    paused = await coordinator.pause(definition.id)
+    assert paused.state == "PAUSED"
+    assert repository.summary["reason"] == "manual_pause"
+    resumed = await coordinator.resume(definition.id)
+    assert resumed.state == "PAUSED"
+    assert repository.summary["reason"] == "outside_session"
+    await coordinator.stop(definition.id)
+    await coordinator.close()

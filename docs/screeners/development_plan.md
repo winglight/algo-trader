@@ -1,6 +1,6 @@
 # Screeners V1（IB）开发计划
 
-状态：In Progress（Phase 0–1 已完成；Phase 2 进行中）
+状态：In Progress（Phase 0–5 已完成并提交；Phase 2/4/5 的外部 IB live/soak gate 因账户级原生 10197 无法由代码消除，经用户于 2026-08-11 明确授权不再作为提交阻塞；该限制及证据仍保留在验证报告中）
 交付策略：先 contract/fixture，再 IB Adapter 与 Broker Runner，再独立服务和 Catalog，最后 Gateway/UI 与 Admin Preview
 首个验收目标：Small Cap - High of Day Momentum 在 IB Paper 完成持续筛选、HOD 通知和手动/自动 Paper deployment
 
@@ -11,7 +11,7 @@
 1. 旧 Strategy Screener 前后端代码直接删除；不复制、不复用、不迁移、不兼容。
 2. 先冻结 Adapter-neutral Logical Definition、Capability Profile、Physical Task 和 Broker Runner/SDK contract；Screeners 不得以直接 IB 调用补缺口。
 3. 共享 Feature Engine 先补函数和 parity tests，再实现 RVOL preset。
-4. 每个阶段都提供可独立回滚的 feature flag；未通过验收不进入下一阶段。
+4. 每个阶段都提供可独立回滚的 feature flag；若外部 IB 权限/会话门槛无法由代码消除，必须保留证据并由用户明确授权后才能豁免提交阻塞。
 5. Admin Preview 是后端权限，不是纯前端隐藏。
 6. private 与 public 的服务清单使用 negative tests 隔离。
 7. 前端实时状态只用现有 WebSocket；任何轮询 fallback 都视为验收失败。

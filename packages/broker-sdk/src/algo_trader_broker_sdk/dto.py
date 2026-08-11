@@ -284,3 +284,180 @@ class BrokerStreamEnvelope:
     adapter_id: str
     event_time: datetime
     payload: dict[str, Any]
+
+
+@dataclass(slots=True)
+class ScreenerDiscoveryRequest:
+    """Adapter-neutral physical discovery subscription request."""
+
+    source_key: str
+    instrument: str
+    location_code: str
+    max_rows: int = 50
+    parameters: Mapping[str, JSONValue] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.source_key = str(self.source_key or "").strip()
+        self.instrument = str(self.instrument or "").strip()
+        self.location_code = str(self.location_code or "").strip()
+        if not self.source_key or not self.instrument or not self.location_code:
+            raise BrokerContractError(
+                "screener discovery requires source_key, instrument, and location_code"
+            )
+        if isinstance(self.max_rows, bool) or not 1 <= int(self.max_rows) <= 500:
+            raise BrokerContractError("screener discovery max_rows must be between 1 and 500")
+        self.max_rows = int(self.max_rows)
+        self.parameters = validate_adapter_parameters(self.parameters)
+
+
+@dataclass(slots=True)
+class ScreenerSymbolRow:
+    rank: int
+    symbol: str
+    contract_id: int | None = None
+    sec_type: str | None = None
+    exchange: str | None = None
+    primary_exchange: str | None = None
+    currency: str | None = None
+    local_symbol: str | None = None
+    trading_class: str | None = None
+
+    def __post_init__(self) -> None:
+        self.symbol = str(self.symbol or "").strip()
+        if not self.symbol:
+            raise BrokerContractError("screener symbol row requires symbol")
+        self.rank = int(self.rank)
+
+
+@dataclass(slots=True)
+class ScreenerSnapshot:
+    """A complete replace snapshot emitted by a discovery subscription."""
+
+    source_key: str
+    rows: tuple[ScreenerSymbolRow, ...]
+    received_at: datetime
+    replace: bool = True
+    native_request_id: int | None = None
+
+    def __post_init__(self) -> None:
+        self.source_key = str(self.source_key or "").strip()
+        if not self.source_key:
+            raise BrokerContractError("screener snapshot requires source_key")
+        self.rows = tuple(self.rows)
+        if not isinstance(self.received_at, datetime):
+            raise BrokerContractError("screener snapshot requires received_at datetime")
+        if not self.replace:
+            raise BrokerContractError("screener discovery snapshots must use replace semantics")
+
+
+@dataclass(slots=True)
+class ScreenerPhysicalTask:
+    """Adapter-neutral task emitted by a Screener compiler."""
+
+    task_type: str
+    logical_stage_key: str
+    adapter_binding_id: str
+    input: Mapping[str, JSONValue]
+    schedule: Mapping[str, JSONValue]
+    budget: Mapping[str, JSONValue] = field(default_factory=dict)
+    semantic_profile: Mapping[str, JSONValue] = field(default_factory=dict)
+    output_contract: str = "screener.symbol_snapshot.v1"
+
+    def __post_init__(self) -> None:
+        allowed_tasks = {
+            "DISCOVERY_SUBSCRIPTION",
+            "DISCOVERY_REST_REFRESH",
+            "MARKET_STREAM",
+            "SNAPSHOT_BATCH",
+            "HISTORY_QUERY",
+            "NEWS_STREAM",
+        }
+        allowed_schedules = {
+            "SUBSCRIPTION",
+            "INTERVAL",
+            "ON_SYMBOL_ENTER",
+            "ON_FIELD_UPDATE",
+        }
+        self.task_type = str(self.task_type or "").strip().upper()
+        self.logical_stage_key = str(self.logical_stage_key or "").strip()
+        self.adapter_binding_id = str(self.adapter_binding_id or "").strip()
+        self.output_contract = str(self.output_contract or "").strip()
+        if self.task_type not in allowed_tasks:
+            raise BrokerContractError(
+                f"unsupported Screener physical task type: {self.task_type}"
+            )
+        if not self.logical_stage_key or not self.adapter_binding_id or not self.output_contract:
+            raise BrokerContractError(
+                "Screener physical task requires stage, adapter binding, and output contract"
+            )
+        self.input = validate_adapter_parameters(self.input)
+        self.schedule = validate_adapter_parameters(self.schedule)
+        self.budget = validate_adapter_parameters(self.budget)
+        self.semantic_profile = validate_adapter_parameters(self.semantic_profile)
+        schedule_mode = str(self.schedule.get("mode") or "").strip().upper()
+        if schedule_mode not in allowed_schedules:
+            raise BrokerContractError(
+                f"unsupported Screener physical task schedule mode: {schedule_mode}"
+            )
+
+
+@dataclass(slots=True)
+class BrokerNewsProvider:
+    code: str
+    name: str
+
+    def __post_init__(self) -> None:
+        self.code = str(self.code or "").strip()
+        self.name = str(self.name or "").strip()
+        if not self.code:
+            raise BrokerContractError("news provider requires code")
+
+
+@dataclass(slots=True)
+class BrokerHistoricalNewsRequest:
+    contract_id: int
+    provider_codes: tuple[str, ...]
+    start_at: datetime
+    end_at: datetime
+    limit: int = 100
+
+    def __post_init__(self) -> None:
+        self.contract_id = int(self.contract_id)
+        self.provider_codes = tuple(
+            code for code in (str(item or "").strip() for item in self.provider_codes) if code
+        )
+        if self.contract_id <= 0 or not self.provider_codes:
+            raise BrokerContractError("historical news requires contract_id and provider_codes")
+        if not isinstance(self.start_at, datetime) or not isinstance(self.end_at, datetime):
+            raise BrokerContractError("historical news requires datetime bounds")
+        if self.start_at >= self.end_at:
+            raise BrokerContractError("historical news start_at must precede end_at")
+        if isinstance(self.limit, bool) or not 1 <= int(self.limit) <= 1000:
+            raise BrokerContractError("historical news limit must be between 1 and 1000")
+        self.limit = int(self.limit)
+
+
+@dataclass(slots=True)
+class BrokerHistoricalNewsItem:
+    article_id: str
+    provider_code: str
+    published_at: datetime
+    headline: str | None = None
+
+    def __post_init__(self) -> None:
+        self.article_id = str(self.article_id or "").strip()
+        self.provider_code = str(self.provider_code or "").strip()
+        if not self.article_id or not self.provider_code:
+            raise BrokerContractError("historical news item requires article and provider identity")
+
+
+@dataclass(slots=True)
+class BrokerFundamentalReport:
+    report_type: str
+    content: str
+    received_at: datetime
+
+    def __post_init__(self) -> None:
+        self.report_type = str(self.report_type or "").strip()
+        if not self.report_type:
+            raise BrokerContractError("fundamental report requires report_type")

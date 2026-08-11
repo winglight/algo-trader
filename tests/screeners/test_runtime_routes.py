@@ -1,0 +1,171 @@
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from src.screeners.routes.runtime import router
+from src.screeners.service import ScreenersService
+from src.screeners.settings import ScreenersSettings
+
+
+class RuntimeRouteService(ScreenersService):
+    def __init__(self) -> None:
+        super().__init__(
+            settings=ScreenersSettings(),
+            repository=None,
+            redis_client=None,
+            broker_runner_resolver=None,  # type: ignore[arg-type]
+            strategy_spec_resolver=None,  # type: ignore[arg-type]
+        )
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def start_runtime(self, screener_id: str) -> dict[str, Any]:
+        self.calls.append(("start", {"screenerId": screener_id}))
+        return self._control(screener_id, state="PREPARING", enabled=True)
+
+    async def pause_runtime(self, screener_id: str) -> dict[str, Any]:
+        self.calls.append(("pause", {"screenerId": screener_id}))
+        if screener_id == "already-paused":
+            raise RuntimeError("screener_runtime_already_paused")
+        return self._control(screener_id, state="PAUSED", enabled=True)
+
+    async def resume_runtime(self, screener_id: str) -> dict[str, Any]:
+        self.calls.append(("resume", {"screenerId": screener_id}))
+        return self._control(screener_id, state="PREPARING", enabled=True)
+
+    async def stop_runtime(self, screener_id: str) -> dict[str, Any]:
+        self.calls.append(("stop", {"screenerId": screener_id}))
+        return self._control(screener_id, state="STOPPED", enabled=False)
+
+    async def runtime_state(self, screener_id: str) -> dict[str, Any]:
+        return {
+            "screener_id": screener_id,
+            "state": "RUNNING",
+            "enabled": True,
+            "summary": {"candidateCount": 2},
+        }
+
+    async def runtime_candidates(
+        self,
+        screener_id: str,
+        *,
+        lifecycle: str | None,
+        offset: int,
+        limit: int,
+    ) -> dict[str, Any]:
+        return {
+            "screenerId": screener_id,
+            "lifecycle": lifecycle,
+            "offset": offset,
+            "limit": limit,
+            "total": 1,
+            "items": [{"symbol": "TEST"}],
+        }
+
+    async def runtime_events(
+        self, screener_id: str, *, offset: int, limit: int
+    ) -> dict[str, Any]:
+        return {
+            "screenerId": screener_id,
+            "offset": offset,
+            "limit": limit,
+            "total": 1,
+            "items": [{"eventType": "NEW_HIGH_OF_DAY"}],
+        }
+
+    @staticmethod
+    def _control(
+        screener_id: str, *, state: str, enabled: bool
+    ) -> dict[str, Any]:
+        return {
+            "screenerId": screener_id,
+            "state": state,
+            "enabled": enabled,
+            "eventChannel": f"screeners:runtime:{screener_id}:events",
+            "summaryChannel": "screeners:runtime:summaries",
+        }
+
+
+def _client() -> tuple[TestClient, RuntimeRouteService]:
+    app = FastAPI()
+    app.include_router(router, prefix="/api")
+    service = RuntimeRouteService()
+    app.state.screeners_service = service
+    return TestClient(app), service
+
+
+def test_runtime_control_routes_return_accepted_contract() -> None:
+    client, service = _client()
+
+    for action, expected_state in (
+        ("start", "PREPARING"),
+        ("pause", "PAUSED"),
+        ("resume", "PREPARING"),
+        ("stop", "STOPPED"),
+    ):
+        response = client.post(
+            f"/api/screeners/definitions/small-cap-hod/runtime/{action}"
+        )
+        assert response.status_code == 202
+        assert response.json() == {
+            "screenerId": "small-cap-hod",
+            "state": expected_state,
+            "enabled": action != "stop",
+            "eventChannel": "screeners:runtime:small-cap-hod:events",
+            "summaryChannel": "screeners:runtime:summaries",
+        }
+
+    assert [name for name, _payload in service.calls] == [
+        "start",
+        "pause",
+        "resume",
+        "stop",
+    ]
+
+
+def test_runtime_query_routes_preserve_pagination_and_filters() -> None:
+    client, _service = _client()
+
+    state = client.get("/api/screeners/definitions/small-cap-hod/runtime")
+    candidates = client.get(
+        "/api/screeners/definitions/small-cap-hod/runtime/candidates",
+        params={"lifecycle": "WATCHING", "offset": 3, "limit": 20},
+    )
+    events = client.get(
+        "/api/screeners/definitions/small-cap-hod/runtime/events",
+        params={"offset": 4, "limit": 10},
+    )
+
+    assert state.status_code == 200
+    assert state.json()["summary"]["candidateCount"] == 2
+    assert candidates.status_code == 200
+    assert candidates.json() == {
+        "screenerId": "small-cap-hod",
+        "lifecycle": "WATCHING",
+        "offset": 3,
+        "limit": 20,
+        "total": 1,
+        "items": [{"symbol": "TEST"}],
+    }
+    assert events.status_code == 200
+    assert events.json()["items"][0]["eventType"] == "NEW_HIGH_OF_DAY"
+
+
+def test_runtime_route_maps_domain_conflict_and_query_validation() -> None:
+    client, _service = _client()
+
+    conflict = client.post(
+        "/api/screeners/definitions/already-paused/runtime/pause"
+    )
+    invalid_page = client.get(
+        "/api/screeners/definitions/small-cap-hod/runtime/events",
+        params={"limit": 101},
+    )
+
+    assert conflict.status_code == 409
+    assert conflict.json() == {
+        "detail": {"code": "screener_runtime_already_paused"}
+    }
+    assert invalid_page.status_code == 422

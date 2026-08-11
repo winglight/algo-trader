@@ -21,6 +21,9 @@ class BrokerCapabilities:
     supports_replace: bool = False
     supports_partial_fills: bool = False
     supports_scanner: bool = False
+    # Logical, adapter-neutral Screener data plane. ``supports_scanner`` only
+    # describes a provider's native scanner primitive.
+    supports_screener: bool = False
     supports_options: bool = False
     supports_futures: bool = False
     default_asset_class: str | None = None

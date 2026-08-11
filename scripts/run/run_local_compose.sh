@@ -213,6 +213,9 @@ copy_or_warn "${LOCAL_CONFIG_DIR}/audit_service.env" "algo-trader-audit" "/app/c
 wait_container "algo-trader-strategy-spec" || true
 copy_or_warn "${LOCAL_ENV}" "algo-trader-strategy-spec" "/app/.env"
 copy_or_warn "${LOCAL_CONFIG_DIR}/strategy_spec_service.env" "algo-trader-strategy-spec" "/app/config/strategy_spec_service.env"
+wait_container "algo-trader-screeners" || true
+copy_or_warn "${LOCAL_ENV}" "algo-trader-screeners" "/app/.env"
+copy_or_warn "${LOCAL_CONFIG_DIR}/screeners_service.env" "algo-trader-screeners" "/app/config/screeners_service.env"
 
 echo "Starting containers"
 compose_cmd start

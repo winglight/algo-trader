@@ -1,0 +1,48 @@
+from __future__ import annotations
+
+from src.screeners.compiler import ScreenersCompiler
+from src.screeners.presets import SmallCapHodPresetRequest, build_small_cap_hod_preset
+
+from .test_compiler import CATALOG_VERSION, _profile
+
+
+def test_small_cap_hod_preset_is_unified_ib_definition_and_compiles() -> None:
+    capability = _profile()
+    definition = build_small_cap_hod_preset(
+        SmallCapHodPresetRequest(),
+        capability=capability,
+        catalog_version=CATALOG_VERSION,
+    )
+    catalog = {
+        ("discovery_source", "TOP_PERC_GAIN"): {},
+        ("discovery_source", "HOT_BY_VOLUME"): {},
+        ("native_field", "priceAbove"): {},
+        ("native_field", "priceBelow"): {},
+        ("native_field", "floatSharesBelow"): {},
+    }
+
+    plan = ScreenersCompiler().compile(
+        definition,
+        capability=capability,
+        catalog_items=catalog,
+        active_catalog_version=CATALOG_VERSION,
+    )
+
+    assert definition.combination == "ALL"
+    assert definition.filterCombination == "ALL"
+    assert [source.catalogKey for source in definition.discoverySources] == [
+        "TOP_PERC_GAIN",
+        "HOT_BY_VOLUME",
+    ]
+    assert all(
+        source.parameters["floatSharesBelow"] == 20_000_000
+        for source in definition.discoverySources
+    )
+    assert definition.customFields[0].key == "relative_volume"
+    assert plan.estimatedCost["discoverySubscriptions"] == 2
+    assert {task["task_type"] for task in plan.tasks} >= {
+        "DISCOVERY_SUBSCRIPTION",
+        "MARKET_STREAM",
+        "HISTORY_QUERY",
+        "NEWS_STREAM",
+    }

@@ -1,0 +1,256 @@
+from __future__ import annotations
+
+import ast
+from dataclasses import replace
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from ati_shared_sdk.shared.service_config import ServiceConfigResolver
+from src.screeners.application import ScreenersResources, create_app
+from src.screeners.repository import SCREENERS_SCHEMA_TABLES, ScreenersRepository
+from src.screeners.service import ScreenersService
+from src.screeners.settings import ScreenersSettings
+from src.screeners.stream_consumer import (
+    ScreenerStreamSequenceError,
+    StreamSequenceTracker,
+)
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class FakeRepository:
+    def __init__(self, *, ready: bool = True) -> None:
+        self.ready = ready
+        self.plan = {"stage_symbol_results": 12, "run_stages": 3}
+        self.cleanup_calls: list[datetime] = []
+
+    async def ping(self) -> bool:
+        return self.ready
+
+    async def retention_plan(self, cutoff: datetime) -> dict[str, int]:
+        assert cutoff.tzinfo is not None
+        return dict(self.plan)
+
+    async def cleanup_retention(self, cutoff: datetime) -> dict[str, int]:
+        self.cleanup_calls.append(cutoff)
+        return dict(self.plan)
+
+
+class FakeRedis:
+    def __init__(self, *, ready: bool = True) -> None:
+        self.ready = ready
+
+    async def ping(self) -> bool:
+        return self.ready
+
+
+class FakeBrokerRunnerClient:
+    def __init__(self, manifest: dict[str, object]) -> None:
+        self._manifest = manifest
+        self.closed = False
+
+    async def manifest(self) -> dict[str, object]:
+        return dict(self._manifest)
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+def _settings(**changes: object) -> ScreenersSettings:
+    defaults = ScreenersSettings(
+        service_registry_enabled=False,
+        service_discovery_enabled=False,
+        retention_cleanup_enabled=False,
+    )
+    return replace(defaults, **changes)
+
+
+def _resolver(name: str, url: str | None) -> ServiceConfigResolver:
+    return ServiceConfigResolver(name, explicit_base_url=url)
+
+
+def _resources(
+    *,
+    repository: FakeRepository | None = None,
+    redis_client: FakeRedis | None = None,
+    broker_url: str | None = None,
+    strategy_url: str | None = None,
+    broker_runner_client: FakeBrokerRunnerClient | None = None,
+) -> ScreenersResources:
+    return ScreenersResources(
+        repository=repository,  # type: ignore[arg-type]
+        redis_client=redis_client,
+        broker_runner_resolver=_resolver("broker-runner", broker_url),
+        strategy_spec_resolver=_resolver("strategy-spec", strategy_url),
+        broker_runner_client=broker_runner_client,  # type: ignore[arg-type]
+    )
+
+
+def test_liveness_stays_up_and_readiness_names_missing_dependencies() -> None:
+    app = create_app(settings=_settings(), resources=_resources())
+
+    with TestClient(app) as client:
+        health = client.get("/healthz")
+        readiness = client.get("/readyz")
+
+    assert health.status_code == 200
+    assert health.json() == {"status": "ok", "service": "screeners"}
+    assert readiness.status_code == 503
+    payload = readiness.json()
+    assert payload["status"] == "not_ready"
+    assert payload["dependencies"]["database"]["code"] == (
+        "screeners_database_unavailable"
+    )
+    assert payload["dependencies"]["redis"]["code"] == "screeners_redis_unavailable"
+    assert payload["dependencies"]["brokerRunner"]["code"] == (
+        "screeners_broker_runner_unavailable"
+    )
+    assert payload["dependencies"]["strategySpec"]["code"] == (
+        "screeners_strategy_spec_unavailable"
+    )
+
+
+def test_readiness_and_capabilities_are_stable_contracts() -> None:
+    app = create_app(
+        settings=_settings(retention_days=7),
+        resources=_resources(
+            repository=FakeRepository(),
+            redis_client=FakeRedis(),
+            broker_url="http://broker-runner:8115",
+            strategy_url="http://strategy-spec:8114",
+        ),
+    )
+
+    with TestClient(app) as client:
+        readiness = client.get("/readyz")
+        capabilities = client.get("/capabilities")
+        retention = client.get("/internal/retention/plan")
+
+    assert readiness.status_code == 200
+    assert readiness.json()["status"] == "ready"
+    assert all(
+        item["ready"] for item in readiness.json()["dependencies"].values()
+    )
+    assert capabilities.status_code == 200
+    assert capabilities.json() == {
+        "schemaVersion": "screener.service-capabilities.v1",
+        "serviceVersion": "0.1.0",
+        "definitionSchemaVersions": ["screener.definition.v1"],
+        "physicalTaskSchemaVersions": ["screener.physical-task.v1"],
+        "adapterBindingImmutable": True,
+        "discoveryCombination": "ALL",
+        "filterCombination": "ALL",
+        "traceRetentionDays": 7,
+    }
+    assert retention.status_code == 200
+    assert retention.json()["dryRun"] is True
+    assert retention.json()["stageSymbolResults"] == 12
+    assert retention.json()["runStages"] == 3
+
+
+@pytest.mark.asyncio
+async def test_retention_cleanup_deletes_only_detailed_stage_trace() -> None:
+    repository = FakeRepository()
+    service = ScreenersService(
+        settings=_settings(retention_days=7),
+        repository=repository,  # type: ignore[arg-type]
+        redis_client=FakeRedis(),
+        broker_runner_resolver=_resolver("broker-runner", "http://broker-runner:8115"),
+        strategy_spec_resolver=_resolver("strategy-spec", "http://strategy-spec:8114"),
+    )
+
+    result = await service.retention(dry_run=False)
+
+    assert result.dryRun is False
+    assert result.stageSymbolResults == 12
+    assert result.runStages == 3
+    assert len(repository.cleanup_calls) == 1
+
+
+def test_stream_sequence_tracker_rejects_gaps_per_stream() -> None:
+    tracker = StreamSequenceTracker()
+    tracker.accept({"stream_id": "scanner-a", "sequence": 1})
+    tracker.accept({"stream_id": "scanner-a", "sequence": 2})
+    tracker.accept({"stream_id": "scanner-b", "sequence": 1})
+
+    with pytest.raises(ScreenerStreamSequenceError) as error:
+        tracker.accept({"stream_id": "scanner-a", "sequence": 4})
+
+    assert error.value.code == "screeners_stream_sequence_gap"
+
+
+def test_active_adapter_capability_endpoint_uses_unified_projection() -> None:
+    manifest = {
+        "adapter_id": "ibkr_paper",
+        "display_name": "IBKR Paper Adapter",
+        "adapter_version": "0.2.0",
+        "environment": "PAPER",
+        "capabilities": {
+            "supports_screener": True,
+            "supports_scanner": True,
+            "native": {
+                "screener": {"provider": "ib"},
+                "scanner": {
+                    "supported": True,
+                    "streaming": True,
+                    "maxConcurrentSubscriptions": 10,
+                    "maxRowsPerSnapshot": 50,
+                },
+            },
+        },
+    }
+    broker_client = FakeBrokerRunnerClient(manifest)
+    app = create_app(
+        settings=_settings(),
+        resources=_resources(
+            repository=FakeRepository(),
+            redis_client=FakeRedis(),
+            broker_url="http://broker-runner:8115",
+            strategy_url="http://strategy-spec:8114",
+            broker_runner_client=broker_client,
+        ),
+    )
+
+    with TestClient(app) as client:
+        response = client.get("/screeners/adapters/current/capability")
+
+    assert response.status_code == 200
+    assert response.json()["adapter"]["provider"] == "ib"
+    assert response.json()["steps"]["discovery"]["combination"] == ["ALL"]
+    assert response.json()["v1StartAllowed"] is True
+    assert broker_client.closed is True
+
+
+def test_screeners_package_has_no_vendor_or_direct_ib_imports() -> None:
+    forbidden_prefixes = (
+        "ib_async",
+        "ib_insync",
+        "src.ib",
+        "src.broker_adapters",
+        "algo_trader_broker_adapter_ibkr_paper",
+    )
+    violations: list[str] = []
+    for path in sorted((ROOT / "src" / "screeners").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            modules: list[str] = []
+            if isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                modules = [node.module]
+            for module in modules:
+                if module.startswith(forbidden_prefixes):
+                    violations.append(f"{path.relative_to(ROOT)}:{module}")
+    assert violations == []
+
+
+def test_repository_requires_the_complete_schema_and_never_creates_it() -> None:
+    assert len(SCREENERS_SCHEMA_TABLES) == 14
+    source = Path(ScreenersRepository.__module__.replace(".", "/") + ".py")
+    repository_text = (ROOT / source).read_text(encoding="utf-8").upper()
+    assert "CREATE TABLE" not in repository_text
+    assert "ALTER TABLE" not in repository_text

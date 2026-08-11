@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 
+from .ib_log_filter import IBExpectedScannerCancellationFilter
+
 
 def _enable_structured_logging() -> None:
     """Monkey patch logging to accept arbitrary keyword fields."""
@@ -75,6 +77,9 @@ def _suppress_ib_cancelled_error() -> None:
             return "API connection failed: CancelledError()" not in record.getMessage()
 
     logging.getLogger("ib_async.client").addFilter(IBCancelledErrorFilter())
+    logging.getLogger("ib_async.wrapper").addFilter(
+        IBExpectedScannerCancellationFilter()
+    )
 
 
 _enable_structured_logging()

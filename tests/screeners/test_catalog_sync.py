@@ -1,0 +1,194 @@
+from __future__ import annotations
+
+import json
+from dataclasses import asdict
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from src.screeners.catalog import CatalogDocument, CatalogError
+from src.screeners.catalog_sync import CatalogCoordinator, _seconds_until_next_sync
+from src.screeners.settings import ScreenersSettings
+
+
+ROOT = Path(__file__).resolve().parents[2]
+XML = (ROOT / "tests/screeners/fixtures/ib_scanner_parameters_sample.xml").read_text(
+    encoding="utf-8"
+)
+
+
+class FakeRedis:
+    def __init__(self) -> None:
+        self.values: dict[str, str] = {}
+
+    async def set(
+        self,
+        key: str,
+        value: str,
+        *,
+        nx: bool = False,
+        ex: int | None = None,
+    ) -> bool:
+        del ex
+        if nx and key in self.values:
+            return False
+        self.values[key] = value
+        return True
+
+    async def get(self, key: str) -> str | None:
+        return self.values.get(key)
+
+    async def eval(self, script: str, _numkeys: int, *args: Any) -> int:
+        key = str(args[0])
+        token = str(args[1])
+        if self.values.get(key) != token:
+            return 0
+        if "del" in script:
+            del self.values[key]
+        return 1
+
+
+class FakeBroker:
+    def __init__(self, xml: str = XML) -> None:
+        self.xml = xml
+        self.calls = 0
+
+    async def scanner_parameters(self) -> str:
+        self.calls += 1
+        return self.xml
+
+
+class FakeRepository:
+    def __init__(self, counts: dict[str, int] | None = None) -> None:
+        self.counts = counts or {}
+        self.hash: str | None = None
+        self.calls: list[CatalogDocument] = []
+        self.sync_runs: dict[str, dict[str, Any]] = {}
+
+    async def begin_catalog_sync(
+        self,
+        sync_run_id: str,
+        *,
+        provider: str,
+        trigger_type: str,
+        adapter_id: str | None,
+        started_at: datetime,
+    ) -> None:
+        self.sync_runs[sync_run_id] = {
+            "provider": provider,
+            "trigger_type": trigger_type,
+            "adapter_id": adapter_id,
+            "started_at": started_at,
+            "status": "RUNNING",
+        }
+
+    async def finish_catalog_sync(
+        self, sync_run_id: str, *, status: str, **kwargs: Any
+    ) -> None:
+        self.sync_runs[sync_run_id].update(status=status, **kwargs)
+
+    async def active_catalog_counts(self, _provider: str) -> dict[str, int]:
+        return dict(self.counts)
+
+    async def activate_catalog(
+        self, document: CatalogDocument, *, fetched_at: datetime
+    ) -> dict[str, object]:
+        assert fetched_at.tzinfo is timezone.utc
+        self.calls.append(document)
+        changed = document.source_sha256 != self.hash
+        self.hash = document.source_sha256
+        return {
+            "changed": changed,
+            "version": f"ib:{document.source_sha256[:24]}",
+            "item_count": len(document.items),
+        }
+
+
+def _coordinator(
+    *,
+    redis: FakeRedis | None = None,
+    broker: FakeBroker | None = None,
+    repository: FakeRepository | None = None,
+    min_ratio: float = 0.5,
+) -> CatalogCoordinator:
+    return CatalogCoordinator(
+        settings=ScreenersSettings(
+            catalog_sync_enabled=False,
+            catalog_min_count_ratio=min_ratio,
+            catalog_retry_delay_seconds=0,
+        ),
+        repository=repository or FakeRepository(),  # type: ignore[arg-type]
+        redis=redis or FakeRedis(),
+        broker_runner=broker or FakeBroker(),  # type: ignore[arg-type]
+    )
+
+
+@pytest.mark.asyncio
+async def test_same_xml_checks_catalog_without_creating_new_version() -> None:
+    repository = FakeRepository()
+    coordinator = _coordinator(repository=repository)
+
+    first = await coordinator.sync()
+    second = await coordinator.sync()
+
+    assert first.changed is True
+    assert second.changed is False
+    assert first.version == second.version
+    assert len(repository.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_manual_refresh_idempotency_returns_cached_result() -> None:
+    redis = FakeRedis()
+    broker = FakeBroker()
+    coordinator = _coordinator(redis=redis, broker=broker)
+
+    first = await coordinator.sync(idempotency_key="manual-1")
+    second = await coordinator.sync(idempotency_key="manual-1")
+
+    assert asdict(second) == asdict(first)
+    assert broker.calls == 1
+    cached = redis.values["screeners:catalog:idempotency:manual-1"]
+    assert json.loads(cached)["status"] == "ACTIVE"
+
+
+@pytest.mark.asyncio
+async def test_existing_lock_prevents_a_second_instance_fetch() -> None:
+    redis = FakeRedis()
+    redis.values["screeners:catalog:sync:ib"] = "other-owner"
+    broker = FakeBroker()
+    result = await _coordinator(redis=redis, broker=broker).sync()
+
+    assert result.status == "SKIPPED_LOCKED"
+    assert result.code == "screener_catalog_sync_in_progress"
+    assert broker.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_abnormal_item_count_drop_does_not_activate() -> None:
+    repository = FakeRepository(
+        counts={"discovery_source": 100, "native_field": 100}
+    )
+    coordinator = _coordinator(repository=repository, min_ratio=0.5)
+
+    with pytest.raises(CatalogError, match="count dropped"):
+        await coordinator.sync()
+
+    assert repository.calls == []
+    assert next(iter(repository.sync_runs.values()))["status"] == "FAILED"
+    assert next(iter(repository.sync_runs.values()))["error_detail"][
+        "lastKnownGoodPreserved"
+    ] is True
+
+
+def test_daily_schedule_uses_configured_iana_timezone() -> None:
+    now = datetime(2026, 8, 11, 6, 0, tzinfo=timezone.utc)  # 02:00 New York
+    seconds = _seconds_until_next_sync(
+        timezone_name="America/New_York", hour=3, minute=15, now=now
+    )
+    assert seconds == 75 * 60
+
+    with pytest.raises(ValueError, match="timezone"):
+        _seconds_until_next_sync(timezone_name="Mars/Olympus", hour=3, minute=15)
