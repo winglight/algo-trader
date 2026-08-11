@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from asyncio import Lock
-from dataclasses import asdict, dataclass, is_dataclass
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
@@ -39,8 +39,6 @@ CREATE TABLE IF NOT EXISTS strategies (
     enabled TINYINT(1) NOT NULL DEFAULT 1,
     parameters TEXT NULL,
     schedule TEXT NULL,
-    screener_profile TEXT NULL,
-    screener_schedule TEXT NULL,
     primary_symbol VARCHAR(191) NULL,
     data_source VARCHAR(191) NULL,
     trigger_count INTEGER NOT NULL DEFAULT 0,
@@ -80,8 +78,6 @@ class StrategyRecord:
     enabled: bool
     parameters: dict[str, Any]
     schedule: StrategyScheduleModel | None
-    screener_profile: dict[str, Any] | None
-    screener_schedule: dict[str, Any] | None
     primary_symbol: str | None
     data_source: str | None
     trigger_count: int
@@ -113,8 +109,6 @@ class StrategyRecord:
             enabled=self.enabled,
             parameters=dict(self.parameters),
             schedule=self.schedule,
-            screener_profile=dict(self.screener_profile) if self.screener_profile else None,
-            screener_schedule=dict(self.screener_schedule) if self.screener_schedule else None,
             primary_symbol=self.primary_symbol,
             data_source=self.data_source,
             trigger_count=self.trigger_count,
@@ -245,56 +239,6 @@ def _deserialize_parameters(raw: Any) -> dict[str, Any]:
     if isinstance(data, Mapping):
         return dict(data)
     return {}
-
-
-def _ensure_mapping(value: Any) -> dict[str, Any] | None:
-    if isinstance(value, Mapping):
-        return dict(value)
-    if is_dataclass(value):
-        return asdict(value)
-    describe = getattr(value, "describe", None)
-    if callable(describe):
-        try:
-            described = describe()
-        except Exception:  # pragma: no cover - defensive
-            described = None
-        if isinstance(described, Mapping):
-            return dict(described)
-    to_payload = getattr(value, "to_ib_payload", None)
-    if callable(to_payload):
-        try:
-            payload = to_payload()
-        except Exception:  # pragma: no cover - defensive
-            payload = None
-        if isinstance(payload, Mapping):
-            return dict(payload)
-    return None
-
-
-def _serialize_optional_mapping(value: Any) -> str | None:
-    if value in (None, "", b""):
-        return None
-    mapping = _ensure_mapping(value)
-    if mapping is not None:
-        return json.dumps(mapping)
-    try:
-        return json.dumps(value)
-    except (TypeError, ValueError):  # pragma: no cover - defensive
-        return None
-
-
-def _deserialize_mapping(raw: Any) -> dict[str, Any] | None:
-    if raw in (None, "", b""):
-        return None
-    if isinstance(raw, Mapping):
-        return dict(raw)
-    try:
-        data = json.loads(raw)
-    except (TypeError, json.JSONDecodeError):
-        return None
-    if isinstance(data, Mapping):
-        return dict(data)
-    return None
 
 
 def _serialize_schedule(schedule: StrategyScheduleModel | None) -> str | None:
@@ -482,8 +426,6 @@ class StrategyRepository(BaseRepository):
 
         include_file_path = self._file_path_column_available
         file_path = _normalize_file_path(config.file_path) if include_file_path else None
-        screener_profile_json = _serialize_optional_mapping(config.screener_profile)
-        screener_schedule_json = _serialize_optional_mapping(config.screener_schedule)
 
         assignments = [
             "strategy_type = ?",
@@ -500,18 +442,6 @@ class StrategyRepository(BaseRepository):
         if include_file_path:
             assignments.append("file_path = ?")
             parameters.append(file_path)
-        assignments.extend(
-            [
-                "screener_profile = ?",
-                "screener_schedule = ?",
-            ]
-        )
-        parameters.extend(
-            [
-                screener_profile_json,
-                screener_schedule_json,
-            ]
-        )
         assignments.extend(
             [
                 "enabled = ?",
@@ -559,18 +489,6 @@ class StrategyRepository(BaseRepository):
             if include_file_path:
                 columns.append("file_path")
                 values.append(file_path)
-            columns.extend(
-                [
-                    "screener_profile",
-                    "screener_schedule",
-                ]
-            )
-            values.extend(
-                [
-                    screener_profile_json,
-                    screener_schedule_json,
-                ]
-            )
             columns.extend(
                 [
                     "enabled",
@@ -685,8 +603,6 @@ class StrategyRepository(BaseRepository):
         data_source = _normalize_optional_str(data.get("data_source"))
         trigger_count = _coerce_int_default(data.get("trigger_count"), default=0)
         last_triggered_at = _deserialize_optional_datetime(data.get("last_triggered_at"))
-        screener_profile = _deserialize_mapping(data.get("screener_profile"))
-        screener_schedule = _deserialize_mapping(data.get("screener_schedule"))
         identifier = _coerce_optional_int(data.get("id"))
         if identifier is None:  # pragma: no cover - legacy rows without numeric id
             identifier = _coerce_int_default(data.get("db_id"), default=0)
@@ -701,8 +617,6 @@ class StrategyRepository(BaseRepository):
             enabled=bool(data.get("enabled", 0)),
             parameters=parameters,
             schedule=schedule,
-            screener_profile=screener_profile,
-            screener_schedule=screener_schedule,
             primary_symbol=primary_symbol,
             data_source=data_source,
             trigger_count=trigger_count,

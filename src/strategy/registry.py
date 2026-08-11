@@ -57,14 +57,6 @@ class StrategyConfigModel(BaseModel):
     enabled: bool = True
     parameters: dict[str, Any] = Field(default_factory=dict)
     schedule: StrategyScheduleModel | None = None
-    screener_profile: dict[str, Any] | None = Field(
-        None,
-        description="Configuration payload for screener integrations",
-    )
-    screener_schedule: dict[str, Any] | None = Field(
-        None,
-        description="Scheduling metadata for screener strategies",
-    )
     file_path: str | None = Field(
         None, description="Filesystem path of the backing strategy implementation",
     )
@@ -268,17 +260,6 @@ class StrategyRegistry:
                 strategy.configure_exit(exit_payload)
         except Exception:
             pass
-
-        if config.screener_profile is not None:
-            try:
-                setattr(strategy, "screener_profile", dict(config.screener_profile))
-            except Exception:
-                pass
-        if config.screener_schedule is not None:
-            try:
-                setattr(strategy, "screener_schedule", dict(config.screener_schedule))
-            except Exception:
-                pass
 
         return strategy
 

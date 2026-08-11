@@ -11,23 +11,12 @@ from ati_shared_sdk.common.env_shared import parse_env_file
 from ati_shared_sdk.common.service_channels import resolve_account_channels
 
 __all__ = [
-    "ScreenerDefaults",
     "PredictiveFusionDefaults",
     "PredictiveSettings",
     "StrategyServiceSettings",
     "load_strategy_service_settings",
     "load_strategy_example_defaults",
 ]
-
-
-@dataclass(slots=True, frozen=True)
-class ScreenerDefaults:
-    """Default configuration applied to screener strategies."""
-
-    scan_code: str = "TOP_PERC_GAIN"
-    location_code: str = "STK.US.MAJOR"
-    instrument: str = "STK"
-    selection_limit: int = 3
 
 
 @dataclass(slots=True, frozen=True)
@@ -82,10 +71,6 @@ class StrategyServiceSettings:
     strategy_source_dir: str = "src/strategies"
     strategy_package: str = "src.strategies"
     auto_seed_public_templates: bool = True
-    screener_results_channel: str = "strategy.screener"
-    screener_metadata_cache_path: str | None = str(
-        (Path.home() / ".cache" / "algo-trader" / "screener_metadata.json")
-    )
     market_data_channel_prefix: str | None = None
     market_data_dom_channel: str | None = None
     market_data_ticker_channel: str | None = None
@@ -163,7 +148,6 @@ class StrategyServiceSettings:
     risk_service_name: str = "risk"
     market_data_service_name: str = "market-data"
     account_service_name: str = "account"
-    screener_defaults: ScreenerDefaults = field(default_factory=ScreenerDefaults)
     predictive: PredictiveSettings = field(default_factory=PredictiveSettings)
     threshold_model_endpoint: str | None = None
     threshold_model_timeout_seconds: float = 0.25
@@ -415,12 +399,6 @@ def load_strategy_example_defaults() -> dict[str, str]:
         "STRATEGY_RISK_SERVICE_NAME": defaults.risk_service_name,
         "STRATEGY_MARKET_DATA_SERVICE_NAME": defaults.market_data_service_name,
         "STRATEGY_ACCOUNT_SERVICE_NAME": defaults.account_service_name,
-        "STRATEGY_SCREENER_RESULTS_CHANNEL": defaults.screener_results_channel,
-        "STRATEGY_SCREENER_METADATA_CACHE_PATH": defaults.screener_metadata_cache_path,
-        "STRATEGY_SCREENER_SCAN_CODE": defaults.screener_defaults.scan_code,
-        "STRATEGY_SCREENER_LOCATION_CODE": defaults.screener_defaults.location_code,
-        "STRATEGY_SCREENER_INSTRUMENT": defaults.screener_defaults.instrument,
-        "STRATEGY_SCREENER_SELECTION_LIMIT": defaults.screener_defaults.selection_limit,
         "STRATEGY_PREDICTIVE_RESULT_CHANNEL": defaults.predictive.result_channel,
         "STRATEGY_PREDICTIVE_ACTIVATION_CHANNEL": defaults.predictive.activation_channel,
         "STRATEGY_PREDICTIVE_MODEL_NAME": defaults.predictive.model_name,
@@ -921,38 +899,6 @@ def load_strategy_service_settings(
         "STRATEGY_ACCOUNT_SERVICE_NAME", defaults.account_service_name
     )
 
-    screener_defaults = defaults.screener_defaults
-    screener_scan_code = _coerce_optional_str(
-        env_map.get("STRATEGY_SCREENER_SCAN_CODE")
-    ) or screener_defaults.scan_code
-    screener_location_code = _coerce_optional_str(
-        env_map.get("STRATEGY_SCREENER_LOCATION_CODE")
-    ) or screener_defaults.location_code
-    screener_instrument = _coerce_optional_str(
-        env_map.get("STRATEGY_SCREENER_INSTRUMENT")
-    ) or screener_defaults.instrument
-    screener_selection_limit = _coerce_int(
-        env_map.get("STRATEGY_SCREENER_SELECTION_LIMIT"),
-        default=screener_defaults.selection_limit,
-    )
-    screener_results_channel = _coerce_optional_str(
-        env_map.get("STRATEGY_SCREENER_RESULTS_CHANNEL")
-    ) or defaults.screener_results_channel
-    screener_metadata_cache_path_value = _coerce_optional_str(
-        env_map.get("STRATEGY_SCREENER_METADATA_CACHE_PATH")
-    )
-    if screener_metadata_cache_path_value:
-        screener_metadata_cache_path = str(
-            Path(screener_metadata_cache_path_value).expanduser()
-        )
-    else:
-        default_cache_path = defaults.screener_metadata_cache_path
-        screener_metadata_cache_path = (
-            str(Path(default_cache_path).expanduser())
-            if default_cache_path
-            else None
-        )
-
     predictive_settings = _build_predictive_settings(env_map, defaults.predictive)
 
     threshold_model_endpoint = _coerce_optional_str(
@@ -997,8 +943,6 @@ def load_strategy_service_settings(
         strategy_source_dir=strategy_source_dir,
         strategy_package=strategy_package,
         auto_seed_public_templates=auto_seed_public_templates,
-        screener_results_channel=screener_results_channel,
-        screener_metadata_cache_path=screener_metadata_cache_path,
         market_data_channel_prefix=market_data_channel_prefix,
         market_data_dom_channel=market_data_dom_channel,
         market_data_ticker_channel=market_data_ticker_channel,
@@ -1074,12 +1018,6 @@ def load_strategy_service_settings(
         risk_service_name=risk_service_name,
         market_data_service_name=market_data_service_name,
         account_service_name=account_service_name,
-        screener_defaults=ScreenerDefaults(
-            scan_code=screener_scan_code,
-            location_code=screener_location_code,
-            instrument=screener_instrument,
-            selection_limit=screener_selection_limit,
-        ),
         predictive=predictive_settings,
         threshold_model_endpoint=threshold_model_endpoint,
         threshold_model_timeout_seconds=threshold_model_timeout_seconds,

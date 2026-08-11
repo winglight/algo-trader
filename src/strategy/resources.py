@@ -7213,9 +7213,6 @@ class StrategyServiceResources:
     def derive_subscription_targets(
         self, strategy: BaseStrategy
     ) -> tuple[StrategySubscriptionDemand, ...]:
-        if getattr(strategy, "strategy_type", None) == "screener":
-            return tuple()
-
         config = self.get_strategy_config(strategy.name)
         params = dict(config.parameters or {}) if config is not None else {}
 
@@ -7713,9 +7710,6 @@ class StrategyServiceResources:
             return
 
         async def _on_started(strategy: BaseStrategy) -> None:
-            if getattr(strategy, "strategy_type", None) == "screener":
-                await coordinator.release(strategy.name)
-                return
             demands = self.derive_subscription_targets(strategy)
             if not demands:
                 fallback = self.derive_subscription_target(strategy)
@@ -7847,9 +7841,6 @@ class StrategyServiceResources:
         desired: dict[str, Any] = {}
         for strategy in self.manager.iter_strategies():
             if not strategy.enabled:
-                continue
-            if getattr(strategy, "strategy_type", None) == "screener":
-                desired[strategy.name] = []
                 continue
             demands = self.derive_subscription_targets(strategy)
             if not demands:
@@ -8168,8 +8159,6 @@ def _normalise_subscription_throttles(
 
 
 def _resolve_strategy_streams(strategy: BaseStrategy) -> FrozenSet[str]:
-    if getattr(strategy, "strategy_type", None) == "screener":
-        return frozenset()
     attr_candidates = (
         "market_data_streams",
         "required_market_data_streams",

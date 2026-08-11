@@ -49,7 +49,6 @@ def main() -> int:
         ("GET", f"{BASE}/strategies", None, "agg:list"),
         ("GET", f"{BASE}/strategies/templates", None, "agg:templates"),
         ("GET", f"{BASE}/strategies/files", None, "agg:files"),
-        ("GET", f"{BASE}/strategies/screener/metadata", None, "agg:screener.metadata"),
     ]
 
     status, payload, err = _http("GET", f"{BASE}/strategies", headers=auth)

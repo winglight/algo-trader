@@ -1,0 +1,51 @@
+{
+  "schemaVersion": "screener.enrichment-verification.v1",
+  "fixtureSource": "LIVE_IB_PAPER_SANITIZED",
+  "liveVerified": true,
+  "verifiedAt": "2026-08-11T01:25:00Z",
+  "fields": {
+    "float_shares": {
+      "source": "IB_NATIVE_SCANNER_FILTER_FLOATSHARESBELOW",
+      "catalogVendor": "REUTFUND",
+      "catalogAccess": "unrestricted",
+      "mode": "FILTER_ONLY_PREDICATE",
+      "numericValueReturned": false,
+      "verified": true,
+      "currentProfileAvailable": false,
+      "startBlocking": true,
+      "liveFilterProbe": {
+        "nativeCode": 10360,
+        "nativeMessage": "Scan filter floatSharesBelow is not allowed.",
+        "stableCode": "screener_scanner_filter_not_allowed"
+      },
+      "fundamentalFallbackRejected": {
+        "reports": ["ReportSnapshot", "ReportsFinSummary", "ReportsOwnership"],
+        "nativeCode": 10358,
+        "nativeMessage": "Fundamentals data is not allowed.",
+        "stableCode": "screener_fundamental_permission_denied"
+      },
+      "proxyAllowed": false
+    },
+    "has_news": {
+      "source": "IB_HISTORICAL_NEWS_METADATA",
+      "mode": "QUERY_ON_SYMBOL_ENTER",
+      "lookbackDays": 7,
+      "providers": [
+        {"code": "BRFG", "name": "Briefing.com General Market Columns"},
+        {"code": "BRFUPDN", "name": "Briefing.com Analyst Actions"},
+        {"code": "DJ-N", "name": "Dow Jones Global Equity Trader"},
+        {"code": "DJ-RTA", "name": "Dow Jones Top Stories Asia Pacific"},
+        {"code": "DJ-RTE", "name": "Dow Jones Top Stories Europe"},
+        {"code": "DJ-RTG", "name": "Dow Jones Top Stories Global"},
+        {"code": "DJ-RTPRO", "name": "Dow Jones Top Stories Pro"},
+        {"code": "DJNL", "name": "Dow Jones Newsletters"}
+      ],
+      "verified": true,
+      "currentProfileAvailable": true,
+      "sampleMetadataResultCount": 8,
+      "articleBodyRequested": false,
+      "articleTitleStored": false,
+      "stablePermissionError": "screener_news_permission_denied"
+    }
+  }
+}

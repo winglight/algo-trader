@@ -123,10 +123,8 @@ class WatchlistRepository(BaseRepository):
         if not normalized_name:
             raise ValueError("Group name is required")
         normalized_type = (group_type or "manual").strip().lower() or "manual"
-        if normalized_type not in {"manual", "screener"}:
+        if normalized_type != "manual":
             raise ValueError("Unsupported group type")
-        if normalized_type == "screener" and strategy_ref_id is None:
-            raise ValueError("Screener group requires strategy_ref_id")
 
         order_row = await self.fetch_one(
             "SELECT COALESCE(MAX(sort_order), -1) AS max_order FROM watchlist_groups"
@@ -176,7 +174,7 @@ class WatchlistRepository(BaseRepository):
         if group is None:
             return None
         if group.group_type != "manual":
-            raise ValueError("Screener watchlist groups are read-only")
+            raise ValueError("Managed watchlist groups are read-only")
         normalized_name = _normalise_group_name(name)
         if not normalized_name:
             raise ValueError("Group name is required")
@@ -192,35 +190,10 @@ class WatchlistRepository(BaseRepository):
         if group is None:
             return False
         if group.group_type != "manual":
-            raise ValueError("Screener watchlist groups are read-only")
+            raise ValueError("Managed watchlist groups are read-only")
         result = await self.execute(
             "DELETE FROM watchlist_groups WHERE id = ?",
             [group.id],
-        )
-        if result.rowcount:
-            await self._reindex_groups()
-            return True
-        return False
-
-    async def delete_screener_group_by_strategy(self, strategy_ref_id: int) -> bool:
-        """Delete the screener-managed watchlist group for a strategy."""
-
-        row = await self.fetch_one(
-            "SELECT id FROM watchlist_groups WHERE strategy_ref_id = ? LIMIT 1",
-            [int(strategy_ref_id)],
-        )
-        if row is None:
-            return False
-        group_id = _to_int(row.get("id"), default=0)
-        if group_id <= 0:
-            return False
-        await self.execute(
-            "DELETE FROM watchlist_items WHERE group_ref_id = ?",
-            [group_id],
-        )
-        result = await self.execute(
-            "DELETE FROM watchlist_groups WHERE id = ?",
-            [group_id],
         )
         if result.rowcount:
             await self._reindex_groups()
@@ -262,7 +235,7 @@ class WatchlistRepository(BaseRepository):
         if group is None:
             raise ValueError("Watchlist group not found")
         if group.group_type != "manual":
-            raise ValueError("Screener watchlist groups are read-only")
+            raise ValueError("Managed watchlist groups are read-only")
 
         normalized_symbol = _normalise_symbol(symbol)
         if not normalized_symbol:
@@ -314,7 +287,7 @@ class WatchlistRepository(BaseRepository):
             return None
         group_type = str(row.get("parent_group_type") or "manual").lower()
         if group_type != "manual":
-            raise ValueError("Screener watchlist groups are read-only")
+            raise ValueError("Managed watchlist groups are read-only")
         normalized_symbol = _normalise_symbol(symbol)
         if not normalized_symbol:
             raise ValueError("Symbol is required")
@@ -357,7 +330,7 @@ class WatchlistRepository(BaseRepository):
             return False
         group_type = str(row.get("parent_group_type") or "manual").lower()
         if group_type != "manual":
-            raise ValueError("Screener watchlist groups are read-only")
+            raise ValueError("Managed watchlist groups are read-only")
 
         group_id = _to_int(row.get("group_ref_id"), default=0)
         result = await self.execute(
@@ -390,13 +363,13 @@ class WatchlistRepository(BaseRepository):
         source_group_id = _to_int(source_row.get("group_ref_id"), default=0)
         source_group_type = str(source_row.get("parent_group_type") or "manual").lower()
         if source_group_type != "manual":
-            raise ValueError("Screener watchlist groups are read-only")
+            raise ValueError("Managed watchlist groups are read-only")
 
         target_group = await self._require_group(target_group_id)
         if target_group is None:
             raise ValueError("Target watchlist group not found")
         if target_group.group_type != "manual":
-            raise ValueError("Screener watchlist groups are read-only")
+            raise ValueError("Managed watchlist groups are read-only")
 
         target_rows = await self.fetch_all(
             "SELECT id FROM watchlist_items WHERE group_ref_id = ? AND id <> ? ORDER BY sort_order ASC, id ASC",
@@ -424,68 +397,6 @@ class WatchlistRepository(BaseRepository):
             await self._reindex_group_items(source_group_id)
 
         return await self.list_groups()
-
-    async def replace_screener_group_symbols(
-        self,
-        *,
-        strategy_ref_id: int,
-        strategy_name: str,
-        symbols: list[str],
-    ) -> WatchlistGroupRecord:
-        normalized_name = _normalise_group_name(strategy_name) or f"Screener {strategy_ref_id}"
-        deduped_symbols: list[str] = []
-        seen: set[str] = set()
-        for symbol in symbols:
-            normalized = _normalise_symbol(symbol)
-            if not normalized or normalized in seen:
-                continue
-            deduped_symbols.append(normalized)
-            seen.add(normalized)
-
-        row = await self.fetch_one(
-            "SELECT * FROM watchlist_groups WHERE strategy_ref_id = ? LIMIT 1",
-            [int(strategy_ref_id)],
-        )
-        now = _serialize_datetime(datetime.now(timezone.utc))
-        if row is None:
-            group = await self.create_group(
-                name=normalized_name,
-                group_type="screener",
-                strategy_ref_id=int(strategy_ref_id),
-            )
-            group_id = group.id
-        else:
-            group_id = _to_int(row.get("id"), default=0)
-            if group_id <= 0:
-                raise RuntimeError("Failed to resolve screener watchlist group")
-            await self.execute(
-                (
-                    "UPDATE watchlist_groups "
-                    "SET name = ?, group_type = 'screener', strategy_ref_id = ?, updated_at = ? "
-                    "WHERE id = ?"
-                ),
-                [normalized_name, int(strategy_ref_id), now, group_id],
-            )
-
-        await self.execute(
-            "DELETE FROM watchlist_items WHERE group_ref_id = ?",
-            [group_id],
-        )
-
-        for index, symbol in enumerate(deduped_symbols):
-            await self.execute(
-                (
-                    "INSERT INTO watchlist_items "
-                    "(group_ref_id, symbol, sort_order, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?)"
-                ),
-                [group_id, symbol, index, now, now],
-            )
-
-        refreshed = await self.get_group(group_id)
-        if refreshed is None:
-            raise RuntimeError("Failed to load screener watchlist group")
-        return refreshed
 
     async def _require_group(self, group_id: int) -> WatchlistGroupRecord | None:
         if int(group_id) <= 0:

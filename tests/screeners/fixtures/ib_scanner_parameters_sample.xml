@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Sanitized subset of the live IB Paper Scanner Parameters response observed on
+  2026-08-11. The original 1,800,730-byte vendor XML is not stored.
+  originalSha256=567b745cdfdbfb04236f994ca5d9bf1aa31a0eac5f277a9e974c4d527fd123bf
+-->
+<ScanParameterResponse fixtureSource="live-ib-paper-sanitized" liveVerified="true">
+  <ScanTypeList observedTotal="495">
+    <ScanType>
+      <displayName>Top % Gainers</displayName>
+      <scanCode>TOP_PERC_GAIN</scanCode>
+      <instruments>STK,STOCK.NA,STOCK.EU,STOCK.ME,STOCK.HK,ETF.EQ.US,ETF.FI.US,IND.US,IND.EU,IND.HK,FUT.US,FUT.NA,FUT.EU,FUT.HK,SSF.US,SSF.NA,SSF.EU,SSF.HK,BOND</instruments>
+      <supportsSorting>true</supportsSorting>
+      <respSizeLimit>2147483647</respSizeLimit>
+      <snapshotSizeLimit>500</snapshotSizeLimit>
+      <delayedAvail>yes</delayedAvail>
+      <searchName>% Gainers (High-Low)</searchName>
+      <access>allowed</access>
+    </ScanType>
+    <ScanType>
+      <displayName>Hot Contracts by Volume</displayName>
+      <scanCode>HOT_BY_VOLUME</scanCode>
+      <instruments>STK,STOCK.NA,STOCK.EU,STOCK.ME,STOCK.HK,ETF.EQ.US,ETF.FI.US</instruments>
+      <supportsSorting>true</supportsSorting>
+      <respSizeLimit>2147483647</respSizeLimit>
+      <snapshotSizeLimit>500</snapshotSizeLimit>
+      <delayedAvail>yes</delayedAvail>
+      <access>allowed</access>
+    </ScanType>
+  </ScanTypeList>
+  <FilterList observedAbstractFieldTotal="1364">
+    <RangeFilter>
+      <AbstractField><code>priceAbove</code><displayName>Price Above</displayName><varName>min</varName><precision>-1</precision><fraction>false</fraction></AbstractField>
+      <AbstractField><code>priceBelow</code><displayName>Price Below</displayName><varName>max</varName><precision>-1</precision><fraction>false</fraction></AbstractField>
+    </RangeFilter>
+    <RangeFilter>
+      <id>FLOATSHARES</id>
+      <category>Fundamentals</category>
+      <histogram>floatShares</histogram>
+      <vendor>REUTFUND</vendor>
+      <access>unrestricted</access>
+      <minTwsBuild>10411e</minTwsBuild>
+      <AbstractField><code>floatSharesAbove</code><displayName>Float Shares Above</displayName><varName>min</varName><precision>-1</precision><fraction>false</fraction></AbstractField>
+      <AbstractField><code>floatSharesBelow</code><displayName>Float Shares Below</displayName><varName>max</varName><precision>-1</precision><fraction>false</fraction></AbstractField>
+    </RangeFilter>
+  </FilterList>
+</ScanParameterResponse>

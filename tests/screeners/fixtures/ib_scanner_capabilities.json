@@ -1,0 +1,226 @@
+{
+  "schemaVersion": "screener.capability-profile.v1",
+  "profileId": "ibkr_paper:0.1.0:live-2026-08-11",
+  "adapter": {
+    "id": "ibkr_paper",
+    "provider": "ib",
+    "displayName": "IBKR Paper Adapter",
+    "environment": "PAPER",
+    "plan": null
+  },
+  "verification": {
+    "state": "LIVE_VERIFIED_WITH_PROFILE_LIMITATIONS",
+    "liveVerified": true,
+    "verifiedAt": "2026-08-11T01:27:00Z",
+    "evidence": [
+      "Inactive-profile validation connected to IB Paper without changing the active CCXT adapter.",
+      "An isolated read-only Broker Runner used client ID 73 and exposed the existing Runner REST contract on localhost only.",
+      "Scanner parameters, two V1 scans, concurrency, rows, error behavior, historical bars, News providers, Historical News, and Fundamental permission were probed live."
+    ],
+    "profileLimitations": [
+      "Realtime snapshot returned IB 10197 because another live market-data session was competing.",
+      "floatSharesBelow returned IB 10360 for this account.",
+      "Fundamental reports returned IB 10358 for this account."
+    ]
+  },
+  "supported": true,
+  "definitionSchemaVersion": "screener.definition.v1",
+  "steps": {
+    "basics": {"supported": true},
+    "discovery": {
+      "supported": true,
+      "catalogKind": "discovery_source",
+      "multiple": true,
+      "combination": ["ALL"],
+      "executionModes": ["SUBSCRIPTION"],
+      "maxSources": 10
+    },
+    "fields": {"supported": true, "catalog": true},
+    "customFields": {
+      "supported": true,
+      "expressionVersion": "formula_feature_expression.v1"
+    },
+    "filters": {"supported": true, "combination": ["ALL"]},
+    "detector": {"supported": true, "types": ["NEW_HIGH_OF_DAY"]},
+    "runtime": {
+      "supported": true,
+      "scheduleModes": ["SESSION", "SUBSCRIPTION"]
+    },
+    "actions": {"supported": true}
+  },
+  "coverage": {
+    "market": "US_EQUITIES",
+    "realtimeFeed": "IB_ENTITLEMENT_AND_SESSION_DEPENDENT",
+    "consolidation": "ENTITLEMENT_DEPENDENT",
+    "historicalRth": "VERIFIED",
+    "historicalExtendedHours": "VERIFIED"
+  },
+  "limits": {
+    "maxConcurrentDiscoverySources": 10,
+    "maxRowsPerSnapshot": 50,
+    "requestedRowsProbe": 100,
+    "receivedRowsProbe": 50,
+    "concurrencyLimitNativeCode": 322,
+    "pacing": "ADDITIONAL_VENDOR_PACING_MUST_BE_PROJECTED_FROM_ERRORS",
+    "source": "LIVE_IB_PAPER_2026-08-11"
+  },
+  "catalog": {
+    "scannerParameters": {
+      "transport": "BROKER_RUNNER_REST",
+      "endpoint": "/broker/scanner/parameters",
+      "refreshPolicy": "DAILY_WHEN_BOUND_IB_PROFILE_IS_AVAILABLE",
+      "lastSuccessfulSyncAt": "2026-08-11T01:16:00Z",
+      "sourceBytes": 1800730,
+      "sourceSha256": "567b745cdfdbfb04236f994ca5d9bf1aa31a0eac5f277a9e974c4d527fd123bf",
+      "rootElement": "ScanParameterResponse",
+      "scanTypeCount": 495,
+      "abstractFieldCount": 1364,
+      "columnCount": 1846
+    },
+    "requiredNativeEntries": [
+      {
+        "key": "TOP_PERC_GAIN",
+        "name": "Top % Gainers",
+        "description": "% Gainers (High-Low)",
+        "access": "allowed",
+        "delayedAvailable": true,
+        "catalogSnapshotSizeLimit": 500,
+        "apiObservedRowsLimit": 50,
+        "verified": true
+      },
+      {
+        "key": "HOT_BY_VOLUME",
+        "name": "Hot Contracts by Volume",
+        "description": "Ranks supported equity instruments by volume.",
+        "access": "allowed",
+        "delayedAvailable": true,
+        "catalogSnapshotSizeLimit": 500,
+        "apiObservedRowsLimit": 50,
+        "verified": true
+      }
+    ],
+    "requiredNativeFilterKeys": {
+      "priceAbove": {
+        "name": "Price Above",
+        "type": "number",
+        "verified": true,
+        "liveAllowed": true
+      },
+      "priceBelow": {
+        "name": "Price Below",
+        "type": "number",
+        "verified": true,
+        "liveAllowed": true
+      },
+      "floatSharesBelow": {
+        "name": "Float Shares Below",
+        "type": "number",
+        "canonicalUnit": "SHARES",
+        "vendor": "REUTFUND",
+        "catalogAccess": "unrestricted",
+        "minimumTwsBuild": "10411e",
+        "verified": true,
+        "liveAllowed": false,
+        "nativeErrorCode": 10360,
+        "nativeErrorMessage": "Scan filter floatSharesBelow is not allowed."
+      }
+    }
+  },
+  "fields": [
+    {
+      "key": "price",
+      "source": "BROKER_RUNNER_MARKET_STREAM",
+      "mode": "STREAM",
+      "errorCode": "screener_market_data_competing_session",
+      "nativeErrorCode": 10197,
+      "verified": true,
+      "currentProfileAvailable": false
+    },
+    {
+      "key": "change_pct",
+      "source": "SHARED_FORMULA_ENGINE_CURRENT_PRICE_VS_PREVIOUS_RTH_CLOSE",
+      "mode": "COMPUTED_ON_FIELD_UPDATE",
+      "errorCode": "screener_field_previous_close_unavailable",
+      "verified": true,
+      "currentProfileAvailable": false
+    },
+    {
+      "key": "volume",
+      "source": "BROKER_RUNNER_SESSION_MARKET_DATA",
+      "mode": "STREAM_WITH_HISTORICAL_BOOTSTRAP",
+      "errorCode": "screener_field_session_volume_unavailable",
+      "verified": true,
+      "currentProfileAvailable": false
+    },
+    {
+      "key": "relative_volume",
+      "source": "SHARED_FORMULA_ENGINE_MEAN_BY_SESSION_TIME",
+      "mode": "COMPUTED_ON_FIELD_UPDATE",
+      "errorCode": "screener_field_insufficient_history",
+      "verified": true,
+      "currentProfileAvailable": false
+    },
+    {
+      "key": "high_of_day",
+      "source": "SHARED_FEATURE_ENGINE_SESSION_HIGH",
+      "mode": "COMPUTED_ON_MARKET_UPDATE",
+      "errorCode": "screener_field_session_context_unavailable",
+      "verified": true,
+      "currentProfileAvailable": false
+    },
+    {
+      "key": "float_shares",
+      "source": "IB_NATIVE_SCANNER_FILTER_FLOATSHARESBELOW",
+      "mode": "FILTER_ONLY_PREDICATE",
+      "numericValueReturned": false,
+      "errorCode": "screener_scanner_filter_not_allowed",
+      "nativeErrorCode": 10360,
+      "verified": true,
+      "currentProfileAvailable": false,
+      "startBlocking": true
+    },
+    {
+      "key": "has_news",
+      "source": "BROKER_RUNNER_HISTORICAL_NEWS",
+      "mode": "QUERY_ON_SYMBOL_ENTER",
+      "errorCode": "screener_news_permission_denied",
+      "lookbackDays": 7,
+      "verified": true,
+      "currentProfileAvailable": true
+    }
+  ],
+  "news": {
+    "providerCodes": ["BRFG", "BRFUPDN", "DJ-N", "DJ-RTA", "DJ-RTE", "DJ-RTG", "DJ-RTPRO", "DJNL"],
+    "historicalQueryVerified": true,
+    "articleBodyRequired": false,
+    "sampleMetadataResultCount": 8
+  },
+  "native": {
+    "scanner": {
+      "manifestAdvertised": true,
+      "runnerSnapshotEndpoint": true,
+      "runnerStreamEndpoint": false,
+      "updateEventSemantics": "FULL_REPLACE_SNAPSHOT",
+      "updateEventObservedRows": 10,
+      "cancelNativeCode": 162,
+      "cancelNativeMessageIsNormalClose": true,
+      "rawUpdateHasSequence": false
+    },
+    "errors": {
+      "322": "screener_scanner_subscription_limit",
+      "162_disabled_scan": "screener_scanner_code_disabled",
+      "162_cancelled": "NORMAL_STREAM_CLOSE",
+      "365_after_rejected_subscription": "SUPPRESS_SECONDARY_ERROR",
+      "10197": "screener_market_data_competing_session",
+      "10358": "screener_fundamental_permission_denied",
+      "10360": "screener_scanner_filter_not_allowed"
+    }
+  },
+  "v1StartAllowed": false,
+  "v1StartBlockers": [
+    "Phase 1 shared RVOL function is not implemented yet.",
+    "Phase 2 Runner scanner stream and News endpoints are not implemented yet.",
+    "Current profile rejects floatSharesBelow with IB 10360.",
+    "Current profile realtime snapshot is blocked by competing live session IB 10197."
+  ]
+}

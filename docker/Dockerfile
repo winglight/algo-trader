@@ -15,7 +15,6 @@ COPY src/strategy ./src/strategy
 COPY src/strategies ./src/strategies
 
 # Copy only required configuration
-COPY config/scanner_metadata_fallback.json ./config/
 
 # Create necessary directories
 # RUN mkdir -p /app/config

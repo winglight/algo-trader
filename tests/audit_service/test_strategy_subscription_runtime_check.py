@@ -49,18 +49,11 @@ def test_extract_subscription_targets_prefers_runtime_market_data_targets() -> N
     assert {entry["stream"] for entry in targets} == {"bar"}
 
 
-def test_strategy_subscription_runtime_check_skips_screener_and_uses_targets(
+def test_strategy_subscription_runtime_check_uses_targets(
     monkeypatch,
 ) -> None:
     strategies_payload = {
         "strategies": [
-            {
-                "id": 12,
-                "name": "TopGap",
-                "strategy_type": "screener",
-                "active": True,
-                "enabled": True,
-            },
             {
                 "id": 13,
                 "name": "PairMnqNvda",
@@ -71,13 +64,6 @@ def test_strategy_subscription_runtime_check_skips_screener_and_uses_targets(
         ]
     }
     runtime_payloads = {
-        "12": {
-            "runtime": {
-                "market_data": {
-                    "targets": [],
-                }
-            }
-        },
         "13": {
             "runtime": {
                 "market_data": {
@@ -110,8 +96,6 @@ def test_strategy_subscription_runtime_check_skips_screener_and_uses_targets(
         assert headers == {}
         if url.endswith("/strategies"):
             return strategies_payload
-        if url.endswith("/strategies/12/runtime"):
-            return runtime_payloads["12"]
         if url.endswith("/strategies/13/runtime"):
             return runtime_payloads["13"]
         raise AssertionError(f"unexpected url: {url}")

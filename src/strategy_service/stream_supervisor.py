@@ -202,8 +202,6 @@ class StrategyStreamSupervisor:
         for strategy in self._resources.manager.iter_strategies():
             if not getattr(strategy, "active", False):
                 continue
-            if getattr(strategy, "strategy_type", None) == "screener":
-                continue
             demands = self._resources.derive_subscription_targets(strategy)
             expected_streams = self._expected_streams(
                 demands,
