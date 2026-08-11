@@ -10,6 +10,11 @@
 | [V2 Alpaca 设计](./v2_design.md) | Alpaca Basic 免费计划语义、REST 配额、IEX 限制和付费计划扩展边界 | 否，仅设计 |
 | [V1 开发计划](./development_plan.md) | V1 跨仓库任务、测试、验收、发布与回滚 | 是；不包含 V2 任务 |
 
+## 阶段验证
+
+- [Phase 7 — Gateway、会员与管理员权限](./phase-7-gateway-admin-validation.md)
+- [Phase 8 — Desktop/Mobile Frontend](./phase-8-frontend-validation.md)
+
 ## 冻结的跨版本决策
 
 1. `screeners` 是本地 Runtime 的独立服务，注册名为 `screeners`，建议端口 `8116`；不是 Cloud Studio 服务，也不是 Strategy 类型。

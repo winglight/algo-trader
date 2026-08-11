@@ -44,7 +44,11 @@ ACCOUNT_UPDATE_TOPICS = frozenset(
     {"account.snapshot", "positions.update", "positions.pricing"}
 )
 SCREENERS_TOPICS = frozenset(
-    {"screener.runtime.summary", "screener.runtime.event"}
+    {
+        "screener.runtime.summary",
+        "screener.runtime.event",
+        "screener.preview.event",
+    }
 )
 
 

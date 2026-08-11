@@ -99,6 +99,7 @@ def _registration_metadata(settings: ScreenersSettings) -> dict[str, Any]:
             channels={"runtime_summaries": "screeners:runtime:summaries"},
             channel_patterns={
                 "runtime_events": "screeners:runtime:*:events",
+                "preview_events": "screeners:preview:*:events",
             },
         ),
         rest=ServiceRestConfig(
