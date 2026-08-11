@@ -3968,7 +3968,7 @@ class MarketDataService:
             enable_ticker=False,
             enable_bars=False,
         )
-        await self._prepare_latest_price_snapshot_contract(snapshot_config)
+        await self._prepare_ccxt_crypto_snapshot_contract(snapshot_config)
         bar_snapshot_config = replace(
             _latest_price_bar_config(snapshot_config),
             keep_up_to_date=False,
@@ -5385,11 +5385,11 @@ class MarketDataService:
         environment = str(manifest.get("environment") or "").strip().upper()
         return adapter_id == "sim" or environment == "SIMULATED"
 
-    async def _prepare_latest_price_snapshot_contract(
+    async def _prepare_ccxt_crypto_snapshot_contract(
         self,
         config: MarketDataSubscription,
     ) -> None:
-        """Preserve the canonical CCXT symbol when building an ad-hoc snapshot.
+        """Preserve the canonical CCXT symbol for ad-hoc market snapshots.
 
         The shared contract factory applies Interactive Brokers crypto defaults and
         turns ``BTC/USDT`` into an IB-style ``BTC`` contract.  CCXT adapters use the
@@ -5446,6 +5446,14 @@ class MarketDataService:
             currency=quote,
             localSymbol=local_symbol,
         )
+
+    # Kept as a compatibility shim for callers and tests written before bar
+    # snapshots shared the same CCXT contract preparation path.
+    async def _prepare_latest_price_snapshot_contract(
+        self,
+        config: MarketDataSubscription,
+    ) -> None:
+        await self._prepare_ccxt_crypto_snapshot_contract(config)
 
     def _is_ccxt_crypto_snapshot_config(
         self,
@@ -6151,6 +6159,7 @@ class MarketDataService:
             bar_timeframe=timeframe,
             keep_up_to_date=False,
         )
+        await self._prepare_ccxt_crypto_snapshot_contract(snapshot_config)
         contract = await self._resolve_contract(snapshot_config)
         client = await self._ensure_ib_client()
         
