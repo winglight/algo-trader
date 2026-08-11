@@ -1344,7 +1344,11 @@ def create_app(
             ) -> bool | None:
                 if not isinstance(topic, str):
                     return
-                if topic in {"screener.runtime.summary", "screener.runtime.event"}:
+                if topic in {
+                    "screener.runtime.summary",
+                    "screener.runtime.event",
+                    "screener.preview.event",
+                }:
                     from src.server.license import screeners_admin_preview_allowed
 
                     if not screeners_admin_preview_allowed(app):

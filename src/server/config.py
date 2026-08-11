@@ -271,6 +271,7 @@ class AppSettings:
         websocket_channels.add("strategy_spec.metrics")
         websocket_channels.add("screeners:runtime:summaries")
         websocket_channels.add("screeners:runtime:*:events")
+        websocket_channels.add("screeners:preview:*:events")
         channel_mappings.setdefault("strategy.status", "strategy.status")
         channel_mappings.setdefault("strategy.metric", "strategy.metric")
         channel_mappings.setdefault("strategy.market_data", "strategy.market_data")
@@ -284,6 +285,9 @@ class AppSettings:
         )
         channel_mappings.setdefault(
             "screeners:runtime:*:events", "screener.runtime.event"
+        )
+        channel_mappings.setdefault(
+            "screeners:preview:*:events", "screener.preview.event"
         )
         channel_mappings.setdefault(
             "strategy_spec.subscription_status",

@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 __all__ = [
     "ScreenerDefinitionList",
+    "ScreenerSummaryItem",
     "ScreenerRuntimeSnapshot",
     "ScreenersServiceClient",
     "ScreenersServiceError",
@@ -34,6 +35,15 @@ class ScreenerRuntimeSnapshot(BaseModel):
 
     screenerId: str
     runtime: dict[str, Any]
+
+
+class ScreenerSummaryItem(BaseModel):
+    """Dashboard summary composed by the Gateway in one browser request."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    definition: dict[str, Any]
+    runtime: dict[str, Any] | None = None
 
 
 class ScreenersServiceError(RuntimeError):
@@ -103,6 +113,16 @@ class ScreenersServiceClient:
             ) from exc
 
     async def runtime_snapshots(self) -> list[ScreenerRuntimeSnapshot]:
+        items = await self.summary_items()
+        return [
+            ScreenerRuntimeSnapshot(
+                screenerId=str(item.definition["id"]), runtime=item.runtime
+            )
+            for item in items
+            if item.runtime is not None and item.definition.get("id")
+        ]
+
+    async def summary_items(self) -> list[ScreenerSummaryItem]:
         response = await self.request("GET", "/screeners/definitions")
         if response.status_code >= 400:
             raise ScreenersServiceResponseError(
@@ -117,15 +137,21 @@ class ScreenersServiceClient:
                 "Screeners service returned invalid definition data"
             ) from exc
 
-        snapshots: list[ScreenerRuntimeSnapshot] = []
+        summaries: list[ScreenerSummaryItem] = []
         for definition in definitions.items:
-            screener_id = str(definition.get("id") or "").strip()
+            screener_id = str(
+                definition.get("id") or definition.get("screener_id") or ""
+            ).strip()
             if not screener_id:
                 continue
+            definition = {**definition, "id": screener_id}
             runtime_response = await self.request(
                 "GET", f"/screeners/definitions/{screener_id}/runtime"
             )
             if runtime_response.status_code == 404:
+                summaries.append(
+                    ScreenerSummaryItem(definition=definition, runtime=None)
+                )
                 continue
             if runtime_response.status_code >= 400:
                 raise ScreenersServiceResponseError(
@@ -139,11 +165,11 @@ class ScreenersServiceClient:
                 raise ScreenersServiceUnavailable(
                     "Screeners service returned invalid runtime data"
                 ) from exc
-            if isinstance(runtime, Mapping):
-                snapshots.append(
-                    ScreenerRuntimeSnapshot(
-                        screenerId=screener_id,
-                        runtime=dict(runtime),
-                    )
+            if not isinstance(runtime, Mapping):
+                raise ScreenersServiceUnavailable(
+                    "Screeners service returned invalid runtime data"
                 )
-        return snapshots
+            summaries.append(
+                ScreenerSummaryItem(definition=definition, runtime=dict(runtime))
+            )
+        return summaries

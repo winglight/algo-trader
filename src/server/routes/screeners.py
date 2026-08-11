@@ -5,11 +5,16 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
 
 from ati_shared_sdk.shared.service_config import ServiceConfigResolver
 
 from src.server.license import require_screeners_admin_preview
-from src.server.screeners import ScreenersServiceClient, ScreenersServiceUnavailable
+from src.server.screeners import (
+    ScreenersServiceClient,
+    ScreenersServiceResponseError,
+    ScreenersServiceUnavailable,
+)
 from src.server.security import AuthenticatedUser, get_current_user
 
 router = APIRouter(tags=["screeners"])
@@ -96,6 +101,39 @@ async def _proxy(
         status_code=upstream.status_code,
         headers=response_headers,
     )
+
+
+async def _dashboard_summary(request: Request) -> Response:
+    """Return definitions and optional runtime state through one browser call."""
+
+    require_screeners_admin_preview(request)
+    try:
+        items = await screeners_client_for_app(request.app).summary_items()
+    except ScreenersServiceResponseError as exc:
+        return Response(
+            content=exc.content,
+            status_code=exc.status_code,
+            media_type=exc.content_type,
+        )
+    except ScreenersServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"code": "screeners_service_unavailable", "message": str(exc)},
+        ) from exc
+    return JSONResponse(
+        {"items": [item.model_dump(mode="json") for item in items]}
+    )
+
+
+@router.get(
+    "/screeners/summary",
+    summary="Load the platform-admin Screeners dashboard summary",
+)
+async def screeners_dashboard_summary(
+    request: Request,
+    _user: AuthenticatedUser = Depends(get_current_user),
+) -> Response:
+    return await _dashboard_summary(request)
 
 
 @router.api_route(

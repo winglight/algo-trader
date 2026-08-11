@@ -644,7 +644,7 @@ class ScreenersRepository(BaseRepository):
             """
             SELECT definition.screener_id, definition.name, definition.status,
                    definition.enabled, definition.updated_at, revision.revision,
-                   revision.definition_hash,
+                   definition.adapter_binding_json, revision.definition_hash,
                    revision.compiled_plan_hash
             FROM screeners_definitions definition
             INNER JOIN screeners_definition_revisions revision
@@ -653,7 +653,14 @@ class ScreenersRepository(BaseRepository):
             ORDER BY definition.updated_at DESC, definition.screener_id
             """
         )
-        return [dict(row) for row in rows]
+        payloads: list[dict[str, Any]] = []
+        for row in rows:
+            payload = dict(row)
+            payload["adapterBinding"] = _json_value(
+                payload.pop("adapter_binding_json")
+            )
+            payloads.append(payload)
+        return payloads
 
     async def update_definition(
         self,

@@ -12,7 +12,11 @@ from ati_shared_sdk.common.license_state import LOCAL_LICENSE_REDIS_STATE_KEY
 from src.server.config import AppSettings
 from src.server.routes import screeners as screeners_routes
 from src.server.routes import websocket as websocket_routes
-from src.server.screeners import ScreenerRuntimeSnapshot, ScreenersServiceClient
+from src.server.screeners import (
+    ScreenerRuntimeSnapshot,
+    ScreenerSummaryItem,
+    ScreenersServiceClient,
+)
 from src.server.security import (
     AuthenticatedUser,
     create_access_token,
@@ -39,6 +43,14 @@ class FakeScreenersClient:
             ScreenerRuntimeSnapshot(
                 screenerId="small-cap-hod",
                 runtime={"state": "RUNNING", "candidateCount": 4},
+            )
+        ]
+
+    async def summary_items(self):
+        return [
+            ScreenerSummaryItem(
+                definition={"id": "small-cap-hod", "name": "Small Cap HOD"},
+                runtime={"state": "RUNNING", "summary": {"candidateCount": 4}},
             )
         ]
 
@@ -131,6 +143,57 @@ def test_screeners_client_has_no_static_service_fallback() -> None:
         asyncio.run(client.request("GET", "/screeners/definitions"))
 
 
+def test_screeners_dashboard_summary_is_one_gated_browser_request() -> None:
+    app, fake = _app(enabled=True, admin=True, service=True, entitlement=True)
+    with TestClient(app) as client:
+        response = client.get("/screeners/summary")
+    assert response.status_code == 200
+    assert response.json() == {
+        "items": [
+            {
+                "definition": {"id": "small-cap-hod", "name": "Small Cap HOD"},
+                "runtime": {
+                    "state": "RUNNING",
+                    "summary": {"candidateCount": 4},
+                },
+            }
+        ]
+    }
+    assert fake.calls == []
+
+
+def test_screeners_client_summary_keeps_draft_without_runtime() -> None:
+    async def resolve() -> str:
+        return "http://screeners"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/screeners/definitions":
+            return httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {
+                            "screener_id": "draft-screener",
+                            "name": "Draft Screener",
+                            "adapterBinding": {"provider": "ib"},
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(404, json={"detail": {"code": "not_found"}})
+
+    client = ScreenersServiceClient(
+        base_url_resolver=resolve,
+        transport=httpx.MockTransport(handler),
+    )
+    import asyncio
+
+    items = asyncio.run(client.summary_items())
+    assert len(items) == 1
+    assert items[0].definition["id"] == "draft-screener"
+    assert items[0].runtime is None
+
+
 def test_screeners_runtime_channel_pattern_maps_to_stable_websocket_topic() -> None:
     targets = _resolve_event_targets(
         "screeners:runtime:small-cap-hod:events",
@@ -138,6 +201,15 @@ def test_screeners_runtime_channel_pattern_maps_to_stable_websocket_topic() -> N
         {"screeners:runtime:*:events": "screener.runtime.event"},
     )
     assert targets == ("screener.runtime.event",)
+
+
+def test_screeners_preview_channel_pattern_maps_to_stable_websocket_topic() -> None:
+    targets = _resolve_event_targets(
+        "screeners:preview:preview-1:events",
+        "screeners:preview:preview-1:events",
+        {"screeners:preview:*:events": "screener.preview.event"},
+    )
+    assert targets == ("screener.preview.event",)
 
 
 @pytest.mark.parametrize("license_state", ["revoked", "expired_hard"])
@@ -185,7 +257,13 @@ def test_screeners_websocket_subscription_uses_same_admin_gate(admin: bool) -> N
         with client.websocket_connect(f"/ws/events?token={token}") as websocket:
             assert websocket.receive_json()["type"] == "welcome"
             websocket.send_json(
-                {"action": "subscribe", "topics": ["screener.runtime.summary"]}
+                {
+                    "action": "subscribe",
+                    "topics": [
+                        "screener.runtime.summary",
+                        "screener.preview.event",
+                    ],
+                }
             )
             response = websocket.receive_json()
             if not admin:
@@ -195,7 +273,10 @@ def test_screeners_websocket_subscription_uses_same_admin_gate(admin: bool) -> N
                 assert response == {
                     "type": "ack",
                     "action": "subscribe",
-                    "topics": ["screener.runtime.summary"],
+                    "topics": [
+                        "screener.runtime.summary",
+                        "screener.preview.event",
+                    ],
                 }
                 snapshot = websocket.receive_json()
                 assert snapshot["event"] == "screener.runtime.summary"
