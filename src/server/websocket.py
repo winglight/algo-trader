@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from fnmatch import fnmatchcase
 import inspect
 import json
 import logging
@@ -557,7 +558,9 @@ async def forward_redis_events(
     listen_timeout: float = 1.0,
     channel_mappings: Mapping[str, Any] | None = None,
     event_store: JobEventStore | None = None,
-    event_hook: Callable[[str, Any], Awaitable[None] | None] | None = None,
+    event_hook: Callable[
+        [str, Any], Awaitable[bool | None] | bool | None
+    ] | None = None,
     heartbeat_interval: float = 30.0,
     max_reconnect_backoff: float = 30.0,
     status: RedisForwarderStatus | None = None,
@@ -708,15 +711,20 @@ async def forward_redis_events(
                         )
                         normalized_payload = _ensure_market_payload_normalized(target, payload)
                         LOGGER.debug("Redis payload for %s: %s", target, normalized_payload)
+                        should_broadcast = True
                         if event_hook is not None:
                             try:
                                 hook_result = event_hook(target, normalized_payload)
                                 if inspect.isawaitable(hook_result):
-                                    await hook_result
+                                    hook_result = await hook_result
+                                if hook_result is False:
+                                    should_broadcast = False
                             except Exception:
                                 LOGGER.exception(
                                     "Event hook failed while processing topic %s", target
                                 )
+                        if not should_broadcast:
+                            continue
                         await hub.broadcast(target, normalized_payload)
             else:
                 while stop_event is None or not stop_event.is_set():
@@ -774,15 +782,20 @@ async def forward_redis_events(
                         )
                         normalized_payload = _ensure_market_payload_normalized(target, payload)
                         LOGGER.debug("Redis payload for %s: %s", target, normalized_payload)
+                        should_broadcast = True
                         if event_hook is not None:
                             try:
                                 hook_result = event_hook(target, normalized_payload)
                                 if inspect.isawaitable(hook_result):
-                                    await hook_result
+                                    hook_result = await hook_result
+                                if hook_result is False:
+                                    should_broadcast = False
                             except Exception:
                                 LOGGER.exception(
                                     "Event hook failed while processing topic %s", target
                                 )
+                        if not should_broadcast:
+                            continue
                         await hub.broadcast(target, normalized_payload)
         except asyncio.CancelledError:
             raise
@@ -1190,6 +1203,23 @@ def _resolve_event_targets(
                     targets.append(f"{candidate}{symbol_suffix}")
                 else:
                     targets.append(candidate)
+            if targets:
+                return tuple(targets)
+        for pattern, mapping in channel_mappings.items():
+            if "*" not in pattern or not fnmatchcase(raw_event_type, pattern):
+                continue
+            candidates: Iterable[str]
+            if isinstance(mapping, str):
+                candidates = (mapping,)
+            elif isinstance(mapping, Iterable):
+                candidates = mapping
+            else:
+                continue
+            targets = [
+                item.strip()
+                for item in candidates
+                if isinstance(item, str) and item.strip()
+            ]
             if targets:
                 return tuple(targets)
     targets = [event_type]

@@ -114,6 +114,28 @@ def test_liveness_stays_up_and_readiness_names_missing_dependencies() -> None:
     )
 
 
+def test_admin_preview_rejects_direct_service_port_without_gateway_secret() -> None:
+    app = create_app(
+        settings=_settings(
+            admin_preview_enabled=True,
+            gateway_shared_secret="gateway-only-secret",
+        ),
+        resources=_resources(),
+    )
+
+    with TestClient(app) as client:
+        denied = client.get("/screeners/definitions")
+        allowed = client.get(
+            "/screeners/definitions",
+            headers={"X-Screeners-Gateway-Secret": "gateway-only-secret"},
+        )
+
+    assert denied.status_code == 403
+    assert denied.json()["detail"]["code"] == "screeners_gateway_required"
+    assert allowed.status_code == 503
+    assert allowed.json()["detail"]["code"] == "screeners_database_unavailable"
+
+
 def test_readiness_and_capabilities_are_stable_contracts() -> None:
     app = create_app(
         settings=_settings(retention_days=7),

@@ -73,6 +73,8 @@ class ScreenersSettings:
     runtime_reconnect_initial_seconds: float = 1.0
     runtime_reconnect_max_seconds: float = 30.0
     runtime_trace_payload_bytes: int = 16 * 1024
+    admin_preview_enabled: bool = False
+    gateway_shared_secret: str | None = None
 
 
 def _bool(value: str | None, default: bool) -> bool:
@@ -428,6 +430,13 @@ def load_screeners_settings(env: Mapping[str, object] | None = None) -> Screener
                     defaults.catalog_retry_delay_seconds,
                 )
             ),
+        ),
+        admin_preview_enabled=_bool(
+            values.get("SCREENERS_ADMIN_PREVIEW_ENABLED"),
+            defaults.admin_preview_enabled,
+        ),
+        gateway_shared_secret=_optional(
+            values.get("SCREENERS_GATEWAY_SHARED_SECRET")
         ),
     )
 

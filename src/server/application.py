@@ -1339,9 +1339,16 @@ def create_app(
             app.state.strategy_market_data_snapshot = None
             app.state.redis_forwarder_status = redis_forward_status
 
-            async def _handle_forwarded_event(topic: str, payload: Any) -> None:
+            async def _handle_forwarded_event(
+                topic: str, payload: Any
+            ) -> bool | None:
                 if not isinstance(topic, str):
                     return
+                if topic in {"screener.runtime.summary", "screener.runtime.event"}:
+                    from src.server.license import screeners_admin_preview_allowed
+
+                    if not screeners_admin_preview_allowed(app):
+                        return False
                 parsed = parse_market_topic(topic)
                 if parsed is not None and parsed.base == "strategy.market_data":
                     app.state.strategy_market_data_snapshot = copy.deepcopy(payload)

@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from src.server.license import get_license_manager
+from src.server.license import get_license_manager, screeners_admin_preview_allowed
 from src.server.security import AuthenticatedUser, get_current_user
 
 router = APIRouter(tags=["license"])
@@ -99,8 +99,15 @@ def _require_admin(user: AuthenticatedUser) -> None:
 def _snapshot_payload(request: Request) -> dict[str, Any]:
     manager = get_license_manager(request)
     snapshot = manager.snapshot()
+    screeners_enabled = screeners_admin_preview_allowed(request.app)
     return {
         **snapshot,
+        "features": {
+            "screeners": {
+                "enabled": screeners_enabled,
+                "visible": screeners_enabled,
+            }
+        },
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
