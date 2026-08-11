@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+# ruff: noqa: E701, E702 - compact test doubles predate the Screener additions.
+
 import asyncio
 
 import pytest
@@ -566,6 +568,52 @@ async def test_market_data_degraded_is_accepted_only_when_idle_and_core_dependen
     control._get = active_degraded  # type: ignore[method-assign]
     blockers = await control._health_blockers("market-data")
     assert [item.code for item in blockers] == ["broker_switch_preflight_unavailable"]
+
+
+@pytest.mark.asyncio
+async def test_current_preflight_rejects_active_screener_streams() -> None:
+    control = HttpBrokerSwitchControl(
+        broker_runner_url="http://runner",
+        watchdog_url="http://watchdog",
+        service_urls={service: f"http://{service}" for service in (
+            "orders", "strategy", "strategy-spec", "risk"
+        )},
+    )
+
+    async def fake_get(url: str, **_kwargs):
+        if url.endswith("/readyz"):
+            return {"status": "ready"}
+        if url.endswith("/broker/manifest"):
+            return {"adapter_id": "ibkr_paper"}
+        if url.endswith("/broker/orders/open"):
+            return []
+        if url.endswith("/broker/streams/status"):
+            return {
+                "adapter_change_allowed": False,
+                "blocker": {
+                    "code": "broker_switch_screener_running",
+                    "message": "Active Screener subscriptions must be stopped",
+                    "details": {"count": 2},
+                },
+            }
+        raise AssertionError(url)
+
+    async def no_blockers():
+        return []
+
+    async def healthy(_service: str):
+        return []
+
+    control._get = fake_get  # type: ignore[method-assign]
+    control._orders_blockers = no_blockers  # type: ignore[method-assign]
+    control._strategy_blockers = no_blockers  # type: ignore[method-assign]
+    control._deployment_blockers = no_blockers  # type: ignore[method-assign]
+    control._health_blockers = healthy  # type: ignore[method-assign]
+
+    blockers = await control.current_preflight("ibkr_paper")
+
+    assert [item.code for item in blockers] == ["broker_switch_screener_running"]
+    assert blockers[0].details == {"count": 2}
 
 
 @pytest.mark.asyncio

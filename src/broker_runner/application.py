@@ -6,11 +6,12 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager, suppress
-from typing import Any, Callable, Mapping
+from datetime import datetime
+from typing import Any, Awaitable, Callable, Mapping
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import ValidationError
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError
 from algo_trader_broker_sdk import BrokerError as SDKBrokerError
 
 from ati_shared_sdk.app_logging.environment import build_logging_config
@@ -24,8 +25,10 @@ from src.broker_runner.stream_manager import BrokerStreamManager
 from src.broker_runner.reconciliation_store import RedisBrokerReconciliationStore
 from ati_shared_sdk.common.broker.dto import (
     AccountSummaryItem,
+    BrokerHistoricalNewsRequest,
     FutureOrderRequest,
     OptionOrderRequest,
+    ScreenerDiscoveryRequest,
     StockOrderRequest,
     dataclass_from_payload,
     dataclass_to_payload,
@@ -59,6 +62,101 @@ from src.server.docs_ui import configure_redoc_docs
 from src.server.middleware import RequestIdMiddleware
 
 LOGGER = logging.getLogger(__name__)
+
+
+async def _start_adapter_with_recovery(
+    adapter: Any,
+    *,
+    initial_delay: float = 1.0,
+    max_delay: float = 30.0,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> None:
+    """Retry transient adapter startup failures without hiding diagnostics."""
+
+    delay = max(0.01, float(initial_delay))
+    attempt = 0
+    while True:
+        try:
+            await adapter.start()
+            return
+        except asyncio.CancelledError:
+            raise
+        except (BrokerConnectionError, IBConnectionError) as exc:
+            attempt += 1
+            LOGGER.warning(
+                "Broker adapter startup failed transiently; retrying",
+                extra={
+                    "event": "broker.adapter.startup_retry",
+                    "broker.adapter_id": str(
+                        getattr(adapter, "adapter_id", "unknown")
+                    ),
+                    "broker.error_code": str(
+                        getattr(exc, "code", "broker_connection_error")
+                    ),
+                    "broker.error_type": type(exc).__name__,
+                    "broker.retry_attempt": attempt,
+                    "broker.retry_delay_seconds": delay,
+                },
+                exc_info=True,
+            )
+            await sleep(delay)
+            delay = min(max(delay * 2.0, delay), max_delay)
+
+
+class _ScreenerDiscoveryBody(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    source_key: str = Field(validation_alias=AliasChoices("source_key", "sourceKey"))
+    instrument: str
+    location_code: str = Field(validation_alias=AliasChoices("location_code", "locationCode"))
+    max_rows: int = Field(
+        default=50,
+        ge=1,
+        le=500,
+        validation_alias=AliasChoices("max_rows", "maxRows"),
+    )
+    parameters: dict[str, Any] = Field(default_factory=dict)
+
+
+class _ScannerStreamBody(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    owner_id: str = Field(validation_alias=AliasChoices("owner_id", "ownerId"))
+    heartbeat_timeout_seconds: float = Field(
+        default=90.0,
+        gt=0,
+        le=3600,
+        validation_alias=AliasChoices(
+            "heartbeat_timeout_seconds",
+            "heartbeatTimeoutSeconds",
+        ),
+    )
+    request: _ScreenerDiscoveryBody
+
+
+class _StreamHeartbeatBody(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    owner_id: str = Field(validation_alias=AliasChoices("owner_id", "ownerId"))
+
+
+class _HistoricalNewsBody(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    contract_id: int = Field(validation_alias=AliasChoices("contract_id", "contractId"))
+    provider_codes: list[str] = Field(
+        validation_alias=AliasChoices("provider_codes", "providerCodes")
+    )
+    start_at: datetime = Field(validation_alias=AliasChoices("start_at", "startAt"))
+    end_at: datetime = Field(validation_alias=AliasChoices("end_at", "endAt"))
+    limit: int = Field(default=100, ge=1, le=1000)
+
+
+class _FundamentalReportBody(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    contract: dict[str, Any]
+    report_type: str = Field(validation_alias=AliasChoices("report_type", "reportType"))
 
 
 def _execution_mode_from_manifest(manifest: Mapping[str, Any]) -> str | None:
@@ -344,7 +442,8 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         # Keep the HTTP service alive so health checks and callers can receive
         # an explicit connection error instead of a restart loop or 500.
         adapter_start_task = asyncio.create_task(
-            active_adapter.start(), name="broker-runner.adapter-start"
+            _start_adapter_with_recovery(active_adapter),
+            name="broker-runner.adapter-start",
         )
         app.state.adapter_start_task = adapter_start_task
 
@@ -404,6 +503,13 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         if isinstance(exc, BrokerConnectionError):
             status_code = 503
         elif isinstance(exc, BrokerCapabilityError):
+            status_code = 409
+        elif exc.code in {
+            "broker_market_data_error",
+            "screener_market_data_competing_session",
+        }:
+            status_code = 503
+        elif exc.code.startswith("screener_"):
             status_code = 409
         else:
             status_code = 400
@@ -493,6 +599,25 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             "registry_mode": settings.profile_registry_enabled,
             "active_profile_id": active_profile_id,
             "profiles": profile_views,
+        }
+
+    @app.get("/broker/streams/status")
+    async def stream_status() -> dict[str, Any]:
+        counts = _stream_manager(app).active_stream_counts()
+        scanner_count = int(counts.get("scanner_snapshot") or 0)
+        return {
+            "active_stream_count": _stream_manager(app).active_stream_count,
+            "stream_counts": counts,
+            "adapter_change_allowed": scanner_count == 0,
+            "blocker": (
+                None
+                if scanner_count == 0
+                else {
+                    "code": "broker_switch_screener_running",
+                    "message": "Active Screener subscriptions must be stopped before changing broker adapter",
+                    "details": {"count": scanner_count},
+                }
+            ),
         }
 
     @app.post("/broker/profiles/{profile_id}/validate")
@@ -995,6 +1120,73 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             stream_seconds=payload.get("stream_seconds"),
         )
 
+    @app.post("/broker/streams/scanner")
+    async def scanner_stream(payload: _ScannerStreamBody) -> dict[str, Any]:
+        active = _active_adapter()
+        _require_screener_capability(active, "stream_scanner_data")
+        request = _screener_discovery_request(payload.request.model_dump())
+        owner_id = payload.owner_id.strip()
+        if not owner_id:
+            raise BrokerContractError("scanner stream requires owner_id")
+        heartbeat_timeout = payload.heartbeat_timeout_seconds
+
+        async def stream_factory() -> Any:
+            stream = active.stream_scanner_data(request)
+            return await stream if asyncio.iscoroutine(stream) else stream
+
+        stream = await stream_factory()
+        handle = await _stream_manager(app).start_stream(
+            "scanner_snapshot",
+            stream,
+            req_id=getattr(stream, "req_id", None),
+            retry_factory=stream_factory,
+            owner_id=owner_id,
+            heartbeat_timeout_seconds=heartbeat_timeout,
+            require_owner_activation=True,
+        )
+        return dataclass_to_payload(handle)
+
+    @app.post("/broker/streams/{stream_id}/heartbeat")
+    async def stream_heartbeat(stream_id: str, payload: _StreamHeartbeatBody) -> dict[str, Any]:
+        owner_id = payload.owner_id.strip()
+        accepted = _stream_manager(app).heartbeat(stream_id, owner_id)
+        if not accepted:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "broker_stream_owner_not_found", "message": "Stream owner was not found"},
+            )
+        return {"accepted": True, "stream_id": stream_id}
+
+    @app.get("/broker/news/providers")
+    async def news_providers() -> dict[str, Any]:
+        active = _active_adapter()
+        _require_screener_capability(active, "request_news_providers")
+        return {"items": dataclass_to_payload(await active.request_news_providers())}
+
+    @app.post("/broker/news/historical")
+    async def historical_news(payload: _HistoricalNewsBody) -> dict[str, Any]:
+        active = _active_adapter()
+        _require_screener_capability(active, "request_historical_news")
+        request = BrokerHistoricalNewsRequest(
+            contract_id=payload.contract_id,
+            provider_codes=tuple(payload.provider_codes),
+            start_at=payload.start_at,
+            end_at=payload.end_at,
+            limit=payload.limit,
+        )
+        return {"items": dataclass_to_payload(await active.request_historical_news(request))}
+
+    @app.post("/broker/fundamentals/report")
+    async def fundamental_report(payload: _FundamentalReportBody) -> dict[str, Any]:
+        active = _active_adapter()
+        _require_screener_capability(active, "request_fundamental_report")
+        return dataclass_to_payload(
+            await active.request_fundamental_report(
+                payload.contract,
+                report_type=payload.report_type,
+            )
+        )
+
     @app.post("/broker/market/snapshot")
     async def market_snapshot(payload: Mapping[str, Any]) -> dict[str, Any]:
         return await _active_adapter().request_market_snapshot(
@@ -1093,6 +1285,31 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         return {"stopped": stopped}
 
     return app
+
+
+def _require_screener_capability(adapter: Any, method_name: str) -> None:
+    capabilities = adapter.capabilities()
+    if not bool(getattr(capabilities, "supports_screener", False)) or not callable(
+        getattr(adapter, method_name, None)
+    ):
+        raise BrokerCapabilityError(
+            "The active broker adapter does not support Screeners",
+            code="screener_not_supported",
+            details={"adapterId": str(getattr(adapter, "adapter_id", "") or "")},
+        )
+
+
+def _screener_discovery_request(payload: Any) -> ScreenerDiscoveryRequest:
+    if not isinstance(payload, Mapping):
+        raise BrokerContractError("scanner stream request must be an object")
+    parameters = payload.get("parameters")
+    return ScreenerDiscoveryRequest(
+        source_key=str(payload.get("source_key") or payload.get("sourceKey") or ""),
+        instrument=str(payload.get("instrument") or ""),
+        location_code=str(payload.get("location_code") or payload.get("locationCode") or ""),
+        max_rows=int(payload.get("max_rows") or payload.get("maxRows") or 50),
+        parameters=(parameters if isinstance(parameters, Mapping) else {}),
+    )
 
 
 def _stream_manager(app: FastAPI) -> BrokerStreamManager:

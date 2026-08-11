@@ -6,7 +6,7 @@ from dataclasses import asdict, fields, is_dataclass
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
-from .dto import TradeUpdate
+from .dto import ScreenerSnapshot, ScreenerSymbolRow, TradeUpdate
 
 
 def dataclass_to_payload(value: Any) -> Any:
@@ -65,3 +65,20 @@ def trade_update_from_payload(payload: Mapping[str, Any]) -> TradeUpdate:
         data["event_time"] = parse_datetime(data["event_time"])
     return TradeUpdate(**{key: data.get(key) for key in TradeUpdate.__dataclass_fields__})
 
+
+def screener_snapshot_from_payload(payload: Mapping[str, Any]) -> ScreenerSnapshot:
+    received_at = parse_datetime(payload.get("received_at"))
+    if received_at is None:
+        raise ValueError("screener snapshot received_at is invalid")
+    rows = tuple(
+        dataclass_from_payload(ScreenerSymbolRow, item)
+        for item in payload.get("rows", ())
+        if isinstance(item, Mapping)
+    )
+    return ScreenerSnapshot(
+        source_key=str(payload.get("source_key") or ""),
+        rows=rows,
+        received_at=received_at,
+        replace=bool(payload.get("replace", True)),
+        native_request_id=payload.get("native_request_id"),
+    )

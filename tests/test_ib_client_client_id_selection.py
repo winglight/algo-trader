@@ -396,7 +396,10 @@ async def test_stream_real_time_price_raises_on_competing_live_session_error() -
         None,
     )
 
-    with pytest.raises(IBMarketDataError, match="Real-time market data request rejected by IB"):
+    with pytest.raises(IBMarketDataError, match="Real-time market data request rejected by IB") as error:
         await next_task
+
+    assert error.value.code == "screener_market_data_competing_session"
+    assert error.value.details["nativeCode"] == 10197
 
     await stream.aclose()

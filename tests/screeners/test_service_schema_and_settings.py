@@ -1,0 +1,82 @@
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from scripts.env.generate_screeners_env import generate_screeners_env
+from src.screeners.repository import SCREENERS_SCHEMA_TABLES
+from src.screeners.settings import load_screeners_settings
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_screeners_schema_declares_every_required_table_once() -> None:
+    schema = (ROOT / "data" / "algo_trader.sql").read_text(encoding="utf-8")
+    declared = re.findall(
+        r"CREATE TABLE IF NOT EXISTS (screeners_[a-z0-9_]+)\s*\(", schema
+    )
+    assert set(declared) == SCREENERS_SCHEMA_TABLES
+    assert len(declared) == len(SCREENERS_SCHEMA_TABLES)
+    assert "FULLTEXT KEY idx_screeners_catalog_items_search" in schema
+    assert "last_checked_at DATETIME NOT NULL" in schema
+    assert "operators_json JSON NULL" in schema
+    assert "enum_values_json JSON NULL" in schema
+    assert "uq_screeners_actions_idempotency" in schema
+    assert "uq_screeners_runtime_definition" in schema
+
+
+def test_settings_apply_bounds_and_service_contract() -> None:
+    settings = load_screeners_settings(
+        {
+            "SCREENERS_PORT": "9123",
+            "SCREENERS_RETENTION_DAYS": "0",
+            "SCREENERS_RETENTION_CLEANUP_INTERVAL_SECONDS": "3",
+            "SCREENERS_SERVICE_REGISTRY_HEARTBEAT": "0",
+            "SCREENERS_SERVICE_REGISTRY_ENABLED": "false",
+            "SCREENERS_REDIS_URL": '""',
+            "REDIS_URL": "redis://redis:6379/0",
+            "SCREENERS_BROKER_RUNNER_SERVICE_URL": "http://runner:8115",
+        }
+    )
+    assert settings.port == 9123
+    assert settings.retention_days == 1
+    assert settings.retention_cleanup_interval_seconds == 60.0
+    assert settings.service_registry_heartbeat == 1.0
+    assert settings.service_registry_enabled is False
+    assert settings.redis_url == "redis://redis:6379/0"
+    assert settings.broker_runner_service_url == "http://runner:8115"
+
+
+def test_environment_generator_produces_private_service_config(tmp_path: Path) -> None:
+    output = tmp_path / "screeners_service.env"
+    generate_screeners_env(output)
+    content = output.read_text(encoding="utf-8")
+    assert "SCREENERS_PORT=8116" in content
+    assert "SCREENERS_SERVICE_REGISTRY_NAME=screeners" in content
+    assert "SCREENERS_RETENTION_DAYS=7" in content
+    assert "LOG_RETENTION_DAYS=7" in content
+
+
+def test_public_compose_and_public_watchdog_do_not_include_screeners() -> None:
+    public_files = (
+        ROOT / "docker" / "docker-compose.ghcr.yml",
+        ROOT / "config" / "service_watchdog_public.env.example",
+        ROOT / "config" / "service_watchdog_ghcr.env.example",
+    )
+    for path in public_files:
+        assert "screeners" not in path.read_text(encoding="utf-8").lower(), path
+
+
+def test_private_runtime_wires_screeners_into_launcher_compose_and_watchdog() -> None:
+    launcher = (ROOT / "scripts" / "run" / "backend.sh").read_text(encoding="utf-8")
+    compose = (ROOT / "docker" / "docker-compose.yml").read_text(encoding="utf-8")
+    watchdog = (ROOT / "config" / "service_watchdog.env.example").read_text(
+        encoding="utf-8"
+    )
+    assert 'screeners) echo "src.screeners.application:create_app"' in launcher
+    assert 'screeners) echo 8116' in launcher
+    assert 'logs/screeners_service/screeners_service.log' in launcher
+    assert "screeners-service:" in compose
+    assert "docker/Dockerfile.screeners" in compose
+    assert "screeners|http://screeners-service:8116/healthz" in watchdog

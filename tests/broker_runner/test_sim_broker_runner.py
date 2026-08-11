@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from src.broker_adapters.sim import create_adapter
-from src.broker_runner.application import create_app
+from src.broker_runner.application import _start_adapter_with_recovery, create_app
 from ati_shared_sdk.common.broker.dto import FutureOrderRequest
 from ati_shared_sdk.common.broker.client import BrokerRunnerClient
 from ati_shared_sdk.common.broker.errors import BrokerCapabilityError, BrokerConnectionError
@@ -35,6 +35,47 @@ class _RecordingGetBrokerRunnerClient(BrokerRunnerClient):
     async def _get(self, path, *, params=None):
         self.gets.append((path, dict(params or {})))
         return None
+
+
+@pytest.mark.asyncio
+async def test_transient_adapter_startup_failure_recovers_with_backoff(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class Adapter:
+        adapter_id = "ccxt_crypto"
+
+        def __init__(self) -> None:
+            self.attempts = 0
+
+        async def start(self) -> None:
+            self.attempts += 1
+            if self.attempts < 3:
+                raise BrokerConnectionError(
+                    "OKX Demo service temporarily unavailable",
+                    details={"nativeCode": 50001},
+                )
+
+    adapter = Adapter()
+    delays: list[float] = []
+
+    async def record_sleep(delay: float) -> None:
+        delays.append(delay)
+
+    await _start_adapter_with_recovery(
+        adapter,
+        initial_delay=0.01,
+        max_delay=0.02,
+        sleep=record_sleep,
+    )
+
+    assert adapter.attempts == 3
+    assert delays == [0.01, 0.02]
+    retries = [
+        record
+        for record in caplog.records
+        if getattr(record, "event", None) == "broker.adapter.startup_retry"
+    ]
+    assert len(retries) == 2
 
 
 def test_broker_runner_sim_capabilities_exclude_dom() -> None:
@@ -67,6 +108,55 @@ def test_broker_runner_dom_returns_explicit_capability_error() -> None:
 
     assert response.status_code == 409
     assert response.json()["code"] == "dom_not_supported"
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "payload"),
+    [
+        (
+            "post",
+            "/broker/streams/scanner",
+            {
+                "ownerId": "screeners:test",
+                "request": {
+                    "sourceKey": "TOP_PERC_GAIN",
+                    "instrument": "STK",
+                    "locationCode": "STK.US.MAJOR",
+                },
+            },
+        ),
+        ("get", "/broker/news/providers", None),
+    ],
+)
+def test_non_screener_adapter_returns_stable_not_supported(
+    method: str,
+    path: str,
+    payload: dict | None,
+) -> None:
+    with TestClient(create_app()) as client:
+        response = getattr(client, method)(path, json=payload) if payload is not None else getattr(client, method)(path)
+
+    assert response.status_code == 409
+    assert response.json()["code"] == "screener_not_supported"
+
+
+def test_runner_openapi_exposes_screener_stream_and_content_queries() -> None:
+    with TestClient(create_app()) as client:
+        document = client.get("/openapi.json").json()
+        paths = document["paths"]
+
+    assert {
+        "/broker/streams/scanner",
+        "/broker/streams/{stream_id}/heartbeat",
+        "/broker/news/providers",
+        "/broker/news/historical",
+        "/broker/fundamentals/report",
+    } <= set(paths)
+    scanner_schema = paths["/broker/streams/scanner"]["post"]["requestBody"]["content"][
+        "application/json"
+    ]["schema"]
+    assert scanner_schema["$ref"].endswith("_ScannerStreamBody")
+    assert "_ScreenerDiscoveryBody" in document["components"]["schemas"]
 
 
 def test_client_preserves_dom_capability_error_code() -> None:
@@ -276,6 +366,37 @@ def test_ib_historical_bar_failures_are_service_unavailable(
 
     assert response.status_code == 503
     assert response.json() == {"code": code, "message": str(error), "details": {}}
+
+
+def test_realtime_stream_broker_rejection_is_service_unavailable_not_500(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    error = IBMarketDataError(
+        "No market data during competing live session",
+        code="screener_market_data_competing_session",
+        details={"nativeCode": 10197, "operation": "realtime_price"},
+    )
+
+    async def raise_market_data_error(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(
+        "src.broker_adapters.sim.adapter.SimBrokerAdapter.stream_real_time_price",
+        raise_market_data_error,
+    )
+
+    with TestClient(create_app()) as client:
+        response = client.post(
+            "/broker/streams/realtime-price",
+            json={"contract": {"symbol": "AAPL"}},
+        )
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "code": "screener_market_data_competing_session",
+        "message": str(error),
+        "details": {"nativeCode": 10197, "operation": "realtime_price"},
+    }
 
 
 def test_sim_market_order_fills_and_creates_position() -> None:

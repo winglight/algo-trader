@@ -15,6 +15,7 @@ def test_legacy_profile_api_projects_only_active_manifest() -> None:
     with TestClient(create_app(settings)) as client:
         response = client.get("/broker/profiles")
         validation = client.post("/broker/profiles/sim/validate")
+        streams = client.get("/broker/streams/status")
 
     assert response.status_code == 200
     payload = response.json()
@@ -24,6 +25,13 @@ def test_legacy_profile_api_projects_only_active_manifest() -> None:
     assert "entrypoint" not in payload["profiles"][0]
     assert "native" not in payload["profiles"][0]["capabilities"]
     assert validation.status_code == 409
+    assert streams.status_code == 200
+    assert streams.json() == {
+        "active_stream_count": 0,
+        "stream_counts": {},
+        "adapter_change_allowed": True,
+        "blocker": None,
+    }
 
 
 def test_registry_profile_api_keeps_single_active_adapter(monkeypatch) -> None:

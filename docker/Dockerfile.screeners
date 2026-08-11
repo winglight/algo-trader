@@ -1,0 +1,30 @@
+ARG BASE_IMAGE=ghcr.io/winglight/algo-trader/algo-trader-base:latest
+FROM ${BASE_IMAGE}
+
+WORKDIR /app
+
+COPY --from=ati_shared_sdk . ./packages/ati-shared-sdk
+COPY packages/broker-sdk ./packages/broker-sdk
+RUN python -m pip install --no-cache-dir --no-deps ./packages/broker-sdk
+
+COPY src/__init__.py ./src/__init__.py
+COPY src/screeners ./src/screeners
+COPY src/server ./src/server
+
+RUN mkdir -p ./config
+COPY .env.example ./.env.example
+COPY config/screeners_service.env.example ./config/screeners_service.env.example
+
+COPY docker/start_managed_service.sh ./docker/start_managed_service.sh
+COPY docker/start_screeners_service.sh ./docker/start_screeners_service.sh
+COPY docker/replace_localhost.sh ./docker/replace_localhost.sh
+COPY scripts/env/_env_shared.py ./scripts/env/_env_shared.py
+COPY scripts/env/generate_screeners_env.py ./scripts/env/generate_screeners_env.py
+RUN chmod +x ./docker/start_managed_service.sh ./docker/start_screeners_service.sh ./docker/replace_localhost.sh
+
+ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app/packages/broker-sdk/src:/app:/app/src \
+    LOG_DIR=/app/logs
+
+EXPOSE 8116
+
+CMD ["/bin/sh", "./docker/start_screeners_service.sh"]

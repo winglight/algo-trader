@@ -1,0 +1,1379 @@
+"""Live Screener session orchestration over Broker Runner REST and Redis only."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import suppress
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Protocol
+
+from algo_trader_broker_sdk.dto import (
+    HistoricalBar,
+    RealTimePrice,
+    ScreenerDiscoveryRequest,
+    ScreenerSnapshot,
+    ScreenerSymbolRow,
+)
+from ati_shared_sdk.common.broker.dto import BrokerHistoricalNewsRequest
+from ati_shared_sdk.common.workflow_runtime import (
+    FormulaSessionContext,
+    evaluate_formula_features,
+)
+
+from .broker_runner_client import ScreenersBrokerRunnerClient
+from .compiler import CompiledScreenerPlan, ScreenerDefinition
+from .repository import ScreenersRepository
+from .runtime import (
+    CandidateMembership,
+    EvaluationStatus,
+    HighOfDayDetector,
+    RuntimeCandidate,
+    ScreenerRuntimeState,
+    SessionWindow,
+    evaluate_filters,
+)
+from .runtime_resources import AsyncSingleFlightCache, ReferenceCountedStreamPool
+from .settings import ScreenersSettings
+
+
+LOGGER = logging.getLogger(__name__)
+
+
+class RuntimeRedis(Protocol):
+    async def publish(self, channel: str, message: str) -> Any: ...
+
+
+Clock = Callable[[], datetime]
+DefinitionLoader = Callable[
+    [str], Awaitable[tuple[ScreenerDefinition, CompiledScreenerPlan]]
+]
+
+
+@dataclass(slots=True, frozen=True)
+class RuntimeControlResult:
+    screenerId: str
+    state: str
+    enabled: bool
+    eventChannel: str
+    summaryChannel: str = "screeners:runtime:summaries"
+
+
+@dataclass(slots=True)
+class _DiscoveryMessage:
+    kind: str
+    source_id: str
+    snapshot: ScreenerSnapshot | None = None
+    error: BaseException | None = None
+    attempt: int = 0
+
+
+@dataclass(slots=True)
+class _Worker:
+    coordinator: "RuntimeCoordinator"
+    definition: ScreenerDefinition
+    plan: CompiledScreenerPlan
+    state: ScreenerRuntimeState = ScreenerRuntimeState.PREPARING
+    task: asyncio.Task[None] | None = None
+    stop_requested: asyncio.Event = field(default_factory=asyncio.Event)
+    pause_requested: asyncio.Event = field(default_factory=asyncio.Event)
+    pause_applied: asyncio.Event = field(default_factory=asyncio.Event)
+    resume_requested: asyncio.Event = field(default_factory=asyncio.Event)
+    resume_applied: asyncio.Event = field(default_factory=asyncio.Event)
+    explicit_stop: bool = False
+    current_session: date | None = None
+    run_id: str | None = None
+    membership: CandidateMembership | None = None
+    detector: HighOfDayDetector | None = None
+    discovery_tasks: dict[str, asyncio.Task[None]] = field(default_factory=dict)
+    candidate_tasks: dict[str, asyncio.Task[None]] = field(default_factory=dict)
+    candidate_contracts: dict[str, dict[str, Any]] = field(default_factory=dict)
+    history_cache: AsyncSingleFlightCache[str, list[HistoricalBar]] | None = None
+    price_pool: ReferenceCountedStreamPool[str, RealTimePrice] | None = None
+    event_count: int = 0
+    error_count: int = 0
+    last_event: dict[str, Any] | None = None
+    last_summary_hash: str | None = None
+    last_adapter_check: datetime | None = None
+
+    @property
+    def repository(self) -> ScreenersRepository:
+        return self.coordinator.repository
+
+    @property
+    def broker(self) -> ScreenersBrokerRunnerClient:
+        return self.coordinator.broker_runner
+
+    @property
+    def settings(self) -> ScreenersSettings:
+        return self.coordinator.settings
+
+    def now(self) -> datetime:
+        value = self.coordinator.clock()
+        return value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+    async def run(self) -> None:
+        window = SessionWindow.from_definition(
+            timezone_name=self.definition.runtime.timezone,
+            session_start=self.definition.runtime.sessionStart,
+            session_end=self.definition.runtime.sessionEnd,
+        )
+        try:
+            while not self.stop_requested.is_set():
+                if self.pause_requested.is_set():
+                    await self._close_session(status="CANCELLED")
+                    await self._transition(
+                        ScreenerRuntimeState.PAUSED,
+                        summary={**self._summary(), "reason": "manual_pause"},
+                    )
+                    self.pause_applied.set()
+                    await self._wait_until_resumed_or_stopped()
+                    continue
+
+                if not await self._adapter_matches_binding():
+                    await self._close_session(status="FAILED")
+                    await self._transition(
+                        ScreenerRuntimeState.ADAPTER_UNAVAILABLE,
+                        summary={
+                            **self._summary(),
+                            "reason": "adapter_binding_unavailable",
+                            "bindingAdapterId": self.definition.adapterBinding.adapterId,
+                        },
+                    )
+                    await self._sleep_or_stop(
+                        self.settings.runtime_adapter_check_interval_seconds
+                    )
+                    continue
+
+                session_date = window.session_date(self.now())
+                if session_date is None:
+                    await self._close_session(status="COMPLETED")
+                    await self._transition(
+                        ScreenerRuntimeState.PAUSED,
+                        summary={**self._summary(), "reason": "outside_session"},
+                    )
+                    await self._sleep_or_stop(
+                        self.settings.runtime_session_check_interval_seconds
+                    )
+                    continue
+
+                if self.current_session != session_date:
+                    await self._open_session(session_date)
+                await self._run_session_tick(window)
+        except asyncio.CancelledError:
+            await self._close_session(status=None)
+            if not self.explicit_stop:
+                with suppress(Exception):
+                    await self._transition(
+                        ScreenerRuntimeState.RECOVERING,
+                        summary={**self._summary(), "reason": "service_shutdown"},
+                    )
+            raise
+        except Exception as exc:  # runtime must persist a terminal failure
+            LOGGER.exception(
+                "Screener runtime worker failed",
+                extra={"screener_id": self.definition.id},
+            )
+            self.error_count += 1
+            await self._close_session(status="FAILED")
+            with suppress(Exception):
+                await self._transition(
+                    ScreenerRuntimeState.ERROR,
+                    summary={
+                        **self._summary(),
+                        "error": _error_payload(exc),
+                        "reason": "runtime_failed",
+                    },
+                )
+            await self._publish(
+                "screener.runtime.failed", {"error": _error_payload(exc)}
+            )
+        finally:
+            if self.explicit_stop:
+                await self._close_session(status="CANCELLED")
+                with suppress(Exception):
+                    await self._transition(
+                        ScreenerRuntimeState.STOPPED,
+                        enabled=False,
+                        summary={**self._summary(), "reason": "manual_stop"},
+                    )
+
+    async def _open_session(self, session_date: date) -> None:
+        previous_session = self.current_session
+        await self._close_session(status="COMPLETED")
+        if previous_session != session_date:
+            self.event_count = 0
+            self.error_count = 0
+            self.last_event = None
+            self.last_summary_hash = None
+        self.current_session = session_date
+        run = await self.repository.create_session_run(
+            self.definition.id,
+            revision=self.definition.revision,
+            session_date=session_date,
+        )
+        self.run_id = str(run["run_id"])
+        self.membership = CandidateMembership(
+            tuple(source.id for source in self.definition.discoverySources),
+            ttl_seconds=self.definition.runtime.candidateTtlSeconds,
+        )
+        self.detector = HighOfDayDetector(
+            definition_id=self.definition.id,
+            session_id=session_date.isoformat(),
+            min_break_pct=self.definition.detector.minBreakPct,
+            cooldown_seconds=self.definition.detector.cooldownSeconds,
+        )
+        self.history_cache = AsyncSingleFlightCache(
+            max_concurrency=self.settings.runtime_history_concurrency
+        )
+
+        async def price_factory(contract_key: str) -> AsyncIterator[RealTimePrice]:
+            contract = self.candidate_contracts.get(contract_key)
+            if contract is None:
+                raise RuntimeError("screener_runtime_contract_unavailable")
+            return await self.broker.stream_realtime_price(contract)
+
+        self.price_pool = ReferenceCountedStreamPool(
+            factory=price_factory,
+            detach_delay_seconds=self.settings.runtime_detach_delay_seconds,
+        )
+        queue = self.coordinator.discovery_queue(self.definition.id)
+        for source in self.definition.discoverySources:
+            self.discovery_tasks[source.id] = asyncio.create_task(
+                self._read_discovery(source.id, queue),
+                name=f"screener-discovery:{self.definition.id}:{source.id}",
+            )
+        await self._transition(
+            ScreenerRuntimeState.RUNNING,
+            summary=self._summary(),
+            stream_handles={
+                "discovery": sorted(self.discovery_tasks),
+                "market": [],
+            },
+        )
+        await self._publish(
+            "screener.runtime.session.started",
+            {"sessionDate": session_date.isoformat(), "runId": self.run_id},
+        )
+
+    async def _run_session_tick(self, window: SessionWindow) -> None:
+        queue = self.coordinator.discovery_queue(self.definition.id)
+        try:
+            message = await asyncio.wait_for(
+                queue.get(), timeout=self.settings.runtime_heartbeat_interval_seconds
+            )
+        except asyncio.TimeoutError:
+            message = None
+        if message is not None:
+            await self._handle_discovery_message(message)
+        await self._expire_candidates()
+        now = self.now()
+        if not window.is_active(now):
+            await self._close_session(status="COMPLETED")
+            return
+        if (
+            self.last_adapter_check is None
+            or (now - self.last_adapter_check).total_seconds()
+            >= self.settings.runtime_adapter_check_interval_seconds
+        ):
+            self.last_adapter_check = now
+            if not await self._adapter_matches_binding():
+                await self._close_session(status="FAILED")
+                await self._transition(
+                    ScreenerRuntimeState.ADAPTER_UNAVAILABLE,
+                    summary={**self._summary(), "reason": "active_adapter_changed"},
+                )
+                return
+        await self._persist_heartbeat()
+        await self._publish_summary()
+
+    async def _read_discovery(
+        self, source_id: str, queue: asyncio.Queue[_DiscoveryMessage]
+    ) -> None:
+        source = next(
+            item for item in self.definition.discoverySources if item.id == source_id
+        )
+        request = ScreenerDiscoveryRequest(
+            source_key=source.catalogKey,
+            instrument=source.instrument,
+            location_code=source.locationCode,
+            max_rows=source.maxRows,
+            parameters=source.parameters,
+        )
+        attempt = 0
+        delay = self.settings.runtime_reconnect_initial_seconds
+        while True:
+            stream: AsyncIterator[ScreenerSnapshot] | None = None
+            try:
+                stream = await self.broker.stream_discovery(request)
+                async for snapshot in stream:
+                    await queue.put(
+                        _DiscoveryMessage(
+                            kind="snapshot",
+                            source_id=source_id,
+                            snapshot=snapshot,
+                            attempt=attempt,
+                        )
+                    )
+                    attempt = 0
+                    delay = self.settings.runtime_reconnect_initial_seconds
+                raise RuntimeError("screener_runtime_discovery_stream_ended")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                attempt += 1
+                await queue.put(
+                    _DiscoveryMessage(
+                        kind="error",
+                        source_id=source_id,
+                        error=exc,
+                        attempt=attempt,
+                    )
+                )
+                if delay:
+                    await asyncio.sleep(delay)
+                delay = min(
+                    max(delay * 2, self.settings.runtime_reconnect_initial_seconds),
+                    self.settings.runtime_reconnect_max_seconds,
+                )
+                await queue.put(
+                    _DiscoveryMessage(
+                        kind="recovering", source_id=source_id, attempt=attempt
+                    )
+                )
+            finally:
+                if stream is not None:
+                    close = getattr(stream, "aclose", None)
+                    if close is not None:
+                        with suppress(Exception):
+                            await close()
+
+    async def _handle_discovery_message(self, message: _DiscoveryMessage) -> None:
+        if message.kind == "error":
+            self.error_count += 1
+            await self._transition(
+                ScreenerRuntimeState.DEGRADED,
+                summary={
+                    **self._summary(),
+                    "reason": "discovery_stream_error",
+                    "sourceId": message.source_id,
+                    "attempt": message.attempt,
+                    "error": _error_payload(message.error),
+                },
+            )
+            await self._trace(
+                "DISCOVERY",
+                logical_order=1,
+                symbol_key=f"source:{message.source_id}",
+                status="ERROR",
+                input_payload={"sourceId": message.source_id},
+                output_payload={"attempt": message.attempt},
+                reason_code="screener_runtime_discovery_stream_error",
+                error_payload=_error_payload(message.error),
+            )
+            return
+        if message.kind == "recovering":
+            await self._transition(
+                ScreenerRuntimeState.RECOVERING,
+                summary={
+                    **self._summary(),
+                    "reason": "discovery_stream_reconnecting",
+                    "sourceId": message.source_id,
+                    "attempt": message.attempt,
+                },
+            )
+            return
+        if message.snapshot is None or self.membership is None:
+            return
+        rows = tuple(_row_payload(row) for row in message.snapshot.rows)
+        delta = self.membership.replace_source(
+            message.source_id, rows, received_at=message.snapshot.received_at
+        )
+        await self._trace(
+            "DISCOVERY",
+            logical_order=1,
+            symbol_key=f"source:{message.source_id}",
+            status="PASS",
+            input_payload={
+                "sourceId": message.source_id,
+                "replace": message.snapshot.replace,
+            },
+            output_payload={
+                "rowCount": len(rows),
+                "entered": list(delta.entered),
+                "reentered": list(delta.reentered),
+                "pendingExit": list(delta.pending_exit),
+            },
+        )
+        for symbol_key in (*delta.entered, *delta.reentered, *delta.retained):
+            candidate = self.membership.candidates[symbol_key]
+            if symbol_key not in self.candidate_tasks:
+                await self._persist_candidate(candidate, lifecycle="ENRICHING")
+                task = asyncio.create_task(
+                    self._watch_candidate(candidate),
+                    name=f"screener-candidate:{self.definition.id}:{symbol_key}",
+                )
+                self.candidate_tasks[symbol_key] = task
+                task.add_done_callback(
+                    lambda _task, key=symbol_key: self.candidate_tasks.pop(key, None)
+                )
+        for symbol_key in delta.pending_exit:
+            await self._persist_candidate(
+                self.membership.candidates[symbol_key], lifecycle="EXIT_PENDING"
+            )
+        if self.state in {
+            ScreenerRuntimeState.DEGRADED,
+            ScreenerRuntimeState.RECOVERING,
+        }:
+            await self._transition(
+                ScreenerRuntimeState.RUNNING,
+                summary={**self._summary(), "reason": "discovery_stream_recovered"},
+            )
+
+    async def _watch_candidate(self, candidate: RuntimeCandidate) -> None:
+        async with self.coordinator.candidate_semaphore:
+            try:
+                bars, snapshot, has_news = await self._enrich(candidate)
+                candidate.fields = _normalize_fields(snapshot, bars, has_news=has_news)
+                formula_rows = _formula_rows(candidate.symbol, bars)
+                candidate.fields.update(
+                    _evaluate_custom_fields(self.definition, formula_rows, candidate.fields)
+                )
+                historical_high = _historical_high(bars, snapshot)
+                if self.detector is not None and historical_high is not None:
+                    self.detector.seed(candidate.symbol_key, historical_high)
+                await self._evaluate_and_persist(
+                    candidate,
+                    source_sequence=0,
+                    occurred_at=self.now(),
+                    formula_rows=formula_rows,
+                )
+                if self.price_pool is None:
+                    raise RuntimeError("screener_runtime_price_pool_unavailable")
+                contract_key = _contract_key(candidate.contract)
+                self.candidate_contracts[contract_key] = candidate.contract
+                sequence = 0
+                while candidate.expires_at is None:
+                    subscription = await self.price_pool.subscribe(contract_key)
+                    try:
+                        async for price in subscription:
+                            sequence += 1
+                            _apply_realtime(candidate.fields, price)
+                            candidate.last_seen_at = _as_utc(price.timestamp)
+                            candidate.fields.update(
+                                _evaluate_custom_fields(
+                                    self.definition, formula_rows, candidate.fields
+                                )
+                            )
+                            await self._evaluate_and_persist(
+                                candidate,
+                                source_sequence=sequence,
+                                occurred_at=price.timestamp,
+                                formula_rows=formula_rows,
+                            )
+                            if candidate.expires_at is not None:
+                                break
+                        if candidate.expires_at is None:
+                            raise RuntimeError("screener_runtime_market_stream_ended")
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        self.error_count += 1
+                        await self._persist_candidate(candidate, lifecycle="ERROR")
+                        await self._trace(
+                            "WATCH",
+                            logical_order=5,
+                            symbol_key=candidate.symbol_key,
+                            status="ERROR",
+                            input_payload={"contract": candidate.contract},
+                            output_payload={},
+                            reason_code="screener_runtime_market_stream_error",
+                            error_payload=_error_payload(exc),
+                        )
+                        await self._sleep_or_stop(
+                            self.settings.runtime_reconnect_initial_seconds
+                        )
+                    finally:
+                        await subscription.aclose()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.error_count += 1
+                await self._persist_candidate(candidate, lifecycle="ERROR")
+                await self._trace(
+                    "FIELDS",
+                    logical_order=2,
+                    symbol_key=candidate.symbol_key,
+                    status="ERROR",
+                    input_payload={"contract": candidate.contract},
+                    output_payload={},
+                    reason_code="screener_runtime_enrichment_failed",
+                    error_payload=_error_payload(exc),
+                )
+
+    async def _enrich(
+        self, candidate: RuntimeCandidate
+    ) -> tuple[list[HistoricalBar], dict[str, Any], bool]:
+        if self.history_cache is None:
+            raise RuntimeError("screener_runtime_history_cache_unavailable")
+        key = f"{_contract_key(candidate.contract)}:20D:5m:TRADES"
+        bars_task = self.history_cache.get(
+            key,
+            lambda: self.broker.historical_bars(
+                candidate.contract,
+                duration="20 D",
+                bar_size="5 mins",
+                what_to_show="TRADES",
+                use_rth=False,
+            ),
+        )
+        snapshot_task = self.broker.market_snapshot(
+            candidate.contract,
+            generic_tick_list="233",
+            snapshot_timeout=self.settings.preview_stage_timeout_seconds,
+        )
+        bars, snapshot = await asyncio.gather(bars_task, snapshot_task)
+        wants_news = any(field.key == "has_news" for field in self.definition.fields)
+        has_news = False
+        contract_id = candidate.contract.get("conId")
+        if wants_news and contract_id:
+            providers = await self.coordinator.news_provider_codes()
+            if providers:
+                end_at = self.now()
+                news = await self.broker.historical_news(
+                    BrokerHistoricalNewsRequest(
+                        contract_id=int(contract_id),
+                        provider_codes=providers,
+                        start_at=end_at - timedelta(days=3),
+                        end_at=end_at,
+                        limit=100,
+                    )
+                )
+                has_news = bool(news)
+        await self._trace(
+            "FIELDS",
+            logical_order=2,
+            symbol_key=candidate.symbol_key,
+            status="PASS",
+            input_payload={"contract": candidate.contract},
+            output_payload={
+                "barCount": len(bars),
+                "hasNews": has_news,
+                "snapshotFields": sorted(snapshot),
+            },
+        )
+        return list(bars), dict(snapshot), has_news
+
+    async def _evaluate_and_persist(
+        self,
+        candidate: RuntimeCandidate,
+        *,
+        source_sequence: int,
+        occurred_at: datetime,
+        formula_rows: list[dict[str, Any]],
+    ) -> None:
+        evaluation = evaluate_filters(
+            candidate.fields,
+            tuple(item.model_dump(mode="json") for item in self.definition.filters),
+        )
+        lifecycle = {
+            EvaluationStatus.PASS: "WATCHING",
+            EvaluationStatus.FAIL: "FILTERED",
+            EvaluationStatus.PENDING: "PENDING",
+            EvaluationStatus.ERROR: "ERROR",
+        }[evaluation.status]
+        await self._persist_candidate(candidate, lifecycle=lifecycle)
+        await self._trace(
+            "FILTERS",
+            logical_order=4,
+            symbol_key=candidate.symbol_key,
+            status=evaluation.status.value,
+            input_payload={"fields": candidate.fields},
+            output_payload={"conditions": list(evaluation.conditions)},
+            reason_code=evaluation.code,
+        )
+        if evaluation.status is not EvaluationStatus.PASS or self.detector is None:
+            return
+        update = self.detector.update(
+            candidate.symbol_key,
+            price=_numeric(candidate.fields.get("price")),
+            occurred_at=occurred_at,
+            source_sequence=source_sequence,
+        )
+        await self._trace(
+            "DETECT",
+            logical_order=6,
+            symbol_key=candidate.symbol_key,
+            status=update.status.value,
+            input_payload={
+                "price": candidate.fields.get("price"),
+                "sourceSequence": source_sequence,
+            },
+            output_payload={"eventId": update.event.event_id if update.event else None},
+            reason_code=update.code,
+        )
+        if update.event is None or self.run_id is None:
+            return
+        event = update.event
+        payload = {
+            "schemaVersion": "screener.event.v1",
+            "eventId": event.event_id,
+            "eventType": "NEW_HIGH_OF_DAY",
+            "screenerId": self.definition.id,
+            "runId": self.run_id,
+            "symbolKey": candidate.symbol_key,
+            "symbol": candidate.symbol,
+            "previousHigh": event.previous_high,
+            "currentHigh": event.current_high,
+            "price": event.price,
+            "sourceSequence": event.source_sequence,
+            "detectorVersion": event.detector_version,
+            "occurredAt": event.occurred_at.isoformat(),
+            "fields": candidate.fields,
+        }
+        inserted = await self.repository.create_screener_event(
+            self.definition.id,
+            run_id=self.run_id,
+            event_id=event.event_id,
+            symbol_key=candidate.symbol_key,
+            event_type="NEW_HIGH_OF_DAY",
+            payload=_bounded_payload(payload, self.settings.runtime_trace_payload_bytes),
+            occurred_at=event.occurred_at,
+        )
+        if inserted:
+            self.event_count += 1
+            self.last_event = payload
+            await self._trace(
+                "EVENT",
+                logical_order=7,
+                symbol_key=candidate.symbol_key,
+                status="EVENT",
+                input_payload={"detector": self.plan.detector},
+                output_payload=payload,
+            )
+            await self._publish("screener.runtime.event", payload)
+
+    async def _expire_candidates(self) -> None:
+        if self.membership is None:
+            return
+        for candidate in self.membership.expire(self.now()):
+            task = self.candidate_tasks.pop(candidate.symbol_key, None)
+            if task is not None:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+            if self.detector is not None:
+                self.detector.remove(candidate.symbol_key)
+            self.candidate_contracts.pop(_contract_key(candidate.contract), None)
+            await self.repository.delete_runtime_candidate(
+                self.definition.id, symbol_key=candidate.symbol_key
+            )
+            await self._trace(
+                "LIFECYCLE",
+                logical_order=8,
+                symbol_key=candidate.symbol_key,
+                status="EXITED",
+                input_payload={"expiresAt": _iso(candidate.expires_at)},
+                output_payload={},
+                reason_code="screener_candidate_ttl_expired",
+            )
+
+    async def _persist_candidate(
+        self, candidate: RuntimeCandidate, *, lifecycle: str
+    ) -> None:
+        if self.run_id is None:
+            return
+        await self.repository.upsert_runtime_candidate(
+            self.definition.id,
+            run_id=self.run_id,
+            symbol_key=candidate.symbol_key,
+            symbol=candidate.symbol,
+            lifecycle=lifecycle,
+            fields=_bounded_payload(
+                candidate.fields, self.settings.runtime_trace_payload_bytes
+            ),
+            discovery={"sourceRanks": candidate.source_ranks},
+            last_seen_at=candidate.last_seen_at,
+            expires_at=candidate.expires_at,
+        )
+
+    async def _close_session(self, *, status: str | None) -> None:
+        tasks = (*self.discovery_tasks.values(), *self.candidate_tasks.values())
+        self.discovery_tasks.clear()
+        self.candidate_tasks.clear()
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            with suppress(asyncio.CancelledError):
+                await task
+        if self.price_pool is not None:
+            await self.price_pool.close()
+            self.price_pool = None
+        if self.history_cache is not None:
+            await self.history_cache.close()
+            self.history_cache = None
+        if status is not None and self.run_id is not None:
+            await self.repository.finish_session_run(
+                self.run_id, status=status, counts=self._summary()
+            )
+        self.current_session = None
+        self.run_id = None
+        self.membership = None
+        self.detector = None
+        self.candidate_contracts.clear()
+        self.coordinator.clear_discovery_queue(self.definition.id)
+
+    async def _adapter_matches_binding(self) -> bool:
+        try:
+            manifest = await self.broker.manifest()
+        except Exception:
+            return False
+        binding = self.definition.adapterBinding
+        return (
+            str(manifest.get("adapter_id") or "") == binding.adapterId
+            and str(manifest.get("environment") or "").upper()
+            == binding.environment.upper()
+            and str(
+                (manifest.get("capabilities") or {}).get("native", {}).get(
+                    "screener", {}
+                ).get("provider")
+                if isinstance(manifest.get("capabilities"), Mapping)
+                else ""
+            )
+            == binding.provider
+        )
+
+    async def _transition(
+        self,
+        state: ScreenerRuntimeState,
+        *,
+        summary: dict[str, Any],
+        stream_handles: dict[str, Any] | None = None,
+        enabled: bool | None = None,
+    ) -> None:
+        expected = frozenset({self.state.value})
+        if state is self.state:
+            expected = frozenset({state.value})
+        normalized_summary = {**summary, "state": state.value}
+        record = await self.repository.transition_runtime(
+            self.definition.id,
+            expected_states=expected,
+            state=state.value,
+            session_date=self.current_session,
+            stream_handles=stream_handles
+            or {
+                "discovery": sorted(self.discovery_tasks),
+                "market": sorted(self.candidate_contracts),
+            },
+            summary=_bounded_payload(
+                normalized_summary, self.settings.runtime_trace_payload_bytes
+            ),
+            enabled=enabled,
+        )
+        self.state = ScreenerRuntimeState(str(record.get("state") or state.value))
+        await self._publish_summary()
+
+    async def _persist_heartbeat(self) -> None:
+        await self._transition(self.state, summary=self._summary())
+
+    async def _trace(
+        self,
+        stage_key: str,
+        *,
+        logical_order: int,
+        symbol_key: str,
+        status: str,
+        input_payload: dict[str, Any],
+        output_payload: dict[str, Any],
+        reason_code: str | None = None,
+        error_payload: dict[str, Any] | None = None,
+    ) -> None:
+        if self.run_id is None:
+            return
+        occurred_at = self.now()
+        bounded_input = _bounded_payload(
+            input_payload, self.settings.runtime_trace_payload_bytes
+        )
+        bounded_output = _bounded_payload(
+            output_payload, self.settings.runtime_trace_payload_bytes
+        )
+        bounded_error = (
+            _bounded_payload(error_payload, self.settings.runtime_trace_payload_bytes)
+            if error_payload
+            else None
+        )
+        await self.repository.append_runtime_trace(
+            self.run_id,
+            stage_key=stage_key,
+            logical_order=logical_order,
+            symbol_key=symbol_key,
+            status=status,
+            input_payload=bounded_input,
+            output_payload=bounded_output,
+            reason_code=reason_code,
+            error_payload=bounded_error,
+            occurred_at=occurred_at,
+        )
+        await self._publish(
+            "screener.runtime.trace",
+            {
+                "stage": stage_key,
+                "symbolKey": symbol_key,
+                "status": status,
+                "input": bounded_input,
+                "output": bounded_output,
+                "reasonCode": reason_code,
+                "error": bounded_error,
+            },
+        )
+
+    def _summary(self) -> dict[str, Any]:
+        candidates = tuple(self.membership.candidates.values()) if self.membership else ()
+        active = tuple(item for item in candidates if item.expires_at is None)
+        return {
+            "state": self.state.value,
+            "sessionDate": self.current_session.isoformat() if self.current_session else None,
+            "runId": self.run_id,
+            "candidateCount": len(active),
+            "pendingExitCount": len(candidates) - len(active),
+            "marketStreamCount": len(self.candidate_contracts),
+            "eventCount": self.event_count,
+            "errorCount": self.error_count,
+            "lastEvent": self.last_event,
+            "updatedAt": self.now().isoformat(),
+        }
+
+    async def _publish_summary(self) -> None:
+        summary = self._summary()
+        semantic_summary = {
+            key: value for key, value in summary.items() if key != "updatedAt"
+        }
+        digest = hashlib.sha256(_canonical_json(semantic_summary).encode()).hexdigest()
+        if digest == self.last_summary_hash:
+            return
+        self.last_summary_hash = digest
+        await self._publish("screener.runtime.summary", summary, summary_channel=True)
+
+    async def _publish(
+        self,
+        event_type: str,
+        payload: dict[str, Any],
+        *,
+        summary_channel: bool = False,
+    ) -> None:
+        redis = self.coordinator.redis
+        if redis is None:
+            return
+        envelope = {
+            "schemaVersion": "screener.runtime-event.v1",
+            "eventType": event_type,
+            "screenerId": self.definition.id,
+            "revision": self.definition.revision,
+            "runId": self.run_id,
+            "occurredAt": self.now().isoformat(),
+            "payload": _bounded_payload(
+                payload, self.settings.runtime_trace_payload_bytes
+            ),
+        }
+        channel = (
+            "screeners:runtime:summaries"
+            if summary_channel
+            else _runtime_event_channel(self.definition.id)
+        )
+        await redis.publish(channel, _canonical_json(envelope))
+
+    async def _wait_until_resumed_or_stopped(self) -> None:
+        self.resume_requested.clear()
+        resume = asyncio.create_task(self.resume_requested.wait())
+        stop = asyncio.create_task(self.stop_requested.wait())
+        done, pending = await asyncio.wait(
+            {resume, stop}, return_when=asyncio.FIRST_COMPLETED
+        )
+        for task in pending:
+            task.cancel()
+        for task in pending:
+            with suppress(asyncio.CancelledError):
+                await task
+        if resume in done and resume.result():
+            self.pause_requested.clear()
+            self.pause_applied.clear()
+            await self._transition(
+                ScreenerRuntimeState.PREPARING,
+                summary={**self._summary(), "reason": "manual_resume"},
+            )
+            self.resume_applied.set()
+
+    async def _sleep_or_stop(self, seconds: float) -> None:
+        if seconds <= 0:
+            await asyncio.sleep(0)
+            return
+        with suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(self.stop_requested.wait(), timeout=seconds)
+
+
+class RuntimeCoordinator:
+    """Owns live Definition workers and keeps persisted state authoritative."""
+
+    def __init__(
+        self,
+        *,
+        settings: ScreenersSettings,
+        repository: ScreenersRepository,
+        broker_runner: ScreenersBrokerRunnerClient,
+        redis: RuntimeRedis | None,
+        clock: Clock | None = None,
+    ) -> None:
+        self.settings = settings
+        self.repository = repository
+        self.broker_runner = broker_runner
+        self.redis = redis
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.candidate_semaphore = asyncio.Semaphore(
+            settings.runtime_candidate_concurrency
+        )
+        self._workers: dict[str, _Worker] = {}
+        self._discovery_queues: dict[str, asyncio.Queue[_DiscoveryMessage]] = {}
+        self._lock = asyncio.Lock()
+        self._news_codes: tuple[str, ...] | None = None
+
+    async def start(
+        self,
+        *,
+        definition: ScreenerDefinition,
+        plan: CompiledScreenerPlan,
+    ) -> RuntimeControlResult:
+        if not self.settings.runtime_enabled:
+            raise RuntimeError("screener_runtime_disabled")
+        async with self._lock:
+            existing = self._workers.get(definition.id)
+            if existing is not None and existing.task is not None and not existing.task.done():
+                raise RuntimeError("screener_runtime_already_active")
+            await self.repository.prepare_runtime(
+                definition.id,
+                revision=definition.revision,
+                summary={"reason": "start_requested", "candidateCount": 0},
+                max_active_definitions=self.settings.runtime_max_active_definitions,
+            )
+            worker = _Worker(self, definition, plan)
+            self._workers[definition.id] = worker
+            worker.task = asyncio.create_task(
+                worker.run(), name=f"screener-runtime:{definition.id}"
+            )
+            worker.task.add_done_callback(
+                lambda task, key=definition.id: self._worker_done(key, task)
+            )
+        return self._result(definition.id, worker)
+
+    async def recover(
+        self,
+        *,
+        definition_loader: DefinitionLoader,
+    ) -> dict[str, int]:
+        records = await self.repository.recoverable_runtimes()
+        recovered = 0
+        failed = 0
+        for record in records:
+            screener_id = str(record["screener_id"])
+            try:
+                definition, plan = await definition_loader(screener_id)
+                await self.repository.transition_runtime(
+                    screener_id,
+                    expected_states=frozenset({str(record["state"])}),
+                    state=ScreenerRuntimeState.RECOVERING.value,
+                    session_date=record.get("session_date"),
+                    stream_handles={},
+                    summary={
+                        **dict(record.get("summary") or {}),
+                        "reason": "process_restart_recovery",
+                    },
+                )
+                worker = _Worker(
+                    self,
+                    definition,
+                    plan,
+                    state=ScreenerRuntimeState.RECOVERING,
+                    event_count=int(
+                        (record.get("summary") or {}).get("eventCount") or 0
+                    ),
+                    error_count=int(
+                        (record.get("summary") or {}).get("errorCount") or 0
+                    ),
+                    last_event=(record.get("summary") or {}).get("lastEvent"),
+                )
+                self._workers[screener_id] = worker
+                worker.task = asyncio.create_task(
+                    worker.run(), name=f"screener-runtime-recovery:{screener_id}"
+                )
+                worker.task.add_done_callback(
+                    lambda task, key=screener_id: self._worker_done(key, task)
+                )
+                recovered += 1
+            except Exception as exc:
+                failed += 1
+                LOGGER.exception(
+                    "Screener runtime recovery failed",
+                    extra={"screener_id": screener_id},
+                )
+                with suppress(Exception):
+                    await self.repository.transition_runtime(
+                        screener_id,
+                        expected_states=frozenset(
+                            {
+                                str(record["state"]),
+                                ScreenerRuntimeState.RECOVERING.value,
+                            }
+                        ),
+                        state=ScreenerRuntimeState.ERROR.value,
+                        session_date=record.get("session_date"),
+                        stream_handles={},
+                        summary={
+                            "reason": "process_restart_recovery_failed",
+                            "error": _error_payload(exc),
+                        },
+                    )
+        return {"recovered": recovered, "failed": failed}
+
+    async def pause(self, screener_id: str) -> RuntimeControlResult:
+        worker = self._require_worker(screener_id)
+        if worker.pause_applied.is_set():
+            raise RuntimeError("screener_runtime_already_paused")
+        worker.pause_applied.clear()
+        worker.pause_requested.set()
+        await self._wait_for_event(worker, worker.pause_applied)
+        return self._result(screener_id, worker)
+
+    async def resume(self, screener_id: str) -> RuntimeControlResult:
+        worker = self._require_worker(screener_id)
+        if not worker.pause_applied.is_set():
+            raise RuntimeError("screener_runtime_not_paused")
+        worker.resume_applied.clear()
+        worker.resume_requested.set()
+        await self._wait_for_event(worker, worker.resume_applied)
+        return self._result(screener_id, worker)
+
+    async def stop(self, screener_id: str) -> RuntimeControlResult:
+        worker = self._require_worker(screener_id)
+        worker.explicit_stop = True
+        worker.stop_requested.set()
+        worker.resume_requested.set()
+        task = worker.task
+        if task is not None:
+            with suppress(asyncio.CancelledError):
+                await task
+        state = await self.repository.runtime_state(screener_id)
+        return RuntimeControlResult(
+            screenerId=screener_id,
+            state=str(state["state"]),
+            enabled=bool(state["enabled"]),
+            eventChannel=_runtime_event_channel(screener_id),
+        )
+
+    async def close(self) -> None:
+        workers = tuple(self._workers.values())
+        for worker in workers:
+            if worker.task is not None:
+                worker.task.cancel()
+        for worker in workers:
+            if worker.task is not None:
+                with suppress(asyncio.CancelledError):
+                    await worker.task
+        self._workers.clear()
+        self._discovery_queues.clear()
+
+    def discovery_queue(self, screener_id: str) -> asyncio.Queue[_DiscoveryMessage]:
+        return self._discovery_queues.setdefault(screener_id, asyncio.Queue(maxsize=32))
+
+    def clear_discovery_queue(self, screener_id: str) -> None:
+        self._discovery_queues.pop(screener_id, None)
+
+    async def news_provider_codes(self) -> tuple[str, ...]:
+        if self._news_codes is None:
+            self._news_codes = await self.broker_runner.news_provider_codes()
+        return self._news_codes
+
+    def _require_worker(self, screener_id: str) -> _Worker:
+        worker = self._workers.get(screener_id)
+        if worker is None or worker.task is None or worker.task.done():
+            raise RuntimeError("screener_runtime_not_active")
+        return worker
+
+    async def _wait_for_state(
+        self,
+        worker: _Worker,
+        expected: set[ScreenerRuntimeState],
+        *,
+        timeout: float = 5.0,
+    ) -> None:
+        deadline = asyncio.get_running_loop().time() + timeout
+        while asyncio.get_running_loop().time() < deadline:
+            if worker.state in expected:
+                return
+            if worker.task is not None and worker.task.done():
+                await worker.task
+                raise RuntimeError("screener_runtime_worker_stopped")
+            await asyncio.sleep(0.01)
+        raise RuntimeError("screener_runtime_transition_timeout")
+
+    async def _wait_for_event(
+        self,
+        worker: _Worker,
+        event: asyncio.Event,
+        *,
+        timeout: float = 5.0,
+    ) -> None:
+        try:
+            await asyncio.wait_for(event.wait(), timeout=timeout)
+        except asyncio.TimeoutError as exc:
+            if worker.task is not None and worker.task.done():
+                await worker.task
+                raise RuntimeError("screener_runtime_worker_stopped") from exc
+            raise RuntimeError("screener_runtime_transition_timeout") from exc
+
+    def _result(self, screener_id: str, worker: _Worker) -> RuntimeControlResult:
+        return RuntimeControlResult(
+            screenerId=screener_id,
+            state=worker.state.value,
+            enabled=worker.state is not ScreenerRuntimeState.STOPPED,
+            eventChannel=_runtime_event_channel(screener_id),
+        )
+
+    def _worker_done(self, screener_id: str, task: asyncio.Task[None]) -> None:
+        worker = self._workers.get(screener_id)
+        if worker is not None and worker.task is task and task.cancelled():
+            self._workers.pop(screener_id, None)
+
+
+def _runtime_event_channel(screener_id: str) -> str:
+    return f"screeners:runtime:{screener_id}:events"
+
+
+def _row_payload(row: ScreenerSymbolRow) -> dict[str, Any]:
+    contract = _contract(row)
+    return {
+        "symbolKey": _symbol_identity(row),
+        "symbol": row.symbol,
+        "rank": row.rank,
+        "contract": contract,
+    }
+
+
+def _symbol_identity(row: ScreenerSymbolRow) -> str:
+    if row.contract_id:
+        return f"conid:{row.contract_id}"
+    return "|".join(
+        (
+            row.symbol.upper(),
+            str(row.sec_type or "STK").upper(),
+            str(row.primary_exchange or row.exchange or "").upper(),
+            str(row.currency or "USD").upper(),
+        )
+    )
+
+
+def _contract(row: ScreenerSymbolRow) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "symbol": row.symbol,
+        "secType": row.sec_type or "STK",
+        "exchange": "SMART",
+        "currency": row.currency or "USD",
+    }
+    optional = {
+        "conId": row.contract_id,
+        "primaryExchange": row.primary_exchange,
+        "localSymbol": row.local_symbol,
+        "tradingClass": row.trading_class,
+    }
+    payload.update({key: value for key, value in optional.items() if value is not None})
+    return payload
+
+
+def _contract_key(contract: Mapping[str, Any]) -> str:
+    return hashlib.sha256(_canonical_json(dict(contract)).encode()).hexdigest()
+
+
+def _formula_rows(symbol: str, bars: Sequence[HistoricalBar]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    cumulative: dict[str, float] = {}
+    for bar in sorted(bars, key=lambda item: item.time):
+        timestamp = _as_utc(bar.time)
+        session_id = timestamp.date().isoformat()
+        cumulative[session_id] = cumulative.get(session_id, 0.0) + float(bar.volume)
+        rows.append(
+            {
+                "symbol": symbol,
+                "timestamp": timestamp.isoformat(),
+                "open": bar.open,
+                "high": bar.high,
+                "low": bar.low,
+                "close": bar.close,
+                "volume": bar.volume,
+                "sessionCumVolume": cumulative[session_id],
+                "sessionId": session_id,
+                "sessionBucket": timestamp.strftime("%H:%M"),
+            }
+        )
+    return rows
+
+
+def _normalize_fields(
+    snapshot: Mapping[str, Any],
+    bars: Sequence[HistoricalBar],
+    *,
+    has_news: bool,
+) -> dict[str, Any]:
+    def numeric(*keys: str) -> float | None:
+        for key in keys:
+            value = _numeric(snapshot.get(key))
+            if value is not None:
+                return value
+        return None
+
+    last_bar = bars[-1] if bars else None
+    price = numeric("last", "marketPrice", "close")
+    if price is None and last_bar is not None:
+        price = float(last_bar.close)
+    previous_close = numeric("close", "previousClose")
+    change_pct = (
+        ((price - previous_close) / previous_close) * 100
+        if price is not None and previous_close not in {None, 0.0}
+        else None
+    )
+    today = bars[-1].time.date() if bars else datetime.now(timezone.utc).date()
+    current_bars = [bar for bar in bars if bar.time.date() == today]
+    session_volume = sum(float(bar.volume) for bar in current_bars)
+    high = numeric("high")
+    if high is None and current_bars:
+        high = max(float(bar.high) for bar in current_bars)
+    return {
+        "bid": numeric("bid"),
+        "ask": numeric("ask"),
+        "price": price,
+        "close": previous_close,
+        "change_pct": change_pct,
+        "volume": numeric("volume") or session_volume,
+        "sessionCumVolume": session_volume,
+        "high_of_day": high,
+        "has_news": has_news,
+    }
+
+
+def _evaluate_custom_fields(
+    definition: ScreenerDefinition,
+    formula_rows: list[dict[str, Any]],
+    fields: Mapping[str, Any],
+) -> dict[str, Any]:
+    if not definition.customFields:
+        return {}
+    rows = [dict(item) for item in formula_rows] or [dict(fields)]
+    rows[-1].update({key: value for key, value in fields.items() if value is not None})
+    context = FormulaSessionContext.from_rows(rows)
+    computed = evaluate_formula_features(
+        rows,
+        {
+            "featureOutputs": [field.key for field in definition.fields],
+            "derivedFeatures": {
+                item.key: item.expression for item in definition.customFields
+            },
+        },
+        session_context=context,
+    )[-1]
+    return {item.key: computed.get(item.key) for item in definition.customFields}
+
+
+def _historical_high(
+    bars: Sequence[HistoricalBar], snapshot: Mapping[str, Any]
+) -> float | None:
+    values = [float(item.high) for item in bars if float(item.high) > 0]
+    snapshot_high = _numeric(snapshot.get("high"))
+    if snapshot_high is not None and snapshot_high > 0:
+        values.append(snapshot_high)
+    return max(values) if values else None
+
+
+def _apply_realtime(fields: dict[str, Any], price: RealTimePrice) -> None:
+    for key, value in (
+        ("bid", price.bid),
+        ("ask", price.ask),
+        ("close", price.close),
+        ("volume", price.volume),
+    ):
+        numeric = _numeric(value)
+        if numeric is not None:
+            fields[key] = numeric
+    selected = _numeric(price.last)
+    if selected is None and price.bid is not None and price.ask is not None:
+        selected = (float(price.bid) + float(price.ask)) / 2
+    if selected is None:
+        selected = _numeric(price.close)
+    if selected is not None:
+        fields["price"] = selected
+        previous = _numeric(fields.get("high_of_day"))
+        fields["high_of_day"] = max(previous or selected, selected)
+    volume = _numeric(price.volume)
+    if volume is not None:
+        fields["sessionCumVolume"] = volume
+    close = _numeric(fields.get("close"))
+    if selected is not None and close not in {None, 0.0}:
+        fields["change_pct"] = ((selected - close) / close) * 100
+
+
+def _bounded_payload(payload: Any, limit: int) -> dict[str, Any]:
+    normalized = dict(payload) if isinstance(payload, Mapping) else {"value": payload}
+    encoded = _canonical_json(normalized).encode("utf-8")
+    if len(encoded) <= limit:
+        return normalized
+    return {
+        "truncated": True,
+        "byteLength": len(encoded),
+        "sha256": hashlib.sha256(encoded).hexdigest(),
+        "keys": sorted(str(key) for key in normalized)[:50],
+    }
+
+
+def _error_payload(error: BaseException | None) -> dict[str, Any]:
+    if error is None:
+        return {"code": "screener_runtime_unknown_error"}
+    return {
+        "code": str(
+            getattr(error, "code", None)
+            or str(error)
+            or "screener_runtime_unknown_error"
+        ),
+        "type": type(error).__name__,
+    }
+
+
+def _numeric(value: Any) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        number = float(value)
+        return number if number == number else None
+    return None
+
+
+def _as_utc(value: datetime) -> datetime:
+    return (
+        value.astimezone(timezone.utc)
+        if value.tzinfo is not None
+        else value.replace(tzinfo=timezone.utc)
+    )
+
+
+def _iso(value: datetime | None) -> str | None:
+    return _as_utc(value).isoformat() if value is not None else None
+
+
+def _canonical_json(value: Any) -> str:
+    return json.dumps(
+        value,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        default=str,
+    )
+
+
+__all__ = ["RuntimeControlResult", "RuntimeCoordinator"]

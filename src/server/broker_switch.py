@@ -132,11 +132,29 @@ class HttpBrokerSwitchControl:
             ready = await self._get(f"{self.broker_runner_url}/readyz")
             manifest = await self._get(f"{self.broker_runner_url}/broker/manifest")
             open_orders = await self._get(f"{self.broker_runner_url}/broker/orders/open")
+            stream_status = await self._get(f"{self.broker_runner_url}/broker/streams/status")
             if str(manifest.get("adapter_id") or "") != expected_adapter:
                 blockers.append(_blocker("broker_switch_manifest_mismatch", "broker-runner", "Current broker manifest does not match selection"))
             if str(ready.get("status") or "") != "ready":
                 blockers.append(_blocker("broker_switch_current_not_ready", "broker-runner", "Current broker is not ready"))
             blockers.extend(_order_blockers(open_orders, source="current-broker"))
+            stream_blocker = stream_status.get("blocker")
+            if isinstance(stream_blocker, Mapping):
+                blockers.append(
+                    _blocker(
+                        str(stream_blocker.get("code") or "broker_switch_screener_running"),
+                        "broker-runner",
+                        str(
+                            stream_blocker.get("message")
+                            or "Active Screeners must be stopped before changing broker adapter"
+                        ),
+                        (
+                            stream_blocker.get("details")
+                            if isinstance(stream_blocker.get("details"), Mapping)
+                            else {}
+                        ),
+                    )
+                )
         except Exception:
             blockers.append(_blocker("broker_switch_preflight_unavailable", "broker-runner", "Current broker preflight is unavailable"))
 
