@@ -135,22 +135,27 @@ def _sample(client: LoopbackClient, gate: str, stats: GateStats) -> dict[str, An
     _require(manifest.get("environment") == "PAPER", "adapter is not PAPER")
     native = manifest.get("capabilities", {}).get("native", {})
     expected_private = gate == "gate-b"
-    expected_flags = {
-        "publicDataEnabled": True,
-        "privateReadEnabled": expected_private,
-        "tradingEnabled": False,
-        "marketOrderEnabled": False,
+    removed_flags = {
+        "publicDataEnabled",
+        "privateReadEnabled",
+        "tradingEnabled",
+        "marketOrderEnabled",
     }
     _require(
-        all(native.get(key) is value for key, value in expected_flags.items()),
-        "feature flags do not match the read-only gate",
+        not (removed_flags & set(native)),
+        "removed Phase 4 feature flags reappeared in the manifest",
+    )
+    _require(native.get("paperOnly") is True, "adapter is not paper-only")
+    _require(native.get("exchangeId") == "okx", "exchange identity changed")
+    _require(
+        native.get("executionTargetId") == "okx-spot-demo-paper-1",
+        "manifest target changed",
     )
     diagnostics = connection.get("diagnostics", {})
     _require(connection.get("connected") is True, "adapter is disconnected")
     _require(diagnostics.get("sandbox") is True, "sandbox is not enabled")
     _require(diagnostics.get("live") is False, "live capability is enabled")
-    allowed_states = {"public_ready"} if gate == "gate-a" else {"reconciled"}
-    _require(connection.get("state") in allowed_states, "connection is not gate-ready")
+    _require(connection.get("state") == "trading_ready", "connection is not deployment-ready")
     generation = int(diagnostics.get("generation") or 0)
     _require(generation > 0, "connection generation is missing")
     stats.generations.add(generation)
@@ -222,7 +227,7 @@ def _sample(client: LoopbackClient, gate: str, stats: GateStats) -> dict[str, An
         "gate": gate,
         "state": connection.get("state"),
         "generation": generation,
-        "flags": expected_flags,
+        "deploymentContract": "real-okx-demo-without-phase-feature-flags",
         "metadataHashes": current_hashes,
         "tickerAgeSeconds": {key: round(value, 3) for key, value in ticker_ages.items()},
         "barAgeSeconds": {key: round(value, 3) for key, value in bar_ages.items()},

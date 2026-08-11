@@ -150,15 +150,15 @@ def _sample(client: LoopbackClient, stats: SoakStats) -> dict[str, Any]:
     _require(manifest.get("adapter_id") == "ccxt_crypto", "ccxt_crypto is not active")
     _require(manifest.get("environment") == "PAPER", "adapter is not PAPER")
     native = manifest.get("capabilities", {}).get("native", {})
-    expected_flags = {
-        "publicDataEnabled": True,
-        "privateReadEnabled": True,
-        "tradingEnabled": True,
-        "marketOrderEnabled": True,
+    removed_flags = {
+        "publicDataEnabled",
+        "privateReadEnabled",
+        "tradingEnabled",
+        "marketOrderEnabled",
     }
     _require(
-        all(native.get(key) is value for key, value in expected_flags.items()),
-        "feature flags do not match the reviewed Gate F soak",
+        not (removed_flags & set(native)),
+        "removed Phase 4 feature flags reappeared in the manifest",
     )
     _require(native.get("paperOnly") is True, "adapter is not paper-only")
     _require(native.get("exchangeId") == "okx", "exchange identity changed")
@@ -229,7 +229,7 @@ def _sample(client: LoopbackClient, stats: SoakStats) -> dict[str, Any]:
     return {
         "state": connection.get("state"),
         "generation": generation,
-        "flags": expected_flags,
+        "deploymentContract": "real-okx-demo-without-phase-feature-flags",
         "metadataHashes": current_metadata_hashes,
         "tickerAgeSeconds": {key: round(value, 3) for key, value in ticker_ages.items()},
         "barAgeSeconds": {key: round(value, 3) for key, value in bar_ages.items()},

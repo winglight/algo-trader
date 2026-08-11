@@ -24,10 +24,6 @@ def _responses() -> dict[str, Any]:
         "paperOnly": True,
         "executionTargetId": TARGET,
         "allowedSymbols": ["BTC/USDT", "ETH/USDT"],
-        "publicDataEnabled": True,
-        "privateReadEnabled": True,
-        "tradingEnabled": True,
-        "marketOrderEnabled": True,
     }
     return {
         "/healthz": {"status": "ok"},
@@ -134,12 +130,12 @@ def test_soak_sample_rejects_unknown_order(monkeypatch: pytest.MonkeyPatch) -> N
         _sample(FakeClient(responses), SoakStats(started_at_utc=NOW.isoformat()))
 
 
-def test_soak_requires_all_gate_f_flags(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_soak_rejects_removed_phase_feature_flags(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("scripts.validation.phase4_soak._utc_now", lambda: NOW)
     responses = _responses()
-    responses["/broker/manifest"]["capabilities"]["native"]["marketOrderEnabled"] = False
+    responses["/broker/manifest"]["capabilities"]["native"]["marketOrderEnabled"] = True
 
-    with pytest.raises(GateFailure, match="feature flags"):
+    with pytest.raises(GateFailure, match="feature flags reappeared"):
         _sample(FakeClient(responses), SoakStats(started_at_utc=NOW.isoformat()))
 
 
