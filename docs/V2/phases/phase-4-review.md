@@ -281,7 +281,38 @@ publicStreamRetries: 142
   `1c6dc6a6f7a7f98d4db40c904f9c2f656e4a6c0dba287faf9469c98f17238b9d`、Broker SDK
   `f9d111923f6ddc16417125f3fbe40afb380ce75a9a78ff4bc0362d17c0bc3e13`。
 
+### 6.6 Gate A v5 正式观察（失败，证据保留）
+
+```yaml
+decision: FAIL
+restAndMetadataRunId: gate-a-v5-20260810T234000Z
+restAndMetadataStartedAtUtc: 2026-08-10T23:40:08.355818Z
+restAndMetadataResult: INCOMPLETE_NO_SUMMARY_STOPPED_AFTER_STREAM_FAILURE
+publicStreamRunId: gate-a-stream-v5-20260810T234000Z
+publicStreamStartedAtUtc: 2026-08-10T23:40:08.592184Z
+publicStreamFailedAtUtc: 2026-08-10T23:54:41.520990Z
+publicStreamDurationSeconds: 873.006
+failure: maximum continuous gap exceeded for ETH/USDT:trade
+runtimeImageDigest: sha256:cd40ad7346b30d709447924768bef656f6f5a99dc57fef68a67a57666f6985fb
+logAuditDecision: PASS
+logAuditLines: 320
+mutationRequests: 0
+mutationEvents: 0
+exactSecretMatches: 0
+publicStreamRetries: 4
+```
+
+- ETH/USDT trade 最后事件为 `2026-08-10T23:52:41.333326Z`，随后真实无成交超过
+  120 秒而触发原连续 gap 规则；同一 OKX public WS 上 BTC/ETH ticker 与 BTC trade 持续
+  更新，两个 bar 流和 REST/metadata 同样健康，因此本次不是 transport outage。
+- 配对 REST 记录器已停止，本轮六条流全部清理；FAIL summary、原始 evidence 和准确窗口
+  PASS 日志审计保持不变，不续跑或拼接。
+- Trade 是业务事件而非 heartbeat。记录器现仅对共享 public WS 的 ticker 和独立 business WS
+  的 bar 强制连续 gap；trade 仍逐条强制 identity、sequence 和 120 秒 payload freshness，并在
+  四小时结束时要求至少两个真实事件。该修订不会放宽 ticker/bar 的网络 liveness 门禁，也不会
+  接受缓存或伪造 trade。
+
 仍为 HOLD 的项目：
 
-1. Gate A v4 已失败，正在等待 REST/WS client 隔离改动提交并重建最终镜像后从零重跑。Gate B、Gate D/E/F mutation canary 和 48 小时 soak 尚未完成。Gate C–F 已获得按第 6.3 节约束生效的分阶段人工批准，但任何前序 gate 未通过时不得执行后续 mutation。
+1. Gate A v5 已失败，正在等待公共流记录器的 trade liveness 语义修订完成测试并从零重跑。Gate B、Gate D/E/F mutation canary 和 48 小时 soak 尚未完成。Gate C–F 已获得按第 6.3 节约束生效的分阶段人工批准，但任何前序 gate 未通过时不得执行后续 mutation。
 2. 全量核心套件仍有两个非 Phase 4 失败：ProjectX MLL reason code 期望不一致，以及 latest-price bar source 期望 `bar_close_1s`、实际 `bar_close_5s`。

@@ -19,7 +19,20 @@ from urllib.parse import urlparse
 
 import redis.asyncio as redis
 
-from phase4_read_only_gate import EvidenceWriter, GateFailure, _iso_now, _parse_time
+try:
+    from scripts.validation.phase4_read_only_gate import (
+        EvidenceWriter,
+        GateFailure,
+        _iso_now,
+        _parse_time,
+    )
+except ModuleNotFoundError:  # Direct execution adds scripts/validation to sys.path.
+    from phase4_read_only_gate import (  # type: ignore[no-redef]
+        EvidenceWriter,
+        GateFailure,
+        _iso_now,
+        _parse_time,
+    )
 
 
 _STREAM_TYPES = {
@@ -32,6 +45,7 @@ _MAX_GAP_SECONDS = {
     "trade": 120.0,
     "bar": 180.0,
 }
+_CONTINUOUS_LIVENESS_KINDS = {"ticker", "bar"}
 _LABEL_PATTERN = re.compile(r"^(BTC|ETH)/USDT:(ticker|trade|bar)$")
 _CHANNEL_PATTERN = re.compile(r"^broker_runner\.stream\.[0-9a-f]{32}$")
 
@@ -131,6 +145,24 @@ def _record_message(
     stat.max_payload_age_seconds = max(stat.max_payload_age_seconds, payload_age)
 
 
+def _enforce_continuous_liveness(
+    stat: StreamStats,
+    *,
+    received_monotonic: float,
+    started_monotonic: float,
+) -> None:
+    # A trade channel emits business events, not heartbeats. A quiet Demo
+    # market is therefore not evidence that the shared OKX public WebSocket is
+    # disconnected. Ticker proves continuous liveness on that same transport;
+    # trade events still enforce identity, sequence and payload freshness, and
+    # the completed window still requires multiple genuine events.
+    if stat.kind not in _CONTINUOUS_LIVENESS_KINDS:
+        return
+    baseline = stat.last_received_monotonic or started_monotonic
+    if received_monotonic - baseline > _MAX_GAP_SECONDS[stat.kind]:
+        raise GateFailure(f"maximum continuous gap exceeded for {stat.label}")
+
+
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--run-id", required=True)
@@ -217,9 +249,11 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
                 )
 
             for stat in stats_by_channel.values():
-                baseline = stat.last_received_monotonic or started
-                if received_monotonic - baseline > _MAX_GAP_SECONDS[stat.kind]:
-                    raise GateFailure(f"maximum continuous gap exceeded for {stat.label}")
+                _enforce_continuous_liveness(
+                    stat,
+                    received_monotonic=received_monotonic,
+                    started_monotonic=started,
+                )
 
             if received_monotonic >= next_progress:
                 writer.event(

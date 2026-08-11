@@ -421,7 +421,7 @@ python scripts/validation/phase4_read_only_gate.py \
   --interval-seconds 60
 ```
 
-同时把启动六条 Runner 公共流时返回的 channel 传给 Redis 流记录器；该窗口也必须连续满 4 小时，用于证明 WS 重连后的真实事件恢复、identity、sequence 和最大事件间隔，而不以 REST freshness 代替 WS 证据：
+同时把启动六条 Runner 公共流时返回的 channel 传给 Redis 流记录器；该窗口也必须连续满 4 小时，用于证明 WS 重连后的真实事件恢复、identity、sequence 和最大事件间隔，而不以 REST freshness 代替 WS 证据。Ticker 和 bar 是连续 liveness 信号，必须满足最大 gap；trade 是业务事件，真实无成交不能解释为断线，但每个收到的 trade 仍必须通过 identity、sequence、payload freshness 检查，且完整窗口必须至少收到两个真实事件：
 
 ```bash
 python scripts/validation/phase4_public_stream_gate.py \
