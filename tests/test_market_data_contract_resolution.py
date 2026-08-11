@@ -93,6 +93,88 @@ async def test_latest_price_snapshot_preserves_ccxt_crypto_pair_symbol() -> None
 
 
 @pytest.mark.asyncio
+async def test_latest_bar_snapshot_preserves_ccxt_crypto_pair_symbol() -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    qualified_symbols: list[str] = []
+    historical_requests: list[dict[str, object]] = []
+
+    class _CcxtClient:
+        async def get_manifest(self):
+            return {
+                "adapter_id": "ccxt_crypto",
+                "environment": "PAPER",
+                "capabilities": {"native": {"exchangeId": "okx"}},
+            }
+
+        async def qualify_contract(self, contract):
+            qualified_symbols.append(str(getattr(contract, "symbol", "")))
+            qualified = Contract(
+                symbol=contract.symbol,
+                secType="CRYPTO_SPOT",
+                exchange="OKX",
+                currency="USDT",
+                localSymbol="BTC-USDT",
+            )
+            qualified.conId = 1
+            return qualified
+
+        async def get_historical_data(self, contract, **kwargs):
+            historical_requests.append(
+                {
+                    "symbol": contract.symbol,
+                    "sec_type": contract.secType,
+                    "exchange": contract.exchange,
+                    "currency": contract.currency,
+                    "local_symbol": contract.localSymbol,
+                    **kwargs,
+                }
+            )
+            return [
+                SimpleNamespace(
+                    time=datetime(2026, 8, 11, 1, 0, tzinfo=timezone.utc),
+                    open=120000.0,
+                    high=120100.0,
+                    low=119900.0,
+                    close=120050.0,
+                    volume=1.5,
+                    wap=120010.0,
+                    count=42,
+                )
+            ]
+
+    service._ib_client = _CcxtClient()
+
+    latest = await service._fetch_bar_snapshot(
+        config=None,
+        is_active=False,
+        symbol="BTC/USDT",
+        timeframe="bar_5m",
+        sec_type=None,
+        exchange=None,
+        currency=None,
+        local_symbol=None,
+    )
+
+    assert qualified_symbols == ["BTC/USDT"]
+    assert historical_requests == [
+        {
+            "symbol": "BTC/USDT",
+            "sec_type": "CRYPTO_SPOT",
+            "exchange": "OKX",
+            "currency": "USDT",
+            "local_symbol": "BTC-USDT",
+            "end_datetime": "",
+            "duration": "1 D",
+            "bar_size": "5 mins",
+            "what_to_show": "TRADES",
+            "use_rth": False,
+        }
+    ]
+    assert latest["close"] == 120050.0
+    assert latest["timestamp"] == "2026-08-11T01:00:00+00:00"
+
+
+@pytest.mark.asyncio
 async def test_historical_fetch_clears_future_local_symbol(monkeypatch):
     settings = MarketDataServiceSettings()
     service = MarketDataService(settings)
