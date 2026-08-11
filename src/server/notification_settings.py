@@ -251,6 +251,7 @@ class NotificationSettingsManager:
         "stop_loss": "Stop Loss Triggered",
         "strategy_started": "Strategy Started",
         "strategy_stopped": "Strategy Stopped",
+        "screeners": "Screeners",
         "queue_status": "Queue Status",
     }
 
@@ -468,24 +469,80 @@ class NotificationDispatcher:
         if self._owns_client:
             await self._client.aclose()
 
-    async def dispatch(self, notification: "Notification") -> None:
+    async def dispatch(self, notification: "Notification") -> dict[str, str]:
         settings = await self._settings_manager.get_settings()
         event_key = str(notification.metadata.get("event") or notification.category or "default")
         preferences = settings.get_preferences(event_key)
 
+        requested = notification.metadata.get("deliveryChannels")
+        requested_channels = (
+            {str(item).lower() for item in requested}
+            if isinstance(requested, (list, tuple, set))
+            else None
+        )
+
+        channels: list[str] = []
         tasks = []
-        if preferences.telegram and settings.telegram_enabled:
+        if (
+            preferences.telegram
+            and settings.telegram_enabled
+            and (requested_channels is None or "telegram" in requested_channels)
+        ):
+            channels.append("telegram")
             tasks.append(self._send_telegram(notification, settings))
-        if preferences.email and settings.email_enabled:
+        if (
+            preferences.email
+            and settings.email_enabled
+            and (requested_channels is None or "email" in requested_channels)
+        ):
+            channels.append("email")
             tasks.append(self._send_email(notification, settings))
 
         if not tasks:
-            return
+            return {}
 
         results = await asyncio.gather(*tasks, return_exceptions=True)
-        for result in results:
+        outcomes: dict[str, str] = {}
+        for channel, result in zip(channels, results, strict=True):
             if isinstance(result, Exception):
                 self._logger.warning("Notification dispatch failed: %s", result)
+                outcomes[channel] = "FAILED"
+            else:
+                outcomes[channel] = "SENT"
+        return outcomes
+
+    async def dispatch_channel(
+        self, notification: "Notification", channel: str
+    ) -> dict[str, str]:
+        """Dispatch one requested external channel without exposing credentials."""
+
+        normalized = channel.strip().lower()
+        if normalized not in {"telegram", "email"}:
+            return {"status": "UNAVAILABLE", "code": "notification_channel_unsupported"}
+        settings = await self._settings_manager.get_settings()
+        event_key = str(notification.metadata.get("event") or notification.category or "default")
+        preferences = settings.get_preferences(event_key)
+        if not bool(getattr(preferences, normalized, False)):
+            return {"status": "BLOCKED", "code": "notification_channel_disabled"}
+        if not bool(getattr(settings, f"{normalized}_enabled", False)):
+            return {"status": "UNAVAILABLE", "code": "notification_channel_unconfigured"}
+        if normalized == "telegram" and (
+            not settings.telegram_bot_token or not settings.telegram_chat_id
+        ):
+            return {"status": "UNAVAILABLE", "code": "notification_channel_unconfigured"}
+        if normalized == "email" and not settings.email_address:
+            return {"status": "UNAVAILABLE", "code": "notification_channel_unconfigured"}
+        try:
+            if normalized == "telegram":
+                await self._send_telegram(notification, settings)
+            else:
+                await self._send_email(notification, settings)
+        except Exception:
+            self._logger.warning(
+                "Notification dispatch failed for channel %s", normalized, exc_info=True
+            )
+            return {"status": "FAILED", "code": "notification_delivery_failed"}
+        return {"status": "SENT", "code": "notification_delivered"}
 
     async def _send_telegram(self, notification: "Notification", settings: NotificationSettings) -> None:
         if not settings.telegram_bot_token or not settings.telegram_chat_id:
@@ -523,4 +580,3 @@ try:  # pragma: no cover - avoid circular import at runtime
     from .notifications import Notification
 except Exception:  # pragma: no cover - type checking only
     Notification = Any  # type: ignore
-

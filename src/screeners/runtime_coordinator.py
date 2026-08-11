@@ -40,6 +40,9 @@ from .runtime import (
 from .runtime_resources import AsyncSingleFlightCache, ReferenceCountedStreamPool
 from .settings import ScreenersSettings
 
+if False:  # pragma: no cover - type-only cycle guard
+    from .actions import ScreenerActionCoordinator
+
 
 LOGGER = logging.getLogger(__name__)
 
@@ -656,6 +659,47 @@ class _Worker:
                 output_payload=payload,
             )
             await self._publish("screener.runtime.event", payload)
+            if self.coordinator.action_coordinator is not None:
+                try:
+                    actions = await self.coordinator.action_coordinator.handle_event(
+                        self.definition, payload
+                    )
+                    await self._trace(
+                        "ACT",
+                        logical_order=8,
+                        symbol_key=candidate.symbol_key,
+                        status="PASS",
+                        input_payload={"eventId": event.event_id},
+                        output_payload={
+                            "actions": [
+                                {
+                                    "actionId": item.get("action_id"),
+                                    "type": item.get("action_type"),
+                                    "status": item.get("status"),
+                                }
+                                for item in actions
+                            ]
+                        },
+                    )
+                except Exception as exc:  # actions must not terminate the scanner
+                    LOGGER.warning(
+                        "Screener event action scheduling failed",
+                        extra={
+                            "screener_id": self.definition.id,
+                            "event_id": event.event_id,
+                        },
+                        exc_info=True,
+                    )
+                    await self._trace(
+                        "ACT",
+                        logical_order=8,
+                        symbol_key=candidate.symbol_key,
+                        status="ERROR",
+                        input_payload={"eventId": event.event_id},
+                        output_payload={},
+                        reason_code="screener_action_scheduling_failed",
+                        error_payload=_error_payload(exc),
+                    )
 
     async def _expire_candidates(self) -> None:
         if self.membership is None:
@@ -925,12 +969,14 @@ class RuntimeCoordinator:
         repository: ScreenersRepository,
         broker_runner: ScreenersBrokerRunnerClient,
         redis: RuntimeRedis | None,
+        action_coordinator: "ScreenerActionCoordinator | None" = None,
         clock: Clock | None = None,
     ) -> None:
         self.settings = settings
         self.repository = repository
         self.broker_runner = broker_runner
         self.redis = redis
+        self.action_coordinator = action_coordinator
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.candidate_semaphore = asyncio.Semaphore(
             settings.runtime_candidate_concurrency

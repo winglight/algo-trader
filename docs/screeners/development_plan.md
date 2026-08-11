@@ -1,6 +1,6 @@
 # Screeners V1（IB）开发计划
 
-状态：In Progress（Phase 0–5 已完成并提交；Phase 2/4/5 的外部 IB live/soak gate 因账户级原生 10197 无法由代码消除，经用户于 2026-08-11 明确授权不再作为提交阻塞；该限制及证据仍保留在验证报告中）
+状态：In Progress（Phase 0–6 已完成并提交；Phase 2/4/5 的外部 IB live/soak gate 因账户级原生 10197 无法由代码消除，经用户于 2026-08-11 明确授权不再作为提交阻塞；该限制及证据仍保留在验证报告中）
 交付策略：先 contract/fixture，再 IB Adapter 与 Broker Runner，再独立服务和 Catalog，最后 Gateway/UI 与 Admin Preview
 首个验收目标：Small Cap - High of Day Momentum 在 IB Paper 完成持续筛选、HOD 通知和手动/自动 Paper deployment
 
@@ -405,6 +405,9 @@ Catalog 测试至少覆盖：相同 XML 不生成新版本、Scan Code/Field 不
 V1 preset 在 IB Paper 一个完整 active session 持续运行，逐 Stage counts 与最终 events 可追溯；Stop 后 Runner 无 orphan stream。
 
 ## 10. Phase 6 — Notification 与 Deployment
+
+状态：**COMPLETED**。实现与验证证据见
+[Phase 6 验证报告](./phase-6-notification-deployment-validation.md)。
 
 ### 10.1 Notification
 

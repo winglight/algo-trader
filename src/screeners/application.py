@@ -30,6 +30,7 @@ from ati_shared_sdk.redis_client.service_registry import (
     ServiceRegistrationConfig,
 )
 from ati_shared_sdk.redis_client.settings import RedisSettings
+from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 from ati_shared_sdk.shared.service_config import ServiceConfigResolver
 from src.server.docs_ui import configure_redoc_docs
 from src.server.middleware import RequestIdMiddleware
@@ -39,6 +40,7 @@ from .broker_runner_client import ScreenersBrokerRunnerClient
 from .catalog_sync import CatalogCoordinator
 from .preview import PreviewCoordinator
 from .runtime_coordinator import RuntimeCoordinator
+from .actions import ScreenerActionCoordinator
 from .routes import router
 from .service import ScreenersService
 from .settings import ScreenersSettings, load_screeners_settings
@@ -57,6 +59,7 @@ class ScreenersResources:
     broker_runner_resolver: ServiceConfigResolver | None = None
     strategy_spec_resolver: ServiceConfigResolver | None = None
     runtime_coordinator: RuntimeCoordinator | None = None
+    action_coordinator: ScreenerActionCoordinator | None = None
     logging_config: LoggingConfig | None = None
 
 
@@ -217,6 +220,24 @@ def create_app(
             else None
         )
         runtime_coordinator = resources.runtime_coordinator
+        action_coordinator = resources.action_coordinator
+        if (
+            action_coordinator is None
+            and repository is not None
+            and callable(getattr(repository, "ensure_screener_action", None))
+            and callable(getattr(repository, "recoverable_screener_actions", None))
+        ):
+            action_coordinator = ScreenerActionCoordinator(
+                repository=repository,
+                pubsub=(
+                    PubSubChannel(resources.redis_manager)
+                    if resources.redis_manager is not None
+                    else None
+                ),
+                strategy_spec_resolver=strategy_resolver,
+                request_timeout_seconds=settings.dependency_timeout_seconds,
+            )
+            await action_coordinator.start()
         if (
             runtime_coordinator is None
             and repository is not None
@@ -227,7 +248,10 @@ def create_app(
                 repository=repository,
                 broker_runner=broker_runner_client,
                 redis=redis_client,
+                action_coordinator=action_coordinator,
             )
+        elif runtime_coordinator is not None:
+            runtime_coordinator.action_coordinator = action_coordinator
         if preview_coordinator is not None:
             try:
                 await preview_coordinator.recover()
@@ -245,6 +269,7 @@ def create_app(
             catalog_coordinator=catalog_coordinator,
             preview_coordinator=preview_coordinator,
             runtime_coordinator=runtime_coordinator,
+            action_coordinator=action_coordinator,
         )
         if runtime_coordinator is not None:
             try:
@@ -283,6 +308,7 @@ def create_app(
         app.state.broker_runner_resolver = broker_resolver
         app.state.screeners_broker_runner_client = broker_runner_client
         app.state.screeners_runtime_coordinator = runtime_coordinator
+        app.state.screeners_action_coordinator = action_coordinator
         app.state.strategy_spec_resolver = strategy_resolver
         app.state.service_registrar = registrar
         service_logger = getattr(app.state, "logger", LOGGER)

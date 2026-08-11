@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Header, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict
 
 from ..service import ScreenersService
@@ -58,6 +58,8 @@ def _raise_domain_error(exc: Exception) -> None:
         "screeners_database_unavailable",
         "screeners_broker_runner_unavailable",
         "screener_runtime_unavailable",
+        "screener_actions_unavailable",
+        "screeners_strategy_spec_unavailable",
     }:
         status = 503
     else:
@@ -169,6 +171,36 @@ async def get_runtime_events(
         return await _service(request).runtime_events(
             screener_id, offset=offset, limit=limit
         )
+    except Exception as exc:  # noqa: BLE001 - stable domain envelope
+        _raise_domain_error(exc)
+
+
+@router.get("/screeners/events/{event_id}/actions")
+async def get_event_actions(event_id: str, request: Request) -> dict[str, object]:
+    try:
+        return {"items": await _service(request).event_actions(event_id)}
+    except Exception as exc:  # noqa: BLE001 - stable domain envelope
+        _raise_domain_error(exc)
+
+
+@router.post("/screeners/events/{event_id}/notifications/retry", status_code=202)
+async def retry_event_notifications(
+    event_id: str, request: Request
+) -> dict[str, object]:
+    try:
+        return {"items": await _service(request).retry_event_notifications(event_id)}
+    except Exception as exc:  # noqa: BLE001 - stable domain envelope
+        _raise_domain_error(exc)
+
+
+@router.post("/screeners/events/{event_id}/deployments")
+async def create_event_deployment(
+    event_id: str,
+    request: Request,
+    actor: str = Header(default="platform-admin", alias="X-ATI-Actor"),
+) -> dict[str, object]:
+    try:
+        return await _service(request).create_event_deployment(event_id, actor=actor)
     except Exception as exc:  # noqa: BLE001 - stable domain envelope
         _raise_domain_error(exc)
 

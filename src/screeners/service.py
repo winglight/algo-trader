@@ -25,6 +25,7 @@ from .settings import ScreenersSettings
 from .preview import PreviewAccepted, PreviewCoordinator, PreviewRequest
 from .presets import SmallCapHodPresetRequest, build_small_cap_hod_preset
 from .runtime_coordinator import RuntimeCoordinator
+from .actions import ScreenerActionCoordinator
 
 
 LOGGER = logging.getLogger(__name__)
@@ -47,6 +48,7 @@ class ScreenersService:
         catalog_coordinator: CatalogCoordinator | None = None,
         preview_coordinator: PreviewCoordinator | None = None,
         runtime_coordinator: RuntimeCoordinator | None = None,
+        action_coordinator: ScreenerActionCoordinator | None = None,
     ) -> None:
         self.settings = settings
         self.repository = repository
@@ -57,6 +59,7 @@ class ScreenersService:
         self.catalog_coordinator = catalog_coordinator
         self.preview_coordinator = preview_coordinator
         self.runtime_coordinator = runtime_coordinator
+        self.action_coordinator = action_coordinator
         self.compiler = ScreenersCompiler()
         self.registry_ready = not settings.service_registry_enabled
         self._retention_stop = asyncio.Event()
@@ -88,6 +91,8 @@ class ScreenersService:
                 pass
         if self.runtime_coordinator is not None:
             await self.runtime_coordinator.close()
+        if self.action_coordinator is not None:
+            await self.action_coordinator.close()
         if self.catalog_coordinator is not None:
             await self.catalog_coordinator.stop()
         if self.preview_coordinator is not None:
@@ -438,6 +443,26 @@ class ScreenersService:
             raise RuntimeError("screeners_database_unavailable")
         return await self.repository.runtime_events(
             screener_id, offset=offset, limit=limit
+        )
+
+    async def event_actions(self, event_id: str) -> list[dict[str, Any]]:
+        if self.repository is None:
+            raise RuntimeError("screeners_database_unavailable")
+        await self.repository.screener_event_context(event_id)
+        return await self.repository.screener_event_actions(event_id)
+
+    async def retry_event_notifications(self, event_id: str) -> list[dict[str, Any]]:
+        if self.action_coordinator is None:
+            raise RuntimeError("screener_actions_unavailable")
+        return await self.action_coordinator.retry_notifications(event_id)
+
+    async def create_event_deployment(
+        self, event_id: str, *, actor: str
+    ) -> dict[str, Any]:
+        if self.action_coordinator is None:
+            raise RuntimeError("screener_actions_unavailable")
+        return await self.action_coordinator.create_manual_deployment(
+            event_id, actor=actor
         )
 
     async def recover_runtimes(self) -> dict[str, int]:

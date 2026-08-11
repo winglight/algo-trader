@@ -290,6 +290,40 @@ class StrategySpecDeploymentCreateRequest(BaseModel):
     runtime_override: dict[str, object] = Field(default_factory=dict, alias="runtimeOverride")
 
 
+class StrategySpecScreenerDeploymentRequest(BaseModel):
+    """Fail-closed contract used only by the local Screeners service."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    package_id: int = Field(alias="packageId", gt=0)
+    version_id: int = Field(alias="versionId", gt=0)
+    deployment_template_id: str = Field(alias="deploymentTemplateId", min_length=1)
+    runtime_profile_key: str = Field(
+        default="strategy-spec-service-default", alias="runtimeProfileKey", min_length=1
+    )
+    symbol: str = Field(min_length=1, max_length=191)
+    event_id: str = Field(alias="eventId", min_length=1, max_length=191)
+    screener_id: str = Field(alias="screenerId", min_length=1, max_length=191)
+    definition_revision: int = Field(alias="definitionRevision", gt=0)
+    actor: str = Field(min_length=1, max_length=191)
+    mode: Literal["MANUAL", "AUTO_PAPER"] = "MANUAL"
+    paper_only: Literal[True] = Field(default=True, alias="paperOnly")
+    max_active_deployments: int = Field(
+        default=3, alias="maxActiveDeployments", ge=1, le=100
+    )
+    per_symbol_cooldown_seconds: int = Field(
+        default=1800, alias="perSymbolCooldownSeconds", ge=0, le=604800
+    )
+
+
+class StrategySpecScreenerDeploymentResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    deployment: "StrategySpecDeploymentSummary"
+    deduplicated: bool = False
+    started: Literal[False] = False
+
+
 class StrategySpecDeploymentUpdateRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
