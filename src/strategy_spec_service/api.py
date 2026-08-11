@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Header, HTTPException, Query, Request, Response, status
 from pydantic import ValidationError
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
@@ -21,6 +21,8 @@ from .schemas import (
     StrategySpecDeploymentListResponse,
     StrategySpecDeploymentPerformanceListResponse,
     StrategySpecDeploymentSummary,
+    StrategySpecScreenerDeploymentRequest,
+    StrategySpecScreenerDeploymentResponse,
     StrategySpecDeploymentUpdateRequest,
     StrategySpecImportRequest,
     StrategySpecImportResponse,
@@ -479,6 +481,50 @@ async def create_deployment(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Package not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.post(
+    "/internal/spec/deployments/from-screener-event",
+    response_model=StrategySpecScreenerDeploymentResponse,
+)
+async def create_deployment_from_screener_event(
+    request: Request,
+    payload: StrategySpecScreenerDeploymentRequest,
+    idempotency_key: str = Header(alias="Idempotency-Key", min_length=1),
+) -> StrategySpecScreenerDeploymentResponse:
+    try:
+        return await _get_service(request).create_deployment_from_screener_event(
+            payload,
+            idempotency_key=idempotency_key,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except BrokerCapabilityError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+    except BrokerConnectionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except ValueError as exc:
+        detail = str(exc)
+        conflict = detail in {
+            "screener_deployment_max_active_reached",
+            "screener_deployment_symbol_already_active",
+            "screener_deployment_symbol_cooldown_active",
+        }
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT if conflict else status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=detail,
+        ) from exc
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
 
 
 @router.get(

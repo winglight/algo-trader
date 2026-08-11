@@ -6,7 +6,7 @@ import hashlib
 import json
 from typing import Any, Literal, Mapping
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from algo_trader_broker_sdk.dto import ScreenerPhysicalTask
 from algo_trader_broker_sdk.serialization import dataclass_to_payload
@@ -95,8 +95,24 @@ class ActionDefinition(BaseModel):
     mode: Literal["MANUAL", "AUTO_PAPER"] = "MANUAL"
     browserNotification: bool = True
     telegramNotification: bool = False
-    strategyPackageId: str | None = None
-    strategyVersion: str | None = None
+    strategyPackageId: int | None = Field(default=None, gt=0)
+    strategyVersionId: int | None = Field(default=None, gt=0)
+    deploymentTemplateId: str | None = Field(default=None, min_length=1, max_length=191)
+    runtimeProfileKey: str = Field(
+        default="strategy-spec-service-default", min_length=1, max_length=191
+    )
+    maxActiveDeployments: int = Field(default=3, ge=1, le=100)
+    perSymbolCooldownSeconds: int = Field(default=1800, ge=0, le=604800)
+
+    @model_validator(mode="after")
+    def _auto_paper_target_is_exact(self) -> "ActionDefinition":
+        if self.mode == "AUTO_PAPER" and not (
+            self.strategyPackageId
+            and self.strategyVersionId
+            and self.deploymentTemplateId
+        ):
+            raise ValueError("AUTO_PAPER requires an exact deployment target")
+        return self
 
 
 class ScreenerDefinition(BaseModel):

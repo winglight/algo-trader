@@ -75,6 +75,19 @@ class RuntimeRouteService(ScreenersService):
             "items": [{"eventType": "NEW_HIGH_OF_DAY"}],
         }
 
+    async def event_actions(self, event_id: str) -> list[dict[str, Any]]:
+        return [{"event_id": event_id, "status": "SENT"}]
+
+    async def retry_event_notifications(self, event_id: str) -> list[dict[str, Any]]:
+        self.calls.append(("retry-notifications", {"eventId": event_id}))
+        return [{"event_id": event_id, "status": "PENDING"}]
+
+    async def create_event_deployment(
+        self, event_id: str, *, actor: str
+    ) -> dict[str, Any]:
+        self.calls.append(("create-deployment", {"eventId": event_id, "actor": actor}))
+        return {"event_id": event_id, "status": "COMPLETED"}
+
     @staticmethod
     def _control(
         screener_id: str, *, state: str, enabled: bool
@@ -169,3 +182,23 @@ def test_runtime_route_maps_domain_conflict_and_query_validation() -> None:
         "detail": {"code": "screener_runtime_already_paused"}
     }
     assert invalid_page.status_code == 422
+
+
+def test_event_action_routes_preserve_actor_and_explicit_retry() -> None:
+    client, service = _client()
+
+    actions = client.get("/api/screeners/events/event-1/actions")
+    retry = client.post("/api/screeners/events/event-1/notifications/retry")
+    deployment = client.post(
+        "/api/screeners/events/event-1/deployments",
+        headers={"X-ATI-Actor": "admin-7"},
+    )
+
+    assert actions.status_code == 200
+    assert actions.json()["items"][0]["status"] == "SENT"
+    assert retry.status_code == 202
+    assert deployment.status_code == 200
+    assert service.calls[-1] == (
+        "create-deployment",
+        {"eventId": "event-1", "actor": "admin-7"},
+    )

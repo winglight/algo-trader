@@ -102,6 +102,8 @@ from .schemas import (
     StrategySpecCloudWorkflowSummary,
     StrategySpecCreateFromSpecRequest,
     StrategySpecDeploymentCreateRequest,
+    StrategySpecScreenerDeploymentRequest,
+    StrategySpecScreenerDeploymentResponse,
     StrategySpecDeploymentListItem,
     StrategySpecDeploymentListResponse,
     StrategySpecDeploymentPerformanceListResponse,
@@ -276,6 +278,7 @@ class StrategySpecService:
         self._package_list_cache_expires_at = 0.0
         self._package_list_cache_lock = asyncio.Lock()
         self._task_lock = asyncio.Lock()
+        self._screener_deployment_lock = asyncio.Lock()
 
     def update_runtime_clients(
         self,
@@ -7747,6 +7750,115 @@ class StrategySpecService:
             },
         )
         return StrategySpecDeploymentSummary.model_validate(row)
+
+    async def create_deployment_from_screener_event(
+        self,
+        request: StrategySpecScreenerDeploymentRequest,
+        *,
+        idempotency_key: str,
+    ) -> StrategySpecScreenerDeploymentResponse:
+        """Create a draft Paper deployment without ever starting trading."""
+
+        if not idempotency_key.strip():
+            raise ValueError("screener_deployment_idempotency_key_required")
+        package = await self.repository.get_package(request.package_id)
+        if package is None:
+            raise KeyError("package not found")
+        if str(package.get("lifecycle_status") or "").lower() != "published":
+            raise ValueError("screener_deployment_package_not_published")
+        version = await self.repository.get_version(request.version_id)
+        if version is None or int(version["package_id"]) != request.package_id:
+            raise ValueError("version does not belong to package")
+        if str(version.get("state") or "").lower() != "published":
+            raise ValueError("screener_deployment_version_not_published")
+
+        provider = self._broker_capability_provider
+        if provider is None:
+            raise RuntimeError("screener_deployment_broker_capability_unavailable")
+        _adapter_id, capabilities = await provider()
+        environment = str(capabilities.get("environment") or "").strip().upper()
+        if environment not in {"PAPER", "SIMULATED"}:
+            raise ValueError("screener_deployment_live_environment_blocked")
+
+        async with self._screener_deployment_lock:
+            existing = await self.repository.find_screener_event_deployment(
+                event_id=request.event_id,
+                version_id=request.version_id,
+            )
+            if existing is not None:
+                return StrategySpecScreenerDeploymentResponse(
+                    deployment=StrategySpecDeploymentSummary.model_validate(existing),
+                    deduplicated=True,
+                )
+
+            active = await self.repository.active_screener_deployments(
+                screener_id=request.screener_id
+            )
+            if len(active) >= request.max_active_deployments:
+                raise ValueError("screener_deployment_max_active_reached")
+            duplicate_symbol = await self.repository.active_screener_deployments(
+                screener_id=request.screener_id,
+                symbol=request.symbol,
+            )
+            if duplicate_symbol:
+                raise ValueError("screener_deployment_symbol_already_active")
+            latest = await self.repository.latest_screener_symbol_deployment(
+                screener_id=request.screener_id,
+                symbol=request.symbol,
+            )
+            if latest is not None and request.per_symbol_cooldown_seconds:
+                created_at = self._parse_datetime(latest.get("created_at"))
+                if created_at is not None and (
+                    datetime.now(timezone.utc) - created_at
+                ).total_seconds() < request.per_symbol_cooldown_seconds:
+                    raise ValueError("screener_deployment_symbol_cooldown_active")
+
+            await self._validate_deployment_broker_capability(
+                {
+                    "version_id": request.version_id,
+                    "symbol_override": request.symbol,
+                }
+            )
+            source = {
+                "source": "screener",
+                "eventId": request.event_id,
+                "screenerId": request.screener_id,
+                "definitionRevision": request.definition_revision,
+                "actor": request.actor,
+                "mode": request.mode,
+                "idempotencyKey": idempotency_key,
+                "deploymentTemplateId": request.deployment_template_id,
+                "paperOnly": True,
+            }
+            deployment = await self.create_deployment(
+                StrategySpecDeploymentCreateRequest(
+                    packageId=request.package_id,
+                    versionId=request.version_id,
+                    runtimeProfileKey=request.runtime_profile_key,
+                    symbolOverride=request.symbol,
+                    runtimeOverride={"_screenerSource": source},
+                )
+            )
+            await self.repository.record_event(
+                package_id=request.package_id,
+                version_id=request.version_id,
+                deployment_id=deployment.deployment_id,
+                event_scope="deploy",
+                event_type="deployment",
+                event_name="strategy_spec.deployment.created_from_screener",
+                trace_type="screener_event",
+                trace_id=request.event_id,
+                severity="info",
+                payload={
+                    "deploymentId": deployment.deployment_id,
+                    "eventId": request.event_id,
+                    "screenerId": request.screener_id,
+                    "actor": request.actor,
+                    "source": "screener",
+                    "started": False,
+                },
+            )
+            return StrategySpecScreenerDeploymentResponse(deployment=deployment)
 
     async def list_deployments(self) -> StrategySpecDeploymentListResponse:
         list_summaries = getattr(self.repository, "list_deployment_summaries", None)

@@ -1159,6 +1159,68 @@ class StrategySpecRepository(BaseRepository):
         deployment_id = int(result.lastrowid or 0)
         return await self.get_deployment(deployment_id)  # type: ignore[return-value]
 
+    async def find_screener_event_deployment(
+        self, *, event_id: str, version_id: int
+    ) -> dict[str, Any] | None:
+        row = await self.fetch_one(
+            """
+            SELECT d.id
+            FROM strategy_deployments d
+            WHERE d.version_id = ?
+              AND JSON_UNQUOTE(JSON_EXTRACT(
+                    d.runtime_override_json, '$._screenerSource.eventId'
+                  )) = ?
+            ORDER BY d.id ASC
+            LIMIT 1
+            """,
+            (version_id, event_id),
+        )
+        return None if row is None else await self.get_deployment(int(row["id"]))
+
+    async def active_screener_deployments(
+        self, *, screener_id: str, symbol: str | None = None
+    ) -> list[dict[str, Any]]:
+        symbol_filter = " AND UPPER(d.symbol_override) = UPPER(?)" if symbol else ""
+        parameters: tuple[Any, ...] = (
+            (screener_id, symbol) if symbol is not None else (screener_id,)
+        )
+        rows = await self.fetch_all(
+            f"""
+            SELECT d.id
+            FROM strategy_deployments d
+            WHERE d.status IN ('draft', 'running')
+              AND JSON_UNQUOTE(JSON_EXTRACT(
+                    d.runtime_override_json, '$._screenerSource.screenerId'
+                  )) = ?{symbol_filter}
+            ORDER BY d.created_at DESC, d.id DESC
+            """,  # noqa: S608 - optional predicate is a fixed internal fragment.
+            parameters,
+        )
+        deployments: list[dict[str, Any]] = []
+        for row in rows:
+            deployment = await self.get_deployment(int(row["id"]))
+            if deployment is not None:
+                deployments.append(deployment)
+        return deployments
+
+    async def latest_screener_symbol_deployment(
+        self, *, screener_id: str, symbol: str
+    ) -> dict[str, Any] | None:
+        row = await self.fetch_one(
+            """
+            SELECT d.id
+            FROM strategy_deployments d
+            WHERE JSON_UNQUOTE(JSON_EXTRACT(
+                    d.runtime_override_json, '$._screenerSource.screenerId'
+                  )) = ?
+              AND UPPER(d.symbol_override) = UPPER(?)
+            ORDER BY d.created_at DESC, d.id DESC
+            LIMIT 1
+            """,
+            (screener_id, symbol),
+        )
+        return None if row is None else await self.get_deployment(int(row["id"]))
+
     async def list_deployments(self) -> list[dict[str, Any]]:
         rows = await self.fetch_all(
             """

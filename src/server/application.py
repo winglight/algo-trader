@@ -103,6 +103,7 @@ from .notification_settings import (
     NotificationSettingsManager,
     NotificationSettingsRepository,
 )
+from .screener_notifications import ScreenerNotificationBridge
 from .market_data import MarketDataCatalog, MarketDataServiceClient
 from .market_stream import MarketSubscriptionStreamManager
 from .market_subscriptions import (
@@ -1058,6 +1059,7 @@ def create_app(
         license_monitor_task: asyncio.Task | None = None
         license_monitor_stop = asyncio.Event()
         queue_metrics_stop = asyncio.Event()
+        screener_notification_bridge: ScreenerNotificationBridge | None = None
         if resources.logging_config is not None:
             logger = setup_logging(resources.logging_config)
             app.state.logger = logger
@@ -1289,6 +1291,17 @@ def create_app(
                         dispatcher=getattr(app.state, "notification_dispatcher", None),
                         redis_manager=resources.redis_manager,
                     )
+
+        if resources.redis_manager is not None:
+            screener_notification_bridge = ScreenerNotificationBridge(
+                redis_manager=resources.redis_manager,
+                settings=notification_settings_manager,
+                dispatcher=app.state.notification_dispatcher,
+                notifications=app.state.notifications,
+                websocket_hub=getattr(app.state, "websocket_hub", None),
+            )
+            screener_notification_bridge.start()
+            app.state.screener_notification_bridge = screener_notification_bridge
 
         if resources.redis_manager is not None and settings.websocket_channels:
             redis_forward_stop = asyncio.Event()
@@ -1803,6 +1816,9 @@ def create_app(
                 strategy_push_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await strategy_push_task
+            if screener_notification_bridge is not None:
+                await screener_notification_bridge.close()
+                app.state.screener_notification_bridge = None
             if notification_settings_repository is not None:
                 await notification_settings_manager.configure_repository(None)
                 app.state.notification_settings_repository = None

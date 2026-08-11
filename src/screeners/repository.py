@@ -1338,6 +1338,127 @@ class ScreenersRepository(BaseRepository):
         )
         return int(result.rowcount or 0) == 1
 
+    async def screener_event_context(self, event_id: str) -> dict[str, Any]:
+        row = await self.fetch_one(
+            """
+            SELECT event.event_id, event.run_id, event.symbol_key,
+                   event.event_type, event.payload_json, event.occurred_at,
+                   definition.screener_id, revision.revision,
+                   revision.definition_json
+            FROM screeners_events event
+            INNER JOIN screeners_definitions definition
+                ON definition.id = event.definition_id
+            INNER JOIN screeners_runs run ON run.run_id = event.run_id
+            INNER JOIN screeners_definition_revisions revision
+                ON revision.id = run.revision_id
+            WHERE event.event_id = ?
+            """,
+            (event_id,),
+        )
+        if row is None:
+            raise KeyError("screener_event_not_found")
+        payload = dict(row)
+        payload["payload"] = _json_value(payload.pop("payload_json")) or {}
+        payload["definition"] = _json_value(payload.pop("definition_json")) or {}
+        return payload
+
+    async def ensure_screener_action(
+        self,
+        *,
+        action_id: str,
+        event_id: str,
+        action_type: str,
+        idempotency_key: str,
+        target: dict[str, Any],
+    ) -> dict[str, Any]:
+        await self.execute(
+            """
+            INSERT IGNORE INTO screeners_actions
+                (action_id, event_id, action_type, status, idempotency_key,
+                 target_json)
+            VALUES (?, ?, ?, 'PENDING', ?, ?)
+            """,
+            (
+                action_id,
+                event_id,
+                action_type,
+                idempotency_key,
+                _canonical_json(target),
+            ),
+        )
+        return await self.get_screener_action_by_idempotency(idempotency_key)
+
+    async def get_screener_action_by_idempotency(
+        self, idempotency_key: str
+    ) -> dict[str, Any]:
+        row = await self.fetch_one(
+            """
+            SELECT action_id, event_id, action_type, status, idempotency_key,
+                   target_json, result_json, error_json, created_at, updated_at
+            FROM screeners_actions
+            WHERE idempotency_key = ?
+            """,
+            (idempotency_key,),
+        )
+        if row is None:
+            raise KeyError("screener_action_not_found")
+        return _screener_action_payload(row)
+
+    async def update_screener_action(
+        self,
+        action_id: str,
+        *,
+        status: str,
+        result: dict[str, Any] | None = None,
+        error: dict[str, Any] | None = None,
+        expected_statuses: tuple[str, ...] | None = None,
+    ) -> bool:
+        predicate = ""
+        parameters: list[Any] = [
+            status,
+            _canonical_json(result) if result is not None else None,
+            _canonical_json(error) if error is not None else None,
+            action_id,
+        ]
+        if expected_statuses:
+            placeholders = ", ".join("?" for _ in expected_statuses)
+            predicate = f" AND status IN ({placeholders})"
+            parameters.extend(expected_statuses)
+        changed = await self.execute(
+            f"""
+            UPDATE screeners_actions
+            SET status = ?, result_json = ?, error_json = ?
+            WHERE action_id = ?{predicate}
+            """,  # noqa: S608 - placeholders are generated from a tuple only.
+            tuple(parameters),
+        )
+        return int(changed.rowcount or 0) == 1
+
+    async def screener_event_actions(self, event_id: str) -> list[dict[str, Any]]:
+        rows = await self.fetch_all(
+            """
+            SELECT action_id, event_id, action_type, status, idempotency_key,
+                   target_json, result_json, error_json, created_at, updated_at
+            FROM screeners_actions
+            WHERE event_id = ?
+            ORDER BY id ASC
+            """,
+            (event_id,),
+        )
+        return [_screener_action_payload(row) for row in rows]
+
+    async def recoverable_screener_actions(self) -> list[dict[str, Any]]:
+        rows = await self.fetch_all(
+            """
+            SELECT action_id, event_id, action_type, status, idempotency_key,
+                   target_json, result_json, error_json, created_at, updated_at
+            FROM screeners_actions
+            WHERE status IN ('PENDING', 'RUNNING')
+            ORDER BY id ASC
+            """
+        )
+        return [_screener_action_payload(row) for row in rows]
+
     async def active_runtime_count(self) -> int:
         row = await self.fetch_one(
             """
@@ -1654,6 +1775,14 @@ def _runtime_candidate_payload(row: Any) -> dict[str, Any]:
 def _runtime_event_payload(row: Any) -> dict[str, Any]:
     payload = dict(row)
     payload["payload"] = _json_value(payload.pop("payload_json")) or {}
+    return payload
+
+
+def _screener_action_payload(row: Any) -> dict[str, Any]:
+    payload = dict(row)
+    payload["target"] = _json_value(payload.pop("target_json")) or {}
+    payload["result"] = _json_value(payload.pop("result_json"))
+    payload["error"] = _json_value(payload.pop("error_json"))
     return payload
 
 
