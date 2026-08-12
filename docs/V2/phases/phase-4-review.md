@@ -431,3 +431,34 @@ Broker Runner 后，才可在同一 5 USDT/单订单约束下创建新的 Gate D
 
 Gate D 结论：`PASS`。Gate E 涉及最小可成交 Limit 与真实 Demo fill，必须继续遵守单次一个订单、
 每笔不超过 `10 USDT`、仅 OKX Demo Spot cash 的约束；本节不提前执行或批准 Gate E 结果。
+
+### 6.12 Gate E 首次 Limit fill/恢复（FAIL，资产数量已安全恢复）
+
+- BTC/USDT 通过原 Orders/OMS 路径执行唯一一笔可成交 BUY GTC Limit：quantity `0.0001`、
+  limit `63500`，于 `63463.6` 全额成交，notional `6.34636 USDT`；买入 taker fee 为
+  `0.0000001 BTC`。随后仅按净增数量 `0.0000999 BTC` 提交反向 SELL Limit，于 `63463.3`
+  全额成交，卖出 fee 为 `0.00633998367 USDT`。BTC CASH/AVAILABLE 均恢复到原基线 `1`，
+  open orders=0。
+- BTC 精确 mutation 窗口 `2026-08-12T23:37:20Z–23:38:55Z` 日志审计 PASS：39 行、
+  mutation request=2，secret/header/signature/anomaly 全零。证据位于
+  `logs/phase4/gate-e-btc-20260812T233720Z/log-audit.json`。
+- ETH/USDT 先提交唯一一笔远离盘口的 BUY GTC Limit：quantity `0.005`、price `1000`、
+  notional `5 USDT`；随后通过原 OMS 撤销，零成交、零残留。之后提交可成交 BUY Limit：
+  quantity `0.003`、limit `1880`，于 `1879.06` 全额成交，fee=`0.000003 ETH`；仅按净增
+  `0.002997 ETH` 提交反向 SELL Limit，于 `1878.73` 全额成交，fee=`0.00563055381 USDT`。
+  ETH CASH/AVAILABLE 均恢复到原基线 `1`，BTC 仍为 `1`，open orders=0。
+- ETH 精确 mutation 窗口 `2026-08-12T23:50:15Z–23:52:40Z` 日志审计 PASS：55 行、
+  mutation request=4，secret/header/signature/anomaly 全零。证据位于
+  `logs/phase4/gate-e-eth-20260812T235015Z/log-audit.json`。
+- 数量、fill、fee、execution target identity 与 Demo/PAPER 边界均通过，但 full reconciliation
+  将已恢复为 `1` 的 BTC/ETH `averagePriceDecimal` 错误覆盖为本轮增量买入价
+  `63463.6/1879.06`，没有恢复 mutation 前的 external baseline `63403.3/1875.36`。
+  因 cost-basis invariant 失败，本次 Gate E 判定 `FAIL`，Gate F 未启动。
+- 根因是 reconciliation 将账户全部现货余额与近期 trade ledger 混合计算；带基础币手续费的
+  增量 round trip 即使资产数量恢复，仍会留下微小 trade quantity，并错误覆盖整笔外部资产基线。
+  Adapter 提交 `0c329b3` 冻结启动时的 external baseline quantity/cost，只对超过基线的净增量
+  加权成本，买入基础币手续费从净增数量扣除；数量回到基线时恢复
+  `external-asset-baseline` 成本与分组。定向回归 `5 passed`、compileall 与容器内 Ruff PASS。
+
+Gate E 保持 `FAIL_PENDING_RUNNER_RESTART`。运行进程加载 `0c329b3` 后必须从新的 Gate E run
+重新执行最小 fill/恢复并验证成本基线；本次原 evidence 不得改写或补写 PASS。
