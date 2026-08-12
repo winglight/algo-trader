@@ -50,13 +50,16 @@ class HttpBrokerSwitchControl:
         watchdog_url: str,
         service_urls: Mapping[str, str],
         timeout: float = 10.0,
-        target_probe_timeout: float = 300.0,
+        target_probe_timeout: float = 8.0,
     ) -> None:
         self.broker_runner_url = broker_runner_url.rstrip("/")
         self.watchdog_url = watchdog_url.rstrip("/")
         self.service_urls = {key: value.rstrip("/") for key, value in service_urls.items() if value}
         self.timeout = max(float(timeout), 1.0)
-        self.target_probe_timeout = max(float(target_probe_timeout), self.timeout)
+        # Target connection probes must fail fast even when ordinary service
+        # calls are configured with a longer timeout. In particular, an
+        # offline IB Gateway otherwise leaves its adapter retry loop running.
+        self.target_probe_timeout = max(float(target_probe_timeout), 1.0)
 
     async def _get(self, url: str, **kwargs: Any) -> Any:
         async with httpx.AsyncClient(timeout=self.timeout) as client:
