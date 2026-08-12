@@ -62,6 +62,28 @@ def _starts_with_any(path: str, prefixes: Sequence[str]) -> bool:
     return any(path == prefix or path.startswith(f"{prefix}/") for prefix in prefixes)
 
 
+async def _call_next_allowing_client_disconnect(request, call_next):
+    """Handle Starlette's sentinel only when the HTTP client really disconnected."""
+
+    try:
+        return await call_next(request)
+    except RuntimeError as exc:
+        if str(exc) != "No response returned.":
+            raise
+        try:
+            disconnected = await request.is_disconnected()
+        except BaseException:
+            disconnected = False
+        if not disconnected:
+            raise
+        LOGGER.debug(
+            "Client disconnected before response: method=%s path=%s",
+            request.method,
+            request.url.path,
+        )
+        return Response(status_code=499)
+
+
 class DemoModeMiddleware(BaseHTTPMiddleware):
     """Block user-triggered write operations when APP_ENV=demo."""
 
@@ -327,14 +349,14 @@ class CredentialedWildcardCORSMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):  # type: ignore[override]
         origin = request.headers.get("origin")
         if not origin:
-            return await call_next(request)
+            return await _call_next_allowing_client_disconnect(request, call_next)
 
         if request.method == "OPTIONS":
             response = Response(status_code=200)
             self._set_preflight_headers(request.headers, response.headers, origin)
             return response
 
-        response = await call_next(request)
+        response = await _call_next_allowing_client_disconnect(request, call_next)
         self._set_basic_headers(response.headers, origin)
         return response
 
@@ -455,7 +477,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request, call_next):  # type: ignore[override]
         if request.url.path in self._exempt_paths:
-            return await call_next(request)
+            return await _call_next_allowing_client_disconnect(request, call_next)
 
         auth_header = request.headers.get("Authorization")
         token = parse_authorization_header(auth_header)
@@ -500,7 +522,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
         request.state.auth_error = auth_error_value
 
-        response = await call_next(request)
+        response = await _call_next_allowing_client_disconnect(request, call_next)
         if response.status_code == 401:
             auth_error = getattr(request.state, "auth_error", None)
             user = getattr(request.state, "user", None)
