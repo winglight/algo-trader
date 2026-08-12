@@ -103,6 +103,22 @@ def _manager_with_expired_membership(tmp_path) -> LocalLicenseManager:
     return manager
 
 
+def _manager_without_cloud_binding(tmp_path) -> LocalLicenseManager:
+    manager = make_license_manager(str(tmp_path))
+    state = manager.load_state()
+    state.update({
+        "license_state": "unbound",
+        "activation_required": True,
+        "allowed_services": [],
+        "environment_id": None,
+        "runtime_lease": None,
+        "cloud_unbound_at": datetime.now(timezone.utc).isoformat(),
+        "cloud_authorization": {"enabled": False},
+    })
+    manager.save_state(state)
+    return manager
+
+
 def test_membership_middleware_returns_one_expired_code_for_business_routes(tmp_path) -> None:
     app = FastAPI()
     app.state.license_manager = _manager_with_expired_membership(tmp_path)
@@ -119,6 +135,24 @@ def test_membership_middleware_returns_one_expired_code_for_business_routes(tmp_
     assert response.json()["code"] == "cloud_membership_expired"
     assert response.json()["detail"]["code"] == "cloud_membership_expired"
     assert response.json()["detail"]["onboardingReason"] == "membership_expired"
+
+
+def test_membership_middleware_returns_binding_code_before_membership_purchase(tmp_path) -> None:
+    app = FastAPI()
+    app.state.license_manager = _manager_without_cloud_binding(tmp_path)
+    app.add_middleware(MembershipAccessMiddleware)
+
+    @app.get("/orders")
+    async def protected_route() -> dict[str, bool]:
+        return {"ok": True}
+
+    with TestClient(app) as client:
+        response = client.get("/orders")
+
+    assert response.status_code == 403
+    assert response.json()["code"] == "cloud_binding_required"
+    assert response.json()["detail"]["code"] == "cloud_binding_required"
+    assert response.json()["detail"]["onboardingReason"] == "cloud_membership_unbound"
 
 
 def test_membership_middleware_keeps_onboarding_and_binding_routes_available(tmp_path) -> None:

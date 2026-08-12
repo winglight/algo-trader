@@ -9,7 +9,7 @@ import uuid
 from datetime import datetime, timezone
 from importlib.util import find_spec
 import os
-from typing import Sequence
+from typing import Mapping, Sequence
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse, Response
@@ -176,15 +176,25 @@ class MembershipAccessMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         onboarding_reason = str(snapshot.get("onboarding_reason") or "")
+        cloud_authorization = snapshot.get("cloud_authorization")
+        cloud_authorization_payload = (
+            cloud_authorization if isinstance(cloud_authorization, Mapping) else {}
+        )
+        has_cloud_binding = bool(
+            snapshot.get("environment_id")
+            or isinstance(snapshot.get("runtime_lease"), Mapping)
+            or cloud_authorization_payload.get("enabled")
+            or cloud_authorization_payload.get("environment_id")
+        )
         error_code = (
             "cloud_membership_expired"
-            if onboarding_reason == "membership_expired"
-            else "cloud_membership_required"
+            if has_cloud_binding
+            else "cloud_binding_required"
         )
         message = (
-            "The Cloud membership bound to this local environment has expired or is invalid."
-            if error_code == "cloud_membership_expired"
-            else "An active Cloud membership must be bound to this local environment."
+            "This local environment must be bound to a Cloud account before membership validity can be checked."
+            if error_code == "cloud_binding_required"
+            else "The Cloud membership bound to this local environment has expired or is invalid."
         )
         detail = {
             "code": error_code,
