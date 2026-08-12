@@ -32,6 +32,7 @@ WORKDIR /app
 COPY --from=ati_shared_sdk . ./packages/ati-shared-sdk
 
 COPY src/__init__.py ./src/__init__.py
+COPY src/ib_log_filter.py ./src/ib_log_filter.py
 COPY src/config.py ./src/config.py
 COPY src/broker_runner ./src/broker_runner
 COPY src/broker_adapters/__init__.py ./src/broker_adapters/__init__.py

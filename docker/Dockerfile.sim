@@ -10,6 +10,7 @@ ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app/src \
 COPY --from=ati_shared_sdk . ./packages/ati-shared-sdk
 
 COPY src/__init__.py ./src/__init__.py
+COPY src/ib_log_filter.py ./src/ib_log_filter.py
 COPY src/config.py ./src/config.py
 COPY src/sim_service ./src/sim_service
 COPY src/server ./src/server

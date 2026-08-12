@@ -8,6 +8,7 @@ ARG INSTALL_NEWS_CRAWLER_DEPS=0
 
 # Copy only required source code
 COPY src/__init__.py ./src/__init__.py
+COPY src/ib_log_filter.py ./src/ib_log_filter.py
 COPY src/config.py ./src/config.py
 COPY src/news_service ./src/news_service
 
