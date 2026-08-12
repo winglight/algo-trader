@@ -67,6 +67,27 @@ def test_public_compose_and_public_watchdog_do_not_include_screeners() -> None:
     for path in public_files:
         assert "screeners" not in path.read_text(encoding="utf-8").lower(), path
 
+    public_runtime_files = (
+        ROOT / "public" / "docker-compose.yml",
+        ROOT / "public" / "middle" / "docker-compose.yml",
+        ROOT / "public" / "setup_and_run.sh",
+        ROOT / "public" / "scripts" / "install.sh",
+        ROOT / "public" / "scripts" / "install_docker.sh",
+        ROOT / "public" / "scripts" / "installer_lib.sh",
+        ROOT / "public" / "algo_trader.sql",
+    )
+    for path in public_runtime_files:
+        content = path.read_text(encoding="utf-8").lower()
+        assert "screeners" not in content, path
+        assert "screener" not in content, path
+        assert "8116" not in content, path
+
+    public_build = (
+        ROOT / "scripts" / "deploy" / "build_and_push_public_images.sh"
+    ).read_text(encoding="utf-8").lower()
+    assert "dockerfile.screeners" not in public_build
+    assert "screeners-service" not in public_build
+
 
 def test_private_runtime_wires_screeners_into_launcher_compose_and_watchdog() -> None:
     launcher = (ROOT / "scripts" / "run" / "backend.sh").read_text(encoding="utf-8")
@@ -80,3 +101,8 @@ def test_private_runtime_wires_screeners_into_launcher_compose_and_watchdog() ->
     assert "screeners-service:" in compose
     assert "docker/Dockerfile.screeners" in compose
     assert "screeners|http://screeners-service:8116/healthz" in watchdog
+    private_build = (
+        ROOT / "scripts" / "deploy" / "build_and_push_services.sh"
+    ).read_text(encoding="utf-8")
+    assert "screeners-service" in private_build
+    assert "docker/Dockerfile.screeners" in private_build
