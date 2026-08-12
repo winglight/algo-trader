@@ -3,6 +3,7 @@ FROM ghcr.io/winglight/algo-trader/algo-trader-base:latest
 WORKDIR /app
 
 COPY --from=ati_shared_sdk . ./packages/ati-shared-sdk
+COPY packages/broker-sdk ./packages/broker-sdk
 
 COPY src/__init__.py ./src/__init__.py
 COPY src/ib_log_filter.py ./src/ib_log_filter.py
@@ -19,7 +20,7 @@ RUN python ./cleanup_source.py
 COPY docker/start_audit_service.sh ./docker/start_audit_service.sh
 RUN chmod +x ./docker/start_audit_service.sh
 
-ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app/src \
+ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app/packages/broker-sdk/src:/app/src \
     LOG_DIR=/app/logs
 
 EXPOSE 8109

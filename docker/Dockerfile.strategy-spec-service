@@ -4,6 +4,7 @@ FROM ${BASE_IMAGE}
 WORKDIR /app
 
 COPY --from=ati_shared_sdk . ./packages/ati-shared-sdk
+COPY packages/broker-sdk ./packages/broker-sdk
 
 ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
 ARG PIP_TRUSTED_HOST=mirrors.aliyun.com
@@ -35,7 +36,7 @@ COPY scripts/env/_env_shared.py ./scripts/env/_env_shared.py
 COPY scripts/env/generate_strategy_spec_service_env.py ./scripts/env/generate_strategy_spec_service_env.py
 RUN chmod +x ./docker/start_managed_service.sh ./docker/start_strategy_spec_service.sh ./docker/replace_localhost.sh
 
-ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app/src \
+ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app/packages/broker-sdk/src:/app/src \
     LOG_DIR=/app/logs
 
 EXPOSE 8114

@@ -4,6 +4,7 @@ FROM ghcr.io/winglight/algo-trader/algo-trader-base:latest
 WORKDIR /app
 
 COPY --from=ati_shared_sdk . ./packages/ati-shared-sdk
+COPY packages/broker-sdk ./packages/broker-sdk
 
 # Copy only required source code
 COPY src/__init__.py ./src/__init__.py
@@ -20,7 +21,7 @@ COPY config/*.env.example ./config/
 COPY docker/cleanup_source.py ./cleanup_source.py
 RUN python ./cleanup_source.py
 
-ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app \
+ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app/packages/broker-sdk/src:/app \
     AI_MODEL_OPS_CONFIG=/app/config/ai_model_ops.yml
 
 EXPOSE 8000

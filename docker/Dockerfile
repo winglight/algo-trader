@@ -5,6 +5,7 @@ FROM ${BASE_IMAGE}
 WORKDIR /app
 
 COPY --from=ati_shared_sdk . ./packages/ati-shared-sdk
+COPY packages/broker-sdk ./packages/broker-sdk
 
 # Copy only required source code
 COPY src/__init__.py ./src/__init__.py
@@ -47,7 +48,7 @@ COPY scripts/maintenance/cleanup_old_logs.sh ./scripts/maintenance/cleanup_old_l
 RUN chmod +x ./scripts/maintenance/cleanup_old_logs.sh
 
 # Set environment variables
-ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app/src \
+ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app/packages/broker-sdk/src:/app/src \
     LOG_DIR=/app/logs \
     DATA_DIR=/app/data \
     APP_ENV=production
