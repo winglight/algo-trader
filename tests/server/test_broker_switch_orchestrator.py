@@ -686,6 +686,79 @@ async def test_market_data_degraded_is_accepted_only_when_idle_and_core_dependen
 
 
 @pytest.mark.asyncio
+async def test_current_preflight_allows_switching_away_from_disconnected_provider() -> None:
+    control = HttpBrokerSwitchControl(
+        broker_runner_url="http://runner",
+        watchdog_url="http://watchdog",
+        service_urls={service: f"http://{service}" for service in (
+            "orders", "strategy", "strategy-spec", "risk"
+        )},
+    )
+
+    async def fake_get(url: str, **_kwargs):
+        if url.endswith("/broker/manifest"):
+            return {"adapter_id": "ibkr_paper"}
+        if url.endswith("/broker/connection"):
+            return {"connected": False, "state": "disconnected"}
+        if url.endswith("/broker/orders/open"):
+            raise httpx.ReadTimeout("disconnected provider did not answer")
+        if url.endswith("/broker/streams/status"):
+            return {"active_stream_count": 0, "blocker": None}
+        if "/orders" in url:
+            return {"total": 0}
+        if url.endswith("/strategies"):
+            return {"strategies": []}
+        if url.endswith("/spec/deployments"):
+            return {"items": []}
+        if url.endswith("/healthz"):
+            return {"status": "ok"}
+        raise AssertionError(url)
+
+    control._get = fake_get  # type: ignore[method-assign]
+
+    assert await control.current_preflight("ibkr_paper") == []
+
+
+@pytest.mark.asyncio
+async def test_current_preflight_blocks_unavailable_order_check_when_connected() -> None:
+    control = HttpBrokerSwitchControl(
+        broker_runner_url="http://runner",
+        watchdog_url="http://watchdog",
+        service_urls={service: f"http://{service}" for service in (
+            "orders", "strategy", "strategy-spec", "risk"
+        )},
+    )
+
+    async def fake_get(url: str, **_kwargs):
+        if url.endswith("/broker/manifest"):
+            return {"adapter_id": "ibkr_paper"}
+        if url.endswith("/broker/connection"):
+            return {"connected": True, "state": "connected"}
+        if url.endswith("/broker/orders/open"):
+            raise httpx.ReadTimeout("connected provider did not answer")
+        if url.endswith("/broker/streams/status"):
+            return {"active_stream_count": 0, "blocker": None}
+        if "/orders" in url:
+            return {"total": 0}
+        if url.endswith("/strategies"):
+            return {"strategies": []}
+        if url.endswith("/spec/deployments"):
+            return {"items": []}
+        if url.endswith("/healthz"):
+            return {"status": "ok"}
+        raise AssertionError(url)
+
+    control._get = fake_get  # type: ignore[method-assign]
+
+    blockers = await control.current_preflight("ibkr_paper")
+
+    assert [item.code for item in blockers] == [
+        "broker_switch_preflight_unavailable"
+    ]
+    assert blockers[0].source == "current-broker"
+
+
+@pytest.mark.asyncio
 async def test_current_preflight_rejects_active_screener_streams() -> None:
     control = HttpBrokerSwitchControl(
         broker_runner_url="http://runner",

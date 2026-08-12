@@ -162,15 +162,44 @@ class HttpBrokerSwitchControl:
     async def current_preflight(self, expected_adapter: str) -> list[BrokerSwitchBlocker]:
         blockers: list[BrokerSwitchBlocker] = []
         try:
-            ready = await self._get(f"{self.broker_runner_url}/readyz")
             manifest = await self._get(f"{self.broker_runner_url}/broker/manifest")
-            open_orders = await self._get(f"{self.broker_runner_url}/broker/orders/open")
-            stream_status = await self._get(f"{self.broker_runner_url}/broker/streams/status")
             if str(manifest.get("adapter_id") or "") != expected_adapter:
                 blockers.append(_blocker("broker_switch_manifest_mismatch", "broker-runner", "Current broker manifest does not match selection"))
-            if str(ready.get("status") or "") != "ready":
-                blockers.append(_blocker("broker_switch_current_not_ready", "broker-runner", "Current broker is not ready"))
+        except Exception:
+            blockers.append(_blocker("broker_switch_preflight_unavailable", "broker-runner", "Current broker manifest is unavailable"))
+
+        connection: Mapping[str, Any] = {}
+        try:
+            payload = await self._get(f"{self.broker_runner_url}/broker/connection")
+            if isinstance(payload, Mapping):
+                connection = payload
+        except Exception:
+            # Connection state is diagnostic during a switch away from the
+            # current adapter. A broken provider must not trap the user on it.
+            pass
+
+        try:
+            open_orders = await self._get(
+                f"{self.broker_runner_url}/broker/orders/open"
+            )
             blockers.extend(_order_blockers(open_orders, source="current-broker"))
+        except Exception:
+            # When the provider is already disconnected it cannot answer a
+            # remote order query. The Orders service preflight below remains
+            # authoritative for application-created active orders. If the
+            # provider claims to be connected, however, an unavailable remote
+            # order check is still a hard blocker.
+            if bool(connection.get("connected")):
+                blockers.append(
+                    _blocker(
+                        "broker_switch_preflight_unavailable",
+                        "current-broker",
+                        "Current broker open-order preflight is unavailable",
+                    )
+                )
+
+        try:
+            stream_status = await self._get(f"{self.broker_runner_url}/broker/streams/status")
             stream_blocker = stream_status.get("blocker")
             if isinstance(stream_blocker, Mapping):
                 blockers.append(
@@ -189,7 +218,7 @@ class HttpBrokerSwitchControl:
                     )
                 )
         except Exception:
-            blockers.append(_blocker("broker_switch_preflight_unavailable", "broker-runner", "Current broker preflight is unavailable"))
+            blockers.append(_blocker("broker_switch_preflight_unavailable", "broker-runner", "Current broker stream preflight is unavailable"))
 
         service_checks = (
             self._orders_blockers(),
