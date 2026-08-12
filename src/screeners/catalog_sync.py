@@ -250,6 +250,15 @@ class CatalogCoordinator:
                 return
 
     async def _loop(self) -> None:
+        try:
+            await self.sync_on_startup_if_needed()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # Startup refresh is best effort when a last-known-good version is
+            # available. With no active version the catalog endpoints remain
+            # fail-closed and the next scheduled/admin refresh can recover.
+            LOGGER.exception("Startup Screener catalog synchronization failed")
         while not self._stop.is_set():
             delay = _seconds_until_next_sync(
                 timezone_name=self.settings.catalog_sync_timezone,
@@ -267,6 +276,25 @@ class CatalogCoordinator:
                 raise
             except Exception:
                 LOGGER.exception("Scheduled Screener catalog synchronization failed")
+
+    async def sync_on_startup_if_needed(
+        self, *, now: datetime | None = None
+    ) -> CatalogSyncResult | None:
+        """Refresh immediately when startup has no fresh local catalog.
+
+        The daily scheduler alone is insufficient for a new database: a
+        service started after the configured refresh time would otherwise stay
+        unusable until the next day. A catalog checked in the last 24 hours is
+        already fresh enough to wait for the normal schedule.
+        """
+
+        active = await self.repository.active_catalog("ib")
+        if active is not None:
+            checked_at = _catalog_datetime(active.get("last_checked_at"))
+            current = now or datetime.now(timezone.utc)
+            if checked_at is not None and current - checked_at <= timedelta(hours=24):
+                return None
+        return await self.sync(trigger_type="STARTUP")
 
     @staticmethod
     def _idempotency_key(value: str | None) -> str | None:
@@ -290,6 +318,21 @@ def _seconds_until_next_sync(
     if target <= current:
         target += timedelta(days=1)
     return max(1.0, (target - current).total_seconds())
+
+
+def _catalog_datetime(value: object) -> datetime | None:
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str) and value.strip():
+        try:
+            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
 
 __all__ = ["CatalogCoordinator", "CatalogSyncResult", "_seconds_until_next_sync"]
