@@ -22,7 +22,13 @@ from .compiler import (
 )
 from .schemas import DependencyStatus, ReadinessResponse, RetentionResponse
 from .settings import ScreenersSettings
-from .preview import PreviewAccepted, PreviewCoordinator, PreviewRequest
+from .preview import (
+    DraftPreviewRequest,
+    PreviewAccepted,
+    PreviewCoordinator,
+    PreviewRequest,
+    TransientPreviewRepository,
+)
 from .presets import SmallCapHodPresetRequest, build_small_cap_hod_preset
 from .runtime_coordinator import RuntimeCoordinator
 from .actions import ScreenerActionCoordinator
@@ -64,6 +70,8 @@ class ScreenersService:
         self.registry_ready = not settings.service_registry_enabled
         self._retention_stop = asyncio.Event()
         self._retention_task: asyncio.Task[None] | None = None
+        self._draft_preview_coordinators: dict[str, PreviewCoordinator] = {}
+        self._draft_preview_cleanup_tasks: set[asyncio.Task[None]] = set()
 
     def start_background_tasks(self) -> None:
         self.start_retention()
@@ -97,6 +105,19 @@ class ScreenersService:
             await self.catalog_coordinator.stop()
         if self.preview_coordinator is not None:
             await self.preview_coordinator.stop()
+        cleanup_tasks = tuple(self._draft_preview_cleanup_tasks)
+        self._draft_preview_cleanup_tasks.clear()
+        for task in cleanup_tasks:
+            task.cancel()
+        for task in cleanup_tasks:
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        coordinators = tuple(self._draft_preview_coordinators.values())
+        self._draft_preview_coordinators.clear()
+        for coordinator in coordinators:
+            await coordinator.stop()
         if self.broker_runner_client is not None:
             await self.broker_runner_client.close()
 
@@ -366,6 +387,52 @@ class ScreenersService:
             plan=plan,
             request=request,
         )
+
+    async def preview_draft(self, request: DraftPreviewRequest) -> PreviewAccepted:
+        if self.repository is None or self.preview_coordinator is None:
+            raise RuntimeError("screener_preview_unavailable")
+        definition = request.definition
+        capability = await self.adapter_capability()
+        active_version, items = await self.repository.active_catalog_items(
+            definition.adapterBinding.provider
+        )
+        plan = self.compiler.compile(
+            definition,
+            capability=capability,
+            catalog_items=items,
+            active_catalog_version=active_version,
+            for_start=False,
+        )
+        transient = TransientPreviewRepository()
+        coordinator = PreviewCoordinator(
+            repository=transient,  # type: ignore[arg-type]
+            broker_runner=self.preview_coordinator.broker_runner,
+            redis=self.preview_coordinator.redis,
+            stage_timeout_seconds=self.preview_coordinator.stage_timeout_seconds,
+            symbol_concurrency=self.preview_coordinator.symbol_concurrency,
+        )
+        preview_request = PreviewRequest(
+            throughStage=request.throughStage,
+            maxSymbols=request.maxSymbols,
+        )
+        accepted = await coordinator.submit(
+            definition=definition, plan=plan, request=preview_request
+        )
+        self._draft_preview_coordinators[accepted.runId] = coordinator
+
+        async def cleanup() -> None:
+            try:
+                await transient.finished.wait()
+            finally:
+                await coordinator.stop()
+                self._draft_preview_coordinators.pop(accepted.runId, None)
+
+        cleanup_task = asyncio.create_task(
+            cleanup(), name=f"screener-draft-preview-cleanup:{accepted.runId}"
+        )
+        self._draft_preview_cleanup_tasks.add(cleanup_task)
+        cleanup_task.add_done_callback(self._draft_preview_cleanup_tasks.discard)
+        return accepted
 
     async def preview(self, run_id: str) -> dict[str, Any]:
         if self.repository is None:

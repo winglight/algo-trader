@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from ..preview import PreviewAccepted, PreviewRequest
+from ..preview import DraftPreviewRequest, PreviewAccepted, PreviewRequest
 from ..service import ScreenersService
 
 
@@ -48,6 +48,18 @@ def _raise_domain_error(exc: Exception) -> None:
         if status == 500:
             code = "screeners_request_failed"
     raise HTTPException(status_code=status, detail={"code": code}) from exc
+
+
+@router.post("/screeners/previews", response_model=PreviewAccepted, status_code=202)
+async def preview_draft(
+    payload: DraftPreviewRequest,
+    request: Request,
+) -> PreviewAccepted:
+    """Preview an unsaved logical Definition without persisting it."""
+    try:
+        return await _service(request).preview_draft(payload)
+    except Exception as exc:  # noqa: BLE001 - stable domain error envelope
+        _raise_domain_error(exc)
 
 
 @router.post(
