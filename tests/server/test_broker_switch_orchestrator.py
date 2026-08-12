@@ -178,6 +178,18 @@ async def _wait_terminal(store: _Store, operation_id: str, orchestrator=None):
     raise AssertionError("operation did not reach terminal state")
 
 
+def test_target_probe_timeout_is_independent_and_fails_fast() -> None:
+    control = HttpBrokerSwitchControl(
+        broker_runner_url="http://broker-runner",
+        watchdog_url="http://watchdog",
+        service_urls={},
+        timeout=45.0,
+    )
+
+    assert control.timeout == 45.0
+    assert control.target_probe_timeout == 8.0
+
+
 @pytest.mark.asyncio
 async def test_validate_reports_full_switch_preflight_with_counts() -> None:
     store = _Store()
