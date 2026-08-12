@@ -3262,6 +3262,13 @@ class MarketDataService:
     ) -> SubscriptionUpsertResult:
         """Create or update a subscription and start corresponding streams."""
 
+        # Live subscriptions must preserve the same canonical CCXT pair contract as
+        # ad-hoc snapshots.  Otherwise the shared IB contract factory reduces a pair
+        # such as ``BTC/USDT`` to an IB-style crypto contract before qualification,
+        # which makes a valid CCXT allowlisted symbol fail with
+        # ``non-allowlisted instruments``.
+        await self._prepare_ccxt_crypto_snapshot_contract(config)
+
         owner_key = _normalise_owner_id(owner_id)
         subscription_id = config.subscription_id
         requested_bars = bool(config.enable_bars)

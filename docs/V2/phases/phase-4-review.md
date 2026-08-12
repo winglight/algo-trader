@@ -317,3 +317,26 @@ publicStreamRetries: 4
 
 1. Gate A v5 已失败，正在等待公共流记录器的 trade liveness 语义修订完成测试并从零重跑。Gate B、Gate D/E/F mutation canary 和 48 小时 soak 尚未完成。Gate C–F 已获得按第 6.3 节约束生效的分阶段人工批准，但任何前序 gate 未通过时不得执行后续 mutation。
 2. 全量核心套件仍有两个非 Phase 4 失败：ProjectX MLL reason code 期望不一致，以及 latest-price bar source 期望 `bar_close_1s`、实际 `bar_close_5s`。
+
+### 6.7 实际部署 Gate A 累计观察（PASS）
+
+用户于 2026-08-11 明确批准 Gate A/B 使用“累计通过审计的有效观察时长达到 4 小时”口径，
+不要求单个 run 连续四小时。失败、零样本、非 `trading_ready` 或六流 freshness/gap 不合格的
+区间均不计时；所有原始 evidence 和 FAIL summary 保持原样，不续跑、不拼接、不改写。
+
+- 累计账本：`logs/phase4/gate-a-cumulative/ledger.json`。
+- 七个已审计 PASS segment 合计 `14642.207421` 秒，超过要求的 `14400` 秒。
+- 每个 segment 的覆盖日志审计均为 PASS；合计口径要求
+  `exactSecretMatches=0`、`sensitiveHeaderMatches=0`、`signedMaterialMatches=0`、
+  `mutationRequests=0`、`mutationEvents=0`，且三类 anomaly event 均为零。
+- 六流 `gate-a-stream-real-v8-20260811T141600Z` 独立完成 `14400.022` 秒并 PASS；
+  ticker/bar gap、payload freshness、identity、sequence 与真实 trade 数量均满足预算。
+- 最后累计区间使用 REST `gate-a-real-v13-20260811T181200Z` 与六流
+  `gate-a-stream-real-v9-20260811T182700Z` 的共同健康窗口，日志审计 PASS。
+- 进入 Gate B 前实测 Runner `healthy`、连接状态 `trading_ready`、
+  `executionTargetId=okx-spot-demo-paper-1`；open orders、executions、completed orders、
+  reconciliation orderUpdates/fills 均为空。账户既有 BTC/ETH 资产按设计作为 external baseline
+  保留，不构成 Adapter 或 Gate 切换阻断。
+
+Gate A 结论：`PASS`。Gate B 已使用新的 REST/private 与六流记录器从零开始累计，Gate C–F
+仍须等待 Gate B 累计四小时和零 mutation/secret 审计 PASS。
