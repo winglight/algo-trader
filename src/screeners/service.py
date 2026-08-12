@@ -423,6 +423,7 @@ class ScreenersService:
         async def cleanup() -> None:
             try:
                 await transient.finished.wait()
+                await coordinator.wait_for_completion(accepted.runId)
             finally:
                 await coordinator.stop()
                 self._draft_preview_coordinators.pop(accepted.runId, None)

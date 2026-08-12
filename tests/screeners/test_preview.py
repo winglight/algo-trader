@@ -129,6 +129,16 @@ class FakePreviewBroker:
         return [object()]
 
 
+class HangingPreviewBroker(FakePreviewBroker):
+    async def stream_discovery(self, request):
+        async def snapshots():
+            await asyncio.Event().wait()
+            if False:  # pragma: no cover - keeps this an async generator
+                yield None
+
+        return snapshots()
+
+
 def _plan(definition: ScreenerDefinition) -> CompiledScreenerPlan:
     return CompiledScreenerPlan(
         definitionId=definition.id,
@@ -208,4 +218,32 @@ async def test_preview_honors_through_stage() -> None:
     assert repository.stages[accepted.runId]["DISCOVERY"]["output_payload"]["top10"][0][
         "sector"
     ] == "Technology"
+    await coordinator.stop()
+
+
+@pytest.mark.asyncio
+async def test_preview_pushes_terminal_timeout_instead_of_running_forever() -> None:
+    repository = MemoryPreviewRepository()
+    redis = FakeRedis()
+    definition = ScreenerDefinition.model_validate(_definition())
+    coordinator = PreviewCoordinator(
+        repository=repository,  # type: ignore[arg-type]
+        broker_runner=HangingPreviewBroker(),  # type: ignore[arg-type]
+        redis=redis,
+        stage_timeout_seconds=0.01,
+    )
+
+    accepted = await coordinator.submit(
+        definition=definition,
+        plan=_plan(definition),
+        request=PreviewRequest(throughStage="DISCOVERY", maxSymbols=10),
+    )
+    await asyncio.wait_for(repository.finished.wait(), timeout=2)
+    await coordinator.wait_for_completion(accepted.runId)
+
+    run = repository.runs[accepted.runId]
+    assert run["status"] == "FAILED"
+    assert run["counts"]["errorCode"] == "screener_preview_stage_timeout"
+    assert any("screener.preview.failed" in event["message"] for event in redis.events)
+    assert any("timeoutSeconds" in event["message"] for event in redis.events)
     await coordinator.stop()

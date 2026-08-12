@@ -201,6 +201,12 @@ class PreviewCoordinator:
             with suppress(asyncio.CancelledError):
                 await task
 
+    async def wait_for_completion(self, run_id: str) -> None:
+        """Wait for the worker itself, including its terminal push event."""
+        task = self._tasks.get(run_id)
+        if task is not None:
+            await asyncio.shield(task)
+
     async def submit(
         self,
         *,
@@ -247,7 +253,10 @@ class PreviewCoordinator:
             await self._publish(run_id, "screener.preview.started", counts)
             active_stage = PreviewStage.DISCOVERY
             active_started = datetime.now(timezone.utc)
-            candidates = await self._discovery(run_id, definition, request.maxSymbols)
+            candidates = await asyncio.wait_for(
+                self._discovery(run_id, definition, request.maxSymbols),
+                timeout=self.stage_timeout_seconds,
+            )
             active_stage = None
             counts["discovery"] = len(candidates)
             counts["stagesCompleted"] = 1
@@ -256,7 +265,10 @@ class PreviewCoordinator:
                 return
             active_stage = PreviewStage.FIELDS
             active_started = datetime.now(timezone.utc)
-            candidates = await self._fields(run_id, definition, candidates)
+            candidates = await asyncio.wait_for(
+                self._fields(run_id, definition, candidates),
+                timeout=self.stage_timeout_seconds,
+            )
             active_stage = None
             counts["fields"] = len(candidates)
             counts["stagesCompleted"] = 2
@@ -265,7 +277,10 @@ class PreviewCoordinator:
                 return
             active_stage = PreviewStage.CUSTOM_FIELDS
             active_started = datetime.now(timezone.utc)
-            candidates = await self._custom_fields(run_id, definition, candidates)
+            candidates = await asyncio.wait_for(
+                self._custom_fields(run_id, definition, candidates),
+                timeout=self.stage_timeout_seconds,
+            )
             active_stage = None
             counts["customFields"] = len(candidates)
             counts["stagesCompleted"] = 3
@@ -274,7 +289,10 @@ class PreviewCoordinator:
                 return
             active_stage = PreviewStage.FILTERS
             active_started = datetime.now(timezone.utc)
-            candidates = await self._filters(run_id, definition, candidates)
+            candidates = await asyncio.wait_for(
+                self._filters(run_id, definition, candidates),
+                timeout=self.stage_timeout_seconds,
+            )
             active_stage = None
             counts["filters"] = len(candidates)
             counts["stagesCompleted"] = 4
@@ -309,7 +327,15 @@ class PreviewCoordinator:
             )
             await self._publish(run_id, "screener.preview.cancelled", counts)
         except Exception as exc:  # worker must persist a terminal result
-            code = str(getattr(exc, "code", None) or str(exc) or "screener_preview_failed")
+            code = (
+                "screener_preview_stage_timeout"
+                if isinstance(exc, TimeoutError)
+                else str(
+                    getattr(exc, "code", None)
+                    or str(exc)
+                    or "screener_preview_failed"
+                )
+            )
             counts["errorCode"] = code
             if active_stage is not None:
                 await self._save_failed_stage(
@@ -326,7 +352,21 @@ class PreviewCoordinator:
             await self._publish(
                 run_id,
                 "screener.preview.failed",
-                {**counts, "error": {"code": code, "type": type(exc).__name__}},
+                {
+                    **counts,
+                    "error": {
+                        "code": code,
+                        "type": type(exc).__name__,
+                        **(
+                            {
+                                "stage": active_stage.value,
+                                "timeoutSeconds": self.stage_timeout_seconds,
+                            }
+                            if active_stage is not None and isinstance(exc, TimeoutError)
+                            else {}
+                        ),
+                    },
+                },
             )
 
     async def _discovery(
