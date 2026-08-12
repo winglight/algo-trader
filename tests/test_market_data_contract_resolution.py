@@ -175,6 +175,69 @@ async def test_latest_bar_snapshot_preserves_ccxt_crypto_pair_symbol() -> None:
 
 
 @pytest.mark.asyncio
+async def test_live_subscription_preserves_ccxt_crypto_pair_symbol(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+
+    class _CcxtClient:
+        async def get_manifest(self):
+            return {
+                "adapter_id": "ccxt_crypto",
+                "environment": "PAPER",
+                "capabilities": {"native": {"exchangeId": "okx"}},
+            }
+
+    service._ib_client = _CcxtClient()
+    captured: dict[str, object] = {}
+
+    async def fake_resolve_contract(config: MarketDataSubscription):
+        contract = config.contract
+        captured.update(
+            {
+                "symbol": config.symbol,
+                "sec_type": config.sec_type,
+                "exchange": config.exchange,
+                "currency": config.currency,
+                "local_symbol": config.local_symbol,
+                "contract_symbol": getattr(contract, "symbol", None),
+                "contract_sec_type": getattr(contract, "secType", None),
+            }
+        )
+        return contract
+
+    async def fake_start(self, *, start_bars: bool = True) -> None:
+        return None
+
+    monkeypatch.setattr(service, "_resolve_contract", fake_resolve_contract)
+    monkeypatch.setattr(_SubscriptionHandle, "start", fake_start)
+
+    result = await service.upsert_subscription(
+        MarketDataSubscription(
+            symbol="BTC/USDT",
+            sec_type="CRYPTO",
+            exchange="OKX",
+            enable_latest_price=True,
+            enable_dom=False,
+            enable_ticker=False,
+            enable_bars=False,
+        ),
+        owner_id="ws:test",
+    )
+
+    assert result.created_new_stream is True
+    assert captured == {
+        "symbol": "BTC/USDT",
+        "sec_type": "CRYPTO_SPOT",
+        "exchange": "OKX",
+        "currency": "USDT",
+        "local_symbol": "BTC-USDT",
+        "contract_symbol": "BTC/USDT",
+        "contract_sec_type": "CRYPTO_SPOT",
+    }
+
+
+@pytest.mark.asyncio
 async def test_historical_fetch_clears_future_local_symbol(monkeypatch):
     settings = MarketDataServiceSettings()
     service = MarketDataService(settings)
