@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -61,8 +61,13 @@ class FakeBroker:
 
 
 class FakeRepository:
-    def __init__(self, counts: dict[str, int] | None = None) -> None:
+    def __init__(
+        self,
+        counts: dict[str, int] | None = None,
+        active: dict[str, Any] | None = None,
+    ) -> None:
         self.counts = counts or {}
+        self.active = active
         self.hash: str | None = None
         self.calls: list[CatalogDocument] = []
         self.sync_runs: dict[str, dict[str, Any]] = {}
@@ -91,6 +96,9 @@ class FakeRepository:
 
     async def active_catalog_counts(self, _provider: str) -> dict[str, int]:
         return dict(self.counts)
+
+    async def active_catalog(self, _provider: str) -> dict[str, Any] | None:
+        return self.active
 
     async def activate_catalog(
         self, document: CatalogDocument, *, fetched_at: datetime
@@ -181,6 +189,38 @@ async def test_abnormal_item_count_drop_does_not_activate() -> None:
     assert next(iter(repository.sync_runs.values()))["error_detail"][
         "lastKnownGoodPreserved"
     ] is True
+
+
+@pytest.mark.asyncio
+async def test_startup_immediately_syncs_an_empty_catalog() -> None:
+    repository = FakeRepository(active=None)
+    broker = FakeBroker()
+    result = await _coordinator(repository=repository, broker=broker).sync_on_startup_if_needed()
+
+    assert result is not None
+    assert result.status == "ACTIVE"
+    assert broker.calls == 1
+    assert next(iter(repository.sync_runs.values()))["trigger_type"] == "STARTUP"
+
+
+@pytest.mark.asyncio
+async def test_startup_keeps_fresh_catalog_and_refreshes_old_catalog() -> None:
+    now = datetime(2026, 8, 12, 12, 0, tzinfo=timezone.utc)
+    fresh_broker = FakeBroker()
+    fresh = _coordinator(
+        repository=FakeRepository(active={"last_checked_at": now - timedelta(hours=23)}),
+        broker=fresh_broker,
+    )
+    assert await fresh.sync_on_startup_if_needed(now=now) is None
+    assert fresh_broker.calls == 0
+
+    old_broker = FakeBroker()
+    old = _coordinator(
+        repository=FakeRepository(active={"last_checked_at": now - timedelta(hours=25)}),
+        broker=old_broker,
+    )
+    assert await old.sync_on_startup_if_needed(now=now) is not None
+    assert old_broker.calls == 1
 
 
 def test_daily_schedule_uses_configured_iana_timezone() -> None:

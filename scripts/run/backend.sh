@@ -709,6 +709,19 @@ load_env_file() {
 apply_service_runtime_defaults() {
   local key="$1"
   case "$key" in
+    broker_runner)
+      # Dedicated service env files are also used for host-side runs and may
+      # legitimately advertise localhost there. Inside Compose, advertising
+      # localhost makes discovery clients connect to themselves instead of the
+      # Broker Runner container, so normalize only Docker-local addresses.
+      if [ -f "/.dockerenv" ]; then
+        case "${BROKER_RUNNER_SERVICE_REGISTRY_HOST:-}" in
+          ""|127.0.0.1|localhost|0.0.0.0)
+            export BROKER_RUNNER_SERVICE_REGISTRY_HOST="broker-runner-service"
+            ;;
+        esac
+      fi
+      ;;
     ai_model_ops)
       ;;
     news)

@@ -81,8 +81,20 @@ def _redis_settings(url: str) -> RedisSettings:
     if parsed.path.strip("/"):
         settings.db = int(parsed.path.strip("/"))
     settings.use_ssl = parsed.scheme == "rediss"
-    for key, values in parse_qs(parsed.query, keep_blank_values=True).items():
-        settings.extra_options[key] = values[-1] if values else ""
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    typed_float_options = {
+        "socket_timeout",
+        "socket_connect_timeout",
+        "health_check_interval",
+    }
+    typed_int_options = {"max_connections"}
+    for key, values in query.items():
+        value = values[-1] if values else ""
+        if key in typed_float_options:
+            value = float(value)
+        elif key in typed_int_options:
+            value = int(value)
+        settings.extra_options[key] = value
     return settings
 
 

@@ -16,14 +16,14 @@ services:
     volumes:
       - ../:/app
       - *ati-shared-sdk-volume
+    env_file:
+      - ../config/screeners_service.env
     environment:
       # A bound local runtime must renew its cloud-issued lease through the
       # gateway.  Without this monitor, an otherwise valid binding transitions
       # to grace_offline when its short-lived runtime lease expires, which also
       # prevents non-bootstrap services from registering in Redis.
       ATI_CLOUD_LICENSE_SYNC_ENABLED: "1"
-      SCREENERS_ADMIN_PREVIEW_ENABLED: ${SCREENERS_ADMIN_PREVIEW_ENABLED:-false}
-      SCREENERS_GATEWAY_SHARED_SECRET: ${SCREENERS_GATEWAY_SHARED_SECRET:-}
       APP_MANAGED_SERVICES: "api|http://backend:8000/healthz|||restart_mode=watchdog;broker-runner|http://broker-runner-service:8115/healthz|||restart_mode=watchdog;account|http://account-service:8100/healthz|||restart_mode=watchdog;orders|http://orders-service:8101/healthz|||restart_mode=watchdog;market-data|http://market-data-service:8102/healthz|||restart_mode=watchdog;risk|http://risk-service:8103/healthz|||restart_mode=watchdog;strategy|http://strategy-service:8104/healthz|||restart_mode=watchdog;simulation|http://simulation-service:8111/healthz|||restart_mode=watchdog;audit|http://audit-service:8109/healthz|||restart_mode=watchdog;strategy-spec|http://strategy-spec-service:8114/healthz|||restart_mode=watchdog;screeners|http://screeners-service:8116/healthz|||restart_mode=watchdog"
       SERVICE_WATCHDOG_URL: http://service-watchdog:8110
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
@@ -263,10 +263,10 @@ services:
     volumes:
       - ../:/app
       - *ati-shared-sdk-volume
+    env_file:
+      - ../config/screeners_service.env
     environment:
       SCREENERS_SERVICE_REGISTRY_HOST: screeners-service
-      SCREENERS_ADMIN_PREVIEW_ENABLED: ${SCREENERS_ADMIN_PREVIEW_ENABLED:-false}
-      SCREENERS_GATEWAY_SHARED_SECRET: ${SCREENERS_GATEWAY_SHARED_SECRET:-}
       SCREENERS_BROKER_RUNNER_SERVICE_URL: http://broker-runner-service:8115
       SCREENERS_STRATEGY_SPEC_SERVICE_URL: http://strategy-spec-service:8114
     command: ["/bin/sh", "./docker/start_screeners_service.sh"]

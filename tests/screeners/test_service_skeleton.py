@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from ati_shared_sdk.shared.service_config import ServiceConfigResolver
-from src.screeners.application import ScreenersResources, create_app
+from src.screeners.application import ScreenersResources, _redis_settings, create_app
 from src.screeners.repository import SCREENERS_SCHEMA_TABLES, ScreenersRepository
 from src.screeners.service import ScreenersService
 from src.screeners.settings import ScreenersSettings
@@ -88,6 +88,16 @@ def _resources(
         strategy_spec_resolver=_resolver("strategy-spec", strategy_url),
         broker_runner_client=broker_runner_client,  # type: ignore[arg-type]
     )
+
+
+def test_redis_url_query_numeric_options_are_typed() -> None:
+    settings = _redis_settings(
+        "redis://redis:6379/0?socket_connect_timeout=2.5&socket_timeout=3&max_connections=20"
+    )
+
+    assert settings.extra_options["socket_connect_timeout"] == 2.5
+    assert settings.extra_options["socket_timeout"] == 3.0
+    assert settings.extra_options["max_connections"] == 20
 
 
 def test_liveness_stays_up_and_readiness_names_missing_dependencies() -> None:
