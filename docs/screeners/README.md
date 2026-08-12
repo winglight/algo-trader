@@ -14,6 +14,7 @@
 
 - [Phase 7 — Gateway、会员与管理员权限](./phase-7-gateway-admin-validation.md)
 - [Phase 8 — Desktop/Mobile Frontend](./phase-8-frontend-validation.md)
+- [Phase 9 — Private 发布与 Public 排除](./phase-9-private-release-validation.md)
 
 ## 冻结的跨版本决策
 
