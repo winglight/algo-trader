@@ -297,6 +297,47 @@ class GlobalRiskCache:
         text = str(raw).strip()
         return text or None
 
+    async def clear_halt_notifications(self) -> None:
+        client = await self._client()
+        base_key = await self._key(_KEY_HALT_NOTIFY)
+        await client.delete(f"{base_key}:daily", f"{base_key}:global")
+
+    async def clear_adapter_account_state(self, adapter_id: str) -> bool:
+        """Clear a previously bound account scope for the target adapter."""
+        normalized_adapter = str(adapter_id or "").strip().lower()
+        if not normalized_adapter:
+            return False
+        client = await self._client()
+        raw_scope = await client.get(f"{_KEY_ADAPTER_SCOPE_PREFIX}{normalized_adapter}")
+        if isinstance(raw_scope, bytes):
+            raw_scope = raw_scope.decode("utf-8", errors="ignore")
+        scope = str(raw_scope or "").strip()
+        if not scope:
+            return False
+        scoped_keys = [
+            f"{base}:{scope}"
+            for base in (
+                _KEY_INITIAL,
+                _KEY_PEAK,
+                _KEY_DRAW_RATIO,
+                _KEY_LOSS_STREAK_TRADES,
+                _KEY_LOSS_STREAK_DAYS,
+                _KEY_HALT_DAILY,
+                _KEY_HALT_UNTIL,
+                _KEY_DAY_DATE,
+                _KEY_HALT_SNAPSHOT,
+                _KEY_WEEKEND_FORCE_CLOSE_TOKEN,
+            )
+        ]
+        scoped_keys.extend(
+            (
+                f"{_KEY_HALT_NOTIFY}:{scope}:daily",
+                f"{_KEY_HALT_NOTIFY}:{scope}:global",
+            )
+        )
+        await client.delete(*scoped_keys)
+        return True
+
     async def set_weekend_force_close_token(self, token: str) -> None:
         client = await self._client()
         await client.set(await self._key(_KEY_WEEKEND_FORCE_CLOSE_TOKEN), token)
@@ -843,6 +884,20 @@ class GlobalRiskRuntime:
         await self._cache.set_drawdown_ratio(0.0)
         await self._cache.clear_day_initial_equity()
         await self._cache.clear_day_peak_equity()
+
+    async def reset_account_risk_state(self, *, target_adapter_id: str) -> None:
+        """Clear account-derived state before the active broker account changes."""
+        await self._cache.set_halt_until(None)
+        await self._cache.set_daily_halt(False)
+        await self._cache.clear_halt_snapshot()
+        await self._cache.clear_halt_notifications()
+        await self._cache.set_loss_streak_trades(0)
+        await self._cache.set_loss_streak_days(0)
+        await self._cache.set_drawdown_ratio(0.0)
+        await self._cache.clear_day_initial_equity()
+        await self._cache.clear_day_peak_equity()
+        await self._cache.clear_adapter_account_state(target_adapter_id)
+        self._latest_positions.clear()
 
     async def _ensure_initial_equity(self) -> None:
         # Placeholder for ensure initial equity logic if needed

@@ -26,8 +26,9 @@ class _FakeRedisClient:
     async def get(self, key: str) -> Any:
         return self.store.get(key)
 
-    async def delete(self, key: str) -> None:
-        self.store.pop(key, None)
+    async def delete(self, *keys: str) -> None:
+        for key in keys:
+            self.store.pop(key, None)
 
     async def expire(self, key: str, seconds: int) -> None:
         self.expire_calls.append((key, int(seconds)))
@@ -184,7 +185,7 @@ async def test_account_equity_baselines_are_isolated_by_adapter_and_account() ->
 
 
 @pytest.mark.asyncio
-async def test_switching_back_to_adapter_reuses_only_its_own_risk_baseline() -> None:
+async def test_adapter_switch_reset_clears_target_adapter_risk_baseline() -> None:
     client = _FakeRedisClient()
     cache = GlobalRiskCache(_FakeRedisManager(client))
 
@@ -194,13 +195,16 @@ async def test_switching_back_to_adapter_reuses_only_its_own_risk_baseline() -> 
         adapter_id="alpaca_paper", account="alpaca-account"
     )
     await cache.set_day_peak_equity(10_000.0)
+    cleared = await cache.clear_adapter_account_state("ibkr_paper")
     rebound_ib_scope = await cache.bind_scope(
         adapter_id="ibkr_paper", account="ib-account"
     )
 
+    assert cleared is True
     assert rebound_ib_scope == ib_scope
     assert rebound_ib_scope != alpaca_scope
-    assert await cache.get_day_peak_equity() == 1_000_000.0
+    assert await cache.get_day_peak_equity() is None
+    assert client.store[f"risk:global:today:peak_equity:{alpaca_scope}"] == "10000.0"
 
 
 class _SpyCache:
@@ -217,6 +221,8 @@ class _SpyCache:
         self.loss_streak_days = 0
         self.evaluate_calls = 0
         self.scope: tuple[str, str] | None = None
+        self.cleared_halt_notifications = False
+        self.cleared_adapter_ids: list[str] = []
 
     async def bind_scope(self, *, adapter_id: str, account: str) -> str:
         self.scope = (adapter_id, account)
@@ -272,6 +278,19 @@ class _SpyCache:
 
     async def set_loss_streak_trades(self, count: int) -> None:
         self.loss_streak_trades = count
+
+    async def set_loss_streak_days(self, count: int) -> None:
+        self.loss_streak_days = count
+
+    async def set_halt_until(self, until: str | None) -> None:
+        self.halt_until = until
+
+    async def clear_halt_notifications(self) -> None:
+        self.cleared_halt_notifications = True
+
+    async def clear_adapter_account_state(self, adapter_id: str) -> bool:
+        self.cleared_adapter_ids.append(adapter_id)
+        return True
 
     async def set_drawdown_ratio(self, ratio: float) -> None:
         self.drawdown_ratio = ratio
@@ -411,6 +430,40 @@ async def test_reset_daily_halt_clears_initial_equity() -> None:
     assert spy_cache.cleared_initial_equity is True
     assert spy_cache.cleared_halt_snapshot is True
     assert spy_cache.peak_equity is None
+
+
+@pytest.mark.asyncio
+async def test_reset_account_risk_state_clears_halts_metrics_and_equity_baselines() -> None:
+    runtime = GlobalRiskRuntime(
+        settings=RiskServiceSettings(),
+        redis_manager=SimpleNamespace(),
+        pubsub=SimpleNamespace(),
+        orders_client=None,
+    )
+    spy_cache = _SpyCache()
+    spy_cache.halt_until = (datetime.now(timezone.utc) + timedelta(hours=3)).isoformat()
+    spy_cache.halt_snapshot = {"scope": "global"}
+    spy_cache.initial_equity = 125_000.0
+    spy_cache.peak_equity = 130_000.0
+    spy_cache.drawdown_ratio = 0.08
+    spy_cache.loss_streak_trades = 3
+    spy_cache.loss_streak_days = 2
+    runtime._cache = spy_cache  # type: ignore[assignment]
+    runtime._latest_positions = {"old-position": {"symbol": "MNQ", "position": 1}}
+
+    await runtime.reset_account_risk_state(target_adapter_id="alpaca_paper")
+
+    assert spy_cache.halt_until is None
+    assert spy_cache.daily_halt_calls[-1] == (False, None)
+    assert spy_cache.halt_snapshot is None
+    assert spy_cache.cleared_halt_notifications is True
+    assert spy_cache.loss_streak_trades == 0
+    assert spy_cache.loss_streak_days == 0
+    assert spy_cache.drawdown_ratio == 0.0
+    assert spy_cache.initial_equity is None
+    assert spy_cache.peak_equity is None
+    assert spy_cache.cleared_adapter_ids == ["alpaca_paper"]
+    assert runtime._latest_positions == {}
 
 
 @pytest.mark.asyncio
