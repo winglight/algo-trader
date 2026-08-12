@@ -1,7 +1,66 @@
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_account_config_import_does_not_load_account_application() -> None:
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys; "
+                "from src.account import AccountServiceSettings; "
+                "assert AccountServiceSettings; "
+                "assert 'src.account.application' not in sys.modules"
+            ),
+        ],
+        cwd=PROJECT_ROOT,
+        env={
+            **os.environ,
+            "PYTHONPATH": os.pathsep.join(
+                (
+                    str(PROJECT_ROOT / "packages/ati-shared-sdk/src"),
+                    str(PROJECT_ROOT / "packages/broker-sdk/src"),
+                    str(PROJECT_ROOT),
+                )
+            ),
+        },
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+
+
+def test_images_with_current_shared_sdk_also_use_current_broker_sdk() -> None:
+    dockerfile_names = (
+        "Dockerfile",
+        "Dockerfile.account",
+        "Dockerfile.ai-model-ops",
+        "Dockerfile.audit-service",
+        "Dockerfile.market_data",
+        "Dockerfile.news-service",
+        "Dockerfile.orders",
+        "Dockerfile.risk",
+        "Dockerfile.sim",
+        "Dockerfile.strategy",
+        "Dockerfile.strategy-spec-service",
+    )
+
+    for dockerfile_name in dockerfile_names:
+        dockerfile = (PROJECT_ROOT / "docker" / dockerfile_name).read_text(
+            encoding="utf-8"
+        )
+        assert "COPY packages/broker-sdk ./packages/broker-sdk" in dockerfile, (
+            dockerfile_name
+        )
+        assert "/app/packages/broker-sdk/src" in dockerfile, dockerfile_name
 
 
 def test_selective_service_images_include_src_package_initializer_dependencies() -> None:
@@ -28,7 +87,8 @@ def test_shared_sdk_pythonpath_is_available_to_build_time_env_generators() -> No
     for dockerfile_name, generator_name in generators.items():
         dockerfile = (PROJECT_ROOT / "docker" / dockerfile_name).read_text(encoding="utf-8")
         pythonpath_position = dockerfile.index(
-            "ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app/src"
+            "ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:"
+            "/app/packages/broker-sdk/src:/app/src"
         )
         generator_position = dockerfile.index(f"RUN python ./scripts/env/{generator_name}")
 

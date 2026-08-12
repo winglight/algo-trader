@@ -3,6 +3,7 @@ FROM ghcr.io/winglight/algo-trader/algo-trader-base:latest
 WORKDIR /app
 
 COPY --from=ati_shared_sdk . ./packages/ati-shared-sdk
+COPY packages/broker-sdk ./packages/broker-sdk
 
 ARG INSTALL_NEWS_CRAWLER_DEPS=0
 
@@ -25,7 +26,7 @@ RUN if [ "${INSTALL_NEWS_CRAWLER_DEPS}" = "1" ]; then \
       python -m playwright install --with-deps chromium; \
     fi
 
-ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app
+ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app/packages/broker-sdk/src:/app
 
 EXPOSE 8102
 

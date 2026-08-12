@@ -4,11 +4,12 @@ FROM ${BASE_IMAGE}
 # Set working directory
 WORKDIR /app
 
-ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app/src \
+ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app/packages/broker-sdk/src:/app/src \
     LOG_DIR=/app/logs \
     DATA_DIR=/app/data
 
 COPY --from=ati_shared_sdk . ./packages/ati-shared-sdk
+COPY packages/broker-sdk ./packages/broker-sdk
 
 # Copy only required source code
 COPY src/__init__.py ./src/__init__.py
