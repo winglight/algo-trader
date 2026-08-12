@@ -142,11 +142,12 @@ def _orchestrator(request: Request) -> BrokerAdapterSwitchOrchestrator:
 
 
 def _system_failure(exc: Exception) -> HTTPException:
+    message = str(exc).strip() or "Broker switch preflight is unavailable"
     return HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         detail={
             "code": getattr(exc, "code", "broker_switch_preflight_unavailable"),
-            "message": str(exc),
+            "message": message,
         },
     )
 
