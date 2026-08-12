@@ -32,10 +32,10 @@ Definition Wizard
 
 ### 1.1 跨版本产品架构
 
-- 一套 Logical Screener Definition、一套 API、一套九步 Wizard、一套 Preview/Results/Logs UI；
+- 一套 Logical Screener Definition、一套 API、一套四步 Wizard、一套 Preview/Results/Logs UI；
 - Adapter 通过 Capability Profile、Catalog、parameter schema、semantic notices 和 Physical Plan compiler 插入；
 - 前端只渲染 canonical step/control，不理解 `reqScannerSubscription`、REST URL、WebSocket channel 或 vendor field；
-- 每一步都显示当前 Adapter、计划/Feed、数据覆盖、限制和语义警告，不通过隐藏差异制造“能力相同”的错觉；
+- 创建入口明确显示当前 Adapter；各字段 Hint 和真实 WARNING/BLOCKING notice 显示计划/Feed、数据覆盖、限制和语义差异，不通过重复横幅或隐藏差异制造“能力相同”的错觉；
 - 单个 Screener 只绑定一个 Adapter，不能混用、切换、转换或自动映射；
 - V1 只实现 IB physical executor；V2 Alpaca 设计见 [V2 Alpaca 设计](./v2_design.md)。
 
@@ -784,41 +784,38 @@ GET /screeners/catalog/items?kind=discovery_source&q=perc&instrument=STK&locatio
 ### 7.1 Wizard 步骤
 
 ```text
-1. Basics
-2. Discovery
-3. Fields
-4. Custom Fields
-5. Filters
-6. Event Detector
-7. Runtime
-8. Actions
-9. Review
+1. Basics & Screening Conditions
+2. Custom Fields
+3. Event Detector
+4. Review & Save
 ```
 
-从第 2 步开始均提供 Preview。Preview 是异步 dry run：创建后立即返回 `202 + previewId`，进度经 WebSocket 推送；完成后页面按用户当前可见区域执行一次详情 GET，不轮询。
+只要当前步骤已有可执行条件就显示 Preview；没有条件且没有执行过时不显示空预览区域。Preview 使用当前内存中的 draft definition，不要求先保存 Screener。它是异步 dry run：创建后立即返回 `202 + previewId`，进度经 WebSocket 推送；完成后页面按用户当前可见区域执行一次详情 GET，不轮询，也不执行 Actions。
 
-九步的路由、布局、组件树和 API 对所有 Adapter 固定。每一步顶部渲染同一个 `AdapterContextBanner`，内容来自 Capability Profile：Adapter/计划、Feed/覆盖范围、本步骤 limits、INFO/WARNING/BLOCKING notices。差异只能改变选项、参数 schema、enabled 状态和提示，不能改变 step 或切换页面组件。
+四步的路由、布局、组件树和 API 对所有 Adapter 固定。Adapter/connection 在创建入口选定，Wizard 内不在每页重复显示 Adapter banner。Capability Profile 只改变选项、参数 schema、enabled 状态和必要提示，不能改变步骤或切换页面组件。INFO notice 默认不占用页面；只有真实 WARNING/BLOCKING 状态才显示，不能把 entitlement requirement 等能力说明伪装成当前错误。
 
 前端 Dynamic Form 只支持 allowlist 控件：`combobox/text/number/boolean/enum/time/duration`。Adapter Catalog 提供 JSON parameter schema，统一 renderer 负责 label、Hint、range、unit 和 validation；禁止 Adapter 返回 JSX、HTML、组件名或可执行脚本。
 
-### 7.2 Basics
+### 7.2 Basics & Screening Conditions
 
-- Name、description；
+- Name；不显示或要求用户输入 Screener Key，ID 由后端生成；
+- Name 下方直接设置运行开始、运行结束和 timezone，默认 `America/New_York`；不再提供独立 Runtime 步骤；
 - Create 时先展示已安装 Adapter 的 Screener Capability Profile；V1 只有 IB profile 可选择，Alpaca 等 `supported=false` 并明确 “Not available for Screeners V1”；
-- 保存后 Adapter/connection binding 显示锁图标且不可编辑；
-- connection/environment：Paper/Live projection，只读；
-- instrument、location、session、timezone；
+- Adapter binding 创建后不可变，但不在 Wizard 每页重复展示；
 - Preflight：Runner connected、scanner/catalog、market data、history、news、fundamental/float；
-- IB notices 明示 Scanner 目录来自连接环境、行情字段依赖 market-data entitlement、source/row limits 来自 capability；
+- 只有检查实际失败时显示对应 Adapter notice；
 - 非 IB adapter 的 V1 页面文案为 “Screeners V1 is available only with Interactive Brokers”，Select/Next disabled。
 
-### 7.3 Discovery
+本页合并 Discovery Source、Adapter Scanner 参数、canonical Field 和普通 Filter：
 
-- 页面名称固定为 `Discovery Sources`，不叫 `IB Scan Codes`；
-- 可增加、删除、修改、禁用、排序 Capability 允许数量的 Source；
+- Scanner Code 和 Field 均通过 Add 按钮打开弹窗添加，不默认常驻空输入框；
+- 弹窗中的大型 Catalog 使用至少输入 3 个字符后搜索的 Combobox，并显示 key、name、description hint；
+- Field 条目必须同时设置 operator 和 threshold/value，不能只选择字段名；
+- 常见 Field 按 Descriptive/Fundamental/Technical/News/ETF/All 等 capability-driven 分类展示快捷入口，但最终仍保存统一 FieldDefinition；
+- 可增加、编辑、删除、禁用、排序 Capability 允许数量的 Source/Condition；
 - Combobox 查询当前 `adapterBinding.provider + kind=discovery_source`，每个 Source 用 Catalog parameter schema 渲染；
 - V1 IB Catalog 中 Source 的 native kind 是 Scan Code；前端不调用或显示 `reqScannerSubscription`；
-- 所有 enabled Source 固定 AND；UI 不出现 OR/Union 控件；
+- 所有 enabled Source 和 Condition 固定 AND；UI 不出现 OR/Union 控件；
 - 运行前检查 adapter subscription limit；
 - IB Hint 明示每个 native scan 只返回有限 Top-N，交集不是全市场数学全集交集；其他 Adapter 将由各自 semantic notice 提供不同提示。
 
@@ -834,9 +831,8 @@ ABCD       4            7             yes
 WXYZ       2            -             no
 ```
 
-### 7.4 Fields
-
 FieldDefinition 是 canonical field，不等于任何 Adapter 的 native filter/property。字段搜索强制限定当前不可变 Adapter Binding；不可选择的字段可以显示 disabled + reason，但不能保存。字段类型：
+
 
 ```text
 NATIVE_FILTER
@@ -859,9 +855,11 @@ logical price between 2 and 20
 
 pushdown 只优化数据量，不改变逻辑语义。每个 Field Hint 显示 canonical name、当前 Adapter source、execution mode、coverage、entitlement 和 staleness；同名 `volume/HOD/RVOL` 在不同 Feed 下必须显示不同 semantic profile。
 
-### 7.5 Custom Fields
+### 7.3 Custom Fields
 
 不新增独立的任意表达式语言。共享 SDK 抽出/复用 `formula_feature_expression.v1` 的 parser、type checker、dependency resolver、function registry 和 evaluator；Workflow 与 Screeners 使用同一份 registry/version。
+
+自定义 Field 独占一步，但只能通过 Add/Edit 弹窗输入。每条记录必须同时定义名称、表达式、operator 和 threshold/value；页面主体显示已添加条件摘要，不常驻裸 textarea。已有可执行条件时允许无保存 Preview。
 
 允许：
 
@@ -892,7 +890,7 @@ Compiler 必须完成：未知字段/函数、类型、除零策略、缺失值�
 
 所有 dependency 必须能由同一个 `adapterBinding` 解析。禁止 `price` 来自 IB、`news` 来自 Alpaca 或 `float_shares` 来自未绑定 provider；缺失能力返回 `field_unavailable_for_bound_adapter`，不能静默换来源。
 
-### 7.6 RVOL V1 语义
+### 7.4 RVOL V1 语义
 
 ```text
 relative_volume(t) =
@@ -910,9 +908,7 @@ mean_by_session_time(series, sessions)
 
 该函数必须有 Workflow/Screeners parity test。它不是 Screeners runtime 中对 `relative_volume` 名称的 hard-code 分支。
 
-### 7.7 Filters
-
-所有 filter 固定 AND：
+普通 Filter 已合并到第一步，custom field filter 已合并到第二步，不再提供独立 Filters 页面。所有 filter 固定 AND：
 
 ```text
 price BETWEEN 2, 20
@@ -928,9 +924,9 @@ has_recent_news == true
 PASS | FAIL | PENDING | ERROR
 ```
 
-Filter 页面结构固定；Field Combobox 仅包含当前 Adapter canonical fields + 当前 Screener custom fields。AdapterContextBanner 说明哪些条件可 native pushdown、哪些在 ATI 本地计算，以及数据覆盖范围。
+Field Combobox 仅包含当前 Adapter canonical fields + 当前 Screener custom fields。弹窗中的字段 hint 说明哪些条件可 native pushdown、哪些在 ATI 本地计算，以及数据覆盖范围。
 
-### 7.8 Event Detector
+### 7.5 Event Detector
 
 V1 `NEW_HIGH_OF_DAY`：
 
@@ -948,11 +944,11 @@ V1 `NEW_HIGH_OF_DAY`：
 
 Symbol 进入 Watch Set 时，先用 session start 到当前时刻的历史数据初始化 HOD；不能把入池价格当作初始 HOD。事件具备 `eventId`、previous/current high、price、timestamp、source sequence 和 detector version。
 
-Detector 页面结构固定，但必须显示 detector 输入字段的 coverage/provenance。V1 显示 IB entitlement notice；V2 设计的 Alpaca Basic 会显示 IEX-only HOD blocking/semantic warning，不能沿用 IB 文案。
+页面必须用普通语言解释：HOD 是当前所选运行时段内截至此刻的最高价；最小突破比例是新价格必须高于旧 HOD 的最小百分比；事件冷却秒数是在同一 Symbol 再次通知前至少等待的时间。Detector 输入字段的 coverage/provenance 放在字段 hint 中。只有 entitlement 检查确实失败时才显示 IB blocking notice；未来 Alpaca Basic 则显示 IEX-only HOD blocking/semantic warning，不能沿用 IB 文案。
 
-### 7.9 Runtime
+### 7.6 Runtime 语义
 
-用户配置 active weekdays、session start/end、timezone、candidate TTL 和错误策略，不配置一串启动时刻。
+运行开始、运行结束、timezone 已合并在第一步 Name 下方；该设置称为 Screener 运行时间，不称为 Session 起止时间。用户不配置一串启动时刻。
 
 Compiler 支持执行策略：
 
@@ -969,42 +965,23 @@ UI 只显示 Capability Profile 允许的 schedule mode 和可配置参数；V1 
 
 跨 session 时清空当日 HOD、session volume 和 event cooldown；Definition/config version 在 session 中冻结。编辑产生新 revision，默认下个 session 生效；管理员选择 Apply now 时执行受控 restart 并保留 audit。
 
-### 7.10 Actions
+### 7.7 Review、保存与详情 Actions
 
 通知动作：
 
-- browser 默认 true；
+- browser 固定 true，用户不能关闭或修改；
 - Telegram 默认 false，只有全局已配置时可选；
 - 发送 `screeners.notification.request`，由现有 Notification Dispatcher 读取模块偏好；
 - 去重 key=`screenerId:eventId:channel`。
 
-Deployment 动作：
+交易动作不属于 Screener 创建向导。用户在 Screener 详情中按结果决定：
 
-```json
-{
-  "mode": "manual|automatic",
-  "target": {
-    "packageId": "pkg_...",
-    "versionId": "ver_...",
-    "deploymentTemplateId": "..."
-  },
-  "paperOnly": true,
-  "maxActiveDeployments": 3,
-  "perSymbolCooldownSeconds": 1800
-}
-```
+- 选中一个已知 Symbol，手动创建普通固定 Symbol Deployment；
+- 增加一个 `SCREENER_ONE_SHOT` Deployment，创建时绑定 Screener 和 Strategy、不绑定 Symbol；
+- one-shot 先读取当前合格候选快照的第一名，快照为空时订阅后续候选；领取并持久化一个 Symbol 后自动启动；
+- Strategy 完成至少一次开仓，随后该 Deployment 净持仓归零且无 working orders 时自动停止并进入终态。
 
-手动：事件结果行点击 “Run strategy”，确认目标版本、Symbol、account/environment 后创建 deployment。自动：Screeners service identity 调用 Strategy Spec 内部接口，携带 actor/definition/event/idempotency 信息。
-
-安全门禁：
-
-- V1 automatic 必须 Paper；
-- package/version 必须已发布且 local deployable；
-- active broker/asset capability 满足策略要求；
-- 同一 `eventId + targetVersion` 最多创建一次；
-- 同 Screener/Symbol/target 的 active deployment 不重复创建；
-- 达到并发上限进入 `ACTION_BLOCKED`，通知但不绕过；
-- 创建成功不代表买入；deployment 后续由 Strategy/Risk/Orders 正常门禁。
+自动路径不得直接按每个事件创建普通 Deployment，不得修改运行中普通 Deployment 的 Symbol，也不得引入父级 Deployment。数据模型、状态机、幂等、恢复与安全门禁见 [SCREENER_ONE_SHOT Deployment 详细设计](./screener-one-shot-deployment-design.md)。
 
 ## 8. V1 Preset
 
@@ -1378,7 +1355,7 @@ Overview | Results | Pipeline | Logs | Configuration | Actions
 - Results：Qualified/Watching/Events，分页；
 - Pipeline：各 Stage count 和 Preview/运行结果；
 - Logs：7 天 run/stage/symbol trace，按需加载；
-- Configuration：9-step Wizard；
+- Configuration：4-step Wizard；
 - Actions：通知与 deployment 历史/重试。
 
 关闭方式必须与系统 Modal 一致：右上角 X、顶层 backdrop、Escape 都走同一 `onRequestClose`。Wizard 有未保存修改时，这三个入口统一打开 “Discard changes?” 顶层确认；不能 backdrop 直接丢弃。关闭时取消 draft search/preview 请求并 unsubscribe detail topics，不停止正在后台运行的正式 Screener。
@@ -1386,8 +1363,8 @@ Overview | Results | Pipeline | Logs | Configuration | Actions
 ### 13.3 Wizard 交互
 
 - 左侧 step navigation、中央表单、右侧/底部 Preview；
-- Create 使用统一 Adapter cards；编辑时 `AdapterContextBanner` 常驻且 binding 锁定；
-- 每一步从 Capability Profile 读取 controls、limits、coverage 和 notices；
+- Create 使用统一 Adapter cards；编辑时 binding 锁定，但不在每一步重复显示 Adapter banner；
+- 每一步从 Capability Profile 读取 controls、limits、coverage 和真实 WARNING/BLOCKING notices；
 - `DynamicParameterForm` 只渲染 allowlist schema，不接受 provider component；
 - Desktop Preview 可并排，窄屏改为折叠 section；
 - 每个字段使用现有 `FieldHelp` 展示 Hint；
@@ -1536,7 +1513,7 @@ screeners.retention.completed/failed
 
 1. 普通用户 Desktop/Mobile 无 Screeners DOM、API、WS subscription；直接 API 403。
 2. 平台管理员在 private feature enabled 环境看到面板；public 环境即使管理员也不发请求。
-3. Create/Editor 对所有 Adapter 使用相同九步组件树；active Sim/Alpaca/ProjectX/CCXT 在 V1 显示 profile-driven unsupported reason，Start 409，无 fallback。
+3. Create/Editor 对所有 Adapter 使用相同四步组件树；active Sim/Alpaca/ProjectX/CCXT 在 V1 显示 profile-driven unsupported reason，Start 409，无 fallback。
 4. active IB 时每日从同一份 Scanner Parameters 原子更新 Scan Code/Native Field，3-char search、key/name/description/Hint 正确；失败保留上一版本且不跨版本混用。
 5. 两个以上 Discovery Source 只取交集；V1 IB native Scan Code 能正确映射；单 Source 正常；超 adapter limit 阻断。
 6. Preview 各 Stage 显示 count、Top 10、逐 Symbol PASS/FAIL/PENDING/ERROR 和输入输出。
@@ -1544,7 +1521,7 @@ screeners.retention.completed/failed
 8. RVOL 与共享 Workflow Feature Engine 同输入结果一致；缺历史不补零。
 9. HOD 使用 session history seed，不在入 Watch Set 时产生假事件；cooldown/repeat 正确。
 10. 浏览器通知默认发送；Telegram 只有全局配置+动作开启才发送，Screeners 不含 secret。
-11. 手动 deployment 幂等创建；自动模式仅 Paper，重复事件/active deployment/limit 均阻断。
+11. 手动 fixed-Symbol Deployment 幂等创建；`SCREENER_ONE_SHOT` 当前仅有设计，不计入 V1 已实现验收。
 12. WebSocket 更新，无 timer polling；断线后显示 stale，重连只补一次 snapshot。
 13. Trace 与日志 7 天清理；Definition/最终部署引用保留。
 14. 每个 Desktop Screener 独占一行；Mobile 显示精简 counts 和 last event。

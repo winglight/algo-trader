@@ -40,7 +40,7 @@
 - private env/run/Docker/Watchdog；
 - local license/feature projection/admin guard；
 - Desktop/Mobile frontend；
-- 统一 Wizard 的 schema renderer、AdapterContextBanner 和 semantic notices；
+- 统一 Wizard 的 schema renderer、创建入口 Adapter context 和 semantic notices；
 - 旧 Strategy Screener 入口、路由和运行接线的一次性移除；
 - 文案、测试、runbook。
 
@@ -406,6 +406,8 @@ V1 preset 在 IB Paper 一个完整 active session 持续运行，逐 Stage coun
 
 ## 10. Phase 6 — Notification 与 Deployment
 
+> 历史阶段说明：本节记录已完成的 V1 通知和手动固定 Symbol Deployment 集成。原 `AUTO_PAPER` 按事件创建普通 Deployment 的路径已被后续设计废弃，不作为继续开发目标。新的自动执行仅有设计，参见 [SCREENER_ONE_SHOT Deployment](./screener-one-shot-deployment-design.md)，本开发计划不包含其实施任务。
+
 状态：**COMPLETED**。实现与验证证据见
 [Phase 6 验证报告](./phase-6-notification-deployment-validation.md)。
 
@@ -537,7 +539,7 @@ frontend/src/store/thunks/screeners.ts
 
 修改 `DashboardPage.tsx`，在 `StrategiesPanel` 下条件挂载。复用 `PanelCard`、`Modal size=xl`、`FieldHelp`、现有按钮/状态颜色/错误 Toast。
 
-`ScreenerWizard` 固定九步；controls/options/notices 由 Capability Profile/Catalog schema 驱动。V1 IB 只是第一份 profile，不创建 `IBScreenerForm`。Adapter 在 Create card 选择后永久锁定；不提供 change/convert/compatibility/clone-to-adapter 操作。
+`ScreenerWizard` 固定四步：Basics & Screening Conditions、Custom Fields、Event Detector、Review & Save；controls/options/notices 由 Capability Profile/Catalog schema 驱动。V1 IB 只是第一份 profile，不创建 `IBScreenerForm`。Adapter 在 Create card 选择后永久锁定；不提供 change/convert/compatibility/clone-to-adapter 操作。
 
 ### 12.2 Mobile
 
@@ -557,7 +559,7 @@ frontend/src/store/thunks/screeners.ts
 - dirty modal X/backdrop/Escape 统一 confirm。
 - IB profile 和 synthetic REST profile 渲染相同 step/component tree，只改变 controls/notices/limits；
 - source test 禁止 `IBScreenerForm`、`AlpacaScreenerForm`、vendor API 字符串和按 provider 选择页面；
-- 每一步都渲染 AdapterContextBanner，BLOCKING notice 阻断 Next/Start；
+- Adapter context 只在创建入口呈现，Wizard 不逐页重复；真实 BLOCKING notice 阻断 Next/Start；
 - adapter binding 修改请求在 client/server 都被拒绝。
 
 ### 12.4 可访问性/响应式
@@ -708,9 +710,9 @@ auto deployment 应最后单独开启。
 - 每个 Stage Preview/Trace 完整，7 天清理有效；
 - V1 preset 可编辑并持续运行，正确产生 HOD event；
 - browser/optional Telegram 通知；
-- 能运行指定 Strategy SPEC，auto 限 Paper/幂等/限额；
+- 已实现手动 fixed-Symbol Strategy SPEC；旧 auto 路径仅作历史兼容，后续自动化以 one-shot 设计为准；
 - Desktop 行式面板、统一 Modal、Mobile 简版；
-- 统一九步 Wizard 由 profile/schema 驱动，V1 无 IB 专用 Form/Page；
+- 统一四步 Wizard 由 profile/schema 驱动，V1 无 IB 专用 Form/Page；
 - 前端无轮询；隐藏区域不预加载；
 - 普通用户完全隐藏且 API 403；平台管理员 private 可用；
 - Cloud 会员配置已识别 service/entitlement/admin policy；

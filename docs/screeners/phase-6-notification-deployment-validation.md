@@ -1,5 +1,7 @@
 # Phase 6 — Notification 与 Deployment 验证
 
+> 本文是当时实现的历史验证记录，不再定义当前自动交易架构。手动选择已知 Symbol 创建普通 Deployment 继续保留；文中的 `AUTO_PAPER` 按事件创建普通 Deployment 已被废弃。替代方案目前仅完成设计，参见 [SCREENER_ONE_SHOT Deployment](./screener-one-shot-deployment-design.md)。
+
 状态：**COMPLETED / AUTOMATED + DATABASE + DRAFT DEPLOYMENT VERIFIED**
 更新时间：2026-08-11
 
