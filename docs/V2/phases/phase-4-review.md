@@ -397,3 +397,10 @@ PASS。
 
 Gate D 仍为 `FAIL_PENDING_RUNNER_RESTART`，Gate E/F 不得执行。提交 Adapter 修复并重启原
 Broker Runner 后，才可在同一 5 USDT/单订单约束下创建新的 Gate D run；本次失败证据不得改写。
+
+- 后续 Gate D v2 在重启后仍复现相同 clock invariant；OKX Demo order
+  `3825684468431147008` 已以恢复性 cancel 撤销，fills=0、open orders=0。调查确认首次测试只比较
+  ISO 字符串，未经过 DTO 的微秒精度规范化，因而遗漏边界。
+- 二次修复先生成规范化 `eventTime` 字符串，再由该精确值计算 `availableAt`，测试直接调用
+  `BrokerOrderUpdateV2.model_validate` 验证；Adapter 全套仍为 `43 passed`、Ruff PASS。Gate D v2
+  保持 FAIL，不计入 Gate PASS。
