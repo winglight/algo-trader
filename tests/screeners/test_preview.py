@@ -88,6 +88,17 @@ class FakePreviewBroker:
 
         return snapshots()
 
+    async def contract_details(self, contract):
+        assert contract["conId"] == 101
+        return [
+            {
+                "contract": {"conId": 101},
+                "industry": "Technology",
+                "category": "Computers",
+                "subcategory": "Software",
+            }
+        ]
+
     async def market_snapshot(self, contract, **kwargs):
         assert contract["conId"] == 101
         assert kwargs["generic_tick_list"] == "233"
@@ -159,9 +170,16 @@ async def test_preview_runs_intersection_fields_formula_and_filters_without_acti
     assert run["status"] == "COMPLETED"
     assert set(stages) == {"DISCOVERY", "FIELDS", "CUSTOM_FIELDS", "FILTERS"}
     assert stages["DISCOVERY"]["output_count"] == 1
+    discovery_top = stages["DISCOVERY"]["output_payload"]["top10"][0]
+    assert discovery_top["sector"] == "Technology"
+    assert discovery_top["industry"] == "Computers"
+    assert discovery_top["subIndustry"] == "Software"
     assert stages["FIELDS"]["symbols"][0]["output"]["price"] == 10.0
+    assert stages["FIELDS"]["output_payload"]["top10"][0]["sector"] == "Technology"
     assert stages["CUSTOM_FIELDS"]["symbols"][0]["output"]["relative_volume"] == 5.0
+    assert stages["CUSTOM_FIELDS"]["output_payload"]["top10"][0]["sector"] == "Technology"
     assert stages["FILTERS"]["output_count"] == 1
+    assert stages["FILTERS"]["output_payload"]["top10"][0]["sector"] == "Technology"
     assert stages["FILTERS"]["output_payload"]["actionsDisabled"] is True
     assert any("screener.preview.completed" in event["message"] for event in redis.events)
     await coordinator.stop()
@@ -187,4 +205,7 @@ async def test_preview_honors_through_stage() -> None:
 
     assert repository.runs[accepted.runId]["status"] == "COMPLETED"
     assert set(repository.stages[accepted.runId]) == {"DISCOVERY"}
+    assert repository.stages[accepted.runId]["DISCOVERY"]["output_payload"]["top10"][0][
+        "sector"
+    ] == "Technology"
     await coordinator.stop()

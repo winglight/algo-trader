@@ -130,6 +130,7 @@ def test_v1_definition_compiles_to_intersection_and_normalized_tasks() -> None:
     assert [task["task_type"] for task in plan.tasks] == [
         "DISCOVERY_SUBSCRIPTION",
         "DISCOVERY_SUBSCRIPTION",
+        "CONTRACT_DETAILS_QUERY",
         "MARKET_STREAM",
         "HISTORY_QUERY",
         "NEWS_STREAM",
@@ -140,6 +141,7 @@ def test_v1_definition_compiles_to_intersection_and_normalized_tasks() -> None:
     assert plan.featurePlan[0]["requiredLookbackSessions"] == 20
     assert plan.estimatedCost == {
         "discoverySubscriptions": 2,
+        "contractDetailQueriesPerCandidate": 1,
         "marketStreamsPerCandidate": 1,
         "historyQueriesPerCandidate": 1,
         "newsQueriesPerCandidate": 1,

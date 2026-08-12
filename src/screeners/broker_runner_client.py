@@ -45,6 +45,11 @@ class ScreenersBrokerRunnerClient:
             snapshot_timeout=snapshot_timeout,
         )
 
+    async def contract_details(
+        self, contract: Mapping[str, Any]
+    ) -> list[dict[str, Any]]:
+        return await self._client.request_contract_details(contract)
+
     async def historical_bars(
         self,
         contract: Mapping[str, Any],

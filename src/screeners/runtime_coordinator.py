@@ -26,6 +26,7 @@ from ati_shared_sdk.common.workflow_runtime import (
 )
 
 from .broker_runner_client import ScreenersBrokerRunnerClient
+from .classification import empty_classification, normalize_ib_classification
 from .compiler import CompiledScreenerPlan, ScreenerDefinition
 from .repository import ScreenersRepository
 from .runtime import (
@@ -96,6 +97,7 @@ class _Worker:
     candidate_tasks: dict[str, asyncio.Task[None]] = field(default_factory=dict)
     candidate_contracts: dict[str, dict[str, Any]] = field(default_factory=dict)
     history_cache: AsyncSingleFlightCache[str, list[HistoricalBar]] | None = None
+    classification_cache: AsyncSingleFlightCache[str, dict[str, Any]] | None = None
     price_pool: ReferenceCountedStreamPool[str, RealTimePrice] | None = None
     event_count: int = 0
     error_count: int = 0
@@ -231,6 +233,9 @@ class _Worker:
             cooldown_seconds=self.definition.detector.cooldownSeconds,
         )
         self.history_cache = AsyncSingleFlightCache(
+            max_concurrency=self.settings.runtime_history_concurrency
+        )
+        self.classification_cache = AsyncSingleFlightCache(
             max_concurrency=self.settings.runtime_history_concurrency
         )
 
@@ -440,8 +445,11 @@ class _Worker:
     async def _watch_candidate(self, candidate: RuntimeCandidate) -> None:
         async with self.coordinator.candidate_semaphore:
             try:
-                bars, snapshot, has_news = await self._enrich(candidate)
-                candidate.fields = _normalize_fields(snapshot, bars, has_news=has_news)
+                bars, snapshot, has_news, classification = await self._enrich(candidate)
+                candidate.fields = {
+                    **classification,
+                    **_normalize_fields(snapshot, bars, has_news=has_news),
+                }
                 formula_rows = _formula_rows(candidate.symbol, bars)
                 candidate.fields.update(
                     _evaluate_custom_fields(self.definition, formula_rows, candidate.fields)
@@ -520,10 +528,11 @@ class _Worker:
 
     async def _enrich(
         self, candidate: RuntimeCandidate
-    ) -> tuple[list[HistoricalBar], dict[str, Any], bool]:
-        if self.history_cache is None:
+    ) -> tuple[list[HistoricalBar], dict[str, Any], bool, dict[str, Any]]:
+        if self.history_cache is None or self.classification_cache is None:
             raise RuntimeError("screener_runtime_history_cache_unavailable")
-        key = f"{_contract_key(candidate.contract)}:20D:5m:TRADES"
+        contract_key = _contract_key(candidate.contract)
+        key = f"{contract_key}:20D:5m:TRADES"
         bars_task = self.history_cache.get(
             key,
             lambda: self.broker.historical_bars(
@@ -539,7 +548,13 @@ class _Worker:
             generic_tick_list="233",
             snapshot_timeout=self.settings.preview_stage_timeout_seconds,
         )
-        bars, snapshot = await asyncio.gather(bars_task, snapshot_task)
+        classification_task = self.classification_cache.get(
+            contract_key,
+            lambda: self._load_classification(candidate.contract),
+        )
+        bars, snapshot, classification = await asyncio.gather(
+            bars_task, snapshot_task, classification_task
+        )
         wants_news = any(field.key == "has_news" for field in self.definition.fields)
         has_news = False
         contract_id = candidate.contract.get("conId")
@@ -567,9 +582,32 @@ class _Worker:
                 "barCount": len(bars),
                 "hasNews": has_news,
                 "snapshotFields": sorted(snapshot),
+                "classification": classification,
             },
         )
-        return list(bars), dict(snapshot), has_news
+        return list(bars), dict(snapshot), has_news, dict(classification)
+
+    async def _load_classification(
+        self, contract: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        try:
+            details = await self.broker.contract_details(contract)
+            return normalize_ib_classification(
+                details,
+                contract_id=_contract_id(contract),
+            )
+        except Exception as exc:
+            return {
+                **empty_classification(),
+                "classificationError": {
+                    "code": str(
+                        getattr(exc, "code", None)
+                        or str(exc)
+                        or "screeners_request_failed"
+                    ),
+                    "type": type(exc).__name__,
+                },
+            }
 
     async def _evaluate_and_persist(
         self,
@@ -760,6 +798,9 @@ class _Worker:
         if self.history_cache is not None:
             await self.history_cache.close()
             self.history_cache = None
+        if self.classification_cache is not None:
+            await self.classification_cache.close()
+            self.classification_cache = None
         if status is not None and self.run_id is not None:
             await self.repository.finish_session_run(
                 self.run_id, status=status, counts=self._summary()
@@ -1239,6 +1280,14 @@ def _contract(row: ScreenerSymbolRow) -> dict[str, Any]:
 
 def _contract_key(contract: Mapping[str, Any]) -> str:
     return hashlib.sha256(_canonical_json(dict(contract)).encode()).hexdigest()
+
+
+def _contract_id(contract: Mapping[str, Any]) -> int | None:
+    try:
+        value = contract.get("conId")
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _formula_rows(symbol: str, bars: Sequence[HistoricalBar]) -> list[dict[str, Any]]:

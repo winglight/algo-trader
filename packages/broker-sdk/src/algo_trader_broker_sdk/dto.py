@@ -371,6 +371,7 @@ class ScreenerPhysicalTask:
             "SNAPSHOT_BATCH",
             "HISTORY_QUERY",
             "NEWS_STREAM",
+            "CONTRACT_DETAILS_QUERY",
         }
         allowed_schedules = {
             "SUBSCRIPTION",

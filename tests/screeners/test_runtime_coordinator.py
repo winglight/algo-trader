@@ -168,6 +168,17 @@ class FakeRuntimeBroker:
             "volume": 600.0,
         }
 
+    async def contract_details(self, contract):
+        assert contract["conId"] == 101
+        return [
+            {
+                "contract": {"conId": 101},
+                "industry": "Technology",
+                "category": "Computers",
+                "subcategory": "Software",
+            }
+        ]
+
     async def historical_bars(self, contract, **_kwargs):
         assert contract["conId"] == 101
         start = datetime(2026, 7, 20, 14, 0, tzinfo=timezone.utc)
@@ -264,6 +275,9 @@ async def test_runtime_runs_full_pipeline_emits_hod_and_closes_streams() -> None
     assert repository.state == "RUNNING"
     assert repository.events[0]["event_type"] == "NEW_HIGH_OF_DAY"
     assert repository.candidates["conid:101"]["lifecycle"] == "WATCHING"
+    assert repository.candidates["conid:101"]["fields"]["sector"] == "Technology"
+    assert repository.candidates["conid:101"]["fields"]["industry"] == "Computers"
+    assert repository.events[0]["payload"]["fields"]["subIndustry"] == "Software"
     assert {trace["stage_key"] for trace in repository.traces} >= {
         "DISCOVERY",
         "FIELDS",
