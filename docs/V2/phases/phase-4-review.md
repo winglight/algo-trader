@@ -404,3 +404,30 @@ Broker Runner 后，才可在同一 5 USDT/单订单约束下创建新的 Gate D
 - 二次修复先生成规范化 `eventTime` 字符串，再由该精确值计算 `availableAt`，测试直接调用
   `BrokerOrderUpdateV2.model_validate` 验证；Adapter 全套仍为 `43 passed`、Ruff PASS。Gate D v2
   保持 FAIL，不计入 Gate PASS。
+
+### 6.11 Gate D v3 实际 submit/cancel（PASS）
+
+- Broker Runner 于 `2026-08-12T23:24:18.638917Z` 重启后确认活动 Adapter 为
+  `ccxt_crypto`，connection state=`trading_ready`，环境为 OKX Demo/PAPER，
+  `sandbox=true`、`live=false`、`x-simulated-trading=true`，execution target 为
+  `okx-spot-demo-paper-1`。容器内 `BrokerOrderUpdateV2.model_validate` 与
+  `availableAt >= eventTime` 均为 PASS。
+- 重启后 open/executions/completed 三个读取接口均以 HTTP 200 在约 `5–17 ms` 返回，确认
+  reconciliation 快照修复已被运行进程加载。mutation 前 reconciliation 的 open orders、
+  orderUpdates、fills、executions 均为零，USDT CASH/AVAILABLE 均为 `5000`。
+- run `gate-d-v3-20260812T233000Z` 通过原 Orders/OMS 路径提交唯一一个 BTC/USDT BUY GTC
+  Limit：quantity `0.001`、price `5000`、notional `5 USDT`；提交前盘口约
+  `63403.0/63403.4`，因此订单明确远离盘口。OMS order `3`、Runner open-orders 与 target-scoped
+  reconciliation 均确认远端 order `3827722861319110656` 为 SUBMITTED，fills=0，USDT AVAILABLE
+  暂时锁定为 `4995`。
+- 随后仅通过原 Orders/OMS 路径撤销该订单；OMS terminal=`Cancelled`，Runner open orders=0、
+  executions/fills=0，completed order=`Cancelled`，full reconciliation 的 orderUpdates/fills 均为零，
+  USDT CASH/AVAILABLE 均恢复 `5000`，BTC/ETH external baseline 未变化，Runner 仍为
+  `trading_ready`。
+- 准确 mutation 窗口 `2026-08-12T23:30:20Z–23:31:20Z` 的有效日志审计 PASS：24 行、
+  mutation request=2，secret/header/signature/anomaly 全零。首次审计因 Docker socket 权限失败而
+  得到零输入 FAIL，该原文件保留且未改写；随后使用独立 `log-audit-valid.json` 完成有效审计。
+  完整摘要位于 `logs/phase4/gate-d-v3-20260812T233000Z/summary.json`。
+
+Gate D 结论：`PASS`。Gate E 涉及最小可成交 Limit 与真实 Demo fill，必须继续遵守单次一个订单、
+每笔不超过 `10 USDT`、仅 OKX Demo Spot cash 的约束；本节不提前执行或批准 Gate E 结果。
