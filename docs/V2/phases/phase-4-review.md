@@ -378,3 +378,22 @@ Gate B 与 Gate C 结论：`PASS`。下一步按第 6.3 节已批准约束执行
 Gate D 仍为 `BLOCKED_PENDING_REBUILD`。必须先提交上述两个仓库的代码、重建并重启实际 Orders
 服务，确认部署工件后才执行已经批准的单个 BTC/USDT Limit submit/cancel；本节不提前标记 Gate D
 PASS。
+
+### 6.10 Gate D 首次实际 canary（FAIL，已安全撤单）
+
+- Orders 重启后通过原 `/orders` API 提交唯一一个 BTC/USDT BUY GTC Limit：quantity `0.001`
+  BTC、price `5000` USDT、notional `5` USDT；提交前盘口约 `63732.3/63810.7`，订单远离盘口且
+  不超过 10 USDT 上限。
+- OKX Demo 接受订单 `3825656525608800256`，但 Adapter 的 V2 acknowledgement 因本机时间比
+  交易所 `uTime` 略早而生成 `availableAt < eventTime`，Broker DTO 返回 422；OMS 因此把本地记录
+  `id=1` 标为 `Rejected`，没有绑定 broker order id。该结果不满足 OMS/REST/WS 同为 SUBMITTED，
+  Gate D 判定 `FAIL`，未重提。
+- 随后的 target-scoped reconciliation 找到该远端订单且 fills=0。为避免风险扩大，使用已确认的
+  target/instrument/broker order id 直接执行一次恢复性 V2 cancel；返回 `CANCELLED`。最终
+  reconciliation：open orders=0、fills=0、USDT CASH/AVAILABLE 均恢复 `5000`，BTC/ETH external
+  baseline 未变化。
+- 根因修复：V2 mapping 的 observation time 现在取 `max(local now, provider event time)`，确保
+  `availableAt` 永不早于 `eventTime`；Adapter 全套 `43 passed`，新增文件和 mapping Ruff PASS。
+
+Gate D 仍为 `FAIL_PENDING_RUNNER_RESTART`，Gate E/F 不得执行。提交 Adapter 修复并重启原
+Broker Runner 后，才可在同一 5 USDT/单订单约束下创建新的 Gate D run；本次失败证据不得改写。
