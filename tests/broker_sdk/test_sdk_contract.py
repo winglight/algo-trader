@@ -153,6 +153,20 @@ def test_synthetic_rest_physical_task_uses_same_interval_contract() -> None:
         )
 
 
+def test_contract_details_physical_task_is_vendor_neutral() -> None:
+    task = ScreenerPhysicalTask(
+        task_type="CONTRACT_DETAILS_QUERY",
+        logical_stage_key="fields.classification",
+        adapter_binding_id="binding-1",
+        input={"fields": ["sector", "industry", "subIndustry"]},
+        schedule={"mode": "ON_SYMBOL_ENTER"},
+        output_contract="screener.classification.v1",
+    )
+
+    assert task.semantic_profile == {}
+    assert task.output_contract == "screener.classification.v1"
+
+
 def test_protocol_major_mismatch_is_rejected() -> None:
     manifest = BrokerAdapterManifest(
         adapter_id="future_adapter",

@@ -298,6 +298,17 @@ class ScreenersCompiler:
                 )
             )
 
+        tasks.append(
+            self._task(
+                logical,
+                task_type="CONTRACT_DETAILS_QUERY",
+                stage="fields.classification",
+                schedule="ON_SYMBOL_ENTER",
+                input={"fields": ["sector", "industry", "subIndustry"]},
+                output="screener.classification.v1",
+            )
+        )
+
         selected_fields = {item.key for item in logical.fields}
         unknown_filters = {
             item.fieldKey
@@ -385,6 +396,7 @@ class ScreenersCompiler:
             actions=logical.actions.model_dump(mode="json"),
             estimatedCost={
                 "discoverySubscriptions": len(logical.discoverySources),
+                "contractDetailQueriesPerCandidate": 1,
                 "marketStreamsPerCandidate": int(bool(selected_fields & _STREAM_FIELDS)),
                 "historyQueriesPerCandidate": int(bool(selected_fields & _HISTORY_FIELDS)),
                 "newsQueriesPerCandidate": int(bool(selected_fields & _NEWS_FIELDS)),

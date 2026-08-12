@@ -26,6 +26,7 @@ from ati_shared_sdk.common.workflow_runtime import (
 )
 
 from .broker_runner_client import ScreenersBrokerRunnerClient
+from .classification import empty_classification, normalize_ib_classification
 from .compiler import CompiledScreenerPlan, ScreenerDefinition
 from .repository import ScreenersRepository
 from .runtime import evaluate_condition
@@ -99,6 +100,10 @@ class PreviewBroker(Protocol):
         generic_tick_list: str = "",
         snapshot_timeout: float | None = None,
     ) -> dict[str, Any]: ...
+
+    async def contract_details(
+        self, contract: Mapping[str, Any]
+    ) -> list[dict[str, Any]]: ...
 
     async def historical_bars(
         self, contract: Mapping[str, Any], **kwargs: Any
@@ -327,7 +332,6 @@ class PreviewCoordinator:
             key=lambda key: min(rows[key].rank for rows in source_sets if key in rows),
         )[:max_symbols]
         candidates: list[_Candidate] = []
-        symbols: list[dict[str, Any]] = []
         for identity in selected:
             row = next(rows[identity] for rows in source_sets if identity in rows)
             contract = _contract(row)
@@ -350,7 +354,45 @@ class PreviewCoordinator:
                 formula_rows=[],
             )
             candidates.append(candidate)
-            symbols.append(_symbol_trace(candidate, status="PASS", output=discovery))
+        classification_semaphore = asyncio.Semaphore(self.symbol_concurrency)
+
+        async def classify(candidate: _Candidate) -> dict[str, Any]:
+            async with classification_semaphore:
+                try:
+                    details = await asyncio.wait_for(
+                        self.broker_runner.contract_details(candidate.contract),
+                        timeout=self.stage_timeout_seconds,
+                    )
+                    candidate.fields.update(
+                        normalize_ib_classification(
+                            details,
+                            contract_id=_contract_id(candidate.contract),
+                        )
+                    )
+                    return _symbol_trace(
+                        candidate,
+                        status="PASS",
+                        input={"contract": candidate.contract},
+                        output={**candidate.discovery, **candidate.fields},
+                    )
+                except Exception as exc:
+                    candidate.fields.update(empty_classification())
+                    return _symbol_trace(
+                        candidate,
+                        status="PASS",
+                        input={"contract": candidate.contract},
+                        output={
+                            **candidate.discovery,
+                            **candidate.fields,
+                            "classificationError": {
+                                "code": _exception_code(exc),
+                                "type": type(exc).__name__,
+                            },
+                        },
+                        reason_code="screener_classification_unavailable",
+                    )
+
+        symbols = list(await asyncio.gather(*(classify(item) for item in candidates)))
         await self._save_stage(
             run_id,
             stage=PreviewStage.DISCOVERY,
@@ -401,7 +443,10 @@ class PreviewCoordinator:
                         )
                         has_news = bool(news)
                     rows = _formula_rows(candidate.symbol, bars)
-                    fields = _normalize_fields(snapshot, bars, has_news=has_news)
+                    fields = {
+                        **candidate.fields,
+                        **_normalize_fields(snapshot, bars, has_news=has_news),
+                    }
                     if rows:
                         rows[-1].update(
                             {
@@ -707,6 +752,18 @@ def _contract(row: ScreenerSymbolRow) -> dict[str, Any]:
     }
     payload.update({key: value for key, value in optional.items() if value is not None})
     return payload
+
+
+def _contract_id(contract: Mapping[str, Any]) -> int | None:
+    try:
+        value = contract.get("conId")
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _exception_code(exc: Exception) -> str:
+    return str(getattr(exc, "code", None) or str(exc) or "screeners_request_failed")
 
 
 def _formula_rows(symbol: str, bars: Sequence[HistoricalBar]) -> list[dict[str, Any]]:
