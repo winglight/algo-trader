@@ -40,8 +40,10 @@ from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 from src.market_data.pricing import PriceNormalizer
 from ati_shared_sdk.common.orders import OrderSide
 from ati_shared_sdk.common.order_submission_validation import normalize_order_submission_payload
+from ati_shared_sdk.common.schemas import BrokerOrderUpdateV2
 from ati_shared_sdk.common.schemas import ExitSignal as RuntimeExitSignal
 from ati_shared_sdk.common.schemas import OrderIntent as RuntimeOrderIntent
+from ati_shared_sdk.common.schemas import canonical_decimal_string
 from ati_shared_sdk.common.trade_attribution import (
     CloseOrderAttribution,
     FilledOrderSnapshot,
@@ -2192,17 +2194,28 @@ class OrderExecutionService:
         submission.tif = tif
 
         normalized_sec_type = (submission.sec_type or "").strip().upper() or "STK"
+        is_crypto_spot = active_adapter_id == "ccxt_crypto"
+        if is_crypto_spot:
+            normalized_sec_type = "CRYPTO_SPOT"
         if normalized_sec_type != "FUT" and _matches_index_future(submission.symbol):
             normalized_sec_type = "FUT"
         submission.sec_type = normalized_sec_type
-        exchange = self._normalise_exchange(
-            submission.symbol,
-            normalized_sec_type,
-            submission.exchange,
+        exchange = (
+            self._crypto_spot_venue()
+            if is_crypto_spot
+            else self._normalise_exchange(
+                submission.symbol,
+                normalized_sec_type,
+                submission.exchange,
+            )
         )
         submission.exchange = exchange
 
-        if normalized_sec_type == "FUT":
+        if is_crypto_spot:
+            self._validate_crypto_spot_submission(submission, order_type=order_type, tif=tif)
+            sec_type = "CRYPTO"
+            currency = self._crypto_quote_currency(submission.symbol)
+        elif normalized_sec_type == "FUT":
             if (
                 not submission.local_symbol
                 and not submission.last_trade_date
@@ -2286,14 +2299,30 @@ class OrderExecutionService:
                 "failed to persist order before submission"
             ) from exc
 
-        try:
-            result = await self._submit_to_ib(
-                submission=submission,
-                sec_type=sec_type,
-                exchange=exchange,
-                currency=currency,
-                tif=tif,
+        if is_crypto_spot and pending_record.id is not None:
+            prepared = await self._repository.update_fields(
+                pending_record.id,
+                self._crypto_spot_neutral_fields(submission),
             )
+            if prepared is not None:
+                pending_record = prepared
+
+        try:
+            if is_crypto_spot:
+                result = await self._submit_crypto_spot_order(
+                    submission=submission,
+                    command_id=command_id,
+                    exchange=exchange,
+                    tif=tif,
+                )
+            else:
+                result = await self._submit_to_ib(
+                    submission=submission,
+                    sec_type=sec_type,
+                    exchange=exchange,
+                    currency=currency,
+                    tif=tif,
+                )
         except IBOrderError as exc:
             if getattr(exc, "code", None) == "broker_order_outcome_unknown":
                 LOGGER.error(
@@ -2338,6 +2367,14 @@ class OrderExecutionService:
             exchange,
             tif,
         )
+        if is_crypto_spot and final_order.id is not None:
+            neutral_fields = self._crypto_spot_neutral_fields(
+                submission,
+                broker_order_id=final_order.adapter_order_id,
+            )
+            refreshed = await self._repository.update_fields(final_order.id, neutral_fields)
+            if refreshed is not None:
+                final_order = refreshed
         self._reset_ib_gateway_failure_streak()
 
         self._maybe_schedule_market_timeout(final_order)
@@ -2421,6 +2458,166 @@ class OrderExecutionService:
             adapter_order_id=adapter_order_id,
         )
         return await client.place_stock_order(request)
+
+    @staticmethod
+    def _crypto_spot_venue() -> str:
+        return "OKX"
+
+    @staticmethod
+    def _crypto_quote_currency(symbol: str) -> str:
+        parts = str(symbol or "").strip().upper().split("/")
+        if len(parts) != 2 or not all(parts):
+            raise OrderExecutionError(
+                "CCXT Crypto Spot symbol must use BASE/QUOTE format"
+            )
+        return parts[1]
+
+    @staticmethod
+    def _crypto_instrument_id(symbol: str) -> str:
+        normalized = str(symbol or "").strip().upper()
+        if normalized not in {"BTC/USDT", "ETH/USDT"}:
+            raise OrderExecutionError(
+                "CCXT Crypto Spot only supports BTC/USDT and ETH/USDT"
+            )
+        return f"crypto-spot:{normalized.replace('/', '-')}:OKX"
+
+    def _validate_crypto_spot_submission(
+        self,
+        submission: OrderSubmission,
+        *,
+        order_type: OrderType,
+        tif: str,
+    ) -> None:
+        self._crypto_instrument_id(submission.symbol)
+        if order_type not in {OrderType.LIMIT, OrderType.MARKET}:
+            raise OrderExecutionError(
+                "CCXT Crypto Spot only supports LIMIT and MARKET orders"
+            )
+        if tif != "GTC":
+            raise OrderExecutionError("CCXT Crypto Spot orders require GTC")
+        effect = self._normalise_position_effect(submission.position_effect)
+        if effect in {PositionEffect.REDUCE, PositionEffect.REVERSE}:
+            raise OrderExecutionError(
+                "CCXT Crypto Spot does not support reduce-only or reverse semantics"
+            )
+
+    @staticmethod
+    def _crypto_execution_target(manifest: Mapping[str, Any] | None) -> str:
+        capabilities = manifest.get("capabilities") if isinstance(manifest, Mapping) else None
+        native = capabilities.get("native") if isinstance(capabilities, Mapping) else None
+        target = native.get("executionTargetId") if isinstance(native, Mapping) else None
+        value = str(target or "").strip()
+        if not value:
+            raise OrderExecutionError(
+                "CCXT Crypto execution target is unavailable from Broker manifest"
+            )
+        return value
+
+    def _crypto_spot_neutral_fields(
+        self,
+        submission: OrderSubmission,
+        *,
+        broker_order_id: str | None = None,
+    ) -> dict[str, Any]:
+        result: dict[str, Any] = {
+            "instrument_id": self._crypto_instrument_id(submission.symbol),
+            "asset_class": "CRYPTO_SPOT",
+            "venue": self._crypto_spot_venue(),
+            "execution_target_id": self._crypto_execution_target(
+                self._broker_manifest_cache
+            ),
+            "quantity_decimal": canonical_decimal_string(str(submission.quantity)),
+            "price_decimal": (
+                canonical_decimal_string(str(submission.limit_price))
+                if submission.limit_price is not None
+                else None
+            ),
+        }
+        if broker_order_id:
+            result["broker_order_id"] = broker_order_id
+        return result
+
+    async def _submit_crypto_spot_order(
+        self,
+        *,
+        submission: OrderSubmission,
+        command_id: str,
+        exchange: str,
+        tif: str,
+    ) -> OrderResult:
+        client = await self._ensure_ib_client()
+        method = getattr(client, "place_order_v2", None)
+        if not callable(method):
+            raise OrderExecutionError(
+                "Broker Runner client does not support V2 Crypto orders"
+            )
+        target = self._crypto_execution_target(self._broker_manifest_cache)
+        order_type = self._normalise_order_type(submission.order_type)
+        payload = {
+            "schemaVersion": "broker-order-request.v2",
+            "commandId": command_id,
+            "clientOrderId": str(submission.client_order_id or command_id),
+            "executionTargetId": target,
+            "instrumentId": self._crypto_instrument_id(submission.symbol),
+            "side": self._normalise_side(submission.side).value,
+            "orderType": "MARKET" if order_type is OrderType.MARKET else "LIMIT",
+            "quantityDecimal": canonical_decimal_string(str(submission.quantity)),
+            "limitPriceDecimal": (
+                canonical_decimal_string(str(submission.limit_price))
+                if submission.limit_price is not None
+                else None
+            ),
+            "stopPriceDecimal": None,
+            "timeInForce": tif,
+            "reduceOnly": False,
+            "positionEffect": "AUTO",
+            "positionGroupId": str(
+                submission.position_group_id or "crypto-spot-paper"
+            ),
+            "legId": None,
+        }
+        update = BrokerOrderUpdateV2.model_validate(await method(payload))
+        if (
+            update.identity.execution_target_id != target
+            or update.instrument_id != payload["instrumentId"]
+            or update.command_id != command_id
+            or update.client_order_id != payload["clientOrderId"]
+        ):
+            raise OrderExecutionError(
+                "Broker V2 submit acknowledgement identity mismatch"
+            )
+        status_map = {
+            "PENDING_SUBMIT": OrderStatus.PENDING_SUBMIT.value,
+            "SUBMITTED": OrderStatus.SUBMITTED.value,
+            "PARTIALLY_FILLED": OrderStatus.SUBMITTED.value,
+            "FILLED": OrderStatus.FILLED.value,
+            "CANCELLED": OrderStatus.CANCELLED.value,
+            "REJECTED": OrderStatus.REJECTED.value,
+            "EXPIRED": OrderStatus.CANCELLED.value,
+        }
+        return OrderResult(
+            adapter_id="ccxt_crypto",
+            adapter_order_id=update.identity.broker_order_id,
+            status=status_map[update.status],
+            filled=float(update.cumulative_filled_decimal),
+            remaining=float(update.remaining_decimal),
+            avg_fill_price=(
+                float(update.average_fill_price_decimal)
+                if update.average_fill_price_decimal is not None
+                else None
+            ),
+            contract={"symbol": submission.symbol, "exchange": exchange},
+            adapter_metadata={
+                "schemaVersion": 1,
+                "native": {},
+                "diagnostics": {},
+                "extensions": {
+                    "brokerOrderUpdateV2": update.model_dump(
+                        by_alias=True, mode="json"
+                    )
+                },
+            },
+        )
 
     async def modify_stop_order(
         self,
@@ -9379,33 +9576,40 @@ class OrderExecutionService:
             )
         event_time = datetime.now(timezone.utc)
 
-        # Synchronize open orders with IB before attempting cancellation to avoid stale identifiers
-        try:
-            client_pre = await self._ensure_ib_client()
-            poll_open = getattr(client_pre, "request_open_orders", None)
-            if callable(poll_open):
-                updates = await poll_open()
-                for update in updates or []:
+        is_crypto_spot = (
+            order.adapter_id == "ccxt_crypto"
+            or str(order.asset_class or "").upper() == "CRYPTO_SPOT"
+        )
+
+        # Synchronize legacy open orders before cancellation. Crypto Spot uses
+        # target-scoped V2 reconciliation and must not call the legacy endpoint.
+        if not is_crypto_spot:
+            try:
+                client_pre = await self._ensure_ib_client()
+                poll_open = getattr(client_pre, "request_open_orders", None)
+                if callable(poll_open):
+                    updates = await poll_open()
+                    for update in updates or []:
+                        try:
+                            await self.handle_trade_update(update)
+                        except Exception:
+                            LOGGER.debug(
+                                "Failed to apply open-order update prior to cancel",
+                                exc_info=True,
+                            )
                     try:
-                        await self.handle_trade_update(update)
+                        await self._flush_order_updates()
                     except Exception:
                         LOGGER.debug(
-                            "Failed to apply open-order update prior to cancel",
-                            exc_info=True,
+                            "Order update flush failed after open-order sync", exc_info=True
                         )
-                try:
-                    await self._flush_order_updates()
-                except Exception:
-                    LOGGER.debug(
-                        "Order update flush failed after open-order sync", exc_info=True
-                    )
-                refreshed = await self._repository.get_by_id(order.id)
-                if refreshed is not None:
-                    order = refreshed
-        except Exception:
-            LOGGER.warning(
-                "Failed to synchronise open orders prior to cancellation", exc_info=True
-            )
+                    refreshed = await self._repository.get_by_id(order.id)
+                    if refreshed is not None:
+                        order = refreshed
+            except Exception:
+                LOGGER.warning(
+                    "Failed to synchronise open orders prior to cancellation", exc_info=True
+                )
 
         identifier = self._resolve_broker_identifier(order)
         if identifier is None and wait_for_identifier:
@@ -9460,7 +9664,45 @@ class OrderExecutionService:
 
         client = await self._ensure_ib_client()
         try:
-            await client.cancel_order(identifier)
+            if is_crypto_spot:
+                method = getattr(client, "cancel_order_v2", None)
+                if not callable(method):
+                    raise OrderExecutionError(
+                        "Broker Runner client does not support V2 Crypto cancellation"
+                    )
+                execution_target_id = str(order.execution_target_id or "").strip()
+                instrument_id = str(order.instrument_id or "").strip()
+                if not execution_target_id or not instrument_id:
+                    raise OrderExecutionError(
+                        "Crypto Spot order is missing V2 execution identity"
+                    )
+                update = BrokerOrderUpdateV2.model_validate(
+                    await method(
+                        {
+                            "commandId": str(uuid4()),
+                            "executionTargetId": execution_target_id,
+                            "brokerOrderId": identifier,
+                            "instrumentId": instrument_id,
+                        }
+                    )
+                )
+                if update.identity.broker_order_id != identifier:
+                    raise OrderExecutionError(
+                        "Broker V2 cancel acknowledgement identity mismatch"
+                    )
+                if (
+                    update.identity.execution_target_id != execution_target_id
+                    or update.instrument_id != instrument_id
+                ):
+                    raise OrderExecutionError(
+                        "Broker V2 cancel acknowledgement target mismatch"
+                    )
+                if update.status not in {"CANCELLED", "FILLED", "EXPIRED"}:
+                    raise OrderExecutionError(
+                        "Broker V2 cancellation is pending reconciliation"
+                    )
+            else:
+                await client.cancel_order(identifier)
         except IBOrderError as exc:
             raise OrderExecutionError(str(exc)) from exc
 

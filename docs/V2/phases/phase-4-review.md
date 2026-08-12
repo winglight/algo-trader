@@ -340,3 +340,41 @@ publicStreamRetries: 4
 
 Gate A 结论：`PASS`。Gate B 已使用新的 REST/private 与六流记录器从零开始累计，Gate C–F
 仍须等待 Gate B 累计四小时和零 mutation/secret 审计 PASS。
+
+### 6.8 实际部署 Gate B 累计观察与 Gate C probe（PASS）
+
+- Gate B 累计账本：`logs/phase4/gate-b-cumulative/ledger.json`，23 个精确健康区间合计
+  `14506.630403` 秒，超过要求的 `14400` 秒，结论 `PASS`。
+- 失败、零样本、非 `trading_ready`、六流失败以及 Broker Runner 重启窗口均未计时；原始
+  evidence 保持不变。每个累计区间均有独立日志审计，secret/header/signature/anomaly/mutation
+  均为零。
+- Gate B 私有采样持续确认 `executionTargetId=okx-spot-demo-paper-1`，balances=6、positions=2，
+  open orders、executions、orderUpdates、fills 全为零；既有 BTC/ETH external baseline 保留。
+- Gate C 证据目录：`logs/phase4/gate-c-20260812T050000Z`。离线 Adapter 订单映射和量化测试
+  `16 passed`；在线仅执行 manifest、connection、metadata、reconciliation、account summary、
+  positions 和 open orders 等鉴权只读请求。
+- Gate C 确认 OKX Demo/PAPER、sandbox=true、live=false、simulated trading header=true、Spot
+  instruments 仅为 `BTC-USDT`/`ETH-USDT`，fee tier 与余额可用值均成功读取；reconciliation
+  orderUpdates/fills 为零，日志审计 `PASS` 且 mutation=0。
+
+Gate B 与 Gate C 结论：`PASS`。下一步按第 6.3 节已批准约束执行 Gate D 单个 BTC/USDT
+最小、远离盘口 GTC Limit submit/cancel；单笔名义价值不超过 10 USDT。
+
+### 6.9 Gate D 实际部署链路预检（BLOCKED，已修复待重建）
+
+- Gate D mutation 前预检发现 Orders/OMS 的提交与撤单仍只调用 legacy
+  `place_stock_order` / `cancel_order`，而 CCXT Crypto Adapter 明确只实现 Broker V2
+  `/broker/v2/orders` 与 `/broker/v2/orders/cancel`。直接调用 Runner 会绕过 OMS 持久化，不能满足
+  runbook 的“OMS/REST/WS 都为 SUBMITTED”，因此未执行任何 canary mutation。
+- 已补齐共享 `BrokerRunnerClient` 的 V2 submit/cancel 方法，并在 Orders service 中仅当当前
+  Adapter 为 `ccxt_crypto` 时编译 Broker-neutral V2 payload；统一使用 `BTC/USDT` / `ETH/USDT`
+  标准 symbol、`crypto-spot:*-USDT:OKX` instrument、`OKX` venue、
+  `okx-spot-demo-paper-1` target、`positionEffect=AUTO` 与 `reduceOnly=false`。
+- V2 acknowledgement 会校验 command/client/target/instrument/order identity；OMS 在 mutation 前
+  持久化 broker-neutral identity，取消时使用同一 target/instrument/order id，且不再调用 legacy
+  open-orders/cancel endpoint。既有 IBKR/Alpaca 路由保持不变。
+- 验证：Orders 全套 `166 passed`；共享 SDK V2 client 定向测试 `1 passed`；Ruff PASS。
+
+Gate D 仍为 `BLOCKED_PENDING_REBUILD`。必须先提交上述两个仓库的代码、重建并重启实际 Orders
+服务，确认部署工件后才执行已经批准的单个 BTC/USDT Limit submit/cancel；本节不提前标记 Gate D
+PASS。
