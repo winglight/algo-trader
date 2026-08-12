@@ -56,6 +56,39 @@ def test_cloud_deploy_script_migrates_service_envs_before_recreate() -> None:
     )
 
 
+def test_cloud_deploy_script_rebuilds_sdk_images_only_for_sdk_repo_update() -> None:
+    source = SCRIPT.read_text(encoding="utf-8")
+    refresh_block = source[
+        source.index("refresh_strategy_studio_sdk_images()") : source.index(
+            "install_runtime_log_prune_task()"
+        )
+    ]
+    deploy_block = source[source.index("deploy_cloud()") : source.index("main()")]
+    main = source[source.index("main()") :]
+
+    assert 'SDK_IMAGE_REVISION_FILE="${SDK_IMAGE_REVISION_FILE:-' in source
+    assert 'sdk_image_revision="$(tr -d \'[:space:]\'' in main
+    assert 'if [[ "$sdk_image_revision" != "$sdk_after" ]]' in main
+    assert "sdk_changed=1" in main
+    assert "changed=1" in main
+    assert 'deploy_cloud "$sdk_changed" "$sdk_after"' in main
+    assert 'if [[ "$sdk_changed" -eq 1 ]]' in deploy_block
+    assert 'refresh_strategy_studio_sdk_images "$sdk_revision"' in deploy_block
+    assert "dependency base image rebuild skipped" in deploy_block
+    assert '"$ROOT_DIR/scripts/deploy/build_and_push_base.sh" --tag "$image_tag"' in refresh_block
+    assert '"$CLOUD_DIR/scripts/build_strategy_studio_base.sh" --push' in refresh_block
+    assert '\n  printf \'%s\\n\' "$sdk_revision" >"$SDK_IMAGE_REVISION_FILE"' in refresh_block
+    assert refresh_block.index("build_and_push_base.sh") < refresh_block.index(
+        "build_strategy_studio_base.sh"
+    )
+    assert refresh_block.index("build_strategy_studio_base.sh") < refresh_block.index(
+        '>"$SDK_IMAGE_REVISION_FILE"'
+    )
+    assert deploy_block.index('verify_production_frontend "BroYu Studio official website"') < deploy_block.index(
+        'record_strategy_studio_sdk_image_revision "$sdk_revision"'
+    )
+
+
 def test_external_repositories_are_not_updated_as_submodules() -> None:
     source = SCRIPT.read_text(encoding="utf-8")
     root_update = source[source.index("update_root_submodules()") : source.index("verify_all_submodules()")]

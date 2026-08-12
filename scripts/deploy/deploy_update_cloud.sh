@@ -13,6 +13,7 @@ WEBSITE_BRANCH="${WEBSITE_BRANCH:-V2}"
 RUNTIME_LOG_PRUNE_CRON_FILE="${RUNTIME_LOG_PRUNE_CRON_FILE:-/etc/cron.d/ati-local-runtime-log-prune}"
 LOG_DIR="${DEPLOY_LOG_DIR:-$HOME/deploy-logs}"
 LOCK_FILE="${DEPLOY_LOCK_FILE:-$HOME/.deploy_update.lock}"
+SDK_IMAGE_REVISION_FILE="${SDK_IMAGE_REVISION_FILE:-$HOME/.local/state/ati-cloud-deploy/shared-sdk-image-revision}"
 DRY_RUN=0
 FORCE_DEPLOY=0
 SKIP_GIT=0
@@ -360,6 +361,28 @@ verify_strategy_studio_image_definitions() {
   fi
 }
 
+refresh_strategy_studio_sdk_images() {
+  local sdk_revision="$1"
+  local image_tag="sdk-${sdk_revision:0:12}"
+
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    log "shared SDK changed; backend and Strategy Studio dependency base images would be rebuilt and pushed (tag: $image_tag)"
+    return 0
+  fi
+
+  log "Shared SDK changed; rebuilding backend base image before Strategy Studio dependency base (tag: $image_tag)"
+  run "$ROOT_DIR/scripts/deploy/build_and_push_base.sh" --tag "$image_tag"
+  run "$CLOUD_DIR/scripts/build_strategy_studio_base.sh" --push
+}
+
+record_strategy_studio_sdk_image_revision() {
+  local sdk_revision="$1"
+
+  run mkdir -p "$(dirname "$SDK_IMAGE_REVISION_FILE")"
+  printf '%s\n' "$sdk_revision" >"$SDK_IMAGE_REVISION_FILE"
+  log "Recorded Strategy Studio dependency images at shared SDK revision ${sdk_revision:0:12}"
+}
+
 install_runtime_log_prune_task() {
   local prune_script="$ROOT_DIR/scripts/maintenance/prune_vps_runtime_logs.sh"
   local state_dir="$HOME/.local/state"
@@ -390,6 +413,8 @@ install_runtime_log_prune_task() {
 }
 
 deploy_cloud() {
+  local sdk_changed="$1"
+  local sdk_revision="$2"
   local compose_file="$CLOUD_DIR/docker/docker-compose.cloud-platform.yml"
 
   # Service env files retain deployment secrets, but tracked platform-owned
@@ -400,6 +425,11 @@ deploy_cloud() {
   # Nginx production stages; the post-deploy checks below reject Vite dev HTML.
   verify_frontend_build_definitions
   verify_strategy_studio_image_definitions
+  if [[ "$sdk_changed" -eq 1 ]]; then
+    refresh_strategy_studio_sdk_images "$sdk_revision"
+  else
+    log "Shared SDK repository did not change; dependency base image rebuild skipped."
+  fi
   run docker compose -f "$compose_file" build --pull \
     cloud-strategy-studio-service \
     cloud-frontend \
@@ -421,6 +451,9 @@ deploy_cloud() {
   verify_production_frontend "Cloud Platform frontend" "http://127.0.0.1:5273/"
   verify_production_frontend "Strategy Studio frontend" "http://127.0.0.1:5274/"
   verify_production_frontend "BroYu Studio official website" "http://127.0.0.1:5272/"
+  if [[ "$sdk_changed" -eq 1 && "$DRY_RUN" -eq 0 ]]; then
+    record_strategy_studio_sdk_image_revision "$sdk_revision"
+  fi
 }
 
 prune_docker_system() {
@@ -431,7 +464,8 @@ prune_docker_system() {
 main() {
   local root_before cloud_before sdk_before ib_before website_before
   local root_after cloud_after sdk_after ib_after website_after
-  local submodules_before submodules_after changed=0 website_present=0
+  local sdk_image_revision=""
+  local submodules_before submodules_after changed=0 sdk_changed=0 website_present=0
   ensure_external_repo_links
   if [[ -d "$WEBSITE_DIR/.git" || -f "$WEBSITE_DIR/.git" ]]; then
     website_present=1
@@ -467,11 +501,19 @@ main() {
     || "$website_before" != "$website_after" ]]; then
     changed=1
   fi
+  if [[ -f "$SDK_IMAGE_REVISION_FILE" ]]; then
+    sdk_image_revision="$(tr -d '[:space:]' <"$SDK_IMAGE_REVISION_FILE")"
+  fi
+  if [[ "$sdk_image_revision" != "$sdk_after" ]]; then
+    sdk_changed=1
+    changed=1
+    log "shared SDK image revision changed: ${sdk_image_revision:-unrecorded} -> ${sdk_after:0:12}"
+  fi
   if [[ "$ib_before" != "$ib_after" ]]; then
     log "public IB repository changed; cloud deployment remains unaffected"
   fi
   if [[ "$FORCE_DEPLOY" -eq 1 || "$changed" -eq 1 ]]; then
-    deploy_cloud
+    deploy_cloud "$sdk_changed" "$sdk_after"
     prune_docker_system
   else
     log "No cloud repository change; cloud containers were not redeployed."
