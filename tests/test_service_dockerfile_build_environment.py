@@ -4,6 +4,17 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_selective_service_images_include_src_package_initializer_dependencies() -> None:
+    for dockerfile_path in (PROJECT_ROOT / "docker").glob("Dockerfile*"):
+        dockerfile = dockerfile_path.read_text(encoding="utf-8")
+        if "COPY src/__init__.py ./src/__init__.py" not in dockerfile:
+            continue
+
+        assert "COPY src/ib_log_filter.py ./src/ib_log_filter.py" in dockerfile, (
+            dockerfile_path.name
+        )
+
+
 def test_shared_sdk_pythonpath_is_available_to_build_time_env_generators() -> None:
     generators = {
         "Dockerfile.account": "generate_account_env.py",
