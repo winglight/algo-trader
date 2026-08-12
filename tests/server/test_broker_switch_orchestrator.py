@@ -89,6 +89,8 @@ class _Control:
         self.restarts = []
         self.verified = []
         self.refreshes = 0
+        self.risk_resets = 0
+        self.risk_reset_targets = []
 
     async def profiles(self):
         return {
@@ -117,6 +119,9 @@ class _Control:
             raise RuntimeError("target failed")
         if expected == "sim" and self.fail_rollback:
             raise RuntimeError("rollback failed")
+    async def reset_account_risk_state(self, target_adapter_id):
+        self.risk_resets += 1
+        self.risk_reset_targets.append(target_adapter_id)
     async def refresh_dependents(self):
         self.refreshes += 1
         if self.fail_refresh_once and self.refreshes == 1:
@@ -263,7 +268,34 @@ async def test_switch_success_is_serialized_and_releases_gate() -> None:
     assert store.gate is None
     assert control.restarts == ["broker-runner"]
     assert control.verified == ["alpaca_paper"]
+    assert control.risk_resets == 1
+    assert control.risk_reset_targets == ["alpaca_paper"]
     assert [item[0] for item in events][-1] == "broker.adapter.changed"
+
+
+@pytest.mark.asyncio
+async def test_switch_resets_account_risk_state_before_selection_changes() -> None:
+    store = _Store()
+
+    class _OrderingControl(_Control):
+        async def reset_account_risk_state(self, target_adapter_id):
+            assert store.selection == "sim"
+            await super().reset_account_risk_state(target_adapter_id)
+
+    control = _OrderingControl()
+    orchestrator = BrokerAdapterSwitchOrchestrator(store=store, control=control)
+    operation, _ = await orchestrator.activate(
+        target="alpaca_paper",
+        idempotency_key="idem-risk-reset-order",
+        actor="test",
+        correlation_id="corr-risk-reset-order",
+    )
+
+    terminal = await _wait_terminal(store, operation.operation_id, orchestrator)
+
+    assert terminal.status is BrokerSwitchStatus.COMPLETED
+    assert control.risk_resets == 1
+    assert store.selection == "alpaca_paper"
 
 
 @pytest.mark.asyncio

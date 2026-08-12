@@ -239,6 +239,20 @@ class HttpBrokerSwitchControl:
             await asyncio.sleep(1.0)
         raise RuntimeError("broker target did not become ready with the expected manifest")
 
+    async def reset_account_risk_state(self, target_adapter_id: str) -> None:
+        risk_url = self.service_urls.get("risk")
+        if not risk_url:
+            raise RuntimeError("risk service URL is not configured")
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            response = await client.post(
+                f"{risk_url}/risk/account-state/reset",
+                json={"target_adapter_id": target_adapter_id},
+            )
+        response.raise_for_status()
+        payload = response.json() if response.content else {}
+        if not bool(payload.get("reset")):
+            raise RuntimeError("risk service did not confirm account state reset")
+
     async def verify_execution_mode(
         self, expected_profile: str, expected_mode: str
     ) -> None:
@@ -840,6 +854,11 @@ class BrokerAdapterSwitchOrchestrator:
                 raise BrokerSwitchConflict(
                     "broker_switch_in_progress", "Broker switch lock lease was lost"
                 )
+            # The current account's equity baseline and halt flags must be
+            # cleared before changing the selected adapter. Otherwise the first
+            # snapshot from a differently funded account can look like a real
+            # drawdown and trip the global trading halt.
+            await self.control.reset_account_risk_state(operation.target_adapter_id)
             await self._transition(operation, BrokerSwitchStatus.STAGING, "broker.adapter.switch.restarting")
             if not await self.store.compare_and_set_selection(operation.previous_adapter_id, operation.target_adapter_id):
                 raise BrokerSwitchConflict("broker_switch_selection_changed", "Active adapter selection changed before staging")

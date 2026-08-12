@@ -167,6 +167,23 @@ async def clear_global_halt(request: Request) -> dict[str, Any]:
     return {"cleared": True}
 
 
+@router.post(
+    "/risk/account-state/reset",
+    summary="Reset account-derived global risk state before a broker adapter switch",
+)
+async def reset_account_risk_state(
+    request: Request, payload: dict[str, Any]
+) -> dict[str, Any]:
+    runtime = getattr(request.app.state, "global_runtime", None)
+    if runtime is None:
+        raise RuntimeError("Global risk runtime unavailable")
+    target_adapter_id = str(payload.get("target_adapter_id") or "").strip()
+    if not target_adapter_id:
+        raise ValueError("target_adapter_id is required")
+    await runtime.reset_account_risk_state(target_adapter_id=target_adapter_id)
+    return {"reset": True}
+
+
 @router.get("/risk/global-halt/diagnostics", summary="Get global halt diagnostics")
 async def get_global_halt_diagnostics(request: Request) -> dict[str, Any]:
     runtime = getattr(request.app.state, "global_runtime", None)
