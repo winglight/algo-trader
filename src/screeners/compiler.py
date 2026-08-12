@@ -46,6 +46,15 @@ class DiscoverySource(BaseModel):
     locationCode: str = "STK.US.MAJOR"
     maxRows: int = Field(default=50, ge=1, le=500)
     parameters: dict[str, str | int | float | bool | None] = Field(default_factory=dict)
+    parameterOperators: dict[
+        str, Literal["EQ", "NE", "GT", "GTE", "LT", "LTE", "BETWEEN", "IN"]
+    ] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _operators_reference_parameters(self) -> "DiscoverySource":
+        if not set(self.parameterOperators).issubset(self.parameters):
+            raise ValueError("Native parameter operators must reference selected parameters")
+        return self
 
 
 class FieldSelection(BaseModel):
@@ -93,7 +102,7 @@ class ActionDefinition(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     mode: Literal["MANUAL", "AUTO_PAPER"] = "MANUAL"
-    browserNotification: bool = True
+    browserNotification: Literal[True] = True
     telegramNotification: bool = False
     strategyPackageId: int | None = Field(default=None, gt=0)
     strategyVersionId: int | None = Field(default=None, gt=0)
@@ -277,6 +286,7 @@ class ScreenersCompiler:
                         "locationCode": source.locationCode,
                         "maxRows": source.maxRows,
                         "parameters": source.parameters,
+                        "parameterOperators": source.parameterOperators,
                     },
                     schedule={
                         "mode": discovery_mode,

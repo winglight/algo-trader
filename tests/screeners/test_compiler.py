@@ -65,6 +65,7 @@ def _definition() -> dict[str, Any]:
                 "locationCode": "STK.US.MAJOR",
                 "maxRows": 50,
                 "parameters": {"priceAbove": 2, "priceBelow": 20},
+                "parameterOperators": {"priceAbove": "GTE", "priceBelow": "LTE"},
             },
             {
                 "id": "volume",
@@ -126,6 +127,10 @@ def test_v1_definition_compiles_to_intersection_and_normalized_tasks() -> None:
     )
 
     assert plan.discoveryCombination == "ALL"
+    assert plan.tasks[0]["input"]["parameterOperators"] == {
+        "priceAbove": "GTE",
+        "priceBelow": "LTE",
+    }
     assert plan.filterCombination == "ALL"
     assert [task["task_type"] for task in plan.tasks] == [
         "DISCOVERY_SUBSCRIPTION",
@@ -260,6 +265,7 @@ def test_future_rest_adapter_compiles_interval_task_but_v1_start_is_blocked() ->
     )
     definition["discoverySources"] = [definition["discoverySources"][0]]
     definition["discoverySources"][0]["parameters"] = {}
+    definition["discoverySources"][0]["parameterOperators"] = {}
 
     plan = ScreenersCompiler().compile(
         definition,

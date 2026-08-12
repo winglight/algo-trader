@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 from typing import Any, Protocol
+from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -65,6 +66,49 @@ class PreviewAccepted(BaseModel):
     actionsDisabled: bool = True
     eventChannel: str
 
+
+class DraftPreviewRequest(PreviewRequest):
+    definition: ScreenerDefinition
+
+
+class TransientPreviewRepository:
+    """Collect preview output in memory without creating a Screener Definition."""
+
+    def __init__(self) -> None:
+        self.runs: dict[str, dict[str, Any]] = {}
+        self.stages: dict[str, dict[str, dict[str, Any]]] = {}
+        self.finished = asyncio.Event()
+
+    async def create_preview_run(
+        self, screener_id: str, *, revision: int, through_stage: str
+    ) -> dict[str, Any]:
+        run_id = f"draft-preview-{uuid4().hex}"
+        self.runs[run_id] = {
+            "run_id": run_id,
+            "screener_id": screener_id,
+            "revision": revision,
+            "status": "QUEUED",
+            "throughStage": through_stage,
+        }
+        return dict(self.runs[run_id])
+
+    async def begin_preview_run(self, run_id: str) -> None:
+        self.runs[run_id]["status"] = "RUNNING"
+
+    async def finish_preview_run(
+        self, run_id: str, *, status: str, counts: dict[str, Any]
+    ) -> None:
+        self.runs[run_id].update(status=status, counts=counts)
+        self.finished.set()
+
+    async def save_preview_stage(self, run_id: str, **kwargs: Any) -> None:
+        self.stages.setdefault(run_id, {})[str(kwargs["stage_key"])] = kwargs
+
+    async def preview_cancel_requested(self, run_id: str) -> bool:
+        return False
+
+    async def fail_interrupted_previews(self) -> int:
+        return 0
 
 class PreviewRedis(Protocol):
     async def publish(self, channel: str, message: str) -> Any: ...

@@ -24,6 +24,9 @@ class FakeRedis:
     async def ping(self) -> bool:
         return True
 
+    async def publish(self, _channel: str, _message: str) -> int:
+        return 1
+
 
 class FakeBroker:
     closed = False
@@ -263,3 +266,26 @@ def test_definition_revision_compile_and_immutable_binding_routes() -> None:
     assert immutable.status_code == 409
     assert immutable.json()["detail"]["code"] == "screener_adapter_binding_immutable"
     assert broker.closed is True
+
+
+def test_unsaved_definition_can_start_preview_without_being_persisted() -> None:
+    repository = MemoryRepository()
+    broker = FakeBroker()
+    definition = _definition()
+    definition["id"] = "unsaved-draft"
+
+    with TestClient(_app(repository, broker)) as client:
+        response = client.post(
+            "/screeners/previews",
+            json={
+                "definition": definition,
+                "throughStage": "DISCOVERY",
+                "maxSymbols": 10,
+            },
+        )
+
+    assert response.status_code == 202
+    assert response.json()["runId"].startswith("draft-preview-")
+    assert response.json()["screenerId"] == "unsaved-draft"
+    assert response.json()["actionsDisabled"] is True
+    assert "unsaved-draft" not in repository.records
