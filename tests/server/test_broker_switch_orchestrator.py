@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
+import httpx
 import pytest
 
 from ati_shared_sdk.common.broker_switch import (
@@ -188,6 +189,76 @@ def test_target_probe_timeout_is_independent_and_fails_fast() -> None:
 
     assert control.timeout == 45.0
     assert control.target_probe_timeout == 8.0
+    assert control.crypto_target_probe_timeout == 45.0
+
+
+@pytest.mark.asyncio
+async def test_crypto_target_probe_uses_cold_start_budget(monkeypatch) -> None:
+    observed: dict[str, float] = {}
+
+    class _Response:
+        status_code = 200
+
+        def json(self):
+            return {"valid": True}
+
+    class _Client:
+        def __init__(self, *, timeout):
+            observed["timeout"] = timeout
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def post(self, _url):
+            return _Response()
+
+    monkeypatch.setattr("src.server.broker_switch.httpx.AsyncClient", _Client)
+    control = HttpBrokerSwitchControl(
+        broker_runner_url="http://broker-runner",
+        watchdog_url="http://watchdog",
+        service_urls={},
+    )
+
+    assert await control.validate_target("ccxt_crypto") == {"valid": True}
+    assert observed["timeout"] == 45.0
+
+
+@pytest.mark.asyncio
+async def test_target_probe_timeout_is_a_structured_validation_blocker(
+    monkeypatch,
+) -> None:
+    class _Client:
+        def __init__(self, *, timeout):
+            self.timeout = timeout
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def post(self, _url):
+            raise httpx.ReadTimeout("read timed out")
+
+    monkeypatch.setattr("src.server.broker_switch.httpx.AsyncClient", _Client)
+    control = HttpBrokerSwitchControl(
+        broker_runner_url="http://broker-runner",
+        watchdog_url="http://watchdog",
+        service_urls={},
+    )
+
+    result = await control.validate_target("ccxt_crypto")
+
+    assert result == {
+        "valid": False,
+        "error": {
+            "code": "broker_switch_target_probe_timeout",
+            "message": "Target broker read-only probe exceeded 45 seconds",
+        },
+    }
 
 
 @pytest.mark.asyncio

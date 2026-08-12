@@ -51,6 +51,7 @@ class HttpBrokerSwitchControl:
         service_urls: Mapping[str, str],
         timeout: float = 10.0,
         target_probe_timeout: float = 8.0,
+        crypto_target_probe_timeout: float = 45.0,
     ) -> None:
         self.broker_runner_url = broker_runner_url.rstrip("/")
         self.watchdog_url = watchdog_url.rstrip("/")
@@ -60,6 +61,12 @@ class HttpBrokerSwitchControl:
         # calls are configured with a longer timeout. In particular, an
         # offline IB Gateway otherwise leaves its adapter retry loop running.
         self.target_probe_timeout = max(float(target_probe_timeout), 1.0)
+        # OKX Demo validation loads markets and verifies private read access.
+        # Its cold probe is slower than lightweight adapters but remains
+        # bounded below the frontend request timeout.
+        self.crypto_target_probe_timeout = max(
+            float(crypto_target_probe_timeout), self.target_probe_timeout
+        )
 
     async def _get(self, url: str, **kwargs: Any) -> Any:
         async with httpx.AsyncClient(timeout=self.timeout) as client:
@@ -103,10 +110,33 @@ class HttpBrokerSwitchControl:
         return await self._post_json("/broker/provider/flatten", {"confirm": True})
 
     async def validate_target(self, target: str) -> dict[str, Any]:
-        async with httpx.AsyncClient(timeout=self.target_probe_timeout) as client:
-            response = await client.post(
-                f"{self.broker_runner_url}/broker/profiles/{quote(target, safe='')}/validate"
-            )
+        timeout = (
+            self.crypto_target_probe_timeout
+            if target == "ccxt_crypto"
+            else self.target_probe_timeout
+        )
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                response = await client.post(
+                    f"{self.broker_runner_url}/broker/profiles/{quote(target, safe='')}/validate"
+                )
+        except httpx.TimeoutException:
+            return {
+                "valid": False,
+                "error": {
+                    "code": "broker_switch_target_probe_timeout",
+                    "message": f"Target broker read-only probe exceeded {timeout:g} seconds",
+                },
+            }
+        except httpx.HTTPError as exc:
+            return {
+                "valid": False,
+                "error": {
+                    "code": "broker_switch_target_probe_unavailable",
+                    "message": str(exc)
+                    or "Target broker read-only probe is unavailable",
+                },
+            }
         if response.status_code >= 400:
             detail = response.json().get("detail") if response.content else None
             return {"valid": False, "error": detail or "target probe failed"}
