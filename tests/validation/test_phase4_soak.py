@@ -129,6 +129,42 @@ def test_soak_sample_rejects_account_drift(monkeypatch: pytest.MonkeyPatch) -> N
         _sample(client, stats)
 
 
+def test_soak_sample_ignores_reconciliation_observation_time_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("scripts.validation.phase4_soak._utc_now", lambda: NOW)
+    responses = _responses()
+    client = FakeClient(responses)
+    stats = SoakStats(started_at_utc=NOW.isoformat())
+    first = _sample(client, stats)
+
+    reconciliation = responses["/broker/v2/reconciliation"]
+    for collection in ("orderUpdates", "fills", "positions", "balances"):
+        for row in reconciliation[collection]:
+            row["availableAt"] = "2026-08-10T10:01:00Z"
+    for collection in ("positions", "balances"):
+        for row in reconciliation[collection]:
+            row["eventTime"] = "2026-08-10T10:01:00Z"
+
+    second = _sample(client, stats)
+    assert second["baselineHashes"] == first["baselineHashes"]
+
+
+def test_soak_sample_rejects_position_cost_basis_drift(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("scripts.validation.phase4_soak._utc_now", lambda: NOW)
+    responses = _responses()
+    responses["/broker/v2/reconciliation"]["positions"][0]["averagePriceDecimal"] = "100"
+    client = FakeClient(responses)
+    stats = SoakStats(started_at_utc=NOW.isoformat())
+    _sample(client, stats)
+    responses["/broker/v2/reconciliation"]["positions"][0]["averagePriceDecimal"] = "101"
+
+    with pytest.raises(GateFailure, match="baseline drifted"):
+        _sample(client, stats)
+
+
 def test_soak_sample_rejects_unknown_order(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("scripts.validation.phase4_soak._utc_now", lambda: NOW)
     responses = _responses()

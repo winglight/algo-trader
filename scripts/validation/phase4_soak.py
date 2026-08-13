@@ -120,14 +120,46 @@ def _stable_reconciliation_projection(payload: Mapping[str, Any]) -> dict[str, A
     )
     _require(not _unknown_status((order_updates, fills)), "UNKNOWN order or fill appeared")
     return {
-        "orderUpdates": order_updates,
-        "fills": fills,
+        "orderUpdates": sorted(
+            (
+                row.get("identity", {}).get("executionTargetId"),
+                row.get("identity", {}).get("brokerOrderId"),
+                row.get("commandId"),
+                row.get("clientOrderId"),
+                row.get("instrumentId"),
+                row.get("status"),
+                row.get("cumulativeFilledDecimal"),
+                row.get("remainingDecimal"),
+                row.get("averageFillPriceDecimal"),
+                row.get("eventTime"),
+            )
+            for row in order_updates
+        ),
+        "fills": sorted(
+            (
+                row.get("fillId"),
+                row.get("brokerExecutionId"),
+                row.get("orderIdentity", {}).get("executionTargetId"),
+                row.get("orderIdentity", {}).get("brokerOrderId"),
+                row.get("instrumentId"),
+                row.get("positionGroupId"),
+                row.get("side"),
+                row.get("quantityDecimal"),
+                row.get("priceDecimal"),
+                row.get("feeDecimal"),
+                row.get("feeCurrency"),
+                row.get("liquidityRole"),
+                row.get("eventTime"),
+            )
+            for row in fills
+        ),
         "positions": sorted(
             (
                 row.get("accountId"),
                 row.get("instrumentId"),
                 row.get("positionGroupId"),
                 row.get("quantityDecimal"),
+                row.get("averagePriceDecimal"),
                 row.get("settlementCurrency"),
             )
             for row in positions
