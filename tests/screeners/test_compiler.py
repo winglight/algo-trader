@@ -67,15 +67,6 @@ def _definition() -> dict[str, Any]:
                 "parameters": {"priceAbove": 2, "priceBelow": 20},
                 "parameterOperators": {"priceAbove": "GTE", "priceBelow": "LTE"},
             },
-            {
-                "id": "volume",
-                "catalogKey": "HOT_BY_VOLUME",
-                "catalogVersion": CATALOG_VERSION,
-                "instrument": "STK",
-                "locationCode": "STK.US.MAJOR",
-                "maxRows": 50,
-                "parameters": {},
-            },
         ],
         "combination": "ALL",
         "fields": [
@@ -111,13 +102,12 @@ def _definition() -> dict[str, Any]:
 def _catalog() -> dict[tuple[str, str], dict[str, object]]:
     return {
         ("discovery_source", "TOP_PERC_GAIN"): {"key": "TOP_PERC_GAIN"},
-        ("discovery_source", "HOT_BY_VOLUME"): {"key": "HOT_BY_VOLUME"},
-        ("native_field", "priceAbove"): {"key": "priceAbove"},
-        ("native_field", "priceBelow"): {"key": "priceBelow"},
+        ("native_field", "priceAbove"): {"key": "priceAbove", "operators": ["GTE"]},
+        ("native_field", "priceBelow"): {"key": "priceBelow", "operators": ["LTE"]},
     }
 
 
-def test_v1_definition_compiles_to_intersection_and_normalized_tasks() -> None:
+def test_v1_definition_compiles_primary_scan_and_native_filters_as_one_task() -> None:
     plan = ScreenersCompiler().compile(
         _definition(),
         capability=_profile(),
@@ -134,24 +124,52 @@ def test_v1_definition_compiles_to_intersection_and_normalized_tasks() -> None:
     assert plan.filterCombination == "ALL"
     assert [task["task_type"] for task in plan.tasks] == [
         "DISCOVERY_SUBSCRIPTION",
-        "DISCOVERY_SUBSCRIPTION",
         "CONTRACT_DETAILS_QUERY",
         "MARKET_STREAM",
         "HISTORY_QUERY",
         "NEWS_STREAM",
     ]
     assert plan.tasks[0]["input"]["sourceKey"] == "TOP_PERC_GAIN"
-    assert plan.tasks[0]["semantic_profile"]["combination"] == "ALL"
+    assert plan.tasks[0]["semantic_profile"] == {
+        "primaryScanCode": True,
+        "nativeFilterExecution": "SAME_SCANNER_REQUEST",
+    }
     assert plan.featurePlan[0]["featureName"] == "relative_volume"
     assert plan.featurePlan[0]["requiredLookbackSessions"] == 20
     assert plan.estimatedCost == {
-        "discoverySubscriptions": 2,
+        "discoverySubscriptions": 1,
         "contractDetailQueriesPerCandidate": 1,
         "marketStreamsPerCandidate": 1,
         "historyQueriesPerCandidate": 1,
         "newsQueriesPerCandidate": 1,
         "derivedFeatures": 1,
     }
+
+
+def test_definition_rejects_more_than_one_primary_scan_code() -> None:
+    definition = _definition()
+    definition["discoverySources"].append(
+        {
+            **definition["discoverySources"][0],
+            "id": "second-scan-code",
+            "catalogKey": "HOT_BY_VOLUME",
+        }
+    )
+    with pytest.raises(ValidationError):
+        ScreenerDefinition.model_validate(definition)
+
+
+def test_compiler_rejects_operator_that_conflicts_with_native_scanner_field() -> None:
+    definition = _definition()
+    definition["discoverySources"][0]["parameterOperators"]["priceAbove"] = "LTE"
+    with pytest.raises(ScreenerCompileError) as error:
+        ScreenersCompiler().compile(
+            definition,
+            capability=_profile(),
+            catalog_items=_catalog(),
+            active_catalog_version=CATALOG_VERSION,
+        )
+    assert error.value.code == "screener_native_filter_operator_not_supported"
 
 
 def test_definition_schema_rejects_union_or_filter_or() -> None:

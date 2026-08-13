@@ -64,7 +64,11 @@ class FakeRedis:
 
 
 class FakePreviewBroker:
+    def __init__(self) -> None:
+        self.discovery_requests: list[Any] = []
+
     async def stream_discovery(self, request):
+        self.discovery_requests.append(request)
         common = ScreenerSymbolRow(
             rank=0,
             symbol="TEST",
@@ -156,13 +160,14 @@ def _plan(definition: ScreenerDefinition) -> CompiledScreenerPlan:
 
 
 @pytest.mark.asyncio
-async def test_preview_runs_intersection_fields_formula_and_filters_without_actions() -> None:
+async def test_preview_runs_primary_scan_then_local_custom_filters_without_actions() -> None:
     repository = MemoryPreviewRepository()
     redis = FakeRedis()
     definition = ScreenerDefinition.model_validate(_definition())
+    broker = FakePreviewBroker()
     coordinator = PreviewCoordinator(
         repository=repository,  # type: ignore[arg-type]
-        broker_runner=FakePreviewBroker(),  # type: ignore[arg-type]
+        broker_runner=broker,  # type: ignore[arg-type]
         redis=redis,
         stage_timeout_seconds=2,
     )
@@ -179,7 +184,17 @@ async def test_preview_runs_intersection_fields_formula_and_filters_without_acti
     assert accepted.actionsDisabled is True
     assert run["status"] == "COMPLETED"
     assert set(stages) == {"DISCOVERY", "FIELDS", "CUSTOM_FIELDS", "FILTERS"}
-    assert stages["DISCOVERY"]["output_count"] == 1
+    assert len(broker.discovery_requests) == 1
+    assert broker.discovery_requests[0].source_key == "TOP_PERC_GAIN"
+    assert broker.discovery_requests[0].parameters == {
+        "priceAbove": 2,
+        "priceBelow": 20,
+    }
+    assert stages["DISCOVERY"]["output_count"] == 2
+    assert stages["DISCOVERY"]["input_payload"]["nativeFilterOptions"] == {
+        "priceAbove": 2,
+        "priceBelow": 20,
+    }
     discovery_top = stages["DISCOVERY"]["output_payload"]["top10"][0]
     assert discovery_top["sector"] == "Technology"
     assert discovery_top["industry"] == "Computers"

@@ -112,7 +112,7 @@ def parse_ib_scanner_catalog(
                     name=name,
                     description=name,
                     value_type=value_type,
-                    operators=_operators_for(value_type),
+                    operators=_operators_for_field(key, value_type),
                     compatibility={"nativeKind": "ib_scanner_field"},
                 )
         elif tag in {"Instrument", "Location"}:
@@ -215,6 +215,15 @@ def _operators_for(value_type: str) -> tuple[str, ...]:
     if value_type == "boolean":
         return ("EQ", "NE")
     return ("EQ", "NE", "IN")
+
+
+def _operators_for_field(key: str, value_type: str) -> tuple[str, ...]:
+    normalized = key.casefold()
+    if normalized.endswith("above"):
+        return ("GTE",)
+    if normalized.endswith("below"):
+        return ("LTE",)
+    return _operators_for(value_type)
 
 
 __all__ = [

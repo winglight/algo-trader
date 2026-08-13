@@ -362,6 +362,16 @@ class _Worker:
                             await close()
 
     async def _handle_discovery_message(self, message: _DiscoveryMessage) -> None:
+        source = next(
+            item
+            for item in self.definition.discoverySources
+            if item.id == message.source_id
+        )
+        discovery_input = {
+            "sourceId": message.source_id,
+            "primaryScanCode": source.catalogKey,
+            "nativeFilterOptions": source.parameters,
+        }
         if message.kind == "error":
             self.error_count += 1
             await self._transition(
@@ -379,7 +389,7 @@ class _Worker:
                 logical_order=1,
                 symbol_key=f"source:{message.source_id}",
                 status="ERROR",
-                input_payload={"sourceId": message.source_id},
+                input_payload=discovery_input,
                 output_payload={"attempt": message.attempt},
                 reason_code="screener_runtime_discovery_stream_error",
                 error_payload=_error_payload(message.error),
@@ -408,7 +418,7 @@ class _Worker:
             symbol_key=f"source:{message.source_id}",
             status="PASS",
             input_payload={
-                "sourceId": message.source_id,
+                **discovery_input,
                 "replace": message.snapshot.replace,
             },
             output_payload={

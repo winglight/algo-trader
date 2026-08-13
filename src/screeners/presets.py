@@ -51,11 +51,6 @@ def build_small_cap_hod_preset(
     ]
     filters: list[dict[str, object]] = [
         {
-            "fieldKey": "price",
-            "operator": "BETWEEN",
-            "value": [request.priceAbove, request.priceBelow],
-        },
-        {
             "fieldKey": "relative_volume",
             "operator": "GTE",
             "value": request.relativeVolumeAtLeast,
@@ -83,23 +78,23 @@ def build_small_cap_hod_preset(
             },
             "discoverySources": [
                 {
-                    "id": "top-percent-gainers",
+                    "id": "primary-scan-code",
                     "catalogKey": "TOP_PERC_GAIN",
                     "catalogVersion": catalog_version,
                     "instrument": "STK",
                     "locationCode": "STK.US.MAJOR",
                     "maxRows": request.maxRowsPerSource,
                     "parameters": native_parameters,
-                },
-                {
-                    "id": "hot-by-volume",
-                    "catalogKey": "HOT_BY_VOLUME",
-                    "catalogVersion": catalog_version,
-                    "instrument": "STK",
-                    "locationCode": "STK.US.MAJOR",
-                    "maxRows": request.maxRowsPerSource,
-                    "parameters": native_parameters,
-                },
+                    "parameterOperators": {
+                        "priceAbove": "GTE",
+                        "priceBelow": "LTE",
+                        **(
+                            {"floatSharesBelow": "LTE"}
+                            if request.floatSharesBelow is not None
+                            else {}
+                        ),
+                    },
+                }
             ],
             "combination": "ALL",
             "fields": fields,

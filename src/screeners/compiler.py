@@ -132,7 +132,10 @@ class ScreenerDefinition(BaseModel):
     revision: int = Field(default=1, ge=1)
     name: str = Field(min_length=1, max_length=255)
     adapterBinding: AdapterBinding
-    discoverySources: list[DiscoverySource] = Field(min_length=1)
+    # V1 has one ranked native scanner request. The scan code selects the
+    # ranking and its native parameters are submitted as filter options in
+    # that same request.
+    discoverySources: list[DiscoverySource] = Field(min_length=1, max_length=1)
     combination: Literal["ALL"] = "ALL"
     fields: list[FieldSelection]
     customFields: list[CustomField] = Field(default_factory=list)
@@ -271,6 +274,24 @@ class ScreenersCompiler:
                         f"discoverySources.{index - 1}.parameters.{parameter_key}"
                     ),
                 )
+                supported_operators = {
+                    str(value).upper()
+                    for value in parameter_item.get("operators", [])
+                }
+                selected_operator = source.parameterOperators.get(parameter_key)
+                if (
+                    selected_operator
+                    and supported_operators
+                    and selected_operator not in supported_operators
+                ):
+                    raise ScreenerCompileError(
+                        "screener_native_filter_operator_not_supported",
+                        "The selected operator does not match the native scanner field",
+                        path=(
+                            f"discoverySources.{index - 1}."
+                            f"parameterOperators.{parameter_key}"
+                        ),
+                    )
             tasks.append(
                 ScreenerPhysicalTask(
                     task_type=(
@@ -304,7 +325,10 @@ class ScreenersCompiler:
                         ),
                     },
                     budget={"rows": source.maxRows},
-                    semantic_profile={"combination": "ALL"},
+                    semantic_profile={
+                        "primaryScanCode": True,
+                        "nativeFilterExecution": "SAME_SCANNER_REQUEST",
+                    },
                 )
             )
 
