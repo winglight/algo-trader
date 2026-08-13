@@ -91,7 +91,34 @@ CREATE TABLE IF NOT EXISTS strategy_deployments (
     subscription_bindings_json LONGTEXT NULL,
     last_heartbeat_at DATETIME NULL,
     deployment_version INT NOT NULL DEFAULT 1,
+    deployment_type VARCHAR(32) NOT NULL DEFAULT 'FIXED_SYMBOL',
+    screener_id VARCHAR(191) NULL,
+    screener_revision INT NULL,
+    selection_policy VARCHAR(32) NULL,
+    one_shot_state VARCHAR(32) NULL,
+    deadline_at DATETIME NULL,
+    armed_at DATETIME NULL,
+    assigned_symbol VARCHAR(191) NULL,
+    assigned_symbol_key VARCHAR(191) NULL,
+    assigned_candidate_id VARCHAR(191) NULL,
+    assigned_event_id VARCHAR(191) NULL,
+    assigned_contract_json LONGTEXT NULL,
+    assigned_at DATETIME NULL,
+    completion_reason VARCHAR(64) NULL,
+    one_shot_version INT NOT NULL DEFAULT 0,
     KEY idx_strategy_deployments_status_updated (status, updated_at, id)
+);
+
+CREATE TABLE IF NOT EXISTS strategy_one_shot_delivery_ledger (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    deployment_id BIGINT UNSIGNED NOT NULL,
+    event_id VARCHAR(191) NOT NULL,
+    candidate_id VARCHAR(191) NOT NULL,
+    outcome VARCHAR(32) NOT NULL,
+    payload_json LONGTEXT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_strategy_one_shot_delivery (deployment_id, event_id),
+    KEY idx_strategy_one_shot_candidate (candidate_id, deployment_id)
 );
 
 CREATE TABLE IF NOT EXISTS position_groups (

@@ -71,6 +71,7 @@ class ScreenersService:
         self._retention_stop = asyncio.Event()
         self._retention_task: asyncio.Task[None] | None = None
         self._draft_preview_coordinators: dict[str, PreviewCoordinator] = {}
+        self._draft_preview_repositories: dict[str, TransientPreviewRepository] = {}
         self._draft_preview_cleanup_tasks: set[asyncio.Task[None]] = set()
 
     def start_background_tasks(self) -> None:
@@ -116,6 +117,7 @@ class ScreenersService:
                 pass
         coordinators = tuple(self._draft_preview_coordinators.values())
         self._draft_preview_coordinators.clear()
+        self._draft_preview_repositories.clear()
         for coordinator in coordinators:
             await coordinator.stop()
         if self.broker_runner_client is not None:
@@ -194,6 +196,15 @@ class ScreenersService:
             raise RuntimeError("screener_catalog_unavailable")
         return await self.repository.search_catalog_items(
             provider="ib", query=query, kind=kind, limit=limit
+        )
+
+    async def browse_catalog(self, *, kind: str, limit: int) -> list[dict[str, Any]]:
+        if self.repository is None:
+            raise RuntimeError("screeners_database_unavailable")
+        if await self.repository.active_catalog("ib") is None:
+            raise RuntimeError("screener_catalog_unavailable")
+        return await self.repository.browse_catalog_items(
+            provider="ib", kind=kind, limit=limit
         )
 
     async def sync_catalog(self, *, idempotency_key: str) -> CatalogSyncResult:
@@ -419,6 +430,7 @@ class ScreenersService:
             definition=definition, plan=plan, request=preview_request
         )
         self._draft_preview_coordinators[accepted.runId] = coordinator
+        self._draft_preview_repositories[accepted.runId] = transient
 
         async def cleanup() -> None:
             try:
@@ -427,6 +439,10 @@ class ScreenersService:
             finally:
                 await coordinator.stop()
                 self._draft_preview_coordinators.pop(accepted.runId, None)
+                # Keep the completed draft trace available long enough for the
+                # modal to recover from a missed realtime event or reconnect.
+                await asyncio.sleep(600)
+                self._draft_preview_repositories.pop(accepted.runId, None)
 
         cleanup_task = asyncio.create_task(
             cleanup(), name=f"screener-draft-preview-cleanup:{accepted.runId}"
@@ -436,6 +452,9 @@ class ScreenersService:
         return accepted
 
     async def preview(self, run_id: str) -> dict[str, Any]:
+        transient = self._draft_preview_repositories.get(run_id)
+        if transient is not None:
+            return await transient.get_preview_run(run_id)
         if self.repository is None:
             raise RuntimeError("screeners_database_unavailable")
         return await self.repository.get_preview_run(run_id)
@@ -448,6 +467,11 @@ class ScreenersService:
     async def preview_stage_symbols(
         self, run_id: str, stage_key: str, *, offset: int, limit: int
     ) -> dict[str, Any]:
+        transient = self._draft_preview_repositories.get(run_id)
+        if transient is not None:
+            return await transient.preview_stage_symbols(
+                run_id, stage_key, offset=offset, limit=limit
+            )
         if self.repository is None:
             raise RuntimeError("screeners_database_unavailable")
         return await self.repository.preview_stage_symbols(
