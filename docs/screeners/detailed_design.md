@@ -795,7 +795,7 @@ Create 模式使用底部 Previous/Next，并在最后一步保存。Edit 模式
 导航，不显示底部 Previous/Next/Save；Configuration 标签页激活时，弹窗右上角显示
 唯一 Save 按钮。
 
-只要当前步骤已有可执行条件就显示 Preview；没有条件且没有执行过时不显示空预览区域。Preview 使用当前内存中的 draft definition，不要求先保存 Screener。它是异步 dry run：创建后立即返回 `202 + previewId`，进度经 WebSocket 推送；运行中只显示 Running，不把 Discovery/Fields 等中间 Stage 列表当成最终结果。收到终态推送后页面执行一次详情 GET 并只显示最终 Stage 结果，不轮询，也不执行 Actions。
+只要当前步骤已有可执行条件就显示 Preview；没有条件且没有执行过时不显示空预览区域。Preview 使用当前内存中的 draft definition，不要求先保存 Screener。它是异步 dry run：创建后立即返回 `202 + previewId`，进度和最终 Stage 结果全部经 WebSocket 推送；运行中只显示 Running，不把 Discovery/Fields 等中间 Stage 列表当成最终结果。Wizard 不调用 Preview GET、不轮询，也不执行 Actions。
 
 四步的路由、布局、组件树和 API 对所有 Adapter 固定。Adapter/connection 在创建入口选定，Wizard 内不在每页重复显示 Adapter banner。Capability Profile 只改变选项、参数 schema、enabled 状态和必要提示，不能改变步骤或切换页面组件。INFO notice 默认不占用页面；只有真实 WARNING/BLOCKING 状态才显示，不能把 entitlement requirement 等能力说明伪装成当前错误。
 
@@ -1162,7 +1162,7 @@ GET  /screeners/previews/{previewId}/stages/{stageKey}/symbols?cursor=&status=
 POST /screeners/previews/{previewId}/cancel
 ```
 
-POST 请求包含 draft revision 或未保存 draft payload、`throughStage`；响应 202。进度 WebSocket 到达后，当前显示 Preview 区执行一次 GET。
+POST 请求包含 draft revision 或未保存 draft payload、`throughStage`；响应 202。进度、错误和最终结果全部由 WebSocket event payload 更新，Wizard 不调用上述 GET。GET 只供按需打开历史 Preview/Trace 详情，不得作为运行中 Preview 的状态同步机制。
 
 ### 10.4 Runs/Trace/Results
 
