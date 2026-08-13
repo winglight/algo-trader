@@ -18,6 +18,14 @@ def _row(**values: Any) -> dict[str, Any]:
     return {"executionTargetId": TARGET, **values}
 
 
+def _order_update(**values: Any) -> dict[str, Any]:
+    return {"identity": {"executionTargetId": TARGET}, **values}
+
+
+def _fill(**values: Any) -> dict[str, Any]:
+    return {"orderIdentity": {"executionTargetId": TARGET}, **values}
+
+
 def _responses() -> dict[str, Any]:
     native = {
         "exchangeId": "okx",
@@ -51,8 +59,8 @@ def _responses() -> dict[str, Any]:
         "/broker/orders/executions": [_row(status="FILLED", executionId="fill-one")],
         "/broker/v2/reconciliation": {
             "executionTargetId": TARGET,
-            "orderUpdates": [_row(status="FILLED", brokerOrderId="one")],
-            "fills": [_row(status="FILLED", executionId="fill-one")],
+            "orderUpdates": [_order_update(status="FILLED", brokerOrderId="one")],
+            "fills": [_fill(status="FILLED", executionId="fill-one")],
             "positions": [
                 _row(
                     accountId="redacted-account",

@@ -85,20 +85,29 @@ def _unknown_status(value: Any) -> bool:
     return False
 
 
-def _target_scoped(rows: Any, *, name: str) -> list[Mapping[str, Any]]:
+def _target_scoped(
+    rows: Any, *, name: str, identity_field: str | None = None
+) -> list[Mapping[str, Any]]:
     _require(isinstance(rows, list), f"{name} payload is not a list")
     normalized = [row for row in rows if isinstance(row, Mapping)]
     _require(len(normalized) == len(rows), f"{name} contains a non-object row")
-    _require(
-        all(row.get("executionTargetId") == _TARGET for row in normalized),
-        f"{name} execution target changed",
-    )
+    def target(row: Mapping[str, Any]) -> Any:
+        if identity_field is None:
+            return row.get("executionTargetId")
+        identity = row.get(identity_field)
+        return identity.get("executionTargetId") if isinstance(identity, Mapping) else None
+
+    _require(all(target(row) == _TARGET for row in normalized), f"{name} execution target changed")
     return normalized
 
 
 def _stable_reconciliation_projection(payload: Mapping[str, Any]) -> dict[str, Any]:
-    order_updates = _target_scoped(payload.get("orderUpdates") or [], name="order updates")
-    fills = _target_scoped(payload.get("fills") or [], name="fills")
+    order_updates = _target_scoped(
+        payload.get("orderUpdates") or [], name="order updates", identity_field="identity"
+    )
+    fills = _target_scoped(
+        payload.get("fills") or [], name="fills", identity_field="orderIdentity"
+    )
     positions = _target_scoped(payload.get("positions") or [], name="positions")
     balances = _target_scoped(payload.get("balances") or [], name="balances")
     _require(
