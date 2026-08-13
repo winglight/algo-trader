@@ -810,7 +810,7 @@ GET /screeners/catalog/items?kind=discovery_source&q=perc&instrument=STK&locatio
 
 本页合并 Primary Scan Code、Adapter Scanner 参数、canonical Field 和普通 Filter：
 
-- Primary Scan Code 通过 Set 按钮打开弹窗选择，不默认常驻空输入框；一个 Definition 只能有一个，删除当前值后才能再次 Set；
+- Primary Scan Code 通过 Set 按钮打开弹窗选择，不默认常驻空输入框；一个 Definition 只能有一个，但 Set 始终可用，确认新选项后直接替换当前值；
 - Field 通过 Add 按钮打开弹窗添加，不默认常驻空输入框；
 - 弹窗中的大型 Catalog 使用至少输入 3 个字符后搜索的 Combobox，并显示 key、name、description hint；
 - Field 条目必须同时设置 operator 和 threshold/value，不能只选择字段名；
@@ -822,6 +822,7 @@ GET /screeners/catalog/items?kind=discovery_source&q=perc&instrument=STK&locatio
 - IB native field key 与 operator 必须匹配，例如 `priceAbove` 只允许 `>=`、`priceBelow` 只允许 `<=`；
 - 编译结果把 Primary Scan Code 和 native field values 放进同一个 discovery task，运行前检查 adapter subscription limit；
 - 只有 custom/computed condition 在 IB snapshot 返回后由 Screeners 后端继续筛选，前端不参与筛选；其他 Adapter 将由各自 semantic notice 提供不同提示。
+- Basics、Custom Fields 和最后的 Event Detector 页面均提供无保存 Preview；最后一步展示截至 Filters 的筛选结果，不伪造需要持续实时数据才能产生的 HOD event。
 
 Preview 示例：
 
