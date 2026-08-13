@@ -462,3 +462,31 @@ Gate D 结论：`PASS`。Gate E 涉及最小可成交 Limit 与真实 Demo fill�
 
 Gate E 保持 `FAIL_PENDING_RUNNER_RESTART`。运行进程加载 `0c329b3` 后必须从新的 Gate E run
 重新执行最小 fill/恢复并验证成本基线；本次原 evidence 不得改写或补写 PASS。
+
+### 6.13 Gate E v2 Limit fill/恢复（PASS）
+
+- 用户于 `2026-08-13` 明确批准继续 Gate E v2，约束为仅 OKX Demo Spot、单笔不超过
+  `10 USDT`。Broker Runner 重建容器后 started=`2026-08-13T00:46:58.438808Z`，活动
+  Adapter=`ccxt_crypto`、state=`trading_ready`、host=`OKX Demo`、sandbox=true、live=false、
+  x-simulated-trading=true、target=`okx-spot-demo-paper-1`；容器内
+  `BrokerOrderUpdateV2.model_validate` 与 `availableAt >= eventTime` PASS。
+- mutation 前 BTC/ETH CASH/AVAILABLE 均为 `1`、USDT=`4999.97502694252`、open orders=0；
+  本进程冻结的 external baseline cost 分别为 BTC=`63538`、ETH=`1880.61`。
+- BTC/USDT 唯一 BUY GTC Limit quantity=`0.0001`、limit=`63600`，于 `63576.2` 全额成交，
+  notional=`6.35762 USDT`、fee=`0.0000001 BTC`。按净增 quantity=`0.0000999` 提交唯一反向
+  SELL Limit，于 `63587.4` 全额成交，fee=`0.00635238126 USDT`。闭环后 BTC=`1`、
+  averagePriceDecimal=`63538`、positionGroupId=`external-asset-baseline`、open orders=0。
+- ETH/USDT 先以 quantity=`0.005`、price=`1000` 提交唯一远离盘口的 5 USDT GTC Limit，随后
+  通过原 OMS 撤销，零成交、零残留。可成交 BUY Limit quantity=`0.003`、limit=`1885`，于
+  `1881.85` 全额成交，fee=`0.000003 ETH`；按净增 quantity=`0.002997` 提交唯一反向 SELL
+  Limit，于 `1881.69` 全额成交，fee=`0.00563942493 USDT`。闭环后 ETH=`1`、
+  averagePriceDecimal=`1880.61`、positionGroupId=`external-asset-baseline`、open orders=0。
+- 最终 BTC/ETH 数量与成本基线均精确恢复，USDT CASH/AVAILABLE=`4999.95167132633`；差额仅由
+  已记录的成交价差与交易手续费构成。fills、order identities、execution target 与 Demo/PAPER
+  边界一致。
+- 精确窗口 `2026-08-13T00:52:40Z–00:59:10Z` 日志审计 PASS：129 行、mutation request=6，
+  secret/header/signature/anomaly 全零。证据位于
+  `logs/phase4/gate-e-v2-20260813T005240Z/log-audit.json`。
+
+Gate E 结论：`PASS`。下一阶段只能按既有批准执行 Gate F 的最小 Market canary 与受控恢复；
+本节不提前记录 Gate F 或 48 小时 soak 结果。
