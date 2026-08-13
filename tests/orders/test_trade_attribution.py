@@ -624,6 +624,70 @@ async def test_declared_fill_ledger_calculates_alpaca_close_order_pnl() -> None:
 
 
 @pytest.mark.asyncio
+async def test_declared_fill_ledger_can_include_broker_commission() -> None:
+    repository = _UpdatingRepository()
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    accounting_metadata = {
+        "schemaVersion": 1,
+        "native": {"event": "fill"},
+        "diagnostics": {},
+        "extensions": {
+            "accounting": {
+                "realizedPnl": {
+                    "model": "matched_fill_ledger_v1",
+                    "currency": "USDT",
+                    "priceMultiplier": 1.0,
+                    "includeCommission": True,
+                }
+            }
+        },
+    }
+    entry = OrderRecord(
+        adapter_id="ccxt_crypto",
+        id=901,
+        symbol="BTC/USDT",
+        side=OrderSide.BUY,
+        quantity=0.0001,
+        filled_quantity=0.0001,
+        avg_fill_price=63607.9,
+        commission=0.00636079,
+        status=OrderStatus.FILLED,
+        executed_at=_dt(9, 30),
+    )
+    close = OrderRecord(
+        adapter_id="ccxt_crypto",
+        adapter_metadata=accounting_metadata,
+        id=902,
+        symbol="BTC/USDT",
+        side=OrderSide.SELL,
+        quantity=0.0000999,
+        filled_quantity=0.0000999,
+        avg_fill_price=63608.4,
+        commission=0.00635448,
+        status=OrderStatus.FILLED,
+        executed_at=_dt(9, 35),
+    )
+    attribution = build_close_order_attributions(
+        [
+            service._to_filled_order_snapshot(entry),  # noqa: SLF001
+            service._to_filled_order_snapshot(close),  # noqa: SLF001
+        ]
+    )["902"]
+
+    changed = await service._persist_declared_realized_pnl(  # noqa: SLF001
+        close,
+        attribution,
+        [entry, close],
+    )
+
+    assert changed is True
+    assert repository.updated_fields == {"realized_pnl": -0.01, "pnl": -0.01}
+
+
+@pytest.mark.asyncio
 async def test_create_pending_record_uses_metrics_owner_as_strategy_identity() -> None:
     repository = _CreateRepository()
     service = OrderExecutionService(

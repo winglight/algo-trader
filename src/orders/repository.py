@@ -2,7 +2,7 @@
 import json
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, List, Mapping, Sequence
 
 import asyncio
@@ -977,7 +977,9 @@ class OrderRepository(BaseRepository):
                 value = self._format_datetime(value)
             elif field_name == "adapter_metadata":
                 value = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-            elif field_name in {"commission", "realized_pnl"}:
+            elif field_name == "commission":
+                value = self._round_commission(value)
+            elif field_name == "realized_pnl":
                 value = self._round_currency(value)
             if field_name in available_fill_columns:
                 columns.append(field_name)
@@ -1141,7 +1143,7 @@ class OrderRepository(BaseRepository):
                 last_fill_price = price
 
         avg_price = (notional / filled_qty) if filled_qty else None
-        commission_total_value = self._round_currency(commission_total) if has_commission else None
+        commission_total_value = self._round_commission(commission_total) if has_commission else None
         if (
             commission_total_value is not None
             and abs(float(commission_total_value)) <= 1e-9
@@ -1301,6 +1303,16 @@ class OrderRepository(BaseRepository):
             return None
         policy = MoneyRoundingPolicy(places=2)
         return policy.round(value)
+
+    @staticmethod
+    def _round_commission(value: float | None) -> float | None:
+        if value is None:
+            return None
+        return float(
+            Decimal(str(value)).quantize(
+                Decimal("0.00000001"), rounding=ROUND_HALF_UP
+            )
+        )
 
     async def find_candidates_for_trade_match(
         self,
@@ -1926,7 +1938,9 @@ class OrderRepository(BaseRepository):
                 continue
             if column == "fill_time" and isinstance(value, datetime):
                 value = self._format_datetime(value)
-            elif column in {"commission", "realized_pnl"}:
+            elif column == "commission":
+                value = self._round_commission(value)
+            elif column == "realized_pnl":
                 value = self._round_currency(value)
             assignments.append(f"{column} = ?")
             values.append(value)

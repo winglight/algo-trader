@@ -2595,6 +2595,11 @@ class OrderExecutionService:
             "REJECTED": OrderStatus.REJECTED.value,
             "EXPIRED": OrderStatus.CANCELLED.value,
         }
+        quote_currency = (
+            submission.symbol.rsplit("/", 1)[-1].strip().upper()
+            if "/" in submission.symbol
+            else "USDT"
+        )
         return OrderResult(
             adapter_id="ccxt_crypto",
             adapter_order_id=update.identity.broker_order_id,
@@ -2614,7 +2619,19 @@ class OrderExecutionService:
                 "extensions": {
                     "brokerOrderUpdateV2": update.model_dump(
                         by_alias=True, mode="json"
-                    )
+                    ),
+                    "accounting": {
+                        "commission": {
+                            "currency": quote_currency,
+                            "source": "broker_fill",
+                        },
+                        "realizedPnl": {
+                            "model": "matched_fill_ledger_v1",
+                            "currency": quote_currency,
+                            "priceMultiplier": 1.0,
+                            "includeCommission": True,
+                        },
+                    },
                 },
             },
         )
@@ -6066,6 +6083,8 @@ class OrderExecutionService:
         }
         realized = 0.0
         matched_quantity = 0.0
+        include_commission = self._boolish(policy.get("includeCommission")) is True
+        entry_commission = 0.0
         for link in attribution.entry_links:
             entry_id = self._normalise_identifier(link.order_id)
             entry = records_by_id.get(entry_id or "")
@@ -6087,9 +6106,29 @@ class OrderExecutionService:
             )
             realized += price_delta * quantity * multiplier
             matched_quantity += quantity
+            if include_commission:
+                entry_fee = self._safe_float(entry.commission)
+                entry_filled = self._safe_float(entry.filled_quantity)
+                if entry_filled is None:
+                    entry_filled = self._safe_float(entry.quantity)
+                if (
+                    entry_fee is not None
+                    and entry_filled is not None
+                    and entry_filled > 0
+                ):
+                    entry_commission += entry_fee * min(quantity / entry_filled, 1.0)
 
         if matched_quantity <= 1e-9:
             return False
+        if include_commission:
+            close_fee = self._safe_float(order.commission) or 0.0
+            close_filled = self._safe_float(order.filled_quantity)
+            if close_filled is None:
+                close_filled = self._safe_float(order.quantity)
+            close_fee_allocated = close_fee
+            if close_filled is not None and close_filled > 0:
+                close_fee_allocated *= min(matched_quantity / close_filled, 1.0)
+            realized -= entry_commission + close_fee_allocated
         rounded = self._round_currency(realized)
         if rounded is None:
             return False
@@ -7161,6 +7200,15 @@ class OrderExecutionService:
         return float(quantized)
 
     @staticmethod
+    def _round_commission(value: float | None) -> float | None:
+        if value is None:
+            return None
+        quantized = Decimal(str(value)).quantize(
+            Decimal("0.00000001"), rounding=ROUND_HALF_UP
+        )
+        return float(quantized)
+
+    @staticmethod
     def _round_price(value: float | None) -> float | None:
         if value is None:
             return None
@@ -7216,7 +7264,7 @@ class OrderExecutionService:
         amount = self._safe_float(value)
         if amount is None:
             return None
-        rounded = self._round_currency(abs(amount))
+        rounded = self._round_commission(abs(amount))
         if rounded is None:
             return None
         if abs(rounded) <= 1e-9:
@@ -9466,8 +9514,11 @@ class OrderExecutionService:
 
         for monetary_field in ("commission", "realized_pnl", "unrealized_pnl", "pnl"):
             if monetary_field in updates:
-                rounded = self._round_currency(
-                    self._safe_float(updates[monetary_field])
+                raw_value = self._safe_float(updates[monetary_field])
+                rounded = (
+                    self._round_commission(raw_value)
+                    if monetary_field == "commission"
+                    else self._round_currency(raw_value)
                 )
                 if monetary_field == "commission" and rounded is not None:
                     rounded = abs(rounded)
