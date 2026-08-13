@@ -39,6 +39,31 @@ from .classification import normalize_ib_classification
 LOGGER = logging.getLogger(__name__)
 
 
+def _stored_definition(record: dict[str, Any]) -> ScreenerDefinition:
+    """Read legacy persisted definitions without relaxing write validation."""
+    payload = record.get("definition")
+    if not isinstance(payload, dict):
+        raise RuntimeError("screener_definition_invalid")
+    normalized = dict(payload)
+    sources = normalized.get("discoverySources")
+    if isinstance(sources, list) and len(sources) > 1:
+        LOGGER.warning(
+            "Migrating legacy multi-source Screener definition in memory",
+            extra={
+                "screener_id": normalized.get("id"),
+                "source_count": len(sources),
+                "primary_source": (sources[0] or {}).get("catalogKey")
+                if isinstance(sources[0], dict)
+                else None,
+            },
+        )
+        normalized["discoverySources"] = sources[:1]
+    try:
+        return ScreenerDefinition.model_validate(normalized)
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError("screener_definition_invalid") from exc
+
+
 class RedisPing(Protocol):
     async def ping(self) -> Any: ...
 
@@ -393,7 +418,7 @@ class ScreenersService:
             if catalog_status["status"] == "NOT_SYNCED":
                 raise RuntimeError("screener_catalog_unavailable")
         record = await self.repository.get_definition(screener_id)
-        definition = ScreenerDefinition.model_validate(record["definition"])
+        definition = _stored_definition(record)
         capability = await self.adapter_capability()
         active_version, items = await self.repository.active_catalog_items(
             definition.adapterBinding.provider
@@ -416,7 +441,7 @@ class ScreenersService:
         if self.repository is None or self.preview_coordinator is None:
             raise RuntimeError("screener_preview_unavailable")
         record = await self.repository.get_definition(screener_id)
-        definition = ScreenerDefinition.model_validate(record["definition"])
+        definition = _stored_definition(record)
         plan = await self.compile_definition(screener_id, for_start=False)
         return await self.preview_coordinator.submit(
             definition=definition,
@@ -509,7 +534,7 @@ class ScreenersService:
         if self.repository is None or self.runtime_coordinator is None:
             raise RuntimeError("screener_runtime_unavailable")
         record = await self.repository.get_definition(screener_id)
-        definition = ScreenerDefinition.model_validate(record["definition"])
+        definition = _stored_definition(record)
         plan = await self.compile_definition(screener_id, for_start=True)
         return asdict(
             await self.runtime_coordinator.start(
@@ -660,6 +685,15 @@ class ScreenersService:
             screener_id, offset=offset, limit=limit
         )
 
+    async def runtime_logs(
+        self, screener_id: str, *, offset: int, limit: int
+    ) -> dict[str, Any]:
+        if self.repository is None:
+            raise RuntimeError("screeners_database_unavailable")
+        return await self.repository.runtime_logs(
+            screener_id, offset=offset, limit=limit
+        )
+
     async def event_actions(self, event_id: str) -> list[dict[str, Any]]:
         if self.repository is None:
             raise RuntimeError("screeners_database_unavailable")
@@ -688,7 +722,7 @@ class ScreenersService:
             screener_id: str,
         ) -> tuple[ScreenerDefinition, CompiledScreenerPlan]:
             record = await self.repository.get_definition(screener_id)
-            definition = ScreenerDefinition.model_validate(record["definition"])
+            definition = _stored_definition(record)
             plan = await self.compile_definition(screener_id, for_start=True)
             return definition, plan
 

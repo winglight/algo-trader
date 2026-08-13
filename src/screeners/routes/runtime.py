@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict
 
@@ -9,6 +11,7 @@ from ..service import ScreenersService
 
 
 router = APIRouter(tags=["screeners-runtime"])
+LOGGER = logging.getLogger(__name__)
 
 
 class RuntimeControlResponse(BaseModel):
@@ -65,6 +68,10 @@ def _raise_domain_error(exc: Exception) -> None:
     else:
         status = 422 if code.startswith(("screener_", "screeners_")) else 500
         if status == 500:
+            LOGGER.exception(
+                "Unexpected Screener runtime request failure",
+                extra={"original_error_type": type(exc).__name__},
+            )
             code = "screeners_request_failed"
     raise HTTPException(status_code=status, detail={"code": code}) from exc
 
@@ -169,6 +176,21 @@ async def get_runtime_events(
 ) -> dict[str, object]:
     try:
         return await _service(request).runtime_events(
+            screener_id, offset=offset, limit=limit
+        )
+    except Exception as exc:  # noqa: BLE001 - stable domain envelope
+        _raise_domain_error(exc)
+
+
+@router.get("/screeners/definitions/{screener_id}/runtime/logs")
+async def get_runtime_logs(
+    screener_id: str,
+    request: Request,
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=100),
+) -> dict[str, object]:
+    try:
+        return await _service(request).runtime_logs(
             screener_id, offset=offset, limit=limit
         )
     except Exception as exc:  # noqa: BLE001 - stable domain envelope

@@ -75,6 +75,17 @@ class RuntimeRouteService(ScreenersService):
             "items": [{"eventType": "NEW_HIGH_OF_DAY"}],
         }
 
+    async def runtime_logs(
+        self, screener_id: str, *, offset: int, limit: int
+    ) -> dict[str, Any]:
+        return {
+            "screenerId": screener_id,
+            "offset": offset,
+            "limit": limit,
+            "total": 1,
+            "items": [{"stage_key": "FILTER", "symbol_key": "conid:1"}],
+        }
+
     async def event_actions(self, event_id: str) -> list[dict[str, Any]]:
         return [{"event_id": event_id, "status": "SENT"}]
 
@@ -150,6 +161,10 @@ def test_runtime_query_routes_preserve_pagination_and_filters() -> None:
         "/api/screeners/definitions/small-cap-hod/runtime/events",
         params={"offset": 4, "limit": 10},
     )
+    logs = client.get(
+        "/api/screeners/definitions/small-cap-hod/runtime/logs",
+        params={"offset": 2, "limit": 10},
+    )
 
     assert state.status_code == 200
     assert state.json()["summary"]["candidateCount"] == 2
@@ -164,6 +179,8 @@ def test_runtime_query_routes_preserve_pagination_and_filters() -> None:
     }
     assert events.status_code == 200
     assert events.json()["items"][0]["eventType"] == "NEW_HIGH_OF_DAY"
+    assert logs.status_code == 200
+    assert logs.json()["items"][0]["stage_key"] == "FILTER"
 
 
 def test_runtime_route_maps_domain_conflict_and_query_validation() -> None:
