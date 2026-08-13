@@ -136,6 +136,7 @@ class AppSettings:
     strategy_studio_request_timeout: float = 10.0
     strategy_spec_service_url: str | None = None
     strategy_spec_request_timeout: float = 10.0
+    strategy_spec_long_request_timeout: float = 60.0
     screeners_admin_preview_enabled: bool = False
     screeners_request_timeout: float = 10.0
     screeners_gateway_shared_secret: str | None = None
@@ -895,6 +896,10 @@ def load_app_settings(
         env.get("STRATEGY_SPEC_SERVICE_TIMEOUT"),
         defaults.strategy_spec_request_timeout,
     )
+    strategy_spec_long_request_timeout = _coerce_float(
+        env.get("STRATEGY_SPEC_SERVICE_LONG_TIMEOUT"),
+        defaults.strategy_spec_long_request_timeout,
+    )
     screeners_admin_preview_enabled = _coerce_bool(
         env.get("SCREENERS_ADMIN_PREVIEW_ENABLED"),
         defaults.screeners_admin_preview_enabled,
@@ -1017,6 +1022,7 @@ def load_app_settings(
         strategy_studio_request_timeout=strategy_studio_request_timeout,
         strategy_spec_service_url=strategy_spec_service_url,
         strategy_spec_request_timeout=strategy_spec_request_timeout,
+        strategy_spec_long_request_timeout=strategy_spec_long_request_timeout,
         screeners_admin_preview_enabled=screeners_admin_preview_enabled,
         screeners_request_timeout=screeners_request_timeout,
         screeners_gateway_shared_secret=screeners_gateway_shared_secret,

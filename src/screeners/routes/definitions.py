@@ -61,6 +61,8 @@ def _raise_domain_error(exc: Exception) -> None:
         status = 409
     elif code == "screeners_database_unavailable":
         status = 503
+    elif code == "screener_definition_invalid":
+        status = 422
     else:
         status = 422 if _is_domain_code(code) else 500
         if status == 500:

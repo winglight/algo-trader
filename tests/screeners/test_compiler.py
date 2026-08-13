@@ -7,6 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from src.screeners.capabilities import project_screener_capability
+from src.screeners.service import _stored_definition
 from src.screeners.compiler import (
     ScreenerCompileError,
     ScreenerDefinition,
@@ -157,6 +158,23 @@ def test_definition_rejects_more_than_one_primary_scan_code() -> None:
     )
     with pytest.raises(ValidationError):
         ScreenerDefinition.model_validate(definition)
+
+
+def test_legacy_stored_definition_keeps_only_the_primary_scan_code() -> None:
+    payload = _definition()
+    payload["discoverySources"].append(
+        {
+            **payload["discoverySources"][0],
+            "id": "legacy-secondary",
+            "catalogKey": "HOT_BY_VOLUME",
+        }
+    )
+
+    migrated = _stored_definition({"definition": payload})
+
+    assert [source.catalogKey for source in migrated.discoverySources] == [
+        "TOP_PERC_GAIN"
+    ]
 
 
 def test_compiler_rejects_operator_that_conflicts_with_native_scanner_field() -> None:

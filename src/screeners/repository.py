@@ -1741,7 +1741,34 @@ class ScreenersRepository(BaseRepository):
                    candidate.symbol_label, candidate.lifecycle,
                    candidate.fields_json, candidate.discovery_json,
                    candidate.last_seen_at, candidate.expires_at,
-                   candidate.updated_at
+                   candidate.updated_at,
+                   (
+                       SELECT stage.stage_key
+                       FROM screeners_stage_symbol_results result
+                       INNER JOIN screeners_run_stages stage ON stage.id = result.stage_id
+                       WHERE stage.run_id = candidate.run_id
+                         AND result.symbol_key = candidate.symbol_key
+                         AND (result.status = 'ERROR' OR result.error_json IS NOT NULL)
+                       ORDER BY result.id DESC LIMIT 1
+                   ) AS error_stage,
+                   (
+                       SELECT result.reason_code
+                       FROM screeners_stage_symbol_results result
+                       INNER JOIN screeners_run_stages stage ON stage.id = result.stage_id
+                       WHERE stage.run_id = candidate.run_id
+                         AND result.symbol_key = candidate.symbol_key
+                         AND (result.status = 'ERROR' OR result.error_json IS NOT NULL)
+                       ORDER BY result.id DESC LIMIT 1
+                   ) AS error_reason_code,
+                   (
+                       SELECT result.error_json
+                       FROM screeners_stage_symbol_results result
+                       INNER JOIN screeners_run_stages stage ON stage.id = result.stage_id
+                       WHERE stage.run_id = candidate.run_id
+                         AND result.symbol_key = candidate.symbol_key
+                         AND (result.status = 'ERROR' OR result.error_json IS NOT NULL)
+                       ORDER BY result.id DESC LIMIT 1
+                   ) AS candidate_error_json
             FROM screeners_candidates candidate
             INNER JOIN screeners_definitions definition
                 ON definition.id = candidate.definition_id
@@ -1753,6 +1780,50 @@ class ScreenersRepository(BaseRepository):
         )
         return {
             "items": [_runtime_candidate_payload(row) for row in rows],
+            "offset": offset,
+            "limit": limit,
+            "total": _count(total),
+        }
+
+    async def runtime_logs(
+        self,
+        screener_id: str,
+        *,
+        offset: int,
+        limit: int,
+    ) -> dict[str, Any]:
+        """Return the per-symbol stage trace produced by Screener execution."""
+        if offset < 0 or limit < 1 or limit > 100:
+            raise ValueError("screener_runtime_page_invalid")
+        total = await self.fetch_one(
+            """
+            SELECT COUNT(*) AS total
+            FROM screeners_stage_symbol_results result
+            INNER JOIN screeners_run_stages stage ON stage.id = result.stage_id
+            INNER JOIN screeners_runs run ON run.run_id = stage.run_id
+            INNER JOIN screeners_definitions definition ON definition.id = run.definition_id
+            WHERE definition.screener_id = ? AND run.mode = 'SESSION'
+            """,
+            (screener_id,),
+        )
+        rows = await self.fetch_all(
+            """
+            SELECT result.id, stage.run_id, stage.stage_key, stage.logical_order,
+                   result.symbol_key, result.status, result.input_json,
+                   result.output_json, result.reason_code, result.error_json,
+                   result.created_at
+            FROM screeners_stage_symbol_results result
+            INNER JOIN screeners_run_stages stage ON stage.id = result.stage_id
+            INNER JOIN screeners_runs run ON run.run_id = stage.run_id
+            INNER JOIN screeners_definitions definition ON definition.id = run.definition_id
+            WHERE definition.screener_id = ? AND run.mode = 'SESSION'
+            ORDER BY result.created_at DESC, result.id DESC
+            LIMIT ? OFFSET ?
+            """,
+            (screener_id, limit, offset),
+        )
+        return {
+            "items": [_runtime_log_payload(row) for row in rows],
             "offset": offset,
             "limit": limit,
             "total": _count(total),
@@ -1921,6 +1992,26 @@ def _runtime_candidate_payload(row: Any) -> dict[str, Any]:
     payload["symbol"] = payload.pop("symbol_label")
     payload["fields"] = _json_value(payload.pop("fields_json")) or {}
     payload["discovery"] = _json_value(payload.pop("discovery_json")) or {}
+    error_payload = _json_value(payload.pop("candidate_error_json", None))
+    error_stage = payload.pop("error_stage", None)
+    error_reason_code = payload.pop("error_reason_code", None)
+    payload["error"] = (
+        {
+            "stage": error_stage,
+            "reasonCode": error_reason_code,
+            "details": error_payload,
+        }
+        if error_stage or error_reason_code or error_payload
+        else None
+    )
+    return payload
+
+
+def _runtime_log_payload(row: Any) -> dict[str, Any]:
+    payload = dict(row)
+    payload["input"] = _json_value(payload.pop("input_json")) or {}
+    payload["output"] = _json_value(payload.pop("output_json")) or {}
+    payload["error"] = _json_value(payload.pop("error_json"))
     return payload
 
 

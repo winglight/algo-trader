@@ -20,6 +20,7 @@ compat_router = APIRouter(prefix="/api", tags=["strategy-spec"], include_in_sche
 LOGGER = logging.getLogger(__name__)
 _GET_CACHE_TTL_SECONDS = 30.0
 _GET_CACHE: dict[tuple[str, str], tuple[float, int, bytes, str | None]] = {}
+_LONG_REQUEST_PATHS = frozenset({"/spec/cloud/workflows/import"})
 
 
 def _normalize_base_url(value: str | None) -> str | None:
@@ -116,6 +117,16 @@ def _strategy_spec_upstream_path(path: str) -> str:
     return f"/spec/{normalized}" if normalized else "/spec/packages"
 
 
+def _request_timeout(request: Request, upstream_path: str, default_timeout: float) -> float:
+    if request.method.upper() not in {"POST", "PUT", "PATCH"}:
+        return default_timeout
+    if upstream_path not in _LONG_REQUEST_PATHS:
+        return default_timeout
+    settings = getattr(request.app.state, "settings", None)
+    long_timeout = getattr(settings, "strategy_spec_long_request_timeout", 60.0)
+    return max(default_timeout, float(long_timeout))
+
+
 async def _proxy_request(request: Request, path: str) -> Response:
     require_service_license(request, "strategy_spec", label="strategy spec")
     normalized_path = path.strip("/")
@@ -134,6 +145,7 @@ async def _proxy_request(request: Request, path: str) -> Response:
         )
 
     upstream_path = _strategy_spec_upstream_path(path)
+    timeout = _request_timeout(request, upstream_path, timeout)
     payload = await request.body()
     headers = _filter_headers(request.headers)
     headers.update(cloud_context_headers_from_request(request))
