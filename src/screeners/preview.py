@@ -21,16 +21,10 @@ from ati_shared_sdk.common.broker.dto import (
     ScreenerSnapshot,
     ScreenerSymbolRow,
 )
-from ati_shared_sdk.common.workflow_runtime import (
-    FormulaSessionContext,
-    evaluate_formula_features,
-)
-
 from .broker_runner_client import ScreenersBrokerRunnerClient
-from .classification import empty_classification, normalize_ib_classification
+from .classification import normalize_ib_classification
 from .compiler import CompiledScreenerPlan, ScreenerDefinition
 from .repository import ScreenersRepository
-from .runtime import evaluate_condition
 
 
 class PreviewStage(StrEnum):
@@ -216,20 +210,25 @@ class PreviewCoordinator:
         redis: PreviewRedis | None,
         stage_timeout_seconds: float = 30.0,
         symbol_concurrency: int = 4,
+        field_cache_repository: ScreenersRepository | None = None,
     ) -> None:
         self.repository = repository
         self.broker_runner = broker_runner
         self.redis = redis
         self.stage_timeout_seconds = max(1.0, stage_timeout_seconds)
         self.symbol_concurrency = max(1, min(symbol_concurrency, 10))
+        self.field_cache_repository = field_cache_repository or repository
         self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._enrichment_tasks: set[asyncio.Task[None]] = set()
+        self._enrichment_semaphore = asyncio.Semaphore(self.symbol_concurrency)
 
     async def recover(self) -> None:
         await self.repository.fail_interrupted_previews()
 
     async def stop(self) -> None:
-        tasks = tuple(self._tasks.values())
+        tasks = (*self._tasks.values(), *self._enrichment_tasks)
         self._tasks.clear()
+        self._enrichment_tasks.clear()
         for task in tasks:
             task.cancel()
         for task in tasks:
@@ -241,6 +240,11 @@ class PreviewCoordinator:
         task = self._tasks.get(run_id)
         if task is not None:
             await asyncio.shield(task)
+
+    async def wait_for_enrichment(self) -> None:
+        tasks = tuple(self._enrichment_tasks)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def submit(
         self,
@@ -295,43 +299,13 @@ class PreviewCoordinator:
             active_stage = None
             counts["discovery"] = len(candidates)
             counts["stagesCompleted"] = 1
-            if self._ends_at(request, PreviewStage.DISCOVERY):
-                await self._complete(run_id, counts)
-                return
-            active_stage = PreviewStage.FIELDS
-            active_started = datetime.now(timezone.utc)
-            candidates = await asyncio.wait_for(
-                self._fields(run_id, definition, candidates),
-                timeout=self.stage_timeout_seconds,
+            counts["enrichmentQueued"] = sum(
+                1 for candidate in candidates if not candidate.discovery.get("fieldCacheFresh")
             )
-            active_stage = None
-            counts["fields"] = len(candidates)
-            counts["stagesCompleted"] = 2
-            if self._ends_at(request, PreviewStage.FIELDS):
-                await self._complete(run_id, counts)
-                return
-            active_stage = PreviewStage.CUSTOM_FIELDS
-            active_started = datetime.now(timezone.utc)
-            candidates = await asyncio.wait_for(
-                self._custom_fields(run_id, definition, candidates),
-                timeout=self.stage_timeout_seconds,
-            )
-            active_stage = None
-            counts["customFields"] = len(candidates)
-            counts["stagesCompleted"] = 3
-            if self._ends_at(request, PreviewStage.CUSTOM_FIELDS):
-                await self._complete(run_id, counts)
-                return
-            active_stage = PreviewStage.FILTERS
-            active_started = datetime.now(timezone.utc)
-            candidates = await asyncio.wait_for(
-                self._filters(run_id, definition, candidates),
-                timeout=self.stage_timeout_seconds,
-            )
-            active_stage = None
-            counts["filters"] = len(candidates)
-            counts["stagesCompleted"] = 4
+            # Scanner output is the Preview result. Supplemental fields are
+            # fetched by a bounded queue after the run is already terminal.
             await self._complete(run_id, counts)
+            self._queue_enrichment(run_id, definition, candidates)
         except asyncio.CancelledError:
             counts["errorCode"] = "screener_preview_cancelled"
             with suppress(Exception):
@@ -365,28 +339,17 @@ class PreviewCoordinator:
             code = (
                 "screener_preview_stage_timeout"
                 if isinstance(exc, TimeoutError)
-                else str(
-                    getattr(exc, "code", None)
-                    or str(exc)
-                    or "screener_preview_failed"
-                )
+                else str(getattr(exc, "code", None) or str(exc) or "screener_preview_failed")
             )
             counts["errorCode"] = code
             if active_stage is not None:
                 await self._save_failed_stage(
-                    run_id,
-                    active_stage,
-                    started=active_started,
-                    status="FAILED",
-                    code=code,
-                    error_type=type(exc).__name__,
+                    run_id, active_stage, started=active_started,
+                    status="FAILED", code=code, error_type=type(exc).__name__,
                 )
-            await self.repository.finish_preview_run(
-                run_id, status="FAILED", counts=counts
-            )
+            await self.repository.finish_preview_run(run_id, status="FAILED", counts=counts)
             await self._publish(
-                run_id,
-                "screener.preview.failed",
+                run_id, "screener.preview.failed",
                 {
                     **counts,
                     "error": {
@@ -397,11 +360,154 @@ class PreviewCoordinator:
                                 "stage": active_stage.value,
                                 "timeoutSeconds": self.stage_timeout_seconds,
                             }
-                            if active_stage is not None and isinstance(exc, TimeoutError)
+                            if isinstance(exc, TimeoutError) and active_stage is not None
                             else {}
                         ),
                     },
                 },
+            )
+
+    def _queue_enrichment(
+        self,
+        run_id: str,
+        definition: ScreenerDefinition,
+        candidates: list[_Candidate],
+    ) -> None:
+        for candidate in candidates:
+            if candidate.discovery.get("fieldCacheFresh"):
+                continue
+            task = asyncio.create_task(
+                self._enrich_cached_symbol(run_id, definition, candidate),
+                name=f"screener-preview-enrich:{candidate.symbol_key}",
+            )
+            self._enrichment_tasks.add(task)
+            task.add_done_callback(self._enrichment_tasks.discard)
+
+    async def _enrich_cached_symbol(
+        self, run_id: str, definition: ScreenerDefinition, candidate: _Candidate
+    ) -> None:
+        timeout = min(15.0, self.stage_timeout_seconds)
+        wants_news = any(field.key == "has_news" for field in definition.fields)
+        provider_codes: tuple[str, ...] = ()
+        try:
+            async with self._enrichment_semaphore:
+                if wants_news:
+                    with suppress(Exception):
+                        provider_codes = await asyncio.wait_for(
+                            self.broker_runner.news_provider_codes(), timeout=3.0
+                        )
+                enriched, trace = await self._enrich_candidate(
+                    candidate,
+                    wants_news=wants_news,
+                    provider_codes=provider_codes,
+                    timeout=timeout,
+                )
+            now = datetime.now(timezone.utc)
+            cache_repository = self.field_cache_repository
+            if enriched is not None and hasattr(cache_repository, "upsert_preview_field_cache"):
+                await cache_repository.upsert_preview_field_cache(
+                    adapter_id=definition.adapterBinding.adapterId,
+                    symbol_key=candidate.symbol_key,
+                    symbol=candidate.symbol,
+                    contract=candidate.contract,
+                    fields=candidate.fields,
+                    fetched_at=now,
+                    # This is a UI/Preview last-known-value cache. Runtime
+                    # qualification never reads it.
+                    expires_at=now + timedelta(hours=24),
+                )
+            payload = {
+                "stage": PreviewStage.FIELDS.value,
+                "symbolKey": candidate.symbol_key,
+                "symbol": candidate.symbol,
+                "status": trace["status"],
+                "fields": candidate.fields,
+                "reasonCode": trace.get("reasonCode"),
+                "supplemental": True,
+            }
+            await self._publish(
+                run_id, "screener.preview.enrichment.updated", payload
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            await self._publish(
+                run_id,
+                "screener.preview.enrichment.updated",
+                {
+                    "stage": PreviewStage.FIELDS.value,
+                    "symbolKey": candidate.symbol_key,
+                    "symbol": candidate.symbol,
+                    "status": "ERROR",
+                    "reasonCode": _exception_code(exc),
+                    "supplemental": True,
+                },
+            )
+    async def _enrich_candidate(
+        self,
+        candidate: _Candidate,
+        *,
+        wants_news: bool,
+        provider_codes: tuple[str, ...],
+        timeout: float,
+    ) -> tuple[_Candidate | None, dict[str, Any]]:
+        async def load() -> None:
+            snapshot, bars, details = await asyncio.gather(
+                self.broker_runner.market_snapshot(
+                    candidate.contract,
+                    generic_tick_list="233",
+                    snapshot_timeout=timeout,
+                ),
+                self.broker_runner.historical_bars(candidate.contract),
+                self.broker_runner.contract_details(candidate.contract),
+            )
+            has_news = False
+            if wants_news and provider_codes and candidate.contract.get("conId"):
+                end_at = datetime.now(timezone.utc)
+                news = await self.broker_runner.historical_news(
+                    BrokerHistoricalNewsRequest(
+                        contract_id=int(candidate.contract["conId"]),
+                        provider_codes=provider_codes,
+                        start_at=end_at - timedelta(days=3),
+                        end_at=end_at,
+                        limit=100,
+                    )
+                )
+                has_news = bool(news)
+            rows = _formula_rows(candidate.symbol, bars)
+            candidate.fields = {
+                **candidate.fields,
+                **normalize_ib_classification(
+                    details, contract_id=_contract_id(candidate.contract)
+                ),
+                **_normalize_fields(snapshot, bars, has_news=has_news),
+            }
+            if rows:
+                rows[-1].update(
+                    {key: value for key, value in candidate.fields.items() if value is not None}
+                )
+            candidate.formula_rows = rows
+
+        try:
+            await asyncio.wait_for(load(), timeout=timeout)
+            return candidate, _symbol_trace(
+                candidate,
+                status="PASS",
+                input={"contract": candidate.contract},
+                output=candidate.fields,
+            )
+        except Exception as exc:
+            code = (
+                "screener_preview_symbol_timeout"
+                if isinstance(exc, TimeoutError)
+                else _exception_code(exc)
+            )
+            return None, _symbol_trace(
+                candidate,
+                status="ERROR",
+                input={"contract": candidate.contract},
+                reason_code=code,
+                error={"code": code, "type": type(exc).__name__, "timeoutSeconds": timeout},
             )
 
     async def _discovery(
@@ -454,45 +560,42 @@ class PreviewCoordinator:
                 formula_rows=[],
             )
             candidates.append(candidate)
-        classification_semaphore = asyncio.Semaphore(self.symbol_concurrency)
-
-        async def classify(candidate: _Candidate) -> dict[str, Any]:
-            async with classification_semaphore:
-                try:
-                    details = await asyncio.wait_for(
-                        self.broker_runner.contract_details(candidate.contract),
-                        timeout=self.stage_timeout_seconds,
-                    )
-                    candidate.fields.update(
-                        normalize_ib_classification(
-                            details,
-                            contract_id=_contract_id(candidate.contract),
-                        )
-                    )
-                    return _symbol_trace(
-                        candidate,
-                        status="PASS",
-                        input={"contract": candidate.contract},
-                        output={**candidate.discovery, **candidate.fields},
-                    )
-                except Exception as exc:
-                    candidate.fields.update(empty_classification())
-                    return _symbol_trace(
-                        candidate,
-                        status="PASS",
-                        input={"contract": candidate.contract},
-                        output={
-                            **candidate.discovery,
-                            **candidate.fields,
-                            "classificationError": {
-                                "code": _exception_code(exc),
-                                "type": type(exc).__name__,
-                            },
-                        },
-                        reason_code="screener_classification_unavailable",
-                    )
-
-        symbols = list(await asyncio.gather(*(classify(item) for item in candidates)))
+        cache_repository = self.field_cache_repository
+        cached: dict[str, dict[str, Any]] = {}
+        if hasattr(cache_repository, "preview_field_cache"):
+            cached = await cache_repository.preview_field_cache(
+                adapter_id=definition.adapterBinding.adapterId,
+                symbol_keys=[candidate.symbol_key for candidate in candidates],
+            )
+        symbols: list[dict[str, Any]] = []
+        for candidate in candidates:
+            cached_item = cached.get(candidate.symbol_key)
+            if cached_item is not None:
+                candidate.fields.update(dict(cached_item.get("fields") or {}))
+                candidate.discovery.update(
+                    {
+                        "fieldCacheHit": True,
+                        "fieldCacheFresh": bool(cached_item.get("fresh")),
+                        "fieldCacheFetchedAt": cached_item.get("fetchedAt"),
+                    }
+                )
+            else:
+                candidate.discovery.update(
+                    {"fieldCacheHit": False, "fieldCacheFresh": False}
+                )
+            symbols.append(
+                _symbol_trace(
+                    candidate,
+                    status="PASS",
+                    input={"contract": candidate.contract},
+                    output={**candidate.discovery, **candidate.fields},
+                    reason_code=(
+                        None
+                        if candidate.discovery["fieldCacheFresh"]
+                        else "screener_fields_refresh_queued"
+                    ),
+                )
+            )
         await self._save_stage(
             run_id,
             stage=PreviewStage.DISCOVERY,
@@ -509,214 +612,6 @@ class PreviewCoordinator:
             },
         )
         return candidates
-
-    async def _fields(
-        self,
-        run_id: str,
-        definition: ScreenerDefinition,
-        candidates: list[_Candidate],
-    ) -> list[_Candidate]:
-        await self._check_cancel(run_id)
-        started = datetime.now(timezone.utc)
-        semaphore = asyncio.Semaphore(self.symbol_concurrency)
-        wants_news = any(field.key == "has_news" for field in definition.fields)
-        provider_codes: tuple[str, ...] = ()
-        if wants_news and candidates:
-            provider_codes = await self.broker_runner.news_provider_codes()
-
-        async def enrich(candidate: _Candidate) -> tuple[_Candidate, dict[str, Any]]:
-            async with semaphore:
-                try:
-                    snapshot, bars = await asyncio.gather(
-                        self.broker_runner.market_snapshot(
-                            candidate.contract,
-                            generic_tick_list="233",
-                            snapshot_timeout=self.stage_timeout_seconds,
-                        ),
-                        self.broker_runner.historical_bars(candidate.contract),
-                    )
-                    has_news = False
-                    if wants_news and provider_codes and candidate.contract.get("conId"):
-                        end_at = datetime.now(timezone.utc)
-                        news = await self.broker_runner.historical_news(
-                            BrokerHistoricalNewsRequest(
-                                contract_id=int(candidate.contract["conId"]),
-                                provider_codes=provider_codes,
-                                start_at=end_at - timedelta(days=3),
-                                end_at=end_at,
-                                limit=100,
-                            )
-                        )
-                        has_news = bool(news)
-                    rows = _formula_rows(candidate.symbol, bars)
-                    fields = {
-                        **candidate.fields,
-                        **_normalize_fields(snapshot, bars, has_news=has_news),
-                    }
-                    if rows:
-                        rows[-1].update(
-                            {
-                                key: value
-                                for key, value in fields.items()
-                                if value is not None
-                            }
-                        )
-                    candidate.fields = fields
-                    candidate.formula_rows = rows
-                    return candidate, _symbol_trace(
-                        candidate,
-                        status="PASS",
-                        input={"contract": candidate.contract},
-                        output=fields,
-                    )
-                except Exception as exc:  # one symbol failure is explainable, not fatal
-                    code = str(
-                        getattr(exc, "code", None)
-                        or str(exc)
-                        or "screener_field_enrichment_failed"
-                    )
-                    return candidate, _symbol_trace(
-                        candidate,
-                        status="ERROR",
-                        input={"contract": candidate.contract},
-                        reason_code=code,
-                        error={"code": code, "type": type(exc).__name__},
-                    )
-
-        enriched = await asyncio.gather(*(enrich(candidate) for candidate in candidates))
-        passed = [candidate for candidate, trace in enriched if trace["status"] == "PASS"]
-        symbols = [trace for _, trace in enriched]
-        await self._save_stage(
-            run_id,
-            stage=PreviewStage.FIELDS,
-            started=started,
-            input_count=len(candidates),
-            candidates=passed,
-            symbols=symbols,
-            input_payload={
-                "fields": [field.key for field in definition.fields],
-                "actionsDisabled": True,
-            },
-        )
-        return passed
-
-    async def _custom_fields(
-        self,
-        run_id: str,
-        definition: ScreenerDefinition,
-        candidates: list[_Candidate],
-    ) -> list[_Candidate]:
-        await self._check_cancel(run_id)
-        started = datetime.now(timezone.utc)
-        config = {
-            "featureOutputs": [field.key for field in definition.fields],
-            "derivedFeatures": {
-                field.key: field.expression for field in definition.customFields
-            },
-        }
-        passed: list[_Candidate] = []
-        symbols: list[dict[str, Any]] = []
-        for candidate in candidates:
-            try:
-                rows = candidate.formula_rows or [dict(candidate.fields)]
-                context = FormulaSessionContext.from_rows(rows)
-                computed = evaluate_formula_features(
-                    rows, config, session_context=context
-                )[-1]
-                output = {
-                    field.key: computed.get(field.key)
-                    for field in definition.customFields
-                }
-                candidate.fields.update(output)
-                passed.append(candidate)
-                pending = [key for key, value in output.items() if value is None]
-                symbols.append(
-                    _symbol_trace(
-                        candidate,
-                        status="PASS" if not pending else "PENDING",
-                        input={"fields": candidate.fields},
-                        output=output,
-                        reason_code=(
-                            "screener_formula_lookback_pending" if pending else None
-                        ),
-                    )
-                )
-            except Exception as exc:
-                code = str(
-                    getattr(exc, "code", None)
-                    or str(exc)
-                    or "screener_formula_evaluation_failed"
-                )
-                symbols.append(
-                    _symbol_trace(
-                        candidate,
-                        status="ERROR",
-                        input={"fields": candidate.fields},
-                        reason_code=code,
-                        error={"code": code, "type": type(exc).__name__},
-                    )
-                )
-        await self._save_stage(
-            run_id,
-            stage=PreviewStage.CUSTOM_FIELDS,
-            started=started,
-            input_count=len(candidates),
-            candidates=passed,
-            symbols=symbols,
-            input_payload={"features": list(config["derivedFeatures"])},
-        )
-        return passed
-
-    async def _filters(
-        self,
-        run_id: str,
-        definition: ScreenerDefinition,
-        candidates: list[_Candidate],
-    ) -> list[_Candidate]:
-        await self._check_cancel(run_id)
-        started = datetime.now(timezone.utc)
-        passed: list[_Candidate] = []
-        symbols: list[dict[str, Any]] = []
-        for candidate in candidates:
-            evaluations = [
-                {
-                    "fieldKey": condition.fieldKey,
-                    "operator": condition.operator,
-                    "expected": condition.value,
-                    "actual": candidate.fields.get(condition.fieldKey),
-                    "matched": _safe_match(
-                        candidate.fields.get(condition.fieldKey),
-                        condition.operator,
-                        condition.value,
-                    ),
-                }
-                for condition in definition.filters
-            ]
-            matched = all(item["matched"] for item in evaluations)
-            if matched:
-                passed.append(candidate)
-            symbols.append(
-                _symbol_trace(
-                    candidate,
-                    status="PASS" if matched else "REJECTED",
-                    input={"fields": candidate.fields},
-                    output={"conditions": evaluations, "matched": matched},
-                    reason_code=(None if matched else "screener_filter_not_matched"),
-                )
-            )
-        await self._save_stage(
-            run_id,
-            stage=PreviewStage.FILTERS,
-            started=started,
-            input_count=len(candidates),
-            candidates=passed,
-            symbols=symbols,
-            input_payload={
-                "combination": "ALL",
-                "filters": [item.model_dump(mode="json") for item in definition.filters],
-            },
-        )
-        return passed
 
     async def _save_stage(
         self,
@@ -831,11 +726,6 @@ class PreviewCoordinator:
             _event_channel(run_id),
             json.dumps(envelope, sort_keys=True, separators=(",", ":")),
         )
-
-    @staticmethod
-    def _ends_at(request: PreviewRequest, stage: PreviewStage) -> bool:
-        return _STAGE_ORDER[request.throughStage] <= _STAGE_ORDER[stage]
-
 
 class _PreviewCancelled(Exception):
     pass
@@ -953,15 +843,6 @@ def _normalize_fields(
         "high_of_day": high,
         "has_news": has_news,
     }
-
-
-def _safe_match(actual: Any, operator: str, expected: Any) -> bool:
-    if actual is None:
-        return False
-    try:
-        return evaluate_condition(actual, operator, expected)
-    except (TypeError, ValueError):
-        return False
 
 
 def _symbol_trace(

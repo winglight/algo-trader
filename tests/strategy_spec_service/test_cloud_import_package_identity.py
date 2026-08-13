@@ -380,6 +380,39 @@ async def test_cloud_fetch_maps_unauthorized_to_cloud_auth_required() -> None:
             )
 
 
+@pytest.mark.asyncio
+async def test_update_check_preserves_cloud_auth_required() -> None:
+    service = StrategySpecService()
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(401, json={"detail": "unauthorized"})
+    )
+
+    async with httpx.AsyncClient(transport=transport) as client:
+        with pytest.raises(CloudAuthorizationRequiredError):
+            await service._fetch_remote_workflow_active_version(
+                client=client,
+                cloud_base_url="http://cloud.test",
+                workflow_id="workflow-a",
+            )
+
+
+def test_update_check_route_returns_unauthorized_for_expired_cloud_session() -> None:
+    app = FastAPI()
+    service = StrategySpecService()
+
+    async def _check_updates(*args, **kwargs):  # type: ignore[no-untyped-def]
+        raise CloudAuthorizationRequiredError("cloud_auth_required")
+
+    service.check_updates = _check_updates  # type: ignore[method-assign]
+    app.state.strategy_spec_service = service
+    app.include_router(strategy_spec_router)
+
+    response = TestClient(app).get("/spec/packages/7/updates?channel=stable")
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": "cloud_auth_required"}
+
+
 def test_update_retargets_downloaded_bundle_to_selected_local_package_key() -> None:
     service = StrategySpecService()
     spec = StrategySpecDocument(

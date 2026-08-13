@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Hashable
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -17,18 +18,24 @@ K = TypeVar("K", bound=Hashable)
 class AsyncSingleFlightCache(Generic[K, T]):
     """Shares concurrent work and bounds unique in-flight broker requests."""
 
-    def __init__(self, *, max_concurrency: int) -> None:
+    def __init__(self, *, max_concurrency: int, ttl_seconds: float | None = None) -> None:
         if max_concurrency < 1:
             raise ValueError("screener_runtime_concurrency_invalid")
         self._semaphore = asyncio.Semaphore(max_concurrency)
         self._tasks: dict[K, asyncio.Task[T]] = {}
         self._results: dict[K, T] = {}
+        self._result_times: dict[K, float] = {}
+        self._ttl_seconds = ttl_seconds
         self._lock = asyncio.Lock()
 
     async def get(self, key: K, loader: Callable[[], Awaitable[T]]) -> T:
         async with self._lock:
             if key in self._results:
-                return self._results[key]
+                stored_at = self._result_times.get(key, 0.0)
+                if self._ttl_seconds is None or time.monotonic() - stored_at < self._ttl_seconds:
+                    return self._results[key]
+                self._results.pop(key, None)
+                self._result_times.pop(key, None)
             task = self._tasks.get(key)
             if task is None:
                 task = asyncio.create_task(
@@ -43,6 +50,7 @@ class AsyncSingleFlightCache(Generic[K, T]):
                 result = await loader()
             async with self._lock:
                 self._results[key] = result
+                self._result_times[key] = time.monotonic()
             return result
         finally:
             async with self._lock:
@@ -52,14 +60,17 @@ class AsyncSingleFlightCache(Generic[K, T]):
         async with self._lock:
             if key is None:
                 self._results.clear()
+                self._result_times.clear()
             else:
                 self._results.pop(key, None)
+                self._result_times.pop(key, None)
 
     async def close(self) -> None:
         async with self._lock:
             tasks = tuple(self._tasks.values())
             self._tasks.clear()
             self._results.clear()
+            self._result_times.clear()
         for task in tasks:
             task.cancel()
         for task in tasks:

@@ -400,11 +400,15 @@ class StrategySpecDeploymentSummary(BaseModel):
     selection_policy: str | None = Field(default=None, alias="selectionPolicy")
     one_shot_state: str | None = Field(default=None, alias="oneShotState")
     deadline_at: str | None = Field(default=None, alias="deadlineAt")
+    armed_at: str | None = Field(default=None, alias="armedAt")
     assigned_symbol: str | None = Field(default=None, alias="assignedSymbol")
+    assigned_symbol_key: str | None = Field(default=None, alias="assignedSymbolKey")
     assigned_candidate_id: str | None = Field(default=None, alias="assignedCandidateId")
     assigned_event_id: str | None = Field(default=None, alias="assignedEventId")
+    assigned_contract: dict[str, object] = Field(default_factory=dict, alias="assignedContract")
     assigned_at: str | None = Field(default=None, alias="assignedAt")
     completion_reason: str | None = Field(default=None, alias="completionReason")
+    one_shot_version: int = Field(default=0, alias="oneShotVersion")
 
 
 class StrategySpecDeploymentListItem(BaseModel):

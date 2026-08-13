@@ -28,6 +28,8 @@ SCREENERS_SCHEMA_TABLES = frozenset(
         "screeners_events",
         "screeners_run_stages",
         "screeners_runs",
+        "screeners_symbol_field_cache",
+        "screeners_symbol_display_cache",
         "screeners_runtime_state",
         "screeners_stage_symbol_results",
     }
@@ -51,6 +53,119 @@ class ScreenersRepository(BaseRepository):
         return bool(
             row
             and int(row.get("table_count") or 0) == len(SCREENERS_SCHEMA_TABLES)
+        )
+
+    async def preview_field_cache(
+        self, *, adapter_id: str, symbol_keys: list[str]
+    ) -> dict[str, dict[str, Any]]:
+        if not symbol_keys:
+            return {}
+        placeholders = ", ".join("?" for _ in symbol_keys)
+        rows = await self.fetch_all(
+            f"""
+            SELECT symbol_key, symbol_label, contract_json, fields_json,
+                   status, error_json, fetched_at, expires_at,
+                   CASE WHEN expires_at > CURRENT_TIMESTAMP THEN 1 ELSE 0 END AS fresh
+            FROM screeners_symbol_field_cache
+            WHERE adapter_id = ? AND symbol_key IN ({placeholders})
+            """,  # noqa: S608 - placeholder count is derived from bound values.
+            (adapter_id, *symbol_keys),
+        )
+        return {
+            str(row["symbol_key"]): {
+                "symbol": str(row["symbol_label"]),
+                "contract": _json_value(row.get("contract_json")) or {},
+                "fields": _json_value(row.get("fields_json")) or {},
+                "status": str(row.get("status") or "READY"),
+                "error": _json_value(row.get("error_json")) or {},
+                "fetchedAt": _iso_value(row.get("fetched_at")),
+                "expiresAt": _iso_value(row.get("expires_at")),
+                "fresh": bool(row.get("fresh")),
+            }
+            for row in rows
+        }
+
+    async def upsert_preview_field_cache(
+        self,
+        *,
+        adapter_id: str,
+        symbol_key: str,
+        symbol: str,
+        contract: dict[str, Any],
+        fields: dict[str, Any],
+        fetched_at: datetime,
+        expires_at: datetime,
+        status: str = "READY",
+        error: dict[str, Any] | None = None,
+    ) -> None:
+        await self.execute(
+            """
+            INSERT INTO screeners_symbol_field_cache
+                (adapter_id, symbol_key, symbol_label, contract_json, fields_json,
+                 status, error_json, fetched_at, expires_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON DUPLICATE KEY UPDATE
+                symbol_label = VALUES(symbol_label), contract_json = VALUES(contract_json),
+                fields_json = VALUES(fields_json), status = VALUES(status),
+                error_json = VALUES(error_json), fetched_at = VALUES(fetched_at),
+                expires_at = VALUES(expires_at)
+            """,
+            (
+                adapter_id, symbol_key, symbol, _canonical_json(contract),
+                _canonical_json(fields), status,
+                _canonical_json(error) if error else None,
+                _utc_sql(fetched_at), _utc_sql(expires_at),
+            ),
+        )
+
+    async def symbol_display_cache(
+        self, *, adapter_id: str, symbol_keys: list[str]
+    ) -> dict[str, dict[str, Any]]:
+        if not symbol_keys:
+            return {}
+        placeholders = ", ".join("?" for _ in symbol_keys)
+        rows = await self.fetch_all(
+            f"""
+            SELECT symbol_key, fields_json, fetched_at, expires_at,
+                   CASE WHEN expires_at > CURRENT_TIMESTAMP THEN 1 ELSE 0 END AS fresh
+            FROM screeners_symbol_display_cache
+            WHERE adapter_id = ? AND symbol_key IN ({placeholders})
+            """,  # noqa: S608 - placeholder count is derived from bound values.
+            (adapter_id, *symbol_keys),
+        )
+        return {
+            str(row["symbol_key"]): {
+                "fields": _json_value(row.get("fields_json")) or {},
+                "fetchedAt": _iso_value(row.get("fetched_at")),
+                "expiresAt": _iso_value(row.get("expires_at")),
+                "fresh": bool(row.get("fresh")),
+            }
+            for row in rows
+        }
+
+    async def upsert_symbol_display_cache(
+        self,
+        *,
+        adapter_id: str,
+        symbol_key: str,
+        symbol: str,
+        fields: dict[str, Any],
+        fetched_at: datetime,
+        expires_at: datetime,
+    ) -> None:
+        await self.execute(
+            """
+            INSERT INTO screeners_symbol_display_cache
+                (adapter_id, symbol_key, symbol_label, fields_json, fetched_at, expires_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON DUPLICATE KEY UPDATE
+                symbol_label = VALUES(symbol_label), fields_json = VALUES(fields_json),
+                fetched_at = VALUES(fetched_at), expires_at = VALUES(expires_at)
+            """,
+            (
+                adapter_id, symbol_key, symbol, _canonical_json(fields),
+                _utc_sql(fetched_at), _utc_sql(expires_at),
+            ),
         )
 
     async def retention_plan(self, cutoff: datetime) -> dict[str, int]:
@@ -1699,6 +1814,15 @@ def _utc_sql(value: datetime) -> str:
 
 def _canonical_json(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _iso_value(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        current = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+        return current.astimezone(timezone.utc).isoformat()
+    return str(value)
 
 
 def _catalog_item_payload(row: Any) -> dict[str, Any]:

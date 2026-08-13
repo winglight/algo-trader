@@ -33,6 +33,7 @@ from .preview import (
 from .presets import SmallCapHodPresetRequest, build_small_cap_hod_preset
 from .runtime_coordinator import RuntimeCoordinator
 from .actions import ScreenerActionCoordinator
+from .classification import normalize_ib_classification
 
 
 LOGGER = logging.getLogger(__name__)
@@ -74,6 +75,11 @@ class ScreenersService:
         self._draft_preview_coordinators: dict[str, PreviewCoordinator] = {}
         self._draft_preview_repositories: dict[str, TransientPreviewRepository] = {}
         self._draft_preview_cleanup_tasks: set[asyncio.Task[None]] = set()
+        self._display_enrichment_tasks: set[asyncio.Task[None]] = set()
+        self._display_enrichment_keys: set[tuple[str, str]] = set()
+        self._display_enrichment_semaphore = asyncio.Semaphore(
+            settings.preview_symbol_concurrency
+        )
 
     def start_background_tasks(self) -> None:
         self.start_retention()
@@ -121,6 +127,16 @@ class ScreenersService:
         self._draft_preview_repositories.clear()
         for coordinator in coordinators:
             await coordinator.stop()
+        display_tasks = tuple(self._display_enrichment_tasks)
+        self._display_enrichment_tasks.clear()
+        self._display_enrichment_keys.clear()
+        for task in display_tasks:
+            task.cancel()
+        for task in display_tasks:
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
         if self.broker_runner_client is not None:
             await self.broker_runner_client.close()
 
@@ -430,6 +446,7 @@ class ScreenersService:
             redis=self.preview_coordinator.redis,
             stage_timeout_seconds=self.preview_coordinator.stage_timeout_seconds,
             symbol_concurrency=self.preview_coordinator.symbol_concurrency,
+            field_cache_repository=self.repository,
         )
         preview_request = PreviewRequest(
             throughStage=request.throughStage,
@@ -445,6 +462,7 @@ class ScreenersService:
             try:
                 await transient.finished.wait()
                 await coordinator.wait_for_completion(accepted.runId)
+                await coordinator.wait_for_enrichment()
             finally:
                 await coordinator.stop()
                 self._draft_preview_coordinators.pop(accepted.runId, None)
@@ -530,12 +548,108 @@ class ScreenersService:
     ) -> dict[str, Any]:
         if self.repository is None:
             raise RuntimeError("screeners_database_unavailable")
-        return await self.repository.runtime_candidates(
+        page = await self.repository.runtime_candidates(
             screener_id,
             lifecycle=lifecycle,
             offset=offset,
             limit=limit,
         )
+        if not page.get("items"):
+            return page
+        definition_record = await self.repository.get_definition(screener_id)
+        definition = ScreenerDefinition.model_validate(definition_record["definition"])
+        symbol_keys = [str(item["symbol_key"]) for item in page["items"]]
+        cache_loader = getattr(self.repository, "symbol_display_cache", None)
+        cached = (
+            await cache_loader(
+                adapter_id=definition.adapterBinding.adapterId,
+                symbol_keys=symbol_keys,
+            )
+            if callable(cache_loader)
+            else {}
+        )
+        queued = 0
+        for item in page["items"]:
+            symbol_key = str(item["symbol_key"])
+            cached_item = cached.get(symbol_key)
+            if cached_item:
+                item["fields"] = {
+                    **dict(item.get("fields") or {}),
+                    **dict(cached_item.get("fields") or {}),
+                }
+                item["displayFieldsCachedAt"] = cached_item.get("fetchedAt")
+            if not cached_item or not cached_item.get("fresh"):
+                self._queue_display_enrichment(definition, item)
+                queued += 1
+        page["displayEnrichmentQueued"] = queued
+        return page
+
+    def _queue_display_enrichment(
+        self, definition: ScreenerDefinition, candidate: dict[str, Any]
+    ) -> None:
+        if self.broker_runner_client is None:
+            return
+        key = (definition.adapterBinding.adapterId, str(candidate["symbol_key"]))
+        if key in self._display_enrichment_keys:
+            return
+        self._display_enrichment_keys.add(key)
+        task = asyncio.create_task(
+            self._enrich_display_fields(definition, candidate),
+            name=f"screener-display-fields:{key[1]}",
+        )
+        self._display_enrichment_tasks.add(task)
+
+        def finished(done: asyncio.Task[None]) -> None:
+            self._display_enrichment_tasks.discard(done)
+            self._display_enrichment_keys.discard(key)
+
+        task.add_done_callback(finished)
+
+    async def _enrich_display_fields(
+        self, definition: ScreenerDefinition, candidate: dict[str, Any]
+    ) -> None:
+        if self.broker_runner_client is None or self.repository is None:
+            return
+        discovery = dict(candidate.get("discovery") or {})
+        contract = dict(discovery.get("contract") or {})
+        contract.setdefault("symbol", str(candidate.get("symbol") or ""))
+        contract.setdefault("secType", "STK")
+        contract.setdefault("exchange", "SMART")
+        contract.setdefault("currency", "USD")
+        symbol_key = str(candidate["symbol_key"])
+        if symbol_key.startswith("conid:") and "conId" not in contract:
+            try:
+                contract["conId"] = int(symbol_key.split(":", 1)[1])
+            except ValueError:
+                pass
+        async with self._display_enrichment_semaphore:
+            try:
+                details = await self.broker_runner_client.contract_details(contract)
+                fields = normalize_ib_classification(
+                    details,
+                    contract_id=(
+                        int(contract["conId"]) if contract.get("conId") is not None else None
+                    ),
+                )
+                now = datetime.now(timezone.utc)
+                saver = getattr(self.repository, "upsert_symbol_display_cache", None)
+                if callable(saver):
+                    await saver(
+                        adapter_id=definition.adapterBinding.adapterId,
+                        symbol_key=symbol_key,
+                        symbol=str(candidate.get("symbol") or ""),
+                        fields=fields,
+                        fetched_at=now,
+                        # Company classification is slow-moving UI metadata.
+                        expires_at=now + timedelta(days=7),
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                LOGGER.exception(
+                    "Lazy Screener candidate display enrichment failed",
+                    extra={"screener_id": definition.id, "symbol_key": symbol_key},
+                )
 
     async def runtime_events(
         self, screener_id: str, *, offset: int, limit: int

@@ -281,7 +281,7 @@ def test_screeners_package_has_no_vendor_or_direct_ib_imports() -> None:
 
 
 def test_repository_requires_the_complete_schema_and_never_creates_it() -> None:
-    assert len(SCREENERS_SCHEMA_TABLES) == 14
+    assert len(SCREENERS_SCHEMA_TABLES) == 16
     source = Path(ScreenersRepository.__module__.replace(".", "/") + ".py")
     repository_text = (ROOT / source).read_text(encoding="utf-8").upper()
     assert "CREATE TABLE" not in repository_text

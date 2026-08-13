@@ -625,8 +625,11 @@ Discovery Preview 可以调用现有 `POST /broker/scanner/data`，但 Screeners
 
 - 以一个 Primary Scan Code 和全部 native filter options 创建一次请求；
 - 收到第一个完整 snapshot、超时或失败后取消临时 subscription；
-- snapshot 返回后再执行 custom field 计算与本地 custom condition 筛选；
-- 保存 scan count、rank、样例、原生输入、本地条件结果和错误；
+- snapshot 返回后立即完成 Preview；Preview 的主要结果是 Scanner 已应用
+  Primary Scan Code 与 native filter options 后返回的 Symbol；
+- custom/display field 不阻塞 Preview，按 Symbol 进入有界后台队列，成功值写入
+  独立的 24 小时 Preview 缓存；下一次 Preview 先返回缓存值再刷新过期项；
+- 保存 scan count、rank、样例、原生输入和错误；
 - `dryRun=true`、`actionsEnabled=false`。
 
 ### 5.6 Snapshot、历史数据、新闻和基础信息
@@ -644,6 +647,20 @@ V1 数据来源矩阵：
 | native float field | scanner Catalog/native result or vendor-neutral metadata REST | ON_SYMBOL_ENTER |
 | news | Broker Runner vendor-neutral news query/event contract | ON_SYMBOL_ENTER / EVENT |
 | RVOL/change/HOD | shared Feature Engine + Screeners state | COMPUTED / STATEFUL |
+
+字段缓存必须按用途隔离，不能用 Preview 或 UI 展示缓存参与正式资格判定：
+
+| 用途/字段 | 获取时机 | 缓存策略 | 可用于正式筛选 |
+|---|---|---|---|
+| Preview supplemental fields | Scanner snapshot 返回且 Preview 已完成后，按 Symbol 后台排队 | 本地持久缓存 24 小时 | 否 |
+| realtime price/volume/change | 正式运行中订阅或 snapshot | 不跨运行复用；以实时流为准 | 是 |
+| historical 5m bars / RVOL / HOD seed | 正式运行中仅当条件、公式或 detector 需要时 | single-flight，5 分钟 TTL（一个 bar 周期） | 是 |
+| news/has_news | 正式运行中仅当条件需要时 | 候选进入时查询；短生命周期运行态结果 | 是 |
+| sector/industry/subIndustry | 用户打开 Candidates 页面后按 Symbol 后台排队 | 独立 UI 展示缓存 7 天 | 否 |
+
+Preview 的终态只取决于 Primary Scan snapshot。补充字段不得延长 Preview
+的 `RUNNING` 状态，也不得把多个 Symbol 合并为同步批任务；每个 Symbol 是独立的、
+受全局并发上限约束的后台任务。缓存命中时先返回 last-known value，过期项再后台刷新。
 
 若 Broker SDK 尚无 news/fundamental 方法，先扩展 vendor-neutral protocol 和 IB adapter，再接 Screeners。精确 `float_shares` 不可用时必须在 Preset Preflight 标记 launch blocker；不得静默改成 market cap、shares outstanding 或其他代理。
 

@@ -22,6 +22,8 @@ class MemoryPreviewRepository:
         self.runs: dict[str, dict[str, Any]] = {}
         self.stages: dict[str, dict[str, dict[str, Any]]] = {}
         self.finished = asyncio.Event()
+        self.cached_fields: dict[str, dict[str, Any]] = {}
+        self.cache_writes: list[dict[str, Any]] = []
 
     async def fail_interrupted_previews(self) -> int:
         return 0
@@ -53,6 +55,12 @@ class MemoryPreviewRepository:
 
     async def save_preview_stage(self, run_id: str, **kwargs: Any) -> None:
         self.stages.setdefault(run_id, {})[kwargs["stage_key"]] = kwargs
+
+    async def preview_field_cache(self, **_kwargs):
+        return dict(self.cached_fields)
+
+    async def upsert_preview_field_cache(self, **kwargs):
+        self.cache_writes.append(kwargs)
 
 
 class FakeRedis:
@@ -143,6 +151,13 @@ class HangingPreviewBroker(FakePreviewBroker):
         return snapshots()
 
 
+class SlowFieldPreviewBroker(FakePreviewBroker):
+    async def market_snapshot(self, contract, **kwargs):
+        if contract["conId"] == 101:
+            await asyncio.sleep(2)
+        return await super().market_snapshot(contract, **kwargs)
+
+
 def _plan(definition: ScreenerDefinition) -> CompiledScreenerPlan:
     return CompiledScreenerPlan(
         definitionId=definition.id,
@@ -183,7 +198,7 @@ async def test_preview_runs_primary_scan_then_local_custom_filters_without_actio
     stages = repository.stages[accepted.runId]
     assert accepted.actionsDisabled is True
     assert run["status"] == "COMPLETED"
-    assert set(stages) == {"DISCOVERY", "FIELDS", "CUSTOM_FIELDS", "FILTERS"}
+    assert set(stages) == {"DISCOVERY"}
     assert len(broker.discovery_requests) == 1
     assert broker.discovery_requests[0].source_key == "TOP_PERC_GAIN"
     assert broker.discovery_requests[0].parameters == {
@@ -196,22 +211,15 @@ async def test_preview_runs_primary_scan_then_local_custom_filters_without_actio
         "priceBelow": 20,
     }
     discovery_top = stages["DISCOVERY"]["output_payload"]["top10"][0]
-    assert discovery_top["sector"] == "Technology"
-    assert discovery_top["industry"] == "Computers"
-    assert discovery_top["subIndustry"] == "Software"
-    assert stages["FIELDS"]["symbols"][0]["output"]["price"] == 10.0
-    assert stages["FIELDS"]["output_payload"]["top10"][0]["sector"] == "Technology"
-    assert stages["CUSTOM_FIELDS"]["symbols"][0]["output"]["relative_volume"] == 5.0
-    assert stages["CUSTOM_FIELDS"]["output_payload"]["top10"][0]["sector"] == "Technology"
-    assert stages["FILTERS"]["output_count"] == 1
-    assert stages["FILTERS"]["output_payload"]["top10"][0]["sector"] == "Technology"
-    evaluated = stages["FILTERS"]["output_payload"]["evaluated"][0]
-    assert evaluated["symbol"] == "TEST"
-    assert evaluated["status"] == "PASS"
-    assert evaluated["price"] == 10.0
-    assert stages["FILTERS"]["output_payload"]["evaluatedCount"] == 1
-    assert stages["FILTERS"]["output_payload"]["actionsDisabled"] is True
+    assert "sector" not in discovery_top
+    assert "industry" not in discovery_top
+    assert stages["DISCOVERY"]["output_payload"]["top10"][0]["symbol"] == "TEST"
+    assert run["counts"]["enrichmentQueued"] == 2
     assert any("screener.preview.completed" in event["message"] for event in redis.events)
+    await coordinator.wait_for_enrichment()
+    assert any("screener.preview.enrichment.updated" in event["message"] for event in redis.events)
+    assert repository.cache_writes
+    assert repository.cache_writes[0]["expires_at"] - repository.cache_writes[0]["fetched_at"] == timedelta(hours=24)
     await coordinator.stop()
 
 
@@ -265,8 +273,8 @@ async def test_preview_honors_through_stage() -> None:
     assert repository.runs[accepted.runId]["status"] == "COMPLETED"
     assert set(repository.stages[accepted.runId]) == {"DISCOVERY"}
     assert repository.stages[accepted.runId]["DISCOVERY"]["output_payload"]["top10"][0][
-        "sector"
-    ] == "Technology"
+        "symbol"
+    ] == "TEST"
     await coordinator.stop()
 
 
@@ -295,4 +303,71 @@ async def test_preview_pushes_terminal_timeout_instead_of_running_forever() -> N
     assert run["counts"]["errorCode"] == "screener_preview_stage_timeout"
     assert any("screener.preview.failed" in event["message"] for event in redis.events)
     assert any("timeoutSeconds" in event["message"] for event in redis.events)
+    await coordinator.stop()
+
+
+@pytest.mark.asyncio
+async def test_preview_degrades_a_slow_symbol_without_failing_the_whole_run() -> None:
+    repository = MemoryPreviewRepository()
+    definition = ScreenerDefinition.model_validate(_definition())
+    coordinator = PreviewCoordinator(
+        repository=repository,  # type: ignore[arg-type]
+        broker_runner=SlowFieldPreviewBroker(),  # type: ignore[arg-type]
+        redis=None,
+        stage_timeout_seconds=4,
+        symbol_concurrency=4,
+    )
+
+    accepted = await coordinator.submit(
+        definition=definition,
+        plan=_plan(definition),
+        request=PreviewRequest(throughStage="FILTERS", maxSymbols=10),
+    )
+    await asyncio.wait_for(repository.finished.wait(), timeout=5)
+
+    run = repository.runs[accepted.runId]
+    assert run["status"] == "COMPLETED"
+    assert set(repository.stages[accepted.runId]) == {"DISCOVERY"}
+    await coordinator.wait_for_enrichment()
+    await coordinator.stop()
+
+
+@pytest.mark.asyncio
+async def test_preview_returns_24_hour_cached_fields_without_enrichment_requests() -> None:
+    repository = MemoryPreviewRepository()
+    repository.cached_fields = {
+        "conid:101": {
+            "fields": {"price": 10.0, "sector": "Technology"},
+            "fresh": True,
+            "fetchedAt": "2026-08-13T00:00:00+00:00",
+        },
+        "conid:102": {
+            "fields": {"price": 5.0},
+            "fresh": True,
+            "fetchedAt": "2026-08-13T00:00:00+00:00",
+        },
+    }
+    definition = ScreenerDefinition.model_validate(_definition())
+    broker = FakePreviewBroker()
+    coordinator = PreviewCoordinator(
+        repository=repository,  # type: ignore[arg-type]
+        broker_runner=broker,  # type: ignore[arg-type]
+        redis=None,
+        stage_timeout_seconds=2,
+    )
+
+    accepted = await coordinator.submit(
+        definition=definition,
+        plan=_plan(definition),
+        request=PreviewRequest(throughStage="FILTERS", maxSymbols=10),
+    )
+    await asyncio.wait_for(repository.finished.wait(), timeout=2)
+
+    run = repository.runs[accepted.runId]
+    top = repository.stages[accepted.runId]["DISCOVERY"]["output_payload"]["top10"]
+    assert run["counts"]["enrichmentQueued"] == 0
+    assert top[0]["price"] == 10.0
+    assert top[0]["sector"] == "Technology"
+    await coordinator.wait_for_enrichment()
+    assert repository.cache_writes == []
     await coordinator.stop()

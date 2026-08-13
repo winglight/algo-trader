@@ -12375,6 +12375,8 @@ class StrategySpecService:
                 f"{base}/strategy-studio/workflows/{workflow_id}",
                 error_prefix="cloud workflow detail request failed",
             )
+        except (CloudAuthorizationRequiredError, CloudAuthorizationForbiddenError):
+            raise
         except RuntimeError as exc:
             return str(exc)
         version = (
@@ -12434,6 +12436,8 @@ class StrategySpecService:
                 f"{base}/strategy-studio/spec?{urlencode({'workflow_id': workflow_id, 'version': version})}",
                 error_prefix="cloud workflow version spec request failed",
             )
+        except (CloudAuthorizationRequiredError, CloudAuthorizationForbiddenError):
+            raise
         except RuntimeError as exc:
             return str(exc)
         workflow_payload = detail_payload.get("workflow")
