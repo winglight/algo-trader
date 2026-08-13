@@ -268,6 +268,36 @@ def test_definition_revision_compile_and_immutable_binding_routes() -> None:
     assert broker.closed is True
 
 
+def test_update_normalizes_legacy_multi_scan_revision() -> None:
+    repository = MemoryRepository()
+    broker = FakeBroker()
+    headers = {"X-Actor-ID": "platform-admin"}
+    definition = _definition()
+
+    with TestClient(_app(repository, broker)) as client:
+        created = client.post(
+            "/screeners/definitions", json=definition, headers=headers
+        )
+        assert created.status_code == 201
+        legacy_source = copy.deepcopy(definition["discoverySources"][0])
+        legacy_source.update(id="legacy-second-source", catalogKey="HOT_BY_VOLUME")
+        repository.records[definition["id"]]["definition"][
+            "discoverySources"
+        ].append(legacy_source)
+
+        updated_body = copy.deepcopy(definition)
+        updated_body["name"] = "Normalized Primary Scan"
+        updated = client.patch(
+            f"/screeners/definitions/{definition['id']}",
+            json=updated_body,
+            headers={**headers, "If-Match": "1"},
+        )
+
+    assert updated.status_code == 200
+    assert updated.json()["definition"]["revision"] == 2
+    assert len(updated.json()["definition"]["discoverySources"]) == 1
+
+
 def test_unsaved_definition_can_start_preview_without_being_persisted() -> None:
     repository = MemoryRepository()
     broker = FakeBroker()

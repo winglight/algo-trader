@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 
 from ..compiler import (
@@ -13,6 +15,7 @@ from ..service import ScreenersService
 
 
 router = APIRouter(prefix="/screeners/definitions", tags=["screeners-definitions"])
+LOGGER = logging.getLogger(__name__)
 
 
 def _service(request: Request) -> ScreenersService:
@@ -61,6 +64,10 @@ def _raise_domain_error(exc: Exception) -> None:
     else:
         status = 422 if _is_domain_code(code) else 500
         if status == 500:
+            LOGGER.exception(
+                "Unexpected Screener definition request failure",
+                extra={"original_error_type": type(exc).__name__},
+            )
             code = "screeners_request_failed"
     raise HTTPException(
         status_code=status,

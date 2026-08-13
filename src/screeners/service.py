@@ -16,6 +16,7 @@ from .broker_runner_client import ScreenersBrokerRunnerClient
 from .capabilities import ScreenerCapabilityProfile, project_screener_capability
 from .catalog_sync import CatalogCoordinator, CatalogSyncResult
 from .compiler import (
+    AdapterBinding,
     CompiledScreenerPlan,
     ScreenerDefinition,
     ScreenersCompiler,
@@ -335,8 +336,16 @@ class ScreenersService:
         if definition.revision != expected_revision:
             raise RuntimeError("screener_revision_conflict")
         current = await self.repository.get_definition(definition.id)
-        current_definition = ScreenerDefinition.model_validate(current["definition"])
-        if current_definition.adapterBinding != definition.adapterBinding:
+        current_payload = current.get("definition")
+        if not isinstance(current_payload, dict):
+            raise RuntimeError("screener_definition_invalid")
+        try:
+            current_binding = AdapterBinding.model_validate(
+                current_payload.get("adapterBinding")
+            )
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError("screener_definition_invalid") from exc
+        if current_binding != definition.adapterBinding:
             raise RuntimeError("screener_adapter_binding_immutable")
         capability = await self.adapter_capability()
         self.compiler._validate_binding(definition, capability)  # noqa: SLF001
