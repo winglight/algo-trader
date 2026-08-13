@@ -288,6 +288,39 @@ class StrategySpecDeploymentCreateRequest(BaseModel):
     runtime_profile_key: str = Field(default="strategy-spec-service-default", alias="runtimeProfileKey")
     symbol_override: str | None = Field(default=None, alias="symbolOverride")
     runtime_override: dict[str, object] = Field(default_factory=dict, alias="runtimeOverride")
+    deployment_type: Literal["FIXED_SYMBOL", "SCREENER_ONE_SHOT"] = Field(
+        default="FIXED_SYMBOL", alias="deploymentType"
+    )
+    screener_binding: "StrategySpecScreenerBinding | None" = Field(
+        default=None, alias="screenerBinding"
+    )
+
+
+class StrategySpecScreenerBinding(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    screener_id: str = Field(alias="screenerId", min_length=1, max_length=191)
+    screener_revision: int = Field(alias="screenerRevision", gt=0)
+    selection_policy: Literal["FIRST_QUALIFIED", "BEST_RANKED"] = Field(
+        default="FIRST_QUALIFIED", alias="selectionPolicy"
+    )
+    deadline_at: str | None = Field(default=None, alias="deadlineAt")
+
+
+class StrategySpecOneShotCandidateEvent(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    event_id: str = Field(alias="eventId", min_length=1, max_length=191)
+    candidate_id: str = Field(alias="candidateId", min_length=1, max_length=191)
+    screener_id: str = Field(alias="screenerId", min_length=1, max_length=191)
+    screener_revision: int = Field(alias="screenerRevision", gt=0)
+    symbol: str = Field(min_length=1, max_length=191)
+    symbol_key: str = Field(alias="symbolKey", min_length=1, max_length=191)
+    qualified_at: str = Field(alias="qualifiedAt", min_length=1)
+    selection_rank: int = Field(default=0, alias="selectionRank", ge=0)
+    snapshot_version: int = Field(default=1, alias="snapshotVersion", gt=0)
+    contract: dict[str, object] = Field(default_factory=dict)
+    fields: dict[str, object] = Field(default_factory=dict)
 
 
 class StrategySpecScreenerDeploymentRequest(BaseModel):
@@ -361,6 +394,17 @@ class StrategySpecDeploymentSummary(BaseModel):
     started_at: str | None = Field(default=None, alias="startedAt")
     stopped_at: str | None = Field(default=None, alias="stoppedAt")
     last_heartbeat_at: str | None = Field(default=None, alias="lastHeartbeatAt")
+    deployment_type: str = Field(default="FIXED_SYMBOL", alias="deploymentType")
+    screener_id: str | None = Field(default=None, alias="screenerId")
+    screener_revision: int | None = Field(default=None, alias="screenerRevision")
+    selection_policy: str | None = Field(default=None, alias="selectionPolicy")
+    one_shot_state: str | None = Field(default=None, alias="oneShotState")
+    deadline_at: str | None = Field(default=None, alias="deadlineAt")
+    assigned_symbol: str | None = Field(default=None, alias="assignedSymbol")
+    assigned_candidate_id: str | None = Field(default=None, alias="assignedCandidateId")
+    assigned_event_id: str | None = Field(default=None, alias="assignedEventId")
+    assigned_at: str | None = Field(default=None, alias="assignedAt")
+    completion_reason: str | None = Field(default=None, alias="completionReason")
 
 
 class StrategySpecDeploymentListItem(BaseModel):
@@ -384,6 +428,10 @@ class StrategySpecDeploymentListItem(BaseModel):
     started_at: str | None = Field(default=None, alias="startedAt")
     stopped_at: str | None = Field(default=None, alias="stoppedAt")
     last_heartbeat_at: str | None = Field(default=None, alias="lastHeartbeatAt")
+    deployment_type: str = Field(default="FIXED_SYMBOL", alias="deploymentType")
+    one_shot_state: str | None = Field(default=None, alias="oneShotState")
+    screener_id: str | None = Field(default=None, alias="screenerId")
+    assigned_symbol: str | None = Field(default=None, alias="assignedSymbol")
 
 
 class StrategySpecDeploymentListResponse(BaseModel):
