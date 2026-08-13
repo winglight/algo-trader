@@ -68,14 +68,19 @@ async def catalog_status(request: Request) -> dict[str, object]:
 @router.get("/items")
 async def catalog_items(
     request: Request,
-    q: str = Query(min_length=3, max_length=128),
+    q: str | None = Query(default=None, min_length=3, max_length=128),
     kind: str | None = Query(default=None, max_length=64),
-    limit: int = Query(default=20, ge=1, le=50),
+    limit: int = Query(default=20, ge=1, le=1000),
 ) -> dict[str, object]:
     try:
-        items = await _service(request).search_catalog(
-            query=q, kind=kind, limit=limit
-        )
+        if q is None:
+            if not kind:
+                raise ValueError("screener_catalog_kind_required")
+            items = await _service(request).browse_catalog(kind=kind, limit=limit)
+        else:
+            items = await _service(request).search_catalog(
+                query=q, kind=kind, limit=min(limit, 50)
+            )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail={"code": _code(exc)}) from exc
     except RuntimeError as exc:

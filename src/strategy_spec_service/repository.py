@@ -443,7 +443,37 @@ class StrategySpecRepository(BaseRepository):
                 "runtime_state_json": "LONGTEXT NULL",
                 "subscription_bindings_json": "LONGTEXT NULL",
                 "last_heartbeat_at": "DATETIME NULL",
+                "deployment_type": "VARCHAR(32) NOT NULL DEFAULT 'FIXED_SYMBOL'",
+                "screener_id": "VARCHAR(191) NULL",
+                "screener_revision": "INT NULL",
+                "selection_policy": "VARCHAR(32) NULL",
+                "one_shot_state": "VARCHAR(32) NULL",
+                "deadline_at": "DATETIME NULL",
+                "armed_at": "DATETIME NULL",
+                "assigned_symbol": "VARCHAR(191) NULL",
+                "assigned_symbol_key": "VARCHAR(191) NULL",
+                "assigned_candidate_id": "VARCHAR(191) NULL",
+                "assigned_event_id": "VARCHAR(191) NULL",
+                "assigned_contract_json": "LONGTEXT NULL",
+                "assigned_at": "DATETIME NULL",
+                "completion_reason": "VARCHAR(64) NULL",
+                "one_shot_version": "INT NOT NULL DEFAULT 0",
             },
+        )
+        await self.execute(
+            """
+            CREATE TABLE IF NOT EXISTS strategy_one_shot_delivery_ledger (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                deployment_id BIGINT UNSIGNED NOT NULL,
+                event_id VARCHAR(191) NOT NULL,
+                candidate_id VARCHAR(191) NOT NULL,
+                outcome VARCHAR(32) NOT NULL,
+                payload_json LONGTEXT NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_strategy_one_shot_delivery (deployment_id, event_id),
+                KEY idx_strategy_one_shot_candidate (candidate_id, deployment_id)
+            )
+            """
         )
 
     async def _ensure_position_group_columns(self) -> None:
@@ -1134,14 +1164,22 @@ class StrategySpecRepository(BaseRepository):
         subscription_bindings: list[dict[str, Any]],
         compatibility_snapshot: dict[str, Any],
         deployment_validation: dict[str, Any],
+        deployment_type: str = "FIXED_SYMBOL",
+        screener_id: str | None = None,
+        screener_revision: int | None = None,
+        selection_policy: str | None = None,
+        one_shot_state: str | None = None,
+        deadline_at: datetime | None = None,
     ) -> dict[str, Any]:
         result = await self.execute(
             """
             INSERT INTO strategy_deployments (
                 package_id, version_id, runtime_profile_key, status, run_id, symbol_override,
                 runtime_override_json, runtime_state_json, subscription_bindings_json,
-                compatibility_snapshot_json, deployment_validation_json
-            ) VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?)
+                compatibility_snapshot_json, deployment_validation_json,
+                deployment_type, screener_id, screener_revision, selection_policy,
+                one_shot_state, deadline_at, armed_at
+            ) VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
             """,
             (
                 package_id,
@@ -1154,6 +1192,12 @@ class StrategySpecRepository(BaseRepository):
                 self._dump_json(subscription_bindings),
                 self._dump_json(compatibility_snapshot),
                 self._dump_json(deployment_validation),
+                deployment_type,
+                screener_id,
+                screener_revision,
+                selection_policy,
+                one_shot_state,
+                deadline_at,
             ),
         )
         deployment_id = int(result.lastrowid or 0)
@@ -1247,6 +1291,11 @@ class StrategySpecRepository(BaseRepository):
                 d.started_at,
                 d.stopped_at,
                 d.last_heartbeat_at
+                , d.deployment_type, d.screener_id, d.screener_revision,
+                d.selection_policy, d.one_shot_state, d.deadline_at, d.armed_at,
+                d.assigned_symbol, d.assigned_symbol_key, d.assigned_candidate_id,
+                d.assigned_event_id, d.assigned_contract_json, d.assigned_at,
+                d.completion_reason, d.one_shot_version
             FROM strategy_deployments d
             INNER JOIN strategy_packages p ON p.id = d.package_id
             INNER JOIN strategy_package_versions v ON v.id = d.version_id
@@ -1279,6 +1328,8 @@ class StrategySpecRepository(BaseRepository):
                 d.started_at,
                 d.stopped_at,
                 d.last_heartbeat_at
+                , d.deployment_type, d.screener_id, d.screener_revision,
+                d.one_shot_state, d.assigned_symbol
             FROM strategy_deployments d
             INNER JOIN strategy_packages p ON p.id = d.package_id
             INNER JOIN strategy_package_versions v ON v.id = d.version_id
@@ -1313,6 +1364,11 @@ class StrategySpecRepository(BaseRepository):
                 d.started_at,
                 d.stopped_at,
                 d.last_heartbeat_at
+                , d.deployment_type, d.screener_id, d.screener_revision,
+                d.selection_policy, d.one_shot_state, d.deadline_at, d.armed_at,
+                d.assigned_symbol, d.assigned_symbol_key, d.assigned_candidate_id,
+                d.assigned_event_id, d.assigned_contract_json, d.assigned_at,
+                d.completion_reason, d.one_shot_version
             FROM strategy_deployments d
             INNER JOIN strategy_packages p ON p.id = d.package_id
             INNER JOIN strategy_package_versions v ON v.id = d.version_id
@@ -1361,6 +1417,115 @@ class StrategySpecRepository(BaseRepository):
                 """,
                 (status, deployment_id),
             )
+        return await self.get_deployment(deployment_id)
+
+    async def claim_one_shot_candidate(
+        self,
+        deployment_id: int,
+        *,
+        event_id: str,
+        candidate_id: str,
+        symbol: str,
+        symbol_key: str,
+        contract: dict[str, Any],
+        payload: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        result = await self.execute(
+            """
+            UPDATE strategy_deployments
+            SET assigned_symbol = ?, assigned_symbol_key = ?, assigned_candidate_id = ?,
+                assigned_event_id = ?, assigned_contract_json = ?, assigned_at = CURRENT_TIMESTAMP,
+                one_shot_state = 'SYMBOL_ASSIGNED', one_shot_version = one_shot_version + 1,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND deployment_type = 'SCREENER_ONE_SHOT'
+              AND one_shot_state = 'WAITING_FOR_SYMBOL' AND assigned_symbol IS NULL
+              AND (deadline_at IS NULL OR deadline_at > CURRENT_TIMESTAMP)
+            """,
+            (symbol, symbol_key, candidate_id, event_id, self._dump_json(contract), deployment_id),
+        )
+        claimed = bool(result.rowcount)
+        await self.execute(
+            """
+            INSERT IGNORE INTO strategy_one_shot_delivery_ledger
+                (deployment_id, event_id, candidate_id, outcome, payload_json)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (deployment_id, event_id, candidate_id, "CLAIMED" if claimed else "IGNORED", self._dump_json(payload)),
+        )
+        return await self.get_deployment(deployment_id) if claimed else None
+
+    async def waiting_one_shot_deployments(self, *, screener_id: str, screener_revision: int) -> list[dict[str, Any]]:
+        rows = await self.fetch_all(
+            """
+            SELECT id FROM strategy_deployments
+            WHERE deployment_type = 'SCREENER_ONE_SHOT'
+              AND one_shot_state = 'WAITING_FOR_SYMBOL'
+              AND screener_id = ? AND screener_revision = ?
+              AND (deadline_at IS NULL OR deadline_at > CURRENT_TIMESTAMP)
+            ORDER BY armed_at ASC, id ASC
+            """,
+            (screener_id, screener_revision),
+        )
+        result: list[dict[str, Any]] = []
+        for item in rows:
+            deployment = await self.get_deployment(int(item["id"]))
+            if deployment is not None:
+                result.append(deployment)
+        return result
+
+    async def latest_screener_candidate_snapshot(
+        self, *, screener_id: str, screener_revision: int
+    ) -> dict[str, Any] | None:
+        row = await self.fetch_one(
+            """
+            SELECT candidate.symbol_key, candidate.symbol_label, candidate.fields_json,
+                   candidate.last_seen_at, candidate.run_id
+            FROM screeners_candidates candidate
+            INNER JOIN screeners_definitions definition ON definition.id = candidate.definition_id
+            WHERE definition.screener_id = ? AND definition.revision = ?
+              AND candidate.lifecycle = 'WATCHING'
+              AND (candidate.expires_at IS NULL OR candidate.expires_at > CURRENT_TIMESTAMP)
+            ORDER BY candidate.last_seen_at DESC, candidate.id ASC
+            LIMIT 1
+            """,
+            (screener_id, screener_revision),
+        )
+        if row is None:
+            return None
+        return {
+            "symbol_key": str(row["symbol_key"]),
+            "symbol": str(row["symbol_label"]),
+            "fields": self._load_json(row.get("fields_json")),
+            "qualified_at": self._stringify_datetime(row.get("last_seen_at")),
+            "run_id": str(row.get("run_id") or ""),
+        }
+
+    async def cancel_one_shot(self, deployment_id: int) -> dict[str, Any] | None:
+        await self.execute(
+            """
+            UPDATE strategy_deployments
+            SET one_shot_state = 'CANCELLED', status = 'stopped',
+                completion_reason = 'USER_CANCELLED', stopped_at = CURRENT_TIMESTAMP,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND deployment_type = 'SCREENER_ONE_SHOT'
+              AND one_shot_state IN ('WAITING_FOR_SYMBOL', 'SYMBOL_ASSIGNED')
+            """,
+            (deployment_id,),
+        )
+        return await self.get_deployment(deployment_id)
+
+    async def update_one_shot_state(
+        self, deployment_id: int, state: str, *, completion_reason: str | None = None
+    ) -> dict[str, Any] | None:
+        await self.execute(
+            """
+            UPDATE strategy_deployments
+            SET one_shot_state = ?, completion_reason = COALESCE(?, completion_reason),
+                one_shot_version = one_shot_version + 1, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND deployment_type = 'SCREENER_ONE_SHOT'
+            """,
+            (state, completion_reason, deployment_id),
+        )
         return await self.get_deployment(deployment_id)
 
     async def update_deployment(
@@ -1507,13 +1672,28 @@ class StrategySpecRepository(BaseRepository):
             "started_at": self._stringify_datetime(row.get("started_at")),
             "stopped_at": self._stringify_datetime(row.get("stopped_at")),
             "last_heartbeat_at": self._stringify_datetime(row.get("last_heartbeat_at")),
+            "deployment_type": str(row.get("deployment_type") or "FIXED_SYMBOL"),
+            "screener_id": row.get("screener_id"),
+            "screener_revision": int(row["screener_revision"]) if row.get("screener_revision") is not None else None,
+            "selection_policy": row.get("selection_policy"),
+            "one_shot_state": row.get("one_shot_state"),
+            "deadline_at": self._stringify_datetime(row.get("deadline_at")),
+            "armed_at": self._stringify_datetime(row.get("armed_at")),
+            "assigned_symbol": row.get("assigned_symbol"),
+            "assigned_symbol_key": row.get("assigned_symbol_key"),
+            "assigned_candidate_id": row.get("assigned_candidate_id"),
+            "assigned_event_id": row.get("assigned_event_id"),
+            "assigned_contract": self._load_json(row.get("assigned_contract_json")),
+            "assigned_at": self._stringify_datetime(row.get("assigned_at")),
+            "completion_reason": row.get("completion_reason"),
+            "one_shot_version": int(row.get("one_shot_version") or 0),
         }
 
     def _hydrate_deployment_summary_row(self, row: dict[str, Any]) -> dict[str, Any]:
         runtime_override = self._load_json(row.get("runtime_override_json"))
         deployment_validation = self._load_json(row.get("deployment_validation_json"))
         subscription_bindings = self._load_json_list(row.get("subscription_bindings_json"))
-        symbol = self._resolve_deployment_summary_symbol(
+        symbol = row.get("assigned_symbol") or self._resolve_deployment_summary_symbol(
             symbol_override=row.get("symbol_override"),
             runtime_override=runtime_override,
             deployment_validation=deployment_validation,
@@ -1538,6 +1718,10 @@ class StrategySpecRepository(BaseRepository):
             "started_at": self._stringify_datetime(row.get("started_at")),
             "stopped_at": self._stringify_datetime(row.get("stopped_at")),
             "last_heartbeat_at": self._stringify_datetime(row.get("last_heartbeat_at")),
+            "deployment_type": str(row.get("deployment_type") or "FIXED_SYMBOL"),
+            "one_shot_state": row.get("one_shot_state"),
+            "screener_id": row.get("screener_id"),
+            "assigned_symbol": row.get("assigned_symbol"),
         }
 
     @staticmethod
@@ -1549,6 +1733,7 @@ class StrategySpecRepository(BaseRepository):
         subscription_bindings: list[dict[str, Any]],
     ) -> str | None:
         candidates: list[Any] = [
+            deployment_validation.get("assignedSymbol"),
             symbol_override,
             deployment_validation.get("symbolOverride"),
             runtime_override.get("symbol"),

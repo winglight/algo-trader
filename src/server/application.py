@@ -1182,8 +1182,21 @@ def create_app(
                     await license_manager.cache_runtime_state(redis_client)
                 except Exception:
                     LOGGER.warning("Failed to refresh the Redis license lease cache", exc_info=True)
+            # Keep this background snapshot projection identical to the HTTP
+            # license projection.  Omitting feature flags here causes clients
+            # to replace a complete snapshot with a partial one and hide
+            # licensed UI while the cloud monitor is running.
+            from .license import screeners_admin_preview_allowed
+
+            screeners_enabled = screeners_admin_preview_allowed(app)
             payload = {
                 **license_manager.snapshot(),
+                "features": {
+                    "screeners": {
+                        "enabled": screeners_enabled,
+                        "visible": screeners_enabled,
+                    }
+                },
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             }
             hub = getattr(app.state, "websocket_hub", None)

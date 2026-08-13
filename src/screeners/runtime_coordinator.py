@@ -96,6 +96,7 @@ class _Worker:
     discovery_tasks: dict[str, asyncio.Task[None]] = field(default_factory=dict)
     candidate_tasks: dict[str, asyncio.Task[None]] = field(default_factory=dict)
     candidate_contracts: dict[str, dict[str, Any]] = field(default_factory=dict)
+    qualified_candidate_ids: set[str] = field(default_factory=set)
     history_cache: AsyncSingleFlightCache[str, list[HistoricalBar]] | None = None
     classification_cache: AsyncSingleFlightCache[str, dict[str, Any]] | None = None
     price_pool: ReferenceCountedStreamPool[str, RealTimePrice] | None = None
@@ -637,7 +638,10 @@ class _Worker:
             output_payload={"conditions": list(evaluation.conditions)},
             reason_code=evaluation.code,
         )
-        if evaluation.status is not EvaluationStatus.PASS or self.detector is None:
+        if evaluation.status is not EvaluationStatus.PASS:
+            return
+        await self._publish_qualified_candidate(candidate, occurred_at=occurred_at)
+        if self.detector is None:
             return
         update = self.detector.update(
             candidate.symbol_key,
@@ -782,6 +786,35 @@ class _Worker:
             last_seen_at=candidate.last_seen_at,
             expires_at=candidate.expires_at,
         )
+
+    async def _publish_qualified_candidate(
+        self, candidate: RuntimeCandidate, *, occurred_at: datetime
+    ) -> None:
+        if self.run_id is None or candidate.symbol_key in self.qualified_candidate_ids:
+            return
+        self.qualified_candidate_ids.add(candidate.symbol_key)
+        candidate_id = hashlib.sha256(
+            f"{self.definition.id}:{self.definition.revision}:{self.run_id}:{candidate.symbol_key}".encode()
+        ).hexdigest()[:32]
+        event = {
+            "schemaVersion": "screeners.one-shot-candidate.v1",
+            "eventId": f"qualified-{candidate_id}",
+            "candidateId": candidate_id,
+            "screenerId": self.definition.id,
+            "screenerRevision": self.definition.revision,
+            "symbol": candidate.symbol,
+            "symbolKey": candidate.symbol_key,
+            "qualifiedAt": occurred_at.isoformat(),
+            "selectionRank": min(candidate.source_ranks.values(), default=0),
+            "snapshotVersion": 1,
+            "contract": dict(candidate.contract),
+            "fields": _bounded_payload(candidate.fields, self.settings.runtime_trace_payload_bytes),
+        }
+        if self.coordinator.redis is not None:
+            await self.coordinator.redis.publish(
+                "screeners:one-shot:candidates", _canonical_json(event)
+            )
+        await self._publish("screener.candidate.qualified", event)
 
     async def _close_session(self, *, status: str | None) -> None:
         tasks = (*self.discovery_tasks.values(), *self.candidate_tasks.values())
