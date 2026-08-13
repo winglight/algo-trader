@@ -408,6 +408,16 @@ async def check_updates(
             payload,
             cloud_request_headers=request.headers,
         )
+    except CloudAuthorizationRequiredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="cloud_auth_required",
+        ) from exc
+    except CloudAuthorizationForbiddenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="cloud_auth_forbidden",
+        ) from exc
     except RuntimeError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -435,6 +445,16 @@ async def get_updates_for_package(
             payload,
             cloud_request_headers=request.headers,
         )
+    except CloudAuthorizationRequiredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="cloud_auth_required",
+        ) from exc
+    except CloudAuthorizationForbiddenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="cloud_auth_forbidden",
+        ) from exc
     except RuntimeError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

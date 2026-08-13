@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from src.strategy_spec_service.repository import StrategySpecRepository
 from src.strategy_spec_service.schemas import StrategySpecDeploymentCreateRequest
+from src.strategy_spec_service.schemas import StrategySpecDeploymentSummary
 
 
 def test_one_shot_create_contract_requires_typed_screener_binding() -> None:
@@ -72,3 +73,9 @@ def test_one_shot_hydration_exposes_dedicated_state_and_assignment() -> None:
     assert row["one_shot_state"] == "WAITING_FOR_ENTRY"
     assert row["assigned_symbol"] == "TEST"
     assert row["assigned_candidate_id"] == "candidate-1"
+
+    summary = StrategySpecDeploymentSummary.model_validate(row)
+    assert summary.armed_at is None
+    assert summary.assigned_symbol_key == "STK:TEST"
+    assert summary.assigned_contract == {}
+    assert summary.one_shot_version == 2

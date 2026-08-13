@@ -124,11 +124,11 @@ def test_v1_definition_compiles_primary_scan_and_native_filters_as_one_task() ->
     assert plan.filterCombination == "ALL"
     assert [task["task_type"] for task in plan.tasks] == [
         "DISCOVERY_SUBSCRIPTION",
-        "CONTRACT_DETAILS_QUERY",
         "MARKET_STREAM",
         "HISTORY_QUERY",
         "NEWS_STREAM",
     ]
+    assert plan.estimatedCost["contractDetailQueriesPerCandidate"] == 0
     assert plan.tasks[0]["input"]["sourceKey"] == "TOP_PERC_GAIN"
     assert plan.tasks[0]["semantic_profile"] == {
         "primaryScanCode": True,
@@ -138,7 +138,7 @@ def test_v1_definition_compiles_primary_scan_and_native_filters_as_one_task() ->
     assert plan.featurePlan[0]["requiredLookbackSessions"] == 20
     assert plan.estimatedCost == {
         "discoverySubscriptions": 1,
-        "contractDetailQueriesPerCandidate": 1,
+        "contractDetailQueriesPerCandidate": 0,
         "marketStreamsPerCandidate": 1,
         "historyQueriesPerCandidate": 1,
         "newsQueriesPerCandidate": 1,

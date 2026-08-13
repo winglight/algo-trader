@@ -1576,6 +1576,37 @@ CREATE TABLE IF NOT EXISTS screeners_candidates (
         REFERENCES screeners_runs(run_id) ON DELETE CASCADE ON UPDATE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS screeners_symbol_field_cache (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    adapter_id VARCHAR(191) NOT NULL,
+    symbol_key VARCHAR(255) NOT NULL,
+    symbol_label VARCHAR(64) NOT NULL,
+    contract_json JSON NOT NULL,
+    fields_json JSON NOT NULL,
+    status VARCHAR(32) NOT NULL DEFAULT 'READY',
+    error_json JSON NULL,
+    fetched_at DATETIME NOT NULL,
+    expires_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_screeners_symbol_field_cache (adapter_id, symbol_key),
+    KEY idx_screeners_symbol_field_cache_expiry (expires_at)
+);
+
+-- UI-only candidate metadata. This table is deliberately separate from both
+-- Preview values and fields used for live Screener qualification.
+CREATE TABLE IF NOT EXISTS screeners_symbol_display_cache (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    adapter_id VARCHAR(191) NOT NULL,
+    symbol_key VARCHAR(255) NOT NULL,
+    symbol_label VARCHAR(64) NOT NULL,
+    fields_json JSON NOT NULL,
+    fetched_at DATETIME NOT NULL,
+    expires_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_screeners_symbol_display_cache (adapter_id, symbol_key),
+    KEY idx_screeners_symbol_display_cache_expiry (expires_at)
+);
+
 CREATE TABLE IF NOT EXISTS screeners_events (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     event_id VARCHAR(191) NOT NULL,
