@@ -409,60 +409,41 @@ class PreviewCoordinator:
     ) -> list[_Candidate]:
         await self._check_cancel(run_id)
         started = datetime.now(timezone.utc)
-        source_sets: list[dict[str, ScreenerSymbolRow]] = []
-        source_summaries: list[dict[str, Any]] = []
-        streams: list[AsyncIterator[ScreenerSnapshot]] = []
+        source = definition.discoverySources[0]
+        stream: AsyncIterator[ScreenerSnapshot] | None = None
         try:
-            for source in definition.discoverySources:
-                request = ScreenerDiscoveryRequest(
-                    source_key=source.catalogKey,
-                    instrument=source.instrument,
-                    location_code=source.locationCode,
-                    max_rows=min(source.maxRows, max_symbols),
-                    parameters=source.parameters,
-                )
-                stream = await self.broker_runner.stream_discovery(request)
-                streams.append(stream)
-                snapshot = await asyncio.wait_for(
-                    anext(stream), timeout=self.stage_timeout_seconds
-                )
-                rows = {_symbol_identity(row): row for row in snapshot.rows}
-                source_sets.append(rows)
-                source_summaries.append(
-                    {
-                        "sourceId": source.id,
-                        "catalogKey": source.catalogKey,
-                        "count": len(rows),
-                        "receivedAt": snapshot.received_at.isoformat(),
-                        "replace": snapshot.replace,
-                    }
-                )
+            request = ScreenerDiscoveryRequest(
+                source_key=source.catalogKey,
+                instrument=source.instrument,
+                location_code=source.locationCode,
+                max_rows=min(source.maxRows, max_symbols),
+                parameters=source.parameters,
+            )
+            stream = await self.broker_runner.stream_discovery(request)
+            snapshot = await asyncio.wait_for(
+                anext(stream), timeout=self.stage_timeout_seconds
+            )
+            rows = {_symbol_identity(row): row for row in snapshot.rows}
         finally:
-            for stream in streams:
+            if stream is not None:
                 close = getattr(stream, "aclose", None)
                 if close is not None:
                     with suppress(Exception):
                         await close()
-        identities = set(source_sets[0]) if source_sets else set()
-        for rows in source_sets[1:]:
-            identities.intersection_update(rows)
         selected = sorted(
-            identities,
-            key=lambda key: min(rows[key].rank for rows in source_sets if key in rows),
+            rows,
+            key=lambda key: rows[key].rank,
         )[:max_symbols]
         candidates: list[_Candidate] = []
         for identity in selected:
-            row = next(rows[identity] for rows in source_sets if identity in rows)
+            row = rows[identity]
             contract = _contract(row)
             discovery = {
-                "sources": [
-                    {
-                        "sourceId": definition.discoverySources[index].id,
-                        "rank": rows[identity].rank,
-                    }
-                    for index, rows in enumerate(source_sets)
-                    if identity in rows
-                ]
+                "primaryScan": {
+                    "sourceId": source.id,
+                    "catalogKey": source.catalogKey,
+                    "rank": row.rank,
+                }
             }
             candidate = _Candidate(
                 symbol_key=identity,
@@ -516,10 +497,16 @@ class PreviewCoordinator:
             run_id,
             stage=PreviewStage.DISCOVERY,
             started=started,
-            input_count=sum(len(rows) for rows in source_sets),
+            input_count=len(rows),
             candidates=candidates,
             symbols=symbols,
-            input_payload={"combination": "ALL", "sources": source_summaries},
+            input_payload={
+                "primaryScanCode": source.catalogKey,
+                "nativeFilterOptions": source.parameters,
+                "count": len(rows),
+                "receivedAt": snapshot.received_at.isoformat(),
+                "replace": snapshot.replace,
+            },
         )
         return candidates
 

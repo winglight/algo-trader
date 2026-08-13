@@ -15,7 +15,6 @@ def test_small_cap_hod_preset_is_unified_ib_definition_and_compiles() -> None:
     )
     catalog = {
         ("discovery_source", "TOP_PERC_GAIN"): {},
-        ("discovery_source", "HOT_BY_VOLUME"): {},
         ("native_field", "priceAbove"): {},
         ("native_field", "priceBelow"): {},
         ("native_field", "floatSharesBelow"): {},
@@ -30,16 +29,19 @@ def test_small_cap_hod_preset_is_unified_ib_definition_and_compiles() -> None:
 
     assert definition.combination == "ALL"
     assert definition.filterCombination == "ALL"
-    assert [source.catalogKey for source in definition.discoverySources] == [
-        "TOP_PERC_GAIN",
-        "HOT_BY_VOLUME",
-    ]
-    assert all(
-        source.parameters["floatSharesBelow"] == 20_000_000
-        for source in definition.discoverySources
-    )
+    assert [source.catalogKey for source in definition.discoverySources] == ["TOP_PERC_GAIN"]
+    assert definition.discoverySources[0].parameters["floatSharesBelow"] == 20_000_000
+    assert definition.discoverySources[0].parameterOperators == {
+        "priceAbove": "GTE",
+        "priceBelow": "LTE",
+        "floatSharesBelow": "LTE",
+    }
+    assert {item.fieldKey for item in definition.filters} == {
+        "relative_volume",
+        "has_news",
+    }
     assert definition.customFields[0].key == "relative_volume"
-    assert plan.estimatedCost["discoverySubscriptions"] == 2
+    assert plan.estimatedCost["discoverySubscriptions"] == 1
     assert {task["task_type"] for task in plan.tasks} >= {
         "DISCOVERY_SUBSCRIPTION",
         "MARKET_STREAM",

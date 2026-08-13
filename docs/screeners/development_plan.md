@@ -18,6 +18,7 @@
 8. Cloud 仓库的实际代码修改必须遵守其 `AGENTS.md`：在非 `main` 分支开发，人工确认后才能合并；本文档本身位于 `algo-trader`。
 9. V1 只实现 IB physical executor，但统一 Wizard/Preview/Results/Logs 不得包含 provider-specific 页面或按 Adapter 选组件。
 10. 一个 Definition 的 `adapterBinding` 创建后不可变；不实现转换、兼容性分析、自动映射或跨 Adapter clone。
+11. 一个 Definition 只允许一个 Primary Scan Code；其 IB native filter options 与 Scan Code 在一次请求中提交，custom condition 仅在返回候选后由 Screeners 后端执行。
 
 ## 2. 跨仓库改动范围
 
@@ -70,7 +71,7 @@
 | 2 | Broker SDK、IB Adapter 与 Runner 数据面 | scanner stream、capability、IB lifecycle、news/metadata | Screeners 无需 IB import |
 | 3 | Screeners service skeleton | env/log/db/registry/health | 独立服务约定通过 |
 | 4 | Capability + Catalog + compiler + preview | 统一 Wizard contract、IB mapping、逐步 Trace | V1 Definition 可完整 compile/preview |
-| 5 | Realtime runtime | session、intersection、enrichment、HOD | 连续 IB Paper 稳定运行 |
+| 5 | Realtime runtime | session、单 Primary Scan、enrichment、本地 custom filter、HOD | 连续 IB Paper 稳定运行 |
 | 6 | Notifications + deployment | browser/Telegram、manual/auto Paper | 幂等/风险门禁通过 |
 | 7 | Gateway + Admin/会员 | typed proxy、WS、三重 gate | 普通用户完全不可见/不可调用 |
 | 8 | Desktop/Mobile UI | 面板、Modal、Wizard、mobile summary | 无 polling、响应式验收 |
@@ -89,7 +90,7 @@
 - 调用 Broker Runner 现有 scanner parameters/data，保存脱敏 golden samples；
 - 验证 scanner stream 所需底层 adapter 能否提供增量/完整 snapshot；
 - 验证实际 subscription/row limit 和错误码，写入 adapter capability；
-- 验证 `TOP_PERC_GAIN`、`HOT_BY_VOLUME` 及 V1 native filter 精确 key；
+- 验证 `TOP_PERC_GAIN` 及 V1 native filter 精确 key/operator；
 - 验证 `float_shares` 精确来源，不接受 proxy；
 - 验证 news providers/permission/无权限错误；
 - 验证 extended/RTH historical bars 与 session volume；
@@ -335,8 +336,8 @@ Catalog 测试至少覆盖：相同 XML 不生成新版本、Scan Code/Field 不
 - CRUD + immutable revision + CAS；
 - Create 固化 adapter binding，PATCH/compile 拒绝修改、跨 Adapter Field 或跨 Adapter Catalog item；
 - 9-step schema；
-- all-source intersection、all-filter AND；
-- field source planning、native pushdown + runtime validation；
+- 单 Primary Scan Code schema 与 all-filter AND；
+- native scanner field planning，同一 scanner request 的 filter options 映射；
 - custom feature compile/DAG；
 - runtime task plan；
 - capability/cost/subscription preflight；
@@ -363,8 +364,8 @@ Catalog 测试至少覆盖：相同 XML 不生成新版本、Scan Code/Field 不
 ### 9.1 任务
 
 - session calendar/start/end/recovery；
-- 每个 Discovery Source stream handle/当前集合；
-- conId identity intersection；
+- Primary Scan stream handle/当前集合；
+- conId identity 与 snapshot replacement；
 - candidate TTL/lifecycle；
 - on-enter snapshot/history/news/float enrichment；
 - historical cache/single-flight/rate budget；
@@ -389,7 +390,7 @@ Catalog 测试至少覆盖：相同 XML 不生成新版本、Scan Code/Field 不
 ### 9.3 测试
 
 - session open/close/DST/holiday fixture；
-- multi-scan membership churn + TTL；
+- primary-scan membership churn + TTL；
 - PENDING 不变 FAIL；
 - field update requalification；
 - HOD seed 防假事件；
@@ -637,7 +638,7 @@ auto deployment 应最后单独开启。
 ### 14.1 Unit
 
 - schemas/settings/catalog parser/search；
-- compiler/AND/intersection/field pushdown；
+- compiler/AND/single-primary/native-filter-options；
 - formula dependency/RVOL；
 - lifecycle/TTL/HOD；
 - trace redaction/retention；
@@ -705,7 +706,7 @@ auto deployment 应最后单独开启。
 - 一个 Screener 永久绑定一个 Adapter，不能混用、转换或跨 Adapter clone；
 - IB Adapter 长期 scanner iterator、完整 snapshot、cancel-once、错误归一化和 capability contract 通过；
 - Catalog 每日从同源 XML 原子更新 Scan Code/Native Field，失败保留上一版本，3-char search、key/name/description/Hint 可用；
-- 多 Scan 固定 intersection；Filters 固定 AND；
+- 单 Primary Scan Code；IB native filters 与 scan code 一次提交；custom filters 在 Screeners 后端执行且固定 AND；
 - Custom Field 复用共享 engine，RVOL parity 通过；
 - 每个 Stage Preview/Trace 完整，7 天清理有效；
 - V1 preset 可编辑并持续运行，正确产生 HOD event；

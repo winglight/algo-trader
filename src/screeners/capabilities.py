@@ -156,10 +156,10 @@ def project_screener_capability(
                 "supported": discovery_available and is_v1_provider,
                 "available": discovery_available,
                 "catalogKind": "discovery_source",
-                "multiple": True,
+                "multiple": False,
                 "combination": ["ALL"],
                 "executionModes": discovery_modes,
-                "maxSources": max_sources,
+                "maxSources": 1 if discovery_available else 0,
                 "defaultIntervalSeconds": _optional_int(
                     native_screener.get("defaultIntervalSeconds")
                 ),

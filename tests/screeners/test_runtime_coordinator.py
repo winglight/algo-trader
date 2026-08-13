@@ -117,6 +117,7 @@ class MemoryRedis:
 class FakeRuntimeBroker:
     def __init__(self) -> None:
         self.discovery_calls: dict[str, int] = {}
+        self.discovery_requests: list[Any] = []
         self.discovery_failure_once: set[str] = set()
         self.closed_streams = 0
         self.adapter_id = "ibkr_paper"
@@ -129,6 +130,7 @@ class FakeRuntimeBroker:
         }
 
     async def stream_discovery(self, request):
+        self.discovery_requests.append(request)
         source = request.source_key
         self.discovery_calls[source] = self.discovery_calls.get(source, 0) + 1
         call = self.discovery_calls[source]
@@ -278,12 +280,28 @@ async def test_runtime_runs_full_pipeline_emits_hod_and_closes_streams() -> None
     assert repository.candidates["conid:101"]["fields"]["sector"] == "Technology"
     assert repository.candidates["conid:101"]["fields"]["industry"] == "Computers"
     assert repository.events[0]["payload"]["fields"]["subIndustry"] == "Software"
+    assert len(broker.discovery_requests) == 1
+    assert broker.discovery_requests[0].source_key == "TOP_PERC_GAIN"
+    assert broker.discovery_requests[0].parameters == {
+        "priceAbove": 2,
+        "priceBelow": 20,
+    }
     assert {trace["stage_key"] for trace in repository.traces} >= {
         "DISCOVERY",
         "FIELDS",
         "FILTERS",
         "DETECT",
         "EVENT",
+    }
+    discovery_trace = next(
+        trace
+        for trace in repository.traces
+        if trace["stage_key"] == "DISCOVERY" and trace["status"] == "PASS"
+    )
+    assert discovery_trace["input_payload"]["primaryScanCode"] == "TOP_PERC_GAIN"
+    assert discovery_trace["input_payload"]["nativeFilterOptions"] == {
+        "priceAbove": 2,
+        "priceBelow": 20,
     }
     assert any(channel.endswith(":events") for channel, _message in redis.events)
 

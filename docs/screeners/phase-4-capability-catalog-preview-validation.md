@@ -3,6 +3,11 @@
 状态：**IMPLEMENTED / AUTOMATED + DATABASE VERIFIED / LIVE EXIT GATE BLOCKED**
 更新时间：2026-08-11
 
+> 历史说明：本报告记录 Phase 4 当时的双 Scan 交集验证证据。当前
+> `screener.definition.v1` 已收紧为单个 Primary Scan Code；原生 Scanner Field
+> 作为 `filter_options` 与 Scan Code 一次提交，custom condition 在返回后由
+> Screeners 后端执行。当前契约与验收以 `detailed_design.md` 为准。
+
 Phase 4 当前不提交。原因不是自动化或数据库失败，而是完整 IB Fields Preview 必须取得
 实时数值行情；Phase 2 的严格只读复验仍收到 IB 原生 `10197`。
 

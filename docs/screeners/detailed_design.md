@@ -20,8 +20,8 @@
 ```text
 Definition Wizard
   -> compile + preflight
-  -> IB scanner subscriptions through Broker Runner
-  -> intersection
+  -> one IB Primary Scan Code + native filter_options through Broker Runner
+  -> ranked candidate snapshot
   -> enrich / calculate / filter
   -> watch set
   -> HOD event
@@ -105,7 +105,7 @@ V2 只在独立设计文档中定义 Alpaca Basic 和付费能力升级后的行
 前端和持久化层只使用 Logical Definition：
 
 ```text
-Basics -> Discovery Sources -> Fields -> Custom Fields
+Basics -> Primary Scan Code + Native Filters -> Custom Fields
        -> Filters -> Event Detector -> Runtime -> Actions
 ```
 
@@ -166,7 +166,7 @@ DISCOVERED
   -> EXPIRED
 ```
 
-`PENDING` 与 `ERROR` 不能当作 `FAIL`：字段尚未准备好时状态保持 `ENRICHING`；只有所有必需字段 READY 后才执行最终资格判断。Symbol 从某次 Discovery Source snapshot 消失后进入 `MISSING_FROM_DISCOVERY`，达到 `candidateTtlSeconds` 后再退出，防止集合抖动。
+`PENDING` 与 `ERROR` 不能当作 `FAIL`：字段尚未准备好时状态保持 `ENRICHING`；只有所有必需字段 READY 后才执行最终资格判断。Symbol 从 Primary Scan snapshot 消失后进入 `MISSING_FROM_DISCOVERY`，达到 `candidateTtlSeconds` 后再退出，防止集合抖动。
 
 ## 3. 总体架构
 
@@ -240,10 +240,10 @@ Broker manifest 的原始能力由 Screeners 转换为统一的 `ScreenerCapabil
     "discovery": {
       "supported": true,
       "catalogKind": "discovery_source",
-      "multiple": true,
+      "multiple": false,
       "combination": ["ALL"],
       "executionModes": ["SUBSCRIPTION"],
-      "maxSources": 10
+      "maxSources": 1
     },
     "fields": {"supported": true, "catalog": true},
     "customFields": {"supported": true, "expressionVersion": "formula_feature_expression.v1"},
@@ -492,15 +492,13 @@ adapters/packages/ibkr-paper/src/algo_trader_broker_adapter_ibkr_paper/
 | IB Adapter client | 调用 `reqScannerParameters`、创建/取消 `reqScannerSubscription`、监听更新、IB 类型转换、IB 错误归一化 |
 | IB Adapter facade | 实现 Broker SDK contract、声明精确 capability、连接状态和 iterator lifecycle |
 | Broker Runner | 暴露 REST、拥有 stream task、生成公共 envelope/sequence、发布 Redis、重试和 owner 回收 |
-| Screeners | 定时同步 Catalog、编译多个 Scan、计算交集和业务 Pipeline；不导入 adapter 包 |
+| Screeners | 定时同步 Catalog、编译一个 Primary Scan Code、区分 native filter 与本地 custom condition 并执行业务 Pipeline；不导入 adapter 包 |
 
 Broker SDK/Adapter 增加 vendor-neutral contract：
 
 ```python
 async def stream_scanner_data(
-    payload: Mapping[str, Any],
-    *,
-    tag_filters: Iterable[Mapping[str, Any]] | None = None,
+    request: ScreenerDiscoveryRequest,
 ) -> AsyncIterator[ScannerSnapshot]: ...
 ```
 
@@ -573,7 +571,11 @@ DELETE /broker/streams/{stream_id}
     "locationCode": "STK.US.MAJOR",
     "scanCode": "TOP_PERC_GAIN",
     "numberOfRows": 50,
-    "filters": [{"tag": "priceAbove", "value": "2"}]
+    "filters": [
+      {"tag": "priceAbove", "value": "2"},
+      {"tag": "priceBelow", "value": "20"},
+      {"tag": "floatSharesBelow", "value": "20000000"}
+    ]
   },
   "owner": {
     "service": "screeners",
@@ -615,16 +617,16 @@ Redis envelope 沿用 BrokerStreamManager 的 sequence/target/adapter 信息，p
 }
 ```
 
-`replace=true` 表示这是该 native scan 当前完整 Top-N 集合，Screeners 应按 snapshot 替换对应 Discovery Source membership，再计算所有 active Source 的交集。sequence gap、active broker change、stream error 必须使 runtime 进入 `DEGRADED` 并重建全部 scanner streams；active broker change 不修改 Definition binding，也不能在旧 stream 上继续运行。
+`replace=true` 表示这是 Primary Scan 当前完整 Top-N 集合。`scanCode` 与全部 IB 原生 `filter_options` 必须由 Adapter 在同一次 `reqScannerSubscription` 调用中提交；不能先取 Top-N 再在 Screeners 中补做原生条件，否则会丢失本应进入排名的候选。sequence gap、active broker change、stream error 必须使 runtime 进入 `DEGRADED` 并重建该 scanner stream；active broker change 不修改 Definition binding，也不能在旧 stream 上继续运行。
 
 ### 5.5 一次性 Preview
 
 Discovery Preview 可以调用现有 `POST /broker/scanner/data`，但 Screeners 仍负责：
 
-- 并行执行各 scan；
-- 每个 scan 完成/超时后取消临时 subscription；
-- 按 Symbol/contract identity 做交集；
-- 保存每个 scan 的 count、rank、样例、错误；
+- 以一个 Primary Scan Code 和全部 native filter options 创建一次请求；
+- 收到第一个完整 snapshot、超时或失败后取消临时 subscription；
+- snapshot 返回后再执行 custom field 计算与本地 custom condition 筛选；
+- 保存 scan count、rank、样例、原生输入、本地条件结果和错误；
 - `dryRun=true`、`actionsEnabled=false`。
 
 ### 5.6 Snapshot、历史数据、新闻和基础信息
@@ -806,29 +808,30 @@ GET /screeners/catalog/items?kind=discovery_source&q=perc&instrument=STK&locatio
 - 只有检查实际失败时显示对应 Adapter notice；
 - 非 IB adapter 的 V1 页面文案为 “Screeners V1 is available only with Interactive Brokers”，Select/Next disabled。
 
-本页合并 Discovery Source、Adapter Scanner 参数、canonical Field 和普通 Filter：
+本页合并 Primary Scan Code、Adapter Scanner 参数、canonical Field 和普通 Filter：
 
-- Scanner Code 和 Field 均通过 Add 按钮打开弹窗添加，不默认常驻空输入框；
+- Primary Scan Code 通过 Set 按钮打开弹窗选择，不默认常驻空输入框；一个 Definition 只能有一个，删除当前值后才能再次 Set；
+- Field 通过 Add 按钮打开弹窗添加，不默认常驻空输入框；
 - 弹窗中的大型 Catalog 使用至少输入 3 个字符后搜索的 Combobox，并显示 key、name、description hint；
 - Field 条目必须同时设置 operator 和 threshold/value，不能只选择字段名；
 - 常见 Field 按 Descriptive/Fundamental/Technical/News/ETF/All 等 capability-driven 分类展示快捷入口，但最终仍保存统一 FieldDefinition；
-- 可增加、编辑、删除、禁用、排序 Capability 允许数量的 Source/Condition；
-- Combobox 查询当前 `adapterBinding.provider + kind=discovery_source`，每个 Source 用 Catalog parameter schema 渲染；
+- Primary Scan Code 可删除或重新设置；Condition 可增加、编辑、删除、禁用和排序；
+- Combobox 查询当前 `adapterBinding.provider + kind=discovery_source`，Primary Scan Code 使用 Catalog parameter schema 渲染；
 - V1 IB Catalog 中 Source 的 native kind 是 Scan Code；前端不调用或显示 `reqScannerSubscription`；
-- 所有 enabled Source 和 Condition 固定 AND；UI 不出现 OR/Union 控件；
-- 运行前检查 adapter subscription limit；
-- IB Hint 明示每个 native scan 只返回有限 Top-N，交集不是全市场数学全集交集；其他 Adapter 将由各自 semantic notice 提供不同提示。
+- 所有 Condition 固定 AND；UI 不出现 OR/Union 控件；
+- IB native field key 与 operator 必须匹配，例如 `priceAbove` 只允许 `>=`、`priceBelow` 只允许 `<=`；
+- 编译结果把 Primary Scan Code 和 native field values 放进同一个 discovery task，运行前检查 adapter subscription limit；
+- 只有 custom/computed condition 在 IB snapshot 返回后由 Screeners 后端继续筛选，前端不参与筛选；其他 Adapter 将由各自 semantic notice 提供不同提示。
 
 Preview 示例：
 
 ```text
-TOP_PERC_GAIN       50
-HOT_BY_VOLUME       50
-Intersection        11
+TOP_PERC_GAIN + native filter_options       50
+After custom/local conditions               11
 
-Symbol  Scan 1 Rank  Scan 2 Rank  Candidate
-ABCD       4            7             yes
-WXYZ       2            -             no
+Symbol  Primary Rank  Native Match  Custom Match  Candidate
+ABCD         4             yes           yes          yes
+WXYZ         9             yes           no           no
 ```
 
 FieldDefinition 是 canonical field，不等于任何 Adapter 的 native filter/property。字段搜索强制限定当前不可变 Adapter Binding；不可选择的字段可以显示 disabled + reason，但不能保存。字段类型：
@@ -845,15 +848,19 @@ COMPUTED
 STATEFUL
 ```
 
-Compiler 对逻辑条件做 native pushdown 时，必须同时保留 runtime validation：
+Compiler 必须明确区分 native scanner condition 与 local condition：
 
 ```text
-logical price between 2 and 20
-  -> V1 physical plan may use IB priceAbove/priceBelow pushdown
-  -> realtime price validation
+IB price >= 2 and price <= 20
+  -> priceAbove/priceBelow are submitted with TOP_PERC_GAIN
+  -> not repeated as a Screeners local condition
+
+relative_volume >= 5
+  -> calculate relative_volume after the IB snapshot
+  -> evaluate locally in the Screeners backend
 ```
 
-pushdown 只优化数据量，不改变逻辑语义。每个 Field Hint 显示 canonical name、当前 Adapter source、execution mode、coverage、entitlement 和 staleness；同名 `volume/HOD/RVOL` 在不同 Feed 下必须显示不同 semantic profile。
+每个 Field Hint 显示 canonical name、当前 Adapter source、execution mode、coverage、entitlement 和 staleness；同名 `volume/HOD/RVOL` 在不同 Feed 下必须显示不同 semantic profile。
 
 ### 7.3 Custom Fields
 
@@ -1000,14 +1007,14 @@ universe:
   session: EXTENDED_AND_RTH
   timezone: America/New_York
 discovery:
-  combine: all
-  sources:
-    - key: TOP_PERC_GAIN
-      nativeKind: ib_scan_code
-      enabled: true
-    - key: HOT_BY_VOLUME
-      nativeKind: ib_scan_code
-      enabled: true
+  primaryScanCode:
+    key: TOP_PERC_GAIN
+    nativeKind: ib_scan_code
+    enabled: true
+  nativeFilterOptions:
+    priceAbove: 2
+    priceBelow: 20
+    floatSharesBelow: 20000000
 fields:
   - last
   - previous_close
@@ -1022,9 +1029,6 @@ customFields:
 filters:
   combine: all
   items:
-    - field: last
-      operator: between
-      value: [2, 20]
     - field: change_pct
       operator: gte
       value: 10
@@ -1082,7 +1086,7 @@ actions:
 
 ### 9.2 Identity
 
-不要只用 ticker 做全局 identity。`symbol_key` 至少由 adapter target + conId/instrumentId + local symbol 组成；展示 Symbol 仅是 label。交集优先用 IB conId，相同 Symbol 但不同合约/交易所不能误合并。
+不要只用 ticker 做全局 identity。`symbol_key` 至少由 adapter target + conId/instrumentId + local symbol 组成；展示 Symbol 仅是 label。IB snapshot 优先用 conId，相同 Symbol 但不同合约/交易所不能误合并。
 
 ### 9.3 Definition revision 和并发
 
@@ -1487,7 +1491,7 @@ screeners.retention.completed/failed
 指标：
 
 - active definitions/scanner streams/price streams；
-- discovery input/intersection/qualified/watching counts；
+- primary discovery input/native-filtered/custom-filtered/qualified/watching counts；
 - per-stage latency/error/pending；
 - historical/news/metadata request latency and cache hit；
 - stream sequence gap/reconnect；
@@ -1515,10 +1519,10 @@ screeners.retention.completed/failed
 2. 平台管理员在 private feature enabled 环境看到面板；public 环境即使管理员也不发请求。
 3. Create/Editor 对所有 Adapter 使用相同四步组件树；active Sim/Alpaca/ProjectX/CCXT 在 V1 显示 profile-driven unsupported reason，Start 409，无 fallback。
 4. active IB 时每日从同一份 Scanner Parameters 原子更新 Scan Code/Native Field，3-char search、key/name/description/Hint 正确；失败保留上一版本且不跨版本混用。
-5. 两个以上 Discovery Source 只取交集；V1 IB native Scan Code 能正确映射；单 Source 正常；超 adapter limit 阻断。
+5. Definition 拒绝两个以上 Scan Code；V1 IB Primary Scan Code 与全部 native filter options 在一次 scanner request 中正确映射；operator 与 native key 不匹配时编译阻断。
 6. Preview 各 Stage 显示 count、Top 10、逐 Symbol PASS/FAIL/PENDING/ERROR 和输入输出。
 7. Screeners 源码无 IB/vendor import/env，数据只来自 Runner REST/Redis。
-8. RVOL 与共享 Workflow Feature Engine 同输入结果一致；缺历史不补零。
+8. RVOL 与共享 Workflow Feature Engine 同输入结果一致，并只在 IB snapshot 返回后由 Screeners 后端筛选；缺历史不补零。
 9. HOD 使用 session history seed，不在入 Watch Set 时产生假事件；cooldown/repeat 正确。
 10. 浏览器通知默认发送；Telegram 只有全局配置+动作开启才发送，Screeners 不含 secret。
 11. 手动 fixed-Symbol Deployment 幂等创建；`SCREENER_ONE_SHOT` 当前仅有设计，不计入 V1 已实现验收。

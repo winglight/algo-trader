@@ -78,10 +78,10 @@ V2 仍返回共享 `ScreenerCapabilityProfile`：
     "discovery": {
       "supported": true,
       "catalogKind": "discovery_source",
-      "multiple": true,
+      "multiple": false,
       "combination": ["ALL"],
       "executionModes": ["INTERVAL"],
-      "maxSources": 4
+      "maxSources": 1
     },
     "fields": {"supported": true, "catalog": true},
     "customFields": {"supported": true, "expressionVersion": "formula_feature_expression.v1"},
@@ -141,7 +141,7 @@ REST Budget      observed / 200 per minute owner-wide
 
 页面必须说明 IEX 是单一交易所，实时 Price/Volume/HOD/RVOL 可能显著不同于全美 consolidated SIP。Basic 不显示一个无法选择的 IEX/SIP Feed switch。
 
-### 4.2 Discovery Sources
+### 4.2 Primary Discovery Source
 
 共享 `kind=discovery_source` Catalog 映射：
 
@@ -152,7 +152,9 @@ REST Budget      observed / 200 per minute owner-wide
 | `MOST_ACTIVE_VOLUME` | most-actives `by=volume` | Top 1–100 |
 | `MOST_ACTIVE_TRADES` | most-actives `by=trades` | Top 1–100 |
 
-页面仍然固定 `All sources must match (AND)`。它必须提示 Movers 与 Most Active 的交集可能漏掉只进入一个 Top-N 榜单的股票，不能把两个 REST 榜单描述成与 IB Scan Code 等价。
+页面仍然只允许设置一个 Primary Discovery Source。Alpaca 的 Movers 或 Most Active
+只是可选的来源类型，不能在同一 Definition 中组合，也不能描述成与 IB Scan Code
+等价。
 
 当 Runtime 包含 04:00–09:30 ET 且选择 stock Movers 时，显示 blocking notice：开盘前是上一交易日 movers，不适合当前盘前 gainers discovery。用户必须删除该 Source 或把 session 调整到正常开盘后；不能只点“忽略”。
 
@@ -220,8 +222,7 @@ Alpaca 不模拟 IB subscription。Compiler 输出：
 
 ```text
 DISCOVERY_REST_REFRESH (Movers / Most Active)
-  -> normalized full source snapshots
-  -> source intersection
+  -> one normalized Primary Source snapshot
   -> SNAPSHOT_BATCH / HISTORY_QUERY
   -> MARKET_STREAM for bounded Watch Set
   -> shared Feature Engine

@@ -26,7 +26,7 @@
 5. Logical Definition 与 Physical Execution Plan 分离。相同逻辑 Stage 可由 IB subscription、未来 Alpaca REST/WebSocket 或其他机制执行，但统一输出 Task/Input/Output/Status/Error。
 6. V1 仅实现 IB。Alpaca、Sim、ProjectX、CCXT 在 V1 不能运行 Screener，但 V1 前端和 contract 必须已经是 Adapter-neutral；不能出现 `IBScreenerForm` 或 IB 专用 Wizard schema。
 7. V2 设计支持 Alpaca Basic：实时字段为 IEX 语义、WebSocket 和 REST 受免费计划限制、Discovery 使用有限 Screener REST 能力；它不是 IB Small Cap HOD 的免费等价替代品。付费计划通过同一 Alpaca Capability Profile 解锁，不增加第二套页面。
-8. 多个 Discovery Source 和所有 Filter 固定取交集（AND），不提供 OR/UNION。大型目录统一使用输入至少 3 个字符后搜索的 Combobox。
+8. 每个 Screener 只设置一个 `Primary Scan Code`。IB 原生 Scanner Field 条件作为 `filter_options` 与该 Scan Code 在一次 scanner request 中提交；自定义字段条件在返回候选后由 Screeners 后端继续执行本地 AND 筛选。大型目录统一使用输入至少 3 个字符后搜索的 Combobox。
 9. 自定义 Field 复用 Workflow Feature/Formula Engine；每个依赖必须由当前 Screener 的唯一 Adapter 提供，不允许另一个 Adapter 补字段。
 10. 创建向导中每个已有可执行条件的筛选 Stage 都可无保存 Preview，并保存输入、输出、逐 Symbol 判断和错误 Trace；业务 Trace 与服务日志保留 7 天。详情 Actions 不属于 Preview。
 11. 筛选结果是 Symbol/Event，不是交易 Signal。Deployment 仍经过 Strategy SPEC、幂等、Paper-only 和风险门禁。
@@ -40,11 +40,14 @@
 `Small Cap - High of Day Momentum` 作为可编辑 preset 提供，默认业务意图如下：
 
 ```text
-IB discovery sources (all must match)
-  -> candidate intersection
-  -> price 2–20 USD
-  -> change >= 10%
-  -> float shares < 20M
+IB Primary Scan Code: TOP_PERC_GAIN
+  + native filter_options in the same request
+      price >= 2 USD
+      price <= 20 USD
+      float shares <= 20M
+  -> IB ranked candidates
+  -> backend custom/local conditions
+      change >= 10%
   -> relative volume >= 5
   -> has recent news = true
   -> watch set

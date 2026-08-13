@@ -40,10 +40,10 @@ def test_ib_manifest_projects_to_one_adapter_neutral_profile() -> None:
         "supported": True,
         "available": True,
         "catalogKind": "discovery_source",
-        "multiple": True,
+        "multiple": False,
         "combination": ["ALL"],
         "executionModes": ["SUBSCRIPTION"],
-        "maxSources": 10,
+        "maxSources": 1,
         "defaultIntervalSeconds": None,
     }
     assert profile.limits["rowsPerSource"]["value"] == 50
@@ -87,7 +87,8 @@ def test_parser_normalizes_scan_codes_and_fields_from_one_source_version() -> No
     assert discovery["TOP_PERC_GAIN"].compatibility["nativeKind"] == "ib_scan_code"
     fields = {item.key: item for item in first.items_for("native_field")}
     assert fields["priceAbove"].value_type == "number"
-    assert "GTE" in fields["priceAbove"].operators
+    assert fields["priceAbove"].operators == ("GTE",)
+    assert fields["priceBelow"].operators == ("LTE",)
 
 
 @pytest.mark.parametrize(
