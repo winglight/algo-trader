@@ -789,8 +789,11 @@ GET /screeners/catalog/items?kind=discovery_source&q=perc&instrument=STK&locatio
 1. Basics & Screening Conditions
 2. Custom Fields
 3. Event Detector
-4. Review & Save
 ```
+
+Create 模式使用底部 Previous/Next，并在最后一步保存。Edit 模式直接通过左侧步骤
+导航，不显示底部 Previous/Next/Save；Configuration 标签页激活时，弹窗右上角显示
+唯一 Save 按钮。
 
 只要当前步骤已有可执行条件就显示 Preview；没有条件且没有执行过时不显示空预览区域。Preview 使用当前内存中的 draft definition，不要求先保存 Screener。它是异步 dry run：创建后立即返回 `202 + previewId`，进度经 WebSocket 推送；完成后页面按用户当前可见区域执行一次详情 GET，不轮询，也不执行 Actions。
 
@@ -1360,7 +1363,7 @@ Overview | Results | Pipeline | Logs | Configuration | Actions
 - Results：Qualified/Watching/Events，分页；
 - Pipeline：各 Stage count 和 Preview/运行结果；
 - Logs：7 天 run/stage/symbol trace，按需加载；
-- Configuration：4-step Wizard；
+- Configuration：3-step 配置表单；编辑保存按钮位于弹窗右上角；
 - Actions：通知与 deployment 历史/重试。
 
 关闭方式必须与系统 Modal 一致：右上角 X、顶层 backdrop、Escape 都走同一 `onRequestClose`。Wizard 有未保存修改时，这三个入口统一打开 “Discard changes?” 顶层确认；不能 backdrop 直接丢弃。关闭时取消 draft search/preview 请求并 unsubscribe detail topics，不停止正在后台运行的正式 Screener。
@@ -1369,6 +1372,8 @@ Overview | Results | Pipeline | Logs | Configuration | Actions
 
 - 左侧 step navigation、中央表单、右侧/底部 Preview；
 - Create 使用统一 Adapter cards；编辑时 binding 锁定，但不在每一步重复显示 Adapter banner；
+- Create 保留 Previous/Next 流程；Edit 不显示向导 Next，用户可直接切换步骤并点击弹窗右上角 Save；
+- 保存旧 revision 时只用其 `adapterBinding` 做不可变校验，允许一次保存把旧多 Scan 数据归一为单 Primary Scan；
 - 每一步从 Capability Profile 读取 controls、limits、coverage 和真实 WARNING/BLOCKING notices；
 - `DynamicParameterForm` 只渲染 allowlist schema，不接受 provider component；
 - Desktop Preview 可并排，窄屏改为折叠 section；
