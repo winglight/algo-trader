@@ -12,7 +12,7 @@ from algo_trader_broker_sdk.dto import (
     ScreenerSymbolRow,
 )
 from src.screeners.compiler import CompiledScreenerPlan, ScreenerDefinition
-from src.screeners.preview import PreviewCoordinator, PreviewRequest
+from src.screeners.preview import PreviewCoordinator, PreviewRequest, TransientPreviewRepository
 
 from .test_compiler import _definition
 
@@ -190,9 +190,43 @@ async def test_preview_runs_intersection_fields_formula_and_filters_without_acti
     assert stages["CUSTOM_FIELDS"]["output_payload"]["top10"][0]["sector"] == "Technology"
     assert stages["FILTERS"]["output_count"] == 1
     assert stages["FILTERS"]["output_payload"]["top10"][0]["sector"] == "Technology"
+    evaluated = stages["FILTERS"]["output_payload"]["evaluated"][0]
+    assert evaluated["symbol"] == "TEST"
+    assert evaluated["status"] == "PASS"
+    assert evaluated["price"] == 10.0
+    assert stages["FILTERS"]["output_payload"]["evaluatedCount"] == 1
     assert stages["FILTERS"]["output_payload"]["actionsDisabled"] is True
     assert any("screener.preview.completed" in event["message"] for event in redis.events)
     await coordinator.stop()
+
+
+@pytest.mark.asyncio
+async def test_transient_preview_remains_queryable_after_completion() -> None:
+    repository = TransientPreviewRepository()
+    run = await repository.create_preview_run("draft", revision=1, through_stage="FILTERS")
+    run_id = str(run["run_id"])
+    await repository.begin_preview_run(run_id)
+    await repository.save_preview_stage(
+        run_id,
+        stage_key="FILTERS",
+        logical_order=4,
+        status="COMPLETED",
+        input_count=1,
+        output_count=0,
+        input_payload={"filters": []},
+        output_payload={"count": 0, "evaluatedCount": 1, "top10": []},
+        error_payload=None,
+        started_at=datetime.now(timezone.utc),
+        finished_at=datetime.now(timezone.utc),
+        symbols=[{"symbolKey": "TEST", "status": "REJECTED"}],
+    )
+    await repository.finish_preview_run(run_id, status="COMPLETED", counts={})
+
+    snapshot = await repository.get_preview_run(run_id)
+    symbols = await repository.preview_stage_symbols(run_id, "FILTERS", offset=0, limit=10)
+    assert snapshot["status"] == "COMPLETED"
+    assert snapshot["stages"][0]["output"]["evaluatedCount"] == 1
+    assert symbols["items"][0]["status"] == "REJECTED"
 
 
 @pytest.mark.asyncio

@@ -522,6 +522,27 @@ class ScreenersRepository(BaseRepository):
             merged[identity] = _override_as_catalog_item(override)
         return [merged[key] for key in sorted(merged)][:limit]
 
+    async def browse_catalog_items(
+        self, *, provider: str, kind: str, limit: int = 1000
+    ) -> list[dict[str, Any]]:
+        if limit < 1 or limit > 1000:
+            raise ValueError("screener_catalog_browse_limit_invalid")
+        rows = await self.fetch_all(
+            """
+            SELECT item.kind, item.item_key, item.name, item.description,
+                   item.value_type, item.operators_json, item.enum_values_json,
+                   item.compatibility_json, version.version
+            FROM screeners_catalog_items item
+            INNER JOIN screeners_catalog_versions version ON version.id = item.version_id
+            WHERE version.provider = ? AND version.status = 'ACTIVE'
+              AND item.kind = ?
+            ORDER BY item.name, item.item_key
+            LIMIT ?
+            """,
+            (provider, kind, limit),
+        )
+        return [_catalog_item_payload(row) for row in rows]
+
     async def active_catalog_items(
         self, provider: str
     ) -> tuple[str, dict[tuple[str, str], dict[str, Any]]]:

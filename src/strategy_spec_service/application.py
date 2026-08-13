@@ -548,6 +548,7 @@ def create_app(
                 name="strategy-spec-resume-pending-llm-evaluations",
             )
         if repository is not None:
+            app.state.strategy_spec_service.start_one_shot_candidate_consumer()
             async def _warm_package_list_cache() -> None:
                 try:
                     await app.state.strategy_spec_service.list_packages()

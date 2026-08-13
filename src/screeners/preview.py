@@ -110,6 +110,41 @@ class TransientPreviewRepository:
     async def fail_interrupted_previews(self) -> int:
         return 0
 
+    async def get_preview_run(self, run_id: str) -> dict[str, Any]:
+        if run_id not in self.runs:
+            raise KeyError("screener_preview_not_found")
+        payload = dict(self.runs[run_id])
+        payload["stages"] = [
+            {
+                "stage_key": stage_key,
+                "status": stage["status"],
+                "input_count": stage["input_count"],
+                "output_count": stage["output_count"],
+                "input": stage["input_payload"],
+                "output": stage["output_payload"],
+                "error": stage.get("error_payload") or {},
+            }
+            for stage_key, stage in sorted(
+                self.stages.get(run_id, {}).items(),
+                key=lambda item: int(item[1]["logical_order"]),
+            )
+        ]
+        return payload
+
+    async def preview_stage_symbols(
+        self, run_id: str, stage_key: str, *, offset: int, limit: int
+    ) -> dict[str, Any]:
+        stage = self.stages.get(run_id, {}).get(stage_key)
+        if stage is None:
+            raise KeyError("screener_preview_stage_not_found")
+        rows = list(stage.get("symbols") or [])
+        return {
+            "items": rows[offset : offset + limit],
+            "offset": offset,
+            "limit": limit,
+            "total": len(rows),
+        }
+
 class PreviewRedis(Protocol):
     async def publish(self, channel: str, message: str) -> Any: ...
 
@@ -712,7 +747,22 @@ class PreviewCoordinator:
             {"symbolKey": item.symbol_key, "symbol": item.symbol, **item.fields}
             for item in candidates[:10]
         ]
-        output = {"count": len(candidates), "top10": top, "actionsDisabled": True}
+        evaluated = [
+            {
+                "symbolKey": symbol["symbolKey"],
+                "status": symbol["status"],
+                **(symbol.get("input", {}).get("fields") or {}),
+                **(symbol.get("output") or {}),
+            }
+            for symbol in symbols[:10]
+        ]
+        output = {
+            "count": len(candidates),
+            "evaluatedCount": len(symbols),
+            "top10": top,
+            "evaluated": evaluated,
+            "actionsDisabled": True,
+        }
         await self.repository.save_preview_stage(
             run_id,
             stage_key=stage.value,

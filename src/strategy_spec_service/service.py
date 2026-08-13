@@ -102,6 +102,7 @@ from .schemas import (
     StrategySpecCloudWorkflowSummary,
     StrategySpecCreateFromSpecRequest,
     StrategySpecDeploymentCreateRequest,
+    StrategySpecOneShotCandidateEvent,
     StrategySpecScreenerDeploymentRequest,
     StrategySpecScreenerDeploymentResponse,
     StrategySpecDeploymentListItem,
@@ -267,6 +268,8 @@ class StrategySpecService:
         self._deployment_run_locks: dict[int, asyncio.Lock] = {}
         self._deployment_last_bar_wakeup_keys: dict[int, set[tuple[str, str, str]]] = {}
         self._deployment_unprocessed_live_push_recovery_at: dict[int, datetime] = {}
+        self._one_shot_candidate_task: asyncio.Task[None] | None = None
+        self._one_shot_monitor_tasks: dict[int, asyncio.Task[None]] = {}
         self._runtime_contract_identity_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self._runtime_contract_identity_ttl_seconds = _RUNTIME_CONTRACT_IDENTITY_TTL_SECONDS
         self._subscription_recovery_tasks: dict[int, asyncio.Task[None]] = {}
@@ -279,6 +282,51 @@ class StrategySpecService:
         self._package_list_cache_lock = asyncio.Lock()
         self._task_lock = asyncio.Lock()
         self._screener_deployment_lock = asyncio.Lock()
+
+    def start_one_shot_candidate_consumer(self) -> None:
+        if self._redis_manager is None:
+            return
+        if self._one_shot_candidate_task is None or self._one_shot_candidate_task.done():
+            self._one_shot_candidate_task = asyncio.create_task(
+                self._run_one_shot_candidate_consumer(),
+                name="strategy-spec-one-shot-candidates",
+            )
+
+    async def stop_one_shot_candidate_consumer(self) -> None:
+        task = self._one_shot_candidate_task
+        self._one_shot_candidate_task = None
+        if task is None:
+            return
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    async def _run_one_shot_candidate_consumer(self) -> None:
+        assert self._redis_manager is not None
+        channel = PubSubChannel(self._redis_manager, heartbeat_interval=0.0)
+        while True:
+            listener = None
+            try:
+                listener = await channel.listen("screeners:one-shot:candidates")
+                async for raw in listener:
+                    payload: Any = raw
+                    if isinstance(payload, (bytes, bytearray)):
+                        payload = payload.decode("utf-8")
+                    if isinstance(payload, str):
+                        payload = json.loads(payload)
+                    if not isinstance(payload, Mapping):
+                        continue
+                    event = StrategySpecOneShotCandidateEvent.model_validate(payload)
+                    await self.deliver_one_shot_candidate(event)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                LOGGER.exception("One-shot candidate consumer failed; retrying")
+                await asyncio.sleep(1.0)
+            finally:
+                if listener is not None:
+                    with contextlib.suppress(Exception):
+                        await listener.aclose()
 
     def update_runtime_clients(
         self,
@@ -315,6 +363,14 @@ class StrategySpecService:
         return self._repository
 
     async def shutdown(self) -> None:
+        await self.stop_one_shot_candidate_consumer()
+        one_shot_monitors = list(self._one_shot_monitor_tasks.values())
+        self._one_shot_monitor_tasks.clear()
+        for task in one_shot_monitors:
+            task.cancel()
+        for task in one_shot_monitors:
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
         async with self._task_lock:
             tasks = [
                 *self._deployment_tasks.values(),
@@ -363,6 +419,11 @@ class StrategySpecService:
                     if updated is not None:
                         deployment = updated
                 deployment = await self._ensure_runtime_projection(deployment)
+                if (
+                    deployment.get("deployment_type") == "SCREENER_ONE_SHOT"
+                    and deployment.get("one_shot_state") in {"WAITING_FOR_ENTRY", "IN_POSITION", "COMPLETING"}
+                ):
+                    self._ensure_one_shot_monitor(deployment_id)
                 version_id = self._coerce_int(deployment.get("version_id"))
                 if version_id is not None:
                     try:
@@ -7693,13 +7754,27 @@ class StrategySpecService:
         version = await self.repository.get_version(request.version_id)
         if version is None or int(version["package_id"]) != request.package_id:
             raise ValueError("version does not belong to package")
+        one_shot = request.deployment_type == "SCREENER_ONE_SHOT"
+        if one_shot:
+            if request.symbol_override:
+                raise ValueError("one_shot_symbol_override_must_be_empty")
+            if request.screener_binding is None:
+                raise ValueError("one_shot_screener_binding_required")
+            if str(package.get("lifecycle_status") or "").lower() != "published":
+                raise ValueError("one_shot_package_not_published")
+            if str(version.get("state") or "").lower() != "published":
+                raise ValueError("one_shot_version_not_published")
+            provider = self._broker_capability_provider
+            if provider is None:
+                raise RuntimeError("one_shot_broker_capability_unavailable")
+            _adapter_id, capabilities = await provider()
+            if str(capabilities.get("environment") or "").strip().upper() not in {"PAPER", "SIMULATED"}:
+                raise ValueError("one_shot_live_environment_blocked")
         bundle = await self._get_version_bundle_or_raise(request.version_id)
         runtime_override = self._normalize_runtime_override(request.runtime_override)
         run_id = f"spec-deployment-{uuid.uuid4().hex[:12]}"
-        subscription_bindings = self._build_subscription_bindings(
-            bundle,
-            None,
-            symbol_override=request.symbol_override,
+        subscription_bindings = [] if one_shot else self._build_subscription_bindings(
+            bundle, None, symbol_override=request.symbol_override,
         )
         runtime_state = self._build_runtime_state(
             bundle,
@@ -7731,6 +7806,16 @@ class StrategySpecService:
                 "runtimeOverride": runtime_override,
                 "subscriptionBindings": subscription_bindings,
             },
+            deployment_type=request.deployment_type,
+            screener_id=request.screener_binding.screener_id if request.screener_binding else None,
+            screener_revision=request.screener_binding.screener_revision if request.screener_binding else None,
+            selection_policy=request.screener_binding.selection_policy if request.screener_binding else None,
+            one_shot_state="WAITING_FOR_SYMBOL" if one_shot else None,
+            deadline_at=(
+                self._parse_datetime(request.screener_binding.deadline_at)
+                if request.screener_binding and request.screener_binding.deadline_at
+                else None
+            ),
         )
         await self._save_deployment_runtime_baseline_from_bundle(row, bundle)
         await self.repository.record_event(
@@ -7747,9 +7832,177 @@ class StrategySpecService:
                 "deploymentId": row["deployment_id"],
                 "runtimeProfileKey": request.runtime_profile_key,
                 "runId": run_id,
+                "deploymentType": request.deployment_type,
+                "oneShotState": "WAITING_FOR_SYMBOL" if one_shot else None,
             },
         )
-        return StrategySpecDeploymentSummary.model_validate(row)
+        response = StrategySpecDeploymentSummary.model_validate(row)
+        if one_shot and request.screener_binding is not None:
+            snapshot = await self.repository.latest_screener_candidate_snapshot(
+                screener_id=request.screener_binding.screener_id,
+                screener_revision=request.screener_binding.screener_revision,
+            )
+            if snapshot is not None:
+                seed = f"{request.screener_binding.screener_id}:{snapshot['run_id']}:{snapshot['symbol_key']}"
+                candidate_id = hashlib.sha256(seed.encode()).hexdigest()[:32]
+                claimed = await self.deliver_one_shot_candidate(
+                    StrategySpecOneShotCandidateEvent(
+                        eventId=f"snapshot-{candidate_id}", candidateId=candidate_id,
+                        screenerId=request.screener_binding.screener_id,
+                        screenerRevision=request.screener_binding.screener_revision,
+                        symbol=str(snapshot["symbol"]), symbolKey=str(snapshot["symbol_key"]),
+                        qualifiedAt=str(snapshot["qualified_at"]), selectionRank=0,
+                        snapshotVersion=1, fields=dict(snapshot["fields"]), contract={},
+                    )
+                )
+                if claimed:
+                    response = claimed[0]
+        return response
+
+    async def deliver_one_shot_candidate(
+        self, event: StrategySpecOneShotCandidateEvent
+    ) -> list[StrategySpecDeploymentSummary]:
+        deployments = await self.repository.waiting_one_shot_deployments(
+            screener_id=event.screener_id,
+            screener_revision=event.screener_revision,
+        )
+        claimed_items: list[StrategySpecDeploymentSummary] = []
+        for deployment in deployments:
+            claimed = await self.repository.claim_one_shot_candidate(
+                int(deployment["deployment_id"]),
+                event_id=event.event_id,
+                candidate_id=event.candidate_id,
+                symbol=event.symbol,
+                symbol_key=event.symbol_key,
+                contract=dict(event.contract),
+                payload=event.model_dump(by_alias=True, mode="json"),
+            )
+            if claimed is None:
+                continue
+            bundle = await self._get_version_bundle_or_raise(int(claimed["version_id"]))
+            bindings = self._build_subscription_bindings(
+                bundle, None, symbol_override=event.symbol
+            )
+            runtime_state = self._build_runtime_state(
+                bundle,
+                deployment_id=int(claimed["deployment_id"]),
+                run_id=claimed.get("run_id"),
+                status="draft",
+                symbol_override=event.symbol,
+                runtime_profile_key=str(claimed["runtime_profile_key"]),
+                subscription_bindings=bindings,
+                existing_state=claimed.get("runtime_state"),
+            )
+            claimed = await self.repository.update_deployment(
+                int(claimed["deployment_id"]),
+                version_id=int(claimed["version_id"]),
+                runtime_profile_key=str(claimed["runtime_profile_key"]),
+                symbol_override=event.symbol,
+                runtime_override=dict(claimed.get("runtime_override") or {}),
+                runtime_state=runtime_state,
+                subscription_bindings=bindings,
+                compatibility_snapshot=dict(claimed.get("compatibility_snapshot") or {}),
+                deployment_validation={
+                    **dict(claimed.get("deployment_validation") or {}),
+                    "assignedSymbol": event.symbol,
+                    "candidateId": event.candidate_id,
+                    "candidateEventId": event.event_id,
+                },
+            )
+            if claimed is None:
+                continue
+            await self.repository.record_event(
+                package_id=int(claimed["package_id"]), version_id=int(claimed["version_id"]),
+                deployment_id=int(claimed["deployment_id"]), run_id=claimed.get("run_id"),
+                event_scope="deploy", event_type="one_shot",
+                event_name="strategy_spec.one_shot.symbol_assigned",
+                trace_type="candidate", trace_id=event.candidate_id, severity="info",
+                payload=event.model_dump(by_alias=True, mode="json"),
+            )
+            deployment_id = int(claimed["deployment_id"])
+            try:
+                await self.start_deployment(deployment_id, _one_shot_internal=True)
+                await self.repository.update_one_shot_state(deployment_id, "WAITING_FOR_ENTRY")
+                self._ensure_one_shot_monitor(deployment_id)
+            except Exception as exc:
+                await self.repository.update_one_shot_state(
+                    deployment_id, "START_FAILED", completion_reason="AUTO_START_FAILED"
+                )
+                await self.repository.record_event(
+                    package_id=int(claimed["package_id"]), version_id=int(claimed["version_id"]),
+                    deployment_id=deployment_id, run_id=claimed.get("run_id"),
+                    event_scope="deploy", event_type="one_shot",
+                    event_name="strategy_spec.one_shot.start_failed",
+                    trace_type="deployment", trace_id=f"deployment:{deployment_id}:one-shot-start",
+                    severity="error", payload={"error": str(exc)},
+                )
+            refreshed = await self.repository.get_deployment(int(claimed["deployment_id"]))
+            if refreshed is not None:
+                claimed_items.append(StrategySpecDeploymentSummary.model_validate(refreshed))
+        return claimed_items
+
+    def _ensure_one_shot_monitor(self, deployment_id: int) -> None:
+        current = self._one_shot_monitor_tasks.get(deployment_id)
+        if current is None or current.done():
+            self._one_shot_monitor_tasks[deployment_id] = asyncio.create_task(
+                self._monitor_one_shot(deployment_id),
+                name=f"strategy-spec-one-shot-monitor-{deployment_id}",
+            )
+
+    async def _monitor_one_shot(self, deployment_id: int) -> None:
+        observed_position = False
+        try:
+            while True:
+                await asyncio.sleep(2.0)
+                deployment = await self.repository.get_deployment(deployment_id)
+                if deployment is None:
+                    return
+                state = str(deployment.get("one_shot_state") or "")
+                status = str(deployment.get("status") or "")
+                if state in {"COMPLETED", "CANCELLED", "START_FAILED", "ENTRY_TIMEOUT", "FAILED"}:
+                    return
+                if status == "error":
+                    await self.repository.update_one_shot_state(
+                        deployment_id, "FAILED", completion_reason="RUNTIME_ERROR"
+                    )
+                    return
+                groups = await self.repository.list_position_groups(
+                    deployment_id=deployment_id, limit=200
+                )
+                quantities = [
+                    abs(float(group.get("net_quantity") or 0)) for group in groups
+                ]
+                has_position = any(quantity > 0 for quantity in quantities)
+                if has_position and not observed_position:
+                    observed_position = True
+                    await self.repository.update_one_shot_state(deployment_id, "IN_POSITION")
+                    continue
+                if observed_position and groups and not has_position:
+                    await self.repository.update_one_shot_state(deployment_id, "COMPLETING")
+                    await self.stop_deployment(deployment_id)
+                    await self.repository.update_one_shot_state(
+                        deployment_id, "COMPLETED", completion_reason="NORMAL_EXIT"
+                    )
+                    return
+                assigned_at = self._parse_datetime(deployment.get("assigned_at"))
+                runtime_override = dict(deployment.get("runtime_override") or {})
+                timeout_seconds = max(
+                    30, int(runtime_override.get("_oneShotEntryTimeoutSeconds") or 300)
+                )
+                if (
+                    not observed_position
+                    and assigned_at is not None
+                    and (datetime.now(timezone.utc) - assigned_at).total_seconds() >= timeout_seconds
+                ):
+                    await self.stop_deployment(deployment_id)
+                    await self.repository.update_one_shot_state(
+                        deployment_id, "ENTRY_TIMEOUT", completion_reason="ENTRY_TIMEOUT"
+                    )
+                    return
+        finally:
+            current = self._one_shot_monitor_tasks.get(deployment_id)
+            if current is asyncio.current_task():
+                self._one_shot_monitor_tasks.pop(deployment_id, None)
 
     async def create_deployment_from_screener_event(
         self,
@@ -8934,12 +9187,18 @@ class StrategySpecService:
             ),
         )
 
-    async def start_deployment(self, deployment_id: int) -> StrategySpecDeploymentSummary:
+    async def start_deployment(self, deployment_id: int, *, _one_shot_internal: bool = False) -> StrategySpecDeploymentSummary:
         if self._broker_switch_gate_reader is not None:
             await self._broker_switch_gate_reader.ensure_side_effect_allowed()
         row = await self.repository.get_deployment(deployment_id)
         if row is None:
             raise KeyError("deployment not found")
+        if (
+            row.get("deployment_type") == "SCREENER_ONE_SHOT"
+            and row.get("one_shot_state") == "WAITING_FOR_SYMBOL"
+            and not _one_shot_internal
+        ):
+            raise ValueError("one_shot_waiting_for_symbol")
         await self._validate_deployment_broker_capability(row)
         if str(row["status"]) != "running":
             row = await self.repository.update_deployment_status(deployment_id, status="running")
@@ -9180,6 +9439,19 @@ class StrategySpecService:
         )
         await self._publish_runtime_update(row, reason="deployment_stopped")
         return StrategySpecDeploymentSummary.model_validate(row)
+
+    async def cancel_one_shot(self, deployment_id: int) -> StrategySpecDeploymentSummary:
+        row = await self.repository.get_deployment(deployment_id)
+        if row is None:
+            raise KeyError("deployment not found")
+        if row.get("deployment_type") != "SCREENER_ONE_SHOT":
+            raise ValueError("deployment_is_not_one_shot")
+        if row.get("one_shot_state") not in {"WAITING_FOR_SYMBOL", "SYMBOL_ASSIGNED"}:
+            raise ValueError("one_shot_cannot_be_cancelled")
+        updated = await self.repository.cancel_one_shot(deployment_id)
+        if updated is None:
+            raise KeyError("deployment not found")
+        return StrategySpecDeploymentSummary.model_validate(updated)
 
     async def list_runtime_events(
         self,

@@ -17,6 +17,7 @@ from .schemas import (
     StrategySpecCloudWorkflowListResponse,
     StrategySpecCreateFromSpecRequest,
     StrategySpecDeploymentCreateRequest,
+    StrategySpecOneShotCandidateEvent,
     StrategySpecDeploymentDetailResponse,
     StrategySpecDeploymentListResponse,
     StrategySpecDeploymentPerformanceListResponse,
@@ -633,7 +634,11 @@ async def start_deployment(
             detail=exc.to_payload(),
         ) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        code = str(exc)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT if code == "one_shot_waiting_for_symbol" else status.HTTP_400_BAD_REQUEST,
+            detail=code,
+        ) from exc
     except NotImplementedError as exc:
         raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail=str(exc)) from exc
 
@@ -650,6 +655,31 @@ async def stop_deployment(
         return await _get_service(request).stop_deployment(deployment_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found") from exc
+
+
+@router.post(
+    "/spec/deployments/{deployment_id}/one-shot/cancel",
+    response_model=StrategySpecDeploymentSummary,
+)
+async def cancel_one_shot(
+    deployment_id: int, request: Request
+) -> StrategySpecDeploymentSummary:
+    try:
+        return await _get_service(request).cancel_one_shot(deployment_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+
+@router.post(
+    "/internal/spec/one-shot/candidates",
+    response_model=list[StrategySpecDeploymentSummary],
+)
+async def deliver_one_shot_candidate(
+    payload: StrategySpecOneShotCandidateEvent, request: Request
+) -> list[StrategySpecDeploymentSummary]:
+    return await _get_service(request).deliver_one_shot_candidate(payload)
 
 
 @router.get(
