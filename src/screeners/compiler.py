@@ -80,6 +80,30 @@ class FilterCondition(BaseModel):
     value: Any
 
 
+SECONDARY_SORT_FIELD_KEYS = frozenset(
+    {
+        "price",
+        "change_pct",
+        "volume",
+        "relative_volume",
+        "high_of_day",
+    }
+)
+
+
+class SecondarySortDefinition(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    fieldKey: Literal[
+        "price",
+        "change_pct",
+        "volume",
+        "relative_volume",
+        "high_of_day",
+    ]
+    direction: Literal["ASC", "DESC"] = "DESC"
+
+
 class DetectorDefinition(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -141,7 +165,8 @@ class ScreenerDefinition(BaseModel):
     customFields: list[CustomField] = Field(default_factory=list)
     filters: list[FilterCondition] = Field(default_factory=list)
     filterCombination: Literal["ALL"] = "ALL"
-    detector: DetectorDefinition
+    secondarySort: SecondarySortDefinition | None = None
+    detector: DetectorDefinition | None = None
     runtime: RuntimeDefinition
     actions: ActionDefinition
 
@@ -175,7 +200,8 @@ class CompiledScreenerPlan(BaseModel):
     tasks: list[dict[str, Any]]
     featurePlan: list[dict[str, Any]]
     filters: list[dict[str, Any]]
-    detector: dict[str, Any]
+    secondarySort: dict[str, Any] | None = None
+    detector: dict[str, Any] | None = None
     runtime: dict[str, Any]
     actions: dict[str, Any]
     estimatedCost: dict[str, int]
@@ -325,6 +351,25 @@ class ScreenersCompiler:
             )
 
         selected_fields = {item.key for item in logical.fields}
+        if (
+            logical.secondarySort is not None
+            and logical.secondarySort.fieldKey not in selected_fields
+        ):
+            raise ScreenerCompileError(
+                "screener_secondary_sort_field_unavailable",
+                "Secondary sort field must be selected for enrichment",
+                path="secondarySort.fieldKey",
+            )
+        if (
+            logical.secondarySort is not None
+            and logical.secondarySort.fieldKey == "relative_volume"
+            and not any(field.key == "relative_volume" for field in logical.customFields)
+        ):
+            raise ScreenerCompileError(
+                "screener_secondary_sort_field_unavailable",
+                "Relative volume sorting requires the relative_volume custom field",
+                path="secondarySort.fieldKey",
+            )
         unknown_filters = {
             item.fieldKey
             for item in logical.filters
@@ -403,7 +448,16 @@ class ScreenersCompiler:
             tasks=[dataclass_to_payload(task) for task in tasks],
             featurePlan=feature_plan,
             filters=[item.model_dump(mode="json") for item in logical.filters],
-            detector=logical.detector.model_dump(mode="json"),
+            secondarySort=(
+                logical.secondarySort.model_dump(mode="json")
+                if logical.secondarySort is not None
+                else None
+            ),
+            detector=(
+                logical.detector.model_dump(mode="json")
+                if logical.detector is not None
+                else None
+            ),
             runtime=logical.runtime.model_dump(mode="json"),
             actions=logical.actions.model_dump(mode="json"),
             estimatedCost={
@@ -500,5 +554,7 @@ __all__ = [
     "CompiledScreenerPlan",
     "ScreenerCompileError",
     "ScreenerDefinition",
+    "SecondarySortDefinition",
+    "SECONDARY_SORT_FIELD_KEYS",
     "ScreenersCompiler",
 ]

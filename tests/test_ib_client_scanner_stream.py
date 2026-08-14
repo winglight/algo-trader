@@ -232,6 +232,29 @@ async def test_scanner_ignores_ib_farm_connectivity_notices(
     assert ib.cancel_count == 1
 
 
+@pytest.mark.asyncio
+async def test_scanner_native_no_items_notice_returns_empty_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ib = _IB()
+    client = _client(monkeypatch, ib)
+    iterator = client.stream_scanner_data(_request())
+    pending = asyncio.create_task(anext(iterator))
+    await asyncio.sleep(0)
+    ib.errorEvent.emit(
+        41,
+        165,
+        "Historical Market Data Service query message:no items retrieved",
+        None,
+    )
+
+    snapshot = await pending
+    await iterator.aclose()
+
+    assert snapshot.rows == ()
+    assert ib.cancel_count == 1
+
+
 def test_scanner_subscription_rejects_unknown_native_fields() -> None:
     with pytest.raises(IBScreenerError) as error:
         _build_scanner_subscription(

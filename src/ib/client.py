@@ -182,6 +182,7 @@ _INVALID_HISTORICAL_DATETIME_ERROR_CODE = 10314
 _SCREENER_SECONDARY_ERROR_CODE = 365
 _SCREENER_SUBSCRIPTION_LIMIT_ERROR_CODE = 322
 _SCREENER_PERMISSION_ERROR_CODE = 10360
+_SCREENER_NO_ITEMS_ERROR_CODE = 165
 
 
 def _is_historical_pacing_error(code: int | None, message: Any) -> bool:
@@ -885,6 +886,12 @@ class IBAsyncClient:
             code = _optional_int(args[1])
             message = str(args[2] or "")
             if req_id is not None and native_req_id not in {None, -1, req_id}:
+                return
+            if _scanner_no_items_notice(code, message):
+                # IB uses native code 165 to report a valid empty Scanner
+                # result. Publish an empty snapshot immediately instead of
+                # failing the Preview or waiting for its stage timeout.
+                publish_snapshot()
                 return
             mapped = _map_scanner_error(code, message, closing=closing)
             if mapped is None or error_future.done():
@@ -5058,6 +5065,8 @@ def _map_scanner_error(
     closing: bool,
 ) -> IBScreenerError | None:
     lowered = message.lower()
+    if _scanner_no_items_notice(code, message):
+        return None
     if code in {2104, 2106, 2107, 2108, 2158} or any(
         marker in lowered
         for marker in (
@@ -5083,8 +5092,16 @@ def _map_scanner_error(
     return IBScreenerError(
         message or "IB scanner request failed",
         code=stable_code,
-        details={"nativeCode": code, "operation": "scanner_subscription"},
+        details={
+            "nativeCode": code,
+            "nativeMessage": message,
+            "operation": "scanner_subscription",
+        },
     )
+
+
+def _scanner_no_items_notice(code: int | None, message: str) -> bool:
+    return code == _SCREENER_NO_ITEMS_ERROR_CODE and "no items retrieved" in message.lower()
 
 
 def _scanner_request_from_legacy(

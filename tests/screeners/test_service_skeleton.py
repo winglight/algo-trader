@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from ati_shared_sdk.shared.service_config import ServiceConfigResolver
 from src.screeners.application import ScreenersResources, _redis_settings, create_app
 from src.screeners.repository import SCREENERS_SCHEMA_TABLES, ScreenersRepository
+from src.screeners.preview import TransientPreviewRepository
 from src.screeners.service import ScreenersService
 from src.screeners.settings import ScreenersSettings
 from src.screeners.stream_consumer import (
@@ -144,6 +145,35 @@ def test_admin_preview_rejects_direct_service_port_without_gateway_secret() -> N
     assert denied.json()["detail"]["code"] == "screeners_gateway_required"
     assert allowed.status_code == 503
     assert allowed.json()["detail"]["code"] == "screeners_database_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_completed_draft_preview_cancel_is_idempotent() -> None:
+    service = ScreenersService(
+        settings=_settings(),
+        repository=None,
+        redis_client=None,
+        broker_runner_resolver=_resolver("broker-runner", None),
+        strategy_spec_resolver=_resolver("strategy-spec", None),
+    )
+    transient = TransientPreviewRepository()
+    record = await transient.create_preview_run(
+        "draft", revision=1, through_stage="FILTERS"
+    )
+    run_id = str(record["run_id"])
+    await transient.begin_preview_run(run_id)
+    await transient.finish_preview_run(run_id, status="FAILED", counts={})
+    service._draft_preview_repositories[run_id] = transient
+
+    result = await service.cancel_preview(run_id)
+
+    assert result == {
+        "runId": run_id,
+        "status": "FAILED",
+        "previewCancelled": False,
+        "enrichmentTasksCancelled": 0,
+        "alreadyTerminal": True,
+    }
 
 
 def test_readiness_and_capabilities_are_stable_contracts() -> None:

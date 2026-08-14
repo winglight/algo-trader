@@ -255,6 +255,56 @@ class FullSnapshotRuntimeBroker(FakeRuntimeBroker):
         return stream()
 
 
+class SecondarySortRuntimeBroker(FullSnapshotRuntimeBroker):
+    volumes = {101: 100.0, 102: 900.0, 103: 500.0}
+
+    async def market_snapshot(self, contract, **_kwargs):
+        contract_id = int(contract["conId"])
+        return {
+            "last": 10.0,
+            "close": 9.0,
+            "high": 10.0,
+            "volume": self.volumes[contract_id],
+        }
+
+    async def historical_bars(self, contract, **_kwargs):
+        contract_id = int(contract["conId"])
+        start = datetime(2026, 8, 10, 14, 0, tzinfo=timezone.utc)
+        return [
+            HistoricalBar(
+                time=start + timedelta(days=index),
+                open=9.0,
+                high=10.0,
+                low=8.5,
+                close=9.5,
+                volume=self.volumes[contract_id],
+                wap=None,
+                count=None,
+            )
+            for index in range(2)
+        ]
+
+    async def stream_realtime_price(self, contract):
+        contract_id = int(contract["conId"])
+
+        async def prices():
+            yield RealTimePrice(
+                symbol=str(contract.get("symbol") or "TEST"),
+                bid=9.99,
+                ask=10.01,
+                last=10.0,
+                last_size=100,
+                close=9.0,
+                high=10.0,
+                low=9.0,
+                volume=self.volumes[contract_id],
+                timestamp=datetime(2026, 8, 11, 14, 0, 1, tzinfo=timezone.utc),
+            )
+            await asyncio.Event().wait()
+
+        return prices()
+
+
 def _plan(definition: ScreenerDefinition) -> CompiledScreenerPlan:
     return CompiledScreenerPlan(
         definitionId=definition.id,
@@ -264,7 +314,7 @@ def _plan(definition: ScreenerDefinition) -> CompiledScreenerPlan:
         tasks=[],
         featurePlan=[],
         filters=[item.model_dump(mode="json") for item in definition.filters],
-        detector=definition.detector.model_dump(mode="json"),
+        detector=(definition.detector.model_dump(mode="json") if definition.detector else None),
         runtime=definition.runtime.model_dump(mode="json"),
         actions=definition.actions.model_dump(mode="json"),
         estimatedCost={},
@@ -456,6 +506,84 @@ async def test_runtime_persists_full_cycle_but_summarizes_configured_top_n() -> 
         "status" in item and "fields" in item
         for item in repository.summary["lastCycleResult"]["symbols"]
     )
+    await coordinator.stop(definition.id)
+    await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_runtime_limits_primary_rows_then_applies_secondary_sort_after_fields() -> None:
+    repository = MemoryRuntimeRepository()
+    broker = SecondarySortRuntimeBroker()
+    payload = _definition()
+    payload["discoverySources"][0]["maxRows"] = 3
+    payload["fields"] = [
+        {"key": "price"},
+        {"key": "volume"},
+        {"key": "high_of_day"},
+    ]
+    payload["customFields"] = []
+    payload["filters"] = []
+    payload["secondarySort"] = {"fieldKey": "volume", "direction": "DESC"}
+    definition = ScreenerDefinition.model_validate(payload)
+    coordinator = RuntimeCoordinator(
+        settings=_settings(),
+        repository=repository,  # type: ignore[arg-type]
+        broker_runner=broker,  # type: ignore[arg-type]
+        redis=None,
+        clock=lambda: datetime(2026, 8, 11, 14, 0, 2, tzinfo=timezone.utc),
+    )
+
+    await coordinator.start(definition=definition, plan=_plan(definition))
+    for _attempt in range(200):
+        cycle_results = [
+            trace for trace in repository.traces if trace["stage_key"] == "RESULTS"
+        ]
+        if len(cycle_results) >= 3:
+            break
+        await asyncio.sleep(0.01)
+
+    assert len(cycle_results) == 3
+    ordered = sorted(cycle_results, key=lambda item: item["input_payload"]["rank"])
+    assert [item["output_payload"]["symbol"] for item in ordered] == [
+        "TEST2",
+        "TEST3",
+        "TEST1",
+    ]
+    assert [item["input_payload"]["primaryRank"] for item in ordered] == [2, 3, 1]
+    assert repository.summary["lastCycleResult"]["secondarySort"] == {
+        "fieldKey": "volume",
+        "direction": "DESC",
+    }
+    assert len(repository.candidates) == 3
+    await coordinator.stop(definition.id)
+    await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_runtime_without_optional_hod_keeps_results_without_detector_events() -> None:
+    repository = MemoryRuntimeRepository()
+    payload = _definition()
+    payload["detector"] = None
+    payload["customFields"] = []
+    payload["filters"] = []
+    definition = ScreenerDefinition.model_validate(payload)
+    coordinator = RuntimeCoordinator(
+        settings=_settings(),
+        repository=repository,  # type: ignore[arg-type]
+        broker_runner=FakeRuntimeBroker(),  # type: ignore[arg-type]
+        redis=None,
+        clock=lambda: datetime(2026, 8, 11, 14, 0, 2, tzinfo=timezone.utc),
+    )
+
+    await coordinator.start(definition=definition, plan=_plan(definition))
+    for _attempt in range(100):
+        if any(trace["stage_key"] == "RESULTS" for trace in repository.traces):
+            break
+        await asyncio.sleep(0.01)
+
+    assert any(trace["stage_key"] == "RESULTS" for trace in repository.traces)
+    assert not any(trace["stage_key"] in {"DETECT", "EVENT"} for trace in repository.traces)
+    assert repository.events == []
     await coordinator.stop(definition.id)
     await coordinator.close()
 
