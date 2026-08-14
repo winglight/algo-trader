@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Mapping
 
 from ati_shared_sdk.common.broker import BrokerRunnerClient
@@ -14,6 +14,7 @@ from ati_shared_sdk.common.broker.dto import (
     RealTimePrice,
     ScreenerDiscoveryRequest,
     ScreenerSnapshot,
+    ScreenerSymbolRow,
 )
 
 
@@ -31,6 +32,54 @@ class ScreenersBrokerRunnerClient:
         self, request: ScreenerDiscoveryRequest
     ) -> AsyncIterator[ScreenerSnapshot]:
         return await self._client.stream_scanner_data(request)
+
+    async def discovery_snapshot(
+        self,
+        request: ScreenerDiscoveryRequest,
+        *,
+        timeout_seconds: float,
+    ) -> ScreenerSnapshot:
+        """Fetch one finite scanner snapshot for an interactive Preview.
+
+        Runtime discovery intentionally keeps using the streaming API. Preview
+        must not own a remote stream while optional display enrichment is
+        queued, because a reconnect can otherwise leave it waiting forever for
+        the first pub/sub event.
+        """
+
+        rows = await self._client.request_scanner_data(
+            {
+                "scanCode": request.source_key,
+                "instrument": request.instrument,
+                "locationCode": request.location_code,
+                "numberOfRows": request.max_rows,
+                "filters": [
+                    {"tag": key, "value": value}
+                    for key, value in request.parameters.items()
+                ],
+            },
+            stream_seconds=max(0.1, timeout_seconds),
+        )
+        return ScreenerSnapshot(
+            source_key=request.source_key,
+            rows=tuple(
+                ScreenerSymbolRow(
+                    rank=int(row.get("rank") or 0),
+                    symbol=str(row.get("symbol") or ""),
+                    contract_id=_optional_int(row.get("conId")),
+                    sec_type=_optional_str(row.get("secType")),
+                    exchange=_optional_str(row.get("exchange")),
+                    primary_exchange=_optional_str(row.get("primaryExchange")),
+                    currency=_optional_str(row.get("currency")),
+                    local_symbol=_optional_str(row.get("localSymbol")),
+                    trading_class=_optional_str(row.get("tradingClass")),
+                    native_fields=dict(row.get("nativeFields") or {}),
+                )
+                for row in rows
+                if str(row.get("symbol") or "").strip()
+            ),
+            received_at=datetime.now(timezone.utc),
+        )
 
     async def market_snapshot(
         self,
@@ -88,3 +137,15 @@ class ScreenersBrokerRunnerClient:
 
 
 __all__ = ["ScreenersBrokerRunnerClient"]
+
+
+def _optional_int(value: object) -> int | None:
+    try:
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _optional_str(value: object) -> str | None:
+    text = str(value or "").strip()
+    return text or None

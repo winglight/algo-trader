@@ -415,6 +415,16 @@ Scanner subscription 数量和每次结果上限不能由 UI 固定写死。Brok
 - 文件日志：启动、依赖、异常堆栈、性能、恢复、清理；
 - 业务 Trace：某个 run/stage/symbol 的结构化输入、输出、判断、耗时和错误。
 
+正常的周期筛选输出不是日志。Runtime 在有效 session 内按 `scanIntervalSeconds`
+形成一个不可变的结果周期，保存 `cycleId/cycleAt/rank` 与 Adapter 返回的完整 ranked snapshot
+（V1 默认最多 50 条）。`resultLimit` 只控制每组默认展开的前 N 条；Candidates 的 Details
+可以展开该周期完整列表。Overview 展示最近周期，Candidates 展示当天全部周期并按 `cycleAt`
+分组。Logs 只展示异常
+Trace。补充展示字段失败时结果保留为 `PARTIAL_DATA`，不得把已成功取得的筛选结果标成
+`ERROR`；错误 Trace 必须包含上游资源、HTTP method/path，以及底层 client 可提供的 URL。
+周期完整列表属于 `screeners_stage_symbol_results` 运行明细，和 Trace 一样严格保留 7 天，
+过期由 retention job 删除。
+
 每日 maintenance job 清理：
 
 - `screener_stage_symbol_results`、`screener_run_stages`、preview/run details 超过 7 天；
@@ -627,8 +637,14 @@ Discovery Preview 可以调用现有 `POST /broker/scanner/data`，但 Screeners
 - 收到第一个完整 snapshot、超时或失败后取消临时 subscription；
 - snapshot 返回后立即完成 Preview；Preview 的主要结果是 Scanner 已应用
   Primary Scan Code 与 native filter options 后返回的 Symbol；
-- custom/display field 不阻塞 Preview，按 Symbol 进入有界后台队列，成功值写入
-  独立的 24 小时 Preview 缓存；下一次 Preview 先返回缓存值再刷新过期项；
+- custom/display field 不阻塞 Preview，只对 Preview 当前展示的 Symbol 按 Symbol
+  进入有界后台队列；行情、合约信息、历史 K 线和新闻各自使用 60 秒上限，
+  每个阶段成功后立即增量写入独立的 24 小时 Preview 缓存并推送页面；下一次
+  Preview 先返回已有值，缓存缺失、部分失败或过期时自动补查；
+- Preview 字段值只由 Screeners 后端通过 `screener.preview.enrichment.updated`
+  推送；当当前 Preview 被替换、编辑器卸载或浏览器页面隐藏时，前端调用该
+  `runId` 的 cancel endpoint，后端只取消尚未完成的 Preview enrichment task，
+  已写入的阶段缓存保留且不得影响正式 Screener runtime；
 - 保存 scan count、rank、样例、原生输入和错误；
 - `dryRun=true`、`actionsEnabled=false`。
 
@@ -1071,6 +1087,8 @@ runtime:
   start: "04:00:00"
   end: "16:00:00"
   candidateTtlSeconds: 120
+  scanIntervalSeconds: 300
+  resultLimit: 3
 actions:
   notification:
     browser: true
@@ -1166,9 +1184,13 @@ POST /screeners/{id}/pause
 POST /screeners/{id}/resume
 POST /screeners/{id}/stop
 GET  /screeners/{id}/runtime
+GET  /screeners/{id}/runtime/candidates?offset=0&limit=10
+GET  /screeners/{id}/runtime/logs?offset=0&limit=50
 ```
 
 mutation 接受 `Idempotency-Key`。Start 先 compile/preflight，错误返回结构化 issues，不创建半运行 runtime。
+Candidates 的 `offset/limit` 以周期为分页单位，响应同时返回周期总数和当天候选记录总数；
+所有持久化时间使用 UTC，客户端仅在显示时转换为浏览器时区。
 
 ### 10.3 Preview
 

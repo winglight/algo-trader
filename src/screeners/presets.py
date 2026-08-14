@@ -14,9 +14,7 @@ class SmallCapHodPresetRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     screenerId: str = Field(default="small-cap-hod-momentum", min_length=1, max_length=191)
-    name: str = Field(
-        default="Small Cap - High of Day Momentum", min_length=1, max_length=255
-    )
+    name: str = Field(default="Small Cap - High of Day Momentum", min_length=1, max_length=255)
     connectionProfileId: str | None = Field(default=None, max_length=191)
     priceAbove: float = Field(default=2.0, gt=0)
     priceBelow: float = Field(default=20.0, gt=0)
@@ -58,9 +56,7 @@ def build_small_cap_hod_preset(
     ]
     if request.requireNews:
         fields.append({"key": "has_news"})
-        filters.append(
-            {"fieldKey": "has_news", "operator": "EQ", "value": True}
-        )
+        filters.append({"fieldKey": "has_news", "operator": "EQ", "value": True})
     return ScreenerDefinition.model_validate(
         {
             "id": request.screenerId,
@@ -71,15 +67,13 @@ def build_small_cap_hod_preset(
                 "adapterId": capability.adapter.id,
                 "provider": capability.adapter.provider,
                 "environment": capability.adapter.environment,
-                "connectionProfileId": (
-                    request.connectionProfileId or capability.adapter.id
-                ),
+                "connectionProfileId": (request.connectionProfileId or capability.adapter.id),
                 "createdWithCapabilityVersion": capability.profileId,
             },
             "discoverySources": [
                 {
                     "id": "primary-scan-code",
-                    "catalogKey": "TOP_PERC_GAIN",
+                    "catalogKey": "TOP_AFTER_HOURS_PERC_GAIN",
                     "catalogVersion": catalog_version,
                     "instrument": "STK",
                     "locationCode": "STK.US.MAJOR",
@@ -103,8 +97,7 @@ def build_small_cap_hod_preset(
                     "key": "relative_volume",
                     "name": "Relative Volume",
                     "expression": (
-                        "sessionCumVolume / "
-                        "mean_by_session_time(sessionCumVolume, 20)"
+                        "sessionCumVolume / " "mean_by_session_time(sessionCumVolume, 20)"
                     ),
                 }
             ],
@@ -120,6 +113,8 @@ def build_small_cap_hod_preset(
                 "timezone": "America/New_York",
                 "sessionStart": "04:00",
                 "sessionEnd": "16:00",
+                "scanIntervalSeconds": 300,
+                "resultLimit": 3,
                 "candidateTtlSeconds": 60,
             },
             "actions": {

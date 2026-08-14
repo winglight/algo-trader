@@ -45,7 +45,9 @@ class ScreenersSettings:
     broker_runner_service_url: str | None = None
     strategy_spec_service_name: str = "strategy-spec"
     strategy_spec_service_url: str | None = None
-    dependency_timeout_seconds: float = 5.0
+    # Must exceed the 60-second Preview field budget; otherwise the HTTP client
+    # aborts first and loses the upstream resource diagnosis.
+    dependency_timeout_seconds: float = 75.0
     retention_days: int = 7
     retention_cleanup_interval_seconds: float = 3600.0
     retention_cleanup_enabled: bool = True
@@ -61,7 +63,8 @@ class ScreenersSettings:
     catalog_retry_attempts: int = 3
     catalog_retry_delay_seconds: float = 1.0
     preview_stage_timeout_seconds: float = 30.0
-    preview_symbol_concurrency: int = 4
+    preview_field_timeout_seconds: float = 60.0
+    preview_symbol_concurrency: int = 1
     runtime_enabled: bool = True
     runtime_max_active_definitions: int = 3
     runtime_history_concurrency: int = 4
@@ -111,14 +114,11 @@ def load_screeners_settings(env: Mapping[str, object] | None = None) -> Screener
         docs_url=_optional(values.get("SCREENERS_DOCS_URL", defaults.docs_url)),
         redoc_url=_optional(values.get("SCREENERS_REDOC_URL", defaults.redoc_url)),
         openapi_url=values.get("SCREENERS_OPENAPI_URL", defaults.openapi_url),
-        request_id_header=values.get(
-            "SCREENERS_REQUEST_ID_HEADER", defaults.request_id_header
-        ),
+        request_id_header=values.get("SCREENERS_REQUEST_ID_HEADER", defaults.request_id_header),
         host=values.get("SCREENERS_HOST", defaults.host),
         port=int(values.get("SCREENERS_PORT", defaults.port)),
         redis_url=(
-            _optional(values.get("SCREENERS_REDIS_URL"))
-            or _optional(values.get("REDIS_URL"))
+            _optional(values.get("SCREENERS_REDIS_URL")) or _optional(values.get("REDIS_URL"))
         ),
         database_required=_bool(
             values.get("SCREENERS_DATABASE_REQUIRED"), defaults.database_required
@@ -199,9 +199,7 @@ def load_screeners_settings(env: Mapping[str, object] | None = None) -> Screener
                 )
             ),
         ),
-        retention_days=max(
-            1, int(values.get("SCREENERS_RETENTION_DAYS", defaults.retention_days))
-        ),
+        retention_days=max(1, int(values.get("SCREENERS_RETENTION_DAYS", defaults.retention_days))),
         retention_cleanup_interval_seconds=max(
             60.0,
             float(
@@ -225,27 +223,17 @@ def load_screeners_settings(env: Mapping[str, object] | None = None) -> Screener
             23,
             max(
                 0,
-                int(
-                    values.get(
-                        "SCREENERS_CATALOG_SYNC_HOUR", defaults.catalog_sync_hour
-                    )
-                ),
+                int(values.get("SCREENERS_CATALOG_SYNC_HOUR", defaults.catalog_sync_hour)),
             ),
         ),
         catalog_sync_minute=min(
             59,
             max(
                 0,
-                int(
-                    values.get(
-                        "SCREENERS_CATALOG_SYNC_MINUTE", defaults.catalog_sync_minute
-                    )
-                ),
+                int(values.get("SCREENERS_CATALOG_SYNC_MINUTE", defaults.catalog_sync_minute)),
             ),
         ),
-        catalog_lock_key=values.get(
-            "SCREENERS_CATALOG_LOCK_KEY", defaults.catalog_lock_key
-        ),
+        catalog_lock_key=values.get("SCREENERS_CATALOG_LOCK_KEY", defaults.catalog_lock_key),
         catalog_lock_ttl_seconds=max(
             30,
             int(
@@ -257,11 +245,7 @@ def load_screeners_settings(env: Mapping[str, object] | None = None) -> Screener
         ),
         catalog_max_xml_bytes=max(
             1024,
-            int(
-                values.get(
-                    "SCREENERS_CATALOG_MAX_XML_BYTES", defaults.catalog_max_xml_bytes
-                )
-            ),
+            int(values.get("SCREENERS_CATALOG_MAX_XML_BYTES", defaults.catalog_max_xml_bytes)),
         ),
         catalog_min_count_ratio=min(
             1.0,
@@ -284,6 +268,15 @@ def load_screeners_settings(env: Mapping[str, object] | None = None) -> Screener
                 )
             ),
         ),
+        preview_field_timeout_seconds=max(
+            1.0,
+            float(
+                values.get(
+                    "SCREENERS_PREVIEW_FIELD_TIMEOUT_SECONDS",
+                    defaults.preview_field_timeout_seconds,
+                )
+            ),
+        ),
         preview_symbol_concurrency=min(
             10,
             max(
@@ -296,9 +289,7 @@ def load_screeners_settings(env: Mapping[str, object] | None = None) -> Screener
                 ),
             ),
         ),
-        runtime_enabled=_bool(
-            values.get("SCREENERS_RUNTIME_ENABLED"), defaults.runtime_enabled
-        ),
+        runtime_enabled=_bool(values.get("SCREENERS_RUNTIME_ENABLED"), defaults.runtime_enabled),
         runtime_max_active_definitions=min(
             20,
             max(
@@ -435,9 +426,7 @@ def load_screeners_settings(env: Mapping[str, object] | None = None) -> Screener
             values.get("SCREENERS_ADMIN_PREVIEW_ENABLED"),
             defaults.admin_preview_enabled,
         ),
-        gateway_shared_secret=_optional(
-            values.get("SCREENERS_GATEWAY_SHARED_SECRET")
-        ),
+        gateway_shared_secret=_optional(values.get("SCREENERS_GATEWAY_SHARED_SECRET")),
     )
 
 

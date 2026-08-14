@@ -95,6 +95,8 @@ class RuntimeDefinition(BaseModel):
     timezone: str = "America/New_York"
     sessionStart: str = "04:00"
     sessionEnd: str = "16:00"
+    scanIntervalSeconds: int = Field(default=300, ge=60, le=3600)
+    resultLimit: int = Field(default=3, ge=1, le=20)
     candidateTtlSeconds: int = Field(default=60, ge=1, le=3600)
 
 
@@ -116,9 +118,7 @@ class ActionDefinition(BaseModel):
     @model_validator(mode="after")
     def _auto_paper_target_is_exact(self) -> "ActionDefinition":
         if self.mode == "AUTO_PAPER" and not (
-            self.strategyPackageId
-            and self.strategyVersionId
-            and self.deploymentTemplateId
+            self.strategyPackageId and self.strategyVersionId and self.deploymentTemplateId
         ):
             raise ValueError("AUTO_PAPER requires an exact deployment target")
         return self
@@ -147,9 +147,7 @@ class ScreenerDefinition(BaseModel):
 
     @field_validator("discoverySources")
     @classmethod
-    def _source_ids_are_unique(
-        cls, value: list[DiscoverySource]
-    ) -> list[DiscoverySource]:
+    def _source_ids_are_unique(cls, value: list[DiscoverySource]) -> list[DiscoverySource]:
         ids = [item.id for item in value]
         if len(ids) != len(set(ids)):
             raise ValueError("Discovery source IDs must be unique")
@@ -230,13 +228,13 @@ class ScreenersCompiler:
             )
 
         tasks: list[ScreenerPhysicalTask] = []
-        discovery_modes = capability.steps.get("discovery", {}).get(
-            "executionModes", []
-        )
+        discovery_modes = capability.steps.get("discovery", {}).get("executionModes", [])
         discovery_mode = (
             "SUBSCRIPTION"
             if "SUBSCRIPTION" in discovery_modes
-            else "INTERVAL" if "INTERVAL" in discovery_modes else None
+            else "INTERVAL"
+            if "INTERVAL" in discovery_modes
+            else None
         )
         if discovery_mode is None:
             raise ScreenerCompileError(
@@ -270,13 +268,10 @@ class ScreenersCompiler:
                 self._reject_unverified_override(
                     parameter_item,
                     for_start=for_start,
-                    path=(
-                        f"discoverySources.{index - 1}.parameters.{parameter_key}"
-                    ),
+                    path=(f"discoverySources.{index - 1}.parameters.{parameter_key}"),
                 )
                 supported_operators = {
-                    str(value).upper()
-                    for value in parameter_item.get("operators", [])
+                    str(value).upper() for value in parameter_item.get("operators", [])
                 }
                 selected_operator = source.parameterOperators.get(parameter_key)
                 if (
@@ -288,8 +283,7 @@ class ScreenersCompiler:
                         "screener_native_filter_operator_not_supported",
                         "The selected operator does not match the native scanner field",
                         path=(
-                            f"discoverySources.{index - 1}."
-                            f"parameterOperators.{parameter_key}"
+                            f"discoverySources.{index - 1}." f"parameterOperators.{parameter_key}"
                         ),
                     )
             tasks.append(
@@ -314,9 +308,7 @@ class ScreenersCompiler:
                         **(
                             {
                                 "intervalSeconds": (
-                                    capability.steps["discovery"].get(
-                                        "defaultIntervalSeconds"
-                                    )
+                                    capability.steps["discovery"].get("defaultIntervalSeconds")
                                     or 60
                                 )
                             }
@@ -336,8 +328,7 @@ class ScreenersCompiler:
         unknown_filters = {
             item.fieldKey
             for item in logical.filters
-            if item.fieldKey
-            not in selected_fields | {field.key for field in logical.customFields}
+            if item.fieldKey not in selected_fields | {field.key for field in logical.customFields}
         }
         if unknown_filters:
             raise ScreenerCompileError(
@@ -384,9 +375,7 @@ class ScreenersCompiler:
 
         feature_config = {
             "featureOutputs": sorted(selected_fields),
-            "derivedFeatures": {
-                field.key: field.expression for field in logical.customFields
-            },
+            "derivedFeatures": {field.key: field.expression for field in logical.customFields},
         }
         try:
             compiled_features = compile_formula_features(feature_config)
@@ -492,9 +481,7 @@ class ScreenersCompiler:
         )
 
     @staticmethod
-    def _reject_unverified_override(
-        item: Mapping[str, Any], *, for_start: bool, path: str
-    ) -> None:
+    def _reject_unverified_override(item: Mapping[str, Any], *, for_start: bool, path: str) -> None:
         compatibility = item.get("compatibility")
         if (
             for_start

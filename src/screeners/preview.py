@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 from typing import Any, Protocol
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -20,6 +21,10 @@ from ati_shared_sdk.common.broker.dto import (
     ScreenerDiscoveryRequest,
     ScreenerSnapshot,
     ScreenerSymbolRow,
+)
+from ati_shared_sdk.common.workflow_runtime import (
+    FormulaSessionContext,
+    evaluate_formula_features,
 )
 from .broker_runner_client import ScreenersBrokerRunnerClient
 from .classification import normalize_ib_classification
@@ -40,6 +45,9 @@ _STAGE_ORDER = {
     PreviewStage.CUSTOM_FIELDS: 3,
     PreviewStage.FILTERS: 4,
 }
+
+_PREVIEW_DISPLAY_LIMIT = 10
+_US_MARKET_TIMEZONE = ZoneInfo("America/New_York")
 
 
 class PreviewRequest(BaseModel):
@@ -209,18 +217,28 @@ class PreviewCoordinator:
         broker_runner: ScreenersBrokerRunnerClient,
         redis: PreviewRedis | None,
         stage_timeout_seconds: float = 30.0,
-        symbol_concurrency: int = 4,
+        field_timeout_seconds: float = 60.0,
+        symbol_concurrency: int = 1,
         field_cache_repository: ScreenersRepository | None = None,
+        enrichment_semaphore: asyncio.Semaphore | None = None,
     ) -> None:
         self.repository = repository
         self.broker_runner = broker_runner
         self.redis = redis
         self.stage_timeout_seconds = max(1.0, stage_timeout_seconds)
+        self.field_timeout_seconds = max(0.01, field_timeout_seconds)
         self.symbol_concurrency = max(1, min(symbol_concurrency, 10))
         self.field_cache_repository = field_cache_repository or repository
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._enrichment_tasks: set[asyncio.Task[None]] = set()
-        self._enrichment_semaphore = asyncio.Semaphore(self.symbol_concurrency)
+        self._enrichment_tasks_by_run: dict[str, set[asyncio.Task[None]]] = {}
+        self._enrichment_semaphore = enrichment_semaphore or asyncio.Semaphore(
+            self.symbol_concurrency
+        )
+
+    @property
+    def enrichment_semaphore(self) -> asyncio.Semaphore:
+        return self._enrichment_semaphore
 
     async def recover(self) -> None:
         await self.repository.fail_interrupted_previews()
@@ -229,6 +247,7 @@ class PreviewCoordinator:
         tasks = (*self._tasks.values(), *self._enrichment_tasks)
         self._tasks.clear()
         self._enrichment_tasks.clear()
+        self._enrichment_tasks_by_run.clear()
         for task in tasks:
             task.cancel()
         for task in tasks:
@@ -241,10 +260,45 @@ class PreviewCoordinator:
         if task is not None:
             await asyncio.shield(task)
 
-    async def wait_for_enrichment(self) -> None:
-        tasks = tuple(self._enrichment_tasks)
+    async def wait_for_enrichment(self, run_id: str | None = None) -> None:
+        tasks = tuple(
+            self._enrichment_tasks
+            if run_id is None
+            else self._enrichment_tasks_by_run.get(run_id, ())
+        )
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def cancel(self, run_id: str) -> dict[str, Any]:
+        """Cancel only work owned by one Preview run.
+
+        Values already written by completed enrichment stages remain cached.
+        This never touches a live Screener runtime.
+        """
+
+        preview_task = self._tasks.get(run_id)
+        preview_cancelled = bool(preview_task and not preview_task.done())
+        if preview_cancelled and preview_task is not None:
+            preview_task.cancel()
+        enrichment_tasks = tuple(self._enrichment_tasks_by_run.get(run_id, ()))
+        for task in enrichment_tasks:
+            task.cancel()
+        if preview_task is not None or enrichment_tasks:
+            await asyncio.gather(
+                *(task for task in (preview_task, *enrichment_tasks) if task is not None),
+                return_exceptions=True,
+            )
+        self._enrichment_tasks_by_run.pop(run_id, None)
+        result = {
+            "runId": run_id,
+            "previewCancelled": preview_cancelled,
+            "enrichmentTasksCancelled": len(enrichment_tasks),
+        }
+        if preview_task is not None or enrichment_tasks:
+            await self._publish(
+                run_id, "screener.preview.enrichment.cancelled", result
+            )
+        return result
 
     async def submit(
         self,
@@ -299,8 +353,11 @@ class PreviewCoordinator:
             active_stage = None
             counts["discovery"] = len(candidates)
             counts["stagesCompleted"] = 1
+            visible_candidates = candidates[:_PREVIEW_DISPLAY_LIMIT]
             counts["enrichmentQueued"] = sum(
-                1 for candidate in candidates if not candidate.discovery.get("fieldCacheFresh")
+                1
+                for candidate in visible_candidates
+                if not candidate.discovery.get("fieldCacheFresh")
             )
             # Scanner output is the Preview result. Supplemental fields are
             # fetched by a bounded queue after the run is already terminal.
@@ -373,7 +430,10 @@ class PreviewCoordinator:
         definition: ScreenerDefinition,
         candidates: list[_Candidate],
     ) -> None:
-        for candidate in candidates:
+        # Preview only enriches rows that are actually rendered. Runtime has a
+        # separate, qualification-scoped field pipeline and never reads this
+        # UI cache.
+        for candidate in candidates[:_PREVIEW_DISPLAY_LIMIT]:
             if candidate.discovery.get("fieldCacheFresh"):
                 continue
             task = asyncio.create_task(
@@ -381,14 +441,106 @@ class PreviewCoordinator:
                 name=f"screener-preview-enrich:{candidate.symbol_key}",
             )
             self._enrichment_tasks.add(task)
-            task.add_done_callback(self._enrichment_tasks.discard)
+            run_tasks = self._enrichment_tasks_by_run.setdefault(run_id, set())
+            run_tasks.add(task)
+
+            def finished(done: asyncio.Task[None], *, owner: str = run_id) -> None:
+                self._enrichment_tasks.discard(done)
+                owned = self._enrichment_tasks_by_run.get(owner)
+                if owned is None:
+                    return
+                owned.discard(done)
+                if not owned:
+                    self._enrichment_tasks_by_run.pop(owner, None)
+
+            task.add_done_callback(finished)
 
     async def _enrich_cached_symbol(
         self, run_id: str, definition: ScreenerDefinition, candidate: _Candidate
     ) -> None:
-        timeout = min(15.0, self.stage_timeout_seconds)
+        timeout = self.field_timeout_seconds
         wants_news = any(field.key == "has_news" for field in definition.fields)
         provider_codes: tuple[str, ...] = ()
+        errors: dict[str, dict[str, Any]] = {}
+        snapshot: Mapping[str, Any] = {}
+
+        async def save_cache(*, status: str) -> None:
+            cache_repository = self.field_cache_repository
+            if not hasattr(cache_repository, "upsert_preview_field_cache"):
+                return
+            now = datetime.now(timezone.utc)
+            await cache_repository.upsert_preview_field_cache(
+                adapter_id=definition.adapterBinding.adapterId,
+                symbol_key=candidate.symbol_key,
+                symbol=candidate.symbol,
+                contract=candidate.contract,
+                fields=candidate.fields,
+                fetched_at=now,
+                # Successful values remain useful for the UI for 24 hours.
+                # PARTIAL/ERROR rows are still refreshed on the next Preview.
+                expires_at=now + timedelta(hours=24),
+                status=status,
+                error={"stages": errors} if errors else None,
+            )
+
+        async def publish(
+            stage: str,
+            *,
+            status: str,
+            fields: Mapping[str, Any] | None = None,
+            reason_code: str | None = None,
+        ) -> None:
+            await self._publish(
+                run_id,
+                "screener.preview.enrichment.updated",
+                {
+                    "stage": PreviewStage.FIELDS.value,
+                    "enrichmentStage": stage,
+                    "symbolKey": candidate.symbol_key,
+                    "symbol": candidate.symbol,
+                    "status": status,
+                    "fields": dict(fields or {}),
+                    "reasonCode": reason_code,
+                    "errors": errors,
+                    "supplemental": True,
+                },
+            )
+
+        async def run_stage(stage: str, loader, normalize) -> None:
+            try:
+                result = await asyncio.wait_for(loader(), timeout=timeout)
+                delta = {
+                    key: value
+                    for key, value in dict(normalize(result)).items()
+                    if value is not None
+                }
+                candidate.fields.update(delta)
+                await save_cache(status="PARTIAL")
+                await publish(
+                    stage,
+                    status="PARTIAL" if errors else "LOADING",
+                    fields=delta,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                code = (
+                    "screener_preview_symbol_timeout"
+                    if isinstance(exc, TimeoutError)
+                    else _exception_code(exc)
+                )
+                errors[stage] = {
+                    "code": code,
+                    "type": type(exc).__name__,
+                    "timeoutSeconds": timeout,
+                }
+                await save_cache(status="PARTIAL" if candidate.fields else "ERROR")
+                await publish(
+                    stage,
+                    status="PARTIAL" if candidate.fields else "ERROR",
+                    reason_code=code,
+                )
+
         try:
             async with self._enrichment_semaphore:
                 if wants_news:
@@ -396,37 +548,68 @@ class PreviewCoordinator:
                         provider_codes = await asyncio.wait_for(
                             self.broker_runner.news_provider_codes(), timeout=3.0
                         )
-                enriched, trace = await self._enrich_candidate(
-                    candidate,
-                    wants_news=wants_news,
-                    provider_codes=provider_codes,
-                    timeout=timeout,
+                async def load_snapshot():
+                    nonlocal snapshot
+                    snapshot = await self.broker_runner.market_snapshot(
+                        candidate.contract,
+                        generic_tick_list="233",
+                        snapshot_timeout=timeout,
+                    )
+                    return snapshot
+
+                await run_stage(
+                    "MARKET_SNAPSHOT",
+                    load_snapshot,
+                    lambda value: _normalize_fields(value, (), has_news=None),
                 )
-            now = datetime.now(timezone.utc)
-            cache_repository = self.field_cache_repository
-            if enriched is not None and hasattr(cache_repository, "upsert_preview_field_cache"):
-                await cache_repository.upsert_preview_field_cache(
-                    adapter_id=definition.adapterBinding.adapterId,
-                    symbol_key=candidate.symbol_key,
-                    symbol=candidate.symbol,
-                    contract=candidate.contract,
-                    fields=candidate.fields,
-                    fetched_at=now,
-                    # This is a UI/Preview last-known-value cache. Runtime
-                    # qualification never reads it.
-                    expires_at=now + timedelta(hours=24),
+                await run_stage(
+                    "CONTRACT_DETAILS",
+                    lambda: self.broker_runner.contract_details(candidate.contract),
+                    lambda value: normalize_ib_classification(
+                        value, contract_id=_contract_id(candidate.contract)
+                    ),
                 )
-            payload = {
-                "stage": PreviewStage.FIELDS.value,
-                "symbolKey": candidate.symbol_key,
-                "symbol": candidate.symbol,
-                "status": trace["status"],
-                "fields": candidate.fields,
-                "reasonCode": trace.get("reasonCode"),
-                "supplemental": True,
-            }
-            await self._publish(
-                run_id, "screener.preview.enrichment.updated", payload
+                async def load_history():
+                    bars = await self.broker_runner.historical_bars(candidate.contract)
+                    candidate.formula_rows = _formula_rows(candidate.symbol, bars)
+                    return bars
+
+                def history_fields(bars: Sequence[HistoricalBar]) -> dict[str, Any]:
+                    fields = _normalize_fields(snapshot, bars, has_news=None)
+                    staged = {**candidate.fields, **fields}
+                    fields.update(
+                        _evaluate_custom_fields(
+                            definition, candidate.formula_rows, staged
+                        )
+                    )
+                    return fields
+
+                await run_stage("HISTORICAL_BARS", load_history, history_fields)
+                if wants_news:
+                    async def load_news():
+                        if not provider_codes or not candidate.contract.get("conId"):
+                            return []
+                        end_at = datetime.now(timezone.utc)
+                        return await self.broker_runner.historical_news(
+                            BrokerHistoricalNewsRequest(
+                                contract_id=int(candidate.contract["conId"]),
+                                provider_codes=provider_codes,
+                                start_at=end_at - timedelta(days=3),
+                                end_at=end_at,
+                                limit=100,
+                            )
+                        )
+
+                    await run_stage(
+                        "NEWS", load_news, lambda value: {"has_news": bool(value)}
+                    )
+            final_status = "READY" if not errors else "PARTIAL" if candidate.fields else "ERROR"
+            await save_cache(status=final_status)
+            await publish(
+                "COMPLETE",
+                status=final_status,
+                fields=candidate.fields,
+                reason_code=(next(iter(errors.values()))["code"] if errors else None),
             )
         except asyncio.CancelledError:
             raise
@@ -443,73 +626,6 @@ class PreviewCoordinator:
                     "supplemental": True,
                 },
             )
-    async def _enrich_candidate(
-        self,
-        candidate: _Candidate,
-        *,
-        wants_news: bool,
-        provider_codes: tuple[str, ...],
-        timeout: float,
-    ) -> tuple[_Candidate | None, dict[str, Any]]:
-        async def load() -> None:
-            snapshot, bars, details = await asyncio.gather(
-                self.broker_runner.market_snapshot(
-                    candidate.contract,
-                    generic_tick_list="233",
-                    snapshot_timeout=timeout,
-                ),
-                self.broker_runner.historical_bars(candidate.contract),
-                self.broker_runner.contract_details(candidate.contract),
-            )
-            has_news = False
-            if wants_news and provider_codes and candidate.contract.get("conId"):
-                end_at = datetime.now(timezone.utc)
-                news = await self.broker_runner.historical_news(
-                    BrokerHistoricalNewsRequest(
-                        contract_id=int(candidate.contract["conId"]),
-                        provider_codes=provider_codes,
-                        start_at=end_at - timedelta(days=3),
-                        end_at=end_at,
-                        limit=100,
-                    )
-                )
-                has_news = bool(news)
-            rows = _formula_rows(candidate.symbol, bars)
-            candidate.fields = {
-                **candidate.fields,
-                **normalize_ib_classification(
-                    details, contract_id=_contract_id(candidate.contract)
-                ),
-                **_normalize_fields(snapshot, bars, has_news=has_news),
-            }
-            if rows:
-                rows[-1].update(
-                    {key: value for key, value in candidate.fields.items() if value is not None}
-                )
-            candidate.formula_rows = rows
-
-        try:
-            await asyncio.wait_for(load(), timeout=timeout)
-            return candidate, _symbol_trace(
-                candidate,
-                status="PASS",
-                input={"contract": candidate.contract},
-                output=candidate.fields,
-            )
-        except Exception as exc:
-            code = (
-                "screener_preview_symbol_timeout"
-                if isinstance(exc, TimeoutError)
-                else _exception_code(exc)
-            )
-            return None, _symbol_trace(
-                candidate,
-                status="ERROR",
-                input={"contract": candidate.contract},
-                reason_code=code,
-                error={"code": code, "type": type(exc).__name__, "timeoutSeconds": timeout},
-            )
-
     async def _discovery(
         self, run_id: str, definition: ScreenerDefinition, max_symbols: int
     ) -> list[_Candidate]:
@@ -525,10 +641,19 @@ class PreviewCoordinator:
                 max_rows=min(source.maxRows, max_symbols),
                 parameters=source.parameters,
             )
-            stream = await self.broker_runner.stream_discovery(request)
-            snapshot = await asyncio.wait_for(
-                anext(stream), timeout=self.stage_timeout_seconds
-            )
+            finite_snapshot = getattr(self.broker_runner, "discovery_snapshot", None)
+            if callable(finite_snapshot):
+                # Leave margin for persistence and terminal event delivery.
+                snapshot = await finite_snapshot(
+                    request,
+                    timeout_seconds=max(1.0, self.stage_timeout_seconds - 5.0),
+                )
+            else:
+                stream = await self.broker_runner.stream_discovery(request)
+                # The caller owns the single stage deadline. A second nested
+                # wait_for used to turn cancellation/cleanup latency into an
+                # indistinguishable duplicate stage timeout.
+                snapshot = await anext(stream)
             rows = {_symbol_identity(row): row for row in snapshot.rows}
         finally:
             if stream is not None:
@@ -549,7 +674,15 @@ class PreviewCoordinator:
                     "sourceId": source.id,
                     "catalogKey": source.catalogKey,
                     "rank": row.rank,
-                }
+                },
+                # Native Scanner conditions were already applied by IB. The
+                # threshold is evidence of the predicate, not a fabricated
+                # per-symbol field value.
+                "nativeFilterMatches": {
+                    key: {"matched": True, "threshold": value}
+                    for key, value in source.parameters.items()
+                },
+                "scannerFields": dict(row.native_fields),
             }
             candidate = _Candidate(
                 symbol_key=identity,
@@ -572,16 +705,24 @@ class PreviewCoordinator:
             cached_item = cached.get(candidate.symbol_key)
             if cached_item is not None:
                 candidate.fields.update(dict(cached_item.get("fields") or {}))
+                cache_ready = str(cached_item.get("status") or "READY") == "READY"
+                cache_fresh = bool(cached_item.get("fresh")) and cache_ready
                 candidate.discovery.update(
                     {
                         "fieldCacheHit": True,
-                        "fieldCacheFresh": bool(cached_item.get("fresh")),
+                        "fieldCacheFresh": cache_fresh,
                         "fieldCacheFetchedAt": cached_item.get("fetchedAt"),
+                        "enrichmentStatus": "READY" if cache_fresh else "REFRESHING",
+                        "enrichmentErrors": cached_item.get("error") or {},
                     }
                 )
             else:
                 candidate.discovery.update(
-                    {"fieldCacheHit": False, "fieldCacheFresh": False}
+                    {
+                        "fieldCacheHit": False,
+                        "fieldCacheFresh": False,
+                        "enrichmentStatus": "QUEUED",
+                    }
                 )
             symbols.append(
                 _symbol_trace(
@@ -784,7 +925,8 @@ def _formula_rows(symbol: str, bars: Sequence[HistoricalBar]) -> list[dict[str, 
         timestamp = bar.time
         if timestamp.tzinfo is None:
             timestamp = timestamp.replace(tzinfo=timezone.utc)
-        session_id = timestamp.date().isoformat()
+        market_timestamp = timestamp.astimezone(_US_MARKET_TIMEZONE)
+        session_id = market_timestamp.date().isoformat()
         cumulative[session_id] = cumulative.get(session_id, 0.0) + float(bar.volume)
         rows.append(
             {
@@ -797,7 +939,7 @@ def _formula_rows(symbol: str, bars: Sequence[HistoricalBar]) -> list[dict[str, 
                 "volume": bar.volume,
                 "sessionCumVolume": cumulative[session_id],
                 "sessionId": session_id,
-                "sessionBucket": timestamp.strftime("%H:%M"),
+                "sessionBucket": market_timestamp.strftime("%H:%M"),
             }
         )
     return rows
@@ -807,7 +949,8 @@ def _normalize_fields(
     snapshot: Mapping[str, Any],
     bars: Sequence[HistoricalBar],
     *,
-    has_news: bool,
+    has_news: bool | None,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     def numeric(*keys: str) -> float | None:
         for key in keys:
@@ -816,23 +959,44 @@ def _normalize_fields(
                 return float(value)
         return None
 
-    last_bar = bars[-1] if bars else None
+    sessions = _historical_sessions(bars)
+    latest_session = sessions[-1] if sessions else ()
+    last_bar = latest_session[-1] if latest_session else None
     price = numeric("last", "marketPrice", "close")
     if price is None and last_bar is not None:
         price = float(last_bar.close)
-    previous_close = numeric("close", "previousClose")
+    historical_previous_close = (
+        float(sessions[-2][-1].close) if len(sessions) >= 2 else None
+    )
+    current_market_date = (now or datetime.now(timezone.utc)).astimezone(
+        _US_MARKET_TIMEZONE
+    ).date()
+    latest_session_date = (
+        _market_datetime(last_bar.time).date() if last_bar is not None else None
+    )
+    if latest_session_date is not None and latest_session_date < current_market_date:
+        # Before today's first extended-hours bar, report the most recently
+        # completed trading session's move against its preceding session.
+        previous_close = historical_previous_close
+        price = float(last_bar.close) if last_bar is not None else price
+    else:
+        # During today's pre-market/regular/after-hours session, IB's snapshot
+        # close is the preferred prior regular close. Historical extended-hours
+        # close is the fallback when the snapshot is unavailable.
+        previous_close = numeric("close", "previousClose") or historical_previous_close
     change_pct = (
         ((price - previous_close) / previous_close) * 100
         if price is not None and previous_close not in {None, 0.0}
         else None
     )
-    today = (bars[-1].time.date() if bars else datetime.now(timezone.utc).date())
-    current_bars = [bar for bar in bars if bar.time.date() == today]
-    session_volume = sum(float(bar.volume) for bar in current_bars)
+    current_bars = list(latest_session)
+    session_volume = (
+        sum(float(bar.volume) for bar in current_bars) if bars else None
+    )
     high = numeric("high")
     if high is None and current_bars:
         high = max(float(bar.high) for bar in current_bars)
-    return {
+    fields = {
         "bid": numeric("bid"),
         "ask": numeric("ask"),
         "price": price,
@@ -841,8 +1005,49 @@ def _normalize_fields(
         "volume": numeric("volume") or session_volume,
         "sessionCumVolume": session_volume,
         "high_of_day": high,
-        "has_news": has_news,
     }
+    if has_news is not None:
+        fields["has_news"] = has_news
+    return fields
+
+
+def _historical_sessions(
+    bars: Sequence[HistoricalBar],
+) -> list[tuple[HistoricalBar, ...]]:
+    grouped: dict[str, list[HistoricalBar]] = {}
+    for bar in sorted(bars, key=lambda item: _market_datetime(item.time)):
+        session_id = _market_datetime(bar.time).date().isoformat()
+        grouped.setdefault(session_id, []).append(bar)
+    return [tuple(grouped[key]) for key in sorted(grouped)]
+
+
+def _market_datetime(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(_US_MARKET_TIMEZONE)
+
+
+def _evaluate_custom_fields(
+    definition: ScreenerDefinition,
+    formula_rows: list[dict[str, Any]],
+    fields: Mapping[str, Any],
+) -> dict[str, Any]:
+    if not definition.customFields:
+        return {}
+    rows = [dict(item) for item in formula_rows] or [dict(fields)]
+    rows[-1].update({key: value for key, value in fields.items() if value is not None})
+    context = FormulaSessionContext.from_rows(rows)
+    computed = evaluate_formula_features(
+        rows,
+        {
+            "featureOutputs": [field.key for field in definition.fields],
+            "derivedFeatures": {
+                item.key: item.expression for item in definition.customFields
+            },
+        },
+        session_context=context,
+    )[-1]
+    return {item.key: computed.get(item.key) for item in definition.customFields}
 
 
 def _symbol_trace(

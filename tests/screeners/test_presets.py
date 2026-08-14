@@ -14,7 +14,7 @@ def test_small_cap_hod_preset_is_unified_ib_definition_and_compiles() -> None:
         catalog_version=CATALOG_VERSION,
     )
     catalog = {
-        ("discovery_source", "TOP_PERC_GAIN"): {},
+        ("discovery_source", "TOP_AFTER_HOURS_PERC_GAIN"): {},
         ("native_field", "priceAbove"): {},
         ("native_field", "priceBelow"): {},
         ("native_field", "floatSharesBelow"): {},
@@ -29,7 +29,9 @@ def test_small_cap_hod_preset_is_unified_ib_definition_and_compiles() -> None:
 
     assert definition.combination == "ALL"
     assert definition.filterCombination == "ALL"
-    assert [source.catalogKey for source in definition.discoverySources] == ["TOP_PERC_GAIN"]
+    assert [source.catalogKey for source in definition.discoverySources] == [
+        "TOP_AFTER_HOURS_PERC_GAIN"
+    ]
     assert definition.discoverySources[0].parameters["floatSharesBelow"] == 20_000_000
     assert definition.discoverySources[0].parameterOperators == {
         "priceAbove": "GTE",

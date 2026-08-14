@@ -12,7 +12,12 @@ from algo_trader_broker_sdk.dto import (
     ScreenerSymbolRow,
 )
 from src.screeners.compiler import CompiledScreenerPlan, ScreenerDefinition
-from src.screeners.preview import PreviewCoordinator, PreviewRequest, TransientPreviewRepository
+from src.screeners.preview import (
+    PreviewCoordinator,
+    PreviewRequest,
+    TransientPreviewRepository,
+    _normalize_fields,
+)
 
 from .test_compiler import _definition
 
@@ -158,6 +163,36 @@ class SlowFieldPreviewBroker(FakePreviewBroker):
         return await super().market_snapshot(contract, **kwargs)
 
 
+class TimedOutSnapshotPreviewBroker(FakePreviewBroker):
+    async def market_snapshot(self, contract, **kwargs):
+        await asyncio.sleep(0.05)
+        return await super().market_snapshot(contract, **kwargs)
+
+
+class BlockingFieldPreviewBroker(FakePreviewBroker):
+    def __init__(self) -> None:
+        super().__init__()
+        self.field_started = asyncio.Event()
+
+    async def market_snapshot(self, contract, **kwargs):
+        self.field_started.set()
+        await asyncio.Event().wait()
+
+
+class FiniteSnapshotPreviewBroker(FakePreviewBroker):
+    def __init__(self) -> None:
+        super().__init__()
+        self.snapshot_requests: list[Any] = []
+
+    async def discovery_snapshot(self, request, *, timeout_seconds):
+        self.snapshot_requests.append((request, timeout_seconds))
+        stream = await super().stream_discovery(request)
+        return await anext(stream)
+
+    async def stream_discovery(self, request):  # pragma: no cover - must not run
+        raise AssertionError("Preview must use the finite scanner snapshot API")
+
+
 def _plan(definition: ScreenerDefinition) -> CompiledScreenerPlan:
     return CompiledScreenerPlan(
         definitionId=definition.id,
@@ -172,6 +207,58 @@ def _plan(definition: ScreenerDefinition) -> CompiledScreenerPlan:
         actions=definition.actions.model_dump(mode="json"),
         estimatedCost={},
     )
+
+
+def _bar(at: datetime, *, close: float, volume: float = 100.0) -> HistoricalBar:
+    return HistoricalBar(
+        time=at,
+        open=close,
+        high=close,
+        low=close,
+        close=close,
+        volume=volume,
+        wap=None,
+        count=None,
+    )
+
+
+def test_preview_change_falls_back_to_previous_extended_session_before_market_open() -> None:
+    bars = [
+        # 20:00 New York belongs to the preceding local trading date even
+        # though it is midnight UTC.
+        _bar(datetime(2026, 8, 13, 0, 0, tzinfo=timezone.utc), close=10.0),
+        _bar(datetime(2026, 8, 14, 0, 0, tzinfo=timezone.utc), close=11.0),
+    ]
+
+    fields = _normalize_fields(
+        {},
+        bars,
+        has_news=None,
+        now=datetime(2026, 8, 14, 11, 0, tzinfo=timezone.utc),
+    )
+
+    assert fields["price"] == 11.0
+    assert fields["close"] == 10.0
+    assert fields["change_pct"] == pytest.approx(10.0)
+
+
+def test_preview_change_includes_current_pre_market_bar() -> None:
+    bars = [
+        _bar(datetime(2026, 8, 13, 0, 0, tzinfo=timezone.utc), close=10.0),
+        _bar(datetime(2026, 8, 14, 0, 0, tzinfo=timezone.utc), close=11.0),
+        _bar(datetime(2026, 8, 14, 12, 0, tzinfo=timezone.utc), close=12.0),
+    ]
+
+    fields = _normalize_fields(
+        {},
+        bars,
+        has_news=None,
+        now=datetime(2026, 8, 14, 12, 5, tzinfo=timezone.utc),
+    )
+
+    assert fields["price"] == 12.0
+    assert fields["close"] == 11.0
+    assert fields["change_pct"] == pytest.approx((12.0 - 11.0) / 11.0 * 100)
 
 
 @pytest.mark.asyncio
@@ -279,6 +366,32 @@ async def test_preview_honors_through_stage() -> None:
 
 
 @pytest.mark.asyncio
+async def test_preview_uses_finite_scanner_snapshot_instead_of_remote_stream() -> None:
+    repository = MemoryPreviewRepository()
+    definition = ScreenerDefinition.model_validate(_definition())
+    broker = FiniteSnapshotPreviewBroker()
+    coordinator = PreviewCoordinator(
+        repository=repository,  # type: ignore[arg-type]
+        broker_runner=broker,  # type: ignore[arg-type]
+        redis=None,
+        stage_timeout_seconds=12,
+    )
+
+    accepted = await coordinator.submit(
+        definition=definition,
+        plan=_plan(definition),
+        request=PreviewRequest(throughStage="FILTERS", maxSymbols=10),
+    )
+    await asyncio.wait_for(repository.finished.wait(), timeout=2)
+
+    assert repository.runs[accepted.runId]["status"] == "COMPLETED"
+    assert len(broker.snapshot_requests) == 1
+    assert broker.snapshot_requests[0][1] == 7
+    assert repository.stages[accepted.runId]["DISCOVERY"]["output_count"] == 2
+    await coordinator.stop()
+
+
+@pytest.mark.asyncio
 async def test_preview_pushes_terminal_timeout_instead_of_running_forever() -> None:
     repository = MemoryPreviewRepository()
     redis = FakeRedis()
@@ -370,4 +483,103 @@ async def test_preview_returns_24_hour_cached_fields_without_enrichment_requests
     assert top[0]["sector"] == "Technology"
     await coordinator.wait_for_enrichment()
     assert repository.cache_writes == []
+    await coordinator.stop()
+
+
+@pytest.mark.asyncio
+async def test_preview_caches_each_successful_enrichment_stage_after_snapshot_timeout() -> None:
+    repository = MemoryPreviewRepository()
+    redis = FakeRedis()
+    definition = ScreenerDefinition.model_validate(_definition())
+    coordinator = PreviewCoordinator(
+        repository=repository,  # type: ignore[arg-type]
+        broker_runner=TimedOutSnapshotPreviewBroker(),  # type: ignore[arg-type]
+        redis=redis,
+        stage_timeout_seconds=2,
+        field_timeout_seconds=0.01,
+    )
+
+    accepted = await coordinator.submit(
+        definition=definition,
+        plan=_plan(definition),
+        request=PreviewRequest(throughStage="FILTERS", maxSymbols=1),
+    )
+    await asyncio.wait_for(repository.finished.wait(), timeout=2)
+    await coordinator.wait_for_enrichment()
+
+    assert repository.runs[accepted.runId]["status"] == "COMPLETED"
+    assert any(write["fields"].get("sector") == "Technology" for write in repository.cache_writes)
+    assert any("sessionCumVolume" in write["fields"] for write in repository.cache_writes)
+    assert repository.cache_writes[-1]["status"] == "PARTIAL"
+    assert repository.cache_writes[-1]["error"]["stages"]["MARKET_SNAPSHOT"]["code"] == "screener_preview_symbol_timeout"
+    assert any(
+        '"enrichmentStage":"CONTRACT_DETAILS"' in event["message"]
+        for event in redis.events
+    )
+    await coordinator.stop()
+
+
+@pytest.mark.asyncio
+async def test_preview_refreshes_partial_cache_even_before_24_hour_expiry() -> None:
+    repository = MemoryPreviewRepository()
+    repository.cached_fields = {
+        "conid:101": {
+            "fields": {"sector": "Technology"},
+            "status": "PARTIAL",
+            "fresh": True,
+            "fetchedAt": "2026-08-13T00:00:00+00:00",
+        }
+    }
+    definition = ScreenerDefinition.model_validate(_definition())
+    coordinator = PreviewCoordinator(
+        repository=repository,  # type: ignore[arg-type]
+        broker_runner=FakePreviewBroker(),  # type: ignore[arg-type]
+        redis=None,
+        stage_timeout_seconds=2,
+    )
+
+    accepted = await coordinator.submit(
+        definition=definition,
+        plan=_plan(definition),
+        request=PreviewRequest(throughStage="FILTERS", maxSymbols=1),
+    )
+    await asyncio.wait_for(repository.finished.wait(), timeout=2)
+
+    assert repository.runs[accepted.runId]["counts"]["enrichmentQueued"] == 1
+    await coordinator.wait_for_enrichment()
+    assert repository.cache_writes
+    await coordinator.stop()
+
+
+@pytest.mark.asyncio
+async def test_preview_cancels_only_the_hidden_runs_enrichment_tasks() -> None:
+    repository = MemoryPreviewRepository()
+    redis = FakeRedis()
+    broker = BlockingFieldPreviewBroker()
+    definition = ScreenerDefinition.model_validate(_definition())
+    coordinator = PreviewCoordinator(
+        repository=repository,  # type: ignore[arg-type]
+        broker_runner=broker,  # type: ignore[arg-type]
+        redis=redis,
+        stage_timeout_seconds=2,
+        field_timeout_seconds=60,
+    )
+
+    accepted = await coordinator.submit(
+        definition=definition,
+        plan=_plan(definition),
+        request=PreviewRequest(throughStage="FILTERS", maxSymbols=1),
+    )
+    await asyncio.wait_for(repository.finished.wait(), timeout=2)
+    await asyncio.wait_for(broker.field_started.wait(), timeout=2)
+
+    result = await coordinator.cancel(accepted.runId)
+
+    assert result["previewCancelled"] is False
+    assert result["enrichmentTasksCancelled"] == 1
+    assert repository.cache_writes == []
+    assert any(
+        "screener.preview.enrichment.cancelled" in event["message"]
+        for event in redis.events
+    )
     await coordinator.stop()
