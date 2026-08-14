@@ -321,12 +321,14 @@ class ScreenerSymbolRow:
     currency: str | None = None
     local_symbol: str | None = None
     trading_class: str | None = None
+    native_fields: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.symbol = str(self.symbol or "").strip()
         if not self.symbol:
             raise BrokerContractError("screener symbol row requires symbol")
         self.rank = int(self.rank)
+        self.native_fields = dict(self.native_fields or {})
 
 
 @dataclass(slots=True)

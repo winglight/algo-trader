@@ -46,6 +46,8 @@ def test_settings_apply_bounds_and_service_contract() -> None:
     assert settings.service_registry_enabled is False
     assert settings.redis_url == "redis://redis:6379/0"
     assert settings.broker_runner_service_url == "http://runner:8115"
+    assert settings.preview_field_timeout_seconds == 60.0
+    assert settings.dependency_timeout_seconds == 75.0
 
 
 def test_environment_generator_produces_private_service_config(tmp_path: Path) -> None:

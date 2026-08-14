@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
+import httpx
 
 from algo_trader_broker_sdk.dto import (
     HistoricalBar,
@@ -73,29 +74,21 @@ class MemoryRuntimeRepository:
     async def create_session_run(
         self, screener_id: str, *, revision: int, session_date
     ) -> dict[str, Any]:
-        return {
-            "run_id": f"session-{screener_id}-{revision}-{session_date.isoformat()}"
-        }
+        return {"run_id": f"session-{screener_id}-{revision}-{session_date.isoformat()}"}
 
-    async def finish_session_run(
-        self, run_id: str, *, status: str, counts: dict[str, Any]
-    ) -> None:
+    async def finish_session_run(self, run_id: str, *, status: str, counts: dict[str, Any]) -> None:
         self.finished_runs.append(f"{run_id}:{status}")
 
     async def upsert_runtime_candidate(self, _screener_id: str, **kwargs: Any) -> None:
         self.candidates[kwargs["symbol_key"]] = dict(kwargs)
 
-    async def delete_runtime_candidate(
-        self, _screener_id: str, *, symbol_key: str
-    ) -> None:
+    async def delete_runtime_candidate(self, _screener_id: str, *, symbol_key: str) -> None:
         self.candidates.pop(symbol_key, None)
 
     async def append_runtime_trace(self, _run_id: str, **kwargs: Any) -> None:
         self.traces.append(dict(kwargs))
 
-    async def create_screener_event(
-        self, _screener_id: str, **kwargs: Any
-    ) -> bool:
+    async def create_screener_event(self, _screener_id: str, **kwargs: Any) -> bool:
         if any(item["event_id"] == kwargs["event_id"] for item in self.events):
             return False
         self.events.append(dict(kwargs))
@@ -122,6 +115,7 @@ class FakeRuntimeBroker:
         self.closed_streams = 0
         self.contract_details_requests = 0
         self.adapter_id = "ibkr_paper"
+        self.snapshot_error: BaseException | None = None
 
     async def manifest(self) -> dict[str, Any]:
         return {
@@ -162,6 +156,8 @@ class FakeRuntimeBroker:
 
     async def market_snapshot(self, contract, **_kwargs):
         assert contract["conId"] == 101
+        if self.snapshot_error is not None:
+            raise self.snapshot_error
         return {
             "bid": 9.99,
             "ask": 10.01,
@@ -230,6 +226,35 @@ class FakeRuntimeBroker:
         return prices()
 
 
+class FullSnapshotRuntimeBroker(FakeRuntimeBroker):
+    async def stream_discovery(self, request):
+        self.discovery_requests.append(request)
+        self.discovery_calls[request.source_key] = 1
+
+        async def stream():
+            try:
+                yield ScreenerSnapshot(
+                    source_key=request.source_key,
+                    rows=tuple(
+                        ScreenerSymbolRow(
+                            rank=index,
+                            symbol=f"TEST{index + 1}",
+                            contract_id=101 + index,
+                            sec_type="STK",
+                            primary_exchange="NASDAQ",
+                            currency="USD",
+                        )
+                        for index in range(5)
+                    ),
+                    received_at=datetime(2026, 8, 11, 14, 0, tzinfo=timezone.utc),
+                )
+                await asyncio.Event().wait()
+            finally:
+                self.closed_streams += 1
+
+        return stream()
+
+
 def _plan(definition: ScreenerDefinition) -> CompiledScreenerPlan:
     return CompiledScreenerPlan(
         definitionId=definition.id,
@@ -290,6 +315,7 @@ async def test_runtime_runs_full_pipeline_emits_hod_and_closes_streams() -> None
     }
     assert {trace["stage_key"] for trace in repository.traces} >= {
         "DISCOVERY",
+        "RESULTS",
         "FIELDS",
         "FILTERS",
         "DETECT",
@@ -305,6 +331,14 @@ async def test_runtime_runs_full_pipeline_emits_hod_and_closes_streams() -> None
         "priceAbove": 2,
         "priceBelow": 20,
     }
+    result_trace = next(
+        trace
+        for trace in repository.traces
+        if trace["stage_key"] == "RESULTS" and trace["status"] == "WATCHING"
+    )
+    assert result_trace["input_payload"]["rank"] == 1
+    assert result_trace["output_payload"]["symbol"] == "TEST"
+    assert result_trace["output_payload"]["fields"]["price"] == 10.0
     assert any(channel.endswith(":events") for channel, _message in redis.events)
 
     paused = await coordinator.pause(definition.id)
@@ -316,6 +350,134 @@ async def test_runtime_runs_full_pipeline_emits_hod_and_closes_streams() -> None
     assert stopped.enabled is False
     assert broker.closed_streams >= 3
     await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_supplemental_timeout_keeps_result_and_records_resource() -> None:
+    repository = MemoryRuntimeRepository()
+    broker = FakeRuntimeBroker()
+    request = httpx.Request("POST", "http://broker-runner:8101/broker/market/snapshot")
+    broker.snapshot_error = httpx.ReadTimeout("snapshot timed out", request=request)
+    definition = ScreenerDefinition.model_validate(_definition())
+    coordinator = RuntimeCoordinator(
+        settings=_settings(),
+        repository=repository,  # type: ignore[arg-type]
+        broker_runner=broker,  # type: ignore[arg-type]
+        redis=None,
+        clock=lambda: datetime(2026, 8, 11, 14, 0, 2, tzinfo=timezone.utc),
+    )
+
+    await coordinator.start(definition=definition, plan=_plan(definition))
+    for _attempt in range(100):
+        if any(trace["stage_key"] == "FIELDS" for trace in repository.traces):
+            break
+        await asyncio.sleep(0.01)
+
+    assert repository.state == "RUNNING"
+    assert repository.candidates["conid:101"]["lifecycle"] == "PARTIAL_DATA"
+    result = next(trace for trace in reversed(repository.traces) if trace["stage_key"] == "RESULTS")
+    assert result["status"] == "PARTIAL_DATA"
+    fields_error = next(trace for trace in repository.traces if trace["stage_key"] == "FIELDS")
+    assert fields_error["status"] == "PARTIAL_DATA"
+    assert fields_error["error_payload"]["details"] == {
+        "resource": "market snapshot",
+        "method": "POST",
+        "path": "/broker/market/snapshot",
+        "causeType": "ReadTimeout",
+    }
+    assert fields_error["error_payload"]["cause"]["request"]["url"] == str(request.url)
+    await coordinator.stop(definition.id)
+    await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_runtime_repeats_unchanged_snapshot_on_configured_cycle() -> None:
+    repository = MemoryRuntimeRepository()
+    broker = FakeRuntimeBroker()
+    definition = ScreenerDefinition.model_validate(_definition())
+    current = [datetime(2026, 8, 11, 14, 0, 2, tzinfo=timezone.utc)]
+    coordinator = RuntimeCoordinator(
+        settings=_settings(),
+        repository=repository,  # type: ignore[arg-type]
+        broker_runner=broker,  # type: ignore[arg-type]
+        redis=None,
+        clock=lambda: current[0],
+    )
+
+    await coordinator.start(definition=definition, plan=_plan(definition))
+    await asyncio.wait_for(repository.event_created.wait(), timeout=2)
+    current[0] += timedelta(seconds=definition.runtime.scanIntervalSeconds)
+    for _attempt in range(100):
+        cycle_ids = {
+            trace["input_payload"].get("cycleId")
+            for trace in repository.traces
+            if trace["stage_key"] == "RESULTS"
+        }
+        if len(cycle_ids) >= 2:
+            break
+        await asyncio.sleep(0.01)
+
+    assert len(cycle_ids) == 2
+    assert broker.discovery_calls["TOP_PERC_GAIN"] == 1
+    await coordinator.stop(definition.id)
+    await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_runtime_persists_full_cycle_but_summarizes_configured_top_n() -> None:
+    repository = MemoryRuntimeRepository()
+    broker = FullSnapshotRuntimeBroker()
+    definition = ScreenerDefinition.model_validate(_definition())
+    coordinator = RuntimeCoordinator(
+        settings=_settings(),
+        repository=repository,  # type: ignore[arg-type]
+        broker_runner=broker,  # type: ignore[arg-type]
+        redis=None,
+        clock=lambda: datetime(2026, 8, 11, 14, 0, 2, tzinfo=timezone.utc),
+    )
+
+    await coordinator.start(definition=definition, plan=_plan(definition))
+    for _attempt in range(100):
+        cycle_results = [trace for trace in repository.traces if trace["stage_key"] == "RESULTS"]
+        if len(cycle_results) >= 5:
+            break
+        await asyncio.sleep(0.01)
+
+    first_cycle = {}
+    for result in cycle_results:
+        first_cycle.setdefault(result["symbol_key"], result)
+    assert len(first_cycle) == 5
+    assert (
+        sum(bool(result["input_payload"]["summaryVisible"]) for result in first_cycle.values())
+        == definition.runtime.resultLimit
+    )
+    assert len(repository.summary["lastCycleResult"]["symbols"]) == 3
+    assert all(
+        "status" in item and "fields" in item
+        for item in repository.summary["lastCycleResult"]["symbols"]
+    )
+    await coordinator.stop(definition.id)
+    await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_stop_clears_persisted_error_when_worker_is_gone() -> None:
+    repository = MemoryRuntimeRepository()
+    repository.state = "ERROR"
+    repository.enabled = True
+    repository.summary = {"reason": "process_restart_recovery_failed"}
+    coordinator = RuntimeCoordinator(
+        settings=_settings(),
+        repository=repository,  # type: ignore[arg-type]
+        broker_runner=FakeRuntimeBroker(),  # type: ignore[arg-type]
+        redis=None,
+    )
+
+    stopped = await coordinator.stop("small-cap-hod")
+
+    assert stopped.state == "STOPPED"
+    assert stopped.enabled is False
+    assert repository.summary["reason"] == "manual_stop"
 
 
 @pytest.mark.asyncio

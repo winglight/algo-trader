@@ -50,10 +50,7 @@ class ScreenersRepository(BaseRepository):
             """,  # noqa: S608 - placeholders bind the fixed table-name allowlist.
             tuple(sorted(SCREENERS_SCHEMA_TABLES)),
         )
-        return bool(
-            row
-            and int(row.get("table_count") or 0) == len(SCREENERS_SCHEMA_TABLES)
-        )
+        return bool(row and int(row.get("table_count") or 0) == len(SCREENERS_SCHEMA_TABLES))
 
     async def preview_field_cache(
         self, *, adapter_id: str, symbol_keys: list[str]
@@ -111,10 +108,15 @@ class ScreenersRepository(BaseRepository):
                 expires_at = VALUES(expires_at)
             """,
             (
-                adapter_id, symbol_key, symbol, _canonical_json(contract),
-                _canonical_json(fields), status,
+                adapter_id,
+                symbol_key,
+                symbol,
+                _canonical_json(contract),
+                _canonical_json(fields),
+                status,
                 _canonical_json(error) if error else None,
-                _utc_sql(fetched_at), _utc_sql(expires_at),
+                _utc_sql(fetched_at),
+                _utc_sql(expires_at),
             ),
         )
 
@@ -163,8 +165,12 @@ class ScreenersRepository(BaseRepository):
                 fetched_at = VALUES(fetched_at), expires_at = VALUES(expires_at)
             """,
             (
-                adapter_id, symbol_key, symbol, _canonical_json(fields),
-                _utc_sql(fetched_at), _utc_sql(expires_at),
+                adapter_id,
+                symbol_key,
+                symbol,
+                _canonical_json(fields),
+                _utc_sql(fetched_at),
+                _utc_sql(expires_at),
             ),
         )
 
@@ -405,9 +411,7 @@ class ScreenersRepository(BaseRepository):
         )
         return await self.catalog_override(provider, kind, item_key)
 
-    async def catalog_override(
-        self, provider: str, kind: str, item_key: str
-    ) -> dict[str, Any]:
+    async def catalog_override(self, provider: str, kind: str, item_key: str) -> dict[str, Any]:
         row = await self.fetch_one(
             """
             SELECT provider, kind, item_key, name, description,
@@ -590,11 +594,7 @@ class ScreenersRepository(BaseRepository):
         if limit < 1 or limit > 50:
             raise ValueError("screener_catalog_search_limit_invalid")
         tokens = [
-            "".join(
-                character
-                for character in token
-                if character.isalnum() or character in "_-"
-            )
+            "".join(character for character in token if character.isalnum() or character in "_-")
             for token in normalized.split()
         ]
         search = " ".join(f"+{token}*" for token in tokens if token)
@@ -676,14 +676,13 @@ class ScreenersRepository(BaseRepository):
             (provider,),
         )
         items = {
-            (str(row["kind"]), str(row["item_key"])): _catalog_item_payload(row)
-            for row in rows
+            (str(row["kind"]), str(row["item_key"])): _catalog_item_payload(row) for row in rows
         }
         for override in await self.catalog_overrides(provider):
             if not override["enabled"]:
                 continue
-            items[(str(override["kind"]), str(override["key"]))] = (
-                _override_as_catalog_item(override)
+            items[(str(override["kind"]), str(override["key"]))] = _override_as_catalog_item(
+                override
             )
         return str(active["version"]), items
 
@@ -792,9 +791,7 @@ class ScreenersRepository(BaseRepository):
         payloads: list[dict[str, Any]] = []
         for row in rows:
             payload = dict(row)
-            payload["adapterBinding"] = _json_value(
-                payload.pop("adapter_binding_json")
-            )
+            payload["adapterBinding"] = _json_value(payload.pop("adapter_binding_json"))
             payloads.append(payload)
         return payloads
 
@@ -1097,11 +1094,7 @@ class ScreenersRepository(BaseRepository):
                         _canonical_json(symbol.get("input") or {}),
                         _canonical_json(symbol.get("output") or {}),
                         symbol.get("reasonCode"),
-                        (
-                            _canonical_json(symbol["error"])
-                            if symbol.get("error")
-                            else None
-                        ),
+                        (_canonical_json(symbol["error"]) if symbol.get("error") else None),
                     ),
                 )
 
@@ -1380,9 +1373,7 @@ class ScreenersRepository(BaseRepository):
         payload["counts"] = _json_value(payload.pop("counts_json")) or {}
         return payload
 
-    async def finish_session_run(
-        self, run_id: str, *, status: str, counts: dict[str, Any]
-    ) -> None:
+    async def finish_session_run(self, run_id: str, *, status: str, counts: dict[str, Any]) -> None:
         if status not in {"COMPLETED", "FAILED", "CANCELLED"}:
             raise ValueError("screener_session_run_status_invalid")
         now = _utc_sql(datetime.now(timezone.utc))
@@ -1435,9 +1426,7 @@ class ScreenersRepository(BaseRepository):
             ),
         )
 
-    async def delete_runtime_candidate(
-        self, screener_id: str, *, symbol_key: str
-    ) -> None:
+    async def delete_runtime_candidate(self, screener_id: str, *, symbol_key: str) -> None:
         await self.execute(
             """
             DELETE candidate
@@ -1531,9 +1520,7 @@ class ScreenersRepository(BaseRepository):
         )
         return await self.get_screener_action_by_idempotency(idempotency_key)
 
-    async def get_screener_action_by_idempotency(
-        self, idempotency_key: str
-    ) -> dict[str, Any]:
+    async def get_screener_action_by_idempotency(self, idempotency_key: str) -> dict[str, Any]:
         row = await self.fetch_one(
             """
             SELECT action_id, event_id, action_type, status, idempotency_key,
@@ -1721,68 +1708,105 @@ class ScreenersRepository(BaseRepository):
     ) -> dict[str, Any]:
         if offset < 0 or limit < 1 or limit > 100:
             raise ValueError("screener_runtime_page_invalid")
-        filters = " AND candidate.lifecycle = ?" if lifecycle else ""
-        parameters: tuple[Any, ...] = (
-            (screener_id, lifecycle) if lifecycle else (screener_id,)
-        )
+        del lifecycle  # Results are immutable per-cycle history, not current lifecycle.
         total = await self.fetch_one(
-            f"""
+            """
+            SELECT COUNT(DISTINCT JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleId'))) AS total
+            FROM screeners_stage_symbol_results result
+            INNER JOIN screeners_run_stages stage ON stage.id = result.stage_id
+            INNER JOIN screeners_runs run ON run.run_id = stage.run_id
+            INNER JOIN screeners_definitions definition ON definition.id = run.definition_id
+            WHERE definition.screener_id = ? AND run.mode = 'SESSION'
+              AND stage.stage_key = 'RESULTS'
+              AND run.session_date = (
+                  SELECT MAX(latest.session_date)
+                  FROM screeners_runs latest
+                  WHERE latest.definition_id = definition.id AND latest.mode = 'SESSION'
+              )
+            """,
+            (screener_id,),
+        )
+        result_total = await self.fetch_one(
+            """
             SELECT COUNT(*) AS total
-            FROM screeners_candidates candidate
-            INNER JOIN screeners_definitions definition
-                ON definition.id = candidate.definition_id
-            WHERE definition.screener_id = ?{filters}
-            """,  # noqa: S608 - optional predicate is a fixed internal fragment.
-            parameters,
+            FROM screeners_stage_symbol_results result
+            INNER JOIN screeners_run_stages stage ON stage.id = result.stage_id
+            INNER JOIN screeners_runs run ON run.run_id = stage.run_id
+            INNER JOIN screeners_definitions definition ON definition.id = run.definition_id
+            WHERE definition.screener_id = ? AND run.mode = 'SESSION'
+              AND stage.stage_key = 'RESULTS'
+              AND run.session_date = (
+                  SELECT MAX(latest.session_date)
+                  FROM screeners_runs latest
+                  WHERE latest.definition_id = definition.id AND latest.mode = 'SESSION'
+              )
+              AND result.id = (
+                  SELECT MAX(newest.id)
+                  FROM screeners_stage_symbol_results newest
+                  WHERE newest.stage_id = result.stage_id
+                    AND newest.symbol_key = result.symbol_key
+                    AND JSON_UNQUOTE(JSON_EXTRACT(newest.input_json, '$.cycleId')) =
+                        JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleId'))
+              )
+            """,
+            (screener_id,),
         )
-        rows = await self.fetch_all(
-            f"""
-            SELECT candidate.run_id, candidate.symbol_key,
-                   candidate.symbol_label, candidate.lifecycle,
-                   candidate.fields_json, candidate.discovery_json,
-                   candidate.last_seen_at, candidate.expires_at,
-                   candidate.updated_at,
-                   (
-                       SELECT stage.stage_key
-                       FROM screeners_stage_symbol_results result
-                       INNER JOIN screeners_run_stages stage ON stage.id = result.stage_id
-                       WHERE stage.run_id = candidate.run_id
-                         AND result.symbol_key = candidate.symbol_key
-                         AND (result.status = 'ERROR' OR result.error_json IS NOT NULL)
-                       ORDER BY result.id DESC LIMIT 1
-                   ) AS error_stage,
-                   (
-                       SELECT result.reason_code
-                       FROM screeners_stage_symbol_results result
-                       INNER JOIN screeners_run_stages stage ON stage.id = result.stage_id
-                       WHERE stage.run_id = candidate.run_id
-                         AND result.symbol_key = candidate.symbol_key
-                         AND (result.status = 'ERROR' OR result.error_json IS NOT NULL)
-                       ORDER BY result.id DESC LIMIT 1
-                   ) AS error_reason_code,
-                   (
-                       SELECT result.error_json
-                       FROM screeners_stage_symbol_results result
-                       INNER JOIN screeners_run_stages stage ON stage.id = result.stage_id
-                       WHERE stage.run_id = candidate.run_id
-                         AND result.symbol_key = candidate.symbol_key
-                         AND (result.status = 'ERROR' OR result.error_json IS NOT NULL)
-                       ORDER BY result.id DESC LIMIT 1
-                   ) AS candidate_error_json
-            FROM screeners_candidates candidate
-            INNER JOIN screeners_definitions definition
-                ON definition.id = candidate.definition_id
-            WHERE definition.screener_id = ?{filters}
-            ORDER BY candidate.last_seen_at DESC, candidate.symbol_key
+        cycles = await self.fetch_all(
+            """
+            SELECT JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleId')) AS cycle_id,
+                   MAX(JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleAt'))) AS cycle_at
+            FROM screeners_stage_symbol_results result
+            INNER JOIN screeners_run_stages stage ON stage.id = result.stage_id
+            INNER JOIN screeners_runs run ON run.run_id = stage.run_id
+            INNER JOIN screeners_definitions definition ON definition.id = run.definition_id
+            WHERE definition.screener_id = ? AND run.mode = 'SESSION'
+              AND stage.stage_key = 'RESULTS'
+              AND run.session_date = (
+                  SELECT MAX(latest.session_date)
+                  FROM screeners_runs latest
+                  WHERE latest.definition_id = definition.id AND latest.mode = 'SESSION'
+              )
+            GROUP BY cycle_id
+            ORDER BY cycle_at DESC
             LIMIT ? OFFSET ?
-            """,  # noqa: S608 - optional predicate is a fixed internal fragment.
-            (*parameters, limit, offset),
+            """,
+            (screener_id, limit, offset),
         )
+        cycle_ids = [str(row["cycle_id"]) for row in cycles if row.get("cycle_id")]
+        rows: list[dict[str, Any]] = []
+        if cycle_ids:
+            placeholders = ", ".join("?" for _ in cycle_ids)
+            rows = await self.fetch_all(
+                f"""
+                SELECT result.id, stage.run_id, result.symbol_key, result.status,
+                       result.input_json, result.output_json, result.reason_code,
+                       result.error_json, result.created_at
+                FROM screeners_stage_symbol_results result
+                INNER JOIN screeners_run_stages stage ON stage.id = result.stage_id
+                WHERE stage.stage_key = 'RESULTS'
+                  AND JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleId'))
+                      IN ({placeholders})
+                  AND result.id = (
+                      SELECT MAX(latest.id)
+                      FROM screeners_stage_symbol_results latest
+                      WHERE latest.stage_id = result.stage_id
+                        AND latest.symbol_key = result.symbol_key
+                        AND JSON_UNQUOTE(JSON_EXTRACT(latest.input_json, '$.cycleId')) =
+                            JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleId'))
+                  )
+                ORDER BY JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleAt')) DESC,
+                         CAST(JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.rank')) AS UNSIGNED),
+                         result.symbol_key
+                """,  # noqa: S608 - placeholders are generated for bound cycle IDs.
+                tuple(cycle_ids),
+            )
         return {
-            "items": [_runtime_candidate_payload(row) for row in rows],
+            "items": [_runtime_result_payload(row) for row in rows],
             "offset": offset,
             "limit": limit,
             "total": _count(total),
+            "candidateCount": _count(result_total),
+            "hasMore": offset + len(cycles) < _count(total),
         }
 
     async def runtime_logs(
@@ -1803,6 +1827,8 @@ class ScreenersRepository(BaseRepository):
             INNER JOIN screeners_runs run ON run.run_id = stage.run_id
             INNER JOIN screeners_definitions definition ON definition.id = run.definition_id
             WHERE definition.screener_id = ? AND run.mode = 'SESSION'
+              AND stage.stage_key <> 'RESULTS'
+              AND (result.status = 'ERROR' OR result.error_json IS NOT NULL)
             """,
             (screener_id,),
         )
@@ -1817,6 +1843,8 @@ class ScreenersRepository(BaseRepository):
             INNER JOIN screeners_runs run ON run.run_id = stage.run_id
             INNER JOIN screeners_definitions definition ON definition.id = run.definition_id
             WHERE definition.screener_id = ? AND run.mode = 'SESSION'
+              AND stage.stage_key <> 'RESULTS'
+              AND (result.status = 'ERROR' OR result.error_json IS NOT NULL)
             ORDER BY result.created_at DESC, result.id DESC
             LIMIT ? OFFSET ?
             """,
@@ -1876,9 +1904,7 @@ def _count(row: Any) -> int:
 
 def _utc_sql(value: datetime) -> str:
     normalized = (
-        value.astimezone(timezone.utc)
-        if value.tzinfo
-        else value.replace(tzinfo=timezone.utc)
+        value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
     )
     return normalized.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S.%f")
 
@@ -1918,9 +1944,7 @@ def _catalog_item_payload(row: Any) -> dict[str, Any]:
 def _catalog_override_payload(row: Any) -> dict[str, Any]:
     payload = dict(row)
     payload["key"] = payload.pop("item_key")
-    payload["compatibility"] = _json_value(
-        payload.pop("compatibility_json")
-    ) or {}
+    payload["compatibility"] = _json_value(payload.pop("compatibility_json")) or {}
     payload["enabled"] = bool(payload.get("enabled"))
     payload["unverified"] = bool(payload.get("unverified"))
     return payload
@@ -2007,11 +2031,43 @@ def _runtime_candidate_payload(row: Any) -> dict[str, Any]:
     return payload
 
 
+def _runtime_result_payload(row: Any) -> dict[str, Any]:
+    payload = dict(row)
+    input_payload = _json_value(payload.pop("input_json")) or {}
+    output_payload = _json_value(payload.pop("output_json")) or {}
+    error_payload = _json_value(payload.pop("error_json"))
+    payload.update(
+        {
+            "cycle_id": input_payload.get("cycleId"),
+            "cycle_at": input_payload.get("cycleAt"),
+            "rank": input_payload.get("rank"),
+            "summary_visible": input_payload.get("summaryVisible", True),
+            "symbol": output_payload.get("symbol") or payload["symbol_key"],
+            "lifecycle": payload.pop("status"),
+            "fields": output_payload.get("fields") or {},
+            "supplemental_fields_ready": bool(output_payload.get("supplementalFieldsReady")),
+            "discovery": {"contract": output_payload.get("contract") or {}},
+            "error": (
+                {
+                    "stage": "FIELDS",
+                    "reasonCode": payload.get("reason_code"),
+                    "details": error_payload,
+                }
+                if error_payload
+                else None
+            ),
+            "updated_at": _iso_value(payload.get("created_at")),
+        }
+    )
+    return payload
+
+
 def _runtime_log_payload(row: Any) -> dict[str, Any]:
     payload = dict(row)
     payload["input"] = _json_value(payload.pop("input_json")) or {}
     payload["output"] = _json_value(payload.pop("output_json")) or {}
     payload["error"] = _json_value(payload.pop("error_json"))
+    payload["created_at"] = _iso_value(payload.get("created_at"))
     return payload
 
 

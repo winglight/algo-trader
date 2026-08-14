@@ -236,6 +236,7 @@ def create_app(
                 broker_runner=broker_runner_client,
                 redis=redis_client,
                 stage_timeout_seconds=settings.preview_stage_timeout_seconds,
+                field_timeout_seconds=settings.preview_field_timeout_seconds,
                 symbol_concurrency=settings.preview_symbol_concurrency,
             )
             if repository is not None and broker_runner_client is not None

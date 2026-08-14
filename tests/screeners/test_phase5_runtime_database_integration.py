@@ -101,13 +101,22 @@ async def test_phase5_runtime_state_candidate_and_event_persistence() -> None:
         )
         await repository.append_runtime_trace(
             run_id,
-            stage_key="FILTERS",
-            logical_order=4,
+            stage_key="RESULTS",
+            logical_order=3,
             symbol_key="conid:1",
-            status="PASS",
-            input_payload={"price": 10, "relative_volume": 5},
-            output_payload={"qualified": True},
-            reason_code="all_filters_passed",
+            status="WATCHING",
+            input_payload={
+                "cycleId": f"{run_id}:cycle-1",
+                "cycleAt": now.isoformat(),
+                "rank": 1,
+            },
+            output_payload={
+                "symbol": "TEST",
+                "fields": {"price": 10, "relative_volume": 5},
+                "contract": {"conId": 1},
+                "supplementalFieldsReady": True,
+            },
+            reason_code=None,
             occurred_at=now,
         )
         candidate_page = await repository.runtime_candidates(
@@ -140,16 +149,12 @@ async def test_phase5_runtime_state_candidate_and_event_persistence() -> None:
             occurred_at=now,
         )
         assert duplicate is False
-        event_page = await repository.runtime_events(
-            screener_id, offset=0, limit=10
-        )
+        event_page = await repository.runtime_events(screener_id, offset=0, limit=10)
         assert event_page["total"] == 1
         assert event_page["items"][0]["event_type"] == "NEW_HIGH_OF_DAY"
         assert await repository.active_runtime_count() >= 1
         recoverable = await repository.recoverable_runtimes()
-        recovered_record = next(
-            item for item in recoverable if item["screener_id"] == screener_id
-        )
+        recovered_record = next(item for item in recoverable if item["screener_id"] == screener_id)
         assert recovered_record["state"] == "RUNNING"
         assert recovered_record["streamHandles"]["discovery"] == [
             "stream-1",
@@ -161,21 +166,15 @@ async def test_phase5_runtime_state_candidate_and_event_persistence() -> None:
             capability=capability,
             catalog_version=active_version,
         )
-        await repository.create_definition(
-            limited_definition, actor="phase5-integration"
-        )
-        with pytest.raises(
-            RuntimeError, match="screener_runtime_active_limit_exceeded"
-        ):
+        await repository.create_definition(limited_definition, actor="phase5-integration")
+        with pytest.raises(RuntimeError, match="screener_runtime_active_limit_exceeded"):
             await repository.prepare_runtime(
                 limited_screener_id,
                 revision=1,
                 summary={"armed": True},
                 max_active_definitions=1,
             )
-        await repository.finish_session_run(
-            run_id, status="COMPLETED", counts={"events": 1}
-        )
+        await repository.finish_session_run(run_id, status="COMPLETED", counts={"events": 1})
         stopped = await repository.transition_runtime(
             screener_id,
             expected_states=frozenset({"RUNNING"}),

@@ -8,7 +8,7 @@ import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Protocol
 
@@ -52,9 +52,22 @@ class RuntimeRedis(Protocol):
 
 
 Clock = Callable[[], datetime]
-DefinitionLoader = Callable[
-    [str], Awaitable[tuple[ScreenerDefinition, CompiledScreenerPlan]]
-]
+DefinitionLoader = Callable[[str], Awaitable[tuple[ScreenerDefinition, CompiledScreenerPlan]]]
+
+
+class ScreenerResourceError(RuntimeError):
+    """Adds the failed upstream resource to supplemental-field diagnostics."""
+
+    def __init__(self, *, resource: str, path: str, cause: BaseException) -> None:
+        super().__init__(f"{resource} request failed: {cause or type(cause).__name__}")
+        self.code = "screener_runtime_supplemental_field_unavailable"
+        self.details = {
+            "resource": resource,
+            "method": "POST",
+            "path": path,
+            "causeType": type(cause).__name__,
+        }
+        self.__cause__ = cause
 
 
 @dataclass(slots=True, frozen=True)
@@ -103,6 +116,11 @@ class _Worker:
     last_event: dict[str, Any] | None = None
     last_summary_hash: str | None = None
     last_adapter_check: datetime | None = None
+    last_cycle_at: datetime | None = None
+    last_cycle_result: dict[str, Any] | None = None
+    pending_result_cycles: dict[str, dict[str, tuple[int, datetime]]] = field(default_factory=dict)
+    supplemental_error_count: int = 0
+    latest_snapshots: dict[str, _DiscoveryMessage] = field(default_factory=dict)
 
     @property
     def repository(self) -> ScreenersRepository:
@@ -118,7 +136,9 @@ class _Worker:
 
     def now(self) -> datetime:
         value = self.coordinator.clock()
-        return value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return (
+            value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        )
 
     async def run(self) -> None:
         window = SessionWindow.from_definition(
@@ -148,9 +168,7 @@ class _Worker:
                             "bindingAdapterId": self.definition.adapterBinding.adapterId,
                         },
                     )
-                    await self._sleep_or_stop(
-                        self.settings.runtime_adapter_check_interval_seconds
-                    )
+                    await self._sleep_or_stop(self.settings.runtime_adapter_check_interval_seconds)
                     continue
 
                 session_date = window.session_date(self.now())
@@ -160,9 +178,7 @@ class _Worker:
                         ScreenerRuntimeState.PAUSED,
                         summary={**self._summary(), "reason": "outside_session"},
                     )
-                    await self._sleep_or_stop(
-                        self.settings.runtime_session_check_interval_seconds
-                    )
+                    await self._sleep_or_stop(self.settings.runtime_session_check_interval_seconds)
                     continue
 
                 if self.current_session != session_date:
@@ -193,9 +209,7 @@ class _Worker:
                         "reason": "runtime_failed",
                     },
                 )
-            await self._publish(
-                "screener.runtime.failed", {"error": _error_payload(exc)}
-            )
+            await self._publish("screener.runtime.failed", {"error": _error_payload(exc)})
         finally:
             if self.explicit_stop:
                 await self._close_session(status="CANCELLED")
@@ -276,8 +290,27 @@ class _Worker:
             message = None
         if message is not None:
             await self._handle_discovery_message(message)
-        await self._expire_candidates()
         now = self.now()
+        if (
+            self.last_cycle_at is not None
+            and (now - self.last_cycle_at).total_seconds()
+            >= self.definition.runtime.scanIntervalSeconds
+            and self.latest_snapshots
+        ):
+            # A scanner subscription may stay quiet while its ranked set is unchanged.
+            # Re-evaluate its last complete replace snapshot on the configured cadence.
+            latest = max(
+                self.latest_snapshots.values(),
+                key=lambda item: item.snapshot.received_at if item.snapshot else now,
+            )
+            if latest.snapshot is not None:
+                await self._handle_discovery_message(
+                    replace(
+                        latest,
+                        snapshot=replace(latest.snapshot, received_at=now),
+                    )
+                )
+        await self._expire_candidates()
         if not window.is_active(now):
             await self._close_session(status="COMPLETED")
             return
@@ -300,9 +333,7 @@ class _Worker:
     async def _read_discovery(
         self, source_id: str, queue: asyncio.Queue[_DiscoveryMessage]
     ) -> None:
-        source = next(
-            item for item in self.definition.discoverySources if item.id == source_id
-        )
+        source = next(item for item in self.definition.discoverySources if item.id == source_id)
         request = ScreenerDiscoveryRequest(
             source_key=source.catalogKey,
             instrument=source.instrument,
@@ -347,9 +378,7 @@ class _Worker:
                     self.settings.runtime_reconnect_max_seconds,
                 )
                 await queue.put(
-                    _DiscoveryMessage(
-                        kind="recovering", source_id=source_id, attempt=attempt
-                    )
+                    _DiscoveryMessage(kind="recovering", source_id=source_id, attempt=attempt)
                 )
             finally:
                 if stream is not None:
@@ -360,9 +389,7 @@ class _Worker:
 
     async def _handle_discovery_message(self, message: _DiscoveryMessage) -> None:
         source = next(
-            item
-            for item in self.definition.discoverySources
-            if item.id == message.source_id
+            item for item in self.definition.discoverySources if item.id == message.source_id
         )
         discovery_input = {
             "sourceId": message.source_id,
@@ -371,6 +398,12 @@ class _Worker:
         }
         if message.kind == "error":
             self.error_count += 1
+            self.last_cycle_result = {
+                "cycleAt": self.now().isoformat(),
+                "symbols": [],
+                "status": "ERROR",
+                "error": _error_payload(message.error),
+            }
             await self._transition(
                 ScreenerRuntimeState.DEGRADED,
                 summary={
@@ -405,7 +438,22 @@ class _Worker:
             return
         if message.snapshot is None or self.membership is None:
             return
-        rows = tuple(_row_payload(row) for row in message.snapshot.rows)
+        self.latest_snapshots[message.source_id] = message
+        cycle_at = _as_utc(message.snapshot.received_at)
+        if (
+            self.last_cycle_at is not None
+            and (cycle_at - self.last_cycle_at).total_seconds()
+            < self.definition.runtime.scanIntervalSeconds
+        ):
+            return
+        self.last_cycle_at = cycle_at
+        cycle_id = f"{self.run_id}:{cycle_at.strftime('%Y%m%dT%H%M%S%fZ')}"
+        rows = tuple(
+            sorted(
+                (_row_payload(row) for row in message.snapshot.rows),
+                key=lambda item: (int(item.get("rank") or 0), str(item.get("symbol") or "")),
+            )
+        )
         delta = self.membership.replace_source(
             message.source_id, rows, received_at=message.snapshot.received_at
         )
@@ -437,6 +485,41 @@ class _Worker:
                 task.add_done_callback(
                     lambda _task, key=symbol_key: self.candidate_tasks.pop(key, None)
                 )
+        cycle_symbols: list[dict[str, Any]] = []
+        for rank, row in enumerate(rows, start=1):
+            symbol_key = str(row["symbolKey"])
+            candidate = self.membership.candidates[symbol_key]
+            status = "AVAILABLE" if candidate.fields else "PENDING_FIELDS"
+            if not candidate.fields:
+                self.pending_result_cycles.setdefault(symbol_key, {})[cycle_id] = (
+                    rank,
+                    cycle_at,
+                )
+            await self._record_cycle_result(
+                candidate,
+                cycle_id=cycle_id,
+                cycle_at=cycle_at,
+                rank=rank,
+                status=status,
+                summary_visible=rank <= self.definition.runtime.resultLimit,
+            )
+            if rank <= self.definition.runtime.resultLimit:
+                cycle_symbols.append(
+                    {
+                        "symbol": candidate.symbol,
+                        "symbolKey": symbol_key,
+                        "rank": rank,
+                        "status": status,
+                        "fields": dict(candidate.fields),
+                    }
+                )
+        self.last_cycle_result = {
+            "cycleId": cycle_id,
+            "cycleAt": cycle_at.isoformat(),
+            "symbols": cycle_symbols,
+            "status": "SUCCESS",
+        }
+        await self._publish_summary()
         for symbol_key in delta.pending_exit:
             await self._persist_candidate(
                 self.membership.candidates[symbol_key], lifecycle="EXIT_PENDING"
@@ -462,12 +545,13 @@ class _Worker:
                 historical_high = _historical_high(bars, snapshot)
                 if self.detector is not None and historical_high is not None:
                     self.detector.seed(candidate.symbol_key, historical_high)
-                await self._evaluate_and_persist(
+                lifecycle = await self._evaluate_and_persist(
                     candidate,
                     source_sequence=0,
                     occurred_at=self.now(),
                     formula_rows=formula_rows,
                 )
+                await self._complete_pending_results(candidate, status=lifecycle)
                 if self.price_pool is None:
                     raise RuntimeError("screener_runtime_price_pool_unavailable")
                 contract_key = _contract_key(candidate.contract)
@@ -510,26 +594,93 @@ class _Worker:
                             reason_code="screener_runtime_market_stream_error",
                             error_payload=_error_payload(exc),
                         )
-                        await self._sleep_or_stop(
-                            self.settings.runtime_reconnect_initial_seconds
-                        )
+                        await self._sleep_or_stop(self.settings.runtime_reconnect_initial_seconds)
                     finally:
                         await subscription.aclose()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                self.error_count += 1
-                await self._persist_candidate(candidate, lifecycle="ERROR")
+                self.supplemental_error_count += 1
+                await self._persist_candidate(candidate, lifecycle="PARTIAL_DATA")
+                await self._complete_pending_results(
+                    candidate,
+                    status="PARTIAL_DATA",
+                    error=_error_payload(exc),
+                )
                 await self._trace(
                     "FIELDS",
                     logical_order=2,
                     symbol_key=candidate.symbol_key,
-                    status="ERROR",
+                    status="PARTIAL_DATA",
                     input_payload={"contract": candidate.contract},
                     output_payload={},
                     reason_code="screener_runtime_enrichment_failed",
                     error_payload=_error_payload(exc),
                 )
+
+    async def _record_cycle_result(
+        self,
+        candidate: RuntimeCandidate,
+        *,
+        cycle_id: str,
+        cycle_at: datetime,
+        rank: int,
+        status: str,
+        summary_visible: bool = True,
+        error: dict[str, Any] | None = None,
+    ) -> None:
+        await self._trace(
+            "RESULTS",
+            logical_order=3,
+            symbol_key=candidate.symbol_key,
+            status=status,
+            input_payload={
+                "cycleId": cycle_id,
+                "cycleAt": cycle_at.isoformat(),
+                "rank": rank,
+                "summaryVisible": summary_visible,
+            },
+            output_payload={
+                "symbol": candidate.symbol,
+                "fields": dict(candidate.fields),
+                "contract": dict(candidate.contract),
+                "supplementalFieldsReady": status not in {"PENDING_FIELDS", "PARTIAL_DATA"},
+            },
+            reason_code=("screener_result_supplemental_fields_unavailable" if error else None),
+            error_payload=error,
+        )
+
+    async def _complete_pending_results(
+        self,
+        candidate: RuntimeCandidate,
+        *,
+        status: str,
+        error: dict[str, Any] | None = None,
+    ) -> None:
+        pending = self.pending_result_cycles.pop(candidate.symbol_key, {})
+        summary_changed = False
+        for cycle_id, (rank, cycle_at) in pending.items():
+            await self._record_cycle_result(
+                candidate,
+                cycle_id=cycle_id,
+                cycle_at=cycle_at,
+                rank=rank,
+                status=status,
+                summary_visible=rank <= self.definition.runtime.resultLimit,
+                error=error,
+            )
+            if self.last_cycle_result and self.last_cycle_result.get("cycleId") == cycle_id:
+                for item in self.last_cycle_result.get("symbols", []):
+                    if item.get("symbolKey") != candidate.symbol_key:
+                        continue
+                    item["status"] = status
+                    item["fields"] = dict(candidate.fields)
+                    if error:
+                        item["error"] = error
+                    summary_changed = True
+                    break
+        if summary_changed:
+            await self._publish_summary()
 
     async def _enrich(
         self, candidate: RuntimeCandidate
@@ -538,21 +689,43 @@ class _Worker:
             raise RuntimeError("screener_runtime_history_cache_unavailable")
         contract_key = _contract_key(candidate.contract)
         key = f"{contract_key}:20D:5m:TRADES"
+
+        async def history_factory() -> list[HistoricalBar]:
+            try:
+                return await self.broker.historical_bars(
+                    candidate.contract,
+                    duration="20 D",
+                    bar_size="5 mins",
+                    what_to_show="TRADES",
+                    use_rth=False,
+                )
+            except Exception as exc:
+                raise ScreenerResourceError(
+                    resource="historical bars",
+                    path="/broker/market/historical-bars",
+                    cause=exc,
+                ) from exc
+
         bars_task = self.history_cache.get(
             key,
-            lambda: self.broker.historical_bars(
-                candidate.contract,
-                duration="20 D",
-                bar_size="5 mins",
-                what_to_show="TRADES",
-                use_rth=False,
-            ),
+            history_factory,
         )
-        snapshot_task = self.broker.market_snapshot(
-            candidate.contract,
-            generic_tick_list="233",
-            snapshot_timeout=self.settings.preview_stage_timeout_seconds,
-        )
+
+        async def market_snapshot() -> dict[str, Any]:
+            try:
+                return await self.broker.market_snapshot(
+                    candidate.contract,
+                    generic_tick_list="233",
+                    snapshot_timeout=self.settings.preview_stage_timeout_seconds,
+                )
+            except Exception as exc:
+                raise ScreenerResourceError(
+                    resource="market snapshot",
+                    path="/broker/market/snapshot",
+                    cause=exc,
+                ) from exc
+
+        snapshot_task = market_snapshot()
         bars, snapshot = await asyncio.gather(bars_task, snapshot_task)
         wants_news = any(field.key == "has_news" for field in self.definition.fields)
         has_news = False
@@ -561,15 +734,22 @@ class _Worker:
             providers = await self.coordinator.news_provider_codes()
             if providers:
                 end_at = self.now()
-                news = await self.broker.historical_news(
-                    BrokerHistoricalNewsRequest(
-                        contract_id=int(contract_id),
-                        provider_codes=providers,
-                        start_at=end_at - timedelta(days=3),
-                        end_at=end_at,
-                        limit=100,
+                try:
+                    news = await self.broker.historical_news(
+                        BrokerHistoricalNewsRequest(
+                            contract_id=int(contract_id),
+                            provider_codes=providers,
+                            start_at=end_at - timedelta(days=3),
+                            end_at=end_at,
+                            limit=100,
+                        )
                     )
-                )
+                except Exception as exc:
+                    raise ScreenerResourceError(
+                        resource="historical news",
+                        path="/broker/news/historical",
+                        cause=exc,
+                    ) from exc
                 has_news = bool(news)
         await self._trace(
             "FIELDS",
@@ -592,7 +772,7 @@ class _Worker:
         source_sequence: int,
         occurred_at: datetime,
         formula_rows: list[dict[str, Any]],
-    ) -> None:
+    ) -> str:
         evaluation = evaluate_filters(
             candidate.fields,
             tuple(item.model_dump(mode="json") for item in self.definition.filters),
@@ -614,10 +794,10 @@ class _Worker:
             reason_code=evaluation.code,
         )
         if evaluation.status is not EvaluationStatus.PASS:
-            return
+            return lifecycle
         await self._publish_qualified_candidate(candidate, occurred_at=occurred_at)
         if self.detector is None:
-            return
+            return lifecycle
         update = self.detector.update(
             candidate.symbol_key,
             price=_numeric(candidate.fields.get("price")),
@@ -637,7 +817,7 @@ class _Worker:
             reason_code=update.code,
         )
         if update.event is None or self.run_id is None:
-            return
+            return lifecycle
         event = update.event
         payload = {
             "schemaVersion": "screener.event.v1",
@@ -717,6 +897,7 @@ class _Worker:
                         reason_code="screener_action_scheduling_failed",
                         error_payload=_error_payload(exc),
                     )
+        return lifecycle
 
     async def _expire_candidates(self) -> None:
         if self.membership is None:
@@ -743,9 +924,7 @@ class _Worker:
                 reason_code="screener_candidate_ttl_expired",
             )
 
-    async def _persist_candidate(
-        self, candidate: RuntimeCandidate, *, lifecycle: str
-    ) -> None:
+    async def _persist_candidate(self, candidate: RuntimeCandidate, *, lifecycle: str) -> None:
         if self.run_id is None:
             return
         await self.repository.upsert_runtime_candidate(
@@ -754,9 +933,7 @@ class _Worker:
             symbol_key=candidate.symbol_key,
             symbol=candidate.symbol,
             lifecycle=lifecycle,
-            fields=_bounded_payload(
-                candidate.fields, self.settings.runtime_trace_payload_bytes
-            ),
+            fields=_bounded_payload(candidate.fields, self.settings.runtime_trace_payload_bytes),
             discovery={
                 "sourceRanks": candidate.source_ranks,
                 # Needed only by lazy Candidates-page display enrichment.
@@ -819,6 +996,9 @@ class _Worker:
         self.membership = None
         self.detector = None
         self.candidate_contracts.clear()
+        self.pending_result_cycles.clear()
+        self.last_cycle_at = None
+        self.latest_snapshots.clear()
         self.coordinator.clear_discovery_queue(self.definition.id)
 
     async def _adapter_matches_binding(self) -> bool:
@@ -829,12 +1009,12 @@ class _Worker:
         binding = self.definition.adapterBinding
         return (
             str(manifest.get("adapter_id") or "") == binding.adapterId
-            and str(manifest.get("environment") or "").upper()
-            == binding.environment.upper()
+            and str(manifest.get("environment") or "").upper() == binding.environment.upper()
             and str(
-                (manifest.get("capabilities") or {}).get("native", {}).get(
-                    "screener", {}
-                ).get("provider")
+                (manifest.get("capabilities") or {})
+                .get("native", {})
+                .get("screener", {})
+                .get("provider")
                 if isinstance(manifest.get("capabilities"), Mapping)
                 else ""
             )
@@ -863,9 +1043,7 @@ class _Worker:
                 "discovery": sorted(self.discovery_tasks),
                 "market": sorted(self.candidate_contracts),
             },
-            summary=_bounded_payload(
-                normalized_summary, self.settings.runtime_trace_payload_bytes
-            ),
+            summary=_bounded_payload(normalized_summary, self.settings.runtime_trace_payload_bytes),
             enabled=enabled,
         )
         self.state = ScreenerRuntimeState(str(record.get("state") or state.value))
@@ -889,12 +1067,8 @@ class _Worker:
         if self.run_id is None:
             return
         occurred_at = self.now()
-        bounded_input = _bounded_payload(
-            input_payload, self.settings.runtime_trace_payload_bytes
-        )
-        bounded_output = _bounded_payload(
-            output_payload, self.settings.runtime_trace_payload_bytes
-        )
+        bounded_input = _bounded_payload(input_payload, self.settings.runtime_trace_payload_bytes)
+        bounded_output = _bounded_payload(output_payload, self.settings.runtime_trace_payload_bytes)
         bounded_error = (
             _bounded_payload(error_payload, self.settings.runtime_trace_payload_bytes)
             if error_payload
@@ -937,15 +1111,15 @@ class _Worker:
             "marketStreamCount": len(self.candidate_contracts),
             "eventCount": self.event_count,
             "errorCount": self.error_count,
+            "supplementalErrorCount": self.supplemental_error_count,
             "lastEvent": self.last_event,
+            "lastCycleResult": self.last_cycle_result,
             "updatedAt": self.now().isoformat(),
         }
 
     async def _publish_summary(self) -> None:
         summary = self._summary()
-        semantic_summary = {
-            key: value for key, value in summary.items() if key != "updatedAt"
-        }
+        semantic_summary = {key: value for key, value in summary.items() if key != "updatedAt"}
         digest = hashlib.sha256(_canonical_json(semantic_summary).encode()).hexdigest()
         if digest == self.last_summary_hash:
             return
@@ -969,9 +1143,7 @@ class _Worker:
             "revision": self.definition.revision,
             "runId": self.run_id,
             "occurredAt": self.now().isoformat(),
-            "payload": _bounded_payload(
-                payload, self.settings.runtime_trace_payload_bytes
-            ),
+            "payload": _bounded_payload(payload, self.settings.runtime_trace_payload_bytes),
         }
         channel = (
             "screeners:runtime:summaries"
@@ -984,9 +1156,7 @@ class _Worker:
         self.resume_requested.clear()
         resume = asyncio.create_task(self.resume_requested.wait())
         stop = asyncio.create_task(self.stop_requested.wait())
-        done, pending = await asyncio.wait(
-            {resume, stop}, return_when=asyncio.FIRST_COMPLETED
-        )
+        done, pending = await asyncio.wait({resume, stop}, return_when=asyncio.FIRST_COMPLETED)
         for task in pending:
             task.cancel()
         for task in pending:
@@ -1028,9 +1198,7 @@ class RuntimeCoordinator:
         self.redis = redis
         self.action_coordinator = action_coordinator
         self.clock = clock or (lambda: datetime.now(timezone.utc))
-        self.candidate_semaphore = asyncio.Semaphore(
-            settings.runtime_candidate_concurrency
-        )
+        self.candidate_semaphore = asyncio.Semaphore(settings.runtime_candidate_concurrency)
         self._workers: dict[str, _Worker] = {}
         self._discovery_queues: dict[str, asyncio.Queue[_DiscoveryMessage]] = {}
         self._lock = asyncio.Lock()
@@ -1092,12 +1260,8 @@ class RuntimeCoordinator:
                     definition,
                     plan,
                     state=ScreenerRuntimeState.RECOVERING,
-                    event_count=int(
-                        (record.get("summary") or {}).get("eventCount") or 0
-                    ),
-                    error_count=int(
-                        (record.get("summary") or {}).get("errorCount") or 0
-                    ),
+                    event_count=int((record.get("summary") or {}).get("eventCount") or 0),
+                    error_count=int((record.get("summary") or {}).get("errorCount") or 0),
                     last_event=(record.get("summary") or {}).get("lastEvent"),
                 )
                 self._workers[screener_id] = worker
@@ -1152,7 +1316,29 @@ class RuntimeCoordinator:
         return self._result(screener_id, worker)
 
     async def stop(self, screener_id: str) -> RuntimeControlResult:
-        worker = self._require_worker(screener_id)
+        worker = self._workers.get(screener_id)
+        if worker is None or worker.task is None or worker.task.done():
+            persisted = await self.repository.runtime_state(screener_id)
+            current_state = str(persisted["state"])
+            if current_state != ScreenerRuntimeState.STOPPED.value or bool(persisted["enabled"]):
+                persisted = await self.repository.transition_runtime(
+                    screener_id,
+                    expected_states=frozenset({current_state}),
+                    state=ScreenerRuntimeState.STOPPED.value,
+                    session_date=None,
+                    stream_handles={},
+                    summary={
+                        **dict(persisted.get("summary") or {}),
+                        "reason": "manual_stop",
+                    },
+                    enabled=False,
+                )
+            return RuntimeControlResult(
+                screenerId=screener_id,
+                state=str(persisted["state"]),
+                enabled=bool(persisted["enabled"]),
+                eventChannel=_runtime_event_channel(screener_id),
+            )
         worker.explicit_stop = True
         worker.stop_requested.set()
         worker.resume_requested.set()
@@ -1379,18 +1565,14 @@ def _evaluate_custom_fields(
         rows,
         {
             "featureOutputs": [field.key for field in definition.fields],
-            "derivedFeatures": {
-                item.key: item.expression for item in definition.customFields
-            },
+            "derivedFeatures": {item.key: item.expression for item in definition.customFields},
         },
         session_context=context,
     )[-1]
     return {item.key: computed.get(item.key) for item in definition.customFields}
 
 
-def _historical_high(
-    bars: Sequence[HistoricalBar], snapshot: Mapping[str, Any]
-) -> float | None:
+def _historical_high(bars: Sequence[HistoricalBar], snapshot: Mapping[str, Any]) -> float | None:
     values = [float(item.high) for item in bars if float(item.high) > 0]
     snapshot_high = _numeric(snapshot.get("high"))
     if snapshot_high is not None and snapshot_high > 0:
@@ -1441,14 +1623,37 @@ def _bounded_payload(payload: Any, limit: int) -> dict[str, Any]:
 def _error_payload(error: BaseException | None) -> dict[str, Any]:
     if error is None:
         return {"code": "screener_runtime_unknown_error"}
-    return {
-        "code": str(
-            getattr(error, "code", None)
-            or str(error)
-            or "screener_runtime_unknown_error"
-        ),
+    payload: dict[str, Any] = {
+        "code": str(getattr(error, "code", None) or str(error) or "screener_runtime_unknown_error"),
         "type": type(error).__name__,
     }
+    details = getattr(error, "details", None)
+    if isinstance(details, Mapping) and details:
+        payload["details"] = dict(details)
+    request = getattr(error, "request", None)
+    if request is not None:
+        payload["request"] = {
+            "method": str(getattr(request, "method", "")),
+            "url": str(getattr(request, "url", "")),
+        }
+    cause = getattr(error, "__cause__", None)
+    if cause is not None and cause is not error:
+        cause_request = getattr(cause, "request", None)
+        payload["cause"] = {
+            "type": type(cause).__name__,
+            "message": str(cause) or type(cause).__name__,
+            **(
+                {
+                    "request": {
+                        "method": str(getattr(cause_request, "method", "")),
+                        "url": str(getattr(cause_request, "url", "")),
+                    }
+                }
+                if cause_request is not None
+                else {}
+            ),
+        }
+    return payload
 
 
 def _numeric(value: Any) -> float | None:

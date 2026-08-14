@@ -470,8 +470,10 @@ class ScreenersService:
             broker_runner=self.preview_coordinator.broker_runner,
             redis=self.preview_coordinator.redis,
             stage_timeout_seconds=self.preview_coordinator.stage_timeout_seconds,
+            field_timeout_seconds=self.preview_coordinator.field_timeout_seconds,
             symbol_concurrency=self.preview_coordinator.symbol_concurrency,
             field_cache_repository=self.repository,
+            enrichment_semaphore=self.preview_coordinator.enrichment_semaphore,
         )
         preview_request = PreviewRequest(
             throughStage=request.throughStage,
@@ -512,8 +514,27 @@ class ScreenersService:
         return await self.repository.get_preview_run(run_id)
 
     async def cancel_preview(self, run_id: str) -> dict[str, Any]:
+        draft = self._draft_preview_coordinators.get(run_id)
+        if draft is not None:
+            return await draft.cancel(run_id)
+        coordinator_result: dict[str, Any] = {}
+        if self.preview_coordinator is not None:
+            coordinator_result = await self.preview_coordinator.cancel(run_id)
         if self.repository is None:
             raise RuntimeError("screeners_database_unavailable")
+        current = await self.repository.get_preview_run(run_id)
+        if coordinator_result.get("previewCancelled") or coordinator_result.get(
+            "enrichmentTasksCancelled"
+        ):
+            return {**coordinator_result, "status": current.get("status")}
+        if current.get("status") in {"COMPLETED", "FAILED", "CANCELLED"}:
+            return {
+                "runId": run_id,
+                "status": current.get("status"),
+                "previewCancelled": False,
+                "enrichmentTasksCancelled": 0,
+                "alreadyTerminal": True,
+            }
         return await self.repository.request_preview_cancel(run_id)
 
     async def preview_stage_symbols(
