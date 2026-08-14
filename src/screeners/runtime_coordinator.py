@@ -89,6 +89,13 @@ class _DiscoveryMessage:
 
 
 @dataclass(slots=True)
+class _PendingSortCycle:
+    cycle_at: datetime
+    primary_ranks: dict[str, int]
+    resolved: dict[str, tuple[str, dict[str, Any] | None]] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
 class _Worker:
     coordinator: "RuntimeCoordinator"
     definition: ScreenerDefinition
@@ -119,6 +126,7 @@ class _Worker:
     last_cycle_at: datetime | None = None
     last_cycle_result: dict[str, Any] | None = None
     pending_result_cycles: dict[str, dict[str, tuple[int, datetime]]] = field(default_factory=dict)
+    pending_sort_cycles: dict[str, _PendingSortCycle] = field(default_factory=dict)
     supplemental_error_count: int = 0
     latest_snapshots: dict[str, _DiscoveryMessage] = field(default_factory=dict)
 
@@ -239,11 +247,15 @@ class _Worker:
             tuple(source.id for source in self.definition.discoverySources),
             ttl_seconds=self.definition.runtime.candidateTtlSeconds,
         )
-        self.detector = HighOfDayDetector(
-            definition_id=self.definition.id,
-            session_id=session_date.isoformat(),
-            min_break_pct=self.definition.detector.minBreakPct,
-            cooldown_seconds=self.definition.detector.cooldownSeconds,
+        self.detector = (
+            HighOfDayDetector(
+                definition_id=self.definition.id,
+                session_id=session_date.isoformat(),
+                min_break_pct=self.definition.detector.minBreakPct,
+                cooldown_seconds=self.definition.detector.cooldownSeconds,
+            )
+            if self.definition.detector is not None
+            else None
         )
         self.history_cache = AsyncSingleFlightCache(
             max_concurrency=self.settings.runtime_history_concurrency,
@@ -453,7 +465,7 @@ class _Worker:
                 (_row_payload(row) for row in message.snapshot.rows),
                 key=lambda item: (int(item.get("rank") or 0), str(item.get("symbol") or "")),
             )
-        )
+        )[: source.maxRows]
         delta = self.membership.replace_source(
             message.source_id, rows, received_at=message.snapshot.received_at
         )
@@ -473,6 +485,34 @@ class _Worker:
                 "pendingExit": list(delta.pending_exit),
             },
         )
+        secondary_sort = self.definition.secondarySort
+        if secondary_sort is not None:
+            sort_cycle = _PendingSortCycle(
+                cycle_at=cycle_at,
+                primary_ranks={
+                    str(row["symbolKey"]): rank
+                    for rank, row in enumerate(rows, start=1)
+                },
+            )
+            self.pending_sort_cycles[cycle_id] = sort_cycle
+            for rank, row in enumerate(rows, start=1):
+                symbol_key = str(row["symbolKey"])
+                candidate = self.membership.candidates[symbol_key]
+                sort_value = _numeric(candidate.fields.get(secondary_sort.fieldKey))
+                if sort_value is not None:
+                    sort_cycle.resolved[symbol_key] = ("AVAILABLE", None)
+                else:
+                    self.pending_result_cycles.setdefault(symbol_key, {})[cycle_id] = (
+                        rank,
+                        cycle_at,
+                    )
+            self.last_cycle_result = {
+                "cycleId": cycle_id,
+                "cycleAt": cycle_at.isoformat(),
+                "symbols": [],
+                "status": "ENRICHING",
+                "secondarySort": secondary_sort.model_dump(mode="json"),
+            }
         for symbol_key in (*delta.entered, *delta.reentered, *delta.retained):
             candidate = self.membership.candidates[symbol_key]
             if symbol_key not in self.candidate_tasks:
@@ -490,20 +530,21 @@ class _Worker:
             symbol_key = str(row["symbolKey"])
             candidate = self.membership.candidates[symbol_key]
             status = "AVAILABLE" if candidate.fields else "PENDING_FIELDS"
-            if not candidate.fields:
+            if secondary_sort is None and not candidate.fields:
                 self.pending_result_cycles.setdefault(symbol_key, {})[cycle_id] = (
                     rank,
                     cycle_at,
                 )
-            await self._record_cycle_result(
-                candidate,
-                cycle_id=cycle_id,
-                cycle_at=cycle_at,
-                rank=rank,
-                status=status,
-                summary_visible=rank <= self.definition.runtime.resultLimit,
-            )
-            if rank <= self.definition.runtime.resultLimit:
+            if secondary_sort is None:
+                await self._record_cycle_result(
+                    candidate,
+                    cycle_id=cycle_id,
+                    cycle_at=cycle_at,
+                    rank=rank,
+                    status=status,
+                    summary_visible=rank <= self.definition.runtime.resultLimit,
+                )
+            if secondary_sort is None and rank <= self.definition.runtime.resultLimit:
                 cycle_symbols.append(
                     {
                         "symbol": candidate.symbol,
@@ -513,12 +554,15 @@ class _Worker:
                         "fields": dict(candidate.fields),
                     }
                 )
-        self.last_cycle_result = {
-            "cycleId": cycle_id,
-            "cycleAt": cycle_at.isoformat(),
-            "symbols": cycle_symbols,
-            "status": "SUCCESS",
-        }
+        if secondary_sort is None:
+            self.last_cycle_result = {
+                "cycleId": cycle_id,
+                "cycleAt": cycle_at.isoformat(),
+                "symbols": cycle_symbols,
+                "status": "SUCCESS",
+            }
+        else:
+            await self._finalize_secondary_sort_cycle(cycle_id)
         await self._publish_summary()
         for symbol_key in delta.pending_exit:
             await self._persist_candidate(
@@ -625,6 +669,7 @@ class _Worker:
         cycle_id: str,
         cycle_at: datetime,
         rank: int,
+        primary_rank: int | None = None,
         status: str,
         summary_visible: bool = True,
         error: dict[str, Any] | None = None,
@@ -638,6 +683,7 @@ class _Worker:
                 "cycleId": cycle_id,
                 "cycleAt": cycle_at.isoformat(),
                 "rank": rank,
+                "primaryRank": primary_rank if primary_rank is not None else rank,
                 "summaryVisible": summary_visible,
             },
             output_payload={
@@ -659,7 +705,13 @@ class _Worker:
     ) -> None:
         pending = self.pending_result_cycles.pop(candidate.symbol_key, {})
         summary_changed = False
+        sort_cycles: set[str] = set()
         for cycle_id, (rank, cycle_at) in pending.items():
+            sort_cycle = self.pending_sort_cycles.get(cycle_id)
+            if sort_cycle is not None:
+                sort_cycle.resolved[candidate.symbol_key] = (status, error)
+                sort_cycles.add(cycle_id)
+                continue
             await self._record_cycle_result(
                 candidate,
                 cycle_id=cycle_id,
@@ -679,8 +731,68 @@ class _Worker:
                         item["error"] = error
                     summary_changed = True
                     break
+        for cycle_id in sort_cycles:
+            await self._finalize_secondary_sort_cycle(cycle_id)
         if summary_changed:
             await self._publish_summary()
+
+    async def _finalize_secondary_sort_cycle(self, cycle_id: str) -> None:
+        cycle = self.pending_sort_cycles.get(cycle_id)
+        secondary_sort = self.definition.secondarySort
+        if cycle is None or secondary_sort is None or self.membership is None:
+            return
+        if not set(cycle.primary_ranks).issubset(cycle.resolved):
+            return
+        candidates = [
+            self.membership.candidates[symbol_key]
+            for symbol_key in cycle.primary_ranks
+            if symbol_key in self.membership.candidates
+        ]
+
+        def sort_key(candidate: RuntimeCandidate) -> tuple[bool, float, int]:
+            value = _numeric(candidate.fields.get(secondary_sort.fieldKey))
+            primary_rank = cycle.primary_ranks[candidate.symbol_key]
+            if value is None:
+                return True, 0.0, primary_rank
+            ordered_value = -value if secondary_sort.direction == "DESC" else value
+            return False, ordered_value, primary_rank
+
+        ordered = sorted(candidates, key=sort_key)
+        symbols: list[dict[str, Any]] = []
+        for rank, candidate in enumerate(ordered, start=1):
+            status, error = cycle.resolved[candidate.symbol_key]
+            await self._record_cycle_result(
+                candidate,
+                cycle_id=cycle_id,
+                cycle_at=cycle.cycle_at,
+                rank=rank,
+                primary_rank=cycle.primary_ranks[candidate.symbol_key],
+                status=status,
+                summary_visible=rank <= self.definition.runtime.resultLimit,
+                error=error,
+            )
+            if rank <= self.definition.runtime.resultLimit:
+                symbols.append(
+                    {
+                        "symbol": candidate.symbol,
+                        "symbolKey": candidate.symbol_key,
+                        "rank": rank,
+                        "primaryRank": cycle.primary_ranks[candidate.symbol_key],
+                        "status": status,
+                        "fields": dict(candidate.fields),
+                        **({"error": error} if error else {}),
+                    }
+                )
+        if self.last_cycle_result and self.last_cycle_result.get("cycleId") == cycle_id:
+            self.last_cycle_result = {
+                "cycleId": cycle_id,
+                "cycleAt": cycle.cycle_at.isoformat(),
+                "symbols": symbols,
+                "status": "SUCCESS",
+                "secondarySort": secondary_sort.model_dump(mode="json"),
+            }
+        self.pending_sort_cycles.pop(cycle_id, None)
+        await self._publish_summary()
 
     async def _enrich(
         self, candidate: RuntimeCandidate
@@ -997,6 +1109,7 @@ class _Worker:
         self.detector = None
         self.candidate_contracts.clear()
         self.pending_result_cycles.clear()
+        self.pending_sort_cycles.clear()
         self.last_cycle_at = None
         self.latest_snapshots.clear()
         self.coordinator.clear_discovery_queue(self.definition.id)

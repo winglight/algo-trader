@@ -353,7 +353,11 @@ class PreviewCoordinator:
             active_stage = None
             counts["discovery"] = len(candidates)
             counts["stagesCompleted"] = 1
-            visible_candidates = candidates[:_PREVIEW_DISPLAY_LIMIT]
+            visible_candidates = (
+                candidates
+                if definition.secondarySort is not None
+                else candidates[:_PREVIEW_DISPLAY_LIMIT]
+            )
             counts["enrichmentQueued"] = sum(
                 1
                 for candidate in visible_candidates
@@ -430,10 +434,15 @@ class PreviewCoordinator:
         definition: ScreenerDefinition,
         candidates: list[_Candidate],
     ) -> None:
-        # Preview only enriches rows that are actually rendered. Runtime has a
-        # separate, qualification-scoped field pipeline and never reads this
-        # UI cache.
-        for candidate in candidates[:_PREVIEW_DISPLAY_LIMIT]:
+        # Normally Preview only enriches rendered rows. Secondary sorting is
+        # the explicit exception: every row in its configured primary Top-N
+        # needs the sort field before a correct local rank can be published.
+        target_candidates = (
+            candidates if definition.secondarySort is not None
+            else candidates[:_PREVIEW_DISPLAY_LIMIT]
+        )
+        enrichment_tasks: list[asyncio.Task[None]] = []
+        for candidate in target_candidates:
             if candidate.discovery.get("fieldCacheFresh"):
                 continue
             task = asyncio.create_task(
@@ -441,6 +450,7 @@ class PreviewCoordinator:
                 name=f"screener-preview-enrich:{candidate.symbol_key}",
             )
             self._enrichment_tasks.add(task)
+            enrichment_tasks.append(task)
             run_tasks = self._enrichment_tasks_by_run.setdefault(run_id, set())
             run_tasks.add(task)
 
@@ -454,6 +464,83 @@ class PreviewCoordinator:
                     self._enrichment_tasks_by_run.pop(owner, None)
 
             task.add_done_callback(finished)
+        if definition.secondarySort is not None:
+            sort_task = asyncio.create_task(
+                self._publish_secondary_sort(
+                    run_id, definition, candidates, tuple(enrichment_tasks)
+                ),
+                name=f"screener-preview-secondary-sort:{run_id}",
+            )
+            self._enrichment_tasks.add(sort_task)
+            self._enrichment_tasks_by_run.setdefault(run_id, set()).add(sort_task)
+
+            def sort_finished(done: asyncio.Task[None], *, owner: str = run_id) -> None:
+                self._enrichment_tasks.discard(done)
+                owned = self._enrichment_tasks_by_run.get(owner)
+                if owned is not None:
+                    owned.discard(done)
+                    if not owned:
+                        self._enrichment_tasks_by_run.pop(owner, None)
+
+            sort_task.add_done_callback(sort_finished)
+
+    async def _publish_secondary_sort(
+        self,
+        run_id: str,
+        definition: ScreenerDefinition,
+        candidates: list[_Candidate],
+        enrichment_tasks: tuple[asyncio.Task[None], ...],
+    ) -> None:
+        if enrichment_tasks:
+            await asyncio.gather(*enrichment_tasks, return_exceptions=True)
+        secondary_sort = definition.secondarySort
+        if secondary_sort is None:
+            return
+
+        def sort_key(candidate: _Candidate) -> tuple[bool, float, int]:
+            raw = candidate.fields.get(secondary_sort.fieldKey)
+            try:
+                value = float(raw) if raw is not None else None
+            except (TypeError, ValueError):
+                value = None
+            primary_rank = int(
+                (candidate.discovery.get("primaryScan") or {}).get("rank") or 0
+            )
+            if value is None:
+                return True, 0.0, primary_rank
+            return (
+                False,
+                -value if secondary_sort.direction == "DESC" else value,
+                primary_rank,
+            )
+
+        ordered = sorted(candidates, key=sort_key)
+        top = [
+            {
+                "symbolKey": candidate.symbol_key,
+                "symbol": candidate.symbol,
+                "status": "PASS",
+                "primaryRank": int(
+                    (candidate.discovery.get("primaryScan") or {}).get("rank") or 0
+                ),
+                "rank": rank,
+                **candidate.discovery,
+                **candidate.fields,
+            }
+            for rank, candidate in enumerate(ordered[:_PREVIEW_DISPLAY_LIMIT], start=1)
+        ]
+        await self._publish(
+            run_id,
+            "screener.preview.secondary-sort.updated",
+            {
+                "count": len(candidates),
+                "evaluatedCount": len(candidates),
+                "top10": top,
+                "evaluated": top,
+                "secondarySort": secondary_sort.model_dump(mode="json"),
+                "supplemental": True,
+            },
+        )
 
     async def _enrich_cached_symbol(
         self, run_id: str, definition: ScreenerDefinition, candidate: _Candidate

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -202,7 +203,7 @@ def _plan(definition: ScreenerDefinition) -> CompiledScreenerPlan:
         tasks=[],
         featurePlan=[],
         filters=[item.model_dump(mode="json") for item in definition.filters],
-        detector=definition.detector.model_dump(mode="json"),
+        detector=(definition.detector.model_dump(mode="json") if definition.detector else None),
         runtime=definition.runtime.model_dump(mode="json"),
         actions=definition.actions.model_dump(mode="json"),
         estimatedCost={},
@@ -483,6 +484,56 @@ async def test_preview_returns_24_hour_cached_fields_without_enrichment_requests
     assert top[0]["sector"] == "Technology"
     await coordinator.wait_for_enrichment()
     assert repository.cache_writes == []
+    await coordinator.stop()
+
+
+@pytest.mark.asyncio
+async def test_preview_publishes_secondary_rank_after_required_fields_are_ready() -> None:
+    repository = MemoryPreviewRepository()
+    repository.cached_fields = {
+        "conid:101": {
+            "fields": {"volume": 100.0},
+            "status": "READY",
+            "fresh": True,
+            "fetchedAt": "2026-08-13T00:00:00+00:00",
+        },
+        "conid:102": {
+            "fields": {"volume": 900.0},
+            "status": "READY",
+            "fresh": True,
+            "fetchedAt": "2026-08-13T00:00:00+00:00",
+        },
+    }
+    payload = _definition()
+    payload["fields"].append({"key": "volume"})
+    payload["secondarySort"] = {"fieldKey": "volume", "direction": "DESC"}
+    definition = ScreenerDefinition.model_validate(payload)
+    redis = FakeRedis()
+    coordinator = PreviewCoordinator(
+        repository=repository,  # type: ignore[arg-type]
+        broker_runner=FakePreviewBroker(),  # type: ignore[arg-type]
+        redis=redis,
+        stage_timeout_seconds=2,
+    )
+
+    accepted = await coordinator.submit(
+        definition=definition,
+        plan=_plan(definition),
+        request=PreviewRequest(throughStage="FILTERS", maxSymbols=2),
+    )
+    await asyncio.wait_for(repository.finished.wait(), timeout=2)
+    await coordinator.wait_for_enrichment(accepted.runId)
+
+    message = next(
+        json.loads(event["message"])
+        for event in redis.events
+        if "screener.preview.secondary-sort.updated" in event["message"]
+    )
+    assert [item["symbol"] for item in message["payload"]["top10"]] == [
+        "ONLY_GAIN",
+        "TEST",
+    ]
+    assert [item["primaryRank"] for item in message["payload"]["top10"]] == [1, 0]
     await coordinator.stop()
 
 

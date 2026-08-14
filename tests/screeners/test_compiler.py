@@ -147,6 +147,50 @@ def test_v1_definition_compiles_primary_scan_and_native_filters_as_one_task() ->
     }
 
 
+def test_compiler_includes_optional_secondary_sort() -> None:
+    definition = _definition()
+    definition["fields"].append({"key": "volume"})
+    definition["secondarySort"] = {"fieldKey": "volume", "direction": "DESC"}
+
+    plan = ScreenersCompiler().compile(
+        definition,
+        capability=_profile(),
+        catalog_items=_catalog(),
+        active_catalog_version=CATALOG_VERSION,
+    )
+
+    assert plan.secondarySort == {"fieldKey": "volume", "direction": "DESC"}
+
+
+def test_compiler_rejects_secondary_sort_field_without_enrichment_selection() -> None:
+    definition = _definition()
+    definition["secondarySort"] = {"fieldKey": "volume", "direction": "DESC"}
+
+    with pytest.raises(ScreenerCompileError) as exc_info:
+        ScreenersCompiler().compile(
+            definition,
+            capability=_profile(),
+            catalog_items=_catalog(),
+            active_catalog_version=CATALOG_VERSION,
+        )
+
+    assert exc_info.value.code == "screener_secondary_sort_field_unavailable"
+
+
+def test_compiler_accepts_definition_without_optional_hod_detector() -> None:
+    definition = _definition()
+    definition["detector"] = None
+
+    plan = ScreenersCompiler().compile(
+        definition,
+        capability=_profile(),
+        catalog_items=_catalog(),
+        active_catalog_version=CATALOG_VERSION,
+    )
+
+    assert plan.detector is None
+
+
 def test_definition_rejects_more_than_one_primary_scan_code() -> None:
     definition = _definition()
     definition["discoverySources"].append(

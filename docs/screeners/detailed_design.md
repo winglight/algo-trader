@@ -408,7 +408,25 @@ MARIADB_URL=mariadb://...
 
 Scanner subscription 数量和每次结果上限不能由 UI 固定写死。Broker Runner capability 返回 `maxConcurrentSubscriptions`、`maxRowsPerScan`；Screeners 使用较小的本地安全上限与 adapter 上限。没有 capability 值时采用 IB adapter 自身的保守默认，并在 `/capabilities` 明示来源。
 
-### 4.5 日志与保留
+### 4.5 可选操作：二次排序与 HOD
+
+Definition 可以选择 `secondarySort`，但它不是第二个 IB Scan Code。执行顺序固定为：
+
+```text
+IB native filters + Primary Scan
+  -> Primary ranked rows（由 discoverySources[0].maxRows 控制，默认/上限 50）
+  -> 获取 secondarySort.fieldKey
+  -> ATI 本地 ASC/DESC 稳定排序（相同值保留 Primary rank 顺序）
+  -> runtime.resultLimit 控制默认展示数量
+```
+
+V1 只允许 `price/change_pct/volume/relative_volume/high_of_day` 等已知可获取或可计算的常见字段。编译器要求排序字段同时出现在 `fields` 中；字段未就绪前不生成该周期的最终排序结果，字段失败时空值排在末尾并保留具体补充数据错误。`secondarySort` 省略时完全保留 Primary Scan 的 IB rank。
+
+`TOP_PERC_GAIN` 是某一扫描时刻的横截面排名：IB 在满足原生条件的市场范围中按相对前收盘价的涨幅排序。`NEW_HIGH_OF_DAY` detector 是候选进入后的时间序列事件：持续观察该 Symbol，只有新价格突破它此前的当日最高价（以及 `minBreakPct`）才产生事件。前者回答“现在谁涨得最多”，后者回答“这只已经入选的股票刚才是否再次创出日内新高”；两者不等价，也不互相替代。
+
+UI 将二次排序与 HOD 合并在 Custom fields 后的“可选操作”步骤中，两项分别启用。`detector=null` 表示不启用 HOD：筛选结果和二次排序照常产生，但 Runtime 不创建 HighOfDayDetector，也不会发布 HOD 事件或执行其事件动作。新建 Definition 默认关闭 HOD；已有 Definition 保留原 detector 配置。
+
+### 4.6 日志与保留
 
 使用 `ati_shared_sdk.app_logging.build_logging_config/setup_logging`，`module_name=screeners_service`。文件日志和业务 Trace 都保留 7 天，但职责不同：
 

@@ -517,6 +517,17 @@ class ScreenersService:
         draft = self._draft_preview_coordinators.get(run_id)
         if draft is not None:
             return await draft.cancel(run_id)
+        transient = self._draft_preview_repositories.get(run_id)
+        if transient is not None:
+            current = await transient.get_preview_run(run_id)
+            return {
+                "runId": run_id,
+                "status": current.get("status"),
+                "previewCancelled": False,
+                "enrichmentTasksCancelled": 0,
+                "alreadyTerminal": current.get("status")
+                in {"COMPLETED", "FAILED", "CANCELLED"},
+            }
         coordinator_result: dict[str, Any] = {}
         if self.preview_coordinator is not None:
             coordinator_result = await self.preview_coordinator.cancel(run_id)
