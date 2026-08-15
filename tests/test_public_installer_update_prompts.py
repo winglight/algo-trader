@@ -327,6 +327,16 @@ def test_all_public_application_images_are_published_by_the_ghcr_release() -> No
         assert f'"{image}"' in prune_script
 
 
+def test_public_image_build_does_not_mutate_the_public_repository() -> None:
+    build_script = (ROOT / "scripts" / "deploy" / "build_and_push_public_images.sh").read_text(
+        encoding="utf-8"
+    )
+
+    assert "update_public_files.sh" not in "\n".join(
+        line for line in build_script.splitlines() if not line.lstrip().startswith("#")
+    )
+
+
 def test_public_infrastructure_images_have_an_explicit_third_party_allowlist() -> None:
     compose = (ROOT / "public" / "middle" / "docker-compose.yml").read_text(encoding="utf-8")
 

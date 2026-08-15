@@ -112,6 +112,27 @@ def test_external_repositories_are_updated_on_main_and_links_are_verified() -> N
     assert 'ati_shared_sdk: ../../ati-shared-sdk' in source
 
 
+def test_deploy_repairs_only_the_known_public_release_artifact() -> None:
+    source = SCRIPT.read_text(encoding="utf-8")
+    main = source[source.index("main()") :]
+    repair = source[
+        source.index("repair_known_public_release_drift()") : source.index(
+            "update_root_submodules()"
+        )
+    ]
+
+    assert 'status == " M .env.example"' not in repair
+    assert '[[ "$status" == " M .env.example" ]]' in repair
+    assert "e9fa8b51a260e8f930427bd4bf758df210edda2389ae2d3b1c10913fc11d51b1" in repair
+    assert 'restore --worktree -- .env.example' in repair
+    assert "KNOWN_PUBLIC_RELEASE_DRIFT=1" in repair
+    assert "git clean" not in repair
+    assert "reset --hard" not in repair
+    assert main.index("repair_known_public_release_drift") < main.index(
+        'update_repo public-ib "$IB_DIR" main'
+    )
+
+
 def test_all_submodules_are_verified_after_cloud_update() -> None:
     source = SCRIPT.read_text(encoding="utf-8")
     main = source[source.index("main()") :]

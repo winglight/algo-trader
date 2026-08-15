@@ -156,8 +156,11 @@ fi
 echo "Preparing to build public images version: ${TAG}"
 echo "Using backend base image: ${BASE_IMAGE}"
 
-echo "Refreshing public runtime files..."
-bash "${PROJECT_ROOT}/scripts/deploy/update_public_files.sh"
+# Public images are built from the private source tree below. Refreshing the
+# separately versioned public repository is not part of an image build and, on
+# the VPS, PROJECT_ROOT/public is a link to the algo-trader-ib worktree. Running
+# update_public_files.sh here used to leave that repository dirty after every
+# scheduled release and block the next guarded deployment.
 
 if command -v gh >/dev/null 2>&1; then
   gh auth token | docker login ghcr.io -u "$OWNER" --password-stdin >/dev/null 2>&1 || true

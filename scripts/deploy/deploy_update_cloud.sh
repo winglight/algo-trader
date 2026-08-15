@@ -17,6 +17,7 @@ SDK_IMAGE_REVISION_FILE="${SDK_IMAGE_REVISION_FILE:-$HOME/.local/state/ati-cloud
 DRY_RUN=0
 FORCE_DEPLOY=0
 SKIP_GIT=0
+KNOWN_PUBLIC_RELEASE_DRIFT=0
 
 export COMPOSE_IGNORE_ORPHANS=true
 
@@ -151,7 +152,8 @@ update_repo() {
 
   # Root submodule worktrees are intentionally outside this cloud-only script's
   # scope. Protect every tracked/untracked root or cloud file from overwrite.
-  if [[ -n "$(git -C "$path" status --porcelain --ignore-submodules=all)" ]]; then
+  if [[ -n "$(git -C "$path" status --porcelain --ignore-submodules=all)" \
+    && ! ( "$DRY_RUN" -eq 1 && "$name" == "public-ib" && "$KNOWN_PUBLIC_RELEASE_DRIFT" -eq 1 ) ]]; then
     die "$name has uncommitted non-submodule changes: $path"
   fi
 
@@ -179,6 +181,28 @@ update_repo() {
   after="$(repo_head "$path")"
   log "$name head: ${before:0:12} -> ${after:0:12}"
   printf '%s\n' "$after"
+}
+
+repair_known_public_release_drift() {
+  local status generated_sha256
+  status="$(git -C "$IB_DIR" status --porcelain --ignore-submodules=all)"
+  [[ "$status" == " M .env.example" ]] || return 0
+
+  # Before 2026-08-15, the scheduled public image build ran
+  # update_public_files.sh against ROOT_DIR/public. On the VPS that path is a
+  # link to the independent public repository, so the build deterministically
+  # overwrote this tracked example file. Repair only that exact known artifact;
+  # every other local modification remains protected by update_repo().
+  generated_sha256="$(sha256sum "$IB_DIR/.env.example" | awk '{print $1}')"
+  [[ "$generated_sha256" == "e9fa8b51a260e8f930427bd4bf758df210edda2389ae2d3b1c10913fc11d51b1" ]] || return 0
+
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    KNOWN_PUBLIC_RELEASE_DRIFT=1
+    log "known public release .env.example drift would be restored"
+    return 0
+  fi
+  log "restoring known public release .env.example drift"
+  run git -C "$IB_DIR" restore --worktree -- .env.example
 }
 
 update_root_submodules() {
@@ -482,6 +506,7 @@ main() {
   update_root_submodules
   sdk_after="$(update_repo shared-sdk "$SDK_DIR" main | tail -n 1)"
   cloud_after="$(update_repo cloud "$CLOUD_DIR" main | tail -n 1)"
+  repair_known_public_release_drift
   ib_after="$(update_repo public-ib "$IB_DIR" main | tail -n 1)"
   if [[ "$website_present" -eq 1 ]]; then
     website_after="$(update_repo official-website "$WEBSITE_DIR" "$WEBSITE_BRANCH" | tail -n 1)"
