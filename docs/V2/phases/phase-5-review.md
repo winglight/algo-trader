@@ -37,6 +37,12 @@ implementationHardeningCompletedAtUtc: 2026-08-15T14:00:20Z
 implementationHardeningCommits:
   main: b657fcc12e582cb89ff42e838ee8b56ea8cfbff7
   adapters: 6b89a5502e1f32189df8621a7f51b04cf8ae6297
+offlineDevelopmentCompletedAtUtc: 2026-08-15T15:32:01Z
+offlineDevelopmentCommits:
+  main: 09519f37181154a19a1c3f54d0baf0c516b99bf1
+  adapters: b2e745e189822fdc87dd65b0a666287bd75e9225
+  sharedSdk: 5e8500969d92d0ae449595c620a412401e03427e
+  frontend: 91cb8c619d05223fee4e4f66a095dd89b3d8e2c4
 runtimeMutationsPerformed: false
 ```
 
@@ -117,22 +123,27 @@ canaryConstraints:
 
 ```yaml
 offlineValidation:
-  mainTargetedPytest: "PASS — 73 tests"
-  adapterPytest: "PASS — 63 tests (Spot 48 + internal Perpetual 15; run separately)"
-  sharedSdkPytest: "PASS — 9 tests"
+  mainTargetedPytest: "PASS — 84 passed, 1 conditionally skipped"
+  adapterPytest: "PASS — 68 tests (Spot/unified entrypoint 48 + internal Perpetual context 20; run separately)"
+  sharedSdkPytest: "PASS — 360 tests"
   frontendTypecheck: PASS
-  frontendBrokerRuntimeTests: PASS
+  frontendBrokerRuntimeTests: "PASS — brokerRuntimeApi, brokerRuntimeEvents, brokerRuntimeSlice, BrokerAdapterSelector"
   frontendChangedFilesLint: PASS
   frontendAccountSummaryComponentTest: PASS
 hardeningValidation:
-  unifiedAdapterLifecycleAndContracts: "PASS — Spot 48 + internal Perpetual 15 tests"
-  cryptoRunnerRiskAndMarketDataTargeted: "PASS — 11 tests"
-  brokerRunnerAndOrderRegression: "PARTIAL — 172 passed, 1 unrelated existing ProjectX/Topstep assertion failed"
+  unifiedAdapterLifecycleAndContracts: "PASS — Spot/unified entrypoint 48 + internal Perpetual context 20 tests"
+  cryptoRunnerRiskAndMarketDataTargeted: "PASS — included in the 84-test Phase 5 suite"
+  brokerRunnerOrdersMarketRiskValidationRegression: "559 passed, 7 environment/unrelated failures; both socket-sandbox failures passed when rerun with local socket permission"
+  pythonCompileAll: PASS
   diffCheck: PASS
 knownValidationLimits:
   - "完整 frontend test runner 被仓库缺失 tests/test-environment.mjs 阻断；相关变更测试已单独通过。"
   - "完整 frontend lint 仍有 src/store/thunks/strategies.ts 的 6 个既有 unused-variable 错误；本次变更文件 lint 通过。"
   - "tests/broker_runner/test_projectx_topstep_adapter.py::test_dry_run_halts_after_realtime_equity_reaches_mll 单独复跑仍失败：期望 ruleId=account.maximum_loss_limit，实际为 equity_floor.trailing_eod_balance；该文件及逻辑未被 Phase 5 变更修改。"
+  - "两个 ProjectX 收集失败来自 Python 3.13 环境中的 trio 构造兼容问题；与 Phase 5 文件无交集。"
+  - "两个 MES 时间相关测试在周六运行时因市场关闭而失败；与 Phase 5 文件无交集。"
+  - "本地 Redis/MariaDB 容器未向宿主机发布端口，因此未执行需要宿主机直连的数据库集成用例；未为测试擅自变更部署。"
+  - "当前环境未安装 ruff；已用 compileall、diff check、pytest 和变更文件 eslint 覆盖离线检查。"
 onlineValidation: NOT_RUN
 schemaApplied: false
 deploymentPerformed: false
@@ -167,20 +178,20 @@ exceptions:
 
 如果任何核心语义需要修改，保持 `UNDER_REVIEW/PENDING`，先修订 design/runbook 并提交新的审核 commit。不得批准旧 hash 后继续修改 quantity unit、margin/mode、leverage、freshness、liquidation、funding、topology 或 gate 语义。
 
-## 6. 开发后验收占位
+## 7. 开发后验收记录
 
 设计批准时不填写：
 
 ```yaml
-implementationCommit: null
-adapterImplementationCommit: null
-sharedSdkImplementationCommit: null
-frontendImplementationCommit: null
+implementationCommit: 09519f37181154a19a1c3f54d0baf0c516b99bf1
+adapterImplementationCommit: b2e745e189822fdc87dd65b0a666287bd75e9225
+sharedSdkImplementationCommit: 5e8500969d92d0ae449595c620a412401e03427e
+frontendImplementationCommit: 91cb8c619d05223fee4e4f66a095dd89b3d8e2c4
 runtimeImageDigest: null
 ccxtVersion: null
 ccxtWheelSha256: null
-offlineTests: null
-legacyRegression: null
+offlineTests: PASS
+legacyRegression: PARTIAL_ENVIRONMENT_LIMITED
 publicReadOnlyGate: null
 privateReadOnlyGate: null
 modeLeverageGate: null
