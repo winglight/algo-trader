@@ -20,6 +20,8 @@ def _request(*, stale: bool = False, reduce_only: bool = False):
         "schemaVersion": "market-data-object-envelope.v1",
         "instrumentId": instrument_id,
         "marketDataTargetId": "okx-perpetual-demo-market-1",
+        "source": "OKX",
+        "metadataHash": "a" * 64,
         "eventTime": _time(available),
         "availableAt": _time(available),
         "observedAt": _time(available),

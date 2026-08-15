@@ -81,6 +81,7 @@ class _Client:
                 "tradingCalendarId": "CRYPTO_24X7",
                 "valuationPolicyId": "crypto.perpetual.linear.usdt.v1",
                 "metadataVersion": 1,
+                "metadataHash": "a" * 64,
             }
         ]
 
@@ -92,6 +93,8 @@ class _Client:
             "instrumentId": INSTRUMENT_ID,
             "relatedInstrumentId": None,
             "marketDataTargetId": MARKET_TARGET_ID,
+            "source": "OKX",
+            "metadataHash": "a" * 64,
             "eventTime": available,
             "availableAt": available,
             "observedAt": available,
@@ -166,6 +169,7 @@ class _Client:
 class _Repository:
     def __init__(self) -> None:
         self.record: OrderRecord | None = None
+        self.funding_entries: list[dict[str, object]] = []
 
     async def get_by_command_id(self, _command_id):
         return None
@@ -188,6 +192,7 @@ class _Repository:
         return None
 
     async def upsert_funding_entry(self, entry):
+        self.funding_entries.append(entry)
         return entry
 
 
@@ -254,6 +259,38 @@ async def test_perpetual_stale_market_data_blocks_before_broker(monkeypatch) -> 
 
     assert result.status.value == "Rejected"
     assert "stale_" in str(result.rejection_reason)
+
+
+@pytest.mark.asyncio
+async def test_perpetual_provenance_mismatch_blocks_before_persistence_or_broker(
+    monkeypatch,
+) -> None:
+    repository = _Repository()
+    client = _Client()
+    original_market_data = client.market_data_objects_v1
+
+    async def mismatched_market_data(market_data_target_id=None):
+        rows = await original_market_data(market_data_target_id)
+        rows[0]["metadataHash"] = "b" * 64
+        return rows
+
+    client.market_data_objects_v1 = mismatched_market_data
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+        ib_client_factory=lambda: client,  # type: ignore[arg-type]
+    )
+    service._broker_manifest_cache = MANIFEST
+
+    async def no_global_risk(_submission):
+        return None
+
+    monkeypatch.setattr(service, "_enforce_global_risk_gate", no_global_risk)
+    result = await service.submit_order(_submission())
+
+    assert result.status.value == "Rejected"
+    assert client.submitted == []
+    assert repository.funding_entries == []
 
 
 def test_perpetual_rejects_native_params_and_implicit_asset() -> None:

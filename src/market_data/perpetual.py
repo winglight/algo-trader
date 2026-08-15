@@ -28,6 +28,7 @@ class PerpetualMarketDataCache:
     def __init__(self) -> None:
         self._objects: dict[tuple[str, str], MarketDataObjectEnvelopeV1] = {}
         self._last_sequence: dict[tuple[str, str], int] = {}
+        self._metadata_hashes: dict[str, str] = {}
 
     def ingest(self, rows: Iterable[Mapping[str, Any]]) -> int:
         accepted = 0
@@ -39,6 +40,16 @@ class PerpetualMarketDataCache:
                 raise PerpetualMarketDataError("perpetual instrument is not allowlisted")
             if envelope.object_type not in {"mark", "index", "funding"}:
                 raise PerpetualMarketDataError("unexpected perpetual market-data object")
+            if envelope.source != "OKX":
+                raise PerpetualMarketDataError("perpetual market-data source mismatch")
+            previous_hash = self._metadata_hashes.get(envelope.instrument_id)
+            if previous_hash is not None and previous_hash != envelope.metadata_hash:
+                raise PerpetualMarketDataError(
+                    "perpetual market-data metadata hash changed"
+                )
+            self._metadata_hashes[envelope.instrument_id] = str(
+                envelope.metadata_hash
+            )
             if envelope.sequence is None:
                 raise PerpetualMarketDataError("perpetual market-data sequence is required")
             key = (envelope.instrument_id, envelope.object_type)
