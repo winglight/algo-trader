@@ -123,12 +123,30 @@ WHERE asset_class = 'CRYPTO_PERPETUAL'
 使用项目约定环境：
 
 ```bash
-conda run -n py311 python -m pytest -q <phase5-focused-tests>
-conda run -n py311 python -m pytest -q <legacy-regression-tests>
-conda run -n py311 ruff check <changed-python-paths>
+python -m pytest -q \
+  tests/validation/test_phase5_validation_tools.py \
+  tests/broker_runner/test_ccxt_crypto_v2_routes.py \
+  tests/orders/test_crypto_perpetual_v2_routing.py \
+  tests/market_data/test_perpetual_market_data.py \
+  tests/risk_service/test_perpetual_risk.py \
+  tests/test_perpetual_simulation_parity.py
+python -m pytest -q tests/broker_runner tests/orders/test_crypto_spot_v2_routing.py
+python -m ruff check src/broker_runner src/orders src/market_data src/risk_service \
+  src/sim_service scripts/validation tests/validation
+
+cd ../ati-shared-sdk
+PYTHONPATH=../algo-trader/packages/broker-sdk/src python -m pytest -q
+
+cd ../algo-trader/adapters
+python -m pytest -q packages/ccxt-crypto/tests
+python -m pytest -q packages/ccxt-crypto-perpetual/tests
+
+cd ../frontend
+npm run typecheck
+npm run test:broker-runtime
 ```
 
-实现阶段把占位符替换为当前真实命令并记录总数、耗时、失败和 flaky。至少覆盖：
+以上命令在已安装项目依赖的 Python/Node 环境运行；Adapter 两个 package 必须分别执行，避免同名 `tests` package 造成 pytest collection collision。每次执行记录总数、耗时、失败和 flaky。至少覆盖：
 
 - Shared SDK perpetual identity/market-data/risk/OMS fixtures。
 - Adapter mapping/quantizer/mode/leverage/reconciliation/funding tests。
@@ -241,6 +259,15 @@ broker:reconciliation:okx-perpetual-demo-paper-1:generation
 
 两份独立 summary（REST/metadata 与 stream）均 PASS 才能进入 Gate B。失败窗口不续跑、不拼接、不改写。
 
+执行模板：
+
+```bash
+python scripts/validation/phase5_read_only_gate.py \
+  --gate gate-a --run-id <approved-run-id>
+python scripts/validation/phase5_public_stream_gate.py \
+  --run-id <approved-stream-run-id>
+```
+
 ## 11. Gate B：Private read-only 和 reconciliation
 
 ### 前置
@@ -259,6 +286,13 @@ broker:reconciliation:okx-perpetual-demo-paper-1:generation
 - secret/log audit PASS，mutation=0。
 
 模式不匹配时停在 Gate B，提交单独管理员变更审批。
+
+执行模板：
+
+```bash
+python scripts/validation/phase5_read_only_gate.py \
+  --gate gate-b --run-id <approved-run-id>
+```
 
 ## 12. Gate C：管理员 mode/leverage 设置
 
@@ -295,7 +329,8 @@ Online 不要求先制造真实仓位；如果账户已有经批准的小额 Dem
 
 - 一个 account、一个 deployment、一个 instrument、一个 open order。
 - 初次建议 BTC/USDT:USDT，isolated 2x。
-- notional 上限由审核人填写，默认不超过 10 USDT 等值且满足 broker minimum。
+- notional 上限必须由审核人按当时 metadata/mark 明确填写，并且不得低于 broker
+  minimum；没有显式上限或最小合约已超过批准上限时保持 HOLD，不使用隐式默认值。
 - 先远离盘口 GTC Limit submit/cancel，零 fill。
 - 再执行最小可成交 Limit 或 Market open，确认 signed position、margin、liquidation 和 funding view。
 - 立即关闭 entry capability，只用 OMS `reduceOnly=true/positionEffect=CLOSE` 归零。
@@ -324,6 +359,20 @@ Online 不要求先制造真实仓位；如果账户已有经批准的小额 Dem
 - 精确 72 小时日志审计：secret=0、unexpected mutation=0、unknown order=0、unexplained funding/position/margin drift=0。
 
 Phase 5 完成需要 Gate F、故障演练和全量回归都 PASS，并由人工把 final decision 更新为 `VALIDATED/COMPLETED`。
+
+执行模板：
+
+```bash
+python scripts/validation/phase5_soak.py --run-id <approved-run-id>
+python scripts/validation/phase5_funding_reconciliation.py \
+  --expected <expected-ledger.json> --actual <broker-ledger.json> \
+  --output <funding-summary.json>
+python scripts/validation/phase5_fault_drill.py \
+  <fault-drill-evidence.json> --output <fault-drill-summary.json>
+python scripts/validation/phase5_log_audit.py \
+  --env-file config/broker_runner_service.env \
+  --output <log-audit-summary.json> < <bounded-log-window.jsonl>
+```
 
 ## 16. 故障演练
 

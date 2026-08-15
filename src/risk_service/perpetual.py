@@ -73,14 +73,22 @@ class PerpetualRiskEvaluationRequest(BaseModel):
         if self.execution_policy_id != POLICY_ID:
             raise ValueError("unapproved perpetual executionPolicyId")
         seen: set[str] = set()
+        metadata_hashes: set[str] = set()
         for item in self.market_data:
             if item.instrument_id != self.instrument.instrument_id:
                 raise ValueError("market data instrument mismatch")
             if item.market_data_target_id != MARKET_DATA_TARGET_ID:
                 raise ValueError("market data target mismatch")
+            if item.source != "OKX":
+                raise ValueError("market data source mismatch")
+            metadata_hashes.add(str(item.metadata_hash))
             if item.object_type in seen:
                 raise ValueError("duplicate perpetual market data type")
             seen.add(item.object_type)
+        if seen != {"mark", "index", "funding"}:
+            raise ValueError("mark/index/funding market data is required")
+        if len(metadata_hashes) != 1:
+            raise ValueError("market data metadata hash mismatch")
         return self
 
     def evaluate(self) -> PerpetualOrderRiskDecisionV1:

@@ -44,6 +44,16 @@ class FakeV2Adapter:
             asset_classes={"CRYPTO_SPOT", "CRYPTO_PERPETUAL"},
             order_types={"MKT", "LMT"},
             time_in_force={"GTC"},
+            native={
+                "executionTargets": {
+                    "CRYPTO_SPOT": "okx-spot-demo-paper-1",
+                    "CRYPTO_PERPETUAL": "okx-perpetual-demo-paper-1",
+                },
+                "marketDataTargets": {
+                    "CRYPTO_SPOT": "okx-spot-demo-market-1",
+                    "CRYPTO_PERPETUAL": "okx-perpetual-demo-market-1",
+                },
+            },
         )
 
     async def start(self):
@@ -86,6 +96,9 @@ class FakeV2Adapter:
     def set_account_update_handler(self, handler):
         self.account_handler = handler
 
+    def set_market_data_update_handler(self, handler):
+        self.market_data_handler = handler
+
     def add_connection_listener(self, listener):
         self.listener = listener
 
@@ -123,6 +136,8 @@ class FakeV2Adapter:
                 "instrumentId": "crypto-perpetual:BTC-USDT:USDT:OKX",
                 "relatedInstrumentId": None,
                 "marketDataTargetId": "okx-perpetual-demo-market-1",
+                "source": "OKX",
+                "metadataHash": "a" * 64,
                 "objectType": "mark",
                 "objectSchemaVersion": "market-data.mark.v1",
                 "sequence": 1,
@@ -334,6 +349,7 @@ def test_v2_order_cancel_reconciliation_and_diagnostics(monkeypatch) -> None:
         "funding": "okx-perpetual-demo-paper-1",
     }
     assert connection.json()["diagnostics"]["simulatedTradingHeader"] is True
+    assert callable(adapter.market_data_handler)
 
 
 def test_v2_order_contract_rejects_non_decimal_number(monkeypatch) -> None:

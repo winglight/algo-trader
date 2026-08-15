@@ -39,7 +39,10 @@ Phase 4 审核文档仍停留在 `APPROVED_FOR_DEVELOPMENT`，没有进入 `VALI
 4. Phase 5 自己的行情、私有流、reconciliation、故障演练和 soak 门禁不得引用该例外缩短或跳过。
 5. 如果后续证据表明 Phase 4 失败并非单纯网络问题，或发现订单、成交、余额、持仓 drift，立即触发项目级停止条件并重新审核。
 
-结论：**可以进入 Phase 5 设计审核；尚不可以开始 Phase 5 代码开发。**
+上述结论是设计提交审核时的历史门禁。用户随后于
+`2026-08-15T09:59:39Z` 批准设计并明确要求开始开发；批准记录、约束与 commit
+见 `phase-5-review.md`。因此当前授权覆盖离线代码、测试与文档实现，但仍不覆盖
+credential 接入、schema apply、部署、账户 mode/leverage mutation 或订单 mutation。
 
 ## 3. 当前代码证据
 
@@ -281,7 +284,7 @@ OKX Demo public mark/index/funding
 | adapter `pyproject.toml`/lock | 固定经 spike 批准的 CCXT 版本和 wheel hash；不得无界升级 |
 | adapter tests | Demo host、linear swap metadata、mode/leverage、reduce-only、positions、funding、reconnect、secret boundary |
 
-Spot package 不通过 mode flag 变成双用途 adapter，防止 target/secret/identity 串线。公共 mapping helper 只有在不携带 profile 状态且经契约测试后才可提取。
+`ccxt-crypto` 是唯一公开 adapter entrypoint，并在同一 credential boundary 内组合 target-isolated Spot context 与内部 Perpetual context；内部 Perpetual package 不注册第二个 adapter/profile/Runner。两类 context 的 mapping、reconciliation、generation、cache、cursor 与 readiness 不能互相回退或推断。公共 mapping helper 只有在不携带 profile 状态且经契约测试后才可提取。
 
 ### 8.3 主仓库
 

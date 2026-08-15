@@ -40,6 +40,8 @@ def _objects(*, at: datetime, first_sequence: int = 1, target: str | None = None
         "schemaVersion": "market-data-object-envelope.v1",
         "instrumentId": INSTRUMENT.instrument_id,
         "marketDataTargetId": target or PerpetualMarketDataCache.TARGET_ID,
+        "source": "OKX",
+        "metadataHash": "a" * 64,
         "eventTime": timestamp,
         "availableAt": timestamp,
         "observedAt": timestamp,
@@ -100,3 +102,13 @@ def test_perpetual_cache_rejects_target_or_sequence_drift() -> None:
     cache.ingest(_objects(at=now))
     with pytest.raises(PerpetualMarketDataError, match="sequence"):
         cache.ingest(_objects(at=now, first_sequence=1))
+
+    changed = _objects(at=now, first_sequence=4)
+    changed[0]["metadataHash"] = "b" * 64
+    with pytest.raises(PerpetualMarketDataError, match="metadata hash"):
+        cache.ingest(changed)
+
+    foreign = _objects(at=now, first_sequence=4)
+    foreign[0]["source"] = "OTHER"
+    with pytest.raises(PerpetualMarketDataError, match="source"):
+        PerpetualMarketDataCache().ingest(foreign)

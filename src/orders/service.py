@@ -43,6 +43,7 @@ from ati_shared_sdk.common.orders import OrderSide
 from ati_shared_sdk.common.order_submission_validation import normalize_order_submission_payload
 from ati_shared_sdk.common.schemas import (
     BrokerOrderUpdateV2,
+    FundingLedgerEntryV1,
     InstrumentRefV1,
     MarketDataObjectEnvelopeV1,
     PerpetualExecutionPolicyV1,
@@ -2932,8 +2933,19 @@ class OrderExecutionService:
             risk_rows = await client.position_risk_v1(target)
             funding_rows = await client.funding_ledger_v1(target)
             reconciliation = await client.reconcile_v2(target)
-            for row in funding_rows:
-                await self._repository.upsert_funding_entry(row)
+            if str(reconciliation.get("executionTargetId") or "") != target:
+                raise ValueError("perpetual reconciliation target mismatch")
+            funding_entries = [
+                FundingLedgerEntryV1.model_validate(row) for row in funding_rows
+            ]
+            if any(
+                item.execution_target_id != target or item.source != "BROKER_ACTUAL"
+                for item in funding_entries
+            ):
+                raise ValueError("perpetual funding ledger target/source mismatch")
+            metadata_by_instrument = {
+                str(item.get("instrumentId") or ""): item for item in metadata_rows
+            }
             metadata = next(
                 item
                 for item in metadata_rows
@@ -2946,19 +2958,44 @@ class OrderExecutionService:
             instrument = InstrumentRefV1.model_validate(
                 {key: value for key, value in metadata.items() if key in aliases}
             )
-            envelopes = [
-                MarketDataObjectEnvelopeV1.model_validate(item)
-                for item in market_rows
-                if str(item.get("instrumentId") or "") == instrument_id
+            all_envelopes = [
+                MarketDataObjectEnvelopeV1.model_validate(item) for item in market_rows
             ]
+            for item in all_envelopes:
+                item_metadata = metadata_by_instrument.get(item.instrument_id)
+                if (
+                    item.market_data_target_id != "okx-perpetual-demo-market-1"
+                    or item.source != "OKX"
+                    or not isinstance(item_metadata, Mapping)
+                    or item.metadata_hash != item_metadata.get("metadataHash")
+                ):
+                    raise ValueError("perpetual market-data provenance mismatch")
+            envelopes = [
+                item for item in all_envelopes if item.instrument_id == instrument_id
+            ]
+            if {item.object_type for item in envelopes} != {
+                "mark",
+                "index",
+                "funding",
+            }:
+                raise ValueError("perpetual market-data coverage is incomplete")
             data_available_at = {
                 item.object_type: item.available_at for item in envelopes
             }
+            parsed_risk_rows = [
+                PerpetualPositionRiskV1.model_validate(item) for item in risk_rows
+            ]
+            if any(item.execution_target_id != target for item in parsed_risk_rows):
+                raise ValueError("perpetual position-risk target mismatch")
+            for item in funding_entries:
+                await self._repository.upsert_funding_entry(
+                    item.model_dump(by_alias=True, mode="json")
+                )
             position_risk = next(
                 (
-                    PerpetualPositionRiskV1.model_validate(item)
-                    for item in risk_rows
-                    if str(item.get("instrumentId") or "") == instrument_id
+                    item
+                    for item in parsed_risk_rows
+                    if item.instrument_id == instrument_id
                 ),
                 None,
             )

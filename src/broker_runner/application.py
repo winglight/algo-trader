@@ -230,8 +230,18 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         if publisher is not None:
             event_payload = dict(payload)
             event_payload.setdefault("adapterId", _active_adapter().adapter_id)
-            for key, value in _active_target_identity().items():
-                event_payload.setdefault(key, value)
+            capabilities = _active_adapter().capabilities()
+            native = getattr(capabilities, "native", None)
+            execution_targets = (
+                native.get("executionTargets") if isinstance(native, Mapping) else None
+            )
+            has_multiple_targets = (
+                isinstance(execution_targets, Mapping)
+                and len({str(value) for value in execution_targets.values() if value}) > 1
+            )
+            if not has_multiple_targets:
+                for key, value in _active_target_identity().items():
+                    event_payload.setdefault(key, value)
             await publisher.publish(
                 f"{settings.event_channel_prefix}.{channel_name}", event_payload
             )
@@ -399,11 +409,28 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         if reconciliation_store is not None:
             await reconciliation_store.record(snapshot, generation=generation)
 
+    async def _handle_market_data_objects(rows: list[Mapping[str, Any]]) -> None:
+        for row in rows:
+            envelope = _parse_v2(MarketDataObjectEnvelopeV1, row)
+            await _publish(
+                "market_data_objects",
+                _v2_payload(envelope),
+            )
+
     def _handle_connection(state: str, payload: Mapping[str, Any]) -> None:
+        identity = {
+            key: str(payload.get(key) or "").strip()
+            for key in ("executionTargetId", "marketDataTargetId")
+            if str(payload.get(key) or "").strip()
+        }
         asyncio.create_task(
             _publish(
                 "connection_state",
-                {"state": state, "payload": dataclass_to_payload(dict(payload))},
+                {
+                    "state": state,
+                    "payload": dataclass_to_payload(dict(payload)),
+                    **identity,
+                },
             )
         )
 
@@ -507,6 +534,11 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         )
         if callable(reconciliation_setter):
             reconciliation_setter(_handle_reconciliation)
+        market_data_setter = getattr(
+            active_adapter, "set_market_data_update_handler", None
+        )
+        if callable(market_data_setter):
+            market_data_setter(_handle_market_data_objects)
         active_adapter.add_connection_listener(_handle_connection)
         stream_manager = BrokerStreamManager(
             adapter_id=active_adapter.adapter_id,
@@ -1470,6 +1502,7 @@ def _registration_metadata(settings: BrokerRunnerSettings) -> dict[str, Any]:
             "account_summaries": f"{settings.event_channel_prefix}.account_summaries",
             "position_snapshots": f"{settings.event_channel_prefix}.position_snapshots",
             "connection_state": f"{settings.event_channel_prefix}.connection_state",
+            "market_data_objects": f"{settings.event_channel_prefix}.market_data_objects",
         },
         channel_patterns={"streams": f"{settings.event_channel_prefix}.stream.*"},
     )

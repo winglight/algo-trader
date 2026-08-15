@@ -57,6 +57,7 @@ def validate(directory: Path) -> dict[str, Any]:
 
     metadata_rows = _read(directory, "market_metadata.json")
     metadata_ids: set[str] = set()
+    metadata_hashes: dict[str, str] = {}
     for raw in metadata_rows:
         aliases = {
             field.alias or name
@@ -66,12 +67,15 @@ def validate(directory: Path) -> dict[str, Any]:
             {key: value for key, value in raw.items() if key in aliases}
         )
         metadata_ids.add(instrument.instrument_id)
+        metadata_hashes[instrument.instrument_id] = str(raw.get("metadataHash") or "")
         if (
             str(instrument.asset_class) != "CRYPTO_PERPETUAL"
             or instrument.perpetual_contract_kind != "LINEAR"
             or instrument.settlement_currency != "USDT"
         ):
             failures.append(f"invalid_instrument:{instrument.instrument_id}")
+        if not metadata_hashes[instrument.instrument_id]:
+            failures.append(f"metadata_hash_missing:{instrument.instrument_id}")
     if metadata_ids != INSTRUMENT_IDS:
         failures.append("instrument_allowlist_mismatch")
 
@@ -83,6 +87,10 @@ def validate(directory: Path) -> dict[str, Any]:
     for item in objects:
         if item.market_data_target_id != MARKET_DATA_TARGET_ID:
             failures.append("market_data_target_mismatch")
+        if item.source != "OKX":
+            failures.append("market_data_source_mismatch")
+        if item.metadata_hash != metadata_hashes.get(item.instrument_id):
+            failures.append(f"market_data_metadata_mismatch:{item.instrument_id}")
         key = (item.instrument_id, item.object_type)
         if item.sequence is None or item.sequence <= seen.get(key, 0):
             failures.append(f"market_data_sequence_invalid:{key[0]}:{key[1]}")
