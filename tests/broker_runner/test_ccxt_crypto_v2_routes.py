@@ -5,9 +5,11 @@ from datetime import UTC, datetime
 from fastapi.testclient import TestClient
 
 from algo_trader_broker_sdk import (
+    AccountSummaryItem,
     BrokerAdapterManifest,
     BrokerCapabilities,
     BrokerConnectionState,
+    TradeUpdate,
 )
 from src.broker_runner.application import create_app
 from src.broker_runner.settings import BrokerRunnerSettings
@@ -188,6 +190,40 @@ class FakeV2Adapter:
             }
         ]
 
+    async def request_open_orders(self):
+        return [
+            TradeUpdate(
+                adapter_id=self.adapter_id,
+                adapter_order_id="perpetual-order-1",
+                status="Submitted",
+                adapter_metadata={
+                    "schemaVersion": 1,
+                    "native": {"venue": "OKX"},
+                    "diagnostics": {},
+                    "extensions": {
+                        "executionTargetId": "okx-perpetual-demo-paper-1",
+                        "assetClass": "CRYPTO_PERPETUAL",
+                    },
+                },
+            )
+        ]
+
+    async def get_account_summary(self, account=None):
+        return [
+            AccountSummaryItem(
+                account="okx-demo",
+                tag="NetLiquidation",
+                value="1000",
+                currency="USDT",
+            ),
+            AccountSummaryItem(
+                account="okx-demo-perpetual",
+                tag="NetLiquidation",
+                value="800",
+                currency="USDT",
+            ),
+        ]
+
     @staticmethod
     def _order_update(status):
         return {
@@ -270,6 +306,8 @@ def test_v2_order_cancel_reconciliation_and_diagnostics(monkeypatch) -> None:
             "/broker/v2/funding-ledger",
             params={"executionTargetId": "okx-perpetual-demo-paper-1"},
         )
+        open_orders = client.get("/broker/orders/open")
+        account_summary = client.get("/broker/account/summary")
         connection = client.get("/broker/connection")
 
     assert submitted.status_code == 200
@@ -282,6 +320,12 @@ def test_v2_order_cancel_reconciliation_and_diagnostics(monkeypatch) -> None:
     assert market_data.json()[0]["marketDataTargetId"] == "okx-perpetual-demo-market-1"
     assert position_risk.json()[0]["liquidationDistanceDecimal"] == "0.5"
     assert funding.json()[0]["brokerLedgerId"] == "bill-1"
+    assert open_orders.json()[0]["executionTargetId"] == "okx-perpetual-demo-paper-1"
+    assert {
+        item["account"]
+        for item in account_summary.json()
+        if item["tag"] == "BrokerAdapterId"
+    } == {"okx-demo", "okx-demo-perpetual"}
     assert adapter.read_targets == {
         "reconciliation": "okx-spot-demo-paper-1",
         "metadata": "okx-spot-demo-paper-1",
