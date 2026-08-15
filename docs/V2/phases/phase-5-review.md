@@ -4,17 +4,21 @@
 
 ```yaml
 phase: 5
-status: UNDER_REVIEW
-decision: PENDING
-reviewer: null
-reviewedAtUtc: null
-approvedDesignCommit: null
-approvedRunbookCommit: null
-constraints: []
+status: IN_PROGRESS
+decision: APPROVED
+reviewer: workspace-user
+reviewedAtUtc: 2026-08-15T09:59:39Z
+approvedDesignCommit: 556fb3da684b6e07acac489fbee28f770c8497aa
+approvedRunbookCommit: 556fb3da684b6e07acac489fbee28f770c8497aa
+constraints:
+  - Paper/Demo only; Live remains disabled.
+  - Online credentials, schema application, deployment, account mode/leverage settings,
+    and order mutations require the separate runbook gate approvals.
 exceptions:
   - id: PHASE4_GATE_F_NETWORK_WAIVER
-    status: APPROVED_FOR_STAGE_ENTRY
+    status: APPROVED
     approvedBy: workspace-user
+    approvedAtUtc: 2026-08-15T09:59:39Z
     recordedAtUtc: 2026-08-15T09:35:12Z
     approvalSource: explicit-user-instruction
     scope: Allow Phase 5 to begin despite the latest Phase 4 Gate F network-related soak failures.
@@ -71,26 +75,30 @@ phase4WaiverSource: explicit-user-instruction
 | # | 审核项 | 结论/限制 |
 | --- | --- | --- |
 | 1 | 接受 Phase 4 Gate F 网络失败准入例外，但保留原 FAIL evidence/status | APPROVED（用户明确指令，2026-08-15） |
-| 2 | 仅 OKX Demo；Production/Live 和非 OKX exchange 永久禁用 | PENDING |
-| 3 | 仅 BTC/USDT、ETH/USDT USDT-settled linear perpetual | PENDING |
-| 4 | 独立 `ccxt_crypto_perpetual` adapter、dedicated Runner、target、Redis prefix 和 Demo sub-account/key | PENDING |
-| 5 | 固定 one-way/net、isolated、2x leverage；不自动调杠杆 | PENDING |
-| 6 | V2 `quantityDecimal` 固定表示合约张数，以 contractMultiplier 计算 base exposure/notional | PENDING |
-| 7 | mark/index/funding risk-increasing freshness 固定 5s/10s/60s available age | PENDING |
-| 8 | liquidation distance <=20% 或 mode/data/reconciliation 异常时仅允许经验证的 reduce-only | PENDING |
-| 9 | funding ledger 以 broker actual 为权威，本地 expected 仅做 reconciliation diff | PENDING |
-| 10 | 开发顺序和 Gate A–F 按 runbook 串行，online mutation 分级另行人工确认 | PENDING |
-| 11 | Phase 5 完成需连续 72 小时 soak 且跨至少 6 个实际 funding boundary | PENDING |
-| 12 | 本次设计批准不自动授权凭据、schema、部署、mode/leverage mutation 或 order mutation | PENDING |
+| 2 | 仅 OKX Demo；Production/Live 和非 OKX exchange 永久禁用 | APPROVED |
+| 3 | 仅 BTC/USDT、ETH/USDT USDT-settled linear perpetual | APPROVED |
+| 4 | 独立 `ccxt_crypto_perpetual` adapter、dedicated Runner、target、Redis prefix 和 Demo sub-account/key | APPROVED |
+| 5 | 固定 one-way/net、isolated、2x leverage；不自动调杠杆 | APPROVED |
+| 6 | V2 `quantityDecimal` 固定表示合约张数，以 contractMultiplier 计算 base exposure/notional | APPROVED |
+| 7 | mark/index/funding risk-increasing freshness 固定 5s/10s/60s available age | APPROVED |
+| 8 | liquidation distance <=20% 或 mode/data/reconciliation 异常时仅允许经验证的 reduce-only | APPROVED |
+| 9 | funding ledger 以 broker actual 为权威，本地 expected 仅做 reconciliation diff | APPROVED |
+| 10 | 开发顺序和 Gate A–F 按 runbook 串行，online mutation 分级另行人工确认 | APPROVED |
+| 11 | Phase 5 完成需连续 72 小时 soak 且跨至少 6 个实际 funding boundary | APPROVED |
+| 12 | 本次设计批准不自动授权凭据、schema、部署、mode/leverage mutation 或 order mutation | APPROVED |
 
 ## 4. 审核意见
 
 ```yaml
-reviewerComments: null
+reviewerComments: "用户明确同意设计并要求开始开发；本次授权仅覆盖离线代码开发与测试。"
 requiredChanges: []
-approvedExceptions: []
-securityConstraints: []
-canaryConstraints: []
+approvedExceptions:
+  - PHASE4_GATE_F_NETWORK_WAIVER
+securityConstraints:
+  - OKX Demo/Paper only; no Production credentials or endpoints.
+  - Secrets remain confined to the dedicated Runner boundary.
+canaryConstraints:
+  - Every online gate requires a separate explicit approval under the runbook.
 ```
 
 ## 5. 批准模板
