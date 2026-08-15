@@ -4,8 +4,9 @@
 
 ```yaml
 phase: 5
-status: IN_PROGRESS
+status: IMPLEMENTED_AWAITING_REVIEW
 decision: APPROVED
+implementationReview: PENDING
 reviewer: workspace-user
 reviewedAtUtc: 2026-08-15T09:59:39Z
 approvedDesignCommit: 556fb3da684b6e07acac489fbee28f770c8497aa
@@ -26,6 +27,13 @@ exceptions:
       - Phase 4 FAIL evidence and review status remain unchanged.
       - The waiver does not count as a Phase 4 soak PASS.
       - Phase 5 must execute its own gates, failure drills, and 72-hour soak without inheriting this waiver.
+implementationCompletedAtUtc: 2026-08-15T13:19:16Z
+implementationCommits:
+  main: 793c8fd4
+  adapters: 5e49933b3ca9595af5332d4d6e1fcbe5b4ebc57b
+  sharedSdk: c77ca77c7faf6c82d57cce72a5f09ebb55706234
+  frontend: be4a3b3d6e7f397a22bf54d6de8c819ef4cc3830
+runtimeMutationsPerformed: false
 ```
 
 在本文件完整记录 `decision: APPROVED`、reviewer、UTC 时间、批准 commit/hash 和限制条件前：
@@ -101,7 +109,28 @@ canaryConstraints:
   - Every online gate requires a separate explicit approval under the runbook.
 ```
 
-## 5. 批准模板
+## 5. 实现审核证据
+
+```yaml
+offlineValidation:
+  mainTargetedPytest: "PASS — 73 tests"
+  adapterPytest: "PASS — 65 tests"
+  sharedSdkPytest: "PASS — 9 tests"
+  frontendTypecheck: PASS
+  frontendBrokerRuntimeTests: PASS
+  frontendChangedFilesLint: PASS
+  frontendAccountSummaryComponentTest: PASS
+knownValidationLimits:
+  - "完整 frontend test runner 被仓库缺失 tests/test-environment.mjs 阻断；相关变更测试已单独通过。"
+  - "完整 frontend lint 仍有 src/store/thunks/strategies.ts 的 6 个既有 unused-variable 错误；本次变更文件 lint 通过。"
+onlineValidation: NOT_RUN
+schemaApplied: false
+deploymentPerformed: false
+brokerConnectionPerformed: false
+orderMutationPerformed: false
+```
+
+## 6. 批准模板
 
 批准时更新为：
 

@@ -4,7 +4,7 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 状态 | `UNDER_REVIEW` |
+| 状态 | `IMPLEMENTED_AWAITING_REVIEW` |
 | 设计文档 | `docs/V2/phases/phase-5-design.md` |
 | 审核记录 | `docs/V2/phases/phase-5-review.md` |
 | 环境 | OKX Demo Trading / Paper only |

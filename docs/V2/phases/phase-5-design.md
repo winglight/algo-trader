@@ -5,7 +5,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 阶段 | Phase 5 — Crypto Perpetual Paper |
-| 状态 | `UNDER_REVIEW` |
+| 状态 | `IMPLEMENTED_AWAITING_REVIEW` |
 | 文档日期 | 2026-08-15 |
 | 设计分支 | `codex/phase-5-crypto-perpetual-paper-design` |
 | 主仓库基线 | `bac48b99577754ef230bc9d41fad68b4ccc8ea23` |
@@ -15,7 +15,7 @@
 | 目标环境 | OKX Demo Trading / Paper only |
 | 执行范围 | BTC/USDT、ETH/USDT 的 USDT-settled linear perpetual |
 
-本文档、`phase-5-runbook.md` 和 `phase-5-review.md` 只用于开发前人工审核。本次工作不修改生产代码、数据库、配置或部署，也不连接账户、设置账户模式/杠杆或提交订单。只有 `phase-5-review.md` 完整记录人工 `APPROVED`、审核人、UTC 时间和批准的 commit/hash 后，Phase 5 才能进入 `IN_PROGRESS`。
+本设计已完成离线代码实现，当前等待实现审核。实现没有应用数据库迁移、部署服务、连接账户、设置账户模式/杠杆或提交订单；这些动作仍需 runbook 的独立 gate 批准。
 
 ## 2. Phase 4 准入结论与人工例外
 
