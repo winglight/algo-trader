@@ -1,0 +1,148 @@
+# Phase 5：Crypto Perpetual Paper 审核记录
+
+## 1. 当前状态
+
+```yaml
+phase: 5
+status: UNDER_REVIEW
+decision: PENDING
+reviewer: null
+reviewedAtUtc: null
+approvedDesignCommit: null
+approvedRunbookCommit: null
+constraints: []
+exceptions:
+  - id: PHASE4_GATE_F_NETWORK_WAIVER
+    status: APPROVED_FOR_STAGE_ENTRY
+    approvedBy: workspace-user
+    recordedAtUtc: 2026-08-15T09:35:12Z
+    approvalSource: explicit-user-instruction
+    scope: Allow Phase 5 to begin despite the latest Phase 4 Gate F network-related soak failures.
+    limits:
+      - Phase 4 FAIL evidence and review status remain unchanged.
+      - The waiver does not count as a Phase 4 soak PASS.
+      - Phase 5 must execute its own gates, failure drills, and 72-hour soak without inheriting this waiver.
+```
+
+在本文件完整记录 `decision: APPROVED`、reviewer、UTC 时间、批准 commit/hash 和限制条件前：
+
+- 不得把 Phase 5 改为 `IN_PROGRESS`。
+- 不得修改生产代码、数据库或配置。
+- 不得安装/部署 Perpetual Adapter 或新 Runner。
+- 不得连接 OKX Demo private API。
+- 不得设置账户 position mode、margin mode 或 leverage。
+- 不得提交任何 Demo/Production order。
+
+## 2. 提交审核的材料
+
+- [Phase 5 设计方案](phase-5-design.md)
+- [Phase 5 部署与运行 Runbook](phase-5-runbook.md)
+- 总体方案：`docs/V2/multi_asset_trading_infrastructure_final_plan.md`
+
+设计基线：
+
+```yaml
+mainCommit: bac48b99577754ef230bc9d41fad68b4ccc8ea23
+adapterCommit: 2415f68e4419224c7970b680c7ecec95ab630cb9
+sharedSdkCommit: 2b99716ed124bd956edd15635108d5f6791b77ce
+frontendCommit: 3c2f54b8d1a671d30b90988ce10e485d558be52f
+designBranch: codex/phase-5-crypto-perpetual-paper-design
+workspaceStatusAtAssessment: clean
+```
+
+Phase 4 最新 evidence（只记录，不改写）：
+
+```yaml
+phase4SoakDecision: FAIL
+phase4SoakCompletedAtUtc: 2026-08-15T02:34:03.821267Z
+phase4SoakDurationSeconds: 117016.369
+phase4SoakFailure: maximum continuous soak outage exceeded
+phase4StreamDecision: FAIL
+phase4StreamCompletedAtUtc: 2026-08-15T02:30:06.177176Z
+phase4StreamDurationSeconds: 77008.502
+phase4StreamFailure: maximum continuous gap exceeded for ETH/USDT:ticker
+phase4WaiverSource: explicit-user-instruction
+```
+
+## 3. 需要审核人逐项确认
+
+请把每项填写为 `APPROVED`、`REJECTED` 或明确限制：
+
+| # | 审核项 | 结论/限制 |
+| --- | --- | --- |
+| 1 | 接受 Phase 4 Gate F 网络失败准入例外，但保留原 FAIL evidence/status | APPROVED（用户明确指令，2026-08-15） |
+| 2 | 仅 OKX Demo；Production/Live 和非 OKX exchange 永久禁用 | PENDING |
+| 3 | 仅 BTC/USDT、ETH/USDT USDT-settled linear perpetual | PENDING |
+| 4 | 独立 `ccxt_crypto_perpetual` adapter、dedicated Runner、target、Redis prefix 和 Demo sub-account/key | PENDING |
+| 5 | 固定 one-way/net、isolated、2x leverage；不自动调杠杆 | PENDING |
+| 6 | V2 `quantityDecimal` 固定表示合约张数，以 contractMultiplier 计算 base exposure/notional | PENDING |
+| 7 | mark/index/funding risk-increasing freshness 固定 5s/10s/60s available age | PENDING |
+| 8 | liquidation distance <=20% 或 mode/data/reconciliation 异常时仅允许经验证的 reduce-only | PENDING |
+| 9 | funding ledger 以 broker actual 为权威，本地 expected 仅做 reconciliation diff | PENDING |
+| 10 | 开发顺序和 Gate A–F 按 runbook 串行，online mutation 分级另行人工确认 | PENDING |
+| 11 | Phase 5 完成需连续 72 小时 soak 且跨至少 6 个实际 funding boundary | PENDING |
+| 12 | 本次设计批准不自动授权凭据、schema、部署、mode/leverage mutation 或 order mutation | PENDING |
+
+## 4. 审核意见
+
+```yaml
+reviewerComments: null
+requiredChanges: []
+approvedExceptions: []
+securityConstraints: []
+canaryConstraints: []
+```
+
+## 5. 批准模板
+
+批准时更新为：
+
+```yaml
+phase: 5
+status: APPROVED
+decision: APPROVED
+reviewer: <name-or-id>
+reviewedAtUtc: <YYYY-MM-DDTHH:MM:SSZ>
+approvedDesignCommit: <git-commit>
+approvedRunbookCommit: <git-commit>
+constraints:
+  - Paper/Demo only; Live remains disabled.
+  - Online credentials, mode/leverage settings, deployment, and mutations require runbook gate approvals.
+exceptions:
+  - id: PHASE4_GATE_F_NETWORK_WAIVER
+    status: APPROVED
+    approvedBy: <name-or-id>
+    approvedAtUtc: <UTC>
+    limits:
+      - Preserve Phase 4 FAIL evidence and do not treat it as a soak PASS.
+      - Do not reuse the waiver for Phase 5 validation.
+```
+
+如果任何核心语义需要修改，保持 `UNDER_REVIEW/PENDING`，先修订 design/runbook 并提交新的审核 commit。不得批准旧 hash 后继续修改 quantity unit、margin/mode、leverage、freshness、liquidation、funding、topology 或 gate 语义。
+
+## 6. 开发后验收占位
+
+设计批准时不填写：
+
+```yaml
+implementationCommit: null
+adapterImplementationCommit: null
+sharedSdkImplementationCommit: null
+frontendImplementationCommit: null
+runtimeImageDigest: null
+ccxtVersion: null
+ccxtWheelSha256: null
+offlineTests: null
+legacyRegression: null
+publicReadOnlyGate: null
+privateReadOnlyGate: null
+modeLeverageGate: null
+reduceOnlyCertification: null
+paperCanaryGate: null
+fundingBoundaryGate: null
+seventyTwoHourSoak: null
+faultDrills: null
+secretScan: null
+reconciliationResult: null
+finalDecision: PENDING
+```
