@@ -155,6 +155,10 @@ class OrderRecord(BaseModel):
     asset_class: str | None = None
     venue: str | None = None
     execution_target_id: str | None = None
+    execution_policy_id: str | None = None
+    reduce_only: bool = False
+    margin_mode: str | None = None
+    leverage_decimal: str | None = None
     broker_order_id: str | None = None
     broker_permanent_id: str | None = None
     broker_native_status: str | None = None
@@ -240,6 +244,10 @@ class OrderRecord(BaseModel):
         "asset_class": "asset_class",
         "venue": "venue",
         "execution_target_id": "execution_target_id",
+        "execution_policy_id": "execution_policy_id",
+        "reduce_only": "reduce_only",
+        "margin_mode": "margin_mode",
+        "leverage_decimal": "leverage_decimal",
         "broker_order_id": "broker_order_id",
         "broker_permanent_id": "broker_permanent_id",
         "broker_native_status": "broker_native_status",
@@ -368,6 +376,8 @@ class OrderRecord(BaseModel):
                 data[field_name] = _load_json(value)
             elif field_name == "is_deleted":
                 data[field_name] = bool(value)
+            elif field_name == "reduce_only":
+                data[field_name] = bool(value)
             elif field_name in {"quantity_decimal", "price_decimal"} and value is not None:
                 data[field_name] = canonical_decimal_string(value)
             else:
@@ -399,7 +409,7 @@ class OrderRecord(BaseModel):
                         payload[column] = json.loads(json.dumps(value, default=str))
                     except Exception:
                         payload[column] = None
-            elif field_name == "is_deleted":
+            elif field_name in {"is_deleted", "reduce_only"}:
                 payload[column] = int(bool(value))
             else:
                 payload[column] = value
@@ -418,7 +428,7 @@ class OrderRecord(BaseModel):
                 value = _format_datetime(value)
             elif field_name in self._JSON_FIELDS:
                 value = _dump_json(value)
-            elif field_name == "is_deleted":
+            elif field_name in {"is_deleted", "reduce_only"}:
                 value = int(bool(value))
             columns.append(column)
             values.append(value)
@@ -435,6 +445,41 @@ class OrderRecord(BaseModel):
                 continue
             values.append(text)
         return tuple(values)
+
+
+@dataclass(slots=True)
+class FundingLedgerRecord(BaseModel):
+    funding_entry_id: str = ""
+    broker_ledger_id: str = ""
+    account_id: str = ""
+    execution_target_id: str = ""
+    instrument_id: str = ""
+    position_group_id: str | None = None
+    signed_contracts_decimal: str = "0"
+    mark_notional_decimal: str = "0"
+    funding_rate_decimal: str = "0"
+    amount_decimal: str = "0"
+    currency: str = "USDT"
+    source: str = "BROKER_ACTUAL"
+    event_time: datetime | None = None
+    available_at: datetime | None = None
+    reconciled_at: datetime | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any]) -> "FundingLedgerRecord":
+        values = dict(row)
+        for name in ("event_time", "available_at", "reconciled_at", "created_at", "updated_at"):
+            values[name] = _parse_datetime(values.get(name))
+        for name in (
+            "signed_contracts_decimal",
+            "mark_notional_decimal",
+            "funding_rate_decimal",
+            "amount_decimal",
+        ):
+            values[name] = canonical_decimal_string(values.get(name) or "0")
+        return cls(**values)
 
 
 @dataclass(slots=True)
@@ -728,6 +773,7 @@ __all__ = [
     "OrderSource",
     "OrderRecord",
     "OrderFillRecord",
+    "FundingLedgerRecord",
     "OrderQuery",
     "TradeLogRecord",
     "TradeLogType",

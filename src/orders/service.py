@@ -36,11 +36,18 @@ from ati_shared_sdk.common.broker import (
 from ati_shared_sdk.common.broker.contracts import normalize_index_future_exchange
 from ati_shared_sdk.common.broker.asset_capability import require_broker_capability
 from ati_shared_sdk.common.broker.errors import BrokerCapabilityError
+from ati_shared_sdk.common.perpetual_risk import evaluate_perpetual_order_risk
 from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 from src.market_data.pricing import PriceNormalizer
 from ati_shared_sdk.common.orders import OrderSide
 from ati_shared_sdk.common.order_submission_validation import normalize_order_submission_payload
-from ati_shared_sdk.common.schemas import BrokerOrderUpdateV2
+from ati_shared_sdk.common.schemas import (
+    BrokerOrderUpdateV2,
+    InstrumentRefV1,
+    MarketDataObjectEnvelopeV1,
+    PerpetualExecutionPolicyV1,
+    PerpetualPositionRiskV1,
+)
 from ati_shared_sdk.common.schemas import ExitSignal as RuntimeExitSignal
 from ati_shared_sdk.common.schemas import OrderIntent as RuntimeOrderIntent
 from ati_shared_sdk.common.schemas import canonical_decimal_string
@@ -269,6 +276,12 @@ class OrderSubmission:
     invoker_price: float | None = None
     metrics_owner_id: str | None = None
     outside_rth: bool | None = None
+    execution_policy_id: str | None = None
+    reduce_only: bool = False
+    margin_mode: str | None = None
+    leverage_decimal: str | None = None
+    quantity_decimal: str | None = None
+    limit_price_decimal: str | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -2142,9 +2155,9 @@ class OrderExecutionService:
                 "Sim broker adapter orders are not persisted to the live orders database; "
                 "switch broker_runner to a configured paper/live adapter before submitting orders."
             )
-        if active_adapter_id == "alpaca_paper" and not declared_sec_type:
+        if active_adapter_id in {"alpaca_paper", "ccxt_crypto"} and not declared_sec_type:
             raise OrderExecutionError(
-                "asset class is required when Alpaca Paper is active"
+                "asset class is required for this broker adapter"
             )
 
         # Global risk gate check from Redis
@@ -2194,15 +2207,21 @@ class OrderExecutionService:
         submission.tif = tif
 
         normalized_sec_type = (submission.sec_type or "").strip().upper() or "STK"
-        is_crypto_spot = active_adapter_id == "ccxt_crypto"
-        if is_crypto_spot:
-            normalized_sec_type = "CRYPTO_SPOT"
+        is_crypto_adapter = active_adapter_id == "ccxt_crypto"
+        is_crypto_spot = is_crypto_adapter and normalized_sec_type == "CRYPTO_SPOT"
+        is_crypto_perpetual = (
+            is_crypto_adapter and normalized_sec_type == "CRYPTO_PERPETUAL"
+        )
+        if is_crypto_adapter and not (is_crypto_spot or is_crypto_perpetual):
+            raise OrderExecutionError(
+                "CCXT Crypto requires explicit sec_type=CRYPTO_SPOT or CRYPTO_PERPETUAL"
+            )
         if normalized_sec_type != "FUT" and _matches_index_future(submission.symbol):
             normalized_sec_type = "FUT"
         submission.sec_type = normalized_sec_type
         exchange = (
-            self._crypto_spot_venue()
-            if is_crypto_spot
+            self._crypto_venue()
+            if is_crypto_spot or is_crypto_perpetual
             else self._normalise_exchange(
                 submission.symbol,
                 normalized_sec_type,
@@ -2215,6 +2234,12 @@ class OrderExecutionService:
             self._validate_crypto_spot_submission(submission, order_type=order_type, tif=tif)
             sec_type = "CRYPTO"
             currency = self._crypto_quote_currency(submission.symbol)
+        elif is_crypto_perpetual:
+            self._validate_crypto_perpetual_submission(
+                submission, order_type=order_type, tif=tif
+            )
+            sec_type = "CRYPTO_PERPETUAL"
+            currency = "USDT"
         elif normalized_sec_type == "FUT":
             if (
                 not submission.local_symbol
@@ -2299,10 +2324,12 @@ class OrderExecutionService:
                 "failed to persist order before submission"
             ) from exc
 
-        if is_crypto_spot and pending_record.id is not None:
+        if (is_crypto_spot or is_crypto_perpetual) and pending_record.id is not None:
             prepared = await self._repository.update_fields(
                 pending_record.id,
-                self._crypto_spot_neutral_fields(submission),
+                self._crypto_neutral_fields(
+                    submission, perpetual=is_crypto_perpetual
+                ),
             )
             if prepared is not None:
                 pending_record = prepared
@@ -2310,6 +2337,13 @@ class OrderExecutionService:
         try:
             if is_crypto_spot:
                 result = await self._submit_crypto_spot_order(
+                    submission=submission,
+                    command_id=command_id,
+                    exchange=exchange,
+                    tif=tif,
+                )
+            elif is_crypto_perpetual:
+                result = await self._submit_crypto_perpetual_order(
                     submission=submission,
                     command_id=command_id,
                     exchange=exchange,
@@ -2367,9 +2401,10 @@ class OrderExecutionService:
             exchange,
             tif,
         )
-        if is_crypto_spot and final_order.id is not None:
-            neutral_fields = self._crypto_spot_neutral_fields(
+        if (is_crypto_spot or is_crypto_perpetual) and final_order.id is not None:
+            neutral_fields = self._crypto_neutral_fields(
                 submission,
+                perpetual=is_crypto_perpetual,
                 broker_order_id=final_order.adapter_order_id,
             )
             refreshed = await self._repository.update_fields(final_order.id, neutral_fields)
@@ -2460,8 +2495,10 @@ class OrderExecutionService:
         return await client.place_stock_order(request)
 
     @staticmethod
-    def _crypto_spot_venue() -> str:
+    def _crypto_venue() -> str:
         return "OKX"
+
+    _crypto_spot_venue = _crypto_venue
 
     @staticmethod
     def _crypto_quote_currency(symbol: str) -> str:
@@ -2480,6 +2517,16 @@ class OrderExecutionService:
                 "CCXT Crypto Spot only supports BTC/USDT and ETH/USDT"
             )
         return f"crypto-spot:{normalized.replace('/', '-')}:OKX"
+
+    @staticmethod
+    def _crypto_perpetual_instrument_id(symbol: str) -> str:
+        normalized = str(symbol or "").strip().upper()
+        if normalized not in {"BTC/USDT:USDT", "ETH/USDT:USDT"}:
+            raise OrderExecutionError(
+                "CCXT Perpetual only supports BTC/USDT:USDT and ETH/USDT:USDT"
+            )
+        base = normalized.split("/", 1)[0]
+        return f"crypto-perpetual:{base}-USDT:USDT:OKX"
 
     def _validate_crypto_spot_submission(
         self,
@@ -2501,11 +2548,95 @@ class OrderExecutionService:
                 "CCXT Crypto Spot does not support reduce-only or reverse semantics"
             )
 
+    def _validate_crypto_perpetual_submission(
+        self,
+        submission: OrderSubmission,
+        *,
+        order_type: OrderType,
+        tif: str,
+    ) -> None:
+        self._crypto_perpetual_instrument_id(submission.symbol)
+        if not str(submission.quantity_decimal or "").strip():
+            raise OrderExecutionError(
+                "CRYPTO_PERPETUAL requires quantityDecimal as a decimal string"
+            )
+        try:
+            normalized_quantity = canonical_decimal_string(submission.quantity_decimal)
+        except (TypeError, ValueError) as exc:
+            raise OrderExecutionError("quantityDecimal is invalid") from exc
+        if Decimal(normalized_quantity) != Decimal(str(submission.quantity)):
+            raise OrderExecutionError(
+                "quantity and quantityDecimal must represent the same value"
+            )
+        if order_type is OrderType.LIMIT:
+            if not str(submission.limit_price_decimal or "").strip():
+                raise OrderExecutionError(
+                    "Perpetual LIMIT orders require limitPriceDecimal"
+                )
+            try:
+                normalized_limit = canonical_decimal_string(
+                    submission.limit_price_decimal
+                )
+            except (TypeError, ValueError) as exc:
+                raise OrderExecutionError("limitPriceDecimal is invalid") from exc
+            if submission.limit_price is None or Decimal(normalized_limit) != Decimal(
+                str(submission.limit_price)
+            ):
+                raise OrderExecutionError(
+                    "limit_price and limitPriceDecimal must represent the same value"
+                )
+        if order_type not in {OrderType.LIMIT, OrderType.MARKET}:
+            raise OrderExecutionError(
+                "CCXT Perpetual only supports LIMIT and MARKET orders"
+            )
+        if tif not in {"GTC", "IOC"}:
+            raise OrderExecutionError("CCXT Perpetual only supports GTC and IOC")
+        if (
+            str(submission.execution_policy_id or "").strip()
+            != "okx-demo-usdt-perpetual-isolated-2x-v1"
+        ):
+            raise OrderExecutionError(
+                "A reviewed Phase 5 executionPolicyId is required"
+            )
+        if submission.margin_mode not in (None, "", "ISOLATED"):
+            raise OrderExecutionError("marginMode cannot override ISOLATED")
+        if submission.leverage_decimal not in (None, "", "2"):
+            raise OrderExecutionError("leverageDecimal cannot override fixed 2x")
+        raw = submission.raw_payload if isinstance(submission.raw_payload, Mapping) else {}
+        forbidden_native = {
+            "tdMode",
+            "td_mode",
+            "posSide",
+            "pos_side",
+            "lever",
+            "leverage",
+            "ccy",
+            "params",
+        }
+        if forbidden_native.intersection(raw):
+            raise OrderExecutionError(
+                "Exchange-native perpetual parameters are not accepted"
+            )
+        effect = self._normalise_position_effect(submission.position_effect)
+        if submission.reduce_only != (effect is PositionEffect.CLOSE):
+            raise OrderExecutionError(
+                "reduceOnly and positionEffect=CLOSE must be declared together"
+            )
+        if not submission.reduce_only and effect is not PositionEffect.OPEN:
+            raise OrderExecutionError(
+                "Perpetual risk-increasing orders require positionEffect=OPEN"
+            )
+
     @staticmethod
-    def _crypto_execution_target(manifest: Mapping[str, Any] | None) -> str:
+    def _crypto_execution_target(
+        manifest: Mapping[str, Any] | None, *, asset_class: str
+    ) -> str:
         capabilities = manifest.get("capabilities") if isinstance(manifest, Mapping) else None
         native = capabilities.get("native") if isinstance(capabilities, Mapping) else None
-        target = native.get("executionTargetId") if isinstance(native, Mapping) else None
+        targets = native.get("executionTargets") if isinstance(native, Mapping) else None
+        target = targets.get(asset_class) if isinstance(targets, Mapping) else None
+        if not target and asset_class == "CRYPTO_SPOT" and isinstance(native, Mapping):
+            target = native.get("executionTargetId")
         value = str(target or "").strip()
         if not value:
             raise OrderExecutionError(
@@ -2513,29 +2644,65 @@ class OrderExecutionService:
             )
         return value
 
+    def _crypto_neutral_fields(
+        self,
+        submission: OrderSubmission,
+        *,
+        perpetual: bool = False,
+        broker_order_id: str | None = None,
+    ) -> dict[str, Any]:
+        result: dict[str, Any] = {
+            "instrument_id": (
+                self._crypto_perpetual_instrument_id(submission.symbol)
+                if perpetual
+                else self._crypto_instrument_id(submission.symbol)
+            ),
+            "asset_class": "CRYPTO_PERPETUAL" if perpetual else "CRYPTO_SPOT",
+            "venue": self._crypto_venue(),
+            "execution_target_id": self._crypto_execution_target(
+                self._broker_manifest_cache,
+                asset_class=("CRYPTO_PERPETUAL" if perpetual else "CRYPTO_SPOT"),
+            ),
+            "quantity_decimal": canonical_decimal_string(str(submission.quantity)),
+            "price_decimal": (
+                canonical_decimal_string(
+                    submission.limit_price_decimal
+                    if perpetual and submission.limit_price_decimal is not None
+                    else str(submission.limit_price)
+                )
+                if submission.limit_price is not None
+                else None
+            ),
+        }
+        if perpetual:
+            result["quantity_decimal"] = canonical_decimal_string(
+                submission.quantity_decimal
+            )
+        if perpetual:
+            result.update(
+                {
+                    "execution_policy_id": submission.execution_policy_id,
+                    "reduce_only": submission.reduce_only,
+                    "position_effect": PositionEffect.CLOSE
+                    if submission.reduce_only
+                    else PositionEffect.OPEN,
+                    "margin_mode": "ISOLATED",
+                    "leverage_decimal": "2",
+                }
+            )
+        if broker_order_id:
+            result["broker_order_id"] = broker_order_id
+        return result
+
     def _crypto_spot_neutral_fields(
         self,
         submission: OrderSubmission,
         *,
         broker_order_id: str | None = None,
     ) -> dict[str, Any]:
-        result: dict[str, Any] = {
-            "instrument_id": self._crypto_instrument_id(submission.symbol),
-            "asset_class": "CRYPTO_SPOT",
-            "venue": self._crypto_spot_venue(),
-            "execution_target_id": self._crypto_execution_target(
-                self._broker_manifest_cache
-            ),
-            "quantity_decimal": canonical_decimal_string(str(submission.quantity)),
-            "price_decimal": (
-                canonical_decimal_string(str(submission.limit_price))
-                if submission.limit_price is not None
-                else None
-            ),
-        }
-        if broker_order_id:
-            result["broker_order_id"] = broker_order_id
-        return result
+        return self._crypto_neutral_fields(
+            submission, perpetual=False, broker_order_id=broker_order_id
+        )
 
     async def _submit_crypto_spot_order(
         self,
@@ -2551,7 +2718,9 @@ class OrderExecutionService:
             raise OrderExecutionError(
                 "Broker Runner client does not support V2 Crypto orders"
             )
-        target = self._crypto_execution_target(self._broker_manifest_cache)
+        target = self._crypto_execution_target(
+            self._broker_manifest_cache, asset_class="CRYPTO_SPOT"
+        )
         order_type = self._normalise_order_type(submission.order_type)
         payload = {
             "schemaVersion": "broker-order-request.v2",
@@ -2635,6 +2804,238 @@ class OrderExecutionService:
                 },
             },
         )
+
+    async def _submit_crypto_perpetual_order(
+        self,
+        *,
+        submission: OrderSubmission,
+        command_id: str,
+        exchange: str,
+        tif: str,
+    ) -> OrderResult:
+        client = await self._ensure_ib_client()
+        method = getattr(client, "place_order_v2", None)
+        if not callable(method):
+            raise OrderExecutionError(
+                "Broker Runner client does not support V2 perpetual orders"
+            )
+        target = self._crypto_execution_target(
+            self._broker_manifest_cache, asset_class="CRYPTO_PERPETUAL"
+        )
+        instrument_id = self._crypto_perpetual_instrument_id(submission.symbol)
+        quantity_decimal = canonical_decimal_string(submission.quantity_decimal)
+        await self._enforce_perpetual_order_risk(
+            client=client,
+            submission=submission,
+            target=target,
+            instrument_id=instrument_id,
+            quantity_decimal=quantity_decimal,
+        )
+        order_type = self._normalise_order_type(submission.order_type)
+        payload = {
+            "schemaVersion": "broker-order-request.v2",
+            "commandId": command_id,
+            "clientOrderId": str(submission.client_order_id or command_id),
+            "executionTargetId": target,
+            "instrumentId": instrument_id,
+            "side": self._normalise_side(submission.side).value,
+            "orderType": "MARKET" if order_type is OrderType.MARKET else "LIMIT",
+            "quantityDecimal": quantity_decimal,
+            "limitPriceDecimal": (
+                canonical_decimal_string(submission.limit_price_decimal)
+                if order_type is OrderType.LIMIT
+                else None
+            ),
+            "stopPriceDecimal": None,
+            "timeInForce": tif,
+            "reduceOnly": bool(submission.reduce_only),
+            "positionEffect": "CLOSE" if submission.reduce_only else "OPEN",
+            "positionGroupId": str(
+                submission.position_group_id or "phase5-paper"
+            ),
+            "legId": None,
+        }
+        update = BrokerOrderUpdateV2.model_validate(await method(payload))
+        if (
+            update.identity.execution_target_id != target
+            or update.instrument_id != instrument_id
+            or update.command_id != command_id
+            or update.client_order_id != payload["clientOrderId"]
+        ):
+            raise OrderExecutionError(
+                "Broker V2 perpetual submit acknowledgement identity mismatch"
+            )
+        status_map = {
+            "PENDING_SUBMIT": OrderStatus.PENDING_SUBMIT.value,
+            "SUBMITTED": OrderStatus.SUBMITTED.value,
+            "PARTIALLY_FILLED": OrderStatus.SUBMITTED.value,
+            "FILLED": OrderStatus.FILLED.value,
+            "CANCELLED": OrderStatus.CANCELLED.value,
+            "REJECTED": OrderStatus.REJECTED.value,
+            "EXPIRED": OrderStatus.CANCELLED.value,
+        }
+        return OrderResult(
+            adapter_id="ccxt_crypto",
+            adapter_order_id=update.identity.broker_order_id,
+            status=status_map[update.status],
+            filled=float(update.cumulative_filled_decimal),
+            remaining=float(update.remaining_decimal),
+            avg_fill_price=(
+                float(update.average_fill_price_decimal)
+                if update.average_fill_price_decimal is not None
+                else None
+            ),
+            contract={"symbol": submission.symbol, "exchange": exchange},
+            adapter_metadata={
+                "schemaVersion": 1,
+                "native": {},
+                "diagnostics": {},
+                "extensions": {
+                    "brokerOrderUpdateV2": update.model_dump(
+                        by_alias=True, mode="json"
+                    ),
+                    "perpetualExecutionPolicy": {
+                        "executionPolicyId": submission.execution_policy_id,
+                        "marginMode": "ISOLATED",
+                        "leverageDecimal": "2",
+                        "reduceOnly": bool(submission.reduce_only),
+                    },
+                },
+            },
+        )
+
+    async def _enforce_perpetual_order_risk(
+        self,
+        *,
+        client: Any,
+        submission: OrderSubmission,
+        target: str,
+        instrument_id: str,
+        quantity_decimal: str,
+    ) -> None:
+        required_methods = (
+            "market_metadata_v2",
+            "market_data_objects_v1",
+            "position_risk_v1",
+            "funding_ledger_v1",
+            "reconcile_v2",
+        )
+        if any(not callable(getattr(client, name, None)) for name in required_methods):
+            raise OrderExecutionError(
+                "Perpetual risk inputs are unavailable from Broker Runner"
+            )
+        try:
+            metadata_rows = await client.market_metadata_v2(target)
+            market_rows = await client.market_data_objects_v1(
+                "okx-perpetual-demo-market-1"
+            )
+            risk_rows = await client.position_risk_v1(target)
+            funding_rows = await client.funding_ledger_v1(target)
+            reconciliation = await client.reconcile_v2(target)
+            for row in funding_rows:
+                await self._repository.upsert_funding_entry(row)
+            metadata = next(
+                item
+                for item in metadata_rows
+                if str(item.get("instrumentId") or "") == instrument_id
+            )
+            aliases = {
+                field.alias or name
+                for name, field in InstrumentRefV1.model_fields.items()
+            }
+            instrument = InstrumentRefV1.model_validate(
+                {key: value for key, value in metadata.items() if key in aliases}
+            )
+            envelopes = [
+                MarketDataObjectEnvelopeV1.model_validate(item)
+                for item in market_rows
+                if str(item.get("instrumentId") or "") == instrument_id
+            ]
+            data_available_at = {
+                item.object_type: item.available_at for item in envelopes
+            }
+            position_risk = next(
+                (
+                    PerpetualPositionRiskV1.model_validate(item)
+                    for item in risk_rows
+                    if str(item.get("instrumentId") or "") == instrument_id
+                ),
+                None,
+            )
+            positions = reconciliation.get("positions")
+            current_contracts = "0"
+            if isinstance(positions, list):
+                current = next(
+                    (
+                        item
+                        for item in positions
+                        if isinstance(item, Mapping)
+                        and str(item.get("instrumentId") or "") == instrument_id
+                    ),
+                    None,
+                )
+                if current is not None:
+                    current_contracts = canonical_decimal_string(
+                        current.get("quantityDecimal") or "0"
+                    )
+            native = (
+                (self._broker_manifest_cache or {}).get("capabilities", {}).get(
+                    "native", {}
+                )
+            )
+            perpetual_policy = (
+                native.get("perpetualPolicy") if isinstance(native, Mapping) else None
+            )
+            mode_matches = (
+                isinstance(perpetual_policy, Mapping)
+                and perpetual_policy.get("positionMode") == "ONE_WAY"
+                and perpetual_policy.get("marginMode") == "ISOLATED"
+                and str(perpetual_policy.get("fixedLeverage")) == "2"
+                and native.get("paperOnly") is True
+            )
+            policy = PerpetualExecutionPolicyV1(
+                schemaVersion="perpetual-execution-policy.v1",
+                executionPolicyId="okx-demo-usdt-perpetual-isolated-2x-v1",
+                executionTargetId=target,
+                marketDataTargetId="okx-perpetual-demo-market-1",
+                riskDomainId="crypto_perpetual_24x7",
+                positionMode="ONE_WAY",
+                marginMode="ISOLATED",
+                leverageDecimal="2",
+                settlementCurrency="USDT",
+                allowedInstrumentIds=[
+                    "crypto-perpetual:BTC-USDT:USDT:OKX",
+                    "crypto-perpetual:ETH-USDT:USDT:OKX",
+                ],
+                orderTypes=["MARKET", "LIMIT"],
+                timeInForce=["GTC", "IOC"],
+                live=False,
+            )
+            decision = evaluate_perpetual_order_risk(
+                policy=policy,
+                instrument=instrument,
+                side=self._normalise_side(submission.side).value,
+                quantity_decimal=quantity_decimal,
+                reduce_only=bool(submission.reduce_only),
+                position_effect="CLOSE" if submission.reduce_only else "OPEN",
+                current_contracts_decimal=current_contracts,
+                data_available_at=data_available_at,
+                evaluated_at=datetime.now(timezone.utc),
+                mode_matches=mode_matches,
+                reconciliation_ready=(
+                    str(reconciliation.get("executionTargetId") or "") == target
+                ),
+                position_risk=position_risk,
+            )
+        except (StopIteration, TypeError, ValueError) as exc:
+            raise OrderExecutionError(
+                "Perpetual risk inputs are invalid or incomplete"
+            ) from exc
+        if decision.decision == "BLOCK":
+            raise OrderExecutionError(
+                "Perpetual risk gate blocked the order: "
+                + ", ".join(decision.reasons)
+            )
 
     async def modify_stop_order(
         self,
@@ -3692,6 +4093,22 @@ class OrderExecutionService:
             strategy_name=strategy_name_value,
             rule_id=rule_id_value,
             position_effect=position_effect_value,
+            execution_policy_id=_truncate_varchar(
+                submission.execution_policy_id
+            ),
+            reduce_only=bool(submission.reduce_only),
+            margin_mode=(
+                "ISOLATED"
+                if str(submission.sec_type or "").upper() == "CRYPTO_PERPETUAL"
+                else _truncate_varchar(submission.margin_mode)
+            ),
+            leverage_decimal=(
+                "2"
+                if str(submission.sec_type or "").upper() == "CRYPTO_PERPETUAL"
+                else canonical_decimal_string(submission.leverage_decimal)
+                if submission.leverage_decimal not in (None, "")
+                else None
+            ),
             parent_order_id=parent_order_id_value,
             exchange=exchange,
             sec_type=sec_type,
@@ -9627,14 +10044,15 @@ class OrderExecutionService:
             )
         event_time = datetime.now(timezone.utc)
 
-        is_crypto_spot = (
+        is_crypto_v2 = (
             order.adapter_id == "ccxt_crypto"
-            or str(order.asset_class or "").upper() == "CRYPTO_SPOT"
+            or str(order.asset_class or "").upper()
+            in {"CRYPTO_SPOT", "CRYPTO_PERPETUAL"}
         )
 
         # Synchronize legacy open orders before cancellation. Crypto Spot uses
         # target-scoped V2 reconciliation and must not call the legacy endpoint.
-        if not is_crypto_spot:
+        if not is_crypto_v2:
             try:
                 client_pre = await self._ensure_ib_client()
                 poll_open = getattr(client_pre, "request_open_orders", None)
@@ -9715,7 +10133,7 @@ class OrderExecutionService:
 
         client = await self._ensure_ib_client()
         try:
-            if is_crypto_spot:
+            if is_crypto_v2:
                 method = getattr(client, "cancel_order_v2", None)
                 if not callable(method):
                     raise OrderExecutionError(
@@ -9725,7 +10143,7 @@ class OrderExecutionService:
                 instrument_id = str(order.instrument_id or "").strip()
                 if not execution_target_id or not instrument_id:
                     raise OrderExecutionError(
-                        "Crypto Spot order is missing V2 execution identity"
+                        "Crypto order is missing V2 execution identity"
                     )
                 update = BrokerOrderUpdateV2.model_validate(
                     await method(

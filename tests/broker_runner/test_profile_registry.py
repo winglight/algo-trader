@@ -74,10 +74,23 @@ def test_registry_knows_uninstalled_ccxt_crypto_profile() -> None:
     assert state.definition.environment == "PAPER"
 
 
+def test_registry_rejects_independent_ccxt_perpetual_profile() -> None:
+    with pytest.raises(AdapterProfileError, match="Unknown enabled"):
+        AdapterProfileRegistry(
+            ("ccxt_crypto_perpetual",),
+            {},
+            discovered={},
+        )
+
+
 def test_registry_accepts_only_exact_allowlisted_ccxt_crypto_entrypoint() -> None:
     registry = AdapterProfileRegistry(
         ("ccxt_crypto",),
-        {},
+        {
+            "BROKER_RUNNER_CCXT_CRYPTO_API_KEY": "key",
+            "BROKER_RUNNER_CCXT_CRYPTO_SECRET": "secret",
+            "BROKER_RUNNER_CCXT_CRYPTO_PASSPHRASE": "passphrase",
+        },
         discovered={
             "ccxt_crypto": "algo_trader_broker_adapter_ccxt_crypto:create_adapter"
         },

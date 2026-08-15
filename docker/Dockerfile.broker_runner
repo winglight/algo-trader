@@ -9,6 +9,7 @@ WORKDIR /build
 ARG ADAPTER_PIP_INDEX_URL=https://pypi.org/simple
 COPY packages/broker-sdk ./packages/broker-sdk
 COPY adapters/packages/ccxt-crypto ./packages/ccxt-crypto
+COPY adapters/packages/ccxt-crypto-perpetual ./packages/ccxt-crypto-perpetual
 RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
     python -m pip wheel \
         --index-url "${ADAPTER_PIP_INDEX_URL}" \
@@ -23,7 +24,8 @@ RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
         --no-build-isolation \
         --wheel-dir /wheelhouse \
         ./packages/broker-sdk \
-        ./packages/ccxt-crypto
+        ./packages/ccxt-crypto \
+        ./packages/ccxt-crypto-perpetual
 
 FROM ${BASE_IMAGE} AS broker-runner-base
 
@@ -45,6 +47,7 @@ RUN python -m pip install \
         --no-index \
         --find-links=/tmp/ccxt-crypto-wheelhouse \
         "algo-trader-broker-adapter-ccxt-crypto==0.1.0" \
+        "algo-trader-ccxt-crypto-perpetual-internal==0.1.0" \
     && python -c 'import aiohttp, ccxt.pro; from importlib.metadata import version; assert version("ccxt") == "4.5.56"' \
     && rm -rf /tmp/ccxt-crypto-wheelhouse
 RUN rm -rf ./src/server/routes

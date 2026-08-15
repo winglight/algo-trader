@@ -45,6 +45,9 @@ from ati_shared_sdk.common.schemas import (
     BrokerOrderRequestV2,
     BrokerOrderUpdateV2,
     BrokerReconciliationV1,
+    FundingLedgerEntryV1,
+    MarketDataObjectEnvelopeV1,
+    PerpetualPositionRiskV1,
 )
 from src.ib.exceptions import IBConnectionError, IBMarketDataError, IBOrderError
 from ati_shared_sdk.common.service_config import (
@@ -194,6 +197,11 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         native = getattr(capabilities, "native", None)
         if not isinstance(native, Mapping):
             return {}
+        execution_targets = native.get("executionTargets")
+        if isinstance(execution_targets, Mapping) and len(execution_targets) > 1:
+            # A multi-target adapter must preserve the target carried by each
+            # event; injecting the legacy Spot default would cross-wire domains.
+            return {}
         identity: dict[str, str] = {}
         for source, target in (
             ("executionTargetId", "executionTargetId"),
@@ -310,9 +318,19 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     async def _handle_reconciliation(
         snapshot: Mapping[str, Any], generation: int
     ) -> None:
-        expected_target = _active_target_identity().get("executionTargetId")
         actual_target = str(snapshot.get("executionTargetId") or "").strip()
-        if not expected_target or actual_target != expected_target:
+        capabilities = _active_adapter().capabilities()
+        native = getattr(capabilities, "native", None)
+        targets = native.get("executionTargets") if isinstance(native, Mapping) else None
+        allowed_targets = {
+            str(value).strip()
+            for value in (targets.values() if isinstance(targets, Mapping) else [])
+            if str(value).strip()
+        }
+        legacy_target = _active_target_identity().get("executionTargetId")
+        if legacy_target:
+            allowed_targets.add(legacy_target)
+        if not actual_target or actual_target not in allowed_targets:
             raise BrokerContractError(
                 "reconciliation executionTargetId does not match active adapter"
             )
@@ -1059,14 +1077,43 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         return _v2_payload(_parse_v2(BrokerOrderUpdateV2, result))
 
     @app.get("/broker/v2/reconciliation")
-    async def v2_reconciliation() -> dict[str, Any]:
-        result = await _v2_method("reconcile_v2")()
+    async def v2_reconciliation(executionTargetId: str | None = None) -> dict[str, Any]:
+        method = _v2_method("reconcile_v2")
+        result = await method(executionTargetId) if executionTargetId else await method()
         return _v2_payload(_parse_v2(BrokerReconciliationV1, result))
 
     @app.get("/broker/v2/market-metadata")
-    async def v2_market_metadata() -> list[dict[str, Any]]:
-        result = await _v2_method("market_metadata_v2")()
+    async def v2_market_metadata(executionTargetId: str | None = None) -> list[dict[str, Any]]:
+        method = _v2_method("market_metadata_v2")
+        result = await method(executionTargetId) if executionTargetId else await method()
         return dataclass_to_payload(result)
+
+    @app.get("/broker/v2/market-data-objects")
+    async def v2_market_data_objects(marketDataTargetId: str | None = None) -> list[dict[str, Any]]:
+        method = _v2_method("market_data_objects_v1")
+        result = await method(marketDataTargetId) if marketDataTargetId else await method()
+        return [
+            _v2_payload(_parse_v2(MarketDataObjectEnvelopeV1, item))
+            for item in result
+        ]
+
+    @app.get("/broker/v2/position-risk")
+    async def v2_position_risk(executionTargetId: str | None = None) -> list[dict[str, Any]]:
+        method = _v2_method("position_risk_v1")
+        result = await method(executionTargetId) if executionTargetId else await method()
+        return [
+            _v2_payload(_parse_v2(PerpetualPositionRiskV1, item))
+            for item in result
+        ]
+
+    @app.get("/broker/v2/funding-ledger")
+    async def v2_funding_ledger(executionTargetId: str | None = None) -> list[dict[str, Any]]:
+        method = _v2_method("funding_ledger_v1")
+        result = await method(executionTargetId) if executionTargetId else await method()
+        return [
+            _v2_payload(_parse_v2(FundingLedgerEntryV1, item))
+            for item in result
+        ]
 
     @app.post("/broker/orders/stock")
     async def stock_order(payload: Mapping[str, Any]) -> dict[str, Any]:

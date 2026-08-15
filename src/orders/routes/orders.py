@@ -80,6 +80,12 @@ class OrderSubmissionPayload(BaseModel):
     invoker_price: float | None = None
     metrics_owner_id: str | None = None
     outside_rth: bool | None = Field(default=None, alias="outsideRth")
+    execution_policy_id: str | None = Field(default=None, alias="executionPolicyId")
+    reduce_only: bool = Field(default=False, alias="reduceOnly")
+    margin_mode: str | None = Field(default=None, alias="marginMode")
+    leverage_decimal: str | None = Field(default=None, alias="leverageDecimal")
+    quantity_decimal: str | None = Field(default=None, alias="quantityDecimal")
+    limit_price_decimal: str | None = Field(default=None, alias="limitPriceDecimal")
 
     model_config = ConfigDict(
         use_enum_values=False,

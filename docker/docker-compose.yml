@@ -50,7 +50,7 @@ services:
       BROKER_RUNNER_SERVICE_REGISTRY_HOST: broker-runner-service
       BROKER_RUNNER_IB_QUALIFICATION_TIMEOUT: "8"
       # Local source mount wins over the adapter wheel baked into the image.
-      PYTHONPATH: /app/adapters/packages/ccxt-crypto/src:/app/packages/ati-shared-sdk/src:/app/src
+      PYTHONPATH: /app/adapters/packages/ccxt-crypto/src:/app/adapters/packages/ccxt-crypto-perpetual/src:/app/packages/ati-shared-sdk/src:/app/src
     command: ["./scripts/run/backend.sh", "--no-reload", "broker_runner"]
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8115/healthz', timeout=3).read()"]

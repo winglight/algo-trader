@@ -116,13 +116,13 @@ Phase 4 审核文档仍停留在 `APPROVED_FOR_DEVELOPMENT`，没有进入 `VALI
 }
 ```
 
-Broker binding 使用独立 identity：
+Broker binding 使用统一 adapter identity + 独立 target identity：
 
 ```json
 {
   "executionTargetId": "okx-perpetual-demo-paper-1",
   "marketDataTargetId": "okx-perpetual-demo-market-1",
-  "adapterId": "ccxt_crypto_perpetual",
+  "adapterId": "ccxt_crypto",
   "brokerSymbol": "BTC/USDT:USDT",
   "nativeInstrumentId": "BTC-USDT-SWAP"
 }
@@ -235,7 +235,7 @@ OKX 官方文档说明 net/long-short mode 是账户/衍生品模式，isolated/
 
 ## 7. 服务拓扑和调用方向
 
-推荐并冻结为：使用同一 Broker Runner 二进制/镜像，但部署**独立 perpetual Runner 实例**，不与 Spot 共享 active adapter、profile、target、secret、reconciliation generation 或 Redis prefix。
+根据 2026-08-15 用户范围澄清，冻结为：同一 OKX broker 的 Spot 与 Perpetual 必须由**同一个 `ccxt_crypto` adapter 和同一个 Runner profile**承载。二者共享 adapter/credential boundary，但 execution target、market-data target、reconciliation generation、cache、cursor 与 risk state 必须严格隔离。
 
 ```text
 Strategy/Spec
@@ -243,8 +243,8 @@ Strategy/Spec
   -> Orders Service
   -> Risk Service / crypto_perpetual_24x7 gate
   -> BrokerOrderRequestV2 + approved executionPolicyId
-  -> broker-runner-okx-perpetual-demo
-  -> ccxt_crypto_perpetual adapter
+  -> broker-runner / ccxt_crypto profile
+  -> ccxt_crypto adapter / perpetual internal context
   -> OKX Demo SWAP
 ```
 
@@ -252,14 +252,14 @@ Strategy/Spec
 
 ```text
 OKX Demo public mark/index/funding
-  -> perpetual adapter instance
+  -> ccxt_crypto perpetual internal context
   -> target-scoped MarketDataEnvelopeV2
   -> Market Data Service cache/event
   -> Risk Service freshness + valuation
   -> Strategy/Simulation read model
 ```
 
-不得自动 fallback 到 Spot Runner、IBKR、Sim 或其他 target。Perpetual Runner 不可用时明确失败。
+不得自动 fallback 到 Spot target、IBKR、Sim 或其他 target。`ccxt_crypto` 的 Perpetual internal context 不可用时明确失败。
 
 ## 8. 文件级修改范围
 
@@ -277,7 +277,7 @@ OKX Demo public mark/index/funding
 
 | 路径 | 修改 |
 | --- | --- |
-| `adapters/packages/ccxt-crypto-perpetual/`（新） | 独立 adapter_id、settings、client、mapping、quantizer、streams、reconciliation、fee/funding policy |
+| `adapters/packages/ccxt-crypto/` | 单一公开 adapter；新增内部 perpetual settings/client/mapping/quantizer/streams/reconciliation/funding policy |
 | adapter `pyproject.toml`/lock | 固定经 spike 批准的 CCXT 版本和 wheel hash；不得无界升级 |
 | adapter tests | Demo host、linear swap metadata、mode/leverage、reduce-only、positions、funding、reconnect、secret boundary |
 
@@ -292,7 +292,7 @@ Spot package 不通过 mode flag 变成双用途 adapter，防止 target/secret/
 | `src/market_data/service.py` | target-aware mark/index/funding 订阅、缓存、freshness 和恢复 |
 | `src/risk_service/` | 新增 perpetual evaluator、24/7 domain state、position/margin/liquidation/funding gate |
 | simulation/backtest runtime | funding event ledger、maker/taker fee、contract multiplier、quantization、liquidation constraint |
-| `src/broker_runner/` | 独立 profile/instance readiness、V2 risk/funding endpoints/events；不改变单进程单 adapter 原则 |
+| `src/broker_runner/` | 统一 profile/instance readiness、target-scoped V2 risk/funding endpoints/events；保持单进程单 adapter 原则 |
 | `data/algo_trader.sql` + approved migration | additive OMS 字段、funding ledger、必要索引 |
 | `config/*.env.example`、env generator | 只加非 secret perpetual 配置说明；secret 仍来自 Runner 专属 env/store |
 | `scripts/validation/phase5_*` | capability probe、mode gate、fault drill、funding reconciliation、72h soak、log audit |
@@ -325,7 +325,7 @@ Spot package 不通过 mode flag 变成双用途 adapter，防止 target/secret/
 ### 9.3 非 secret 配置
 
 ```text
-BROKER_ADAPTER_ID=ccxt_crypto_perpetual
+BROKER_ADAPTER_ID=ccxt_crypto
 BROKER_ENVIRONMENT=PAPER
 OKX_SANDBOX=true
 OKX_LIVE=false
@@ -342,7 +342,7 @@ PERPETUAL_LIQUIDATION_DISTANCE_BLOCK=0.20
 PERPETUAL_LIVE_ENABLED=false
 ```
 
-API key、secret、passphrase 不出现在文档、数据库 config、普通 API、Workflow 或前端。必须使用独立 OKX Demo sub-account/API key，禁止 withdraw/transfer，不能复用 Spot credential boundary。
+API key、secret、passphrase 不出现在文档、数据库 config、普通 API、Workflow 或前端。Spot 与 Perpetual 使用统一 `ccxt_crypto` credential boundary；key 必须是 OKX Demo、禁止 withdraw/transfer，且不得用于 Production/Live。
 
 ## 10. 开发顺序与并行边界
 
@@ -426,7 +426,7 @@ API key、secret、passphrase 不出现在文档、数据库 config、普通 API
 
 ## 14. 部署、监控与回滚
 
-部署顺序：additive schema -> Shared SDK/consumer 兼容代码 -> dedicated Runner（未绑定）-> public read -> private read -> risk gate -> reduce-only certification -> single canary。容器 start/stop/restart 只能由 service-watchdog action 执行。
+部署顺序：additive schema -> Shared SDK/consumer 兼容代码 -> 统一 Runner（Perpetual target 未绑定）-> public read -> private read -> risk gate -> reduce-only certification -> single canary。容器 start/stop/restart 只能由 service-watchdog action 执行。
 
 关键监控：
 
@@ -444,7 +444,7 @@ API key、secret、passphrase 不出现在文档、数据库 config、普通 API
 3. 保持 Runner、行情、私有流和 reconciliation 在线。
 4. 人工确认后使用受控 reduce-only 将 Paper positions 归零；不能直接停止服务遗留持仓。
 5. 完整 reconciliation，确认 open orders/positions/funding ledger。
-6. 解除 deployment binding，再由 watchdog 停止 Perpetual Runner。
+6. 解除 Perpetual target 的 deployment binding；不停止仍承载 Spot 的统一 Runner。
 7. 撤销 Demo key；保留 additive schema、订单和审计证据。
 
 ## 15. 已知风险与停止条件
@@ -456,7 +456,7 @@ API key、secret、passphrase 不出现在文档、数据库 config、普通 API
 | account mode 是共享设置 | 使用独立 Demo sub-account；启动读回，不自动修复 |
 | liquidation price 与本地模型不同 | broker 值 + 本地 stress 双轨，冲突时 fail closed |
 | funding interval/amount变化 | 读取实际 interval/ledger，不硬编码 8h |
-| Spot/Perpetual target 串线 | 独立 adapter_id、Runner、profile、secret、Redis prefix、identity tests |
+| Spot/Perpetual target 串线 | 单 adapter 下独立 execution/market target、reconciliation/cache/cursor/risk key 与 identity tests |
 | 断线时平仓也不可证明 | conservative last reconciled quantity + 明确 emergency reduce-only；否则完全 blocked |
 | CCXT 升级改变 mapping | 固定版本/hash，升级单独审核和重新 certification |
 
@@ -475,7 +475,7 @@ API key、secret、passphrase 不出现在文档、数据库 config、普通 API
 
 1. 接受 Phase 4 网络失败准入例外，但不改写 Phase 4 证据。
 2. OKX Demo only；BTC/ETH USDT linear perpetual only。
-3. 独立 `ccxt_crypto_perpetual` adapter + dedicated Runner instance + 独立 Demo sub-account/key。
+3. 单一 `ccxt_crypto` adapter + 单一 Runner profile；内部 Spot/Perpetual target 与状态严格隔离。
 4. one-way/net + isolated + 固定 2x leverage。
 5. V2 `quantityDecimal` 表示合约张数。
 6. mark/index/funding freshness 为 5s/10s/60s available age。

@@ -77,7 +77,7 @@ phase4WaiverSource: explicit-user-instruction
 | 1 | 接受 Phase 4 Gate F 网络失败准入例外，但保留原 FAIL evidence/status | APPROVED（用户明确指令，2026-08-15） |
 | 2 | 仅 OKX Demo；Production/Live 和非 OKX exchange 永久禁用 | APPROVED |
 | 3 | 仅 BTC/USDT、ETH/USDT USDT-settled linear perpetual | APPROVED |
-| 4 | 独立 `ccxt_crypto_perpetual` adapter、dedicated Runner、target、Redis prefix 和 Demo sub-account/key | APPROVED |
+| 4 | 单一 `ccxt_crypto` adapter/Runner profile；Spot/Perpetual 内部 target、reconciliation、cache、cursor 和 risk state 严格隔离 | APPROVED（用户范围澄清，2026-08-15；覆盖原独立 adapter/Runner 结论） |
 | 5 | 固定 one-way/net、isolated、2x leverage；不自动调杠杆 | APPROVED |
 | 6 | V2 `quantityDecimal` 固定表示合约张数，以 contractMultiplier 计算 base exposure/notional | APPROVED |
 | 7 | mark/index/funding risk-increasing freshness 固定 5s/10s/60s available age | APPROVED |
@@ -96,7 +96,7 @@ approvedExceptions:
   - PHASE4_GATE_F_NETWORK_WAIVER
 securityConstraints:
   - OKX Demo/Paper only; no Production credentials or endpoints.
-  - Secrets remain confined to the dedicated Runner boundary.
+  - Secrets remain confined to the unified `ccxt_crypto` Runner boundary.
 canaryConstraints:
   - Every online gate requires a separate explicit approval under the runbook.
 ```

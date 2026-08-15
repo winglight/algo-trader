@@ -19,10 +19,10 @@
 - Phase 4 Gate F 网络失败的人工准入例外已在 Phase 5 review 中批准；原失败 evidence 未改写。
 - Phase 5 design/runbook/review 的批准 commit/hash 完整。
 - 固定 CCXT/CCXT Pro 版本和 wheel SHA-256 已通过 offline + OKX Demo spike。
-- dedicated Perpetual Runner 的 service registry name、Redis prefix、ports、target IDs 已核准，与 Spot 不冲突。
-- 独立 OKX Demo sub-account/API key 已确认仅 Read + Trade，无 withdraw/transfer；不复用 Spot key。
+- 单一 `ccxt_crypto` Runner 的 Spot/Perpetual target IDs、Redis identity 和 state prefixes 已核准且互不冲突。
+- 统一 `ccxt_crypto` OKX Demo credential boundary 已确认仅 Read + Trade、无 withdraw/transfer；Spot/Perpetual 不创建第二套 Runner 凭据。
 - 账户净持仓和 open orders 基线已人工确认；非零或未知状态不得设置 mode/leverage。
-- service-watchdog 已注册 Perpetual Runner action；业务服务不直接调用 Docker API/CLI。
+- service-watchdog 已注册统一 Runner action；业务服务不直接调用 Docker API/CLI。
 - MariaDB/Redis 备份与恢复演练在批准环境完成。
 
 ## 3. 基线记录模板
@@ -53,7 +53,7 @@ workspaceChanges: []
 ### 4.1 非 secret
 
 ```text
-BROKER_ADAPTER_ID=ccxt_crypto_perpetual
+BROKER_ADAPTER_ID=ccxt_crypto
 BROKER_ENVIRONMENT=PAPER
 OKX_EXCHANGE_ID=okx
 OKX_SANDBOX=true
@@ -149,9 +149,9 @@ conda run -n py311 ruff check <changed-python-paths>
 ./scripts/run/backend.sh stop broker_runner orders risk market_data
 ```
 
-Perpetual Runner 必须使用独立 env/profile/port/service name，不能覆盖 Spot active profile。健康检查至少包含：
+Perpetual 与 Spot 必须由同一 `ccxt_crypto` Runner profile 提供；内部 target 与状态不能串域。健康检查至少包含：
 
-- manifest：adapter=`ccxt_crypto_perpetual`、environment=`PAPER`、asset=`CRYPTO_PERPETUAL`、live=false。
+- manifest：adapter=`ccxt_crypto`、environment=`PAPER`、asset 同时包含 `CRYPTO_SPOT`/`CRYPTO_PERPETUAL`、paperOnly=true。
 - connection：OKX Demo/sandbox、generation、mode、leverage、public/private/reconciliation state。
 - readiness：未绑定时可以 health PASS，但 trading readiness 必须按 gate 限制。
 - target：execution/market-data IDs 与批准值完全相同。
@@ -365,7 +365,7 @@ Phase 5 完成需要 Gate F、故障演练和全量回归都 PASS，并由人工
 5. 人工批准后执行受控 reduce-only close；UNKNOWN 时不重提，先 reconciliation。
 6. 确认 open orders=0、positions=0、funding/fee/PnL ledger 可解释。
 7. 解除 deployment binding。
-8. 通过 watchdog 停止 Perpetual Runner。
+8. 保持统一 Runner 为 Spot 服务，仅解绑并停用 Perpetual target。
 9. 撤销 Demo key；保留 additive schema、audit 和 evidence。
 
 如果 position 无法安全归零，不得停 Runner；维持 read/private/reconciliation 和 emergency reduce-only，升级给人工决策。
