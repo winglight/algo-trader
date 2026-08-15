@@ -212,6 +212,14 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 identity[target] = value
         return identity
 
+    def _execution_target_for_asset_class(asset_class: str) -> str | None:
+        capabilities = _active_adapter().capabilities()
+        native = getattr(capabilities, "native", None)
+        targets = native.get("executionTargets") if isinstance(native, Mapping) else None
+        value = targets.get(asset_class) if isinstance(targets, Mapping) else None
+        normalized = str(value or "").strip()
+        return normalized or None
+
     redis_settings = settings.redis_settings()
     if redis_settings is not None:
         redis_manager = RedisClientManager(redis_settings)
@@ -228,6 +236,21 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 f"{settings.event_channel_prefix}.{channel_name}", event_payload
             )
 
+    def _targeted_trade_payload(update: Any) -> dict[str, Any]:
+        payload = trade_update_to_payload(update)
+        metadata = payload.get("adapter_metadata")
+        extensions = (
+            metadata.get("extensions") if isinstance(metadata, Mapping) else None
+        )
+        target = (
+            str(extensions.get("executionTargetId") or "").strip()
+            if isinstance(extensions, Mapping)
+            else ""
+        )
+        if target:
+            payload["executionTargetId"] = target
+        return payload
+
     async def _handle_trade_update(update: Any) -> None:
         active = _active_adapter()
         if str(getattr(update, "adapter_id", "")) != active.adapter_id:
@@ -239,7 +262,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 },
             )
             raise BrokerContractError("trade update adapter_id does not match active adapter")
-        await _publish("trade_updates", trade_update_to_payload(update))
+        await _publish("trade_updates", _targeted_trade_payload(update))
 
     def _validated_order_payload(result: Any) -> dict[str, Any]:
         active = _active_adapter()
@@ -255,7 +278,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 raise BrokerContractError(
                     "trade update adapter_id does not match active adapter"
                 )
-            payloads.append(trade_update_to_payload(result))
+            payloads.append(_targeted_trade_payload(result))
         return payloads
 
     def _v2_payload(model: Any) -> dict[str, Any]:
@@ -280,7 +303,27 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             ) from exc
 
     async def _handle_positions(positions: list[Any]) -> None:
-        await _publish("position_snapshots", {"positions": dataclass_to_payload(positions)})
+        asset_classes = {
+            (
+                "CRYPTO_PERPETUAL"
+                if str(getattr(item, "sec_type", "") or "").strip().upper()
+                == "CRYPTO_PERPETUAL"
+                else "CRYPTO_SPOT"
+            )
+            for item in positions
+        }
+        target = (
+            _execution_target_for_asset_class(next(iter(asset_classes)))
+            if len(asset_classes) == 1
+            else None
+        )
+        await _publish(
+            "position_snapshots",
+            {
+                "positions": dataclass_to_payload(positions),
+                **({"executionTargetId": target} if target else {}),
+            },
+        )
 
     def _account_summary_with_adapter_identity(
         summary: list[Any], *, requested_account: str | None = None
@@ -291,28 +334,47 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             for item in summary
             if str(item.tag or "").strip().lower() != "brokeradapterid"
         ]
-        account_id = next(
-            (
-                str(item.account)
+        account_ids = sorted(
+            {
+                str(item.account).strip()
                 for item in normalized
                 if str(item.account or "").strip()
-            ),
-            str(requested_account or ""),
+            }
         )
-        normalized.append(
+        if not account_ids:
+            account_ids = [str(requested_account or "")]
+        normalized.extend(
             AccountSummaryItem(
                 account=account_id,
                 tag="BrokerAdapterId",
                 value=str(active.adapter_id),
                 currency="",
             )
+            for account_id in account_ids
         )
         return normalized
 
     async def _handle_account_summary(summary: list[Any]) -> None:
+        accounts = {
+            str(item.account or "").strip()
+            for item in summary
+            if str(item.account or "").strip()
+        }
+        target = (
+            _execution_target_for_asset_class("CRYPTO_PERPETUAL")
+            if accounts == {"okx-demo-perpetual"}
+            else _execution_target_for_asset_class("CRYPTO_SPOT")
+            if accounts == {"okx-demo"}
+            else None
+        )
         await _publish(
             "account_summaries",
-            {"summary": dataclass_to_payload(_account_summary_with_adapter_identity(summary))},
+            {
+                "summary": dataclass_to_payload(
+                    _account_summary_with_adapter_identity(summary)
+                ),
+                **({"executionTargetId": target} if target else {}),
+            },
         )
 
     async def _handle_reconciliation(

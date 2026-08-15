@@ -161,17 +161,19 @@ Perpetual 与 Spot 必须由同一 `ccxt_crypto` Runner profile 提供；内部 
 
 ## 8. 容器部署与 watchdog
 
-- 使用同一批准 Broker Runner 二进制/镜像构建 dedicated Perpetual instance。
-- service-watchdog action 名称、service registry name、port、Redis prefix 必须与 Spot 不同。
+- Spot 与 Perpetual 复用唯一的 `ccxt_crypto` Broker Runner service、profile、port 与 credential boundary；禁止创建第二个 Perpetual Runner 或 adapter profile。
+- Perpetual 只通过独立 execution/market-data target、deployment binding、Redis key 与 readiness state 隔离，不能复用 Spot target 或状态。
 - start/stop/restart 只调用 watchdog HTTP action；主 backend、Orders、Risk、Market Data 不调用 Docker。
-- 首次部署无任何 deployment binding，且 private/trading capability 不 ready。
+- 首次启用 Perpetual 时无对应 deployment binding，且其 private/trading capability 不 ready；Spot target 的既有 readiness 不受影响。
 - 每次重启记录 image digest、startedAt、generation；恢复后先 full reconciliation。
+- Perpetual 回滚优先禁用其 binding/target；只有统一 Runner 本身故障时才重启 service，且重启后必须分别验证 Spot 与 Perpetual reconciliation。
 
 部署动作模板：
 
 ```yaml
 action: START | RESTART | STOP
-service: broker-runner-okx-perpetual-demo
+service: broker-runner-ccxt-crypto-okx-demo
+target: okx-perpetual-demo-paper-1
 requestedBy: <reviewer>
 requestedAtUtc: <UTC>
 imageDigest: <sha256>
