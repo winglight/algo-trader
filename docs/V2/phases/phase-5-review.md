@@ -33,6 +33,10 @@ implementationCommits:
   adapters: 5e49933b3ca9595af5332d4d6e1fcbe5b4ebc57b
   sharedSdk: c77ca77c7faf6c82d57cce72a5f09ebb55706234
   frontend: be4a3b3d6e7f397a22bf54d6de8c819ef4cc3830
+implementationHardeningCompletedAtUtc: 2026-08-15T14:00:20Z
+implementationHardeningCommits:
+  main: b657fcc12e582cb89ff42e838ee8b56ea8cfbff7
+  adapters: 6b89a5502e1f32189df8621a7f51b04cf8ae6297
 runtimeMutationsPerformed: false
 ```
 
@@ -114,15 +118,21 @@ canaryConstraints:
 ```yaml
 offlineValidation:
   mainTargetedPytest: "PASS — 73 tests"
-  adapterPytest: "PASS — 65 tests"
+  adapterPytest: "PASS — 63 tests (Spot 48 + internal Perpetual 15; run separately)"
   sharedSdkPytest: "PASS — 9 tests"
   frontendTypecheck: PASS
   frontendBrokerRuntimeTests: PASS
   frontendChangedFilesLint: PASS
   frontendAccountSummaryComponentTest: PASS
+hardeningValidation:
+  unifiedAdapterLifecycleAndContracts: "PASS — Spot 48 + internal Perpetual 15 tests"
+  cryptoRunnerRiskAndMarketDataTargeted: "PASS — 11 tests"
+  brokerRunnerAndOrderRegression: "PARTIAL — 172 passed, 1 unrelated existing ProjectX/Topstep assertion failed"
+  diffCheck: PASS
 knownValidationLimits:
   - "完整 frontend test runner 被仓库缺失 tests/test-environment.mjs 阻断；相关变更测试已单独通过。"
   - "完整 frontend lint 仍有 src/store/thunks/strategies.ts 的 6 个既有 unused-variable 错误；本次变更文件 lint 通过。"
+  - "tests/broker_runner/test_projectx_topstep_adapter.py::test_dry_run_halts_after_realtime_equity_reaches_mll 单独复跑仍失败：期望 ruleId=account.maximum_loss_limit，实际为 equity_floor.trailing_eod_balance；该文件及逻辑未被 Phase 5 变更修改。"
 onlineValidation: NOT_RUN
 schemaApplied: false
 deploymentPerformed: false
