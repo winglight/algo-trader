@@ -1,0 +1,270 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from ati_shared_sdk.common.orders import OrderSide
+from src.orders.config import OrdersServiceSettings
+from src.orders.models import OrderRecord, OrderType, PositionEffect
+from src.orders.service import (
+    OrderExecutionError,
+    OrderExecutionService,
+    OrderSubmission,
+)
+
+
+INSTRUMENT_ID = "crypto-perpetual:BTC-USDT:USDT:OKX"
+TARGET_ID = "okx-perpetual-demo-paper-1"
+MARKET_TARGET_ID = "okx-perpetual-demo-market-1"
+POLICY_ID = "okx-demo-usdt-perpetual-isolated-2x-v1"
+
+MANIFEST = {
+    "adapter_id": "ccxt_crypto",
+    "environment": "PAPER",
+    "capabilities": {
+        "native": {
+            "paperOnly": True,
+            "executionTargets": {
+                "CRYPTO_SPOT": "okx-spot-demo-paper-1",
+                "CRYPTO_PERPETUAL": TARGET_ID,
+            },
+            "marketDataTargets": {
+                "CRYPTO_SPOT": "okx-spot-demo-market-1",
+                "CRYPTO_PERPETUAL": MARKET_TARGET_ID,
+            },
+            "perpetualPolicy": {
+                "positionMode": "ONE_WAY",
+                "marginMode": "ISOLATED",
+                "fixedLeverage": "2",
+            },
+        }
+    },
+}
+
+
+def _time(offset: timedelta = timedelta()) -> str:
+    return (datetime.now(UTC) + offset).isoformat().replace("+00:00", "Z")
+
+
+class _Client:
+    def __init__(self, *, stale: bool = False) -> None:
+        self.submitted: list[dict[str, object]] = []
+        self.stale = stale
+
+    async def market_metadata_v2(self, execution_target_id=None):
+        assert execution_target_id == TARGET_ID
+        return [
+            {
+                "schemaVersion": "instrument.v1",
+                "instrumentId": INSTRUMENT_ID,
+                "assetClass": "CRYPTO_PERPETUAL",
+                "displaySymbol": "BTC/USDT:USDT",
+                "rootSymbol": "BTC",
+                "contractSymbol": None,
+                "rollPolicyId": None,
+                "venue": "OKX",
+                "baseCurrency": "BTC",
+                "quoteCurrency": "USDT",
+                "settlementCurrency": "USDT",
+                "underlyingInstrumentId": None,
+                "expiry": None,
+                "strike": None,
+                "optionRight": None,
+                "optionStyle": None,
+                "perpetualContractKind": "LINEAR",
+                "contractMultiplier": "0.001",
+                "tickSize": "0.1",
+                "quantityStep": "1",
+                "minimumQuantity": "1",
+                "minimumNotional": None,
+                "tradingCalendarId": "CRYPTO_24X7",
+                "valuationPolicyId": "crypto.perpetual.linear.usdt.v1",
+                "metadataVersion": 1,
+            }
+        ]
+
+    async def market_data_objects_v1(self, market_data_target_id=None):
+        assert market_data_target_id == MARKET_TARGET_ID
+        available = _time(timedelta(minutes=-2) if self.stale else timedelta())
+        common = {
+            "schemaVersion": "market-data-object-envelope.v1",
+            "instrumentId": INSTRUMENT_ID,
+            "relatedInstrumentId": None,
+            "marketDataTargetId": MARKET_TARGET_ID,
+            "eventTime": available,
+            "availableAt": available,
+            "observedAt": available,
+        }
+        return [
+            {
+                **common,
+                "objectType": "mark",
+                "objectSchemaVersion": "market-data.mark.v1",
+                "sequence": 1,
+                "payload": {"markPriceDecimal": "60000"},
+            },
+            {
+                **common,
+                "objectType": "index",
+                "objectSchemaVersion": "market-data.index.v1",
+                "sequence": 2,
+                "payload": {"indexPriceDecimal": "59990"},
+            },
+            {
+                **common,
+                "objectType": "funding",
+                "objectSchemaVersion": "market-data.funding.v1",
+                "sequence": 3,
+                "payload": {
+                    "fundingRateDecimal": "0.0001",
+                    "nextFundingTime": _time(timedelta(hours=8)),
+                },
+            },
+        ]
+
+    async def position_risk_v1(self, execution_target_id=None):
+        assert execution_target_id == TARGET_ID
+        return []
+
+    async def funding_ledger_v1(self, execution_target_id=None):
+        assert execution_target_id == TARGET_ID
+        return []
+
+    async def reconcile_v2(self, execution_target_id=None):
+        assert execution_target_id == TARGET_ID
+        return {
+            "schemaVersion": "broker-reconciliation.v1",
+            "executionTargetId": TARGET_ID,
+            "orderUpdates": [],
+            "fills": [],
+            "positions": [],
+            "balances": [],
+        }
+
+    async def place_order_v2(self, payload):
+        self.submitted.append(dict(payload))
+        return {
+            "schemaVersion": "broker-order-update.v2",
+            "identity": {
+                "schemaVersion": "broker-order-identity.v2",
+                "executionTargetId": TARGET_ID,
+                "brokerOrderId": "perpetual-order-1",
+            },
+            "commandId": payload["commandId"],
+            "clientOrderId": payload["clientOrderId"],
+            "instrumentId": INSTRUMENT_ID,
+            "status": "SUBMITTED",
+            "cumulativeFilledDecimal": "0",
+            "remainingDecimal": payload["quantityDecimal"],
+            "averageFillPriceDecimal": None,
+            "eventTime": _time(),
+            "availableAt": _time(),
+        }
+
+
+class _Repository:
+    def __init__(self) -> None:
+        self.record: OrderRecord | None = None
+
+    async def get_by_command_id(self, _command_id):
+        return None
+
+    async def create(self, record):
+        record.id = 51
+        self.record = record
+        return record
+
+    async def get_by_id(self, _order_id):
+        return self.record
+
+    async def update_fields(self, _order_id, values):
+        assert self.record is not None
+        for key, value in values.items():
+            setattr(self.record, key, value)
+        return self.record
+
+    async def get_by_adapter_order_id(self, _adapter_id, _order_id):
+        return None
+
+    async def upsert_funding_entry(self, entry):
+        return entry
+
+
+def _submission() -> OrderSubmission:
+    return OrderSubmission(
+        symbol="BTC/USDT:USDT",
+        side=OrderSide.BUY,
+        quantity=1,
+        quantity_decimal="1",
+        order_type=OrderType.LIMIT,
+        limit_price=60000,
+        limit_price_decimal="60000",
+        tif="GTC",
+        sec_type="CRYPTO_PERPETUAL",
+        command_id="command-1",
+        client_order_id="client-1",
+        execution_policy_id=POLICY_ID,
+        reduce_only=False,
+        position_effect=PositionEffect.OPEN,
+    )
+
+
+@pytest.mark.asyncio
+async def test_perpetual_submit_is_explicit_risk_gated_and_audited(monkeypatch) -> None:
+    repository = _Repository()
+    client = _Client()
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+        ib_client_factory=lambda: client,  # type: ignore[arg-type]
+    )
+    service._broker_manifest_cache = MANIFEST
+
+    async def no_global_risk(_submission):
+        return None
+
+    monkeypatch.setattr(service, "_enforce_global_risk_gate", no_global_risk)
+    result = await service.submit_order(_submission())
+
+    assert client.submitted[0]["instrumentId"] == INSTRUMENT_ID
+    assert client.submitted[0]["reduceOnly"] is False
+    assert client.submitted[0]["positionEffect"] == "OPEN"
+    assert result.asset_class == "CRYPTO_PERPETUAL"
+    assert result.execution_policy_id == POLICY_ID
+    assert result.margin_mode == "ISOLATED"
+    assert result.leverage_decimal == "2"
+    assert result.quantity_decimal == "1"
+
+
+@pytest.mark.asyncio
+async def test_perpetual_stale_market_data_blocks_before_broker(monkeypatch) -> None:
+    service = OrderExecutionService(
+        repository=_Repository(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+        ib_client_factory=lambda: _Client(stale=True),  # type: ignore[arg-type]
+    )
+    service._broker_manifest_cache = MANIFEST
+
+    async def no_global_risk(_submission):
+        return None
+
+    monkeypatch.setattr(service, "_enforce_global_risk_gate", no_global_risk)
+    result = await service.submit_order(_submission())
+
+    assert result.status.value == "Rejected"
+    assert "stale_" in str(result.rejection_reason)
+
+
+def test_perpetual_rejects_native_params_and_implicit_asset() -> None:
+    service = OrderExecutionService(
+        repository=_Repository(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+        ib_client_factory=_Client,  # type: ignore[arg-type]
+    )
+    submission = _submission()
+    submission.raw_payload = {"tdMode": "cross"}
+    with pytest.raises(OrderExecutionError, match="native"):
+        service._validate_crypto_perpetual_submission(
+            submission, order_type=OrderType.LIMIT, tif="GTC"
+        )

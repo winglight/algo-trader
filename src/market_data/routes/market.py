@@ -32,9 +32,30 @@ from src.market_data.service import (
     MarketDataServiceError,
     SymbolSubscriptionError,
 )
+from src.market_data.perpetual import PerpetualMarketDataError
 
 router = APIRouter(prefix="/market", tags=["market-data"])
 LOGGER = logging.getLogger(__name__)
+
+
+@router.get("/perpetual/risk-snapshot")
+async def perpetual_risk_snapshot(
+    request: Request, instrument_id: str = Query(alias="instrumentId")
+) -> Mapping[str, Any]:
+    service = getattr(request.app.state, "market_data_service", None)
+    method = getattr(service, "perpetual_risk_snapshot", None)
+    if not callable(method):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Perpetual market-data service is unavailable",
+        )
+    try:
+        return await method(instrument_id)
+    except PerpetualMarketDataError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
 
 _IB_NEWS_TIMEOUT_SECONDS = 20.0
 _IB_NEWS_ARTICLE_TIMEOUT_SECONDS = 5.0
