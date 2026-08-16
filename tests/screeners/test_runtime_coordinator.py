@@ -535,15 +535,22 @@ async def test_runtime_limits_primary_rows_then_applies_secondary_sort_after_fie
 
     await coordinator.start(definition=definition, plan=_plan(definition))
     for _attempt in range(200):
-        cycle_results = [
-            trace for trace in repository.traces if trace["stage_key"] == "RESULTS"
-        ]
-        if len(cycle_results) >= 3:
+        if repository.summary.get("lastCycleResult", {}).get("status") == "SUCCESS":
             break
         await asyncio.sleep(0.01)
 
-    assert len(cycle_results) == 3
-    ordered = sorted(cycle_results, key=lambda item: item["input_payload"]["rank"])
+    cycle_results = [
+        trace for trace in repository.traces if trace["stage_key"] == "RESULTS"
+    ]
+    assert len(cycle_results) == 6
+    assert sum(item["status"] == "PENDING_FIELDS" for item in cycle_results) == 3
+    latest_by_symbol = {
+        item["symbol_key"]: item
+        for item in cycle_results
+    }
+    ordered = sorted(
+        latest_by_symbol.values(), key=lambda item: item["input_payload"]["rank"]
+    )
     assert [item["output_payload"]["symbol"] for item in ordered] == [
         "TEST2",
         "TEST3",

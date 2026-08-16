@@ -122,6 +122,8 @@ async def test_phase5_runtime_state_candidate_and_event_persistence() -> None:
         candidate_page = await repository.runtime_candidates(
             screener_id,
             lifecycle="WATCHING",
+            session_date=date(2026, 8, 11),
+            cycle_id=None,
             offset=0,
             limit=10,
         )

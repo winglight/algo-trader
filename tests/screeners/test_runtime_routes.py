@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+from datetime import date
 from typing import Any
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from src.screeners.routes.runtime import router
-from src.screeners.service import ScreenersService
+from src.screeners.service import ScreenersService, _adjacent_trading_date
 from src.screeners.settings import ScreenersSettings
 
 
@@ -52,16 +53,32 @@ class RuntimeRouteService(ScreenersService):
         screener_id: str,
         *,
         lifecycle: str | None,
+        session_date: date | None,
+        cycle_id: str | None,
         offset: int,
         limit: int,
     ) -> dict[str, Any]:
         return {
             "screenerId": screener_id,
             "lifecycle": lifecycle,
+            "sessionDate": session_date.isoformat() if session_date else None,
+            "cycleId": cycle_id,
             "offset": offset,
             "limit": limit,
             "total": 1,
             "items": [{"symbol": "TEST"}],
+        }
+
+    async def runtime_candidate_calendar(
+        self, screener_id: str, *, month: date
+    ) -> dict[str, Any]:
+        return {
+            "month": month.strftime("%Y-%m"),
+            "timezone": "America/New_York",
+            "currentDate": "2026-08-14",
+            "latestCandidateDate": "2026-08-13",
+            "datesWithCandidates": ["2026-08-13"],
+            "tradingDates": ["2026-08-13", "2026-08-14"],
         }
 
     async def runtime_events(
@@ -155,7 +172,7 @@ def test_runtime_query_routes_preserve_pagination_and_filters() -> None:
     state = client.get("/api/screeners/definitions/small-cap-hod/runtime")
     candidates = client.get(
         "/api/screeners/definitions/small-cap-hod/runtime/candidates",
-        params={"lifecycle": "WATCHING", "offset": 3, "limit": 20},
+        params={"lifecycle": "WATCHING", "session_date": "2026-08-13", "cycle_id": "cycle-7", "offset": 3, "limit": 20},
     )
     events = client.get(
         "/api/screeners/definitions/small-cap-hod/runtime/events",
@@ -172,6 +189,8 @@ def test_runtime_query_routes_preserve_pagination_and_filters() -> None:
     assert candidates.json() == {
         "screenerId": "small-cap-hod",
         "lifecycle": "WATCHING",
+        "sessionDate": "2026-08-13",
+        "cycleId": "cycle-7",
         "offset": 3,
         "limit": 20,
         "total": 1,
@@ -181,6 +200,13 @@ def test_runtime_query_routes_preserve_pagination_and_filters() -> None:
     assert events.json()["items"][0]["eventType"] == "NEW_HIGH_OF_DAY"
     assert logs.status_code == 200
     assert logs.json()["items"][0]["stage_key"] == "FILTER"
+
+    calendar = client.get(
+        "/api/screeners/definitions/small-cap-hod/runtime/candidate-calendar",
+        params={"month": "2026-08-01"},
+    )
+    assert calendar.status_code == 200
+    assert calendar.json()["datesWithCandidates"] == ["2026-08-13"]
 
 
 def test_runtime_route_maps_domain_conflict_and_query_validation() -> None:
@@ -199,6 +225,12 @@ def test_runtime_route_maps_domain_conflict_and_query_validation() -> None:
         "detail": {"code": "screener_runtime_already_paused"}
     }
     assert invalid_page.status_code == 422
+
+
+def test_candidate_date_navigation_skips_us_market_holidays() -> None:
+    assert _adjacent_trading_date(date(2026, 8, 16), direction=-1) == date(2026, 8, 14)
+    assert _adjacent_trading_date(date(2026, 7, 2), direction=1) == date(2026, 7, 6)
+    assert _adjacent_trading_date(date(2026, 7, 6), direction=-1) == date(2026, 7, 2)
 
 
 def test_event_action_routes_preserve_actor_and_explicit_retry() -> None:

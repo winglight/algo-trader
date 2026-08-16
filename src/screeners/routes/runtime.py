@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import date
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict
@@ -153,6 +154,8 @@ async def get_runtime_candidates(
     screener_id: str,
     request: Request,
     lifecycle: str | None = Query(default=None, max_length=64),
+    session_date: date | None = Query(default=None),
+    cycle_id: str | None = Query(default=None, min_length=1, max_length=255),
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=50, ge=1, le=100),
 ) -> dict[str, object]:
@@ -160,8 +163,25 @@ async def get_runtime_candidates(
         return await _service(request).runtime_candidates(
             screener_id,
             lifecycle=lifecycle,
+            session_date=session_date,
+            cycle_id=cycle_id,
             offset=offset,
             limit=limit,
+        )
+    except Exception as exc:  # noqa: BLE001 - stable domain envelope
+        _raise_domain_error(exc)
+
+
+@router.get("/screeners/definitions/{screener_id}/runtime/candidate-calendar")
+async def get_runtime_candidate_calendar(
+    screener_id: str,
+    request: Request,
+    month: date = Query(),
+) -> dict[str, object]:
+    try:
+        return await _service(request).runtime_candidate_calendar(
+            screener_id,
+            month=month,
         )
     except Exception as exc:  # noqa: BLE001 - stable domain envelope
         _raise_domain_error(exc)

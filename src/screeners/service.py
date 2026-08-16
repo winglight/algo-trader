@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import asdict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Protocol
+from zoneinfo import ZoneInfo
 
+from ati_shared_sdk.common.market_hours import is_us_equity_trading_day
 from ati_shared_sdk.shared.service_config import ServiceConfigResolver
 from ati_shared_sdk.common.broker.errors import BrokerError
 
@@ -37,6 +39,15 @@ from .classification import normalize_ib_classification
 
 
 LOGGER = logging.getLogger(__name__)
+
+
+def _adjacent_trading_date(anchor: date, *, direction: int) -> date:
+    if direction not in {-1, 1}:
+        raise ValueError("screener_candidate_date_direction_invalid")
+    candidate = anchor + timedelta(days=direction)
+    while not is_us_equity_trading_day(candidate):
+        candidate += timedelta(days=direction)
+    return candidate
 
 
 def _stored_definition(record: dict[str, Any]) -> ScreenerDefinition:
@@ -600,21 +611,44 @@ class ScreenersService:
         screener_id: str,
         *,
         lifecycle: str | None,
+        session_date: date | None,
+        cycle_id: str | None,
         offset: int,
         limit: int,
     ) -> dict[str, Any]:
         if self.repository is None:
             raise RuntimeError("screeners_database_unavailable")
+        definition_record = await self.repository.get_definition(screener_id)
+        definition = ScreenerDefinition.model_validate(definition_record["definition"])
+        current_date = datetime.now(timezone.utc).astimezone(
+            ZoneInfo(definition.runtime.timezone)
+        ).date()
+        selected_date = session_date or (
+            current_date
+            if is_us_equity_trading_day(current_date)
+            else _adjacent_trading_date(current_date, direction=-1)
+        )
         page = await self.repository.runtime_candidates(
             screener_id,
             lifecycle=lifecycle,
+            session_date=selected_date,
+            cycle_id=cycle_id,
             offset=offset,
             limit=limit,
         )
+        selected_date_value = page.get("sessionDate")
+        if selected_date_value:
+            selected_date = date.fromisoformat(str(selected_date_value))
+            page["previousTradingDate"] = _adjacent_trading_date(
+                selected_date, direction=-1
+            ).isoformat()
+            next_date = _adjacent_trading_date(selected_date, direction=1)
+            page["nextTradingDate"] = (
+                next_date.isoformat() if next_date <= current_date else None
+            )
+        page["timezone"] = definition.runtime.timezone
         if not page.get("items"):
             return page
-        definition_record = await self.repository.get_definition(screener_id)
-        definition = ScreenerDefinition.model_validate(definition_record["definition"])
         symbol_keys = [str(item["symbol_key"]) for item in page["items"]]
         cache_loader = getattr(self.repository, "symbol_display_cache", None)
         cached = (
@@ -640,6 +674,41 @@ class ScreenersService:
                 queued += 1
         page["displayEnrichmentQueued"] = queued
         return page
+
+    async def runtime_candidate_calendar(
+        self,
+        screener_id: str,
+        *,
+        month: date,
+    ) -> dict[str, Any]:
+        if self.repository is None:
+            raise RuntimeError("screeners_database_unavailable")
+        definition_record = await self.repository.get_definition(screener_id)
+        definition = ScreenerDefinition.model_validate(definition_record["definition"])
+        month_start = month.replace(day=1)
+        next_month = (month_start + timedelta(days=32)).replace(day=1)
+        stored = await self.repository.runtime_candidate_dates(
+            screener_id,
+            start_date=month_start,
+            end_date=next_month,
+        )
+        trading_dates: list[str] = []
+        cursor = month_start
+        while cursor < next_month:
+            if is_us_equity_trading_day(cursor):
+                trading_dates.append(cursor.isoformat())
+            cursor += timedelta(days=1)
+        current_date = datetime.now(timezone.utc).astimezone(
+            ZoneInfo(definition.runtime.timezone)
+        ).date()
+        return {
+            "month": month_start.strftime("%Y-%m"),
+            "timezone": definition.runtime.timezone,
+            "currentDate": current_date.isoformat(),
+            "latestCandidateDate": stored.get("latestDate"),
+            "datesWithCandidates": stored.get("dates", []),
+            "tradingDates": trading_dates,
+        }
 
     def _queue_display_enrichment(
         self, definition: ScreenerDefinition, candidate: dict[str, Any]
