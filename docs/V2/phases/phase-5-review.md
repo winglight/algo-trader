@@ -474,6 +474,8 @@ Gate A 失败后连接自动恢复；用户批准继续非订单验证后，Gate
 
 同一次 UI 核查还定位到 Spot 持仓 MARK PRICE 为空的部署根因：本机只有 Python 3.9，而 `run_local_compose.sh` 静默忽略 Python 3.11+ 配置生成失败，留下空的 Market Data service env；服务注册因此使用容器内不可达的 `127.0.0.1:8102`。Main commit `28910e98` 强制选择兼容解释器，并在宿主机没有 Python 3.11+ 时使用已构建 Backend image 生成配置，不再吞掉失败。重新生成配置并经 watchdog 依次重启 Market Data、Account 后，Market Data health 为 OK，Account 强制只读刷新返回 BTC/USDT mark `63205.2`、ETH/USDT mark `1887.11`，新 Account 实例不再出现 localhost 连接错误；Runner 与 Gate F recorder 未重启。
 
+恢复服务发现后又确认 Account 的实时行情订阅数仍为 0：共用 market-hours helper 将 `CRYPTO_SPOT` / `CRYPTO_PERPETUAL` 落入工作日兜底逻辑，在 2026-08-16（周日）把 OKX 错判为休市并跳过订阅。Account 现对 `CRYPTO`、`CRYPTO_SPOT`、`CRYPTO_PERPETUAL` 明确执行 7×24 判定，周末回归覆盖 Spot 与 Perpetual。仅经 watchdog 重启 Account 后，Account 与 Market Data 均持续保持 BTC/USDT、ETH/USDT 两条 `latest_price` 订阅，监听器 active，跨采样窗口最近接收年龄约 3 秒；Runner 与 Gate F recorder 仍未重启，正式 soak 在 2026-08-16T19:34:06Z 已连续取得 40 个成功样本、0 个失败样本，账户与 metadata hash 稳定、空仓、reconciliation generation 36。
+
 用户在 OKX Demo Trading 完成账户模式切换后，Gate C 回读确认 `acctLv=2`、`posMode=net_mode`，BTC/ETH 均为 isolated 2x，Spot 与 Perpetual 两个内部 context 同时 `trading_ready`。Gate E 的零成交路径由 OMS order 24 提交并撤销，broker 成交量为 0；最小往返由 OMS order 25 以 0.01 张买入，随后以同一 Demo adapter 的原生 fail-closed recovery 路径提交唯一一笔 reduce-only 卖出。恢复后的统一 reconciliation 同时识别两笔成交，最终原生挂单 0、非平仓位 0、position risk 0、margin used 0。
 
 Gate E 首次新订单还暴露了一个确定性 freshness 缺陷：funding 的刷新周期与 60 秒风控有效期相同，刷新请求在途时必然形成 `stale_funding` 窗口。Adapter commit `112557f` 把 funding 刷新缩短为 20 秒，保留原 60 秒 fail-closed 风控，相关适配器测试 32 项通过。最终日志审计无 HTTP 500、Traceback 或 secret 泄漏；适配器尚未 ready 的启动窗口出现 4 个预期 503。其后 OKX 上游请求继续多次超时，Perpetual context 按设计进入 `blocked`，一次 reconciliation 返回 503，Spot context 保持 `trading_ready`，账户仍为空仓、零挂单。
