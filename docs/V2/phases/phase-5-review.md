@@ -345,7 +345,7 @@ paperCanaryGate:
     finalNonFlatPositions: 0
     finalPositionRiskRows: 0
     finalMarginUsedDecimal: "0"
-    logAudit: PASS_AFTER_READY
+    logAudit: PASS_NO_INTERNAL_500
     evidence: logs/phase5/phase5-gate-e-20260816T1030Z/summary.json
   proposalEvidence: logs/phase5/phase5-gate-e-proposal-20260816T0155Z/summary.json
   evidence: logs/phase5/phase5-gate-e-20260816T1030Z/summary.json
@@ -365,6 +365,6 @@ Gate A 失败后连接自动恢复；用户批准继续非订单验证后，Gate
 
 用户在 OKX Demo Trading 完成账户模式切换后，Gate C 回读确认 `acctLv=2`、`posMode=net_mode`，BTC/ETH 均为 isolated 2x，Spot 与 Perpetual 两个内部 context 同时 `trading_ready`。Gate E 的零成交路径由 OMS order 24 提交并撤销，broker 成交量为 0；最小往返由 OMS order 25 以 0.01 张买入，随后以同一 Demo adapter 的原生 fail-closed recovery 路径提交唯一一笔 reduce-only 卖出。恢复后的统一 reconciliation 同时识别两笔成交，最终原生挂单 0、非平仓位 0、position risk 0、margin used 0。
 
-Gate E 首次新订单还暴露了一个确定性 freshness 缺陷：funding 的刷新周期与 60 秒风控有效期相同，刷新请求在途时必然形成 `stale_funding` 窗口。Adapter commit `112557f` 把 funding 刷新缩短为 20 秒，保留原 60 秒 fail-closed 风控，相关适配器测试 32 项通过。最终重启后的日志无 HTTP 500、Traceback 或 secret 泄漏；适配器尚未 ready 的启动窗口出现 4 个预期 503，ready 后观测请求均为 200。
+Gate E 首次新订单还暴露了一个确定性 freshness 缺陷：funding 的刷新周期与 60 秒风控有效期相同，刷新请求在途时必然形成 `stale_funding` 窗口。Adapter commit `112557f` 把 funding 刷新缩短为 20 秒，保留原 60 秒 fail-closed 风控，相关适配器测试 32 项通过。最终日志审计无 HTTP 500、Traceback 或 secret 泄漏；适配器尚未 ready 的启动窗口出现 4 个预期 503。其后 OKX 上游请求继续多次超时，Perpetual context 按设计进入 `blocked`，一次 reconciliation 返回 503，Spot context 保持 `trading_ready`，账户仍为空仓、零挂单。
 
 Gate E 已通过，但 Gate A/B 的 continuity FAIL 仍按原证据保留，且 Phase 5 Gate F 的 funding boundary、在线故障演练和连续 72 小时 soak 尚未执行。因此 Phase 5 当前状态为 `GATE_E_PASS_GATE_F_PENDING`，不得标记为 `VALIDATED/COMPLETED`。
