@@ -70,9 +70,9 @@ gateFHardeningCommits:
 riskRuntimeHardeningCommits:
   main: [75467868, eaaa967e, ef2daed7, 8128fd01, dbfdd8e1]
 multiAccountUiCommits:
-  main: [c876f076, 34b34ab5, a14076f9, 05435134, 844fe959, e6adc125, 9b03651d, 3d234cd0]
+  main: [c876f076, 34b34ab5, a14076f9, 05435134, 844fe959, e6adc125, 9b03651d, 3d234cd0, 9163efa7]
   adapters: b1eae09
-  frontend: [ab4b2f4, cef692b, 0dc6ea7, df96392, 65dbf36, d5c84a8, 25fe488]
+  frontend: [ab4b2f4, cef692b, 0dc6ea7, df96392, 65dbf36, d5c84a8, 25fe488, a20a92f]
 flatPositionNormalizationCommit:
   adapters: 592c4e2
 frontendRegressionCommit: 01da851
@@ -494,7 +494,7 @@ Gate A 失败后连接自动恢复；用户批准继续非订单验证后，Gate
 
 后续硬化修复消除了 Runner 500、重复 WebSocket teardown、未回收 Future、Spot clock-skew 误判和 funding silent-stream 重置，并保持同一 `ccxt_crypto` Adapter 内部连接隔离。Gate F 期间继续发现并修复三类内部放大源：每 60 秒重复执行全量 policy/metadata readback、首次 Perpetual reconciliation 失败后不恢复、以及 balance/position WebSocket burst 对每个事件都触发 REST reconciliation。当前实现把全量验证降到 900 秒、轻量 reconciliation 保持 60 秒，为 Perpetual 增加单飞指数退避启动恢复，并把 WebSocket reconciliation 合并为每个间隔最多一次 provider fanout。
 
-前端资产选择与订单提交现以 `CRYPTO_SPOT` / `CRYPTO_PERPETUAL` 明确区分，显示 `现货` / `永续`，不拆分 adapter。账户概览改为显式 Spot/Perpetual 标签，账户选择单向联动持仓账户；持仓面板可独立浏览 Spot/Perpetual，避免反向切换账户上下文。订单卡片、订单详情、策略面板及策略详情中的 Crypto 资产名均追加 Spot/Perpetual 后缀。标签仅在 adapter manifest 显式声明 `multi_account`、同时支持两个 Crypto asset class、并且实际发现一份 Spot 与一份 Perpetual 账户摘要时显示；两个同类型摘要不得启用标签。账户服务短暂不可用时原先会返回 `account=DEMO` 的降级快照，前端将其持久化并默认分类为 Spot，导致双 Spot 标签；main commit `3aaaf8f1` 改为空 identity，frontend commit `65dbf36` 增加实际类型组合门槛，adapter commit `8382b79` 为真实摘要增加明确 `AssetClass` 字段，从三层消除该伪账户路径。为处理修复部署前已打开页面内仍存活的旧 Redux 状态，frontend commit `d5c84a8` 在收到空降级摘要或任一真实账户摘要时主动淘汰历史 `DEMO` identity；最新前端静态构建已单独部署。后续完成性审计发现策略面板原先只凭 symbol 字符串推断产品类型，`BTC/USDT` 永续策略可能被误标为 Spot；frontend commit `25fe488` 将标准策略 parameters 和 SPEC subscription binding 中的 `sec_type` / `assetClass` 显式映射到展示 DTO，策略卡片、详情和 performance order 优先使用该身份，73 个编译前端测试文件、类型检查、lint 与生产构建通过。账户 summary 与 position 更新按每条记录的 account identity 拆分，订阅刷新主动发布 Spot/Perpetual 两份快照；线上冷启动验证显示 Spot 账户约 69,939.06 USD、Perpetual 账户约 4,999.93 USDT，Perpetual 持仓为空，账户切换单向联动持仓标签。
+前端资产选择与订单提交现以 `CRYPTO_SPOT` / `CRYPTO_PERPETUAL` 明确区分，显示 `现货` / `永续`，不拆分 adapter。账户概览改为显式 Spot/Perpetual 标签，账户选择单向联动持仓账户；持仓面板可独立浏览 Spot/Perpetual，避免反向切换账户上下文。订单卡片、订单详情、策略面板及策略详情中的 Crypto 资产名均追加 Spot/Perpetual 后缀。标签仅在 adapter manifest 显式声明 `multi_account`、同时支持两个 Crypto asset class、并且实际发现一份 Spot 与一份 Perpetual 账户摘要时显示；两个同类型摘要不得启用标签。账户服务短暂不可用时原先会返回 `account=DEMO` 的降级快照，前端将其持久化并默认分类为 Spot，导致双 Spot 标签；main commit `3aaaf8f1` 改为空 identity，frontend commit `65dbf36` 增加实际类型组合门槛，adapter commit `8382b79` 为真实摘要增加明确 `AssetClass` 字段，从三层消除该伪账户路径。为处理修复部署前已打开页面内仍存活的旧 Redux 状态，frontend commit `d5c84a8` 在收到空降级摘要或任一真实账户摘要时主动淘汰历史 `DEMO` identity；最新前端静态构建已单独部署。后续完成性审计发现策略面板原先只凭 symbol 字符串推断产品类型，`BTC/USDT` 永续策略可能被误标为 Spot；frontend commit `25fe488` 将标准策略 parameters 和 SPEC subscription binding 中的 `sec_type` / `assetClass` 显式映射到展示 DTO，策略卡片、详情和 performance order 优先使用该身份；commit `a20a92f` 又确保实时 status 更新继承显式产品类型，不会在页面运行后退化。73 个编译前端测试文件、相关 realtime 集成测试、类型检查、lint 与生产构建通过。账户 summary 与 position 更新按每条记录的 account identity 拆分，订阅刷新主动发布 Spot/Perpetual 两份快照；线上冷启动验证显示 Spot 账户约 69,939.06 USD、Perpetual 账户约 4,999.93 USDT，Perpetual 持仓为空，账户切换单向联动持仓标签。
 
 同一次 UI 核查还定位到 Spot 持仓 MARK PRICE 为空的部署根因：本机只有 Python 3.9，而 `run_local_compose.sh` 静默忽略 Python 3.11+ 配置生成失败，留下空的 Market Data service env；服务注册因此使用容器内不可达的 `127.0.0.1:8102`。Main commit `28910e98` 强制选择兼容解释器，并在宿主机没有 Python 3.11+ 时使用已构建 Backend image 生成配置，不再吞掉失败。重新生成配置并经 watchdog 依次重启 Market Data、Account 后，Market Data health 为 OK，Account 强制只读刷新返回 BTC/USDT mark `63205.2`、ETH/USDT mark `1887.11`，新 Account 实例不再出现 localhost 连接错误；Runner 与 Gate F recorder 未重启。
 
