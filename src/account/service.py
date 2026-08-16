@@ -2620,6 +2620,15 @@ class AccountDataService:
                     sec_type = snapshot.sec_type
                 if exchange and sec_type:
                     break
+        # Crypto Spot and perpetual markets are 24x7.  The shared legacy
+        # market-hours helper otherwise falls back to weekday-only handling
+        # for these Phase 5 security types and suppresses weekend subscriptions.
+        if str(sec_type or "").strip().upper() in {
+            "CRYPTO",
+            "CRYPTO_SPOT",
+            "CRYPTO_PERPETUAL",
+        }:
+            return True, None
         if is_market_open(moment, symbol=symbol, exchange=exchange, sec_type=sec_type):
             return True, None
         return (
