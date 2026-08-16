@@ -376,7 +376,8 @@ Phase 5 完成需要 Gate F、故障演练和全量回归都 PASS，并由人工
 执行模板：
 
 ```bash
-python scripts/validation/phase5_soak.py --run-id <approved-run-id>
+python scripts/validation/phase5_soakctl.py start --run-id <approved-run-id>
+python scripts/validation/phase5_soakctl.py status --run-id <approved-run-id>
 python scripts/validation/phase5_funding_reconciliation.py \
   --expected <expected-ledger.json> --actual <broker-ledger.json> \
   --output <funding-summary.json>
@@ -386,6 +387,13 @@ python scripts/validation/phase5_log_audit.py \
   --env-file config/broker_runner_service.env \
   --output <log-audit-summary.json> < <bounded-log-window.jsonl>
 ```
+
+`phase5_soakctl.py start` 是正式 72 小时窗口的唯一启动入口。它会在启动前验证 Cloud
+membership 为 `active`、Compose Broker Runner 容器为 `healthy`、统一 adapter 以及 Spot /
+Perpetual 两个内部 context 均为 `trading_ready`，并拒绝已有 recorder 或复用已有 evidence
+目录。recorder 通过 detached container exec 运行，不依赖发起命令的终端会话；`status`
+同时核对容器、精确 run-id 进程和最后一条 evidence。直接执行 `phase5_soak.py` 仅用于测试
+和故障调查，不得作为正式 Gate F 计时依据。
 
 ## 16. 故障演练
 
