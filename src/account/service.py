@@ -228,14 +228,17 @@ class AccountSnapshot:
 
     @classmethod
     def from_summary(cls, items: Sequence[AccountSummaryItem]) -> "AccountSnapshot":
-        account = ""
+        account = next((item.account for item in items if item.account), "")
         currency = None
         fields: dict[str, dict[str, str | None]] = {}
         metrics: dict[str, float] = {}
 
         for item in items:
-            if not account and item.account:
-                account = item.account
+            # The legacy account API returns one snapshot. A multi-account
+            # adapter may return several accounts in one broker response; do
+            # not merge identically named balance fields across those accounts.
+            if account and item.account and item.account != account:
+                continue
             if currency is None and item.currency:
                 currency = item.currency
             fields[item.tag] = {
