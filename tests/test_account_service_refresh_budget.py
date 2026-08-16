@@ -1352,6 +1352,36 @@ def test_account_summary_event_updates_cached_account_without_refreshing_positio
     asyncio.run(_run())
 
 
+def test_account_summary_event_does_not_merge_different_accounts() -> None:
+    async def _run() -> None:
+        service = AccountDataService(AccountServiceSettings(), ib_client_factory=None)
+        spot = AccountSnapshot.from_summary(
+            [AccountSummaryItem("okx-demo", "NetLiquidation", "70000", "USD")]
+        )
+        await service._cache.update(spot, tuple())
+
+        await service._handle_ib_account_update(
+            [
+                AccountSummaryItem(
+                    "okx-demo-perpetual",
+                    "NetLiquidation",
+                    "5000",
+                    "USDT",
+                )
+            ]
+        )
+
+        cached_account, _ = await service._cache.get()
+        assert cached_account is not None
+        assert cached_account.account == "okx-demo-perpetual"
+        assert cached_account.currency == "USDT"
+        assert cached_account.metrics == {"NetLiquidation": 5000.0}
+
+        await service.shutdown()
+
+    asyncio.run(_run())
+
+
 def test_account_summary_field_burst_publishes_one_merged_snapshot() -> None:
     async def _run() -> None:
         service = AccountDataService(AccountServiceSettings(), ib_client_factory=None)
