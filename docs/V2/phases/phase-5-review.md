@@ -70,9 +70,9 @@ gateFHardeningCommits:
 riskRuntimeHardeningCommits:
   main: [75467868, eaaa967e, ef2daed7, 8128fd01, dbfdd8e1]
 multiAccountUiCommits:
-  main: [c876f076, 34b34ab5, a14076f9, 05435134, 844fe959, e6adc125]
+  main: [c876f076, 34b34ab5, a14076f9, 05435134, 844fe959, e6adc125, 9b03651d, 3d234cd0]
   adapters: b1eae09
-  frontend: [ab4b2f4, cef692b, 0dc6ea7, df96392]
+  frontend: [ab4b2f4, cef692b, 0dc6ea7, df96392, 65dbf36, d5c84a8, 25fe488]
 flatPositionNormalizationCommit:
   adapters: 592c4e2
 frontendRegressionCommit: 01da851
@@ -179,7 +179,7 @@ knownValidationLimits:
   - "两个 MES 时间相关测试在周六运行时因市场关闭而失败；与 Phase 5 文件无交集。"
   - "本地 Redis/MariaDB 容器未向宿主机发布端口，因此未执行需要宿主机直连的数据库集成用例；未为测试擅自变更部署。"
   - "当前环境未安装 ruff；已用 compileall、diff check、pytest 和变更文件 eslint 覆盖离线检查。"
-onlineValidation: "Gate C/D/E PASS; Gate A/B continuity FAIL with approved non-order waiver; schema PASS; Gate F formal 72-hour soak RUNNING"
+onlineValidation: "Gate C/D/E PASS; original Gate A/B continuity FAIL retained; independent Gate A rerun and formal Gate F 72-hour soak RUNNING; schema PASS"
 schemaApplied: true
 deploymentPerformed: true
 brokerConnectionPerformed: true
@@ -367,6 +367,28 @@ paperCanaryGate:
   proposalEvidence: logs/phase5/phase5-gate-e-proposal-20260816T0155Z/summary.json
   evidence: logs/phase5/phase5-gate-e-20260816T1030Z/summary.json
 fundingBoundaryGate: null
+readOnlyGateReruns:
+  gateA:
+    decision: RUNNING
+    startedAtUtc: 2026-08-16T20:15:32Z
+    durationSecondsRequired: 14400
+    mutationExpected: false
+    restRunId: phase5-gate-a-rest-rerun-20260816T2015Z
+    streamRunId: phase5-gate-a-stream-rerun-20260816T2015Z
+    latestCheckpoint:
+      observedAtUtc: 2026-08-16T20:23:33Z
+      restSuccessfulSamples: 9
+      restFailedSamples: 0
+      streamProgressSamples: 8
+      streamObjectTypesCovered: 6
+      maximumMarkGapSeconds: 1.027
+      maximumIndexGapSeconds: 2.123
+      maximumFundingGapSeconds: 21.825
+      metadataHashSets: 1
+    restEvidence: logs/phase5/phase5-gate-a-rest-rerun-20260816T2015Z/evidence.jsonl
+    streamEvidence: logs/phase5/phase5-gate-a-stream-rerun-20260816T2015Z/evidence.jsonl
+  gateB:
+    decision: PENDING_GATE_A_PASS
 seventyTwoHourSoak:
   decision: RUNNING
   runId: phase5-gate-f-flat-soak-20260816T1854Z
@@ -378,9 +400,9 @@ seventyTwoHourSoak:
   outageThresholdSeconds: 120
   reconciliationStallThresholdSeconds: 180
   latestCheckpoint:
-    observedAtUtc: 2026-08-16T20:11:06Z
+    observedAtUtc: 2026-08-16T20:23:06Z
     actualFundingBoundariesCrossed: 0
-    successfulSamples: 77
+    successfulSamples: 89
     failedSamples: 0
     maximumConsecutiveFailedSamples: 0
     maximumConsecutiveOutageSeconds: 0
@@ -389,10 +411,10 @@ seventyTwoHourSoak:
     fundingScheduleAdvancedToUtc: 2026-08-17T00:00:00Z
     nonFlatPositions: 0
     fundingLedgerEntries: 0
-    reconciliationGeneration: 70
+    reconciliationGeneration: 82
     maximumMarkAgeSeconds: 4.039
     maximumIndexAgeSeconds: 4.234
-    maximumFundingAgeSeconds: 43.037
+    maximumFundingAgeSeconds: 51.294
     decision: PASS_CONTINUE
   checkpointLogAudit:
     observedThroughUtc: 2026-08-16T20:11:00Z
@@ -472,7 +494,7 @@ Gate A 失败后连接自动恢复；用户批准继续非订单验证后，Gate
 
 后续硬化修复消除了 Runner 500、重复 WebSocket teardown、未回收 Future、Spot clock-skew 误判和 funding silent-stream 重置，并保持同一 `ccxt_crypto` Adapter 内部连接隔离。Gate F 期间继续发现并修复三类内部放大源：每 60 秒重复执行全量 policy/metadata readback、首次 Perpetual reconciliation 失败后不恢复、以及 balance/position WebSocket burst 对每个事件都触发 REST reconciliation。当前实现把全量验证降到 900 秒、轻量 reconciliation 保持 60 秒，为 Perpetual 增加单飞指数退避启动恢复，并把 WebSocket reconciliation 合并为每个间隔最多一次 provider fanout。
 
-前端资产选择与订单提交现以 `CRYPTO_SPOT` / `CRYPTO_PERPETUAL` 明确区分，显示 `现货` / `永续`，不拆分 adapter。账户概览改为显式 Spot/Perpetual 标签，账户选择单向联动持仓账户；持仓面板可独立浏览 Spot/Perpetual，避免反向切换账户上下文。订单卡片、订单详情、策略面板及策略详情中的 Crypto 资产名均追加 Spot/Perpetual 后缀。标签仅在 adapter manifest 显式声明 `multi_account`、同时支持两个 Crypto asset class、并且实际发现一份 Spot 与一份 Perpetual 账户摘要时显示；两个同类型摘要不得启用标签。账户服务短暂不可用时原先会返回 `account=DEMO` 的降级快照，前端将其持久化并默认分类为 Spot，导致双 Spot 标签；main commit `3aaaf8f1` 改为空 identity，frontend commit `65dbf36` 增加实际类型组合门槛，adapter commit `8382b79` 为真实摘要增加明确 `AssetClass` 字段，从三层消除该伪账户路径。为处理修复部署前已打开页面内仍存活的旧 Redux 状态，frontend commit `d5c84a8` 在收到空降级摘要或任一真实账户摘要时主动淘汰历史 `DEMO` identity；最新前端静态构建已单独部署。账户 summary 与 position 更新按每条记录的 account identity 拆分，订阅刷新主动发布 Spot/Perpetual 两份快照；线上冷启动验证显示 Spot 账户约 69,939.06 USD、Perpetual 账户约 4,999.93 USDT，Perpetual 持仓为空，账户切换单向联动持仓标签。
+前端资产选择与订单提交现以 `CRYPTO_SPOT` / `CRYPTO_PERPETUAL` 明确区分，显示 `现货` / `永续`，不拆分 adapter。账户概览改为显式 Spot/Perpetual 标签，账户选择单向联动持仓账户；持仓面板可独立浏览 Spot/Perpetual，避免反向切换账户上下文。订单卡片、订单详情、策略面板及策略详情中的 Crypto 资产名均追加 Spot/Perpetual 后缀。标签仅在 adapter manifest 显式声明 `multi_account`、同时支持两个 Crypto asset class、并且实际发现一份 Spot 与一份 Perpetual 账户摘要时显示；两个同类型摘要不得启用标签。账户服务短暂不可用时原先会返回 `account=DEMO` 的降级快照，前端将其持久化并默认分类为 Spot，导致双 Spot 标签；main commit `3aaaf8f1` 改为空 identity，frontend commit `65dbf36` 增加实际类型组合门槛，adapter commit `8382b79` 为真实摘要增加明确 `AssetClass` 字段，从三层消除该伪账户路径。为处理修复部署前已打开页面内仍存活的旧 Redux 状态，frontend commit `d5c84a8` 在收到空降级摘要或任一真实账户摘要时主动淘汰历史 `DEMO` identity；最新前端静态构建已单独部署。后续完成性审计发现策略面板原先只凭 symbol 字符串推断产品类型，`BTC/USDT` 永续策略可能被误标为 Spot；frontend commit `25fe488` 将标准策略 parameters 和 SPEC subscription binding 中的 `sec_type` / `assetClass` 显式映射到展示 DTO，策略卡片、详情和 performance order 优先使用该身份，73 个编译前端测试文件、类型检查、lint 与生产构建通过。账户 summary 与 position 更新按每条记录的 account identity 拆分，订阅刷新主动发布 Spot/Perpetual 两份快照；线上冷启动验证显示 Spot 账户约 69,939.06 USD、Perpetual 账户约 4,999.93 USDT，Perpetual 持仓为空，账户切换单向联动持仓标签。
 
 同一次 UI 核查还定位到 Spot 持仓 MARK PRICE 为空的部署根因：本机只有 Python 3.9，而 `run_local_compose.sh` 静默忽略 Python 3.11+ 配置生成失败，留下空的 Market Data service env；服务注册因此使用容器内不可达的 `127.0.0.1:8102`。Main commit `28910e98` 强制选择兼容解释器，并在宿主机没有 Python 3.11+ 时使用已构建 Backend image 生成配置，不再吞掉失败。重新生成配置并经 watchdog 依次重启 Market Data、Account 后，Market Data health 为 OK，Account 强制只读刷新返回 BTC/USDT mark `63205.2`、ETH/USDT mark `1887.11`，新 Account 实例不再出现 localhost 连接错误；Runner 与 Gate F recorder 未重启。
 
@@ -488,7 +510,9 @@ Risk 随后的健康投影显示 `position_subscription_targets=2` 但 `active_s
 
 Gate E 首次新订单还暴露了一个确定性 freshness 缺陷：funding 的刷新周期与 60 秒风控有效期相同，刷新请求在途时必然形成 `stale_funding` 窗口。Adapter commit `112557f` 把 funding 刷新缩短为 20 秒，保留原 60 秒 fail-closed 风控，相关适配器测试 32 项通过。最终日志审计无 HTTP 500、Traceback 或 secret 泄漏；适配器尚未 ready 的启动窗口出现 4 个预期 503。其后 OKX 上游请求继续多次超时，Perpetual context 按设计进入 `blocked`，一次 reconciliation 返回 503，Spot context 保持 `trading_ready`，账户仍为空仓、零挂单。
 
-Gate E 已通过，Gate A/B 的 continuity FAIL 仍按原证据保留。前七次 Phase 5 Gate F flat soak 尝试均已标记为 `INVALIDATED_NOT_COUNTED`。`phase5-gate-f-flat-soak-20260816T1526Z` 暴露两种等价空仓表示，Adapter commit `592c4e2` 已完成规范化。第六次窗口在远端 WebSocket 关闭时暴露 Spot/Perpetual 监听循环的零延迟重连风暴，约 75 秒产生超过 90,000 条重试日志并使 Perpetual reconciliation 返回 503；Adapter commit `8a8a365` 已增加 1/2/4/.../30 秒有上限指数退避。第七次窗口进一步证明 OKX mark/index WebSocket 是按变化推送，连接健康但价格不变时也可能越过 5 秒风控年龄；没有放宽门槛，Adapter commit `a80276c` 在缓存年龄达到 2 秒时按需执行 REST heartbeat，WebSocket 仍为主数据路径，Perpetual 39 项与 Spot 51 项测试通过。Runner 重建后两个 context 均恢复 `trading_ready`，policy readback matches、reconciliation ready、空仓且账户 hash 稳定；新的正式 72 小时窗口 `phase5-gate-f-flat-soak-20260816T1854Z` 已从 2026-08-16T18:55:06Z 零起点启动，所有旧窗口时长与 funding boundary 均不沿用。
+Gate E 已通过，Gate A/B 的 continuity FAIL 仍按原证据保留，批准的继续验证例外不把它们改写为 PASS。完成性审计因此在不重启 Runner、不产生任何 mutation 的前提下，于 `2026-08-16T20:15:32Z` 从零并行启动独立 Gate A REST 与 public-stream 四小时窗口；首八分钟内 REST 9 个样本、stream 8 个进度样本均无失败，六类 BTC/ETH mark/index/funding 对象完整，最大 gap 分别为 `1.027s` / `2.123s` / `21.825s`，严格低于 `5s` / `10s` / `60s`。只有两份 summary 均正式 PASS 后才启动独立 Gate B 四小时窗口。
+
+前七次 Phase 5 Gate F flat soak 尝试均已标记为 `INVALIDATED_NOT_COUNTED`。`phase5-gate-f-flat-soak-20260816T1526Z` 暴露两种等价空仓表示，Adapter commit `592c4e2` 已完成规范化。第六次窗口在远端 WebSocket 关闭时暴露 Spot/Perpetual 监听循环的零延迟重连风暴，约 75 秒产生超过 90,000 条重试日志并使 Perpetual reconciliation 返回 503；Adapter commit `8a8a365` 已增加 1/2/4/.../30 秒有上限指数退避。第七次窗口进一步证明 OKX mark/index WebSocket 是按变化推送，连接健康但价格不变时也可能越过 5 秒风控年龄；没有放宽门槛，Adapter commit `a80276c` 在缓存年龄达到 2 秒时按需执行 REST heartbeat，WebSocket 仍为主数据路径，Perpetual 39 项与 Spot 51 项测试通过。Runner 重建后两个 context 均恢复 `trading_ready`，policy readback matches、reconciliation ready、空仓且账户 hash 稳定；新的正式 72 小时窗口 `phase5-gate-f-flat-soak-20260816T1854Z` 已从 2026-08-16T18:55:06Z 零起点启动，所有旧窗口时长与 funding boundary 均不沿用。
 
 funding-position canary 尚未获得独立订单批准，在线故障演练也尚未执行。因此 Phase 5 当前状态为 `GATE_F_RUNNING`，不得标记为 `VALIDATED/COMPLETED`。
 
