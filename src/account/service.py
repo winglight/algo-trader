@@ -559,6 +559,10 @@ class AccountDataService:
                 publish_callback=self.publish_once,
             )
         self._cache = _AccountCache()
+        self._primary_account_id: str | None = None
+        self._account_snapshots_by_id: dict[str, AccountSnapshot] = {}
+        self._positions_by_account: dict[str, tuple[PositionSnapshot, ...]] = {}
+        self._account_update_pending_accounts: set[str] = set()
         self._ib_client: BrokerRunnerClient | None = None
         self._ib_supervisor = ib_client_supervisor
         self._resubscription_registered = False
@@ -1195,23 +1199,48 @@ class AccountDataService:
                         break
                 self._update_position_metrics(snapshot, timestamp=update_timestamp)
         position_snapshots = tuple(position_list)
+        grouped_positions: dict[str, list[PositionSnapshot]] = {}
+        for snapshot in position_snapshots:
+            account_id = str(snapshot.account or "").strip()
+            if account_id:
+                grouped_positions.setdefault(account_id, []).append(snapshot)
+        known_accounts = set(self._account_snapshots_by_id)
+        known_accounts.update(grouped_positions)
+        if account_snapshot.account:
+            known_accounts.add(account_snapshot.account)
+        for account_id in known_accounts:
+            self._positions_by_account[account_id] = tuple(
+                grouped_positions.get(account_id, ())
+            )
+        primary_positions = tuple(
+            snapshot
+            for snapshot in position_snapshots
+            if not account_snapshot.account
+            or not snapshot.account
+            or snapshot.account == account_snapshot.account
+        )
         # Position quantity is account-critical state.  Persist and publish the
         # broker snapshot before synchronising the auxiliary market-data
         # subscriptions: that synchronisation performs network I/O and may be
         # slow or unavailable, but it must never delay positions.update.
-        await self._cache.update(account_snapshot, position_snapshots)
+        await self._cache.update(account_snapshot, primary_positions)
         if publish:
-            await self._publish(account_snapshot, position_snapshots)
+            await self._publish(account_snapshot, primary_positions)
         await self._sync_price_state(position_snapshots)
         if refresh_stale_tickers:
             await self._refresh_position_latest_prices(position_snapshots)
-        return position_snapshots
+        return primary_positions
 
     async def _handle_ib_position_update(
         self, positions: Sequence[PositionItem]
     ) -> None:
         cached_account, _cached_positions = await self._cache.get()
-        account_snapshot = cached_account or AccountSnapshot(
+        primary_account = (
+            self._account_snapshots_by_id.get(self._primary_account_id or "")
+            if self._primary_account_id
+            else None
+        )
+        account_snapshot = cached_account or primary_account or AccountSnapshot(
             account="",
             currency=None,
             fields={},
@@ -1226,6 +1255,14 @@ class AccountDataService:
             refresh_stale_tickers=False,
             publish=True,
         )
+        for account_id, account in self._account_snapshots_by_id.items():
+            if account_id == account_snapshot.account:
+                continue
+            await self._publish(
+                account,
+                self._positions_by_account.get(account_id, ()),
+                force=True,
+            )
 
     async def _handle_ib_account_update(
         self, summary: Sequence[AccountSummaryItem]
@@ -1233,29 +1270,32 @@ class AccountDataService:
         if not summary:
             return
         cached_account, cached_positions = await self._cache.get()
-        incoming = AccountSnapshot.from_summary(summary)
-        if (
-            cached_account is None
-            or (
-                incoming.account
-                and cached_account.account
-                and incoming.account != cached_account.account
-            )
-        ):
-            account_snapshot = incoming
-        else:
-            fields = dict(cached_account.fields)
-            fields.update(incoming.fields)
-            metrics = dict(cached_account.metrics)
-            metrics.update(incoming.metrics)
-            account_snapshot = AccountSnapshot(
-                account=incoming.account or cached_account.account,
-                currency=incoming.currency or cached_account.currency,
-                fields=fields,
-                metrics=metrics,
-                updated_at=_now(),
-            )
-        await self._cache.update(account_snapshot, cached_positions)
+        for incoming in _account_snapshots_from_summary(summary):
+            account_id = incoming.account
+            existing = self._account_snapshots_by_id.get(account_id)
+            if existing is None and cached_account is not None and cached_account.account == account_id:
+                existing = cached_account
+            if existing is not None:
+                fields = dict(existing.fields)
+                fields.update(incoming.fields)
+                metrics = dict(existing.metrics)
+                metrics.update(incoming.metrics)
+                incoming = AccountSnapshot(
+                    account=account_id,
+                    currency=incoming.currency or existing.currency,
+                    fields=fields,
+                    metrics=metrics,
+                    updated_at=_now(),
+                )
+            self._account_snapshots_by_id[account_id] = incoming
+            self._account_update_pending_accounts.add(account_id)
+            if self._primary_account_id is None:
+                self._primary_account_id = account_id
+            if account_id == self._primary_account_id:
+                await self._cache.update(
+                    incoming,
+                    self._positions_by_account.get(account_id, cached_positions),
+                )
         self._schedule_account_update_publish()
 
     def _schedule_account_update_publish(self) -> None:
@@ -1284,10 +1324,17 @@ class AccountDataService:
                         break
                     self._account_update_publish_event.clear()
 
-                account, positions = await self._cache.get()
-                if account is not None:
-                    self._account_update_publish_pending = False
-                    await self._publish(account, positions)
+                pending_accounts = tuple(sorted(self._account_update_pending_accounts))
+                self._account_update_pending_accounts.clear()
+                self._account_update_publish_pending = False
+                for account_id in pending_accounts:
+                    account = self._account_snapshots_by_id.get(account_id)
+                    if account is None:
+                        continue
+                    await self._publish(
+                        account,
+                        self._positions_by_account.get(account_id, ()),
+                    )
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -1453,6 +1500,9 @@ class AccountDataService:
         )
         if account_snapshots:
             account_snapshot = account_snapshots[0]
+            self._primary_account_id = account_snapshot.account
+            for snapshot in account_snapshots:
+                self._account_snapshots_by_id[snapshot.account] = snapshot
         elif cached_account is not None:
             account_snapshot = AccountSnapshot(
                 account=cached_account.account,
@@ -1503,25 +1553,14 @@ class AccountDataService:
                 )
                 for snapshot in cached_positions
             ]
-        primary_position_list = [
-            snapshot
-            for snapshot in position_list
-            if not account_snapshot.account
-            or not snapshot.account
-            or snapshot.account == account_snapshot.account
-        ]
         position_snapshots = await self._apply_position_snapshot(
             account_snapshot,
-            primary_position_list,
+            position_list,
             refresh_stale_tickers=False,
             publish=False,
         )
         for extra_account in account_snapshots[1:]:
-            extra_positions = tuple(
-                snapshot
-                for snapshot in position_list
-                if snapshot.account == extra_account.account
-            )
+            extra_positions = self._positions_by_account.get(extra_account.account, ())
             await self._publish(extra_account, extra_positions, force=True)
         return account_snapshot, position_snapshots
 
@@ -2534,7 +2573,15 @@ class AccountDataService:
             account, positions = await self._cache.get()
             if account is None:
                 return
-            await self._publish_position_prices(account, positions)
+            published_accounts: set[str] = set()
+            for account_id, snapshot in self._account_snapshots_by_id.items():
+                await self._publish_position_prices(
+                    snapshot,
+                    self._positions_by_account.get(account_id, ()),
+                )
+                published_accounts.add(account_id)
+            if account.account not in published_accounts:
+                await self._publish_position_prices(account, positions)
             self._last_ticker_publish_at = time.monotonic()
 
     def _extract_tick_price(
