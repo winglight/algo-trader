@@ -267,6 +267,18 @@ class AccountSnapshot:
         }
 
 
+def _account_snapshots_from_summary(
+    items: Sequence[AccountSummaryItem],
+) -> list[AccountSnapshot]:
+    grouped: dict[str, list[AccountSummaryItem]] = {}
+    for item in items:
+        account = str(item.account or "").strip()
+        if not account:
+            continue
+        grouped.setdefault(account, []).append(item)
+    return [AccountSnapshot.from_summary(group) for group in grouped.values()]
+
+
 @dataclass(slots=True)
 class PositionSnapshot:
     """Lightweight representation of an IB position."""
@@ -1436,8 +1448,11 @@ class AccountDataService:
         elif self._latest_pnl:
             pnl_metrics.update(self._latest_pnl)
 
-        if summary is not None:
-            account_snapshot = AccountSnapshot.from_summary(summary)
+        account_snapshots = (
+            _account_snapshots_from_summary(summary) if summary is not None else []
+        )
+        if account_snapshots:
+            account_snapshot = account_snapshots[0]
         elif cached_account is not None:
             account_snapshot = AccountSnapshot(
                 account=cached_account.account,
@@ -1488,12 +1503,26 @@ class AccountDataService:
                 )
                 for snapshot in cached_positions
             ]
+        primary_position_list = [
+            snapshot
+            for snapshot in position_list
+            if not account_snapshot.account
+            or not snapshot.account
+            or snapshot.account == account_snapshot.account
+        ]
         position_snapshots = await self._apply_position_snapshot(
             account_snapshot,
-            position_list,
+            primary_position_list,
             refresh_stale_tickers=False,
             publish=False,
         )
+        for extra_account in account_snapshots[1:]:
+            extra_positions = tuple(
+                snapshot
+                for snapshot in position_list
+                if snapshot.account == extra_account.account
+            )
+            await self._publish(extra_account, extra_positions, force=True)
         return account_snapshot, position_snapshots
 
     def _compute_pnl_timeout_budget(self, refresh_started_at: float) -> float | None:

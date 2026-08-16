@@ -4,7 +4,12 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 
 from src.account.config import AccountServiceSettings
-from src.account.service import AccountDataService, AccountSnapshot, PositionSnapshot
+from src.account.service import (
+    AccountDataService,
+    AccountSnapshot,
+    PositionSnapshot,
+    _account_snapshots_from_summary,
+)
 from ati_shared_sdk.common.market_data.bootstrap import SubscriptionEnsureResult
 from src.ib.client import AccountSummaryItem, PositionItem
 from ati_shared_sdk.queue_manager.queue import TaskQueue
@@ -29,6 +34,27 @@ def test_account_snapshot_does_not_merge_multiple_accounts() -> None:
     assert snapshot.currency == "USD"
     assert snapshot.metrics["NetLiquidation"] == 70000
     assert snapshot.metrics["TotalCashValue"] == 70000
+
+
+def test_account_summary_partitions_multiple_accounts() -> None:
+    snapshots = _account_snapshots_from_summary(
+        [
+            AccountSummaryItem("okx-demo", "NetLiquidation", "70000", "USD"),
+            AccountSummaryItem(
+                "okx-demo-perpetual",
+                "NetLiquidation",
+                "5000",
+                "USDT",
+            ),
+        ]
+    )
+
+    assert [snapshot.account for snapshot in snapshots] == [
+        "okx-demo",
+        "okx-demo-perpetual",
+    ]
+    assert snapshots[0].metrics == {"NetLiquidation": 70000.0}
+    assert snapshots[1].metrics == {"NetLiquidation": 5000.0}
 
 
 class _SlowPnlClient:
