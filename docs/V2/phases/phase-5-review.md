@@ -4,7 +4,7 @@
 
 ```yaml
 phase: 5
-status: GATE_E_PASS_GATE_F_PENDING
+status: GATE_F_FLAT_SOAK_RUNNING_FUNDING_CANARY_APPROVAL_PENDING
 decision: APPROVED
 implementationReview: PENDING
 reviewer: workspace-user
@@ -57,11 +57,11 @@ runtimeMutationsPerformed: true
 onlineValidationStartedAtUtc: 2026-08-16T00:38:00Z
 onlineValidationStoppedAtUtc: 2026-08-16T10:30:22Z
 onlineValidationDecision: GATE_E_PASS_WITH_FAIL_CLOSED_RECOVERY
-onlineValidationStopReason: Gate E passed after acctLv=2 readback; final reconciliation is flat with zero open orders. Gate F funding boundaries, fault drills, and 72-hour soak remain pending.
+onlineValidationStopReason: Gate E passed after acctLv=2 readback; Gate F flat 72-hour soak started with zero mutation. Funding-position canary still requires its independent approval and online fault drills remain pending.
 postGateEHardeningCompletedAtUtc: 2026-08-16T10:19:31Z
 postGateEHardeningCommits:
   main: 2b564215e268a0a264c15e2aa6c45ef0876e9a85
-  adapters: 112557fd47fe4da53e2cc5cec307b71fa0337996
+  adapters: 9db6058
   frontend: 78b5f3f591d27038e4a5ea7ff7cebdaa0c107220
 ```
 
@@ -350,11 +350,22 @@ paperCanaryGate:
   proposalEvidence: logs/phase5/phase5-gate-e-proposal-20260816T0155Z/summary.json
   evidence: logs/phase5/phase5-gate-e-20260816T1030Z/summary.json
 fundingBoundaryGate: null
-seventyTwoHourSoak: null
-faultDrills: null
+seventyTwoHourSoak:
+  decision: RUNNING
+  runId: phase5-gate-f-flat-soak-20260816T1242Z
+  startedAtUtc: 2026-08-16T12:41:56.011543Z
+  durationSecondsRequired: 259200
+  minimumFundingBoundariesRequired: 6
+  mutationExpected: false
+  positionMode: FLAT
+  firstSample: PASS
+  evidence: logs/phase5/phase5-gate-f-flat-soak-20260816T1242Z/evidence.jsonl
+faultDrills:
+  decision: PENDING_ONLINE_EXECUTION
+  latestOfflineRegression: "PASS — 21 Phase 5 risk/validation/Runner/Market Data/Orders/Sim tests"
 secretScan: "PASS for Gate A bounded window"
 reconciliationResult: "Gate E final target reconciliation: open orders=0, fills=2, non-flat positions=0, position risk=0, margin used=0"
-finalDecision: GATE_E_PASS_GATE_F_PENDING
+finalDecision: GATE_F_FLAT_SOAK_RUNNING_FUNDING_CANARY_APPROVAL_PENDING
 ```
 
 运行期硬化修复包含：按 broker 实际小数合约步长量化、外部浮点边界 Decimal 规范化、OKX index instrument 映射、毫秒字符串时间戳解析、有界只读恢复、市场发现范围收窄，以及统一 Adapter 内部 Perpetual stream failure 诊断暴露。Spot 与 Perpetual 仍由同一个 `ccxt_crypto` Adapter/Runner 提供，最终诊断同时包含 `CRYPTO_SPOT` 和 `CRYPTO_PERPETUAL` 两个内部 context。
@@ -367,4 +378,6 @@ Gate A 失败后连接自动恢复；用户批准继续非订单验证后，Gate
 
 Gate E 首次新订单还暴露了一个确定性 freshness 缺陷：funding 的刷新周期与 60 秒风控有效期相同，刷新请求在途时必然形成 `stale_funding` 窗口。Adapter commit `112557f` 把 funding 刷新缩短为 20 秒，保留原 60 秒 fail-closed 风控，相关适配器测试 32 项通过。最终日志审计无 HTTP 500、Traceback 或 secret 泄漏；适配器尚未 ready 的启动窗口出现 4 个预期 503。其后 OKX 上游请求继续多次超时，Perpetual context 按设计进入 `blocked`，一次 reconciliation 返回 503，Spot context 保持 `trading_ready`，账户仍为空仓、零挂单。
 
-Gate E 已通过，但 Gate A/B 的 continuity FAIL 仍按原证据保留，且 Phase 5 Gate F 的 funding boundary、在线故障演练和连续 72 小时 soak 尚未执行。因此 Phase 5 当前状态为 `GATE_E_PASS_GATE_F_PENDING`，不得标记为 `VALIDATED/COMPLETED`。
+Gate E 已通过，Gate A/B 的 continuity FAIL 仍按原证据保留。Phase 5 Gate F 的 flat 72 小时 soak 已启动，但 funding-position canary 尚未获得独立订单批准，在线故障演练也尚未执行。因此 Phase 5 当前状态为 `GATE_F_FLAT_SOAK_RUNNING_FUNDING_CANARY_APPROVAL_PENDING`，不得标记为 `VALIDATED/COMPLETED`。
+
+Gate F 前置稳定性修复 `9db6058` 处理了 OKX 时钟在允许 skew 内略快于 Runner 时，偶发破坏 `eventTime <= availableAt` 并被下游错误表现为 `index_market_data: HTTPException` 的问题。部署后 Perpetual 恢复 `trading_ready`，首个正式 flat soak 样本 freshness、metadata、reconciliation 与空仓状态均通过。`phase5-gate-f-flat-soak-20260816T1242Z` 已于 `2026-08-16T12:41:56Z` 启动，要求连续 72 小时、至少 6 个实际 funding boundary、零订单 mutation。
