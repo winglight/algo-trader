@@ -517,6 +517,19 @@ async def test_refresh_does_not_list_downstream_subscriptions_by_default() -> No
     assert helper.ensure_calls == [("MNQ", None)]
 
 
+def test_crypto_subscription_market_is_open_on_weekends() -> None:
+    sunday = datetime(2026, 8, 16, 12, 0, tzinfo=timezone.utc)
+
+    assert RiskService._market_data_subscription_open("BTC/USDT", sunday) == (
+        True,
+        None,
+    )
+    assert RiskService._market_data_subscription_open(
+        "BTC/USDT:USDT",
+        sunday,
+    ) == (True, None)
+
+
 @pytest.mark.asyncio
 async def test_healthy_downstream_reconciliation_uses_one_registry_read() -> None:
     class _MarketDataHelper:

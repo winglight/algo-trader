@@ -997,10 +997,26 @@ class RiskService:
     @staticmethod
     def _market_data_subscription_open(symbol: str, now: datetime | None = None) -> tuple[bool, datetime | None]:
         moment = now or datetime.now(timezone.utc)
-        market_open = is_market_open(moment, symbol=symbol)
+        normalized_symbol = str(symbol or "").strip().upper()
+        crypto_sec_type = None
+        if "/" in normalized_symbol:
+            crypto_sec_type = (
+                "CRYPTO_PERPETUAL"
+                if ":" in normalized_symbol
+                else "CRYPTO_SPOT"
+            )
+        market_open = is_market_open(
+            moment,
+            symbol=symbol,
+            sec_type=crypto_sec_type,
+        )
         if market_open:
             return True, None
-        next_open = next_market_open(moment, symbol=symbol)
+        next_open = next_market_open(
+            moment,
+            symbol=symbol,
+            sec_type=crypto_sec_type,
+        )
         if next_open.tzinfo is None:
             next_open = next_open.replace(tzinfo=timezone.utc)
         else:
