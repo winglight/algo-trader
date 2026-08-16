@@ -340,7 +340,6 @@ def test_ticker_update_publishes_latest_account_and_positions_immediately() -> N
         async with service._price_state_lock:
             service._positions_by_symbol = {"MES": (position,)}
 
-        before = account.updated_at
         await service._apply_price_update("MES", {"price": 5005.0, "contract_id": 1})
 
         assert published
@@ -405,6 +404,33 @@ def test_account_market_data_subscription_skips_when_market_is_closed() -> None:
         assert helper.ensure_calls == 0
 
     asyncio.run(_run())
+
+
+def test_crypto_account_market_data_is_open_on_weekends() -> None:
+    service = AccountDataService(AccountServiceSettings(), ib_client_factory=None)
+    sunday = datetime(2026, 8, 16, 12, 0, tzinfo=timezone.utc)
+
+    for sec_type, symbol in (
+        ("CRYPTO_SPOT", "BTC/USDT"),
+        ("CRYPTO_PERPETUAL", "BTC/USDT:USDT"),
+    ):
+        position = PositionSnapshot(
+            account="okx-demo",
+            contract_id=None,
+            symbol=symbol,
+            sec_type=sec_type,
+            exchange="OKX",
+            currency="USDT",
+            position=1.0,
+            avg_cost=0.0,
+            price_scale=1.0,
+            price_scale_source="test",
+        )
+        assert service._market_data_subscription_open(
+            symbol,
+            (position,),
+            now=sunday,
+        ) == (True, None)
 
 
 def test_account_releases_latest_price_subscription_when_market_closes() -> None:
