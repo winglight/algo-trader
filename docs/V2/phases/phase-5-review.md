@@ -366,7 +366,19 @@ paperCanaryGate:
     evidence: logs/phase5/phase5-gate-e-20260816T1030Z/summary.json
   proposalEvidence: logs/phase5/phase5-gate-e-proposal-20260816T0155Z/summary.json
   evidence: logs/phase5/phase5-gate-e-20260816T1030Z/summary.json
-fundingBoundaryGate: null
+fundingBoundaryGate:
+  decision: HOLD_AWAITING_SEPARATE_APPROVAL_AND_FLAT_SOAK_COMPLETION
+  mutationPerformed: false
+  instrumentId: crypto-perpetual:BTC-USDT:USDT:OKX
+  quantityContractsProposal: "0.01"
+  observedMarkPriceDecimal: "63070.1"
+  estimatedNotionalDecimal: "6.30701"
+  maximumNotionalProposalDecimal: "10"
+  observedFundingRateDecimal: "0.0001"
+  estimatedAbsoluteFundingDecimal: "0.000630701"
+  executionWindow: FIRST_ACTUAL_FUNDING_BOUNDARY_AFTER_GATE_F_PASS
+  holdReason: "The active formal Gate F run is flat; opening a canary position now would invalidate its accumulated window. A fresh, separate approval is also still required at execution time."
+  proposalEvidence: logs/phase5/phase5-funding-boundary-proposal-20260816T2032Z.json
 readOnlyGateReruns:
   gateA:
     decision: RUNNING
