@@ -67,6 +67,8 @@ postGateEHardeningCommits:
 gateFHardeningCommits:
   main: [27edfa01, 4ddbd04c, 06a3dfe8]
   adapters: [3499661, af6d440, 71601bc, 8a8a365, a80276c]
+riskRuntimeHardeningCommits:
+  main: [75467868, eaaa967e, ef2daed7, 8128fd01, dbfdd8e1]
 multiAccountUiCommits:
   main: [c876f076, 34b34ab5, a14076f9, 05435134, 844fe959, e6adc125]
   adapters: b1eae09
@@ -376,9 +378,9 @@ seventyTwoHourSoak:
   outageThresholdSeconds: 120
   reconciliationStallThresholdSeconds: 180
   latestCheckpoint:
-    observedAtUtc: 2026-08-16T19:49:06Z
+    observedAtUtc: 2026-08-16T20:09:06Z
     actualFundingBoundariesCrossed: 0
-    successfulSamples: 55
+    successfulSamples: 75
     failedSamples: 0
     maximumConsecutiveFailedSamples: 0
     maximumConsecutiveOutageSeconds: 0
@@ -387,20 +389,20 @@ seventyTwoHourSoak:
     fundingScheduleAdvancedToUtc: 2026-08-17T00:00:00Z
     nonFlatPositions: 0
     fundingLedgerEntries: 0
-    reconciliationGeneration: 49
+    reconciliationGeneration: 68
     maximumMarkAgeSeconds: 4.039
     maximumIndexAgeSeconds: 4.234
-    maximumFundingAgeSeconds: 38.366
+    maximumFundingAgeSeconds: 43.037
     decision: PASS_CONTINUE
   checkpointLogAudit:
-    observedThroughUtc: 2026-08-16T19:49:00Z
+    observedThroughUtc: 2026-08-16T20:09:00Z
     decision: PASS
-    lines: 1491
+    lines: 2045
     exactSecretMatches: 0
     mutations: 0
     targetDrift: 0
     anomalyEvents: 0
-    evidence: logs/phase5/phase5-gate-f-flat-soak-20260816T1854Z/checkpoint-log-audit-20260816T1949Z.json
+    evidence: logs/phase5/phase5-gate-f-flat-soak-20260816T1854Z/checkpoint-log-audit-20260816T2009Z.json
   invalidatedRuns:
     - runId: phase5-gate-f-flat-soak-20260816T1242Z
       decision: INVALIDATED_NOT_COUNTED
@@ -477,6 +479,10 @@ Gate A 失败后连接自动恢复；用户批准继续非订单验证后，Gate
 恢复服务发现后又确认 Account 的实时行情订阅数仍为 0：共用 market-hours helper 将 `CRYPTO_SPOT` / `CRYPTO_PERPETUAL` 落入工作日兜底逻辑，在 2026-08-16（周日）把 OKX 错判为休市并跳过订阅。Account 先增加 7×24 防御判定，但随后线上证据显示 Market Data 自己仍因同一共享规则暂停价格流，只每 5 秒重发 `observed_at` 不前移的旧缓存；“最近收到”不能替代源行情新鲜度。Shared SDK commit `1ab9957` 将 `CRYPTO` / `CRYPTO_SPOT` / `CRYPTO_PERPETUAL` 及已知 Crypto exchange 统一定义为 7×24，`is_market_open` 与 `next_market_open` 使用同一规则。14 项 Shared SDK Crypto/多资产/market-hours 回归通过；经 watchdog 仅重启 Market Data 后，BTC/USDT 与 ETH/USDT 的真实 `observed_at` 连续前移，线上 freshness 分别约 `0.159s` 与 `0.531s`，Account 持仓同步更新为 BTC `63174.8`、ETH `1885.97`。Runner 与 Gate F recorder 未重启。
 
 多账户在线复查还发现 legacy Account REST cache 会被 Perpetual 余额事件替换外层 account identity，同时保留 Spot positions，形成“Perpetual envelope + Spot rows”的非原子快照。Main commit `008e0702` 将摘要、持仓与 ticker publish state 全部按 account identity 分区，固定 Spot 为当前 legacy REST primary，并为每个账户独立发布 summary、positions 与 pricing；33 项 Account 回归通过。Account watchdog 重启后的连续只读验证始终返回 `account=okx-demo` 且所有 position rows 同属 `okx-demo`，不再发生跨账户拼接；Perpetual 状态继续通过独立事件发布给前端标签页。
+
+同一类按账户原子推送在 Risk 暴露了下游覆盖问题：Spot positions 后紧跟的空 Perpetual snapshot 会清空全局持仓缓存，使订阅目标在“2/0”之间反复切换并触发恢复放大；修复前 30 秒窗口共出现 50 次 `/market/subscription` 查询。Main commit `75467868` 将 Risk 持仓状态按 account identity 分区后再合并，空账户快照只清理本账户，并保留跨账户相同 symbol/contract 的独立 identity。commit `eaaa967e` 把健康 reconciliation 合并为一次 registry read，已确认的 owner/stream 不再逐目标重复 ensure 和全量复验；commit `dbfdd8e1` 又将 5 秒失败重试节奏与 30 秒健康巡检节奏分离，最终稳态 30 秒只有 1 次 Risk registry read。
+
+Risk 随后的健康投影显示 `position_subscription_targets=2` 但 `active_subscriptions=0`，进一步定位到其调用 market-hours 时只传 symbol，周日的 `BTC/USDT` 因缺失 `CRYPTO_SPOT` 上下文仍被工作日兜底误判为休市，并主动撤销 Risk owner。Main commit `8128fd01` 根据统一 Crypto symbol 语义补充 Spot/Perpetual sec type；部署后健康投影稳定为 targets `2`、active `2`、failures/retries `0`，BTC/ETH registry 同时保留 `account-service` 与 `risk-service` owner。相关 Risk 状态、订阅协调与配置回归 44 项通过；所有 Risk 重启均经 service-watchdog 执行，Broker Runner 启动时间保持 `2026-08-16T18:53:33.953848463Z`，Gate F recorder 未重启。
 
 用户在 OKX Demo Trading 完成账户模式切换后，Gate C 回读确认 `acctLv=2`、`posMode=net_mode`，BTC/ETH 均为 isolated 2x，Spot 与 Perpetual 两个内部 context 同时 `trading_ready`。Gate E 的零成交路径由 OMS order 24 提交并撤销，broker 成交量为 0；最小往返由 OMS order 25 以 0.01 张买入，随后以同一 Demo adapter 的原生 fail-closed recovery 路径提交唯一一笔 reduce-only 卖出。恢复后的统一 reconciliation 同时识别两笔成交，最终原生挂单 0、非平仓位 0、position risk 0、margin used 0。
 
