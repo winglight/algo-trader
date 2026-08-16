@@ -76,6 +76,7 @@ class RiskServiceSettings:
     market_data_ticker_throttle_seconds: float | None = None
     market_data_bar_throttle_seconds: float | None = None
     market_data_retry_interval_seconds: float | None = 5.0
+    market_data_health_check_interval_seconds: float | None = 30.0
     orders_channel_prefix: str | None = ""
     orders_status_channel: str | None = "orders.status"
     orders_fill_channel: str | None = "orders.fill"
@@ -199,6 +200,9 @@ def _load_risk_env_defaults() -> Mapping[str, str]:
         ),
         "RISK_MARKET_DATA_BAR_THROTTLE_SECONDS": defaults.market_data_bar_throttle_seconds,
         "RISK_MARKET_DATA_RETRY_INTERVAL": defaults.market_data_retry_interval_seconds,
+        "RISK_MARKET_DATA_HEALTH_CHECK_INTERVAL": (
+            defaults.market_data_health_check_interval_seconds
+        ),
         "RISK_PRICE_TICKER_STALE_SECONDS": defaults.price_ticker_stale_seconds,
         "RISK_PRICE_ACCOUNT_STALE_SECONDS": defaults.price_account_stale_seconds,
         "RISK_POSITION_SNAPSHOT_STALE_SECONDS": defaults.position_snapshot_stale_seconds,
@@ -463,6 +467,10 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
         env_map.get("RISK_MARKET_DATA_RETRY_INTERVAL"),
         default=defaults.market_data_retry_interval_seconds,
     )
+    health_check_interval = _coerce_optional_float(
+        env_map.get("RISK_MARKET_DATA_HEALTH_CHECK_INTERVAL"),
+        default=defaults.market_data_health_check_interval_seconds,
+    )
     orders_channel_prefix = _resolve_optional_str(
         env_map.get("RISK_ORDERS_CHANNEL_PREFIX"),
         env_map.get("ORDERS_REDIS_CHANNEL_PREFIX"),
@@ -694,6 +702,7 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
         market_data_ticker_throttle_seconds=ticker_throttle_seconds,
         market_data_bar_throttle_seconds=bar_throttle_seconds,
         market_data_retry_interval_seconds=retry_interval,
+        market_data_health_check_interval_seconds=health_check_interval,
         orders_channel_prefix=orders_channel_prefix,
         orders_status_channel=orders_status_channel,
         orders_fill_channel=orders_fill_channel,
