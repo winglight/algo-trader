@@ -57,7 +57,7 @@ runtimeMutationsPerformed: true
 onlineValidationStartedAtUtc: 2026-08-16T00:38:00Z
 onlineValidationStoppedAtUtc: 2026-08-16T10:30:22Z
 onlineValidationDecision: GATE_E_PASS_WITH_FAIL_CLOSED_RECOVERY
-onlineValidationStopReason: Gate E passed after acctLv=2 readback; the first three Gate F soak attempts remain invalidated/not counted. Cloud membership revalidation restored the supported runtime lease, both Spot and Perpetual contexts recovered to trading_ready, and a new formal Gate F soak is running. Funding-position canary still requires its independent approval and online fault drills remain pending.
+onlineValidationStopReason: Gate E passed after acctLv=2 readback; the first four Gate F soak attempts remain invalidated/not counted. Cloud membership revalidation restored the supported runtime lease, both Spot and Perpetual contexts recovered to trading_ready, and a new formal Gate F soak is running. Funding-position canary still requires its independent approval and online fault drills remain pending.
 postGateEHardeningCompletedAtUtc: 2026-08-16T10:19:31Z
 postGateEHardeningCommits:
   main: 2b564215e268a0a264c15e2aa6c45ef0876e9a85
@@ -67,9 +67,9 @@ gateFHardeningCommits:
   main: [27edfa01, 4ddbd04c, 06a3dfe8]
   adapters: [3499661, af6d440, 71601bc]
 multiAccountUiCommits:
-  main: [c876f076, 34b34ab5]
+  main: [c876f076, 34b34ab5, a14076f9, 05435134, 844fe959, e6adc125]
   adapters: b1eae09
-  frontend: [ab4b2f4, cef692b]
+  frontend: [ab4b2f4, cef692b, 0dc6ea7, df96392]
 ```
 
 在本文件完整记录 `decision: APPROVED`、reviewer、UTC 时间、批准 commit/hash 和限制条件前：
@@ -173,7 +173,7 @@ knownValidationLimits:
   - "两个 MES 时间相关测试在周六运行时因市场关闭而失败；与 Phase 5 文件无交集。"
   - "本地 Redis/MariaDB 容器未向宿主机发布端口，因此未执行需要宿主机直连的数据库集成用例；未为测试擅自变更部署。"
   - "当前环境未安装 ruff；已用 compileall、diff check、pytest 和变更文件 eslint 覆盖离线检查。"
-onlineValidation: "Gate C/D/E PASS; Gate A/B continuity FAIL with approved non-order waiver; schema PASS; Gate F pending runtime license revalidation"
+onlineValidation: "Gate C/D/E PASS; Gate A/B continuity FAIL with approved non-order waiver; schema PASS; Gate F formal 72-hour soak RUNNING"
 schemaApplied: true
 deploymentPerformed: true
 brokerConnectionPerformed: true
@@ -414,7 +414,7 @@ Gate A 失败后连接自动恢复；用户批准继续非订单验证后，Gate
 
 后续硬化修复消除了 Runner 500、重复 WebSocket teardown、未回收 Future、Spot clock-skew 误判和 funding silent-stream 重置，并保持同一 `ccxt_crypto` Adapter 内部连接隔离。Gate F 期间继续发现并修复三类内部放大源：每 60 秒重复执行全量 policy/metadata readback、首次 Perpetual reconciliation 失败后不恢复、以及 balance/position WebSocket burst 对每个事件都触发 REST reconciliation。当前实现把全量验证降到 900 秒、轻量 reconciliation 保持 60 秒，为 Perpetual 增加单飞指数退避启动恢复，并把 WebSocket reconciliation 合并为每个间隔最多一次 provider fanout。
 
-前端资产选择与订单提交现以 `CRYPTO_SPOT` / `CRYPTO_PERPETUAL` 明确区分，显示 `现货` / `永续`，不拆分 adapter。账户概览改为显式 Spot/Perpetual 标签，账户选择单向联动持仓账户；持仓面板可独立浏览 Spot/Perpetual，避免反向切换账户上下文。订单卡片、订单详情、策略面板及策略详情中的 Crypto 资产名均追加 Spot/Perpetual 后缀。标签仅在 adapter manifest 显式声明 `multi_account`、同时支持两个 Crypto asset class、并且实际发现至少两个账户时显示；单账户 adapter 保持原 UI。账户服务短暂 503 时产生的空账户 fallback 快照不再进入账户或持仓状态，避免其被默认分类为 Spot 并生成伪造的第二个 Spot 标签。
+前端资产选择与订单提交现以 `CRYPTO_SPOT` / `CRYPTO_PERPETUAL` 明确区分，显示 `现货` / `永续`，不拆分 adapter。账户概览改为显式 Spot/Perpetual 标签，账户选择单向联动持仓账户；持仓面板可独立浏览 Spot/Perpetual，避免反向切换账户上下文。订单卡片、订单详情、策略面板及策略详情中的 Crypto 资产名均追加 Spot/Perpetual 后缀。标签仅在 adapter manifest 显式声明 `multi_account`、同时支持两个 Crypto asset class、并且实际发现至少两个账户时显示；单账户 adapter 保持原 UI。账户服务短暂 503 时产生的空账户 fallback 快照不再进入账户或持仓状态，避免其被默认分类为 Spot 并生成伪造的第二个 Spot 标签。账户 summary 与 position 更新按每条记录的 account identity 拆分，订阅刷新主动发布 Spot/Perpetual 两份快照；线上冷启动验证显示 Spot 账户约 69,939.06 USD、Perpetual 账户约 4,999.93 USDT，Perpetual 持仓为空，账户切换单向联动持仓标签。
 
 用户在 OKX Demo Trading 完成账户模式切换后，Gate C 回读确认 `acctLv=2`、`posMode=net_mode`，BTC/ETH 均为 isolated 2x，Spot 与 Perpetual 两个内部 context 同时 `trading_ready`。Gate E 的零成交路径由 OMS order 24 提交并撤销，broker 成交量为 0；最小往返由 OMS order 25 以 0.01 张买入，随后以同一 Demo adapter 的原生 fail-closed recovery 路径提交唯一一笔 reduce-only 卖出。恢复后的统一 reconciliation 同时识别两笔成交，最终原生挂单 0、非平仓位 0、position risk 0、margin used 0。
 
