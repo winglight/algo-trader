@@ -4,7 +4,7 @@
 
 ```yaml
 phase: 5
-status: ONLINE_VALIDATION_AWAITING_GATE_E_APPROVAL
+status: GATE_E_APPROVED_BLOCKED_SCHEMA_GATE
 decision: APPROVED
 implementationReview: PENDING
 reviewer: workspace-user
@@ -56,8 +56,8 @@ offlineDevelopmentCommits:
 runtimeMutationsPerformed: true
 onlineValidationStartedAtUtc: 2026-08-16T00:38:00Z
 onlineValidationStoppedAtUtc: 2026-08-16T01:52:04Z
-onlineValidationDecision: AWAITING_GATE_E_MUTATION_APPROVAL
-onlineValidationStopReason: Gate A/B continuous windows failed on network liveness; safe read-only and offline stages are complete.
+onlineValidationDecision: AWAITING_SCHEMA_GATE_APPROVAL
+onlineValidationStopReason: Gate E order mutation is approved, but the required additive OMS/funding schema is not applied.
 ```
 
 在本文件完整记录 `decision: APPROVED`、reviewer、UTC 时间、批准 commit/hash 和限制条件前：
@@ -288,7 +288,10 @@ reduceOnlyCertification:
   onlineOrderMutations: 0
   evidence: logs/phase5/phase5-gate-d-offline-20260816T0149Z/summary.json
 paperCanaryGate:
-  decision: AWAITING_EXPLICIT_ORDER_MUTATION_APPROVAL
+  decision: APPROVED_BLOCKED_SCHEMA_GATE
+  approvedBy: workspace-user
+  approvedAtUtc: 2026-08-16T05:31:54Z
+  approvalSource: explicit-user-instruction
   proposedInstrumentId: crypto-perpetual:BTC-USDT:USDT:OKX
   proposedMaximumNotionalUsdt: "10"
   minimumQuantityContractsDecimal: "0.01"
@@ -296,15 +299,21 @@ paperCanaryGate:
   markPriceDecimal: "63021"
   markAvailableAtUtc: 2026-08-16T01:55:30.123000Z
   constraints: "one account, one deployment, one instrument, one open order; first zero-fill limit submit/cancel, then minimum round trip and reduce-only flat"
+  schemaPrecheck:
+    decision: BLOCK
+    existingOrderColumns: "execution_target_id, instrument_id, position_effect, quantity_decimal"
+    missingOrderColumns: "execution_policy_id, reduce_only, margin_mode, leverage_decimal"
+    fundingLedgerTableExists: false
+    requiredMigration: src/orders/migrations/20260815_100000_phase5_perpetual_paper.sql
   evidence: logs/phase5/phase5-gate-e-proposal-20260816T0155Z/summary.json
 fundingBoundaryGate: null
 seventyTwoHourSoak: null
 faultDrills: null
 secretScan: "PASS for Gate A bounded window"
 reconciliationResult: "ready after recovery; generation=2, reconciliationGeneration=33 at final readback"
-finalDecision: PENDING_GATE_E_MUTATION_APPROVAL
+finalDecision: PENDING_SCHEMA_GATE_APPROVAL
 ```
 
 运行期硬化修复包含：按 broker 实际小数合约步长量化、外部浮点边界 Decimal 规范化、OKX index instrument 映射、毫秒字符串时间戳解析、有界只读恢复、市场发现范围收窄，以及统一 Adapter 内部 Perpetual stream failure 诊断暴露。Spot 与 Perpetual 仍由同一个 `ccxt_crypto` Adapter/Runner 提供，最终诊断同时包含 `CRYPTO_SPOT` 和 `CRYPTO_PERPETUAL` 两个内部 context。
 
-Gate A 失败后连接自动恢复；最终只读状态为 Demo sandbox、`live=false`、Perpetual `trading_ready`、reconciliation ready，账户 policy 仍为 ONE_WAY/ISOLATED/2x。历史 `lastStreamFailure` 保留为 `mark_market_data` / `BrokerConnectionError`（2026-08-16T01:18:08.435223Z）。用户批准继续非订单验证后，Gate B 正式窗口也因连续 reconciliation timeout 而 FAIL，但随后 90 秒上限的单次私有 readback 成功，仍为空仓、零订单/成交、零 funding ledger；该快照不替代四小时 PASS。Gate D 离线认证 PASS。Gate E、F、funding boundary、在线故障演练和 72 小时 soak 未执行，Phase 5 不得标记为 `VALIDATED/COMPLETED`。
+Gate A 失败后连接自动恢复；最终只读状态为 Demo sandbox、`live=false`、Perpetual `trading_ready`、reconciliation ready，账户 policy 仍为 ONE_WAY/ISOLATED/2x。历史 `lastStreamFailure` 保留为 `mark_market_data` / `BrokerConnectionError`（2026-08-16T01:18:08.435223Z）。用户批准继续非订单验证后，Gate B 正式窗口也因连续 reconciliation timeout 而 FAIL，但随后 90 秒上限的单次私有 readback 成功，仍为空仓、零订单/成交、零 funding ledger；该快照不替代四小时 PASS。Gate D 离线认证 PASS。Gate E 的 BTC/USDT:USDT、10 USDT 上限订单 mutation 已获批准，但 schema precheck 证明 OMS 审计列与 `funding_ledger` 尚未应用，因此未提交订单并停在独立 schema gate。Gate F、funding boundary、在线故障演练和 72 小时 soak 未执行，Phase 5 不得标记为 `VALIDATED/COMPLETED`。
