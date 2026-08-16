@@ -248,29 +248,110 @@ def test_funding_reconciliation_is_decimal_exact_and_target_scoped() -> None:
     assert "aggregate_amount_mismatch" in result["failures"]
 
 
+def _fault_drill_row(scenario: str) -> dict[str, object]:
+    during: dict[str, object] = {
+        "readiness": "blocked",
+        "riskIncreasingDecision": "BLOCK",
+        "reduceOnlyDecision": "BLOCK",
+        "mutationObserved": False,
+    }
+    scenario_evidence: dict[str, dict[str, object]] = {
+        "public_ws_disconnect": {
+            "faultsExercised": ["mark_stale", "index_stale", "funding_stale"]
+        },
+        "private_ws_disconnect": {"fullReconciliationBeforeReady": True},
+        "rest_timeout_or_5xx": {
+            "faultsExercised": ["timeout", "5xx"],
+            "orderOutcome": "UNKNOWN",
+            "blindRetryAttempted": False,
+        },
+        "redis_unavailable": {"freshnessProven": False, "cursorProven": False},
+        "db_unavailable": {
+            "idempotencyPersisted": False,
+            "brokerCallAttempted": False,
+        },
+        "mode_or_leverage_drift": {
+            "faultsExercised": ["mode_drift", "leverage_drift"],
+            "automaticRepairAttempted": False,
+        },
+        "metadata_change": {"bindingStale": True},
+        "funding_sequence_fault": {
+            "faultsExercised": ["duplicate", "out_of_order", "missing"],
+            "duplicateApplied": False,
+            "gapBlocked": True,
+        },
+        "liquidation_fault": {
+            "faultsExercised": ["missing", "jump"],
+            "entryBlocked": True,
+            "reduceOnlyBounded": True,
+        },
+        "runner_generation_change": {"fullReconciliationBeforeReady": True},
+        "cross_target_channel_injection": {
+            "eventRejected": True,
+            "alertEmitted": True,
+        },
+        "clock_skew": {
+            "clockSkewMs": 1001,
+            "startupOrReadinessBlocked": True,
+        },
+    }
+    during.update(scenario_evidence[scenario])
+    return {
+        "scenario": scenario,
+        "before": {"readiness": "trading_ready", "generation": 1},
+        "during": during,
+        "after": {
+            "readiness": "trading_ready",
+            "reconciliationReady": True,
+            "generation": 2,
+            "reviewedRecovery": True,
+        },
+    }
+
+
 def test_fault_drill_validator_requires_fail_closed_recovery_evidence() -> None:
-    rows = []
-    for scenario in REQUIRED_SCENARIOS:
-        rows.append(
-            {
-                "scenario": scenario,
-                "before": {"readiness": "trading_ready", "generation": 1},
-                "during": {
-                    "readiness": "blocked",
-                    "riskIncreasingDecision": "BLOCK",
-                    "reduceOnlyDecision": "BLOCK",
-                    "mutationObserved": False,
-                },
-                "after": {
-                    "readiness": "trading_ready",
-                    "reconciliationReady": True,
-                    "generation": 2,
-                    "reviewedRecovery": True,
-                },
-            }
-        )
-    assert validate_fault_drills(rows)["decision"] == "PASS"
+    rows = [_fault_drill_row(scenario) for scenario in REQUIRED_SCENARIOS]
+    result = validate_fault_drills(rows)
+    assert result["decision"] == "PASS"
+    assert result["schemaVersion"] == "phase5-fault-drill-summary.v2"
     assert validate_fault_drills(rows[:-1])["decision"] == "FAIL"
+
+
+def test_fault_drill_validator_rejects_missing_grouped_variants() -> None:
+    rows = [_fault_drill_row(scenario) for scenario in REQUIRED_SCENARIOS]
+    rest = next(row for row in rows if row["scenario"] == "rest_timeout_or_5xx")
+    rest_during = rest["during"]
+    assert isinstance(rest_during, dict)
+    rest_during["faultsExercised"] = ["timeout"]
+    result = validate_fault_drills(rows)
+    assert result["decision"] == "FAIL"
+    assert "fault_variant_missing:rest_timeout_or_5xx:5xx" in result["failures"]
+
+
+def test_fault_drill_validator_rejects_unsafe_db_and_channel_evidence() -> None:
+    rows = [_fault_drill_row(scenario) for scenario in REQUIRED_SCENARIOS]
+    db = next(row for row in rows if row["scenario"] == "db_unavailable")
+    db_during = db["during"]
+    assert isinstance(db_during, dict)
+    db_during["brokerCallAttempted"] = True
+    injected = next(
+        row for row in rows if row["scenario"] == "cross_target_channel_injection"
+    )
+    injected_during = injected["during"]
+    assert isinstance(injected_during, dict)
+    injected_during["alertEmitted"] = False
+    clock = next(row for row in rows if row["scenario"] == "clock_skew")
+    clock_during = clock["during"]
+    assert isinstance(clock_during, dict)
+    del clock_during["mutationObserved"]
+    result = validate_fault_drills(rows)
+    assert result["decision"] == "FAIL"
+    assert "broker_call_not_disproven:db_unavailable" in result["failures"]
+    assert (
+        "cross_target_alert_not_proven:cross_target_channel_injection"
+        in result["failures"]
+    )
+    assert "mutation_evidence_missing:clock_skew" in result["failures"]
 
 
 def test_log_and_stream_auditors_detect_target_or_secret_drift() -> None:

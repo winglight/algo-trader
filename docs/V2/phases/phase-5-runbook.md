@@ -412,6 +412,39 @@ Perpetual 两个内部 context 均为 `trading_ready`，并拒绝已有 recorder
 11. Spot/Perpetual channel 注入：consumer 拒绝并报警。
 12. clock skew：超过阈值 startup/readiness blocked。
 
+### 16.1 故障证据契约
+
+`phase5_fault_drill.py` 以 `phase5-fault-drill-summary.v2` 严格校验以上 12 项，场景名必须为：
+
+- `public_ws_disconnect`、`private_ws_disconnect`、`rest_timeout_or_5xx`；
+- `redis_unavailable`、`db_unavailable`；
+- `mode_or_leverage_drift`、`metadata_change`；
+- `funding_sequence_fault`、`liquidation_fault`；
+- `runner_generation_change`、`cross_target_channel_injection`、`clock_skew`。
+
+每项必须保存故障前、故障中、恢复后三段证据。故障前必须为 `trading_ready`；故障中 readiness
+必须 blocked、风险扩大决定必须 `BLOCK`、`mutationObserved` 必须明确为 `false`；恢复后必须先完成
+reconciliation，再回到 `trading_ready`。分组场景还必须覆盖全部子故障：public WS 的
+mark/index/funding stale，REST 的 timeout 与 5xx，mode 与 leverage drift，funding 的
+duplicate/out-of-order/missing，以及 liquidation price 的 missing 与 jump。
+
+验证器另外要求以下不可由通用 readiness 字段替代的证据：
+
+| 场景 | 必须证明 |
+| --- | --- |
+| private WS / Runner generation | 恢复交易前完成 full reconciliation；generation 按契约推进 |
+| REST timeout/5xx | outcome=`UNKNOWN`，且没有 blind retry |
+| Redis unavailable | freshness 与 cursor 均无法证明，因此 fail closed |
+| MariaDB unavailable | idempotency 未持久化，且 broker call 未发生 |
+| mode/leverage drift | 没有自动修复，恢复经过人工复核 |
+| metadata change | binding 被标记 stale，恢复经过人工复核 |
+| funding sequence | duplicate 未重复入账，sequence gap 阻断交易 |
+| liquidation fault | entry blocked，reduce-only 有明确数量边界 |
+| cross-target injection | consumer 拒绝事件并发出告警 |
+| clock skew | 实测绝对偏移超过 1000ms，startup/readiness blocked |
+
+缺少场景、子故障、明确的零 mutation 证据，或出现额外未审核场景时，summary 必须为 `FAIL`。
+
 ## 17. 告警与停止阈值
 
 | 指标 | Warning | Stop/HOLD |
