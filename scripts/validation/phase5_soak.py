@@ -41,6 +41,9 @@ class SoakStats:
     max_consecutive_failures: int = 0
     generations: set[int] = field(default_factory=set)
     reconciliation_generations: set[int] = field(default_factory=set)
+    last_reconciliation_generation: int | None = None
+    last_reconciliation_advanced_monotonic: float | None = None
+    max_reconciliation_stall_seconds: float = 0.0
     metadata_hashes: dict[str, str] = field(default_factory=dict)
     account_state_hash: str | None = None
     funding_ledger_ids: set[str] = field(default_factory=set)
@@ -58,6 +61,9 @@ class SoakStats:
             "maxConsecutiveFailures": self.max_consecutive_failures,
             "generations": sorted(self.generations),
             "reconciliationGenerations": sorted(self.reconciliation_generations),
+            "maxReconciliationStallSeconds": round(
+                self.max_reconciliation_stall_seconds, 3
+            ),
             "metadataHashes": self.metadata_hashes,
             "accountStateHash": self.account_state_hash,
             "fundingLedgerEntries": len(self.funding_ledger_ids),
@@ -66,7 +72,13 @@ class SoakStats:
         }
 
 
-def record_sample(stats: SoakStats, payload: dict[str, Any]) -> None:
+def record_sample(
+    stats: SoakStats,
+    payload: dict[str, Any],
+    *,
+    observed_monotonic: float | None = None,
+) -> None:
+    observed = time.monotonic() if observed_monotonic is None else observed_monotonic
     hashes = dict(payload.get("metadataHashes") or {})
     if stats.metadata_hashes and hashes != stats.metadata_hashes:
         raise GateFailure("metadata hash changed during soak")
@@ -77,10 +89,25 @@ def record_sample(stats: SoakStats, payload: dict[str, Any]) -> None:
     stats.account_state_hash = account_hash
     stats.generations.add(int(payload.get("generation") or 0))
     reconciliation_generation = int(payload.get("reconciliationGeneration") or 0)
-    if stats.reconciliation_generations and reconciliation_generation <= max(
-        stats.reconciliation_generations
-    ):
-        raise GateFailure("reconciliation generation did not advance")
+    previous_generation = stats.last_reconciliation_generation
+    if previous_generation is None or reconciliation_generation > previous_generation:
+        stats.last_reconciliation_advanced_monotonic = observed
+    else:
+        if reconciliation_generation < previous_generation:
+            raise GateFailure("reconciliation generation regressed")
+        advanced_at = stats.last_reconciliation_advanced_monotonic
+        if advanced_at is None:
+            advanced_at = observed
+            stats.last_reconciliation_advanced_monotonic = observed
+        stall_seconds = max(0.0, observed - advanced_at)
+        stats.max_reconciliation_stall_seconds = max(
+            stats.max_reconciliation_stall_seconds, stall_seconds
+        )
+        if stall_seconds > 180:
+            raise GateFailure(
+                "reconciliation generation did not advance within 180 seconds"
+            )
+    stats.last_reconciliation_generation = reconciliation_generation
     stats.reconciliation_generations.add(reconciliation_generation)
     stats.funding_ledger_ids.update(payload.get("fundingLedgerIds") or [])
     stats.funding_boundary_times.update(payload.get("fundingBoundaryTimes") or [])

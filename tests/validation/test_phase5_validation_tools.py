@@ -308,7 +308,7 @@ def test_log_and_stream_auditors_detect_target_or_secret_drift() -> None:
         )
 
 
-def test_soak_sample_requires_stable_state_and_advancing_reconciliation() -> None:
+def test_soak_sample_allows_sampling_race_but_blocks_180_second_reconciliation_stall() -> None:
     stats = SoakStats()
     base = {
         "metadataHashes": {"a": "hash"},
@@ -318,10 +318,35 @@ def test_soak_sample_requires_stable_state_and_advancing_reconciliation() -> Non
         "fundingLedgerIds": ["bill-1"],
         "fundingBoundaryTimes": ["2026-08-15T16:00:00Z"],
     }
-    record_sample(stats, base)
-    record_sample(stats, {**base, "reconciliationGeneration": 2})
-    with pytest.raises(GateFailure, match="did not advance"):
-        record_sample(stats, {**base, "reconciliationGeneration": 2})
+    record_sample(stats, base, observed_monotonic=0)
+    record_sample(stats, {**base, "reconciliationGeneration": 2}, observed_monotonic=60)
+    record_sample(stats, {**base, "reconciliationGeneration": 2}, observed_monotonic=120)
+    record_sample(stats, {**base, "reconciliationGeneration": 2}, observed_monotonic=240)
+    with pytest.raises(GateFailure, match="within 180 seconds"):
+        record_sample(
+            stats,
+            {**base, "reconciliationGeneration": 2},
+            observed_monotonic=241,
+        )
+
+
+def test_soak_sample_rejects_reconciliation_generation_regression() -> None:
+    stats = SoakStats()
+    base = {
+        "metadataHashes": {"a": "hash"},
+        "accountStateHash": "state",
+        "generation": 1,
+        "reconciliationGeneration": 2,
+        "fundingLedgerIds": [],
+        "fundingBoundaryTimes": [],
+    }
+    record_sample(stats, base, observed_monotonic=0)
+    with pytest.raises(GateFailure, match="regressed"):
+        record_sample(
+            stats,
+            {**base, "reconciliationGeneration": 1},
+            observed_monotonic=1,
+        )
 
 
 def test_account_policy_gate_requires_flat_account_and_exact_policy() -> None:
