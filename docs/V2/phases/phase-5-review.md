@@ -4,7 +4,7 @@
 
 ```yaml
 phase: 5
-status: GATE_F_FLAT_SOAK_RUNNING_FUNDING_CANARY_APPROVAL_PENDING
+status: GATE_F_RUNTIME_LICENSE_REVALIDATION_REQUIRED
 decision: APPROVED
 implementationReview: PENDING
 reviewer: workspace-user
@@ -57,12 +57,19 @@ runtimeMutationsPerformed: true
 onlineValidationStartedAtUtc: 2026-08-16T00:38:00Z
 onlineValidationStoppedAtUtc: 2026-08-16T10:30:22Z
 onlineValidationDecision: GATE_E_PASS_WITH_FAIL_CLOSED_RECOVERY
-onlineValidationStopReason: Gate E passed after acctLv=2 readback; Gate F flat 72-hour soak started with zero mutation. Funding-position canary still requires its independent approval and online fault drills remain pending.
+onlineValidationStopReason: Gate E passed after acctLv=2 readback; all Gate F soak attempts are invalidated/not counted. The final runtime is currently stopped by the licensed-service watchdog because the bound Cloud membership is expired_hard. Funding-position canary still requires its independent approval and online fault drills remain pending.
 postGateEHardeningCompletedAtUtc: 2026-08-16T10:19:31Z
 postGateEHardeningCommits:
   main: 2b564215e268a0a264c15e2aa6c45ef0876e9a85
   adapters: 9db6058
   frontend: 78b5f3f591d27038e4a5ea7ff7cebdaa0c107220
+gateFHardeningCommits:
+  main: [27edfa01, 4ddbd04c, 06a3dfe8]
+  adapters: [3499661, af6d440, 71601bc]
+multiAccountUiCommits:
+  main: [c876f076, 34b34ab5]
+  adapters: b1eae09
+  frontend: [ab4b2f4, cef692b]
 ```
 
 在本文件完整记录 `decision: APPROVED`、reviewer、UTC 时间、批准 commit/hash 和限制条件前：
@@ -149,6 +156,9 @@ offlineValidation:
   frontendBrokerRuntimeTests: "PASS — brokerRuntimeApi, brokerRuntimeEvents, brokerRuntimeSlice, BrokerAdapterSelector"
   frontendChangedFilesLint: PASS
   frontendAccountSummaryComponentTest: PASS
+  frontendMultiAccountPanelTest: PASS
+  frontendProductionBuild: PASS
+  adapterMultiAccountCapabilityContract: "PASS — 50 tests"
 hardeningValidation:
   unifiedAdapterLifecycleAndContracts: "PASS — Spot/unified entrypoint 48 + internal Perpetual context 20 tests"
   cryptoRunnerRiskAndMarketDataTargeted: "PASS — included in the 84-test Phase 5 suite"
@@ -163,7 +173,7 @@ knownValidationLimits:
   - "两个 MES 时间相关测试在周六运行时因市场关闭而失败；与 Phase 5 文件无交集。"
   - "本地 Redis/MariaDB 容器未向宿主机发布端口，因此未执行需要宿主机直连的数据库集成用例；未为测试擅自变更部署。"
   - "当前环境未安装 ruff；已用 compileall、diff check、pytest 和变更文件 eslint 覆盖离线检查。"
-onlineValidation: "Gate C/D/E PASS; Gate A/B continuity FAIL with approved non-order waiver; schema PASS; Gate F pending"
+onlineValidation: "Gate C/D/E PASS; Gate A/B continuity FAIL with approved non-order waiver; schema PASS; Gate F pending runtime license revalidation"
 schemaApplied: true
 deploymentPerformed: true
 brokerConnectionPerformed: true
@@ -351,33 +361,58 @@ paperCanaryGate:
   evidence: logs/phase5/phase5-gate-e-20260816T1030Z/summary.json
 fundingBoundaryGate: null
 seventyTwoHourSoak:
-  decision: RUNNING
-  runId: phase5-gate-f-flat-soak-20260816T1242Z
-  startedAtUtc: 2026-08-16T12:41:56.011543Z
+  decision: PENDING_RUNTIME_LICENSE_REVALIDATION
+  runId: null
+  startedAtUtc: null
   durationSecondsRequired: 259200
   minimumFundingBoundariesRequired: 6
   mutationExpected: false
   positionMode: FLAT
-  firstSample: PASS
-  evidence: logs/phase5/phase5-gate-f-flat-soak-20260816T1242Z/evidence.jsonl
+  outageThresholdSeconds: 120
+  reconciliationStallThresholdSeconds: 180
+  invalidatedRuns:
+    - runId: phase5-gate-f-flat-soak-20260816T1242Z
+      decision: INVALIDATED_NOT_COUNTED
+      reason: validator sampled during an in-progress bounded reconciliation
+      evidence: logs/phase5/phase5-gate-f-flat-soak-20260816T1242Z/evidence.jsonl
+    - runId: phase5-gate-f-flat-soak-20260816T1249Z
+      decision: INVALIDATED_NOT_COUNTED
+      reason: pre-hardening runtime entered blocked state
+      evidence: logs/phase5/phase5-gate-f-flat-soak-20260816T1249Z/evidence.jsonl
+    - runId: phase5-gate-f-flat-soak-20260816T1329Z
+      decision: INVALIDATED_NOT_COUNTED
+      startedAtUtc: 2026-08-16T13:31:08Z
+      lastSampleAtUtc: 2026-08-16T13:50:08Z
+      reason: recorder and temporary Runner execution sessions exited 137; subsequent persistent Runner was explicitly stopped by service-watchdog as unlicensed
+      evidence: logs/phase5/phase5-gate-f-flat-soak-20260816T1329Z/evidence.jsonl
+  runtimeLicenseBlock:
+    observedAtUtc: 2026-08-16T14:39:48Z
+    licenseState: expired_hard
+    onboardingReason: membership_expired
+    watchdogEvidence: "stopped unlicensed container for service=broker-runner at 2026-08-16T14:38:06Z and 2026-08-16T14:39:08Z"
+    resolution: renew or link an active Cloud membership, then revalidate through the supported license flow
 faultDrills:
   decision: PENDING_ONLINE_EXECUTION
   latestOfflineRegression: "PASS — 21 Phase 5 risk/validation/Runner/Market Data/Orders/Sim tests"
 secretScan: "PASS for Gate A bounded window"
 reconciliationResult: "Gate E final target reconciliation: open orders=0, fills=2, non-flat positions=0, position risk=0, margin used=0"
-finalDecision: GATE_F_FLAT_SOAK_RUNNING_FUNDING_CANARY_APPROVAL_PENDING
+finalDecision: GATE_F_RUNTIME_LICENSE_REVALIDATION_REQUIRED
 ```
 
 运行期硬化修复包含：按 broker 实际小数合约步长量化、外部浮点边界 Decimal 规范化、OKX index instrument 映射、毫秒字符串时间戳解析、有界只读恢复、市场发现范围收窄，以及统一 Adapter 内部 Perpetual stream failure 诊断暴露。Spot 与 Perpetual 仍由同一个 `ccxt_crypto` Adapter/Runner 提供，最终诊断同时包含 `CRYPTO_SPOT` 和 `CRYPTO_PERPETUAL` 两个内部 context。
 
 Gate A 失败后连接自动恢复；用户批准继续非订单验证后，Gate B 正式窗口也因连续 reconciliation timeout 而 FAIL，但随后 90 秒上限的单次私有 readback 成功，仍为空仓、零订单/成交、零 funding ledger；该快照不替代四小时 PASS。Gate D 离线认证 PASS。Gate E 的 schema gate 已完成备份、additive migration、约束验证和 Orders watchdog 重启。
 
-后续硬化修复消除了 Runner 500、重复 WebSocket teardown、未回收 Future、Spot clock-skew 误判和 funding silent-stream 重置，并保持同一 `ccxt_crypto` Adapter 内部连接隔离。前端资产选择与订单提交现以 `CRYPTO_SPOT` / `CRYPTO_PERPETUAL` 明确区分，显示 `现货` / `永续`，不拆分 adapter。
+后续硬化修复消除了 Runner 500、重复 WebSocket teardown、未回收 Future、Spot clock-skew 误判和 funding silent-stream 重置，并保持同一 `ccxt_crypto` Adapter 内部连接隔离。Gate F 期间继续发现并修复三类内部放大源：每 60 秒重复执行全量 policy/metadata readback、首次 Perpetual reconciliation 失败后不恢复、以及 balance/position WebSocket burst 对每个事件都触发 REST reconciliation。当前实现把全量验证降到 900 秒、轻量 reconciliation 保持 60 秒，为 Perpetual 增加单飞指数退避启动恢复，并把 WebSocket reconciliation 合并为每个间隔最多一次 provider fanout。
+
+前端资产选择与订单提交现以 `CRYPTO_SPOT` / `CRYPTO_PERPETUAL` 明确区分，显示 `现货` / `永续`，不拆分 adapter。账户概览改为显式 Spot/Perpetual 标签，账户选择单向联动持仓账户；持仓面板可独立浏览 Spot/Perpetual，避免反向切换账户上下文。订单卡片、订单详情、策略面板及策略详情中的 Crypto 资产名均追加 Spot/Perpetual 后缀。标签仅在 adapter manifest 显式声明 `multi_account`、同时支持两个 Crypto asset class、并且实际发现至少两个账户时显示；单账户 adapter 保持原 UI。
 
 用户在 OKX Demo Trading 完成账户模式切换后，Gate C 回读确认 `acctLv=2`、`posMode=net_mode`，BTC/ETH 均为 isolated 2x，Spot 与 Perpetual 两个内部 context 同时 `trading_ready`。Gate E 的零成交路径由 OMS order 24 提交并撤销，broker 成交量为 0；最小往返由 OMS order 25 以 0.01 张买入，随后以同一 Demo adapter 的原生 fail-closed recovery 路径提交唯一一笔 reduce-only 卖出。恢复后的统一 reconciliation 同时识别两笔成交，最终原生挂单 0、非平仓位 0、position risk 0、margin used 0。
 
 Gate E 首次新订单还暴露了一个确定性 freshness 缺陷：funding 的刷新周期与 60 秒风控有效期相同，刷新请求在途时必然形成 `stale_funding` 窗口。Adapter commit `112557f` 把 funding 刷新缩短为 20 秒，保留原 60 秒 fail-closed 风控，相关适配器测试 32 项通过。最终日志审计无 HTTP 500、Traceback 或 secret 泄漏；适配器尚未 ready 的启动窗口出现 4 个预期 503。其后 OKX 上游请求继续多次超时，Perpetual context 按设计进入 `blocked`，一次 reconciliation 返回 503，Spot context 保持 `trading_ready`，账户仍为空仓、零挂单。
 
-Gate E 已通过，Gate A/B 的 continuity FAIL 仍按原证据保留。Phase 5 Gate F 的 flat 72 小时 soak 已启动，但 funding-position canary 尚未获得独立订单批准，在线故障演练也尚未执行。因此 Phase 5 当前状态为 `GATE_F_FLAT_SOAK_RUNNING_FUNDING_CANARY_APPROVAL_PENDING`，不得标记为 `VALIDATED/COMPLETED`。
+Gate E 已通过，Gate A/B 的 continuity FAIL 仍按原证据保留。三次 Phase 5 Gate F flat soak 尝试均已标记为 `INVALIDATED_NOT_COUNTED`：前两次分别暴露 validator/reconciliation 采样竞争和 pre-hardening blocked runtime；第三次在 13:50Z 后不再产出样本，临时执行会话以 137 退出。改用 Compose 持久容器重新部署最终版本后，Runner manifest 已在线确认包含 `multi_account`，但受支持的 license 状态接口返回 `expired_hard` / `membership_expired`，service-watchdog 在 14:38Z 和 14:39Z 两次明确停止 unlicensed Broker Runner。不得绕过该控制，需续费或绑定有效 Cloud membership 并通过支持的 revalidation 流程后，从零开始新的正式 72 小时窗口。
 
-Gate F 前置稳定性修复 `9db6058` 处理了 OKX 时钟在允许 skew 内略快于 Runner 时，偶发破坏 `eventTime <= availableAt` 并被下游错误表现为 `index_market_data: HTTPException` 的问题。部署后 Perpetual 恢复 `trading_ready`，首个正式 flat soak 样本 freshness、metadata、reconciliation 与空仓状态均通过。`phase5-gate-f-flat-soak-20260816T1242Z` 已于 `2026-08-16T12:41:56Z` 启动，要求连续 72 小时、至少 6 个实际 funding boundary、零订单 mutation。
+funding-position canary 尚未获得独立订单批准，在线故障演练也尚未执行。因此 Phase 5 当前状态为 `GATE_F_RUNTIME_LICENSE_REVALIDATION_REQUIRED`，不得标记为 `VALIDATED/COMPLETED`。
+
+Gate F 前置稳定性修复 `9db6058` 处理了 OKX 时钟在允许 skew 内略快于 Runner 时，偶发破坏 `eventTime <= availableAt` 并被下游错误表现为 `index_market_data: HTTPException` 的问题。第三次无效窗口中的成功样本持续保持账户 hash、metadata hash、空仓、零 position risk 和零 funding ledger；其中四个非连续 `stale mark data` 样本之间均有成功样本，未超过 120 秒连续 outage 门槛，但会话中止使整个窗口不具备连续性，不能沿用其时长或 funding boundary 计数。
