@@ -4,7 +4,7 @@
 
 ```yaml
 phase: 5
-status: GATE_F_RUNTIME_LICENSE_REVALIDATION_REQUIRED
+status: GATE_F_RUNNING
 decision: APPROVED
 implementationReview: PENDING
 reviewer: workspace-user
@@ -58,7 +58,7 @@ onlineValidationStartedAtUtc: 2026-08-16T00:38:00Z
 onlineValidationStoppedAtUtc: null
 onlineValidationResumedAtUtc: 2026-08-16T15:27:28Z
 onlineValidationDecision: GATE_F_RUNNING
-onlineValidationStopReason: Gate E passed after acctLv=2 readback; the first five Gate F soak attempts remain invalidated/not counted. Cloud membership revalidation restored the supported runtime lease, both Spot and Perpetual contexts recovered to trading_ready, and a new formal Gate F soak is running. Funding-position canary still requires its independent approval and online fault drills remain pending.
+onlineValidationStopReason: Gate E passed after acctLv=2 readback; the first six Gate F soak attempts remain invalidated/not counted. A websocket reconnect hot loop that caused the sixth run's Runner 503 was fixed and deployed, both Spot and Perpetual contexts recovered to trading_ready, and a new formal Gate F soak is running from zero. Funding-position canary still requires its independent approval and online fault drills remain pending.
 postGateEHardeningCompletedAtUtc: 2026-08-16T10:19:31Z
 postGateEHardeningCommits:
   main: 2b564215e268a0a264c15e2aa6c45ef0876e9a85
@@ -66,13 +66,14 @@ postGateEHardeningCommits:
   frontend: 78b5f3f591d27038e4a5ea7ff7cebdaa0c107220
 gateFHardeningCommits:
   main: [27edfa01, 4ddbd04c, 06a3dfe8]
-  adapters: [3499661, af6d440, 71601bc]
+  adapters: [3499661, af6d440, 71601bc, 8a8a365]
 multiAccountUiCommits:
   main: [c876f076, 34b34ab5, a14076f9, 05435134, 844fe959, e6adc125]
   adapters: b1eae09
   frontend: [ab4b2f4, cef692b, 0dc6ea7, df96392]
 flatPositionNormalizationCommit:
   adapters: 592c4e2
+frontendRegressionCommit: 01da851
 ```
 
 在本文件完整记录 `decision: APPROVED`、reviewer、UTC 时间、批准 commit/hash 和限制条件前：
@@ -161,16 +162,16 @@ offlineValidation:
   frontendAccountSummaryComponentTest: PASS
   frontendMultiAccountPanelTest: PASS
   frontendProductionBuild: PASS
+  frontendFullTestRunner: "PASS — 72 compiled test files"
+  frontendLint: PASS
   adapterMultiAccountCapabilityContract: "PASS — 50 tests"
 hardeningValidation:
-  unifiedAdapterLifecycleAndContracts: "PASS — Spot/unified entrypoint 48 + internal Perpetual context 20 tests"
+  unifiedAdapterLifecycleAndContracts: "PASS — Spot/unified entrypoint 51 + internal Perpetual context 38 tests"
   cryptoRunnerRiskAndMarketDataTargeted: "PASS — included in the 84-test Phase 5 suite"
   brokerRunnerOrdersMarketRiskValidationRegression: "559 passed, 7 environment/unrelated failures; both socket-sandbox failures passed when rerun with local socket permission"
   pythonCompileAll: PASS
   diffCheck: PASS
 knownValidationLimits:
-  - "完整 frontend test runner 被仓库缺失 tests/test-environment.mjs 阻断；相关变更测试已单独通过。"
-  - "完整 frontend lint 仍有 src/store/thunks/strategies.ts 的 6 个既有 unused-variable 错误；本次变更文件 lint 通过。"
   - "tests/broker_runner/test_projectx_topstep_adapter.py::test_dry_run_halts_after_realtime_equity_reaches_mll 单独复跑仍失败：期望 ruleId=account.maximum_loss_limit，实际为 equity_floor.trailing_eod_balance；该文件及逻辑未被 Phase 5 变更修改。"
   - "两个 ProjectX 收集失败来自 Python 3.13 环境中的 trio 构造兼容问题；与 Phase 5 文件无交集。"
   - "两个 MES 时间相关测试在周六运行时因市场关闭而失败；与 Phase 5 文件无交集。"
@@ -365,8 +366,8 @@ paperCanaryGate:
 fundingBoundaryGate: null
 seventyTwoHourSoak:
   decision: RUNNING
-  runId: phase5-gate-f-flat-soak-20260816T1628Z
-  startedAtUtc: 2026-08-16T16:31:42Z
+  runId: phase5-gate-f-flat-soak-20260816T1844Z
+  startedAtUtc: 2026-08-16T18:45:09Z
   durationSecondsRequired: 259200
   minimumFundingBoundariesRequired: 6
   mutationExpected: false
@@ -374,9 +375,9 @@ seventyTwoHourSoak:
   outageThresholdSeconds: 120
   reconciliationStallThresholdSeconds: 180
   latestCheckpoint:
-    observedAtUtc: 2026-08-16T16:31:42Z
+    observedAtUtc: 2026-08-16T18:46:09Z
     actualFundingBoundariesCrossed: 0
-    successfulSamples: 1
+    successfulSamples: 2
     failedSamples: 0
     maximumConsecutiveFailedSamples: 0
     maximumConsecutiveOutageSeconds: 0
@@ -385,6 +386,7 @@ seventyTwoHourSoak:
     fundingScheduleAdvancedToUtc: 2026-08-17T00:00:00Z
     nonFlatPositions: 0
     fundingLedgerEntries: 0
+    reconciliationGeneration: 6
     decision: PASS_CONTINUE
   invalidatedRuns:
     - runId: phase5-gate-f-flat-soak-20260816T1242Z
@@ -417,6 +419,13 @@ seventyTwoHourSoak:
       actualFundingBoundariesCrossed: 1
       reason: OKX alternated between an omitted closed position and an equivalent zero-contract position row; the raw reconciliation hash treated those two flat representations as drift and correctly terminated the recorder after three failed samples. Adapter commit 592c4e2 now canonicalizes both representations to an empty position set.
       evidence: logs/phase5/phase5-gate-f-flat-soak-20260816T1526Z/summary.json
+    - runId: phase5-gate-f-flat-soak-20260816T1628Z
+      decision: INVALIDATED_NOT_COUNTED
+      startedAtUtc: 2026-08-16T16:31:42Z
+      lastSampleAtUtc: 2026-08-16T18:02:43Z
+      successfulSamples: 91
+      reason: A remote websocket close exposed zero-delay reconnect loops in both unified adapter contexts. The loops emitted more than 90,000 retry records in about 75 seconds, starved Perpetual REST reconciliation into HTTP 503, and the recorder process did not survive. Adapter commit 8a8a365 applies bounded 1/2/4/.../30-second reconnect backoff to Spot and Perpetual streams; the Runner was rebuilt before the next run.
+      evidence: logs/phase5/phase5-gate-f-flat-soak-20260816T1628Z/evidence.jsonl
   runtimeLicenseBlock:
     observedAtUtc: 2026-08-16T14:39:48Z
     licenseState: expired_hard
@@ -425,7 +434,7 @@ seventyTwoHourSoak:
     resolution: renew or link an active Cloud membership, then revalidate through the supported license flow
     resolvedAtUtc: 2026-08-16T14:45:00Z
     resolvedState: active
-  activeRunEvidence: logs/phase5/phase5-gate-f-flat-soak-20260816T1628Z/evidence.jsonl
+  activeRunEvidence: logs/phase5/phase5-gate-f-flat-soak-20260816T1844Z/evidence.jsonl
 faultDrills:
   decision: PENDING_ONLINE_EXECUTION
   latestOfflineRegression: "PASS — 21 Phase 5 risk/validation/Runner/Market Data/Orders/Sim tests"
@@ -446,7 +455,7 @@ Gate A 失败后连接自动恢复；用户批准继续非订单验证后，Gate
 
 Gate E 首次新订单还暴露了一个确定性 freshness 缺陷：funding 的刷新周期与 60 秒风控有效期相同，刷新请求在途时必然形成 `stale_funding` 窗口。Adapter commit `112557f` 把 funding 刷新缩短为 20 秒，保留原 60 秒 fail-closed 风控，相关适配器测试 32 项通过。最终日志审计无 HTTP 500、Traceback 或 secret 泄漏；适配器尚未 ready 的启动窗口出现 4 个预期 503。其后 OKX 上游请求继续多次超时，Perpetual context 按设计进入 `blocked`，一次 reconciliation 返回 503，Spot context 保持 `trading_ready`，账户仍为空仓、零挂单。
 
-Gate E 已通过，Gate A/B 的 continuity FAIL 仍按原证据保留。前五次 Phase 5 Gate F flat soak 尝试均已标记为 `INVALIDATED_NOT_COUNTED`。`phase5-gate-f-flat-soak-20260816T1526Z` 跨过一个实际 funding boundary 后，OKX 在“省略已关闭持仓”与“返回零合约持仓行”之间切换；两者都代表空仓，但原始 reconciliation hash 将其判作漂移并在连续三次失败后正确终止。Adapter commit `592c4e2` 在统一 adapter 内规范化零合约持仓，37 项 Perpetual adapter 测试通过。Spot/Perpetual 两个 context 重新恢复 `trading_ready`、policy readback matches、reconciliation ready，且跨 reconciliation generation 的账户 hash 稳定后，新的正式 72 小时窗口 `phase5-gate-f-flat-soak-20260816T1628Z` 已从 2026-08-16T16:31:42Z 零起点启动，所有旧窗口时长与 funding boundary 均不沿用。
+Gate E 已通过，Gate A/B 的 continuity FAIL 仍按原证据保留。前六次 Phase 5 Gate F flat soak 尝试均已标记为 `INVALIDATED_NOT_COUNTED`。`phase5-gate-f-flat-soak-20260816T1526Z` 跨过一个实际 funding boundary 后，OKX 在“省略已关闭持仓”与“返回零合约持仓行”之间切换；Adapter commit `592c4e2` 已在统一 adapter 内规范化两种空仓表示。第六次窗口在远端 WebSocket 关闭时暴露 Spot/Perpetual 监听循环的零延迟重连风暴，约 75 秒产生超过 90,000 条重试日志并使 Perpetual reconciliation 返回 503。Adapter commit `8a8a365` 为统一 adapter 内两个 context 的所有监听流增加 1/2/4/.../30 秒有上限指数退避，Perpetual 38 项与 Spot 51 项测试通过。Runner 重建后两个 context 均恢复 `trading_ready`，policy readback matches、reconciliation ready、空仓且账户 hash 稳定；新的正式 72 小时窗口 `phase5-gate-f-flat-soak-20260816T1844Z` 已从 2026-08-16T18:45:09Z 零起点启动，所有旧窗口时长与 funding boundary 均不沿用。
 
 funding-position canary 尚未获得独立订单批准，在线故障演练也尚未执行。因此 Phase 5 当前状态为 `GATE_F_RUNNING`，不得标记为 `VALIDATED/COMPLETED`。
 
