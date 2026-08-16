@@ -76,6 +76,13 @@ multiAccountUiCommits:
 flatPositionNormalizationCommit:
   adapters: 592c4e2
 frontendRegressionCommit: 01da851
+faultDrillContractHardening:
+  completedAtUtc: 2026-08-16T20:42:37Z
+  mainCommit: 2dac6dbf
+  schemaVersion: phase5-fault-drill-summary.v2
+  offlineValidation: PASS_64_TESTS
+  onlineExecution: PENDING_SEPARATE_APPROVAL
+  runtimeMutationPerformed: false
 ```
 
 在本文件完整记录 `decision: APPROVED`、reviewer、UTC 时间、批准 commit/hash 和限制条件前：
@@ -494,7 +501,10 @@ seventyTwoHourSoak:
   activeRunEvidence: logs/phase5/phase5-gate-f-flat-soak-20260816T1854Z/evidence.jsonl
 faultDrills:
   decision: PENDING_ONLINE_EXECUTION
-  latestOfflineRegression: "PASS — 35 Phase 5 Runner/Market Data/Orders/Risk/Simulation/validation tests"
+  evidenceContract: phase5-fault-drill-summary.v2
+  contractCommit: 2dac6dbf
+  latestOfflineRegression: "PASS — validation suite 64 tests; validator-specific suite 10 tests; Ruff and compileall PASS"
+  onlineMutationPerformedForDrills: false
 secretScan: "PASS for Gate A bounded window"
 reconciliationResult: "Gate E final target reconciliation: open orders=0, fills=2, non-flat positions=0, position risk=0, margin used=0"
 finalDecision: GATE_F_RUNNING
@@ -525,6 +535,14 @@ Gate E 首次新订单还暴露了一个确定性 freshness 缺陷：funding 的
 Gate E 已通过，Gate A/B 的 continuity FAIL 仍按原证据保留，批准的继续验证例外不把它们改写为 PASS。完成性审计因此在不重启 Runner、不产生任何 mutation 的前提下，于 `2026-08-16T20:15:32Z` 从零并行启动独立 Gate A REST 与 public-stream 四小时窗口；首八分钟内 REST 9 个样本、stream 8 个进度样本均无失败，六类 BTC/ETH mark/index/funding 对象完整，最大 gap 分别为 `1.027s` / `2.123s` / `21.825s`，严格低于 `5s` / `10s` / `60s`。只有两份 summary 均正式 PASS 后才启动独立 Gate B 四小时窗口。
 
 前七次 Phase 5 Gate F flat soak 尝试均已标记为 `INVALIDATED_NOT_COUNTED`。`phase5-gate-f-flat-soak-20260816T1526Z` 暴露两种等价空仓表示，Adapter commit `592c4e2` 已完成规范化。第六次窗口在远端 WebSocket 关闭时暴露 Spot/Perpetual 监听循环的零延迟重连风暴，约 75 秒产生超过 90,000 条重试日志并使 Perpetual reconciliation 返回 503；Adapter commit `8a8a365` 已增加 1/2/4/.../30 秒有上限指数退避。第七次窗口进一步证明 OKX mark/index WebSocket 是按变化推送，连接健康但价格不变时也可能越过 5 秒风控年龄；没有放宽门槛，Adapter commit `a80276c` 在缓存年龄达到 2 秒时按需执行 REST heartbeat，WebSocket 仍为主数据路径，Perpetual 39 项与 Spot 51 项测试通过。Runner 重建后两个 context 均恢复 `trading_ready`，policy readback matches、reconciliation ready、空仓且账户 hash 稳定；新的正式 72 小时窗口 `phase5-gate-f-flat-soak-20260816T1854Z` 已从 2026-08-16T18:55:06Z 零起点启动，所有旧窗口时长与 funding boundary 均不沿用。
+
+完成性审计发现旧版故障演练验证器与 runbook 的 12 项清单不一致：它漏验 funding
+duplicate/out-of-order/missing、liquidation missing/jump、Spot/Perpetual channel 注入和
+clock skew，也无法证明 REST UNKNOWN 后没有盲重试或 MariaDB 故障时没有调用 broker。Main
+commit `2dac6dbf` 将证据契约升级为 `phase5-fault-drill-summary.v2`，要求 12 个正式场景、全部分组
+子故障、故障前/中/后三段 fail-closed/reconciliation 证据及明确的零 mutation 证据；validation
+全目录 64 项、验证器定向 10 项、Ruff 与 compileall 均 PASS。该硬化只修改离线门禁，没有执行
+任何线上故障注入。
 
 funding-position canary 尚未获得独立订单批准，在线故障演练也尚未执行。因此 Phase 5 当前状态为 `GATE_F_RUNNING`，不得标记为 `VALIDATED/COMPLETED`。
 
