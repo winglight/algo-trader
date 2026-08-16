@@ -4,7 +4,7 @@
 
 ```yaml
 phase: 5
-status: ONLINE_VALIDATION_HOLD_GATE_A_FAILED
+status: ONLINE_VALIDATION_AWAITING_GATE_E_APPROVAL
 decision: APPROVED
 implementationReview: PENDING
 reviewer: workspace-user
@@ -27,6 +27,16 @@ exceptions:
       - Phase 4 FAIL evidence and review status remain unchanged.
       - The waiver does not count as a Phase 4 soak PASS.
       - Phase 5 must execute its own gates, failure drills, and 72-hour soak without inheriting this waiver.
+  - id: PHASE5_READ_ONLY_NETWORK_CONTINUITY_WAIVER
+    status: APPROVED
+    approvedBy: workspace-user
+    approvedAtUtc: 2026-08-16T01:52:04Z
+    approvalSource: explicit-user-instruction-continue-after-gate-a-failure-review
+    scope: Allow non-order Gate B readback and Gate D offline certification to continue after Gate A network continuity failure.
+    limits:
+      - Gate A and Gate B FAIL evidence and status remain unchanged.
+      - Point-in-time private readback does not count as a four-hour Gate B PASS.
+      - This waiver does not authorize schema changes, deployment binding, Demo order/cancel mutations, funding position canary, or soak.
 implementationCompletedAtUtc: 2026-08-15T13:19:16Z
 implementationCommits:
   main: 793c8fd4
@@ -45,9 +55,9 @@ offlineDevelopmentCommits:
   frontend: 91cb8c619d05223fee4e4f66a095dd89b3d8e2c4
 runtimeMutationsPerformed: true
 onlineValidationStartedAtUtc: 2026-08-16T00:38:00Z
-onlineValidationStoppedAtUtc: 2026-08-16T01:20:27.729860Z
-onlineValidationDecision: HOLD
-onlineValidationStopReason: Phase 5 Gate A public mark stream exceeded the 5-second liveness threshold.
+onlineValidationStoppedAtUtc: 2026-08-16T01:52:04Z
+onlineValidationDecision: AWAITING_GATE_E_MUTATION_APPROVAL
+onlineValidationStopReason: Gate A/B continuous windows failed on network liveness; safe read-only and offline stages are complete.
 ```
 
 在本文件完整记录 `decision: APPROVED`、reviewer、UTC 时间、批准 commit/hash 和限制条件前：
@@ -148,7 +158,7 @@ knownValidationLimits:
   - "两个 MES 时间相关测试在周六运行时因市场关闭而失败；与 Phase 5 文件无交集。"
   - "本地 Redis/MariaDB 容器未向宿主机发布端口，因此未执行需要宿主机直连的数据库集成用例；未为测试擅自变更部署。"
   - "当前环境未安装 ruff；已用 compileall、diff check、pytest 和变更文件 eslint 覆盖离线检查。"
-onlineValidation: "HOLD — Gate C PASS; Gate A FAIL; downstream gates were not run"
+onlineValidation: "Gate C PASS; Gate A/B continuity FAIL with approved non-order waiver; Gate D PASS; awaiting Gate E approval"
 schemaApplied: false
 deploymentPerformed: true
 brokerConnectionPerformed: true
@@ -192,7 +202,7 @@ exceptions:
 
 ```yaml
 implementationCommit: f800f8b9f20debbe99603ae946148b2888d264d2
-adapterImplementationCommit: e0325a5daa88892594d7034775e5bd3e2bea252e
+adapterImplementationCommit: 3ad76f2ba6b0b0d2bfeaa77b4fb086266aa4db8d
 sharedSdkImplementationCommit: 5e8500969d92d0ae449595c620a412401e03427e
 frontendImplementationCommit: 91cb8c619d05223fee4e4f66a095dd89b3d8e2c4
 runtimeImageDigest: sha256:d69463d377a7e25ac673369acd06f6f973a22b6837765c565f12a39804ac6485
@@ -223,7 +233,33 @@ publicReadOnlyGate:
     secretOrSignedMaterialMatches: 0
     targetDrift: 0
     evidence: logs/phase5/phase5-gate-a-log-audit-20260816T0117Z.json
-privateReadOnlyGate: NOT_RUN_GATE_A_REQUIRED
+privateReadOnlyGate:
+  decision: FAIL
+  runId: phase5-gate-b-20260816T0133Z
+  startedAtUtc: 2026-08-16T01:46:46.192748Z
+  completedAtUtc: 2026-08-16T01:49:16.270493Z
+  durationSeconds: 150.076
+  samples: 0
+  transientFailures: 3
+  maxConsecutiveFailures: 3
+  failure: "maximum continuous gate outage exceeded while reconciliation requests timed out"
+  evidence: logs/phase5/phase5-gate-b-20260816T0133Z/summary.json
+  logAudit:
+    decision: PASS
+    lines: 5
+    orderMutations: 0
+    secretOrSignedMaterialMatches: 0
+    targetDrift: 0
+    evidence: logs/phase5/phase5-gate-b-log-audit-20260816T0133Z.json
+  pointInTimeReadback:
+    decision: PASS_POINT_IN_TIME_ONLY
+    completedAtUtc: 2026-08-16T01:52:04Z
+    orderUpdates: 0
+    fills: 0
+    positions: 0
+    nonFlatPositionRiskRows: 0
+    fundingLedgerRows: 0
+    evidence: logs/phase5/phase5-gate-b-point-readback-20260816T0152Z/summary.json
 modeLeverageGate:
   decision: PASS
   completedAtUtc: 2026-08-16T00:39:51.013411Z
@@ -243,16 +279,32 @@ modeLeverageGate:
     openOrders: 0
     mutations: 0
     evidence: logs/phase5/phase5-gate-c-final-readback-20260816T0125Z/summary.json
-reduceOnlyCertification: null
-paperCanaryGate: null
+reduceOnlyCertification:
+  decision: PASS
+  completedAtUtc: 2026-08-16T01:49:10Z
+  adapterCommit: 3ad76f2ba6b0b0d2bfeaa77b4fb086266aa4db8d
+  scenarios: "long/short partial/full close; reject cross-zero/wrong-side; stale entry blocked; strict reduce-only allowed"
+  tests: "Perpetual adapter 25 passed; unified Spot 48 passed; main risk/routing/simulation 8 passed"
+  onlineOrderMutations: 0
+  evidence: logs/phase5/phase5-gate-d-offline-20260816T0149Z/summary.json
+paperCanaryGate:
+  decision: AWAITING_EXPLICIT_ORDER_MUTATION_APPROVAL
+  proposedInstrumentId: crypto-perpetual:BTC-USDT:USDT:OKX
+  proposedMaximumNotionalUsdt: "10"
+  minimumQuantityContractsDecimal: "0.01"
+  minimumNotionalAtSnapshotUsdt: "6.3021"
+  markPriceDecimal: "63021"
+  markAvailableAtUtc: 2026-08-16T01:55:30.123000Z
+  constraints: "one account, one deployment, one instrument, one open order; first zero-fill limit submit/cancel, then minimum round trip and reduce-only flat"
+  evidence: logs/phase5/phase5-gate-e-proposal-20260816T0155Z/summary.json
 fundingBoundaryGate: null
 seventyTwoHourSoak: null
 faultDrills: null
 secretScan: "PASS for Gate A bounded window"
 reconciliationResult: "ready after recovery; generation=2, reconciliationGeneration=33 at final readback"
-finalDecision: HOLD_GATE_A_FAILED
+finalDecision: PENDING_GATE_E_MUTATION_APPROVAL
 ```
 
 运行期硬化修复包含：按 broker 实际小数合约步长量化、外部浮点边界 Decimal 规范化、OKX index instrument 映射、毫秒字符串时间戳解析、有界只读恢复、市场发现范围收窄，以及统一 Adapter 内部 Perpetual stream failure 诊断暴露。Spot 与 Perpetual 仍由同一个 `ccxt_crypto` Adapter/Runner 提供，最终诊断同时包含 `CRYPTO_SPOT` 和 `CRYPTO_PERPETUAL` 两个内部 context。
 
-Gate A 失败后连接自动恢复；最终只读状态为 Demo sandbox、`live=false`、Perpetual `trading_ready`、reconciliation ready，账户 policy 仍为 ONE_WAY/ISOLATED/2x。历史 `lastStreamFailure` 保留为 `mark_market_data` / `BrokerConnectionError`（2026-08-16T01:18:08.435223Z）。按 runbook，Gate B、D、E、F、funding boundary、故障演练和 72 小时 soak 均保持未执行，Phase 5 不得标记为 `VALIDATED/COMPLETED`。
+Gate A 失败后连接自动恢复；最终只读状态为 Demo sandbox、`live=false`、Perpetual `trading_ready`、reconciliation ready，账户 policy 仍为 ONE_WAY/ISOLATED/2x。历史 `lastStreamFailure` 保留为 `mark_market_data` / `BrokerConnectionError`（2026-08-16T01:18:08.435223Z）。用户批准继续非订单验证后，Gate B 正式窗口也因连续 reconciliation timeout 而 FAIL，但随后 90 秒上限的单次私有 readback 成功，仍为空仓、零订单/成交、零 funding ledger；该快照不替代四小时 PASS。Gate D 离线认证 PASS。Gate E、F、funding boundary、在线故障演练和 72 小时 soak 未执行，Phase 5 不得标记为 `VALIDATED/COMPLETED`。
