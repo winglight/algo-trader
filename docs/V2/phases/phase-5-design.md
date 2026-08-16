@@ -131,7 +131,7 @@ Broker binding 使用统一 adapter identity + 独立 target identity：
 }
 ```
 
-`quantityDecimal` 对本阶段永续明确表示**合约张数**，不是 BTC/ETH base quantity；必须按 `contractMultiplier` 转为 base exposure。数量步长为 broker metadata 提供的整数 contract step。所有 notional、PnL、margin、fee 和 funding 计算都必须使用 Decimal：
+`quantityDecimal` 对本阶段永续明确表示**合约数量**，不是 BTC/ETH base quantity；必须按 `contractMultiplier` 转为 base exposure。数量步长和最小数量由 broker metadata 的 `lotSz`/`minSz` 决定，并允许交易所明确提供的小数 contract step（OKX 当前 BTC/ETH USDT swap 均为 `0.01`）。所有 notional、PnL、margin、fee 和 funding 计算都必须使用 Decimal：
 
 ```text
 baseExposure = signedContracts * contractMultiplier

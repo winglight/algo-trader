@@ -8,6 +8,7 @@ from io import StringIO
 import pytest
 
 from scripts.validation.phase4_read_only_gate import GateFailure
+from scripts.validation.phase5_account_policy_gate import _flat_baseline, _policy_row
 from scripts.validation.phase5_fault_drill import (
     REQUIRED_SCENARIOS,
     validate_fault_drills,
@@ -321,3 +322,24 @@ def test_soak_sample_requires_stable_state_and_advancing_reconciliation() -> Non
     record_sample(stats, {**base, "reconciliationGeneration": 2})
     with pytest.raises(GateFailure, match="did not advance"):
         record_sample(stats, {**base, "reconciliationGeneration": 2})
+
+
+def test_account_policy_gate_requires_flat_account_and_exact_policy() -> None:
+    assert _flat_baseline([{"contracts": "0"}], []) == {
+        "positionsObserved": 1,
+        "nonFlatPositions": 0,
+        "openOrders": 0,
+    }
+    with pytest.raises(GateFailure, match="flat"):
+        _flat_baseline([{"contracts": "0.01"}], [])
+    with pytest.raises(GateFailure, match="zero open"):
+        _flat_baseline([], [{"id": "safe-redacted-id"}])
+
+    assert _policy_row(
+        {"hedged": False},
+        {"marginMode": "isolated", "longLeverage": 2, "shortLeverage": 2},
+    )["matches"] is True
+    assert _policy_row(
+        {"hedged": False},
+        {"marginMode": "isolated", "longLeverage": 3, "shortLeverage": 3},
+    )["matches"] is False
