@@ -1077,7 +1077,19 @@ class RiskService:
     def service_health_metrics(self) -> Mapping[str, int]:
         """Expose aggregated counters used for monitoring the service health."""
 
-        return dict(self._subscription_metrics.snapshot())
+        metrics = dict(self._subscription_metrics.snapshot())
+        metrics.update(
+            {
+                "active_subscriptions": len(self._active_rule_subscriptions),
+                "position_subscription_targets": len(
+                    self._position_subscription_targets or ()
+                ),
+                "unsupported_subscriptions": len(
+                    self._unsupported_rule_subscriptions
+                ),
+            }
+        )
+        return metrics
 
     def _stats_for_symbol(self, symbol: str | None) -> ExitSymbolStats:
         key = self._normalize_symbol(symbol) or "UNKNOWN"
