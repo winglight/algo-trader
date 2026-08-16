@@ -378,9 +378,9 @@ seventyTwoHourSoak:
   outageThresholdSeconds: 120
   reconciliationStallThresholdSeconds: 180
   latestCheckpoint:
-    observedAtUtc: 2026-08-16T20:09:06Z
+    observedAtUtc: 2026-08-16T20:11:06Z
     actualFundingBoundariesCrossed: 0
-    successfulSamples: 75
+    successfulSamples: 77
     failedSamples: 0
     maximumConsecutiveFailedSamples: 0
     maximumConsecutiveOutageSeconds: 0
@@ -389,20 +389,20 @@ seventyTwoHourSoak:
     fundingScheduleAdvancedToUtc: 2026-08-17T00:00:00Z
     nonFlatPositions: 0
     fundingLedgerEntries: 0
-    reconciliationGeneration: 68
+    reconciliationGeneration: 70
     maximumMarkAgeSeconds: 4.039
     maximumIndexAgeSeconds: 4.234
     maximumFundingAgeSeconds: 43.037
     decision: PASS_CONTINUE
   checkpointLogAudit:
-    observedThroughUtc: 2026-08-16T20:09:00Z
+    observedThroughUtc: 2026-08-16T20:11:00Z
     decision: PASS
-    lines: 2045
+    lines: 2088
     exactSecretMatches: 0
     mutations: 0
     targetDrift: 0
     anomalyEvents: 0
-    evidence: logs/phase5/phase5-gate-f-flat-soak-20260816T1854Z/checkpoint-log-audit-20260816T2009Z.json
+    evidence: logs/phase5/phase5-gate-f-flat-soak-20260816T1854Z/checkpoint-log-audit-20260816T2011Z.json
   invalidatedRuns:
     - runId: phase5-gate-f-flat-soak-20260816T1242Z
       decision: INVALIDATED_NOT_COUNTED
