@@ -55,8 +55,9 @@ offlineDevelopmentCommits:
   frontend: 91cb8c619d05223fee4e4f66a095dd89b3d8e2c4
 runtimeMutationsPerformed: true
 onlineValidationStartedAtUtc: 2026-08-16T00:38:00Z
-onlineValidationStoppedAtUtc: 2026-08-16T10:30:22Z
-onlineValidationDecision: GATE_E_PASS_WITH_FAIL_CLOSED_RECOVERY
+onlineValidationStoppedAtUtc: null
+onlineValidationResumedAtUtc: 2026-08-16T15:27:28Z
+onlineValidationDecision: GATE_F_RUNNING
 onlineValidationStopReason: Gate E passed after acctLv=2 readback; the first four Gate F soak attempts remain invalidated/not counted. Cloud membership revalidation restored the supported runtime lease, both Spot and Perpetual contexts recovered to trading_ready, and a new formal Gate F soak is running. Funding-position canary still requires its independent approval and online fault drills remain pending.
 postGateEHardeningCompletedAtUtc: 2026-08-16T10:19:31Z
 postGateEHardeningCommits:
@@ -370,6 +371,19 @@ seventyTwoHourSoak:
   positionMode: FLAT
   outageThresholdSeconds: 120
   reconciliationStallThresholdSeconds: 180
+  latestCheckpoint:
+    observedAtUtc: 2026-08-16T16:04:29Z
+    firstActualFundingBoundaryCrossedAtUtc: 2026-08-16T16:00:00Z
+    successfulSamples: 32
+    failedSamples: 6
+    maximumConsecutiveFailedSamples: 2
+    maximumConsecutiveOutageSeconds: 120
+    accountStateHashStable: true
+    metadataHashesStable: true
+    fundingScheduleAdvancedToUtc: 2026-08-17T00:00:00Z
+    nonFlatPositions: 0
+    fundingLedgerEntries: 0
+    decision: PASS_CONTINUE
   invalidatedRuns:
     - runId: phase5-gate-f-flat-soak-20260816T1242Z
       decision: INVALIDATED_NOT_COUNTED
