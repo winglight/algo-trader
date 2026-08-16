@@ -11,6 +11,26 @@ from ati_shared_sdk.queue_manager.queue import TaskQueue
 from ati_shared_sdk.queue_manager.settings import QueueSettings
 
 
+def test_account_snapshot_does_not_merge_multiple_accounts() -> None:
+    snapshot = AccountSnapshot.from_summary(
+        [
+            AccountSummaryItem("okx-demo", "NetLiquidation", "70000", "USD"),
+            AccountSummaryItem("okx-demo", "TotalCashValue", "70000", "USD"),
+            AccountSummaryItem(
+                "okx-demo-perpetual",
+                "NetLiquidation",
+                "5000",
+                "USDT",
+            ),
+        ]
+    )
+
+    assert snapshot.account == "okx-demo"
+    assert snapshot.currency == "USD"
+    assert snapshot.metrics["NetLiquidation"] == 70000
+    assert snapshot.metrics["TotalCashValue"] == 70000
+
+
 class _SlowPnlClient:
     def __init__(self) -> None:
         self.seen_timeout: float | None = None
