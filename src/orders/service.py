@@ -1160,12 +1160,21 @@ class OrderExecutionService:
     ) -> None:
         if self._is_reduce_only_submission(submission):
             return
+        perpetual_fail_closed = (
+            submission is not None
+            and str(submission.sec_type or "").strip().upper()
+            == "CRYPTO_PERPETUAL"
+        )
         manager = getattr(self, "_redis_manager", None)
         if manager is None:
+            if perpetual_fail_closed:
+                raise OrderExecutionError("risk_global_state_unavailable")
             return
         try:
             client = await manager.get_client()  # type: ignore[attr-defined]
-        except Exception:
+        except Exception as exc:
+            if perpetual_fail_closed:
+                raise OrderExecutionError("risk_global_state_unavailable") from exc
             return
         try:
             adapter_id, _environment = await self._active_adapter_identity()
@@ -1179,7 +1188,9 @@ class OrderExecutionService:
             until_raw = await client.get(f"risk:global:halt:until:{scope}")
         except OrderExecutionError:
             raise
-        except Exception:
+        except Exception as exc:
+            if perpetual_fail_closed:
+                raise OrderExecutionError("risk_global_state_unavailable") from exc
             daily_raw = None
             until_raw = None
         daily_halt = self._decode_redis_text(daily_raw) == "1"

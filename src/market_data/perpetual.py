@@ -4,10 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
-from typing import Any
+import logging
+from typing import Any, NoReturn
+
+from pydantic import ValidationError
 
 from ati_shared_sdk.common.risk_domains import evaluate_risk_domain_data_gate
 from ati_shared_sdk.common.schemas import InstrumentRefV1, MarketDataObjectEnvelopeV1
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 class PerpetualMarketDataError(RuntimeError):
@@ -30,32 +36,61 @@ class PerpetualMarketDataCache:
         self._last_sequence: dict[tuple[str, str], int] = {}
         self._metadata_hashes: dict[str, str] = {}
 
+    @staticmethod
+    def _reject(
+        message: str,
+        row: Mapping[str, Any] | MarketDataObjectEnvelopeV1,
+    ) -> NoReturn:
+        if isinstance(row, MarketDataObjectEnvelopeV1):
+            instrument_id = row.instrument_id
+            target_id = row.market_data_target_id
+            object_type = row.object_type
+        else:
+            instrument_id = str(row.get("instrumentId") or "")
+            target_id = str(row.get("marketDataTargetId") or "")
+            object_type = str(row.get("objectType") or "")
+        LOGGER.warning(
+            "Rejected perpetual market-data event",
+            extra={
+                "event": "market_data.perpetual_event_rejected",
+                "alert": True,
+                "reason": message,
+                "instrument_id": instrument_id,
+                "market_data_target_id": target_id,
+                "object_type": object_type,
+            },
+        )
+        raise PerpetualMarketDataError(message)
+
     def ingest(self, rows: Iterable[Mapping[str, Any]]) -> int:
         accepted = 0
         for row in rows:
-            envelope = MarketDataObjectEnvelopeV1.model_validate(row)
+            try:
+                envelope = MarketDataObjectEnvelopeV1.model_validate(row)
+            except ValidationError:
+                self._reject("invalid perpetual market-data envelope", row)
             if envelope.market_data_target_id != self.TARGET_ID:
-                raise PerpetualMarketDataError("perpetual market-data target mismatch")
+                self._reject("perpetual market-data target mismatch", envelope)
             if envelope.instrument_id not in self.INSTRUMENT_IDS:
-                raise PerpetualMarketDataError("perpetual instrument is not allowlisted")
+                self._reject("perpetual instrument is not allowlisted", envelope)
             if envelope.object_type not in {"mark", "index", "funding"}:
-                raise PerpetualMarketDataError("unexpected perpetual market-data object")
+                self._reject("unexpected perpetual market-data object", envelope)
             if envelope.source != "OKX":
-                raise PerpetualMarketDataError("perpetual market-data source mismatch")
+                self._reject("perpetual market-data source mismatch", envelope)
             previous_hash = self._metadata_hashes.get(envelope.instrument_id)
             if previous_hash is not None and previous_hash != envelope.metadata_hash:
-                raise PerpetualMarketDataError(
-                    "perpetual market-data metadata hash changed"
+                self._reject(
+                    "perpetual market-data metadata hash changed", envelope
                 )
             self._metadata_hashes[envelope.instrument_id] = str(
                 envelope.metadata_hash
             )
             if envelope.sequence is None:
-                raise PerpetualMarketDataError("perpetual market-data sequence is required")
+                self._reject("perpetual market-data sequence is required", envelope)
             key = (envelope.instrument_id, envelope.object_type)
             previous = self._last_sequence.get(key)
             if previous is not None and envelope.sequence <= previous:
-                raise PerpetualMarketDataError("perpetual market-data sequence regressed")
+                self._reject("perpetual market-data sequence regressed", envelope)
             self._last_sequence[key] = envelope.sequence
             self._objects[key] = envelope
             accepted += 1
