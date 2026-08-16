@@ -1045,6 +1045,7 @@ def test_market_data_subscription_retries_after_rejection() -> None:
         service = AccountDataService(AccountServiceSettings(), ib_client_factory=None)
         helper = _RetryingMarketDataHelper()
         service.configure_market_data_helper(helper, owner_id="account-service")
+        service._market_data_subscription_open = lambda *_args, **_kwargs: (True, None)  # type: ignore[method-assign]
 
         position = PositionSnapshot(
             account="DU123456",
