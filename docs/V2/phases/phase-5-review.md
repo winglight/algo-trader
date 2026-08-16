@@ -57,7 +57,12 @@ runtimeMutationsPerformed: true
 onlineValidationStartedAtUtc: 2026-08-16T00:38:00Z
 onlineValidationStoppedAtUtc: 2026-08-16T06:41:55Z
 onlineValidationDecision: HOLD
-onlineValidationStopReason: Gate E OMS broker-risk preflight timed out before the Runner order endpoint; broker reconciliation remains flat with zero orders/fills.
+onlineValidationStopReason: Gate E reached OKX and was explicitly rejected with 51010 because the Demo account is still acctLv=1 (Spot mode); Runner now fails Perpetual closed while Spot remains available.
+postGateEHardeningCompletedAtUtc: 2026-08-16T09:25:17Z
+postGateEHardeningCommits:
+  main: 2b564215e268a0a264c15e2aa6c45ef0876e9a85
+  adapters: f48b7cbe10f58403e7ae19846aed00f7acc54b72
+  frontend: 78b5f3f591d27038e4a5ea7ff7cebdaa0c107220
 ```
 
 在本文件完整记录 `decision: APPROVED`、reviewer、UTC 时间、批准 commit/hash 和限制条件前：
@@ -315,22 +320,32 @@ paperCanaryGate:
     minimumRoundTrip: NOT_RUN
     reduceOnlyClose: NOT_RUN
     brokerMutations: 0
-    omsRejectedRecords: [18, 19]
-    failure: "broker-risk preflight timeout before Runner order endpoint"
+    omsRejectedRecords: [18, 19, 20, 21, 22]
+    failure: "OKX provider code 51010 / AccountNotEnabled: Demo account acctLv=1 (Spot mode) does not support isolated perpetual orders; first account-mode selection must be completed in OKX Demo web/app"
+    accountModeGate:
+      accountLevel: "1"
+      positionMode: net_mode
+      spotState: trading_ready
+      perpetualState: blocked
+      requiredExternalAction: "Switch OKX Demo account to Futures mode (acctLv=2), then rerun Gate C readback and Gate E"
     finalOpenOrders: 0
     finalFills: 0
     finalPositions: 0
     logAudit: PASS
-    evidence: logs/phase5/phase5-gate-e-20260816T0628Z/summary.json
+    evidence: logs/phase5/phase5-gate-e-account-mode-20260816T0925Z/summary.json
   evidence: logs/phase5/phase5-gate-e-proposal-20260816T0155Z/summary.json
 fundingBoundaryGate: null
 seventyTwoHourSoak: null
 faultDrills: null
 secretScan: "PASS for Gate A bounded window"
 reconciliationResult: "Gate E final target reconciliation: open orders=0, fills=0, positions=0, funding ledger=0"
-finalDecision: HOLD_GATE_E_RISK_PREFLIGHT_TIMEOUT
+finalDecision: HOLD_GATE_E_EXTERNAL_ACCOUNT_MODE
 ```
 
 运行期硬化修复包含：按 broker 实际小数合约步长量化、外部浮点边界 Decimal 规范化、OKX index instrument 映射、毫秒字符串时间戳解析、有界只读恢复、市场发现范围收窄，以及统一 Adapter 内部 Perpetual stream failure 诊断暴露。Spot 与 Perpetual 仍由同一个 `ccxt_crypto` Adapter/Runner 提供，最终诊断同时包含 `CRYPTO_SPOT` 和 `CRYPTO_PERPETUAL` 两个内部 context。
 
-Gate A 失败后连接自动恢复；最终只读状态为 Demo sandbox、`live=false`、Perpetual `trading_ready`、reconciliation ready，账户 policy 仍为 ONE_WAY/ISOLATED/2x。历史 `lastStreamFailure` 保留为 `mark_market_data` / `BrokerConnectionError`（2026-08-16T01:18:08.435223Z）。用户批准继续非订单验证后，Gate B 正式窗口也因连续 reconciliation timeout 而 FAIL，但随后 90 秒上限的单次私有 readback 成功，仍为空仓、零订单/成交、零 funding ledger；该快照不替代四小时 PASS。Gate D 离线认证 PASS。Gate E 的 schema gate 已完成备份、additive migration、约束验证和 Orders watchdog 重启。首次 OMS canary 暴露并修复了 inflight submit 与 15 秒 zombie monitor 的竞态；强制 broker reconciliation 证明未产生订单。第二次 OMS canary 仍因 broker-risk read timeout 在 Runner order endpoint 前 fail closed。两次只创建了本地 Rejected 审计记录，最终 broker open orders/fills/positions/funding ledger 均为 0。Gate E 保持 HOLD；Gate F、funding boundary、在线故障演练和 72 小时 soak 未执行，Phase 5 不得标记为 `VALIDATED/COMPLETED`。
+Gate A 失败后连接自动恢复；用户批准继续非订单验证后，Gate B 正式窗口也因连续 reconciliation timeout 而 FAIL，但随后 90 秒上限的单次私有 readback 成功，仍为空仓、零订单/成交、零 funding ledger；该快照不替代四小时 PASS。Gate D 离线认证 PASS。Gate E 的 schema gate 已完成备份、additive migration、约束验证和 Orders watchdog 重启。
+
+后续硬化修复消除了 Runner 500、重复 WebSocket teardown、未回收 Future、Spot clock-skew 误判和 funding silent-stream 重置，并保持同一 `ccxt_crypto` Adapter 内部连接隔离。前端资产选择与订单提交现以 `CRYPTO_SPOT` / `CRYPTO_PERPETUAL` 明确区分，显示 `现货` / `永续`，不拆分 adapter。
+
+Gate E 的 order 21/22 已到达 Runner；order 22 获得 OKX 明确拒绝 `51010 / AccountNotEnabled`。只读账户配置确认 `acctLv=1`（Spot mode）与 `posMode=net_mode`。根据 OKX 账户模式约束，首次切换必须在 Demo Trading 网页/App 完成，代码不能代替该外部账户操作。Runner 已新增 `acctLv` fail-closed Gate：统一 Adapter 与 Spot context 保持 `trading_ready`，Perpetual context 正确显示 `blocked`，不再把不可交易账户误报为 ready。order 21/22 均无 brokerOrderId，provider 明确拒绝且未发生 broker mutation。Gate E 保持 HOLD；切换到 Futures mode (`acctLv=2`) 后必须重新执行 Gate C 只读回读和完整 Gate E。Gate F、funding boundary、在线故障演练和 72 小时 soak 未执行，Phase 5 不得标记为 `VALIDATED/COMPLETED`。
