@@ -225,12 +225,13 @@ implementationCommit: f800f8b9f20debbe99603ae946148b2888d264d2
 adapterImplementationCommit: 3ad76f2ba6b0b0d2bfeaa77b4fb086266aa4db8d
 sharedSdkImplementationCommit: 5e8500969d92d0ae449595c620a412401e03427e
 frontendImplementationCommit: 91cb8c619d05223fee4e4f66a095dd89b3d8e2c4
-runtimeImageDigest: sha256:d69463d377a7e25ac673369acd06f6f973a22b6837765c565f12a39804ac6485
-runtimeImageManifestSha256: sha256:138e033c0ce4657e276f2e5c8cbf249d9cce483c5fe4ef8b0f0393c65ecd0aee
+runtimeImageDigest: sha256:be8c2a8e47fa9f41e63a5cff432a8afa1fa72af41f31484601dcf039c36ddcdc
+runtimeImageManifestSha256: sha256:be8c2a8e47fa9f41e63a5cff432a8afa1fa72af41f31484601dcf039c36ddcdc
+runtimeStartedAtUtc: 2026-08-16T18:53:33.953848Z
 ccxtVersion: 4.5.56
 ccxtWheelSha256: null
-adapterWheelSha256: 8d1730e31512117ea4c03c1e17943326bf62e124f0357b2315b084b6edd240f5
-perpetualInternalWheelSha256: adf704366ee59df39f9a2c87f960d4370c130d79fd7d2bd99f208dc7c593685d
+adapterWheelSha256: 460753cb75dd1c4c3601447b523cba81ad772c0775886f2ac52363dd18d25853
+perpetualInternalWheelSha256: b188d1a3d86730c7ccfa54fa409a2b27a6eaae32c6b872cb1d656985fdc9c1c2
 offlineTests: PASS
 legacyRegression: PARTIAL_ENVIRONMENT_LIMITED
 publicReadOnlyGate:
@@ -375,9 +376,9 @@ seventyTwoHourSoak:
   outageThresholdSeconds: 120
   reconciliationStallThresholdSeconds: 180
   latestCheckpoint:
-    observedAtUtc: 2026-08-16T18:58:06Z
+    observedAtUtc: 2026-08-16T19:03:06Z
     actualFundingBoundariesCrossed: 0
-    successfulSamples: 4
+    successfulSamples: 9
     failedSamples: 0
     maximumConsecutiveFailedSamples: 0
     maximumConsecutiveOutageSeconds: 0
@@ -386,8 +387,17 @@ seventyTwoHourSoak:
     fundingScheduleAdvancedToUtc: 2026-08-17T00:00:00Z
     nonFlatPositions: 0
     fundingLedgerEntries: 0
-    reconciliationGeneration: 4
+    reconciliationGeneration: 9
     decision: PASS_CONTINUE
+  checkpointLogAudit:
+    observedThroughUtc: 2026-08-16T19:03:00Z
+    decision: PASS
+    lines: 285
+    exactSecretMatches: 0
+    mutations: 0
+    targetDrift: 0
+    anomalyEvents: 0
+    evidence: logs/phase5/phase5-gate-f-flat-soak-20260816T1854Z/checkpoint-log-audit-20260816T1903Z.json
   invalidatedRuns:
     - runId: phase5-gate-f-flat-soak-20260816T1242Z
       decision: INVALIDATED_NOT_COUNTED
@@ -445,7 +455,7 @@ seventyTwoHourSoak:
   activeRunEvidence: logs/phase5/phase5-gate-f-flat-soak-20260816T1854Z/evidence.jsonl
 faultDrills:
   decision: PENDING_ONLINE_EXECUTION
-  latestOfflineRegression: "PASS — 21 Phase 5 risk/validation/Runner/Market Data/Orders/Sim tests"
+  latestOfflineRegression: "PASS — 35 Phase 5 Runner/Market Data/Orders/Risk/Simulation/validation tests"
 secretScan: "PASS for Gate A bounded window"
 reconciliationResult: "Gate E final target reconciliation: open orders=0, fills=2, non-flat positions=0, position risk=0, margin used=0"
 finalDecision: GATE_F_RUNNING
