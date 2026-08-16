@@ -1222,7 +1222,14 @@ class AccountDataService:
             return
         cached_account, cached_positions = await self._cache.get()
         incoming = AccountSnapshot.from_summary(summary)
-        if cached_account is None:
+        if (
+            cached_account is None
+            or (
+                incoming.account
+                and cached_account.account
+                and incoming.account != cached_account.account
+            )
+        ):
             account_snapshot = incoming
         else:
             fields = dict(cached_account.fields)
