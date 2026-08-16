@@ -780,7 +780,9 @@ class ScreenersRepository(BaseRepository):
             SELECT definition.screener_id, definition.name, definition.status,
                    definition.enabled, definition.updated_at, revision.revision,
                    definition.adapter_binding_json, revision.definition_hash,
-                   revision.compiled_plan_hash
+                   revision.compiled_plan_hash,
+                   JSON_UNQUOTE(JSON_EXTRACT(revision.definition_json, '$.runtime.timezone'))
+                       AS timezone
             FROM screeners_definitions definition
             INNER JOIN screeners_definition_revisions revision
                 ON revision.id = definition.active_revision_id
@@ -1703,54 +1705,46 @@ class ScreenersRepository(BaseRepository):
         screener_id: str,
         *,
         lifecycle: str | None,
+        session_date: date | None,
+        cycle_id: str | None,
         offset: int,
         limit: int,
     ) -> dict[str, Any]:
         if offset < 0 or limit < 1 or limit > 100:
             raise ValueError("screener_runtime_page_invalid")
         del lifecycle  # Results are immutable per-cycle history, not current lifecycle.
-        total = await self.fetch_one(
-            """
-            SELECT COUNT(DISTINCT JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleId'))) AS total
-            FROM screeners_stage_symbol_results result
-            INNER JOIN screeners_run_stages stage ON stage.id = result.stage_id
-            INNER JOIN screeners_runs run ON run.run_id = stage.run_id
-            INNER JOIN screeners_definitions definition ON definition.id = run.definition_id
-            WHERE definition.screener_id = ? AND run.mode = 'SESSION'
-              AND stage.stage_key = 'RESULTS'
-              AND run.session_date = (
-                  SELECT MAX(latest.session_date)
-                  FROM screeners_runs latest
-                  WHERE latest.definition_id = definition.id AND latest.mode = 'SESSION'
-              )
-            """,
-            (screener_id,),
-        )
-        result_total = await self.fetch_one(
-            """
-            SELECT COUNT(*) AS total
-            FROM screeners_stage_symbol_results result
-            INNER JOIN screeners_run_stages stage ON stage.id = result.stage_id
-            INNER JOIN screeners_runs run ON run.run_id = stage.run_id
-            INNER JOIN screeners_definitions definition ON definition.id = run.definition_id
-            WHERE definition.screener_id = ? AND run.mode = 'SESSION'
-              AND stage.stage_key = 'RESULTS'
-              AND run.session_date = (
-                  SELECT MAX(latest.session_date)
-                  FROM screeners_runs latest
-                  WHERE latest.definition_id = definition.id AND latest.mode = 'SESSION'
-              )
-              AND result.id = (
-                  SELECT MAX(newest.id)
-                  FROM screeners_stage_symbol_results newest
-                  WHERE newest.stage_id = result.stage_id
-                    AND newest.symbol_key = result.symbol_key
-                    AND JSON_UNQUOTE(JSON_EXTRACT(newest.input_json, '$.cycleId')) =
-                        JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleId'))
-              )
-            """,
-            (screener_id,),
-        )
+        selected_date = session_date
+        if selected_date is None:
+            latest = await self.fetch_one(
+                """
+                SELECT MAX(run.session_date) AS session_date
+                FROM screeners_stage_symbol_results result
+                INNER JOIN screeners_run_stages stage ON stage.id = result.stage_id
+                INNER JOIN screeners_runs run ON run.run_id = stage.run_id
+                INNER JOIN screeners_definitions definition ON definition.id = run.definition_id
+                WHERE definition.screener_id = ? AND run.mode = 'SESSION'
+                  AND stage.stage_key = 'RESULTS'
+                """,
+                (screener_id,),
+            )
+            raw_date = latest.get("session_date") if latest else None
+            selected_date = (
+                raw_date
+                if isinstance(raw_date, date)
+                else date.fromisoformat(str(raw_date)) if raw_date else None
+            )
+        if selected_date is None:
+            return {
+                "items": [],
+                "offset": offset,
+                "limit": limit,
+                "total": 0,
+                "candidateCount": 0,
+                "cycleCount": 0,
+                "hasMore": False,
+                "sessionDate": None,
+            }
+        selected_date_value = selected_date.isoformat()
         cycles = await self.fetch_all(
             """
             SELECT JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleId')) AS cycle_id,
@@ -1761,52 +1755,172 @@ class ScreenersRepository(BaseRepository):
             INNER JOIN screeners_definitions definition ON definition.id = run.definition_id
             WHERE definition.screener_id = ? AND run.mode = 'SESSION'
               AND stage.stage_key = 'RESULTS'
-              AND run.session_date = (
-                  SELECT MAX(latest.session_date)
-                  FROM screeners_runs latest
-                  WHERE latest.definition_id = definition.id AND latest.mode = 'SESSION'
-              )
+              AND run.session_date = ?
             GROUP BY cycle_id
             ORDER BY cycle_at DESC
+            """,
+            (screener_id, selected_date_value),
+        )
+        available_cycles = [row for row in cycles if row.get("cycle_id")]
+        selected_index = 0
+        if cycle_id is not None:
+            selected_index = next(
+                (
+                    index
+                    for index, row in enumerate(available_cycles)
+                    if str(row["cycle_id"]) == cycle_id
+                ),
+                -1,
+            )
+            if selected_index < 0:
+                raise ValueError("screener_runtime_cycle_not_found")
+        if not available_cycles:
+            return {
+                "items": [],
+                "offset": offset,
+                "limit": limit,
+                "total": 0,
+                "candidateCount": 0,
+                "cycleCount": 0,
+                "hasMore": False,
+                "sessionDate": selected_date_value,
+                "cycleId": None,
+                "cycleAt": None,
+            }
+        selected_cycle = available_cycles[selected_index]
+        selected_cycle_id = str(selected_cycle["cycle_id"])
+        result_total = await self.fetch_one(
+            """
+            SELECT COUNT(*) AS total
+            FROM screeners_stage_symbol_results result
+            INNER JOIN screeners_run_stages stage ON stage.id = result.stage_id
+            INNER JOIN screeners_runs run ON run.run_id = stage.run_id
+            INNER JOIN screeners_definitions definition ON definition.id = run.definition_id
+            WHERE definition.screener_id = ? AND run.mode = 'SESSION'
+              AND stage.stage_key = 'RESULTS' AND run.session_date = ?
+              AND JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleId')) = ?
+              AND result.id = (
+                  SELECT MAX(newest.id)
+                  FROM screeners_stage_symbol_results newest
+                  WHERE newest.stage_id = result.stage_id
+                    AND newest.symbol_key = result.symbol_key
+                    AND JSON_UNQUOTE(JSON_EXTRACT(newest.input_json, '$.cycleId')) = ?
+              )
+            """,
+            (
+                screener_id,
+                selected_date_value,
+                selected_cycle_id,
+                selected_cycle_id,
+            ),
+        )
+        rows: list[dict[str, Any]] = []
+        rows = await self.fetch_all(
+            """
+            SELECT result.id, stage.run_id, result.symbol_key, result.status,
+                   result.input_json, result.output_json, result.reason_code,
+                   result.error_json, result.created_at
+            FROM screeners_stage_symbol_results result
+            INNER JOIN screeners_run_stages stage ON stage.id = result.stage_id
+            INNER JOIN screeners_runs run ON run.run_id = stage.run_id
+            INNER JOIN screeners_definitions definition ON definition.id = run.definition_id
+            WHERE definition.screener_id = ? AND run.mode = 'SESSION'
+              AND stage.stage_key = 'RESULTS' AND run.session_date = ?
+              AND JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleId')) = ?
+              AND result.id = (
+                  SELECT MAX(latest.id)
+                  FROM screeners_stage_symbol_results latest
+                  WHERE latest.stage_id = result.stage_id
+                    AND latest.symbol_key = result.symbol_key
+                    AND JSON_UNQUOTE(JSON_EXTRACT(latest.input_json, '$.cycleId')) = ?
+              )
+            ORDER BY CAST(JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.rank')) AS UNSIGNED),
+                     result.symbol_key
             LIMIT ? OFFSET ?
             """,
-            (screener_id, limit, offset),
+            (
+                screener_id,
+                selected_date_value,
+                selected_cycle_id,
+                selected_cycle_id,
+                limit,
+                offset,
+            ),
         )
-        cycle_ids = [str(row["cycle_id"]) for row in cycles if row.get("cycle_id")]
-        rows: list[dict[str, Any]] = []
-        if cycle_ids:
-            placeholders = ", ".join("?" for _ in cycle_ids)
-            rows = await self.fetch_all(
-                f"""
-                SELECT result.id, stage.run_id, result.symbol_key, result.status,
-                       result.input_json, result.output_json, result.reason_code,
-                       result.error_json, result.created_at
-                FROM screeners_stage_symbol_results result
-                INNER JOIN screeners_run_stages stage ON stage.id = result.stage_id
-                WHERE stage.stage_key = 'RESULTS'
-                  AND JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleId'))
-                      IN ({placeholders})
-                  AND result.id = (
-                      SELECT MAX(latest.id)
-                      FROM screeners_stage_symbol_results latest
-                      WHERE latest.stage_id = result.stage_id
-                        AND latest.symbol_key = result.symbol_key
-                        AND JSON_UNQUOTE(JSON_EXTRACT(latest.input_json, '$.cycleId')) =
-                            JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleId'))
-                  )
-                ORDER BY JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleAt')) DESC,
-                         CAST(JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.rank')) AS UNSIGNED),
-                         result.symbol_key
-                """,  # noqa: S608 - placeholders are generated for bound cycle IDs.
-                tuple(cycle_ids),
-            )
+        previous_cycle = (
+            available_cycles[selected_index + 1]
+            if selected_index + 1 < len(available_cycles)
+            else None
+        )
+        next_cycle = (
+            available_cycles[selected_index - 1] if selected_index > 0 else None
+        )
+        candidate_count = _count(result_total)
         return {
             "items": [_runtime_result_payload(row) for row in rows],
             "offset": offset,
             "limit": limit,
-            "total": _count(total),
-            "candidateCount": _count(result_total),
-            "hasMore": offset + len(cycles) < _count(total),
+            "total": candidate_count,
+            "candidateCount": candidate_count,
+            "cycleCount": len(available_cycles),
+            "hasMore": offset + len(rows) < candidate_count,
+            "sessionDate": selected_date_value,
+            "cycleId": selected_cycle_id,
+            "cycleAt": selected_cycle.get("cycle_at"),
+            "previousCycleId": (
+                str(previous_cycle["cycle_id"]) if previous_cycle else None
+            ),
+            "previousCycleAt": previous_cycle.get("cycle_at") if previous_cycle else None,
+            "nextCycleId": str(next_cycle["cycle_id"]) if next_cycle else None,
+            "nextCycleAt": next_cycle.get("cycle_at") if next_cycle else None,
+        }
+
+    async def runtime_candidate_dates(
+        self,
+        screener_id: str,
+        *,
+        start_date: date,
+        end_date: date,
+    ) -> dict[str, Any]:
+        rows = await self.fetch_all(
+            """
+            SELECT DISTINCT run.session_date
+            FROM screeners_stage_symbol_results result
+            INNER JOIN screeners_run_stages stage ON stage.id = result.stage_id
+            INNER JOIN screeners_runs run ON run.run_id = stage.run_id
+            INNER JOIN screeners_definitions definition ON definition.id = run.definition_id
+            WHERE definition.screener_id = ? AND run.mode = 'SESSION'
+              AND stage.stage_key = 'RESULTS'
+              AND run.session_date >= ? AND run.session_date < ?
+            ORDER BY run.session_date
+            """,
+            (screener_id, start_date.isoformat(), end_date.isoformat()),
+        )
+        latest = await self.fetch_one(
+            """
+            SELECT MAX(run.session_date) AS session_date
+            FROM screeners_stage_symbol_results result
+            INNER JOIN screeners_run_stages stage ON stage.id = result.stage_id
+            INNER JOIN screeners_runs run ON run.run_id = stage.run_id
+            INNER JOIN screeners_definitions definition ON definition.id = run.definition_id
+            WHERE definition.screener_id = ? AND run.mode = 'SESSION'
+              AND stage.stage_key = 'RESULTS'
+            """,
+            (screener_id,),
+        )
+        return {
+            "dates": [
+                value.isoformat() if isinstance(value, date) else str(value)
+                for row in rows
+                if (value := row.get("session_date")) is not None
+            ],
+            "latestDate": (
+                latest["session_date"].isoformat()
+                if latest and isinstance(latest.get("session_date"), date)
+                else str(latest["session_date"])
+                if latest and latest.get("session_date")
+                else None
+            ),
         }
 
     async def runtime_logs(

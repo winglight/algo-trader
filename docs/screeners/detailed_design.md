@@ -436,7 +436,8 @@ UI 将二次排序与 HOD 合并在 Custom fields 后的“可选操作”步骤
 正常的周期筛选输出不是日志。Runtime 在有效 session 内按 `scanIntervalSeconds`
 形成一个不可变的结果周期，保存 `cycleId/cycleAt/rank` 与 Adapter 返回的完整 ranked snapshot
 （V1 默认最多 50 条）。`resultLimit` 只控制每组默认展开的前 N 条；Candidates 的 Details
-可以展开该周期完整列表。Overview 展示最近周期，Candidates 展示当天全部周期并按 `cycleAt`
+可以展开该周期完整列表。Overview 展示最近周期，Candidates 默认展示最近一个有结果的交易日，
+也可按 Screener 配置时区下的 `session_date` 查看某一交易日的全部周期，并按 `cycleAt`
 分组。Logs 只展示异常
 Trace。补充展示字段失败时结果保留为 `PARTIAL_DATA`，不得把已成功取得的筛选结果标成
 `ERROR`；错误 Trace 必须包含上游资源、HTTP method/path，以及底层 client 可提供的 URL。
@@ -1202,13 +1203,19 @@ POST /screeners/{id}/pause
 POST /screeners/{id}/resume
 POST /screeners/{id}/stop
 GET  /screeners/{id}/runtime
-GET  /screeners/{id}/runtime/candidates?offset=0&limit=10
+GET  /screeners/{id}/runtime/candidates?session_date=2026-08-13&offset=0&limit=10
+GET  /screeners/{id}/runtime/candidate-calendar?month=2026-08-01
 GET  /screeners/{id}/runtime/logs?offset=0&limit=50
 ```
 
 mutation 接受 `Idempotency-Key`。Start 先 compile/preflight，错误返回结构化 issues，不创建半运行 runtime。
-Candidates 的 `offset/limit` 以周期为分页单位，响应同时返回周期总数和当天候选记录总数；
-所有持久化时间使用 UTC，客户端仅在显示时转换为浏览器时区。
+Candidates 先由后端按 `session_date` 分组，再按 `cycle_id/cycleAt` 选择该交易日内的一次筛选；
+`offset/limit` 只对所选周期内的 Candidate 记录分页。响应同时返回当日周期总数、所选周期候选总数、
+相邻周期、相邻交易日和 Screener 时区。省略 `session_date` 时，交易日当天默认当天，非交易日默认
+前一个交易日；省略 `cycle_id` 时默认选择该交易日最近一次筛选。
+月历接口按 Screener 时区返回当月交易日以及有 Candidates 的日期；交易日判定跳过周末和美股休市日。
+所有事件时间、周期时间和 deadline 持久化为 UTC；Screener 弹窗和主面板显示时统一转换为 Definition 的
+`runtime.timezone`（默认 `America/New_York`），日期查询也使用同一时区下的 `session_date`。
 
 ### 10.3 Preview
 

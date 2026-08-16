@@ -535,15 +535,18 @@ class _Worker:
                     rank,
                     cycle_at,
                 )
-            if secondary_sort is None:
-                await self._record_cycle_result(
-                    candidate,
-                    cycle_id=cycle_id,
-                    cycle_at=cycle_at,
-                    rank=rank,
-                    status=status,
-                    summary_visible=rank <= self.definition.runtime.resultLimit,
-                )
+            # Persist the Primary Scan result immediately. Supplemental enrichment and
+            # secondary sorting may append a newer projection for the same symbol/cycle,
+            # but must never determine whether the screening cycle itself is retained.
+            await self._record_cycle_result(
+                candidate,
+                cycle_id=cycle_id,
+                cycle_at=cycle_at,
+                rank=rank,
+                primary_rank=rank,
+                status=status,
+                summary_visible=rank <= self.definition.runtime.resultLimit,
+            )
             if secondary_sort is None and rank <= self.definition.runtime.resultLimit:
                 cycle_symbols.append(
                     {
