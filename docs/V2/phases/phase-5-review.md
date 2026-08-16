@@ -362,8 +362,8 @@ paperCanaryGate:
 fundingBoundaryGate: null
 seventyTwoHourSoak:
   decision: RUNNING
-  runId: phase5-gate-f-flat-soak-20260816T1457Z
-  startedAtUtc: 2026-08-16T14:57:33Z
+  runId: phase5-gate-f-flat-soak-20260816T1526Z
+  startedAtUtc: 2026-08-16T15:27:28Z
   durationSecondsRequired: 259200
   minimumFundingBoundariesRequired: 6
   mutationExpected: false
@@ -385,6 +385,12 @@ seventyTwoHourSoak:
       lastSampleAtUtc: 2026-08-16T13:50:08Z
       reason: recorder and temporary Runner execution sessions exited 137; subsequent persistent Runner was explicitly stopped by service-watchdog as unlicensed
       evidence: logs/phase5/phase5-gate-f-flat-soak-20260816T1329Z/evidence.jsonl
+    - runId: phase5-gate-f-flat-soak-20260816T1457Z
+      decision: INVALIDATED_NOT_COUNTED
+      startedAtUtc: 2026-08-16T14:57:33Z
+      lastSampleAtUtc: 2026-08-16T15:22:33Z
+      reason: Broker Runner was recreated while deploying the multi-account summary isolation fix; continuity was intentionally reset
+      evidence: logs/phase5/phase5-gate-f-flat-soak-20260816T1457Z/evidence.jsonl
   runtimeLicenseBlock:
     observedAtUtc: 2026-08-16T14:39:48Z
     licenseState: expired_hard
@@ -393,7 +399,7 @@ seventyTwoHourSoak:
     resolution: renew or link an active Cloud membership, then revalidate through the supported license flow
     resolvedAtUtc: 2026-08-16T14:45:00Z
     resolvedState: active
-  activeRunEvidence: logs/phase5/phase5-gate-f-flat-soak-20260816T1457Z/evidence.jsonl
+  activeRunEvidence: logs/phase5/phase5-gate-f-flat-soak-20260816T1526Z/evidence.jsonl
 faultDrills:
   decision: PENDING_ONLINE_EXECUTION
   latestOfflineRegression: "PASS — 21 Phase 5 risk/validation/Runner/Market Data/Orders/Sim tests"
@@ -414,7 +420,7 @@ Gate A 失败后连接自动恢复；用户批准继续非订单验证后，Gate
 
 Gate E 首次新订单还暴露了一个确定性 freshness 缺陷：funding 的刷新周期与 60 秒风控有效期相同，刷新请求在途时必然形成 `stale_funding` 窗口。Adapter commit `112557f` 把 funding 刷新缩短为 20 秒，保留原 60 秒 fail-closed 风控，相关适配器测试 32 项通过。最终日志审计无 HTTP 500、Traceback 或 secret 泄漏；适配器尚未 ready 的启动窗口出现 4 个预期 503。其后 OKX 上游请求继续多次超时，Perpetual context 按设计进入 `blocked`，一次 reconciliation 返回 503，Spot context 保持 `trading_ready`，账户仍为空仓、零挂单。
 
-Gate E 已通过，Gate A/B 的 continuity FAIL 仍按原证据保留。三次 Phase 5 Gate F flat soak 尝试均已标记为 `INVALIDATED_NOT_COUNTED`：前两次分别暴露 validator/reconciliation 采样竞争和 pre-hardening blocked runtime；第三次在 13:50Z 后不再产出样本，临时执行会话以 137 退出。改用 Compose 持久容器重新部署最终版本后，Runner manifest 已在线确认包含 `multi_account`。受支持的 Cloud membership revalidation 随后恢复 active runtime lease，Spot/Perpetual 两个 context 均于正式前置检查中确认为 `trading_ready`、policy readback matches、reconciliation ready。新的正式 72 小时窗口 `phase5-gate-f-flat-soak-20260816T1457Z` 已从 2026-08-16T14:57:33Z 零起点启动，旧窗口时长与 funding boundary 均不沿用。
+Gate E 已通过，Gate A/B 的 continuity FAIL 仍按原证据保留。前三次 Phase 5 Gate F flat soak 尝试均已标记为 `INVALIDATED_NOT_COUNTED`。账户服务 multi-account summary isolation 修复部署时又重建了 Broker Runner，因此 `phase5-gate-f-flat-soak-20260816T1457Z` 也明确作废且不计时。Spot/Perpetual 两个 context 重新恢复 `trading_ready`、policy readback matches、reconciliation ready 后，新的正式 72 小时窗口 `phase5-gate-f-flat-soak-20260816T1526Z` 已从 2026-08-16T15:27:28Z 零起点启动，所有旧窗口时长与 funding boundary 均不沿用。
 
 funding-position canary 尚未获得独立订单批准，在线故障演练也尚未执行。因此 Phase 5 当前状态为 `GATE_F_RUNNING`，不得标记为 `VALIDATED/COMPLETED`。
 
