@@ -4,7 +4,7 @@
 
 ```yaml
 phase: 5
-status: IMPLEMENTED_AWAITING_REVIEW
+status: ONLINE_VALIDATION_HOLD_GATE_A_FAILED
 decision: APPROVED
 implementationReview: PENDING
 reviewer: workspace-user
@@ -43,7 +43,11 @@ offlineDevelopmentCommits:
   adapters: b2e745e189822fdc87dd65b0a666287bd75e9225
   sharedSdk: 5e8500969d92d0ae449595c620a412401e03427e
   frontend: 91cb8c619d05223fee4e4f66a095dd89b3d8e2c4
-runtimeMutationsPerformed: false
+runtimeMutationsPerformed: true
+onlineValidationStartedAtUtc: 2026-08-16T00:38:00Z
+onlineValidationStoppedAtUtc: 2026-08-16T01:20:27.729860Z
+onlineValidationDecision: HOLD
+onlineValidationStopReason: Phase 5 Gate A public mark stream exceeded the 5-second liveness threshold.
 ```
 
 在本文件完整记录 `decision: APPROVED`、reviewer、UTC 时间、批准 commit/hash 和限制条件前：
@@ -144,12 +148,16 @@ knownValidationLimits:
   - "两个 MES 时间相关测试在周六运行时因市场关闭而失败；与 Phase 5 文件无交集。"
   - "本地 Redis/MariaDB 容器未向宿主机发布端口，因此未执行需要宿主机直连的数据库集成用例；未为测试擅自变更部署。"
   - "当前环境未安装 ruff；已用 compileall、diff check、pytest 和变更文件 eslint 覆盖离线检查。"
-onlineValidation: NOT_RUN
+onlineValidation: "HOLD — Gate C PASS; Gate A FAIL; downstream gates were not run"
 schemaApplied: false
-deploymentPerformed: false
-brokerConnectionPerformed: false
+deploymentPerformed: true
+brokerConnectionPerformed: true
 orderMutationPerformed: false
 ```
+
+线上验证严格限定为 OKX Demo/Paper。未启用 Live、未应用 schema、未绑定交易 deployment，且未提交或取消任何订单。
+
+Gate C 因启动时 fail-closed policy readback 是 Gate A 只读上下文进入 `trading_ready` 的前置条件，实际在 Gate A 前执行。本次 runbook 已明确该依赖发生时采用 `C -> A -> B`；后续也可把 Gate A readiness 从私有账户 policy 解耦。本次不把顺序偏差隐藏为 Gate A PASS。
 
 ## 6. 批准模板
 
@@ -183,24 +191,68 @@ exceptions:
 设计批准时不填写：
 
 ```yaml
-implementationCommit: 09519f37181154a19a1c3f54d0baf0c516b99bf1
-adapterImplementationCommit: b2e745e189822fdc87dd65b0a666287bd75e9225
+implementationCommit: f800f8b9f20debbe99603ae946148b2888d264d2
+adapterImplementationCommit: e0325a5daa88892594d7034775e5bd3e2bea252e
 sharedSdkImplementationCommit: 5e8500969d92d0ae449595c620a412401e03427e
 frontendImplementationCommit: 91cb8c619d05223fee4e4f66a095dd89b3d8e2c4
-runtimeImageDigest: null
-ccxtVersion: null
+runtimeImageDigest: sha256:d69463d377a7e25ac673369acd06f6f973a22b6837765c565f12a39804ac6485
+runtimeImageManifestSha256: sha256:138e033c0ce4657e276f2e5c8cbf249d9cce483c5fe4ef8b0f0393c65ecd0aee
+ccxtVersion: 4.5.56
 ccxtWheelSha256: null
+adapterWheelSha256: 8d1730e31512117ea4c03c1e17943326bf62e124f0357b2315b084b6edd240f5
+perpetualInternalWheelSha256: adf704366ee59df39f9a2c87f960d4370c130d79fd7d2bd99f208dc7c593685d
 offlineTests: PASS
 legacyRegression: PARTIAL_ENVIRONMENT_LIMITED
-publicReadOnlyGate: null
-privateReadOnlyGate: null
-modeLeverageGate: null
+publicReadOnlyGate:
+  decision: FAIL
+  stream:
+    runId: phase5-gate-a-stream-20260816T0117Z
+    durationSeconds: 45.378
+    completedAtUtc: 2026-08-16T01:18:13.151219Z
+    failure: "market-data liveness threshold exceeded: crypto-perpetual:BTC-USDT:USDT:OKX:mark"
+    evidence: logs/phase5/phase5-gate-a-stream-20260816T0117Z/summary.json
+  rest:
+    runId: phase5-gate-a-rest-20260816T0117Z
+    durationSeconds: 180.04
+    failure: "stale mark data; paired stream failed; window terminated without continuation"
+    evidence: logs/phase5/phase5-gate-a-rest-20260816T0117Z/summary.json
+  logAudit:
+    decision: PASS
+    lines: 6
+    orderMutations: 0
+    secretOrSignedMaterialMatches: 0
+    targetDrift: 0
+    evidence: logs/phase5/phase5-gate-a-log-audit-20260816T0117Z.json
+privateReadOnlyGate: NOT_RUN_GATE_A_REQUIRED
+modeLeverageGate:
+  decision: PASS
+  completedAtUtc: 2026-08-16T00:39:51.013411Z
+  approvalId: user-20260816-online-validation
+  preconditions:
+    nonFlatPositions: 0
+    openOrders: 0
+  mutations:
+    - "BTC/USDT:USDT leverage 3 -> 2"
+    - "ETH/USDT:USDT leverage 3 -> 2"
+  readback: "ONE_WAY / ISOLATED / 2x exact match for both symbols"
+  evidence: logs/phase5/phase5-gate-c-apply-20260816T0040Z/summary.json
+  finalReadOnlyCheck:
+    decision: PASS
+    completedAtUtc: 2026-08-16T01:31:14.156744Z
+    nonFlatPositions: 0
+    openOrders: 0
+    mutations: 0
+    evidence: logs/phase5/phase5-gate-c-final-readback-20260816T0125Z/summary.json
 reduceOnlyCertification: null
 paperCanaryGate: null
 fundingBoundaryGate: null
 seventyTwoHourSoak: null
 faultDrills: null
-secretScan: null
-reconciliationResult: null
-finalDecision: PENDING
+secretScan: "PASS for Gate A bounded window"
+reconciliationResult: "ready after recovery; generation=2, reconciliationGeneration=33 at final readback"
+finalDecision: HOLD_GATE_A_FAILED
 ```
+
+运行期硬化修复包含：按 broker 实际小数合约步长量化、外部浮点边界 Decimal 规范化、OKX index instrument 映射、毫秒字符串时间戳解析、有界只读恢复、市场发现范围收窄，以及统一 Adapter 内部 Perpetual stream failure 诊断暴露。Spot 与 Perpetual 仍由同一个 `ccxt_crypto` Adapter/Runner 提供，最终诊断同时包含 `CRYPTO_SPOT` 和 `CRYPTO_PERPETUAL` 两个内部 context。
+
+Gate A 失败后连接自动恢复；最终只读状态为 Demo sandbox、`live=false`、Perpetual `trading_ready`、reconciliation ready，账户 policy 仍为 ONE_WAY/ISOLATED/2x。历史 `lastStreamFailure` 保留为 `mark_market_data` / `BrokerConnectionError`（2026-08-16T01:18:08.435223Z）。按 runbook，Gate B、D、E、F、funding boundary、故障演练和 72 小时 soak 均保持未执行，Phase 5 不得标记为 `VALIDATED/COMPLETED`。

@@ -246,6 +246,7 @@ broker:reconciliation:okx-perpetual-demo-paper-1:generation
 - Design 和代码实现均已批准。
 - Runner 未绑定 deployment；private/order mutation 不可用。
 - metadata probe 证明 BTC/ETH market 为 active linear USDT swap。
+- 若统一 Adapter 的 Perpetual context 因 position/margin/leverage policy mismatch 而无法进入只读采样所需状态，必须先按 Gate C 完成 flat/open-orders 前置检查、显式审批、最小 mode/leverage 设置和精确 readback；不得用放宽 readiness 的方式绕过。此依赖发生时在 review 中记录实际执行顺序为 `C -> A -> B`。
 
 ### 验证
 
@@ -311,6 +312,18 @@ approvedAtUtc: <UTC>
 ```
 
 执行前后各做一次 full reconciliation。设置后必须 read back `net_mode`、isolated/2x policy；任何 symbol/family 不一致立即 HOLD。不得设置 cross、hedged 或超过 2x。
+
+执行模板：
+
+```bash
+python scripts/validation/phase5_account_policy_gate.py \
+  --run-id <approved-precheck-run-id>
+python scripts/validation/phase5_account_policy_gate.py \
+  --run-id <approved-apply-run-id> \
+  --apply --approval-id <explicit-approval-id>
+```
+
+第一条必须是只读 precheck。第二条只有在 evidence 同时证明 position=0、open orders=0 且已取得显式批准时才可运行；工具只允许把批准的 BTC/ETH perpetual policy 设置为 ONE_WAY/ISOLATED/2x，并要求逐 symbol 精确 readback。
 
 ## 13. Gate D：Reduce-only certification
 
