@@ -4,7 +4,7 @@
 
 ```yaml
 phase: 5
-status: GATE_E_APPROVED_BLOCKED_SCHEMA_GATE
+status: GATE_E_HOLD_RISK_PREFLIGHT_TIMEOUT
 decision: APPROVED
 implementationReview: PENDING
 reviewer: workspace-user
@@ -55,9 +55,9 @@ offlineDevelopmentCommits:
   frontend: 91cb8c619d05223fee4e4f66a095dd89b3d8e2c4
 runtimeMutationsPerformed: true
 onlineValidationStartedAtUtc: 2026-08-16T00:38:00Z
-onlineValidationStoppedAtUtc: 2026-08-16T01:52:04Z
-onlineValidationDecision: AWAITING_SCHEMA_GATE_APPROVAL
-onlineValidationStopReason: Gate E order mutation is approved, but the required additive OMS/funding schema is not applied.
+onlineValidationStoppedAtUtc: 2026-08-16T06:41:55Z
+onlineValidationDecision: HOLD
+onlineValidationStopReason: Gate E OMS broker-risk preflight timed out before the Runner order endpoint; broker reconciliation remains flat with zero orders/fills.
 ```
 
 在本文件完整记录 `decision: APPROVED`、reviewer、UTC 时间、批准 commit/hash 和限制条件前：
@@ -158,11 +158,12 @@ knownValidationLimits:
   - "两个 MES 时间相关测试在周六运行时因市场关闭而失败；与 Phase 5 文件无交集。"
   - "本地 Redis/MariaDB 容器未向宿主机发布端口，因此未执行需要宿主机直连的数据库集成用例；未为测试擅自变更部署。"
   - "当前环境未安装 ruff；已用 compileall、diff check、pytest 和变更文件 eslint 覆盖离线检查。"
-onlineValidation: "Gate C PASS; Gate A/B continuity FAIL with approved non-order waiver; Gate D PASS; awaiting Gate E approval"
-schemaApplied: false
+onlineValidation: "Gate C/D PASS; Gate A/B continuity FAIL with approved non-order waiver; schema PASS; Gate E HOLD before broker mutation"
+schemaApplied: true
 deploymentPerformed: true
 brokerConnectionPerformed: true
 orderMutationPerformed: false
+omsOrderRecordsCreated: 2
 ```
 
 线上验证严格限定为 OKX Demo/Paper。未启用 Live、未应用 schema、未绑定交易 deployment，且未提交或取消任何订单。
@@ -288,7 +289,7 @@ reduceOnlyCertification:
   onlineOrderMutations: 0
   evidence: logs/phase5/phase5-gate-d-offline-20260816T0149Z/summary.json
 paperCanaryGate:
-  decision: APPROVED_BLOCKED_SCHEMA_GATE
+  decision: HOLD
   approvedBy: workspace-user
   approvedAtUtc: 2026-08-16T05:31:54Z
   approvalSource: explicit-user-instruction
@@ -300,20 +301,36 @@ paperCanaryGate:
   markAvailableAtUtc: 2026-08-16T01:55:30.123000Z
   constraints: "one account, one deployment, one instrument, one open order; first zero-fill limit submit/cancel, then minimum round trip and reduce-only flat"
   schemaPrecheck:
-    decision: BLOCK
-    existingOrderColumns: "execution_target_id, instrument_id, position_effect, quantity_decimal"
-    missingOrderColumns: "execution_policy_id, reduce_only, margin_mode, leverage_decimal"
-    fundingLedgerTableExists: false
+    decision: PASS
+    backupSha256: 02832978415ff9510720059c8a4b6ade6c41a03f3574a2389d9ca85ef1df000a
+    migrationSha256: 5c4cbc0868c21a894d95ba86fd69f17c88c1ac9ff8e7939cc7f6999847ade559
+    addedOrderColumns: "execution_policy_id, reduce_only, margin_mode, leverage_decimal"
+    fundingLedgerTableExists: true
+    duplicateFundingKeys: 0
+    invalidPerpetualRows: 0
     requiredMigration: src/orders/migrations/20260815_100000_phase5_perpetual_paper.sql
+    evidence: logs/phase5/phase5-schema-gate-20260816T0535Z/summary.json
+  execution:
+    zeroFillSubmitCancel: NOT_COMPLETED
+    minimumRoundTrip: NOT_RUN
+    reduceOnlyClose: NOT_RUN
+    brokerMutations: 0
+    omsRejectedRecords: [18, 19]
+    failure: "broker-risk preflight timeout before Runner order endpoint"
+    finalOpenOrders: 0
+    finalFills: 0
+    finalPositions: 0
+    logAudit: PASS
+    evidence: logs/phase5/phase5-gate-e-20260816T0628Z/summary.json
   evidence: logs/phase5/phase5-gate-e-proposal-20260816T0155Z/summary.json
 fundingBoundaryGate: null
 seventyTwoHourSoak: null
 faultDrills: null
 secretScan: "PASS for Gate A bounded window"
-reconciliationResult: "ready after recovery; generation=2, reconciliationGeneration=33 at final readback"
-finalDecision: PENDING_SCHEMA_GATE_APPROVAL
+reconciliationResult: "Gate E final target reconciliation: open orders=0, fills=0, positions=0, funding ledger=0"
+finalDecision: HOLD_GATE_E_RISK_PREFLIGHT_TIMEOUT
 ```
 
 运行期硬化修复包含：按 broker 实际小数合约步长量化、外部浮点边界 Decimal 规范化、OKX index instrument 映射、毫秒字符串时间戳解析、有界只读恢复、市场发现范围收窄，以及统一 Adapter 内部 Perpetual stream failure 诊断暴露。Spot 与 Perpetual 仍由同一个 `ccxt_crypto` Adapter/Runner 提供，最终诊断同时包含 `CRYPTO_SPOT` 和 `CRYPTO_PERPETUAL` 两个内部 context。
 
-Gate A 失败后连接自动恢复；最终只读状态为 Demo sandbox、`live=false`、Perpetual `trading_ready`、reconciliation ready，账户 policy 仍为 ONE_WAY/ISOLATED/2x。历史 `lastStreamFailure` 保留为 `mark_market_data` / `BrokerConnectionError`（2026-08-16T01:18:08.435223Z）。用户批准继续非订单验证后，Gate B 正式窗口也因连续 reconciliation timeout 而 FAIL，但随后 90 秒上限的单次私有 readback 成功，仍为空仓、零订单/成交、零 funding ledger；该快照不替代四小时 PASS。Gate D 离线认证 PASS。Gate E 的 BTC/USDT:USDT、10 USDT 上限订单 mutation 已获批准，但 schema precheck 证明 OMS 审计列与 `funding_ledger` 尚未应用，因此未提交订单并停在独立 schema gate。Gate F、funding boundary、在线故障演练和 72 小时 soak 未执行，Phase 5 不得标记为 `VALIDATED/COMPLETED`。
+Gate A 失败后连接自动恢复；最终只读状态为 Demo sandbox、`live=false`、Perpetual `trading_ready`、reconciliation ready，账户 policy 仍为 ONE_WAY/ISOLATED/2x。历史 `lastStreamFailure` 保留为 `mark_market_data` / `BrokerConnectionError`（2026-08-16T01:18:08.435223Z）。用户批准继续非订单验证后，Gate B 正式窗口也因连续 reconciliation timeout 而 FAIL，但随后 90 秒上限的单次私有 readback 成功，仍为空仓、零订单/成交、零 funding ledger；该快照不替代四小时 PASS。Gate D 离线认证 PASS。Gate E 的 schema gate 已完成备份、additive migration、约束验证和 Orders watchdog 重启。首次 OMS canary 暴露并修复了 inflight submit 与 15 秒 zombie monitor 的竞态；强制 broker reconciliation 证明未产生订单。第二次 OMS canary 仍因 broker-risk read timeout 在 Runner order endpoint 前 fail closed。两次只创建了本地 Rejected 审计记录，最终 broker open orders/fills/positions/funding ledger 均为 0。Gate E 保持 HOLD；Gate F、funding boundary、在线故障演练和 72 小时 soak 未执行，Phase 5 不得标记为 `VALIDATED/COMPLETED`。

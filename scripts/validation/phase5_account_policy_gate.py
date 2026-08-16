@@ -126,7 +126,11 @@ async def _run(args: argparse.Namespace, writer: EvidenceWriter) -> dict[str, An
             "enableRateLimit": True,
             "timeout": args.request_timeout_ms,
             "headers": {"x-simulated-trading": "1"},
-            "options": {"defaultType": "swap", "adjustForTimeDifference": True},
+            "options": {
+                "defaultType": "swap",
+                "adjustForTimeDifference": True,
+                "fetchMarkets": {"types": ["spot", "swap"]},
+            },
         }
     )
     exchange.set_sandbox_mode(True)

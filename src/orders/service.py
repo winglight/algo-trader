@@ -417,6 +417,7 @@ class OrderExecutionService:
         self._ib_time_zone = _IB_DEFAULT_TIMEZONE
         self._market_cancel_exhausted: set[int] = set()
         self._market_cancel_sync_attempted: set[int] = set()
+        self._inflight_submission_ids: set[int] = set()
         self._zombie_monitor_task: asyncio.Task[None] | None = None
         self._ib_warmup_task: asyncio.Task[None] | None = None
         self._startup_reconcile_task: asyncio.Task[None] | None = None
@@ -944,6 +945,12 @@ class OrderExecutionService:
                 for order in open_orders:
                     # Skip if we have a native ID; the active adapter owns its lifecycle.
                     if order.adapter_order_id:
+                        continue
+
+                    # A broker-neutral risk preflight can legitimately outlive the
+                    # generic zombie threshold when the venue is slow.  Never race
+                    # the active submit coroutine and terminalize its pending row.
+                    if order.id is not None and order.id in self._inflight_submission_ids:
                         continue
 
                     # Skip if not in a submitted/pending state
@@ -2334,6 +2341,9 @@ class OrderExecutionService:
             )
             if prepared is not None:
                 pending_record = prepared
+
+        if pending_record.id is not None:
+            self._inflight_submission_ids.add(pending_record.id)
 
         try:
             if is_crypto_spot:
@@ -4251,6 +4261,7 @@ class OrderExecutionService:
     ) -> OrderRecord:
         if order.id is None:
             raise OrderExecutionError("order is missing a primary key identifier")
+        self._inflight_submission_ids.discard(order.id)
 
         current = await self._repository.get_by_id(order.id)
         if current is not None:
@@ -4762,10 +4773,11 @@ class OrderExecutionService:
     ) -> None:
         if order.id is None:
             return
+        self._inflight_submission_ids.discard(order.id)
 
         event_time = datetime.now(timezone.utc)
 
-        reason_text = (reason or str(error) or "").strip()
+        reason_text = (reason or str(error) or type(error).__name__).strip()
         updates: dict[str, Any] = {
             "status": OrderStatus.REJECTED,
             "rejection_reason": reason_text or None,
