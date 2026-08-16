@@ -210,6 +210,7 @@ class RiskStateStore:
         self._normalizer = normalizer or PriceNormalizer()
         self._position_epsilon = max(position_epsilon, 0.0)
         self._positions: dict[str, PositionState] = {}
+        self._positions_by_account: dict[str, dict[str, PositionState]] = {}
         self._prices: dict[str, PriceState] = {}
         self._price_symbol_index: dict[str, set[str]] = {}
         self._price_local_symbol_index: dict[str, str] = {}
@@ -226,11 +227,18 @@ class RiskStateStore:
         if not isinstance(positions_field, Iterable):
             return tuple()
         timestamp = _parse_datetime(payload.get("updated_at"))
+        envelope_account = _coerce_str(payload.get("account"))
         async with self._lock:
-            existing_positions = self._positions
-            updated: dict[str, PositionState] = {}
+            updated_by_account: dict[str, dict[str, PositionState]] = {}
             for item in positions_field:
                 if not isinstance(item, Mapping):
+                    continue
+                item_account = _coerce_str(item.get("account"))
+                if (
+                    envelope_account is not None
+                    and item_account is not None
+                    and item_account != envelope_account
+                ):
                     continue
                 symbol = item.get("symbol")
                 if not symbol:
@@ -255,6 +263,11 @@ class RiskStateStore:
                         or item.get("conId")
                     ),
                 )
+                account_key = item_account or envelope_account or ""
+                existing_positions = self._positions_by_account.get(
+                    account_key,
+                    self._positions,
+                )
                 existing = existing_positions.get(position_key)
                 daily_atr = _coerce_float(item.get("daily_atr") or item.get("dailyAtr"))
                 if daily_atr is None and existing is not None:
@@ -263,7 +276,7 @@ class RiskStateStore:
                     symbol=symbol_text,
                     quantity=quantity,
                     avg_cost=avg_cost,
-                    account=_coerce_str(item.get("account")),
+                    account=item_account or envelope_account,
                     sec_type=sec_type,
                     exchange=_coerce_str(item.get("exchange")),
                     currency=_coerce_str(item.get("currency")),
@@ -292,9 +305,28 @@ class RiskStateStore:
                         item.get("session_progress") or item.get("sessionProgress")
                     ),
                 )
-                updated[position_key] = state
-            self._positions = updated
-        return tuple(updated.values())
+                updated_by_account.setdefault(account_key, {})[position_key] = state
+            if envelope_account is None:
+                # Legacy and full-snapshot payloads remain replace-all.  If
+                # every row carries an account identity, preserve those
+                # partitions so later per-account pushes can update one
+                # account without erasing the others.
+                self._positions_by_account = updated_by_account
+            else:
+                # Account emits one atomic positions snapshot per account.
+                # An empty Perpetual snapshot must only clear Perpetual state;
+                # it must not erase a preceding Spot snapshot (or vice versa).
+                self._positions_by_account[envelope_account] = updated_by_account.get(
+                    envelope_account,
+                    {},
+                )
+
+            aggregate: dict[str, PositionState] = {}
+            for account_key, account_positions in self._positions_by_account.items():
+                for position_key, position in account_positions.items():
+                    aggregate[f"account:{account_key}|{position_key}"] = position
+            self._positions = aggregate
+            return tuple(aggregate.values())
 
     async def update_price(self, payload: Mapping[str, object]) -> PriceState | None:
         """Update the cached price for a symbol from a market data payload."""
@@ -676,11 +708,33 @@ class RiskStateStore:
                 direct = self._positions.get(f"conid:{int(contract_id)}")
                 if direct is not None:
                     return direct
+                contract_matches = [
+                    position
+                    for position in self._positions.values()
+                    if position.contract_id == int(contract_id)
+                ]
+                if contract_matches:
+                    return max(
+                        contract_matches,
+                        key=lambda item: item.updated_at
+                        or datetime.min.replace(tzinfo=timezone.utc),
+                    )
             normalized_local = _normalize_local_symbol(local_symbol)
             if normalized_local:
                 direct = self._positions.get(f"local:{normalized_local}")
                 if direct is not None:
                     return direct
+                local_matches = [
+                    position
+                    for position in self._positions.values()
+                    if position.local_symbol == normalized_local
+                ]
+                if local_matches:
+                    return max(
+                        local_matches,
+                        key=lambda item: item.updated_at
+                        or datetime.min.replace(tzinfo=timezone.utc),
+                    )
             direct = self._positions.get(symbol)
             if direct is not None:
                 return direct
