@@ -83,6 +83,16 @@ faultDrillContractHardening:
   offlineValidation: PASS_64_TESTS
   onlineExecution: PENDING_SEPARATE_APPROVAL
   runtimeMutationPerformed: false
+faultBoundaryHardening:
+  completedAtUtc: 2026-08-16T20:52:05Z
+  mainCommit: b20330d8
+  adaptersCommit: 31fd806
+  offlineValidation: "PASS — Orders/global-risk 27; focused Orders 8; Market Data/Risk 6; Perpetual adapter 42; Ruff PASS"
+  deployedServices: [market-data, orders]
+  deploymentMethod: service-watchdog
+  deploymentHealth: PASS
+  brokerRunnerRestarted: false
+  onlineFaultInjectionPerformed: false
 ```
 
 在本文件完整记录 `decision: APPROVED`、reviewer、UTC 时间、批准 commit/hash 和限制条件前：
@@ -504,6 +514,7 @@ faultDrills:
   evidenceContract: phase5-fault-drill-summary.v2
   contractCommit: 2dac6dbf
   latestOfflineRegression: "PASS — validation suite 64 tests; validator-specific suite 10 tests; Ruff and compileall PASS"
+  runtimeBoundaryRegression: "PASS — Redis/DB fail closed, target rejection alert, funding sequence/missing, liquidation boundary, clock skew, generation recovery"
   onlineMutationPerformedForDrills: false
 secretScan: "PASS for Gate A bounded window"
 reconciliationResult: "Gate E final target reconciliation: open orders=0, fills=2, non-flat positions=0, position risk=0, margin used=0"
@@ -543,6 +554,19 @@ commit `2dac6dbf` 将证据契约升级为 `phase5-fault-drill-summary.v2`，要
 子故障、故障前/中/后三段 fail-closed/reconciliation 证据及明确的零 mutation 证据；validation
 全目录 64 项、验证器定向 10 项、Ruff 与 compileall 均 PASS。该硬化只修改离线门禁，没有执行
 任何线上故障注入。
+
+逐路径覆盖审计随后发现 Orders 的旧全局风险门禁在 Redis 连接或读取异常时会继续执行，这对
+Phase 5 永续风险扩大请求构成 fail-open。Main commit `b20330d8` 将
+`CRYPTO_PERPETUAL` 风险扩大请求改为 `risk_global_state_unavailable` fail closed，同时保持经验证
+的 reduce-only 紧急平仓例外；同一提交证明 funding ledger 持久化失败时 broker mutation 调用数为
+零，并为 Market Data 的跨目标、非法 schema、metadata drift、重复/乱序 sequence 增加
+`market_data.perpetual_event_rejected` 结构化告警。Adapter commit `31fd806` 补齐
+liquidationPrice 缺失、绝对 clock skew 超过 1000ms、重复 funding ledger 的确定性认证；Risk 回归
+证明 liquidation distance `<=20%` 阻断扩大但保留不越零的 reduce-only，Market Data 回归证明
+funding 缺失阻断 readiness。相关 Orders/global-risk 27 项、Market Data/Risk 6 项、Perpetual
+adapter 42 项及 Ruff 均 PASS。Market Data 与 Orders 已经 service-watchdog 依次重启并恢复健康；
+容器内确认加载新门禁代码。Broker Runner 未重启，Gate F 在部署后继续写入成功样本，generation
+仍为 1、账户/metadata hash 稳定、持仓与 funding ledger 为空。
 
 funding-position canary 尚未获得独立订单批准，在线故障演练也尚未执行。因此 Phase 5 当前状态为 `GATE_F_RUNNING`，不得标记为 `VALIDATED/COMPLETED`。
 
