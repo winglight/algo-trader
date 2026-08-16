@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -48,12 +49,15 @@ def _time(offset: timedelta = timedelta()) -> str:
 
 
 class _Client:
-    def __init__(self, *, stale: bool = False) -> None:
+    def __init__(self, *, stale: bool = False, timeout: bool = False) -> None:
         self.submitted: list[dict[str, object]] = []
         self.stale = stale
+        self.timeout = timeout
 
     async def market_metadata_v2(self, execution_target_id=None):
         assert execution_target_id == TARGET_ID
+        if self.timeout:
+            raise TimeoutError
         return [
             {
                 "schemaVersion": "instrument.v1",
@@ -195,6 +199,9 @@ class _Repository:
         self.funding_entries.append(entry)
         return entry
 
+    async def list_open_orders(self):
+        return [self.record] if self.record is not None else []
+
 
 def _submission() -> OrderSubmission:
     return OrderSubmission(
@@ -240,6 +247,58 @@ async def test_perpetual_submit_is_explicit_risk_gated_and_audited(monkeypatch) 
     assert result.margin_mode == "ISOLATED"
     assert result.leverage_decimal == "2"
     assert result.quantity_decimal == "1"
+    assert service._inflight_submission_ids == set()
+
+
+@pytest.mark.asyncio
+async def test_zombie_monitor_does_not_race_an_inflight_perpetual_submit(
+    monkeypatch,
+) -> None:
+    class _DelayedClient(_Client):
+        def __init__(self) -> None:
+            super().__init__()
+            self.entered = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def place_order_v2(self, payload):
+            self.entered.set()
+            await self.release.wait()
+            return await super().place_order_v2(payload)
+
+    repository = _Repository()
+    client = _DelayedClient()
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+        ib_client_factory=lambda: client,  # type: ignore[arg-type]
+    )
+    service._broker_manifest_cache = MANIFEST
+    service._zombie_age_threshold = 0
+
+    async def no_global_risk(_submission):
+        return None
+
+    monkeypatch.setattr(service, "_enforce_global_risk_gate", no_global_risk)
+    submit_task = asyncio.create_task(service.submit_order(_submission()))
+    await client.entered.wait()
+    assert repository.record is not None
+    assert repository.record.id in service._inflight_submission_ids
+
+    sleep_calls = 0
+
+    async def one_iteration(_seconds):
+        nonlocal sleep_calls
+        sleep_calls += 1
+        if sleep_calls > 1:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr("src.orders.service.asyncio.sleep", one_iteration)
+    await service._monitor_zombie_orders()
+    assert repository.record.status.value != "Inactive"
+
+    client.release.set()
+    await submit_task
+    assert service._inflight_submission_ids == set()
 
 
 @pytest.mark.asyncio
@@ -259,6 +318,28 @@ async def test_perpetual_stale_market_data_blocks_before_broker(monkeypatch) -> 
 
     assert result.status.value == "Rejected"
     assert "stale_" in str(result.rejection_reason)
+
+
+@pytest.mark.asyncio
+async def test_perpetual_timeout_records_nonempty_rejection_reason(monkeypatch) -> None:
+    repository = _Repository()
+    client = _Client(timeout=True)
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+        ib_client_factory=lambda: client,  # type: ignore[arg-type]
+    )
+    service._broker_manifest_cache = MANIFEST
+
+    async def no_global_risk(_submission):
+        return None
+
+    monkeypatch.setattr(service, "_enforce_global_risk_gate", no_global_risk)
+    result = await service.submit_order(_submission())
+
+    assert result.status.value == "Rejected"
+    assert result.rejection_reason == "TimeoutError"
+    assert client.submitted == []
 
 
 @pytest.mark.asyncio
