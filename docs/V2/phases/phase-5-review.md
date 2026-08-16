@@ -4,7 +4,7 @@
 
 ```yaml
 phase: 5
-status: GATE_E_HOLD_RISK_PREFLIGHT_TIMEOUT
+status: GATE_E_PASS_GATE_F_PENDING
 decision: APPROVED
 implementationReview: PENDING
 reviewer: workspace-user
@@ -55,13 +55,13 @@ offlineDevelopmentCommits:
   frontend: 91cb8c619d05223fee4e4f66a095dd89b3d8e2c4
 runtimeMutationsPerformed: true
 onlineValidationStartedAtUtc: 2026-08-16T00:38:00Z
-onlineValidationStoppedAtUtc: 2026-08-16T06:41:55Z
-onlineValidationDecision: HOLD
-onlineValidationStopReason: Gate E reached OKX and was explicitly rejected with 51010 because the Demo account is still acctLv=1 (Spot mode); Runner now fails Perpetual closed while Spot remains available.
-postGateEHardeningCompletedAtUtc: 2026-08-16T09:25:17Z
+onlineValidationStoppedAtUtc: 2026-08-16T10:30:22Z
+onlineValidationDecision: GATE_E_PASS_WITH_FAIL_CLOSED_RECOVERY
+onlineValidationStopReason: Gate E passed after acctLv=2 readback; final reconciliation is flat with zero open orders. Gate F funding boundaries, fault drills, and 72-hour soak remain pending.
+postGateEHardeningCompletedAtUtc: 2026-08-16T10:19:31Z
 postGateEHardeningCommits:
   main: 2b564215e268a0a264c15e2aa6c45ef0876e9a85
-  adapters: f48b7cbe10f58403e7ae19846aed00f7acc54b72
+  adapters: 112557fd47fe4da53e2cc5cec307b71fa0337996
   frontend: 78b5f3f591d27038e4a5ea7ff7cebdaa0c107220
 ```
 
@@ -163,15 +163,15 @@ knownValidationLimits:
   - "两个 MES 时间相关测试在周六运行时因市场关闭而失败；与 Phase 5 文件无交集。"
   - "本地 Redis/MariaDB 容器未向宿主机发布端口，因此未执行需要宿主机直连的数据库集成用例；未为测试擅自变更部署。"
   - "当前环境未安装 ruff；已用 compileall、diff check、pytest 和变更文件 eslint 覆盖离线检查。"
-onlineValidation: "Gate C/D PASS; Gate A/B continuity FAIL with approved non-order waiver; schema PASS; Gate E HOLD before broker mutation"
+onlineValidation: "Gate C/D/E PASS; Gate A/B continuity FAIL with approved non-order waiver; schema PASS; Gate F pending"
 schemaApplied: true
 deploymentPerformed: true
 brokerConnectionPerformed: true
-orderMutationPerformed: false
-omsOrderRecordsCreated: 2
+orderMutationPerformed: true
+omsOrderRecordsCreated: 8
 ```
 
-线上验证严格限定为 OKX Demo/Paper。未启用 Live、未应用 schema、未绑定交易 deployment，且未提交或取消任何订单。
+线上验证严格限定为 OKX Demo/Paper，Live 始终禁用。已按用户批准完成数据库备份与 additive schema migration，并执行 Gate E 限额内的 Demo 下单/撤单；未绑定或启用任何 Live 交易 deployment。
 
 Gate C 因启动时 fail-closed policy readback 是 Gate A 只读上下文进入 `trading_ready` 的前置条件，实际在 Gate A 前执行。本次 runbook 已明确该依赖发生时采用 `C -> A -> B`；后续也可把 Gate A readiness 从私有账户 policy 解耦。本次不把顺序偏差隐藏为 Gate A PASS。
 
@@ -294,7 +294,7 @@ reduceOnlyCertification:
   onlineOrderMutations: 0
   evidence: logs/phase5/phase5-gate-d-offline-20260816T0149Z/summary.json
 paperCanaryGate:
-  decision: HOLD
+  decision: PASS_WITH_FAIL_CLOSED_RECOVERY
   approvedBy: workspace-user
   approvedAtUtc: 2026-08-16T05:31:54Z
   approvalSource: explicit-user-instruction
@@ -316,30 +316,45 @@ paperCanaryGate:
     requiredMigration: src/orders/migrations/20260815_100000_phase5_perpetual_paper.sql
     evidence: logs/phase5/phase5-schema-gate-20260816T0535Z/summary.json
   execution:
-    zeroFillSubmitCancel: NOT_COMPLETED
-    minimumRoundTrip: NOT_RUN
-    reduceOnlyClose: NOT_RUN
-    brokerMutations: 0
+    zeroFillSubmitCancel: PASS
+    zeroFillOmsOrderId: 24
+    zeroFillBrokerOrderId: "3837728281102204928"
+    zeroFillFinalStatus: Cancelled
+    minimumRoundTrip: PASS
+    openOmsOrderId: 25
+    openBrokerOrderId: "3837730311044677632"
+    openFillId: "4332912183"
+    openFillPriceDecimal: "62970.3"
+    reduceOnlyClose: PASS_FAIL_CLOSED_RECOVERY
+    closeClientOrderId: p5enativeclose1
+    closeBrokerOrderId: "3837742979285598208"
+    closeFillId: "4332921115"
+    closeFillPriceDecimal: "62983.3"
+    closeRecoveryReason: "Runner reconciliation entered fail-closed after repeated OKX network timeouts; the approved Demo adapter native path submitted one reduce-only close and unified reconciliation subsequently ingested it."
+    brokerMutations: 4
     omsRejectedRecords: [18, 19, 20, 21, 22]
-    failure: "OKX provider code 51010 / AccountNotEnabled: Demo account acctLv=1 (Spot mode) does not support isolated perpetual orders; first account-mode selection must be completed in OKX Demo web/app"
+    failure: null
     accountModeGate:
-      accountLevel: "1"
+      accountLevel: "2"
       positionMode: net_mode
       spotState: trading_ready
-      perpetualState: blocked
-      requiredExternalAction: "Switch OKX Demo account to Futures mode (acctLv=2), then rerun Gate C readback and Gate E"
+      perpetualState: trading_ready
+      policyMatches: true
     finalOpenOrders: 0
-    finalFills: 0
-    finalPositions: 0
-    logAudit: PASS
-    evidence: logs/phase5/phase5-gate-e-account-mode-20260816T0925Z/summary.json
-  evidence: logs/phase5/phase5-gate-e-proposal-20260816T0155Z/summary.json
+    finalFills: 2
+    finalNonFlatPositions: 0
+    finalPositionRiskRows: 0
+    finalMarginUsedDecimal: "0"
+    logAudit: PASS_AFTER_READY
+    evidence: logs/phase5/phase5-gate-e-20260816T1030Z/summary.json
+  proposalEvidence: logs/phase5/phase5-gate-e-proposal-20260816T0155Z/summary.json
+  evidence: logs/phase5/phase5-gate-e-20260816T1030Z/summary.json
 fundingBoundaryGate: null
 seventyTwoHourSoak: null
 faultDrills: null
 secretScan: "PASS for Gate A bounded window"
-reconciliationResult: "Gate E final target reconciliation: open orders=0, fills=0, positions=0, funding ledger=0"
-finalDecision: HOLD_GATE_E_EXTERNAL_ACCOUNT_MODE
+reconciliationResult: "Gate E final target reconciliation: open orders=0, fills=2, non-flat positions=0, position risk=0, margin used=0"
+finalDecision: GATE_E_PASS_GATE_F_PENDING
 ```
 
 运行期硬化修复包含：按 broker 实际小数合约步长量化、外部浮点边界 Decimal 规范化、OKX index instrument 映射、毫秒字符串时间戳解析、有界只读恢复、市场发现范围收窄，以及统一 Adapter 内部 Perpetual stream failure 诊断暴露。Spot 与 Perpetual 仍由同一个 `ccxt_crypto` Adapter/Runner 提供，最终诊断同时包含 `CRYPTO_SPOT` 和 `CRYPTO_PERPETUAL` 两个内部 context。
@@ -348,4 +363,8 @@ Gate A 失败后连接自动恢复；用户批准继续非订单验证后，Gate
 
 后续硬化修复消除了 Runner 500、重复 WebSocket teardown、未回收 Future、Spot clock-skew 误判和 funding silent-stream 重置，并保持同一 `ccxt_crypto` Adapter 内部连接隔离。前端资产选择与订单提交现以 `CRYPTO_SPOT` / `CRYPTO_PERPETUAL` 明确区分，显示 `现货` / `永续`，不拆分 adapter。
 
-Gate E 的 order 21/22 已到达 Runner；order 22 获得 OKX 明确拒绝 `51010 / AccountNotEnabled`。只读账户配置确认 `acctLv=1`（Spot mode）与 `posMode=net_mode`。根据 OKX 账户模式约束，首次切换必须在 Demo Trading 网页/App 完成，代码不能代替该外部账户操作。Runner 已新增 `acctLv` fail-closed Gate：统一 Adapter 与 Spot context 保持 `trading_ready`，Perpetual context 正确显示 `blocked`，不再把不可交易账户误报为 ready。order 21/22 均无 brokerOrderId，provider 明确拒绝且未发生 broker mutation。Gate E 保持 HOLD；切换到 Futures mode (`acctLv=2`) 后必须重新执行 Gate C 只读回读和完整 Gate E。Gate F、funding boundary、在线故障演练和 72 小时 soak 未执行，Phase 5 不得标记为 `VALIDATED/COMPLETED`。
+用户在 OKX Demo Trading 完成账户模式切换后，Gate C 回读确认 `acctLv=2`、`posMode=net_mode`，BTC/ETH 均为 isolated 2x，Spot 与 Perpetual 两个内部 context 同时 `trading_ready`。Gate E 的零成交路径由 OMS order 24 提交并撤销，broker 成交量为 0；最小往返由 OMS order 25 以 0.01 张买入，随后以同一 Demo adapter 的原生 fail-closed recovery 路径提交唯一一笔 reduce-only 卖出。恢复后的统一 reconciliation 同时识别两笔成交，最终原生挂单 0、非平仓位 0、position risk 0、margin used 0。
+
+Gate E 首次新订单还暴露了一个确定性 freshness 缺陷：funding 的刷新周期与 60 秒风控有效期相同，刷新请求在途时必然形成 `stale_funding` 窗口。Adapter commit `112557f` 把 funding 刷新缩短为 20 秒，保留原 60 秒 fail-closed 风控，相关适配器测试 32 项通过。最终重启后的日志无 HTTP 500、Traceback 或 secret 泄漏；适配器尚未 ready 的启动窗口出现 4 个预期 503，ready 后观测请求均为 200。
+
+Gate E 已通过，但 Gate A/B 的 continuity FAIL 仍按原证据保留，且 Phase 5 Gate F 的 funding boundary、在线故障演练和连续 72 小时 soak 尚未执行。因此 Phase 5 当前状态为 `GATE_E_PASS_GATE_F_PENDING`，不得标记为 `VALIDATED/COMPLETED`。
