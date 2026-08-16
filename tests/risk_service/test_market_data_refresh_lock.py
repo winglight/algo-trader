@@ -580,6 +580,11 @@ async def test_healthy_downstream_reconciliation_uses_one_registry_read() -> Non
     assert helper.list_calls == 1
     assert helper.ensure_calls == 1
 
+    health = service.service_health_metrics()
+    assert health["active_subscriptions"] == 1
+    assert health["position_subscription_targets"] == 0
+    assert health["unsupported_subscriptions"] == 0
+
 
 @pytest.mark.asyncio
 async def test_capability_rejection_is_not_retried_until_risk_service_restarts() -> None:
