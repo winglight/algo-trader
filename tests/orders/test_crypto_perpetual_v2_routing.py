@@ -343,6 +343,82 @@ async def test_perpetual_timeout_records_nonempty_rejection_reason(monkeypatch) 
 
 
 @pytest.mark.asyncio
+async def test_perpetual_funding_persistence_failure_never_calls_broker(
+    monkeypatch,
+) -> None:
+    class _FundingClient(_Client):
+        async def funding_ledger_v1(self, execution_target_id=None):
+            assert execution_target_id == TARGET_ID
+            now = _time()
+            return [
+                {
+                    "schemaVersion": "funding-ledger-entry.v1",
+                    "fundingEntryId": "funding:target:bill-1",
+                    "brokerLedgerId": "bill-1",
+                    "accountId": "okx-demo-perpetual",
+                    "executionTargetId": TARGET_ID,
+                    "instrumentId": INSTRUMENT_ID,
+                    "positionGroupId": "phase5-paper",
+                    "signedContractsDecimal": "10",
+                    "markNotionalDecimal": "600",
+                    "fundingRateDecimal": "0.0001",
+                    "amountDecimal": "-0.06",
+                    "currency": "USDT",
+                    "source": "BROKER_ACTUAL",
+                    "eventTime": now,
+                    "availableAt": now,
+                    "reconciledAt": now,
+                }
+            ]
+
+    class _UnavailableRepository(_Repository):
+        async def upsert_funding_entry(self, entry):
+            raise RuntimeError("funding database unavailable")
+
+    repository = _UnavailableRepository()
+    client = _FundingClient()
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+        ib_client_factory=lambda: client,  # type: ignore[arg-type]
+    )
+    service._broker_manifest_cache = MANIFEST
+
+    async def no_global_risk(_submission):
+        return None
+
+    monkeypatch.setattr(service, "_enforce_global_risk_gate", no_global_risk)
+    result = await service.submit_order(_submission())
+
+    assert result.status.value == "Rejected"
+    assert result.rejection_reason == "funding database unavailable"
+    assert client.submitted == []
+
+
+@pytest.mark.asyncio
+async def test_perpetual_redis_unavailable_blocks_before_persistence_or_broker() -> None:
+    class _UnavailableRedisManager:
+        async def get_client(self):
+            raise ConnectionError("redis unavailable")
+
+    repository = _Repository()
+    client = _Client()
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+        redis_manager=_UnavailableRedisManager(),  # type: ignore[arg-type]
+        ib_client_factory=lambda: client,  # type: ignore[arg-type]
+    )
+    service._broker_manifest_cache = MANIFEST
+
+    with pytest.raises(OrderExecutionError, match="risk_global_state_unavailable"):
+        await service.submit_order(_submission())
+
+    assert repository.record is None
+    assert client.submitted == []
+
+
+@pytest.mark.asyncio
 async def test_perpetual_provenance_mismatch_blocks_before_persistence_or_broker(
     monkeypatch,
 ) -> None:

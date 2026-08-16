@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+import logging
 
 import pytest
 
@@ -92,12 +93,27 @@ def test_perpetual_cache_reports_fresh_and_stale_risk_state() -> None:
         "mark",
     ]
 
+    missing_funding = PerpetualMarketDataCache()
+    missing_funding.ingest(_objects(at=now)[:2])
+    missing_snapshot = missing_funding.snapshot(instrument=INSTRUMENT, evaluated_at=now)
+    assert missing_snapshot["ready"] is False
+    assert missing_snapshot["riskDecision"]["missingDataTypes"] == ["funding"]
 
-def test_perpetual_cache_rejects_target_or_sequence_drift() -> None:
+
+def test_perpetual_cache_rejects_target_or_sequence_drift(caplog) -> None:
     now = datetime.now(UTC)
     cache = PerpetualMarketDataCache()
-    with pytest.raises(PerpetualMarketDataError, match="target"):
-        cache.ingest(_objects(at=now, target="okx-spot-demo-market-1"))
+    with caplog.at_level(logging.WARNING):
+        with pytest.raises(PerpetualMarketDataError, match="target"):
+            cache.ingest(_objects(at=now, target="okx-spot-demo-market-1"))
+    rejected = next(
+        record
+        for record in caplog.records
+        if getattr(record, "event", None) == "market_data.perpetual_event_rejected"
+    )
+    assert rejected.alert is True
+    assert rejected.market_data_target_id == "okx-spot-demo-market-1"
+    assert rejected.reason == "perpetual market-data target mismatch"
 
     cache.ingest(_objects(at=now))
     with pytest.raises(PerpetualMarketDataError, match="sequence"):
@@ -112,3 +128,22 @@ def test_perpetual_cache_rejects_target_or_sequence_drift() -> None:
     foreign[0]["source"] = "OTHER"
     with pytest.raises(PerpetualMarketDataError, match="source"):
         PerpetualMarketDataCache().ingest(foreign)
+
+    invalid = _objects(at=now, first_sequence=4)
+    del invalid[0]["availableAt"]
+    with pytest.raises(PerpetualMarketDataError, match="invalid.*envelope"):
+        PerpetualMarketDataCache().ingest(invalid)
+
+
+def test_funding_duplicate_and_out_of_order_events_are_rejected() -> None:
+    now = datetime.now(UTC)
+    cache = PerpetualMarketDataCache()
+    funding = _objects(at=now)[2]
+    assert cache.ingest([funding]) == 1
+
+    with pytest.raises(PerpetualMarketDataError, match="sequence regressed"):
+        cache.ingest([dict(funding)])
+
+    out_of_order = {**funding, "sequence": int(funding["sequence"]) - 1}
+    with pytest.raises(PerpetualMarketDataError, match="sequence regressed"):
+        cache.ingest([out_of_order])

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 from src.risk_service.perpetual import (
     POLICY_ID,
@@ -12,7 +13,13 @@ def _time(value: datetime) -> str:
     return value.isoformat().replace("+00:00", "Z")
 
 
-def _request(*, stale: bool = False, reduce_only: bool = False):
+def _request(
+    *,
+    stale: bool = False,
+    reduce_only: bool = False,
+    existing_position: bool = False,
+    liquidation_distance: str = "0.5",
+):
     now = datetime.now(UTC)
     available = now - timedelta(minutes=2) if stale else now
     instrument_id = "crypto-perpetual:BTC-USDT:USDT:OKX"
@@ -27,7 +34,10 @@ def _request(*, stale: bool = False, reduce_only: bool = False):
         "observedAt": _time(available),
     }
     position_risk = None
-    if reduce_only:
+    if reduce_only or existing_position:
+        liquidation_price = Decimal("60000") * (
+            Decimal(1) - Decimal(liquidation_distance)
+        )
         position_risk = {
             "schemaVersion": "perpetual-position-risk.v1",
             "accountId": "okx-demo-perpetual",
@@ -47,8 +57,8 @@ def _request(*, stale: bool = False, reduce_only: bool = False):
             "initialMarginDecimal": "300",
             "maintenanceMarginDecimal": "6",
             "marginRatioDecimal": "0.02",
-            "liquidationPriceDecimal": "30000",
-            "liquidationDistanceDecimal": "0.5",
+            "liquidationPriceDecimal": str(liquidation_price),
+            "liquidationDistanceDecimal": liquidation_distance,
             "unrealizedPnlDecimal": "50",
             "settlementCurrency": "USDT",
             "maintenanceTierId": "okx:tier-1",
@@ -82,7 +92,7 @@ def _request(*, stale: bool = False, reduce_only: bool = False):
         quantityDecimal="1",
         reduceOnly=reduce_only,
         positionEffect="CLOSE" if reduce_only else "OPEN",
-        currentContractsDecimal="10" if reduce_only else "0",
+        currentContractsDecimal="10" if position_risk is not None else "0",
         marketData=[
             {
                 **common,
@@ -127,3 +137,18 @@ def test_perpetual_risk_allows_strict_reduce_only_with_stale_data() -> None:
     decision = _request(stale=True, reduce_only=True).evaluate()
     assert decision.decision == "ALLOW_REDUCE_ONLY"
     assert decision.strict_reduce_only is True
+
+
+def test_liquidation_distance_jump_blocks_entry_but_keeps_bounded_reduce_only() -> None:
+    entry = _request(
+        existing_position=True,
+        liquidation_distance="0.2",
+    ).evaluate()
+    assert entry.decision == "BLOCK"
+    assert "liquidation_distance_block" in entry.reasons
+
+    reduction = _request(
+        reduce_only=True,
+        liquidation_distance="0.18",
+    ).evaluate()
+    assert reduction.decision == "ALLOW_REDUCE_ONLY"
