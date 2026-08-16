@@ -791,7 +791,6 @@ class RiskService:
         for layer_name in ("risk", "profit", "state"):
             rules = getattr(layers, layer_name, ()) if layers is not None else ()
             for rule in rules or ():
-                rule_id = getattr(rule, "rule_id", None)
                 params = getattr(rule, "params", None)
                 semantic = resolve_ee_rule_semantic(
                     getattr(rule, "type", None),
@@ -4615,20 +4614,22 @@ class RiskService:
         owner_id: str,
         *,
         now: datetime,
+        statuses: Sequence[object] | None = None,
     ) -> set[tuple[str, str | None]]:
-        try:
-            statuses = await helper.list_subscriptions()
-        except MarketDataServiceUnavailable:
-            raise
-        except Exception:
-            LOGGER.exception(
-                "Failed to list market data subscriptions for risk closed-market cleanup",
-                extra={
-                    "event": "risk.market_data.subscription_failure",
-                    "reason": "list_subscriptions_failed",
-                },
-            )
-            return set()
+        if statuses is None:
+            try:
+                statuses = await helper.list_subscriptions()
+            except MarketDataServiceUnavailable:
+                raise
+            except Exception:
+                LOGGER.exception(
+                    "Failed to list market data subscriptions for risk closed-market cleanup",
+                    extra={
+                        "event": "risk.market_data.subscription_failure",
+                        "reason": "list_subscriptions_failed",
+                    },
+                )
+                return set()
 
         released: set[tuple[str, str | None]] = set()
         for status in statuses:
@@ -4742,11 +4743,6 @@ class RiskService:
                     )
         downstream_statuses: Sequence[object] | None = None
         if reconcile_downstream:
-            await self._release_closed_downstream_subscriptions(
-                helper,
-                owner_id,
-                now=now,
-            )
             try:
                 downstream_statuses = await helper.list_subscriptions()
             except MarketDataServiceUnavailable:
@@ -4759,6 +4755,13 @@ class RiskService:
                         "event": "risk.market_data.subscription_failure",
                         "reason": "owner_reconciliation_list_failed",
                     },
+                )
+            if downstream_statuses is not None:
+                await self._release_closed_downstream_subscriptions(
+                    helper,
+                    owner_id,
+                    now=now,
+                    statuses=downstream_statuses,
                 )
         throttles_cache: dict[tuple[str, str | None], Mapping[str, float | None]] = {}
 
@@ -4833,12 +4836,13 @@ class RiskService:
             key = (symbol, timeframe)
             force_restart = False
             if downstream_statuses is not None:
-                force_restart = not self._downstream_subscription_has_owner(
+                downstream_owner_present = self._downstream_subscription_has_owner(
                     downstream_statuses,
                     key,
                     owner_id=owner_id,
                     stream=required_stream,
                 )
+                force_restart = not downstream_owner_present
                 if force_restart:
                     LOGGER.warning(
                         "Risk market data subscription owner missing downstream; forcing refresh | symbol=%s timeframe=%s owner=%s stream=%s",
@@ -4854,6 +4858,15 @@ class RiskService:
                             "stream": required_stream,
                         },
                     )
+                else:
+                    cached = self._active_rule_subscriptions.get(key)
+                    if cached is not None and cached.rule_ids == set(rule_ids):
+                        # The periodic health check already proved the exact
+                        # owner/stream exists downstream.  Re-ensuring and then
+                        # listing the entire registry again for every healthy
+                        # key amplified one health check into several control-
+                        # plane requests without adding evidence.
+                        continue
             source_token = None
             bar_duration = None
             if timeframe is not None:

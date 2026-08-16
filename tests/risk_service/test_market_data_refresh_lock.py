@@ -518,6 +518,70 @@ async def test_refresh_does_not_list_downstream_subscriptions_by_default() -> No
 
 
 @pytest.mark.asyncio
+async def test_healthy_downstream_reconciliation_uses_one_registry_read() -> None:
+    class _MarketDataHelper:
+        def __init__(self) -> None:
+            self.list_calls = 0
+            self.ensure_calls = 0
+
+        async def list_subscriptions(self):
+            self.list_calls += 1
+            return [
+                SimpleNamespace(
+                    subscription_id="MNQ",
+                    symbol="MNQ",
+                    timeframe=None,
+                    subscribers=[{"owner_id": "risk-service"}],
+                    dom_subscribers=[],
+                    ticker_subscribers=[],
+                    latest_price_subscribers=[{"owner_id": "risk-service"}],
+                    bar_subscribers=[],
+                )
+            ]
+
+        async def ensure_subscription(
+            self,
+            _owner_id: str,
+            _symbol: str,
+            _timeframe: str | None,
+            *_args,
+            **_kwargs,
+        ):
+            self.ensure_calls += 1
+            return SimpleNamespace(
+                success=True,
+                symbol_state="active",
+                subscribers=[{"owner_id": "risk-service"}],
+                dom_subscribers=[],
+                ticker_subscribers=[],
+                latest_price_subscribers=[{"owner_id": "risk-service"}],
+                bar_subscribers=[],
+                historical_bars=[],
+            )
+
+        async def release_subscription(self, *_args, **_kwargs):
+            return SimpleNamespace(success=True, error=None)
+
+    store = RiskStateStore(position_epsilon=1e-6)
+    await store.update_positions(
+        {"positions": [{"symbol": "MNQ", "position": 1, "avg_cost": 24400.0}]}
+    )
+    service = RiskService(RiskServiceSettings(), state_store=store)
+    helper = _MarketDataHelper()
+    service.configure_market_data_helper(helper, owner_id="risk-service")
+    service._market_data_subscription_open = lambda _symbol, _now=None: (True, None)  # type: ignore[method-assign]
+
+    assert await service.refresh_market_data_subscriptions() is True
+    assert helper.ensure_calls == 1
+
+    assert await service.refresh_market_data_subscriptions(
+        reconcile_downstream=True
+    ) is True
+    assert helper.list_calls == 1
+    assert helper.ensure_calls == 1
+
+
+@pytest.mark.asyncio
 async def test_capability_rejection_is_not_retried_until_risk_service_restarts() -> None:
     class _MarketDataHelper:
         def __init__(self) -> None:
