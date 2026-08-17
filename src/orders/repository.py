@@ -8,7 +8,7 @@ from typing import Any, List, Mapping, Sequence
 import asyncio
 import logging
 from ati_shared_sdk.common.accounting.rounding import MoneyRoundingPolicy
-from ati_shared_sdk.common.schemas import canonical_decimal_string
+from ati_shared_sdk.common.schemas import FundingLedgerEntryV1, canonical_decimal_string
 from enum import Enum
 
 from sqlalchemy.exc import IntegrityError
@@ -18,6 +18,7 @@ from ati_shared_sdk.common.orders import OrderSide
 from ati_shared_sdk.database import BaseRepository
 from .models import (
     OrderFillRecord,
+    FundingLedgerRecord,
     OrderQuery,
     OrderRecord,
     OrderSource,
@@ -298,6 +299,75 @@ class OrderRepository(BaseRepository):
         self._orders_columns: set[str] | None = None
         self._columns_lock = asyncio.Lock()
 
+    async def upsert_funding_entry(
+        self, entry: FundingLedgerEntryV1 | Mapping[str, Any]
+    ) -> FundingLedgerRecord:
+        validated = (
+            entry
+            if isinstance(entry, FundingLedgerEntryV1)
+            else FundingLedgerEntryV1.model_validate(entry)
+        )
+        payload = validated.model_dump(by_alias=False, mode="python")
+        columns = (
+            "funding_entry_id",
+            "broker_ledger_id",
+            "account_id",
+            "execution_target_id",
+            "instrument_id",
+            "position_group_id",
+            "signed_contracts_decimal",
+            "mark_notional_decimal",
+            "funding_rate_decimal",
+            "amount_decimal",
+            "currency",
+            "source",
+            "event_time",
+            "available_at",
+            "reconciled_at",
+        )
+        values = [payload.get(column) for column in columns]
+        for index, column in enumerate(columns):
+            if column.endswith("_time") or column.endswith("_at"):
+                raw = values[index]
+                parsed = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+                values[index] = self._format_datetime(parsed)
+        assignments = ", ".join(
+            f"{column} = VALUES({column})"
+            for column in columns
+            if column not in {"execution_target_id", "broker_ledger_id"}
+        )
+        sql = (
+            f"INSERT INTO funding_ledger ({', '.join(columns)}) "
+            f"VALUES ({', '.join(['?'] * len(columns))}) "
+            f"ON DUPLICATE KEY UPDATE {assignments}"
+        )
+        async with self.session_factory() as session:
+            await session.execute(sql, values)
+        row = await self.fetch_one(
+            "SELECT * FROM funding_ledger WHERE execution_target_id = ? AND broker_ledger_id = ?",
+            (validated.execution_target_id, validated.broker_ledger_id),
+        )
+        if row is None:
+            raise RuntimeError("Failed to read persisted funding ledger entry")
+        return FundingLedgerRecord.from_row(row)
+
+    async def list_funding_entries(
+        self,
+        *,
+        execution_target_id: str,
+        instrument_id: str | None = None,
+    ) -> list[FundingLedgerRecord]:
+        sql = "SELECT * FROM funding_ledger WHERE execution_target_id = ?"
+        params: list[Any] = [execution_target_id]
+        if instrument_id:
+            sql += " AND instrument_id = ?"
+            params.append(instrument_id)
+        sql += " ORDER BY event_time ASC, id ASC"
+        return [
+            FundingLedgerRecord.from_row(row)
+            for row in await self.fetch_all(sql, params)
+        ]
+
     @staticmethod
     def _metadata_identity_value(metadata: Any, *keys: str) -> Any:
         if not isinstance(metadata, Mapping):
@@ -331,6 +401,7 @@ class OrderRepository(BaseRepository):
             "OPTION": "OPTION",
             "CRYPTO": "CRYPTO_SPOT",
             "CRYPTO_SPOT": "CRYPTO_SPOT",
+            "CRYPTO_PERPETUAL": "CRYPTO_PERPETUAL",
         }.get(normalized, normalized)
 
     @staticmethod
@@ -719,7 +790,7 @@ class OrderRepository(BaseRepository):
                 value = json.dumps(value)
             elif isinstance(value, datetime):
                 value = self._format_datetime(value)
-            elif column == "is_deleted":
+            elif column in {"is_deleted", "reduce_only"}:
                 value = int(bool(value))
             assignments.append(f"{column} = ?")
             values.append(value)

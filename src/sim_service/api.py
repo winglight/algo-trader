@@ -18,6 +18,7 @@ from .schemas import (
     SimTemplatePayload,
 )
 from .service import SimulationService
+from .perpetual import PerpetualEconomicRequest, evaluate_perpetual_economics
 
 router = APIRouter(tags=["simulation"])
 
@@ -63,6 +64,11 @@ async def run_local_monte_carlo(payload: LocalMonteCarloAnalysisRequest) -> Mont
 async def estimate(payload: SimEstimateRequest, request: Request) -> SimEstimateResponse:
     service = _service(request)
     return await service.estimate(payload)
+
+
+@router.post("/sim/perpetual/evaluate", summary="Evaluate Phase 5 perpetual economics")
+async def evaluate_perpetual(payload: PerpetualEconomicRequest) -> dict[str, object]:
+    return evaluate_perpetual_economics(payload)
 
 
 @router.post("/sim/runs", response_model=SimRunStatusResponse, summary="Create an async simulation run")

@@ -212,7 +212,10 @@ def _fallback_summary_response() -> AccountSummaryResponse:
         tag: AccountField(value="0", currency="USD") for tag in metrics.keys()
     }
     return AccountSummaryResponse(
-        account="DEMO",
+        # An unavailable upstream is not a real broker account.  Keep the
+        # identity empty so multi-account clients cannot retain this degraded
+        # snapshot as a second (usually Spot) account.
+        account="",
         currency="USD",
         updated_at=now,
         fields=fields,
@@ -223,7 +226,7 @@ def _fallback_summary_response() -> AccountSummaryResponse:
 def _fallback_positions_response() -> AccountPositionsResponse:
     now = datetime.now(timezone.utc)
     return AccountPositionsResponse(
-        account="DEMO",
+        account="",
         currency="USD",
         updated_at=now,
         positions=[],

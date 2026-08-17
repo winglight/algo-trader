@@ -68,7 +68,9 @@ from ati_shared_sdk.common.market_data.aggregation import (
     resolve_interval_spec,
 )
 from ati_shared_sdk.common.market_hours import is_market_open, next_market_open
+from ati_shared_sdk.common.schemas import InstrumentRefV1
 from .persistence import ParquetPersistenceWorker
+from .perpetual import PerpetualMarketDataCache, PerpetualMarketDataError
 from ati_shared_sdk.common.market_data.history_chunks import (
     DEFAULT_HISTORY_MAX_SPAN,
     is_index_future_symbol,
@@ -2666,6 +2668,7 @@ class MarketDataService:
         self._latest_ticker: dict[str, Mapping[str, Any]] = {}
         self._latest_price: dict[str, Mapping[str, Any]] = {}
         self._latest_bar: dict[str, Mapping[str, Any]] = {}
+        self._perpetual_market_data = PerpetualMarketDataCache()
         self._historical_bars: dict[str, deque[Mapping[str, Any]]] = {}
         self._bar_watermarks: dict[str, str] = {}
         self._bar_publish_logged: set[str] = set()
@@ -10159,6 +10162,71 @@ class MarketDataService:
         payload["price_scale"] = ctx.scale
         payload["price_scale_source"] = ctx.source
         return payload
+
+    async def perpetual_risk_snapshot(
+        self, instrument_id: str
+    ) -> Mapping[str, Any]:
+        """Refresh and return target-scoped mark/index/funding risk inputs."""
+
+        normalized = str(instrument_id or "").strip()
+        if normalized not in PerpetualMarketDataCache.INSTRUMENT_IDS:
+            raise PerpetualMarketDataError(
+                "perpetual instrument is not in the Phase 5 allowlist"
+            )
+        client = await self._ensure_ib_client()
+        metadata_method = getattr(client, "market_metadata_v2", None)
+        objects_method = getattr(client, "market_data_objects_v1", None)
+        if not callable(metadata_method) or not callable(objects_method):
+            raise PerpetualMarketDataError(
+                "Broker Runner does not expose perpetual market-data contracts"
+            )
+        manifest = self._broker_manifest_cache
+        if manifest is None:
+            getter = getattr(client, "get_manifest", None)
+            if not callable(getter):
+                raise PerpetualMarketDataError("Broker manifest is unavailable")
+            manifest = await getter()
+            self._broker_manifest_cache = manifest
+        if str(manifest.get("adapter_id") or "") != "ccxt_crypto":
+            raise PerpetualMarketDataError(
+                "active Broker Runner is not the unified CCXT crypto adapter"
+            )
+        capabilities = manifest.get("capabilities")
+        native = capabilities.get("native") if isinstance(capabilities, Mapping) else None
+        execution_targets = native.get("executionTargets") if isinstance(native, Mapping) else None
+        market_targets = native.get("marketDataTargets") if isinstance(native, Mapping) else None
+        execution_target = (
+            execution_targets.get("CRYPTO_PERPETUAL")
+            if isinstance(execution_targets, Mapping)
+            else None
+        )
+        market_target = (
+            market_targets.get("CRYPTO_PERPETUAL")
+            if isinstance(market_targets, Mapping)
+            else None
+        )
+        if not execution_target or not market_target:
+            raise PerpetualMarketDataError("perpetual targets are unavailable")
+        metadata_rows = await metadata_method(execution_target)
+        metadata = next(
+            (
+                item
+                for item in metadata_rows
+                if str(item.get("instrumentId") or "") == normalized
+            ),
+            None,
+        )
+        if metadata is None:
+            raise PerpetualMarketDataError("perpetual metadata is unavailable")
+        aliases = {
+            field.alias or name
+            for name, field in InstrumentRefV1.model_fields.items()
+        }
+        instrument = InstrumentRefV1.model_validate(
+            {key: value for key, value in metadata.items() if key in aliases}
+        )
+        self._perpetual_market_data.ingest(await objects_method(market_target))
+        return self._perpetual_market_data.snapshot(instrument=instrument)
 
 
 def _dom_level_to_dict(level: DOMLevel) -> dict[str, Any]:

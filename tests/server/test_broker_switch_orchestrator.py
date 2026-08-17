@@ -3,6 +3,7 @@ from __future__ import annotations
 # ruff: noqa: E701, E702 - compact test doubles predate the Screener additions.
 
 import asyncio
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -17,6 +18,7 @@ from src.server.broker_switch import (
     BrokerSwitchConflict,
     HttpBrokerSwitchControl,
     _target_probe_blockers,
+    build_perpetual_safety_summary,
 )
 
 
@@ -101,6 +103,7 @@ class _Control:
                 {"profile_id": "alpaca_paper", "enabled": True, "installed": True, "configured": True},
             ],
         }
+
     async def current_preflight(self, expected): return list(self.blockers)
     async def validate_target(self, target):
         return {
@@ -166,6 +169,81 @@ class _ModeControl(_Control):
         self.verified_modes.append((profile_id, expected_mode))
         self.mode = expected_mode
 
+
+def test_perpetual_safety_summary_is_small_target_scoped_and_secret_free() -> None:
+    now = datetime(2026, 8, 15, 12, 0, tzinfo=UTC)
+    timestamp = now.isoformat().replace("+00:00", "Z")
+    summary = build_perpetual_safety_summary(
+        manifest={
+            "capabilities": {
+                "native": {
+                    "paperOnly": True,
+                    "executionTargets": {
+                        "CRYPTO_PERPETUAL": "okx-perpetual-demo-paper-1"
+                    },
+                    "marketDataTargets": {
+                        "CRYPTO_PERPETUAL": "okx-perpetual-demo-market-1"
+                    },
+                    "perpetualPolicy": {
+                        "positionMode": "ONE_WAY",
+                        "marginMode": "ISOLATED",
+                        "fixedLeverage": 2,
+                    },
+                }
+            }
+        },
+        connection={
+            "diagnostics": {
+                "contexts": {
+                    "CRYPTO_PERPETUAL": {
+                        "state": "trading_ready",
+                        "reconciliationReady": True,
+                    }
+                }
+            }
+        },
+        market_rows=[
+            {
+                "instrumentId": "crypto-perpetual:BTC-USDT:USDT:OKX",
+                "marketDataTargetId": "okx-perpetual-demo-market-1",
+                "objectType": kind,
+                "availableAt": timestamp,
+                "payload": (
+                    {"fundingRateDecimal": "0.0001"}
+                    if kind == "funding"
+                    else {}
+                ),
+            }
+            for kind in ("mark", "index", "funding")
+        ],
+        risk_rows=[
+            {
+                "instrumentId": "crypto-perpetual:BTC-USDT:USDT:OKX",
+                "executionTargetId": "okx-perpetual-demo-paper-1",
+                "signedContractsDecimal": "10",
+                "markNotionalDecimal": "600",
+                "liquidationDistanceDecimal": "0.5",
+            }
+        ],
+        evaluated_at=now,
+    )
+
+    assert summary == {
+        "paperOnly": True,
+        "executionTargetId": "okx-perpetual-demo-paper-1",
+        "marketDataTargetId": "okx-perpetual-demo-market-1",
+        "positionMode": "ONE_WAY",
+        "marginMode": "ISOLATED",
+        "leverageDecimal": "2",
+        "readiness": "trading_ready",
+        "reconciliationReady": True,
+        "markAgeSeconds": 0.0,
+        "indexAgeSeconds": 0.0,
+        "fundingAgeSeconds": 0.0,
+        "minimumLiquidationDistanceDecimal": "0.5",
+        "fundingExposureDecimal": "-0.06",
+    }
+    assert "account" not in str(summary).lower()
 
 async def _wait_terminal(store: _Store, operation_id: str, orchestrator=None):
     for _ in range(100):

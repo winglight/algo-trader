@@ -94,6 +94,9 @@ def test_env_generation_and_local_compose_include_the_original_runner() -> None:
     assert 'ROOT_DIR.parent / "ati-shared-sdk" / "src"' in shared_generator
     assert "generate_broker_runner_env.py" in local_compose
     assert '"algo-trader-broker-runner" "/app/config/broker_runner_service.env"' in local_compose
+    assert "sys.version_info >= (3, 11)" in local_compose
+    assert "No host Python 3.11+ found" in local_compose
+    assert "compose_cmd run --rm --no-deps --entrypoint python backend" in local_compose
 
 
 def test_local_frontend_proxies_broker_runtime_to_backend() -> None:

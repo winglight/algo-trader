@@ -1111,6 +1111,12 @@ def create_app(
                 if settings.market_data_retry_interval_seconds is not None
                 else _DEFAULT_MARKET_DATA_RETRY_INTERVAL
             )
+            health_check_interval = (
+                settings.market_data_health_check_interval_seconds
+                if settings.market_data_health_check_interval_seconds is not None
+                else 30.0
+            )
+            health_check_interval = max(float(health_check_interval), 1.0)
             try:
                 while True:
                     if not await _ensure_market_data_helper():
@@ -1124,7 +1130,7 @@ def create_app(
                         await risk_service.recover_market_data_subscriptions(
                             reason="periodic_health_check"
                         )
-                    await asyncio.sleep(retry_interval)
+                    await asyncio.sleep(health_check_interval)
             except asyncio.CancelledError:  # pragma: no cover - cooperative cancellation
                 raise
 

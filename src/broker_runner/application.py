@@ -45,6 +45,9 @@ from ati_shared_sdk.common.schemas import (
     BrokerOrderRequestV2,
     BrokerOrderUpdateV2,
     BrokerReconciliationV1,
+    FundingLedgerEntryV1,
+    MarketDataObjectEnvelopeV1,
+    PerpetualPositionRiskV1,
 )
 from src.ib.exceptions import IBConnectionError, IBMarketDataError, IBOrderError
 from ati_shared_sdk.common.service_config import (
@@ -194,6 +197,11 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         native = getattr(capabilities, "native", None)
         if not isinstance(native, Mapping):
             return {}
+        execution_targets = native.get("executionTargets")
+        if isinstance(execution_targets, Mapping) and len(execution_targets) > 1:
+            # A multi-target adapter must preserve the target carried by each
+            # event; injecting the legacy Spot default would cross-wire domains.
+            return {}
         identity: dict[str, str] = {}
         for source, target in (
             ("executionTargetId", "executionTargetId"),
@@ -203,6 +211,14 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             if value:
                 identity[target] = value
         return identity
+
+    def _execution_target_for_asset_class(asset_class: str) -> str | None:
+        capabilities = _active_adapter().capabilities()
+        native = getattr(capabilities, "native", None)
+        targets = native.get("executionTargets") if isinstance(native, Mapping) else None
+        value = targets.get(asset_class) if isinstance(targets, Mapping) else None
+        normalized = str(value or "").strip()
+        return normalized or None
 
     redis_settings = settings.redis_settings()
     if redis_settings is not None:
@@ -214,11 +230,36 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         if publisher is not None:
             event_payload = dict(payload)
             event_payload.setdefault("adapterId", _active_adapter().adapter_id)
-            for key, value in _active_target_identity().items():
-                event_payload.setdefault(key, value)
+            capabilities = _active_adapter().capabilities()
+            native = getattr(capabilities, "native", None)
+            execution_targets = (
+                native.get("executionTargets") if isinstance(native, Mapping) else None
+            )
+            has_multiple_targets = (
+                isinstance(execution_targets, Mapping)
+                and len({str(value) for value in execution_targets.values() if value}) > 1
+            )
+            if not has_multiple_targets:
+                for key, value in _active_target_identity().items():
+                    event_payload.setdefault(key, value)
             await publisher.publish(
                 f"{settings.event_channel_prefix}.{channel_name}", event_payload
             )
+
+    def _targeted_trade_payload(update: Any) -> dict[str, Any]:
+        payload = trade_update_to_payload(update)
+        metadata = payload.get("adapter_metadata")
+        extensions = (
+            metadata.get("extensions") if isinstance(metadata, Mapping) else None
+        )
+        target = (
+            str(extensions.get("executionTargetId") or "").strip()
+            if isinstance(extensions, Mapping)
+            else ""
+        )
+        if target:
+            payload["executionTargetId"] = target
+        return payload
 
     async def _handle_trade_update(update: Any) -> None:
         active = _active_adapter()
@@ -231,7 +272,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 },
             )
             raise BrokerContractError("trade update adapter_id does not match active adapter")
-        await _publish("trade_updates", trade_update_to_payload(update))
+        await _publish("trade_updates", _targeted_trade_payload(update))
 
     def _validated_order_payload(result: Any) -> dict[str, Any]:
         active = _active_adapter()
@@ -247,7 +288,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 raise BrokerContractError(
                     "trade update adapter_id does not match active adapter"
                 )
-            payloads.append(trade_update_to_payload(result))
+            payloads.append(_targeted_trade_payload(result))
         return payloads
 
     def _v2_payload(model: Any) -> dict[str, Any]:
@@ -272,7 +313,27 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             ) from exc
 
     async def _handle_positions(positions: list[Any]) -> None:
-        await _publish("position_snapshots", {"positions": dataclass_to_payload(positions)})
+        asset_classes = {
+            (
+                "CRYPTO_PERPETUAL"
+                if str(getattr(item, "sec_type", "") or "").strip().upper()
+                == "CRYPTO_PERPETUAL"
+                else "CRYPTO_SPOT"
+            )
+            for item in positions
+        }
+        target = (
+            _execution_target_for_asset_class(next(iter(asset_classes)))
+            if len(asset_classes) == 1
+            else None
+        )
+        await _publish(
+            "position_snapshots",
+            {
+                "positions": dataclass_to_payload(positions),
+                **({"executionTargetId": target} if target else {}),
+            },
+        )
 
     def _account_summary_with_adapter_identity(
         summary: list[Any], *, requested_account: str | None = None
@@ -283,47 +344,93 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             for item in summary
             if str(item.tag or "").strip().lower() != "brokeradapterid"
         ]
-        account_id = next(
-            (
-                str(item.account)
+        account_ids = sorted(
+            {
+                str(item.account).strip()
                 for item in normalized
                 if str(item.account or "").strip()
-            ),
-            str(requested_account or ""),
+            }
         )
-        normalized.append(
+        if not account_ids:
+            account_ids = [str(requested_account or "")]
+        normalized.extend(
             AccountSummaryItem(
                 account=account_id,
                 tag="BrokerAdapterId",
                 value=str(active.adapter_id),
                 currency="",
             )
+            for account_id in account_ids
         )
         return normalized
 
     async def _handle_account_summary(summary: list[Any]) -> None:
+        accounts = {
+            str(item.account or "").strip()
+            for item in summary
+            if str(item.account or "").strip()
+        }
+        target = (
+            _execution_target_for_asset_class("CRYPTO_PERPETUAL")
+            if accounts == {"okx-demo-perpetual"}
+            else _execution_target_for_asset_class("CRYPTO_SPOT")
+            if accounts == {"okx-demo"}
+            else None
+        )
         await _publish(
             "account_summaries",
-            {"summary": dataclass_to_payload(_account_summary_with_adapter_identity(summary))},
+            {
+                "summary": dataclass_to_payload(
+                    _account_summary_with_adapter_identity(summary)
+                ),
+                **({"executionTargetId": target} if target else {}),
+            },
         )
 
     async def _handle_reconciliation(
         snapshot: Mapping[str, Any], generation: int
     ) -> None:
-        expected_target = _active_target_identity().get("executionTargetId")
         actual_target = str(snapshot.get("executionTargetId") or "").strip()
-        if not expected_target or actual_target != expected_target:
+        capabilities = _active_adapter().capabilities()
+        native = getattr(capabilities, "native", None)
+        targets = native.get("executionTargets") if isinstance(native, Mapping) else None
+        allowed_targets = {
+            str(value).strip()
+            for value in (targets.values() if isinstance(targets, Mapping) else [])
+            if str(value).strip()
+        }
+        legacy_target = _active_target_identity().get("executionTargetId")
+        if legacy_target:
+            allowed_targets.add(legacy_target)
+        if not actual_target or actual_target not in allowed_targets:
             raise BrokerContractError(
                 "reconciliation executionTargetId does not match active adapter"
             )
         if reconciliation_store is not None:
             await reconciliation_store.record(snapshot, generation=generation)
 
+    async def _handle_market_data_objects(rows: list[Mapping[str, Any]]) -> None:
+        for row in rows:
+            envelope = _parse_v2(MarketDataObjectEnvelopeV1, row)
+            await _publish(
+                "market_data_objects",
+                _v2_payload(envelope),
+            )
+
     def _handle_connection(state: str, payload: Mapping[str, Any]) -> None:
+        identity = {
+            key: str(payload.get(key) or "").strip()
+            for key in ("executionTargetId", "marketDataTargetId")
+            if str(payload.get(key) or "").strip()
+        }
         asyncio.create_task(
             _publish(
                 "connection_state",
-                {"state": state, "payload": dataclass_to_payload(dict(payload))},
+                {
+                    "state": state,
+                    "payload": dataclass_to_payload(dict(payload)),
+                    **identity,
+                },
             )
         )
 
@@ -427,6 +534,11 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         )
         if callable(reconciliation_setter):
             reconciliation_setter(_handle_reconciliation)
+        market_data_setter = getattr(
+            active_adapter, "set_market_data_update_handler", None
+        )
+        if callable(market_data_setter):
+            market_data_setter(_handle_market_data_objects)
         active_adapter.add_connection_listener(_handle_connection)
         stream_manager = BrokerStreamManager(
             adapter_id=active_adapter.adapter_id,
@@ -1059,14 +1171,43 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         return _v2_payload(_parse_v2(BrokerOrderUpdateV2, result))
 
     @app.get("/broker/v2/reconciliation")
-    async def v2_reconciliation() -> dict[str, Any]:
-        result = await _v2_method("reconcile_v2")()
+    async def v2_reconciliation(executionTargetId: str | None = None) -> dict[str, Any]:
+        method = _v2_method("reconcile_v2")
+        result = await method(executionTargetId) if executionTargetId else await method()
         return _v2_payload(_parse_v2(BrokerReconciliationV1, result))
 
     @app.get("/broker/v2/market-metadata")
-    async def v2_market_metadata() -> list[dict[str, Any]]:
-        result = await _v2_method("market_metadata_v2")()
+    async def v2_market_metadata(executionTargetId: str | None = None) -> list[dict[str, Any]]:
+        method = _v2_method("market_metadata_v2")
+        result = await method(executionTargetId) if executionTargetId else await method()
         return dataclass_to_payload(result)
+
+    @app.get("/broker/v2/market-data-objects")
+    async def v2_market_data_objects(marketDataTargetId: str | None = None) -> list[dict[str, Any]]:
+        method = _v2_method("market_data_objects_v1")
+        result = await method(marketDataTargetId) if marketDataTargetId else await method()
+        return [
+            _v2_payload(_parse_v2(MarketDataObjectEnvelopeV1, item))
+            for item in result
+        ]
+
+    @app.get("/broker/v2/position-risk")
+    async def v2_position_risk(executionTargetId: str | None = None) -> list[dict[str, Any]]:
+        method = _v2_method("position_risk_v1")
+        result = await method(executionTargetId) if executionTargetId else await method()
+        return [
+            _v2_payload(_parse_v2(PerpetualPositionRiskV1, item))
+            for item in result
+        ]
+
+    @app.get("/broker/v2/funding-ledger")
+    async def v2_funding_ledger(executionTargetId: str | None = None) -> list[dict[str, Any]]:
+        method = _v2_method("funding_ledger_v1")
+        result = await method(executionTargetId) if executionTargetId else await method()
+        return [
+            _v2_payload(_parse_v2(FundingLedgerEntryV1, item))
+            for item in result
+        ]
 
     @app.post("/broker/orders/stock")
     async def stock_order(payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -1361,6 +1502,7 @@ def _registration_metadata(settings: BrokerRunnerSettings) -> dict[str, Any]:
             "account_summaries": f"{settings.event_channel_prefix}.account_summaries",
             "position_snapshots": f"{settings.event_channel_prefix}.position_snapshots",
             "connection_state": f"{settings.event_channel_prefix}.connection_state",
+            "market_data_objects": f"{settings.event_channel_prefix}.market_data_objects",
         },
         channel_patterns={"streams": f"{settings.event_channel_prefix}.stream.*"},
     )

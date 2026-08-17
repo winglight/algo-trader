@@ -212,6 +212,57 @@ def profile_settings(profile_id: str, source: Mapping[str, str]) -> dict[str, ob
                 "broker_profile_configuration_invalid",
                 "CCXT Crypto target IDs must match the reviewed Phase 4 identities",
             )
+        perpetual_prefix = f"{prefix}PERPETUAL_"
+        perpetual_symbols = tuple(
+            item.strip().upper()
+            for item in str(
+                source.get(f"{perpetual_prefix}ALLOWED_SYMBOLS")
+                or "BTC/USDT:USDT,ETH/USDT:USDT"
+            ).split(",")
+            if item.strip()
+        )
+        if not perpetual_symbols or set(perpetual_symbols) - {
+            "BTC/USDT:USDT",
+            "ETH/USDT:USDT",
+        }:
+            raise AdapterProfileError(
+                "broker_profile_configuration_invalid",
+                f"{perpetual_prefix}ALLOWED_SYMBOLS is outside the Phase 5 allowlist",
+            )
+        position_mode = str(
+            source.get(f"{perpetual_prefix}POSITION_MODE") or "ONE_WAY"
+        ).strip().upper()
+        margin_mode = str(
+            source.get(f"{perpetual_prefix}MARGIN_MODE") or "ISOLATED"
+        ).strip().upper()
+        fixed_leverage = _strict_int(
+            source.get(f"{perpetual_prefix}FIXED_LEVERAGE"),
+            name=f"{perpetual_prefix}FIXED_LEVERAGE",
+            default=2,
+            minimum=1,
+            maximum=2,
+        )
+        if position_mode != "ONE_WAY" or margin_mode != "ISOLATED" or fixed_leverage != 2:
+            raise AdapterProfileError(
+                "broker_profile_configuration_invalid",
+                "CCXT Crypto perpetual context requires ONE_WAY, ISOLATED, fixed 2x",
+            )
+        perpetual_execution_target_id = str(
+            source.get(f"{perpetual_prefix}EXECUTION_TARGET_ID")
+            or "okx-perpetual-demo-paper-1"
+        ).strip()
+        perpetual_market_data_target_id = str(
+            source.get(f"{perpetual_prefix}MARKET_DATA_TARGET_ID")
+            or "okx-perpetual-demo-market-1"
+        ).strip()
+        if (
+            perpetual_execution_target_id != "okx-perpetual-demo-paper-1"
+            or perpetual_market_data_target_id != "okx-perpetual-demo-market-1"
+        ):
+            raise AdapterProfileError(
+                "broker_profile_configuration_invalid",
+                "CCXT Crypto perpetual target IDs must match the Phase 5 identities",
+            )
         return {
             "exchange_id": exchange_id,
             "sandbox": sandbox,
@@ -222,6 +273,13 @@ def profile_settings(profile_id: str, source: Mapping[str, str]) -> dict[str, ob
             "allowed_symbols": allowed_symbols,
             "execution_target_id": execution_target_id,
             "market_data_target_id": market_data_target_id,
+            "perpetual_enabled": True,
+            "perpetual_allowed_symbols": perpetual_symbols,
+            "perpetual_execution_target_id": perpetual_execution_target_id,
+            "perpetual_market_data_target_id": perpetual_market_data_target_id,
+            "perpetual_position_mode": position_mode,
+            "perpetual_margin_mode": margin_mode,
+            "perpetual_fixed_leverage": fixed_leverage,
             "rest_max_concurrency": _strict_int(
                 source.get(f"{prefix}REST_MAX_CONCURRENCY"),
                 name=f"{prefix}REST_MAX_CONCURRENCY",

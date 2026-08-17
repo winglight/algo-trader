@@ -102,6 +102,127 @@ async def test_update_positions_keeps_distinct_contract_months_for_same_symbol()
 
 
 @pytest.mark.asyncio
+async def test_update_positions_partitions_atomic_multi_account_snapshots():
+    store = RiskStateStore()
+
+    positions = await store.update_positions(
+        {
+            "account": "okx-demo",
+            "updated_at": "2026-08-16T19:00:00+00:00",
+            "positions": [
+                {
+                    "account": "okx-demo",
+                    "symbol": "BTC/USDT",
+                    "sec_type": "CRYPTO_SPOT",
+                    "position": 1,
+                    "avg_cost": 63000,
+                }
+            ],
+        }
+    )
+    assert [(item.account, item.symbol) for item in positions] == [
+        ("okx-demo", "BTC/USDT")
+    ]
+
+    positions = await store.update_positions(
+        {
+            "account": "okx-demo-perpetual",
+            "updated_at": "2026-08-16T19:00:01+00:00",
+            "positions": [],
+        }
+    )
+    assert [(item.account, item.symbol) for item in positions] == [
+        ("okx-demo", "BTC/USDT")
+    ]
+
+    positions = await store.update_positions(
+        {
+            "account": "okx-demo-perpetual",
+            "updated_at": "2026-08-16T19:00:02+00:00",
+            "positions": [
+                {
+                    "account": "okx-demo-perpetual",
+                    "symbol": "BTC/USDT",
+                    "sec_type": "CRYPTO_PERPETUAL",
+                    "position": 0.01,
+                    "avg_cost": 63100,
+                }
+            ],
+        }
+    )
+    assert {(item.account, item.sec_type) for item in positions} == {
+        ("okx-demo", "CRYPTO_SPOT"),
+        ("okx-demo-perpetual", "CRYPTO_PERPETUAL"),
+    }
+
+    positions = await store.update_positions(
+        {
+            "account": "okx-demo",
+            "updated_at": "2026-08-16T19:00:03+00:00",
+            "positions": [],
+        }
+    )
+    assert [(item.account, item.sec_type) for item in positions] == [
+        ("okx-demo-perpetual", "CRYPTO_PERPETUAL")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_multi_account_position_lookup_keeps_contract_and_local_identity():
+    store = RiskStateStore()
+    await store.update_positions(
+        {
+            "account": "account-a",
+            "positions": [
+                {
+                    "account": "account-a",
+                    "symbol": "MNQ",
+                    "position": 1,
+                    "avg_cost": 24000,
+                    "local_symbol": "MNQM6",
+                    "contract_id": 3003,
+                }
+            ],
+        }
+    )
+
+    by_contract = await store.get_position("MNQ", contract_id=3003)
+    by_local = await store.get_position("MNQ", local_symbol="MNQM6")
+
+    assert by_contract is not None
+    assert by_contract.account == "account-a"
+    assert by_local is by_contract
+
+
+@pytest.mark.asyncio
+async def test_full_snapshot_keeps_same_symbol_from_distinct_accounts():
+    store = RiskStateStore()
+    positions = await store.update_positions(
+        {
+            "positions": [
+                {
+                    "account": "spot-account",
+                    "symbol": "BTC/USDT",
+                    "position": 1,
+                    "avg_cost": 62000,
+                },
+                {
+                    "account": "perpetual-account",
+                    "symbol": "BTC/USDT",
+                    "position": -0.01,
+                    "avg_cost": 63000,
+                },
+            ]
+        }
+    )
+
+    assert {(item.account, item.quantity) for item in positions} == {
+        ("spot-account", 1),
+        ("perpetual-account", -0.01),
+    }
+
+
+@pytest.mark.asyncio
 async def test_update_account_prices_uses_item_market_price_timestamp():
     store = RiskStateStore()
     await store.update_account_prices(
