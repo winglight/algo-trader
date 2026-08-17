@@ -1464,6 +1464,7 @@ class StrategySpecService:
         bundle: StrategyPackageBundle | None = None,
         *,
         clear: bool = False,
+        wait_for_warm: bool = False,
     ) -> None:
         if self._market_data_client is None:
             return
@@ -4322,6 +4323,7 @@ class StrategySpecService:
         raise_on_failure: bool = False,
         collect_history_snapshot: bool = True,
         force: bool = False,
+        wait_for_history_warm: bool = False,
     ) -> dict[str, Any]:
         bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
         deployment_id = int(deployment.get("deployment_id") or 0)
@@ -4390,7 +4392,11 @@ class StrategySpecService:
                 deployment,
                 subscription_bindings=subscription_bindings,
             )
-        await self._sync_history_cache_targets(deployment, bundle)
+        await self._sync_history_cache_targets(
+            deployment,
+            bundle,
+            wait_for_warm=wait_for_history_warm,
+        )
         return await self._start_market_data_subscriptions(
             deployment=deployment,
             subscription_bindings=subscription_bindings,
@@ -10682,8 +10688,9 @@ class StrategySpecService:
                 await self._ensure_market_data_subscriptions(
                     deployment,
                     raise_on_failure=True,
-                    collect_history_snapshot=False,
+                    collect_history_snapshot=True,
                     force=True,
+                    wait_for_history_warm=True,
                 )
                 latest = await self.repository.get_deployment(deployment_id) or deployment
                 await self._persist_subscription_recovery_state(
@@ -11202,6 +11209,8 @@ class StrategySpecService:
                 "last_bar_at",
                 "last_processed_bar_at",
                 "last_pushed_at",
+                "processingLagSeconds",
+                "processing_lag_seconds",
                 "processedUpdateDue",
                 "processed_update_due",
                 "processingGraceActive",
