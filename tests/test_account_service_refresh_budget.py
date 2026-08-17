@@ -4,11 +4,57 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 
 from src.account.config import AccountServiceSettings
-from src.account.service import AccountDataService, AccountSnapshot, PositionSnapshot
+from src.account.service import (
+    AccountDataService,
+    AccountSnapshot,
+    PositionSnapshot,
+    _account_snapshots_from_summary,
+)
 from ati_shared_sdk.common.market_data.bootstrap import SubscriptionEnsureResult
 from src.ib.client import AccountSummaryItem, PositionItem
 from ati_shared_sdk.queue_manager.queue import TaskQueue
 from ati_shared_sdk.queue_manager.settings import QueueSettings
+
+
+def test_account_snapshot_does_not_merge_multiple_accounts() -> None:
+    snapshot = AccountSnapshot.from_summary(
+        [
+            AccountSummaryItem("okx-demo", "NetLiquidation", "70000", "USD"),
+            AccountSummaryItem("okx-demo", "TotalCashValue", "70000", "USD"),
+            AccountSummaryItem(
+                "okx-demo-perpetual",
+                "NetLiquidation",
+                "5000",
+                "USDT",
+            ),
+        ]
+    )
+
+    assert snapshot.account == "okx-demo"
+    assert snapshot.currency == "USD"
+    assert snapshot.metrics["NetLiquidation"] == 70000
+    assert snapshot.metrics["TotalCashValue"] == 70000
+
+
+def test_account_summary_partitions_multiple_accounts() -> None:
+    snapshots = _account_snapshots_from_summary(
+        [
+            AccountSummaryItem("okx-demo", "NetLiquidation", "70000", "USD"),
+            AccountSummaryItem(
+                "okx-demo-perpetual",
+                "NetLiquidation",
+                "5000",
+                "USDT",
+            ),
+        ]
+    )
+
+    assert [snapshot.account for snapshot in snapshots] == [
+        "okx-demo",
+        "okx-demo-perpetual",
+    ]
+    assert snapshots[0].metrics == {"NetLiquidation": 70000.0}
+    assert snapshots[1].metrics == {"NetLiquidation": 5000.0}
 
 
 class _SlowPnlClient:
@@ -294,7 +340,6 @@ def test_ticker_update_publishes_latest_account_and_positions_immediately() -> N
         async with service._price_state_lock:
             service._positions_by_symbol = {"MES": (position,)}
 
-        before = account.updated_at
         await service._apply_price_update("MES", {"price": 5005.0, "contract_id": 1})
 
         assert published
@@ -302,6 +347,80 @@ def test_ticker_update_publishes_latest_account_and_positions_immediately() -> N
         assert published_positions[0].mark_price == 5005.0
         assert published_positions[0].unrealized_pnl == 25.0
         assert published_account.account == "DU123456"
+
+    asyncio.run(_run())
+
+
+def test_ticker_publish_keeps_multi_account_prices_partitioned() -> None:
+    async def _run() -> None:
+        service = AccountDataService(
+            AccountServiceSettings(market_data_ticker_throttle_seconds=0.0),
+            ib_client_factory=None,
+        )
+        spot = AccountSnapshot.from_summary(
+            [AccountSummaryItem("okx-demo", "NetLiquidation", "70000", "USD")]
+        )
+        perpetual = AccountSnapshot.from_summary(
+            [
+                AccountSummaryItem(
+                    "okx-demo-perpetual",
+                    "NetLiquidation",
+                    "5000",
+                    "USDT",
+                )
+            ]
+        )
+        spot_position = PositionSnapshot(
+            account=spot.account,
+            contract_id=None,
+            symbol="BTC/USDT",
+            sec_type="CRYPTO_SPOT",
+            exchange="OKX",
+            currency="USDT",
+            position=1.0,
+            avg_cost=63000.0,
+            price_scale=1.0,
+            price_scale_source="test",
+        )
+        perpetual_position = PositionSnapshot(
+            account=perpetual.account,
+            contract_id=None,
+            symbol="BTC/USDT:USDT",
+            sec_type="CRYPTO_PERPETUAL",
+            exchange="OKX",
+            currency="USDT",
+            position=0.01,
+            avg_cost=63000.0,
+            price_scale=1.0,
+            price_scale_source="test",
+        )
+        service._account_snapshots_by_id = {
+            spot.account: spot,
+            perpetual.account: perpetual,
+        }
+        service._positions_by_account = {
+            spot.account: (spot_position,),
+            perpetual.account: (perpetual_position,),
+        }
+        await service._cache.update(spot, (spot_position,))
+
+        published: list[tuple[str, tuple[str, ...]]] = []
+
+        async def _capture_publish(
+            account: AccountSnapshot,
+            positions: tuple[PositionSnapshot, ...],
+        ) -> None:
+            published.append(
+                (account.account, tuple(item.account for item in positions))
+            )
+
+        service._publish_position_prices = _capture_publish  # type: ignore[method-assign]
+        await service._publish_cached_snapshot_on_ticker_update()
+
+        assert published == [
+            ("okx-demo", ("okx-demo",)),
+            ("okx-demo-perpetual", ("okx-demo-perpetual",)),
+        ]
 
     asyncio.run(_run())
 
@@ -359,6 +478,33 @@ def test_account_market_data_subscription_skips_when_market_is_closed() -> None:
         assert helper.ensure_calls == 0
 
     asyncio.run(_run())
+
+
+def test_crypto_account_market_data_is_open_on_weekends() -> None:
+    service = AccountDataService(AccountServiceSettings(), ib_client_factory=None)
+    sunday = datetime(2026, 8, 16, 12, 0, tzinfo=timezone.utc)
+
+    for sec_type, symbol in (
+        ("CRYPTO_SPOT", "BTC/USDT"),
+        ("CRYPTO_PERPETUAL", "BTC/USDT:USDT"),
+    ):
+        position = PositionSnapshot(
+            account="okx-demo",
+            contract_id=None,
+            symbol=symbol,
+            sec_type=sec_type,
+            exchange="OKX",
+            currency="USDT",
+            position=1.0,
+            avg_cost=0.0,
+            price_scale=1.0,
+            price_scale_source="test",
+        )
+        assert service._market_data_subscription_open(
+            symbol,
+            (position,),
+            now=sunday,
+        ) == (True, None)
 
 
 def test_account_releases_latest_price_subscription_when_market_closes() -> None:
@@ -999,6 +1145,7 @@ def test_market_data_subscription_retries_after_rejection() -> None:
         service = AccountDataService(AccountServiceSettings(), ib_client_factory=None)
         helper = _RetryingMarketDataHelper()
         service.configure_market_data_helper(helper, owner_id="account-service")
+        service._market_data_subscription_open = lambda *_args, **_kwargs: (True, None)  # type: ignore[method-assign]
 
         position = PositionSnapshot(
             account="DU123456",
@@ -1328,6 +1475,107 @@ def test_account_summary_event_updates_cached_account_without_refreshing_positio
         assert cached_account.metrics["NetLiquidation"] == 101000.0
         assert cached_account.metrics["AvailableFunds"] == 99000.0
         assert cached_positions[0] is position
+
+    asyncio.run(_run())
+
+
+def test_account_summary_event_keeps_primary_rest_snapshot_account_consistent() -> None:
+    async def _run() -> None:
+        service = AccountDataService(AccountServiceSettings(), ib_client_factory=None)
+        spot = AccountSnapshot.from_summary(
+            [AccountSummaryItem("okx-demo", "NetLiquidation", "70000", "USD")]
+        )
+        service._primary_account_id = spot.account
+        service._account_snapshots_by_id[spot.account] = spot
+        await service._cache.update(spot, tuple())
+
+        await service._handle_ib_account_update(
+            [
+                AccountSummaryItem(
+                    "okx-demo-perpetual",
+                    "NetLiquidation",
+                    "5000",
+                    "USDT",
+                )
+            ]
+        )
+
+        cached_account, _ = await service._cache.get()
+        assert cached_account is not None
+        assert cached_account.account == "okx-demo"
+        assert cached_account.currency == "USD"
+        assert cached_account.metrics == {"NetLiquidation": 70000.0}
+        perpetual = service._account_snapshots_by_id["okx-demo-perpetual"]
+        assert perpetual.currency == "USDT"
+        assert perpetual.metrics == {"NetLiquidation": 5000.0}
+
+        await service.shutdown()
+
+    asyncio.run(_run())
+
+
+def test_multi_account_position_push_partitions_cache_and_publish_state() -> None:
+    async def _run() -> None:
+        service = AccountDataService(AccountServiceSettings(), ib_client_factory=None)
+        spot = AccountSnapshot.from_summary(
+            [AccountSummaryItem("okx-demo", "NetLiquidation", "70000", "USD")]
+        )
+        perpetual = AccountSnapshot.from_summary(
+            [
+                AccountSummaryItem(
+                    "okx-demo-perpetual",
+                    "NetLiquidation",
+                    "5000",
+                    "USDT",
+                )
+            ]
+        )
+        service._primary_account_id = spot.account
+        service._account_snapshots_by_id = {
+            spot.account: spot,
+            perpetual.account: perpetual,
+        }
+        await service._cache.update(spot, tuple())
+
+        await service._handle_ib_position_update(
+            [
+                PositionItem(
+                    account="okx-demo",
+                    contract_id=None,
+                    symbol="BTC/USDT",
+                    sec_type="CRYPTO_SPOT",
+                    exchange="OKX",
+                    currency="USDT",
+                    position=1.0,
+                    avg_cost=63000.0,
+                ),
+                PositionItem(
+                    account="okx-demo-perpetual",
+                    contract_id=None,
+                    symbol="BTC/USDT:USDT",
+                    sec_type="CRYPTO_PERPETUAL",
+                    exchange="OKX",
+                    currency="USDT",
+                    position=0.01,
+                    avg_cost=63000.0,
+                ),
+            ]
+        )
+
+        cached_account, cached_positions = await service._cache.get()
+        assert cached_account is not None
+        assert cached_account.account == "okx-demo"
+        assert [item.account for item in cached_positions] == ["okx-demo"]
+        assert [
+            item.account
+            for item in service._positions_by_account["okx-demo-perpetual"]
+        ] == ["okx-demo-perpetual"]
+        assert set(service._positions_by_symbol) == {
+            "BTC/USDT",
+            "BTC/USDT:USDT",
+        }
+
+        await service.shutdown()
 
     asyncio.run(_run())
 

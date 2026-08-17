@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 from urllib.parse import quote
 from uuid import uuid4
@@ -17,6 +18,7 @@ from ati_shared_sdk.common.broker_switch import (
     BrokerSwitchStatus,
     BrokerSwitchStore,
 )
+from ati_shared_sdk.common.schemas import expected_linear_funding_amount
 
 
 DEPENDENT_SERVICES = (
@@ -34,6 +36,110 @@ ACTIVE_ORDER_STATUSES = (
     "Unknown",
 )
 RUNNING_STATES = {"starting", "running", "stopping"}
+PHASE5_EXECUTION_TARGET = "okx-perpetual-demo-paper-1"
+PHASE5_MARKET_DATA_TARGET = "okx-perpetual-demo-market-1"
+
+
+def _utc_timestamp(value: Any) -> datetime:
+    parsed = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _decimal_text(value: Decimal) -> str:
+    rendered = format(value, "f")
+    return rendered.rstrip("0").rstrip(".") if "." in rendered else rendered
+
+
+def build_perpetual_safety_summary(
+    *,
+    manifest: Mapping[str, Any],
+    connection: Mapping[str, Any],
+    market_rows: Sequence[Mapping[str, Any]],
+    risk_rows: Sequence[Mapping[str, Any]],
+    evaluated_at: datetime | None = None,
+) -> dict[str, Any]:
+    """Return the deliberately small, secret-free Phase 5 UI projection."""
+
+    now = evaluated_at or datetime.now(timezone.utc)
+    capabilities = manifest.get("capabilities")
+    native = capabilities.get("native") if isinstance(capabilities, Mapping) else None
+    native = native if isinstance(native, Mapping) else {}
+    policy = native.get("perpetualPolicy")
+    policy = policy if isinstance(policy, Mapping) else {}
+    execution_targets = native.get("executionTargets")
+    market_targets = native.get("marketDataTargets")
+    diagnostics = connection.get("diagnostics")
+    contexts = diagnostics.get("contexts") if isinstance(diagnostics, Mapping) else None
+    context = contexts.get("CRYPTO_PERPETUAL") if isinstance(contexts, Mapping) else None
+    context = context if isinstance(context, Mapping) else {}
+
+    ages: dict[str, float | None] = {"mark": None, "index": None, "funding": None}
+    funding_rates: dict[str, Decimal] = {}
+    for row in market_rows:
+        if row.get("marketDataTargetId") != PHASE5_MARKET_DATA_TARGET:
+            continue
+        kind = str(row.get("objectType") or "")
+        if kind not in ages:
+            continue
+        age = max(0.0, (now - _utc_timestamp(row.get("availableAt"))).total_seconds())
+        previous = ages[kind]
+        ages[kind] = age if previous is None else max(previous, age)
+        if kind == "funding":
+            payload = row.get("payload")
+            if isinstance(payload, Mapping):
+                funding_rates[str(row.get("instrumentId") or "")] = Decimal(
+                    str(payload.get("fundingRateDecimal") or "0")
+                )
+
+    minimum_distance: Decimal | None = None
+    funding_exposure = Decimal(0)
+    for row in risk_rows:
+        if row.get("executionTargetId") != PHASE5_EXECUTION_TARGET:
+            continue
+        distance_value = row.get("liquidationDistanceDecimal")
+        if distance_value not in (None, ""):
+            distance = Decimal(str(distance_value))
+            minimum_distance = (
+                distance
+                if minimum_distance is None
+                else min(minimum_distance, distance)
+            )
+        instrument_id = str(row.get("instrumentId") or "")
+        funding_exposure += Decimal(
+            expected_linear_funding_amount(
+                signed_contracts_decimal=row.get("signedContractsDecimal") or "0",
+                mark_notional_decimal=row.get("markNotionalDecimal") or "0",
+                funding_rate_decimal=funding_rates.get(instrument_id, Decimal(0)),
+            )
+        )
+
+    execution_target = (
+        execution_targets.get("CRYPTO_PERPETUAL")
+        if isinstance(execution_targets, Mapping)
+        else None
+    )
+    market_target = (
+        market_targets.get("CRYPTO_PERPETUAL")
+        if isinstance(market_targets, Mapping)
+        else None
+    )
+    return {
+        "paperOnly": native.get("paperOnly") is True,
+        "executionTargetId": str(execution_target or ""),
+        "marketDataTargetId": str(market_target or ""),
+        "positionMode": str(policy.get("positionMode") or "UNKNOWN"),
+        "marginMode": str(policy.get("marginMode") or "UNKNOWN"),
+        "leverageDecimal": str(policy.get("fixedLeverage") or ""),
+        "readiness": str(context.get("state") or "unavailable"),
+        "reconciliationReady": context.get("reconciliationReady") is True,
+        "markAgeSeconds": ages["mark"],
+        "indexAgeSeconds": ages["index"],
+        "fundingAgeSeconds": ages["funding"],
+        "minimumLiquidationDistanceDecimal": (
+            _decimal_text(minimum_distance) if minimum_distance is not None else None
+        ),
+        "fundingExposureDecimal": _decimal_text(funding_exposure),
+    }
 
 
 class BrokerSwitchConflict(RuntimeError):
@@ -99,6 +205,36 @@ class HttpBrokerSwitchControl:
 
     async def provider_status(self) -> dict[str, Any]:
         return dict(await self._get(f"{self.broker_runner_url}/broker/provider/status"))
+
+    async def perpetual_safety_summary(self) -> dict[str, Any]:
+        manifest, connection, market_rows, risk_rows = await asyncio.gather(
+            self._get(f"{self.broker_runner_url}/broker/manifest"),
+            self._get(f"{self.broker_runner_url}/broker/connection"),
+            self._get(
+                f"{self.broker_runner_url}/broker/v2/market-data-objects",
+                params={"marketDataTargetId": PHASE5_MARKET_DATA_TARGET},
+            ),
+            self._get(
+                f"{self.broker_runner_url}/broker/v2/position-risk",
+                params={"executionTargetId": PHASE5_EXECUTION_TARGET},
+            ),
+        )
+        return build_perpetual_safety_summary(
+            manifest=manifest if isinstance(manifest, Mapping) else {},
+            connection=connection if isinstance(connection, Mapping) else {},
+            market_rows=(
+                [row for row in market_rows if isinstance(row, Mapping)]
+                if isinstance(market_rows, Sequence)
+                and not isinstance(market_rows, (str, bytes, bytearray))
+                else []
+            ),
+            risk_rows=(
+                [row for row in risk_rows if isinstance(row, Mapping)]
+                if isinstance(risk_rows, Sequence)
+                and not isinstance(risk_rows, (str, bytes, bytearray))
+                else []
+            ),
+        )
 
     async def arm_provider(self, confirmation: Mapping[str, Any]) -> dict[str, Any]:
         return await self._post_json("/broker/provider/arm", confirmation)
@@ -376,6 +512,29 @@ class BrokerAdapterSwitchOrchestrator:
 
     async def list_adapters(self) -> dict[str, Any]:
         profiles = await self.control.profiles()
+        profile_rows = profiles.get("profiles")
+        active_profile = str(profiles.get("active_profile_id") or "")
+        if active_profile == "ccxt_crypto" and isinstance(profile_rows, list):
+            summary_method = getattr(self.control, "perpetual_safety_summary", None)
+            summary: dict[str, Any]
+            if callable(summary_method):
+                try:
+                    summary = dict(await summary_method())
+                except Exception:
+                    summary = {
+                        "paperOnly": True,
+                        "readiness": "unavailable",
+                        "reconciliationReady": False,
+                    }
+            else:
+                summary = {
+                    "paperOnly": True,
+                    "readiness": "unavailable",
+                    "reconciliationReady": False,
+                }
+            for row in profile_rows:
+                if isinstance(row, dict) and row.get("profile_id") == "ccxt_crypto":
+                    row["perpetual_safety_summary"] = summary
         current = await self.store.get_current_operation()
         profiles["switch"] = current.to_dict() if current else None
         profiles["gate_active"] = await self.store.read_gate() is not None

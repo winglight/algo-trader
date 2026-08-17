@@ -717,7 +717,7 @@ docs/V2/phases/phase-0-review.md
 
 ### 部署/运行说明
 
-- 使用独立 perpetual Runner 或明确隔离的 adapter instance，不与 Spot secret/target 混用。
+- Phase 5 范围澄清（2026-08-15）：同一 broker 的 Spot/Perpetual 使用单一 `ccxt_crypto` adapter/Runner profile；内部 execution/market target、reconciliation、cache、cursor 与 risk state 严格隔离，Demo credential boundary 统一管理。
 - 初始 leverage 和 symbol allowlist 由管理员配置并审计。
 - 先行情只读，再账户只读，再 reduce-only，最后开放 Paper 开仓。
 - 每一级扩大都需要 runbook 中的人工确认记录。

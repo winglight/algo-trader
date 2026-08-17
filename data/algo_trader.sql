@@ -184,6 +184,10 @@ CREATE TABLE IF NOT EXISTS orders (
     asset_class VARCHAR(64) NULL,
     venue VARCHAR(64) NULL,
     execution_target_id VARCHAR(191) NULL,
+    execution_policy_id VARCHAR(191) NULL,
+    reduce_only TINYINT(1) NOT NULL DEFAULT 0,
+    margin_mode VARCHAR(32) NULL,
+    leverage_decimal DECIMAL(38,18) NULL,
     broker_order_id VARCHAR(191) NULL,
     broker_permanent_id VARCHAR(191) NULL,
     broker_native_status VARCHAR(64) NULL,
@@ -265,6 +269,31 @@ CREATE TABLE IF NOT EXISTS orders (
     KEY idx_orders_instrument_created (instrument_id, created_at, id),
     KEY idx_orders_execution_target_created (execution_target_id, created_at, id),
     KEY idx_orders_adapter_created (adapter_id, created_at, id)
+);
+
+CREATE TABLE IF NOT EXISTS funding_ledger (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    funding_entry_id VARCHAR(191) NOT NULL,
+    broker_ledger_id VARCHAR(191) NOT NULL,
+    account_id VARCHAR(191) NOT NULL,
+    execution_target_id VARCHAR(191) NOT NULL,
+    instrument_id VARCHAR(191) NOT NULL,
+    position_group_id VARCHAR(191) NULL,
+    signed_contracts_decimal DECIMAL(38,18) NOT NULL,
+    mark_notional_decimal DECIMAL(38,18) NOT NULL,
+    funding_rate_decimal DECIMAL(38,18) NOT NULL,
+    amount_decimal DECIMAL(38,18) NOT NULL,
+    currency VARCHAR(16) NOT NULL,
+    source VARCHAR(32) NOT NULL,
+    event_time DATETIME(3) NOT NULL,
+    available_at DATETIME(3) NOT NULL,
+    reconciled_at DATETIME(3) NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT uq_funding_ledger_target_broker
+        UNIQUE KEY (execution_target_id, broker_ledger_id),
+    KEY idx_funding_ledger_account_instrument_event
+        (account_id, instrument_id, event_time)
 );
 
 

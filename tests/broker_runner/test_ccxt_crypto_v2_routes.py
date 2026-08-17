@@ -5,9 +5,11 @@ from datetime import UTC, datetime
 from fastapi.testclient import TestClient
 
 from algo_trader_broker_sdk import (
+    AccountSummaryItem,
     BrokerAdapterManifest,
     BrokerCapabilities,
     BrokerConnectionState,
+    TradeUpdate,
 )
 from src.broker_runner.application import create_app
 from src.broker_runner.settings import BrokerRunnerSettings
@@ -22,11 +24,12 @@ class FakeV2Adapter:
     def __init__(self) -> None:
         self.order_payload = None
         self.cancel_payload = None
+        self.read_targets = {}
 
     def manifest(self):
         return BrokerAdapterManifest(
             adapter_id=self.adapter_id,
-            display_name="OKX Demo Spot (CCXT)",
+            display_name="OKX Demo Spot + Perpetual (CCXT)",
             adapter_version="0.1.0",
             protocol_version="1.0",
             environment="PAPER",
@@ -38,9 +41,19 @@ class FakeV2Adapter:
         return BrokerCapabilities(
             adapter_name=self.adapter_id,
             environment="PAPER",
-            asset_classes={"CRYPTO_SPOT"},
+            asset_classes={"CRYPTO_SPOT", "CRYPTO_PERPETUAL"},
             order_types={"MKT", "LMT"},
             time_in_force={"GTC"},
+            native={
+                "executionTargets": {
+                    "CRYPTO_SPOT": "okx-spot-demo-paper-1",
+                    "CRYPTO_PERPETUAL": "okx-perpetual-demo-paper-1",
+                },
+                "marketDataTargets": {
+                    "CRYPTO_SPOT": "okx-spot-demo-market-1",
+                    "CRYPTO_PERPETUAL": "okx-perpetual-demo-market-1",
+                },
+            },
         )
 
     async def start(self):
@@ -83,6 +96,9 @@ class FakeV2Adapter:
     def set_account_update_handler(self, handler):
         self.account_handler = handler
 
+    def set_market_data_update_handler(self, handler):
+        self.market_data_handler = handler
+
     def add_connection_listener(self, listener):
         self.listener = listener
 
@@ -97,7 +113,8 @@ class FakeV2Adapter:
         self.cancel_payload = payload
         return self._order_update("CANCELLED")
 
-    async def reconcile_v2(self):
+    async def reconcile_v2(self, execution_target_id=None):
+        self.read_targets["reconciliation"] = execution_target_id
         return {
             "schemaVersion": "broker-reconciliation.v1",
             "executionTargetId": "okx-spot-demo-paper-1",
@@ -107,8 +124,120 @@ class FakeV2Adapter:
             "balances": [],
         }
 
-    async def market_metadata_v2(self):
+    async def market_metadata_v2(self, execution_target_id=None):
+        self.read_targets["metadata"] = execution_target_id
         return [{"instrumentId": "crypto-spot:BTC-USDT:OKX", "metadataHash": "abc"}]
+
+    async def market_data_objects_v1(self, market_data_target_id=None):
+        self.read_targets["market_data"] = market_data_target_id
+        return [
+            {
+                "schemaVersion": "market-data-object-envelope.v1",
+                "instrumentId": "crypto-perpetual:BTC-USDT:USDT:OKX",
+                "relatedInstrumentId": None,
+                "marketDataTargetId": "okx-perpetual-demo-market-1",
+                "source": "OKX",
+                "metadataHash": "a" * 64,
+                "objectType": "mark",
+                "objectSchemaVersion": "market-data.mark.v1",
+                "sequence": 1,
+                "eventTime": NOW,
+                "availableAt": NOW,
+                "observedAt": NOW,
+                "payload": {"markPriceDecimal": "60000"},
+            }
+        ]
+
+    async def position_risk_v1(self, execution_target_id=None):
+        self.read_targets["position_risk"] = execution_target_id
+        return [
+            {
+                "schemaVersion": "perpetual-position-risk.v1",
+                "accountId": "okx-demo-perpetual",
+                "executionTargetId": "okx-perpetual-demo-paper-1",
+                "instrumentId": "crypto-perpetual:BTC-USDT:USDT:OKX",
+                "positionGroupId": "phase5-paper",
+                "signedContractsDecimal": "10",
+                "contractMultiplierDecimal": "0.001",
+                "baseExposureDecimal": "0.01",
+                "markNotionalDecimal": "600",
+                "averageEntryPriceDecimal": "55000",
+                "markPriceDecimal": "60000",
+                "indexPriceDecimal": "59990",
+                "leverageDecimal": "2",
+                "marginMode": "ISOLATED",
+                "positionMode": "ONE_WAY",
+                "initialMarginDecimal": "300",
+                "maintenanceMarginDecimal": "6",
+                "marginRatioDecimal": "0.02",
+                "liquidationPriceDecimal": "30000",
+                "liquidationDistanceDecimal": "0.5",
+                "unrealizedPnlDecimal": "50",
+                "settlementCurrency": "USDT",
+                "maintenanceTierId": "okx:tier-1",
+                "metadataVersion": 1,
+                "eventTime": NOW,
+                "availableAt": NOW,
+                "reconciledAt": NOW,
+            }
+        ]
+
+    async def funding_ledger_v1(self, execution_target_id=None):
+        self.read_targets["funding"] = execution_target_id
+        return [
+            {
+                "schemaVersion": "funding-ledger-entry.v1",
+                "fundingEntryId": "funding:target:bill-1",
+                "brokerLedgerId": "bill-1",
+                "accountId": "okx-demo-perpetual",
+                "executionTargetId": "okx-perpetual-demo-paper-1",
+                "instrumentId": "crypto-perpetual:BTC-USDT:USDT:OKX",
+                "positionGroupId": "phase5-paper",
+                "signedContractsDecimal": "10",
+                "markNotionalDecimal": "600",
+                "fundingRateDecimal": "0.0001",
+                "amountDecimal": "-0.06",
+                "currency": "USDT",
+                "source": "BROKER_ACTUAL",
+                "eventTime": NOW,
+                "availableAt": NOW,
+                "reconciledAt": NOW,
+            }
+        ]
+
+    async def request_open_orders(self):
+        return [
+            TradeUpdate(
+                adapter_id=self.adapter_id,
+                adapter_order_id="perpetual-order-1",
+                status="Submitted",
+                adapter_metadata={
+                    "schemaVersion": 1,
+                    "native": {"venue": "OKX"},
+                    "diagnostics": {},
+                    "extensions": {
+                        "executionTargetId": "okx-perpetual-demo-paper-1",
+                        "assetClass": "CRYPTO_PERPETUAL",
+                    },
+                },
+            )
+        ]
+
+    async def get_account_summary(self, account=None):
+        return [
+            AccountSummaryItem(
+                account="okx-demo",
+                tag="NetLiquidation",
+                value="1000",
+                currency="USDT",
+            ),
+            AccountSummaryItem(
+                account="okx-demo-perpetual",
+                tag="NetLiquidation",
+                value="800",
+                currency="USDT",
+            ),
+        ]
 
     @staticmethod
     def _order_update(status):
@@ -172,8 +301,28 @@ def test_v2_order_cancel_reconciliation_and_diagnostics(monkeypatch) -> None:
                 "instrumentId": "crypto-spot:BTC-USDT:OKX",
             },
         )
-        reconciled = client.get("/broker/v2/reconciliation")
-        metadata = client.get("/broker/v2/market-metadata")
+        reconciled = client.get(
+            "/broker/v2/reconciliation",
+            params={"executionTargetId": "okx-spot-demo-paper-1"},
+        )
+        metadata = client.get(
+            "/broker/v2/market-metadata",
+            params={"executionTargetId": "okx-spot-demo-paper-1"},
+        )
+        market_data = client.get(
+            "/broker/v2/market-data-objects",
+            params={"marketDataTargetId": "okx-perpetual-demo-market-1"},
+        )
+        position_risk = client.get(
+            "/broker/v2/position-risk",
+            params={"executionTargetId": "okx-perpetual-demo-paper-1"},
+        )
+        funding = client.get(
+            "/broker/v2/funding-ledger",
+            params={"executionTargetId": "okx-perpetual-demo-paper-1"},
+        )
+        open_orders = client.get("/broker/orders/open")
+        account_summary = client.get("/broker/account/summary")
         connection = client.get("/broker/connection")
 
     assert submitted.status_code == 200
@@ -183,7 +332,24 @@ def test_v2_order_cancel_reconciliation_and_diagnostics(monkeypatch) -> None:
     assert adapter.cancel_payload["brokerOrderId"] == "10001"
     assert reconciled.json()["executionTargetId"] == "okx-spot-demo-paper-1"
     assert metadata.json()[0]["instrumentId"] == "crypto-spot:BTC-USDT:OKX"
+    assert market_data.json()[0]["marketDataTargetId"] == "okx-perpetual-demo-market-1"
+    assert position_risk.json()[0]["liquidationDistanceDecimal"] == "0.5"
+    assert funding.json()[0]["brokerLedgerId"] == "bill-1"
+    assert open_orders.json()[0]["executionTargetId"] == "okx-perpetual-demo-paper-1"
+    assert {
+        item["account"]
+        for item in account_summary.json()
+        if item["tag"] == "BrokerAdapterId"
+    } == {"okx-demo", "okx-demo-perpetual"}
+    assert adapter.read_targets == {
+        "reconciliation": "okx-spot-demo-paper-1",
+        "metadata": "okx-spot-demo-paper-1",
+        "market_data": "okx-perpetual-demo-market-1",
+        "position_risk": "okx-perpetual-demo-paper-1",
+        "funding": "okx-perpetual-demo-paper-1",
+    }
     assert connection.json()["diagnostics"]["simulatedTradingHeader"] is True
+    assert callable(adapter.market_data_handler)
 
 
 def test_v2_order_contract_rejects_non_decimal_number(monkeypatch) -> None:

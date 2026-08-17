@@ -139,7 +139,7 @@ def test_ccxt_crypto_profile_uses_okx_demo_credentials_without_feature_gates() -
     assert settings["api_key"] == "key"
     assert settings["secret"] == "secret"
     assert settings["passphrase"] == "passphrase"
-    assert not any(name.endswith("_enabled") for name in settings)
+    assert settings["perpetual_enabled"] is True
 
 
 def test_ccxt_crypto_profile_requires_okx_demo_credential_triplet() -> None:
@@ -169,6 +169,47 @@ def test_ccxt_crypto_rejects_unsafe_or_unreviewed_configuration(env) -> None:
         profile_settings("ccxt_crypto", env)
 
     assert exc_info.value.code == "broker_profile_configuration_invalid"
+
+
+def test_ccxt_profile_contains_fixed_phase5_perpetual_context() -> None:
+    settings = profile_settings(
+        "ccxt_crypto",
+        {
+            "BROKER_RUNNER_CCXT_CRYPTO_API_KEY": "key",
+            "BROKER_RUNNER_CCXT_CRYPTO_SECRET": "secret",
+            "BROKER_RUNNER_CCXT_CRYPTO_PASSPHRASE": "passphrase",
+        },
+    )
+
+    assert settings["perpetual_allowed_symbols"] == (
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+    )
+    assert settings["perpetual_position_mode"] == "ONE_WAY"
+    assert settings["perpetual_margin_mode"] == "ISOLATED"
+    assert settings["perpetual_fixed_leverage"] == 2
+    assert settings["perpetual_execution_target_id"] == "okx-perpetual-demo-paper-1"
+    assert settings["perpetual_market_data_target_id"] == "okx-perpetual-demo-market-1"
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [
+        ("POSITION_MODE", "HEDGE"),
+        ("MARGIN_MODE", "CROSS"),
+        ("FIXED_LEVERAGE", "1"),
+        ("ALLOWED_SYMBOLS", "SOL/USDT:USDT"),
+    ],
+)
+def test_ccxt_perpetual_profile_rejects_policy_drift(name: str, value: str) -> None:
+    env = {
+        "BROKER_RUNNER_CCXT_CRYPTO_API_KEY": "key",
+        "BROKER_RUNNER_CCXT_CRYPTO_SECRET": "secret",
+        "BROKER_RUNNER_CCXT_CRYPTO_PASSPHRASE": "passphrase",
+        f"BROKER_RUNNER_CCXT_CRYPTO_PERPETUAL_{name}": value,
+    }
+    with pytest.raises(AdapterProfileError):
+        profile_settings("ccxt_crypto", env)
 
 
 def test_projectx_topstep_defaults_to_isolated_dry_run_settings() -> None:

@@ -11,6 +11,7 @@ from .evaluation import router as evaluation_router
 from .global_settings import router as global_router
 from .exit_engine import router as exit_engine_router
 from .spec import router as spec_router
+from .perpetual import router as perpetual_router
 
 __all__ = ["include_routes"]
 
@@ -25,3 +26,4 @@ def include_routes(app: FastAPI) -> None:
     app.include_router(global_router)
     app.include_router(exit_engine_router)
     app.include_router(spec_router)
+    app.include_router(perpetual_router)

@@ -60,7 +60,7 @@ EXTERNAL_PROFILES = {
     ),
     "ccxt_crypto": AdapterProfileDefinition(
         profile_id="ccxt_crypto",
-        display_name="OKX Demo Spot (CCXT)",
+        display_name="OKX Demo Spot + USDT Perpetual (CCXT)",
         plugin_name="ccxt_crypto",
         source_kind="package",
         entrypoint="algo_trader_broker_adapter_ccxt_crypto:create_adapter",
@@ -193,7 +193,10 @@ class AdapterProfileRegistry:
                 "broker_profile_configuration_invalid",
                 f"Broker adapter profile {profile_id} configuration is invalid",
             )
-        if profile_id in {"alpaca_paper", "ccxt_crypto"} and str(
+        if profile_id in {
+            "alpaca_paper",
+            "ccxt_crypto",
+        } and str(
             self._env.get(ASSET_CAPABILITY_GATE_ENV, "false")
         ).strip().lower() not in {"1", "true", "yes", "on"}:
             raise AdapterProfileError(

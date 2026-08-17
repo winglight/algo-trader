@@ -100,14 +100,30 @@ generate_service_envs() {
     generate_news_service_env.py
     generate_optimizer_env.py
   )
-  if command -v conda >/dev/null 2>&1; then
+  if command -v conda >/dev/null 2>&1 \
+    && conda run -n py311 python -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1; then
     conda run -n py311 python "${PROJECT_ROOT}/scripts/env/generate_all_envs.sh" --output-dir "${TMP_DIR}" \
-      "${generators[@]}" || true
+      "${generators[@]}"
   else
-    local pybin="python3"
-    command -v "$pybin" >/dev/null 2>&1 || pybin=python
-    "$pybin" "${PROJECT_ROOT}/scripts/env/generate_all_envs.sh" --output-dir "${TMP_DIR}" \
-      "${generators[@]}" || true
+    local pybin=""
+    local candidate
+    for candidate in "${ENV_GEN_PYTHON:-}" python3.13 python3.12 python3.11 python3 python; do
+      [ -n "$candidate" ] || continue
+      command -v "$candidate" >/dev/null 2>&1 || continue
+      if "$candidate" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1; then
+        pybin="$candidate"
+        break
+      fi
+    done
+    if [ -n "$pybin" ]; then
+      "$pybin" "${PROJECT_ROOT}/scripts/env/generate_all_envs.sh" --output-dir "${TMP_DIR}" \
+        "${generators[@]}"
+    else
+      echo "No host Python 3.11+ found; generating service configuration inside the backend image"
+      compose_cmd run --rm --no-deps --entrypoint python backend \
+        scripts/env/generate_all_envs.sh --output-dir /app/docker/tmp \
+        "${generators[@]}"
+    fi
   fi
   mkdir -p "${LOCAL_CONFIG_DIR}"
   local examples=(
