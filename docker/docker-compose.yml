@@ -17,7 +17,7 @@ services:
       - ../:/app
       - *ati-shared-sdk-volume
     env_file:
-      - ../config/screeners_service.env
+      - ../.env
     environment:
       # A bound local runtime must renew its cloud-issued lease through the
       # gateway.  Without this monitor, an otherwise valid binding transitions
