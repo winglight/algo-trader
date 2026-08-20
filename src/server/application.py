@@ -173,7 +173,10 @@ _DEFAULT_OPTIONAL_DISCOVERY_SERVICES = frozenset(
     {
         "agents",
         "ai-model-ops",
+        "broker-runner",
         "news-service",
+        "screeners",
+        "strategy-spec",
         "strategy-studio",
         "strategy-studio-service",
         "strategy_studio",
@@ -605,11 +608,17 @@ async def _resolve_discovered_managed_services(
         return settings.managed_services, {}
 
     names = _collect_discovery_names(discovery_snapshot, registry)
-    if not names:
-        return settings.managed_services, {}
-
     discovered: dict[str, ServiceInstance | None] = {}
+    try:
+        discovered.update(await service_discovery.list_services())
+    except ServiceDiscoveryError as exc:
+        LOGGER.warning("Service discovery error while listing registrations: %s", exc)
+    except Exception as exc:  # pragma: no cover - defensive logging
+        LOGGER.exception("Unexpected error while listing service registrations: %s", exc)
+
     for name in sorted(names):
+        if name in discovered:
+            continue
         try:
             instance = await service_discovery.get_service(name)
         except ServiceDiscoveryError as exc:
@@ -806,6 +815,7 @@ def create_app(
         "missing": [],
         "errors": {},
         "queried": (
+            "broker-runner",
             "account",
             "orders",
             "market-data",
@@ -816,6 +826,8 @@ def create_app(
             "ai-model-ops",
             "news-service",
             "audit",
+            "strategy-spec",
+            "screeners",
             "agents",
         ),
         "timestamp": datetime.now(timezone.utc).isoformat(),
