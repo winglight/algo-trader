@@ -740,6 +740,49 @@ def test_subscription_list_exposes_latest_price_stream_state() -> None:
     assert payload[0]["latest_price_subscribers"][0]["source"] == "risk-service"
 
 
+def test_subscription_list_exposes_adapter_qualified_contract_identity() -> None:
+    service = _FakeSubscriptionService()
+    service._snapshot = ActiveSubscriptionSnapshot(
+        config=MarketDataSubscription(
+            symbol="BTC/USDT",
+            sec_type="CRYPTO_SPOT",
+            exchange="OKX",
+            currency="USDT",
+            local_symbol="BTC-USDT",
+            enable_bars=True,
+            bar_timeframe="bar_55m",
+            metadata={
+                "adapterId": "ccxt_crypto",
+                "assetClass": "CRYPTO_SPOT",
+                "marketDataTargetId": "okx-demo-market-data-v1",
+                "contractIdentity": {"instrumentId": "crypto-spot:BTC-USDT:OKX"},
+            },
+        ),
+        streams={"bars": {"subscribers": []}},
+    )
+    app = _build_subscription_app(service)
+
+    with TestClient(app) as client:
+        response = client.get("/market/subscription")
+
+    assert response.status_code == 200
+    payload = response.json()[0]
+    assert payload["sec_type"] == "CRYPTO_SPOT"
+    assert payload["exchange"] == "OKX"
+    assert payload["local_symbol"] == "BTC-USDT"
+    assert payload["symbol_metadata"] == {
+        "symbol": "BTC/USDT",
+        "secType": "CRYPTO_SPOT",
+        "exchange": "OKX",
+        "currency": "USDT",
+        "localSymbol": "BTC-USDT",
+        "instrumentId": "crypto-spot:BTC-USDT:OKX",
+        "adapterId": "ccxt_crypto",
+        "assetClass": "CRYPTO_SPOT",
+        "marketDataTargetId": "okx-demo-market-data-v1",
+    }
+
+
 def test_subscription_list_exposes_stream_diagnostics() -> None:
     service = _FakeSubscriptionService()
     service._snapshot = ActiveSubscriptionSnapshot(
@@ -938,7 +981,9 @@ async def test_latest_price_symbol_lookup_returns_cached_subscription_price() ->
 
 
 @pytest.mark.asyncio
-async def test_latest_price_symbol_lookup_reports_broker_unavailable_during_contract_resolution() -> None:
+async def test_latest_price_symbol_lookup_reports_broker_unavailable_during_contract_resolution() -> (
+    None
+):
     service = MarketDataService(MarketDataServiceSettings())
 
     async def _resolve_contract(*args, **kwargs):  # type: ignore[no-untyped-def]
@@ -1037,7 +1082,9 @@ def test_market_healthz_exposes_recovery_state() -> None:
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["upstream"]["recovery"]["last_service_restart_reason"] == "stream_restart_exhausted"
+    assert (
+        payload["upstream"]["recovery"]["last_service_restart_reason"] == "stream_restart_exhausted"
+    )
     assert payload["upstream"]["recovery"]["service_restart_pending_escalation"] is True
 
 
@@ -1112,18 +1159,25 @@ async def test_get_historical_supplements_stale_cached_items_from_ib(monkeypatch
     ]
 
     class _QueryService:
-        async def fetch_range(self, symbol: str, *, timeframe: str | None = None, start: datetime | None = None, end: datetime | None = None) -> list[dict[str, object]]:
+        async def fetch_range(
+            self,
+            symbol: str,
+            *,
+            timeframe: str | None = None,
+            start: datetime | None = None,
+            end: datetime | None = None,
+        ) -> list[dict[str, object]]:
             assert symbol == "AAPL"
             assert timeframe == "bar_5m"
             return cached_items
 
     provider = SimpleNamespace(cache_bars=AsyncMock())
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(resources=SimpleNamespace(provider=provider))))
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(resources=SimpleNamespace(provider=provider)))
+    )
 
     schedule_backfill = AsyncMock()
-    fetch_ib_bars = AsyncMock(
-        return_value=market_routes._IBHistoricalFetchResult(items=ib_items)
-    )
+    fetch_ib_bars = AsyncMock(return_value=market_routes._IBHistoricalFetchResult(items=ib_items))
     monkeypatch.setattr("src.market_data.routes.market._fetch_ib_bars", fetch_ib_bars)
     monkeypatch.setattr(
         "src.market_data.routes.market._schedule_historical_backfill_tasks",
@@ -1151,7 +1205,9 @@ async def test_get_historical_supplements_stale_cached_items_from_ib(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_get_historical_default_index_future_uses_cache_without_ib_refresh(monkeypatch) -> None:
+async def test_get_historical_default_index_future_uses_cache_without_ib_refresh(
+    monkeypatch,
+) -> None:
     now = datetime.now(timezone.utc).replace(microsecond=0)
     cached_items = [
         {
@@ -1211,7 +1267,9 @@ async def test_get_historical_default_index_future_uses_cache_without_ib_refresh
 
 
 @pytest.mark.asyncio
-async def test_get_historical_cache_source_schedules_backfill_without_ib_refresh(monkeypatch) -> None:
+async def test_get_historical_cache_source_schedules_backfill_without_ib_refresh(
+    monkeypatch,
+) -> None:
     now = datetime.now(timezone.utc).replace(microsecond=0)
     cached_items = [
         {
@@ -1311,7 +1369,9 @@ async def test_get_historical_cache_source_schedules_backfill_without_ib_refresh
 
 
 @pytest.mark.asyncio
-async def test_get_historical_schedules_backfill_when_latest_window_missing_from_cache(monkeypatch) -> None:
+async def test_get_historical_schedules_backfill_when_latest_window_missing_from_cache(
+    monkeypatch,
+) -> None:
     now = datetime.now(timezone.utc).replace(microsecond=0)
     ib_items = [
         {
@@ -1326,8 +1386,17 @@ async def test_get_historical_schedules_backfill_when_latest_window_missing_from
     ]
 
     class _QueryService:
-        async def fetch_range(self, symbol: str, *, timeframe: str | None = None, start: datetime | None = None, end: datetime | None = None) -> list[dict[str, object]]:
-            raise MarketDataQueryError("missing", status_code=HTTPStatus.NOT_FOUND, reason="cache_miss")
+        async def fetch_range(
+            self,
+            symbol: str,
+            *,
+            timeframe: str | None = None,
+            start: datetime | None = None,
+            end: datetime | None = None,
+        ) -> list[dict[str, object]]:
+            raise MarketDataQueryError(
+                "missing", status_code=HTTPStatus.NOT_FOUND, reason="cache_miss"
+            )
 
     provider = SimpleNamespace(cache_bars=AsyncMock())
     history_cache_manager = SimpleNamespace(store_bars=AsyncMock())

@@ -44,7 +44,6 @@ async def test_latest_price_snapshot_preserves_ccxt_crypto_pair_symbol() -> None
                 currency="USDT",
                 localSymbol="BTC-USDT",
             )
-            qualified.conId = 1
             return qualified
 
         async def request_market_snapshot(self, contract):
@@ -187,6 +186,17 @@ async def test_live_subscription_preserves_ccxt_crypto_pair_symbol(
                 "environment": "PAPER",
                 "capabilities": {"native": {"exchangeId": "okx"}},
             }
+
+        async def qualify_contract(self, contract):
+            qualified = Contract(
+                symbol=contract.symbol,
+                secType="CRYPTO_SPOT",
+                exchange="OKX",
+                currency="USDT",
+                localSymbol="BTC-USDT",
+            )
+            qualified.conId = 1
+            return qualified
 
     service._ib_client = _CcxtClient()
     captured: dict[str, object] = {}

@@ -322,24 +322,29 @@ class SubscriptionSubscriber(BaseModel):
 class SubscriptionStatus(BaseModel):
     """Public representation of an active subscription."""
 
-    subscription_id: str | None = Field(
-        None, description="Unique subscription identifier"
-    )
+    subscription_id: str | None = Field(None, description="Unique subscription identifier")
     symbol: str = Field(..., description="Instrument symbol")
+    sec_type: str | None = Field(None, description="Adapter-qualified asset/security type")
+    exchange: str | None = Field(None, description="Adapter-qualified venue")
+    currency: str | None = Field(None, description="Qualified quote currency")
+    local_symbol: str | None = Field(None, description="Adapter-native instrument symbol")
+    symbol_metadata: dict[str, Any] | None = Field(
+        None,
+        description="Qualified contract identity and adapter target metadata",
+    )
+    metadata: dict[str, Any] | None = Field(
+        None, description="Subscription metadata supplied by the owning service"
+    )
     timeframe: str | None = Field(
         None, description="Primary timeframe associated with the bar stream"
     )
     enable_dom: bool = Field(False, description="Whether DOM streaming is enabled")
-    enable_ticker: bool = Field(
-        False, description="Whether ticker streaming is enabled"
-    )
+    enable_ticker: bool = Field(False, description="Whether ticker streaming is enabled")
     enable_latest_price: bool = Field(
         False, description="Whether latest price streaming is enabled"
     )
     enable_bars: bool = Field(False, description="Whether bar streaming is enabled")
-    status: str | None = Field(
-        None, description="Provisioning status for the most recent request"
-    )
+    status: str | None = Field(None, description="Provisioning status for the most recent request")
     subscribers: list[SubscriptionSubscriber] = Field(
         default_factory=list,
         description="Aggregated unique subscribers across all streams",
@@ -629,9 +634,40 @@ def _snapshot_to_status(
             if subscriber.timeframe:
                 timeframe = subscriber.timeframe
                 break
+    contract = getattr(config, "contract", None)
+    local_symbol = _normalise_string(
+        getattr(contract, "localSymbol", None) or getattr(config, "local_symbol", None)
+    )
+    contract_id = getattr(contract, "conId", None) if contract is not None else None
+    if contract_id in (0, "0", ""):
+        contract_id = None
+    config_metadata = dict(config.metadata) if isinstance(config.metadata, Mapping) else {}
+    configured_identity = config_metadata.get("contractIdentity")
+    contract_identity = (
+        dict(configured_identity) if isinstance(configured_identity, Mapping) else {}
+    )
+    for key, value in (
+        ("symbol", config.symbol),
+        ("secType", config.sec_type),
+        ("exchange", config.exchange),
+        ("currency", config.currency),
+        ("localSymbol", local_symbol),
+        ("contractId", contract_id),
+        ("adapterId", config_metadata.get("adapterId")),
+        ("assetClass", config_metadata.get("assetClass")),
+        ("marketDataTargetId", config_metadata.get("marketDataTargetId")),
+    ):
+        if value not in (None, ""):
+            contract_identity[key] = value
     return SubscriptionStatus(
         subscription_id=config.subscription_id,
         symbol=config.symbol,
+        sec_type=config.sec_type,
+        exchange=config.exchange,
+        currency=config.currency,
+        local_symbol=local_symbol,
+        symbol_metadata=contract_identity or None,
+        metadata=config_metadata or None,
         timeframe=timeframe,
         enable_dom=bool(getattr(config, "enable_dom", False)),
         enable_ticker=bool(getattr(config, "enable_ticker", False)),
@@ -1333,13 +1369,15 @@ async def get_latest_bar(
         if isinstance(subscription_id, str) and subscription_id.strip()
         else None
     )
-    symbol_value, sec_type_value, exchange_value, currency_value, local_symbol_value = _resolve_symbol_params(
+    symbol_value, sec_type_value, exchange_value, currency_value, local_symbol_value = (
+        _resolve_symbol_params(
         subscription_id=subscription_id_value,
         symbol=symbol,
         sec_type=sec_type,
         exchange=exchange,
         currency=currency,
         local_symbol=local_symbol,
+    )
     )
     force_refresh_value = bool(force_refresh)
     try:
@@ -1405,13 +1443,15 @@ async def get_latest_ticker(
         if isinstance(subscription_id, str) and subscription_id.strip()
         else None
     )
-    symbol_value, sec_type_value, exchange_value, currency_value, local_symbol_value = _resolve_symbol_params(
+    symbol_value, sec_type_value, exchange_value, currency_value, local_symbol_value = (
+        _resolve_symbol_params(
         subscription_id=subscription_id_value,
         symbol=symbol,
         sec_type=sec_type,
         exchange=exchange,
         currency=currency,
         local_symbol=local_symbol,
+    )
     )
     try:
         if subscription_id_value:
@@ -1481,13 +1521,15 @@ async def get_latest_price(
         if isinstance(subscription_id, str) and subscription_id.strip()
         else None
     )
-    symbol_value, sec_type_value, exchange_value, currency_value, local_symbol_value = _resolve_symbol_params(
+    symbol_value, sec_type_value, exchange_value, currency_value, local_symbol_value = (
+        _resolve_symbol_params(
         subscription_id=subscription_id_value,
         symbol=symbol,
         sec_type=sec_type,
         exchange=exchange,
         currency=currency,
         local_symbol=local_symbol,
+    )
     )
     try:
         if subscription_id_value:
@@ -1560,13 +1602,15 @@ async def get_latest_dom(
         if isinstance(subscription_id, str) and subscription_id.strip()
         else None
     )
-    symbol_value, sec_type_value, exchange_value, currency_value, local_symbol_value = _resolve_symbol_params(
+    symbol_value, sec_type_value, exchange_value, currency_value, local_symbol_value = (
+        _resolve_symbol_params(
         subscription_id=subscription_id_value,
         symbol=symbol,
         sec_type=sec_type,
         exchange=exchange,
         currency=currency,
         local_symbol=local_symbol,
+    )
     )
     try:
         if subscription_id_value:
