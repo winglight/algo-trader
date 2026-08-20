@@ -225,9 +225,9 @@ class StrategySpecService:
         bundle_signature_key_id: str = "studio-default",
         bundle_signature_secret: str = "strategy-studio-dev-signing-secret",
         require_bundle_signature: bool = True,
-        broker_capability_provider: Callable[
-            [], Awaitable[tuple[str, Mapping[str, Any]]]
-        ]
+        broker_capability_provider: Callable[[], Awaitable[tuple[str, Mapping[str, Any]]]]
+        | None = None,
+        broker_contract_qualifier: Callable[[Mapping[str, Any]], Awaitable[Mapping[str, Any]]]
         | None = None,
         broker_switch_gate_reader: BrokerSwitchGateReader | None = None,
     ) -> None:
@@ -248,18 +248,21 @@ class StrategySpecService:
         self._history_bar_cache = RedisHistoryBarCache(redis_manager)
         self._event_publisher = event_publisher
         self._runtime_evaluation_repository = runtime_evaluation_repository
-        self._workflow_engine = StrategyStudioWorkflowEngine(
-            market_data_client=market_data_client
-        )
+        self._workflow_engine = StrategyStudioWorkflowEngine(market_data_client=market_data_client)
         self._contract_factory = IBContractFactory()
         self._runtime_heartbeat_interval_seconds = max(
             5.0,
             float(runtime_heartbeat_interval_seconds),
         )
-        self._bundle_signature_key_id = str(bundle_signature_key_id or "").strip() or "studio-default"
-        self._bundle_signature_secret = str(bundle_signature_secret or "").strip() or "strategy-studio-dev-signing-secret"
+        self._bundle_signature_key_id = (
+            str(bundle_signature_key_id or "").strip() or "studio-default"
+        )
+        self._bundle_signature_secret = (
+            str(bundle_signature_secret or "").strip() or "strategy-studio-dev-signing-secret"
+        )
         self._require_bundle_signature = bool(require_bundle_signature)
         self._broker_capability_provider = broker_capability_provider
+        self._broker_contract_qualifier = broker_contract_qualifier
         self._broker_switch_gate_reader = broker_switch_gate_reader
         self._deployment_tasks: dict[int, asyncio.Task[None]] = {}
         self._deployment_startup_tasks: dict[int, asyncio.Task[None]] = {}
@@ -419,10 +422,9 @@ class StrategySpecService:
                     if updated is not None:
                         deployment = updated
                 deployment = await self._ensure_runtime_projection(deployment)
-                if (
-                    deployment.get("deployment_type") == "SCREENER_ONE_SHOT"
-                    and deployment.get("one_shot_state") in {"WAITING_FOR_ENTRY", "IN_POSITION", "COMPLETING"}
-                ):
+                if deployment.get("deployment_type") == "SCREENER_ONE_SHOT" and deployment.get(
+                    "one_shot_state"
+                ) in {"WAITING_FOR_ENTRY", "IN_POSITION", "COMPLETING"}:
                     self._ensure_one_shot_monitor(deployment_id)
                 version_id = self._coerce_int(deployment.get("version_id"))
                 if version_id is not None:
@@ -500,10 +502,13 @@ class StrategySpecService:
                 snapshots=snapshots,
             )
             if not isinstance(snapshot, Mapping):
-                if stream == "bars" and not self._bar_binding_market_window(
+                if (
+                    stream == "bars"
+                    and not self._bar_binding_market_window(
                     binding,
                     now=datetime.now(timezone.utc),
-                )[0]:
+                    )[0]
+                ):
                     continue
                 if self._binding_realtime_required(binding):
                     return False
@@ -520,10 +525,13 @@ class StrategySpecService:
                 owner_id=owner_id,
             )
             if subscriber is None:
-                if stream == "bars" and not self._bar_binding_market_window(
+                if (
+                    stream == "bars"
+                    and not self._bar_binding_market_window(
                     binding,
                     now=datetime.now(timezone.utc),
-                )[0]:
+                    )[0]
+                ):
                     continue
                 if self._binding_realtime_required(binding):
                     return False
@@ -598,16 +606,11 @@ class StrategySpecService:
             ):
                 continue
             history_snapshot = (
-                history_snapshots.get(subscription_id)
-                if history_snapshots is not None
-                else None
+                history_snapshots.get(subscription_id) if history_snapshots is not None else None
             )
-            if (
-                history_snapshots is not None
-                and (
+            if history_snapshots is not None and (
                     not isinstance(history_snapshot, Mapping)
                     or int(history_snapshot.get("count") or 0) <= 0
-                )
             ):
                 return False
             history_update_due = self._history_snapshot_update_due(
@@ -730,9 +733,7 @@ class StrategySpecService:
         if interval is None:
             return False
         latest_at: datetime | None = None
-        historical_bars = (
-            snapshot.get("historical_bars") if isinstance(snapshot, Mapping) else None
-        )
+        historical_bars = snapshot.get("historical_bars") if isinstance(snapshot, Mapping) else None
         if isinstance(historical_bars, Sequence) and not isinstance(
             historical_bars,
             (str, bytes, bytearray),
@@ -836,10 +837,13 @@ class StrategySpecService:
                 snapshots=snapshots,
             )
             if not isinstance(snapshot, Mapping):
-                if stream == "bars" and not self._bar_binding_market_window(
+                if (
+                    stream == "bars"
+                    and not self._bar_binding_market_window(
                     binding,
                     now=now,
-                )[0]:
+                    )[0]
+                ):
                     continue
                 if self._binding_has_current_processed_bar(
                     deployment,
@@ -855,10 +859,13 @@ class StrategySpecService:
                 owner_id=owner_id,
             )
             if not isinstance(subscriber, Mapping):
-                if stream == "bars" and not self._bar_binding_market_window(
+                if (
+                    stream == "bars"
+                    and not self._bar_binding_market_window(
                     binding,
                     now=now,
-                )[0]:
+                    )[0]
+                ):
                     continue
                 if self._binding_has_current_processed_bar(
                     deployment,
@@ -1290,11 +1297,17 @@ class StrategySpecService:
                 result[key] = dict(value)
         return result
 
-    def _build_deployment_detail_bundle(self, bundle: StrategyPackageBundle) -> StrategySpecDeploymentDetailBundle:
+    def _build_deployment_detail_bundle(
+        self, bundle: StrategyPackageBundle
+    ) -> StrategySpecDeploymentDetailBundle:
         manifest = bundle.manifest.model_dump(by_alias=True, exclude_none=True)
         release_metadata = bundle.release_metadata.model_dump(by_alias=True, exclude_none=True)
         normalized_spec = bundle.normalized_spec.model_dump(by_alias=True, exclude_none=True)
-        metadata = normalized_spec.get("metadata") if isinstance(normalized_spec.get("metadata"), Mapping) else {}
+        metadata = (
+            normalized_spec.get("metadata")
+            if isinstance(normalized_spec.get("metadata"), Mapping)
+            else {}
+        )
         compact_normalized_spec = {
             "apiVersion": normalized_spec.get("apiVersion"),
             "kind": normalized_spec.get("kind"),
@@ -1341,7 +1354,9 @@ class StrategySpecService:
             if symbol:
                 return symbol
         manifest_symbols = bundle.manifest.universe_spec.get("symbols", [])
-        first_symbol = manifest_symbols[0] if isinstance(manifest_symbols, list) and manifest_symbols else ""
+        first_symbol = (
+            manifest_symbols[0] if isinstance(manifest_symbols, list) and manifest_symbols else ""
+        )
         manifest_symbol = str(first_symbol or "").strip().upper()
         return manifest_symbol or None
 
@@ -2113,9 +2128,10 @@ class StrategySpecService:
         is_closed = payload.get("is_closed")
         if isinstance(payload_bar, Mapping):
             symbol = symbol or str(payload_bar.get("symbol") or "").strip().upper()
-            timeframe = timeframe or str(
-                payload_bar.get("timeframe") or payload_bar.get("interval") or ""
-            ).strip()
+            timeframe = (
+                timeframe
+                or str(payload_bar.get("timeframe") or payload_bar.get("interval") or "").strip()
+            )
             timestamp = timestamp or payload_bar.get("timestamp")
             bar_end_value = payload_bar.get("end")
             if is_closed is None:
@@ -2255,7 +2271,11 @@ class StrategySpecService:
             )
             try:
                 await self._run_deployment_once(deployment_id)
-            except (MarketDataServiceResponseError, MarketDataServiceUnavailable, RuntimeError) as exc:
+            except (
+                MarketDataServiceResponseError,
+                MarketDataServiceUnavailable,
+                RuntimeError,
+            ) as exc:
                 current = await self.repository.get_deployment(deployment_id)
                 if current is not None:
                     await self.repository.record_event(
@@ -2558,15 +2578,9 @@ class StrategySpecService:
             if isinstance(runtime_override, Mapping)
             else None
         )
-        manifest = (
-            shadow_input.get("runManifest")
-            if isinstance(shadow_input, Mapping)
-            else None
-        )
+        manifest = shadow_input.get("runManifest") if isinstance(shadow_input, Mapping) else None
         plan = (
-            shadow_input.get("effectiveRuntimePlan")
-            if isinstance(shadow_input, Mapping)
-            else None
+            shadow_input.get("effectiveRuntimePlan") if isinstance(shadow_input, Mapping) else None
         )
         return (
             isinstance(manifest, Mapping)
@@ -3331,11 +3345,17 @@ class StrategySpecService:
                 )
         pending.sort(
             key=lambda item: (
-                self._parse_utc_datetime(item.get("timestamp")) or datetime.min.replace(tzinfo=timezone.utc),
+                self._parse_utc_datetime(item.get("timestamp"))
+                or datetime.min.replace(tzinfo=timezone.utc),
                 str(item.get("subscriptionId") or ""),
             )
         )
-        if not pending and not resolved_latest_bar and not processed_timestamps and bootstrap_evaluated_at is None:
+        if (
+            not pending
+            and not resolved_latest_bar
+            and not processed_timestamps
+            and bootstrap_evaluated_at is None
+        ):
             return None
         return pending
 
@@ -3428,9 +3448,9 @@ class StrategySpecService:
             return deployment
         default_symbol = str(workflow.execution_profile.symbol or "").strip().upper()
         default_timeframe = str(workflow.execution_profile.timeframe or "").strip()
-        deployment_symbol = str(
-            deployment.get("symbol_override") or deployment.get("symbol") or ""
-        ).strip().upper()
+        deployment_symbol = (
+            str(deployment.get("symbol_override") or deployment.get("symbol") or "").strip().upper()
+        )
         runtime_state = dict(deployment.get("runtime_state") or {})
         processed_timestamps = dict(runtime_state.get("lastProcessedBarTimestamps") or {})
         node_run_outputs: dict[str, Any] = {}
@@ -3449,7 +3469,9 @@ class StrategySpecService:
             if node_type not in {"input.market_bars", "source.market_bars"}:
                 continue
             config = dict(node.config or {})
-            symbol = str(config.get("symbol") or default_symbol or deployment_symbol).strip().upper()
+            symbol = (
+                str(config.get("symbol") or default_symbol or deployment_symbol).strip().upper()
+            )
             timeframe = _normalize_runtime_timeframe(config.get("timeframe") or default_timeframe)
             if not symbol or timeframe is None:
                 continue
@@ -3462,9 +3484,8 @@ class StrategySpecService:
                     bars_candidate,
                     timeframe=timeframe,
                 )
-                if (
-                    candidate_end_at is not None
-                    and (latest_end_at is None or candidate_end_at > latest_end_at)
+                if candidate_end_at is not None and (
+                    latest_end_at is None or candidate_end_at > latest_end_at
                 ):
                     latest_end_at = candidate_end_at
             if latest_end_at is None:
@@ -3701,12 +3722,47 @@ class StrategySpecService:
         *,
         now: datetime,
     ) -> tuple[bool, datetime | None]:
-        symbol = str(binding.get("symbol") or "").strip().upper() or None
-        exchange = str(binding.get("exchange") or "").strip().upper() or None
-        sec_type = (
-            str(binding.get("secType") or binding.get("sec_type") or "").strip().upper()
+        metadata = binding.get("metadata")
+        metadata = metadata if isinstance(metadata, Mapping) else {}
+        contract_identity = (
+            binding.get("contractIdentity")
+            or binding.get("contract_identity")
+            or metadata.get("contractIdentity")
+            or metadata.get("contract_identity")
+        )
+        contract_identity = contract_identity if isinstance(contract_identity, Mapping) else {}
+        symbol = (
+            str(contract_identity.get("symbol") or binding.get("symbol") or "").strip().upper()
             or None
         )
+        exchange = (
+            str(contract_identity.get("exchange") or binding.get("exchange") or "").strip().upper()
+            or None
+        )
+        sec_type = (
+            str(
+                contract_identity.get("secType")
+                or contract_identity.get("sec_type")
+                or contract_identity.get("assetClass")
+                or contract_identity.get("asset_class")
+                or binding.get("secType")
+                or binding.get("sec_type")
+                or binding.get("assetClass")
+                or binding.get("asset_class")
+                or ""
+            )
+            .strip()
+            .upper()
+            or None
+        )
+        if sec_type is None and exchange is None and cls._is_index_future_symbol(symbol):
+            sec_type = "FUT"
+            exchange = "CME"
+        if sec_type is None and exchange is None:
+            # An unqualified binding has no authoritative calendar.  Do not
+            # silently reinterpret it as a US equity; the adapter-qualified
+            # identity will be persisted when qualification/subscription runs.
+            return True, None
         try:
             market_open = is_market_open(
                 now,
@@ -3736,6 +3792,117 @@ class StrategySpecService:
             )
             return False, None
         return False, next_open.astimezone(timezone.utc)
+
+    @staticmethod
+    def _binding_with_market_data_contract_identity(
+        binding: Mapping[str, Any],
+        source: Mapping[str, Any] | None,
+    ) -> dict[str, Any]:
+        enriched = dict(binding)
+        if not isinstance(source, Mapping):
+            return enriched
+
+        sources: list[Mapping[str, Any]] = [source]
+        for key in (
+            "symbol_state",
+            "symbol_metadata",
+            "contractIdentity",
+            "contract_identity",
+            "contract",
+        ):
+            nested = source.get(key)
+            if isinstance(nested, Mapping):
+                sources.append(nested)
+        source_metadata = source.get("metadata")
+        if isinstance(source_metadata, Mapping):
+            sources.append(source_metadata)
+            for key in ("contractIdentity", "contract_identity"):
+                nested = source_metadata.get(key)
+                if isinstance(nested, Mapping):
+                    sources.append(nested)
+
+        def _first(*keys: str) -> Any:
+            for candidate in sources:
+                for key in keys:
+                    value = candidate.get(key)
+                    if value not in (None, ""):
+                        return value
+            return None
+
+        identity = {
+            "symbol": _first("symbol") or enriched.get("symbol"),
+            "secType": _first("secType", "sec_type", "assetClass", "asset_class"),
+            "exchange": _first("exchange"),
+            "currency": _first("currency"),
+            "localSymbol": _first("localSymbol", "local_symbol"),
+            "instrumentId": _first("instrumentId", "instrument_id"),
+            "contractId": _first("contractId", "contract_id", "conId", "con_id"),
+            "adapterId": _first("adapterId", "adapter_id"),
+            "assetClass": _first("assetClass", "asset_class", "secType", "sec_type"),
+            "marketDataTargetId": _first("marketDataTargetId", "market_data_target_id"),
+        }
+        identity = {key: value for key, value in identity.items() if value not in (None, "")}
+        if not identity:
+            return enriched
+
+        for source_key, target_key in (
+            ("secType", "secType"),
+            ("exchange", "exchange"),
+            ("currency", "currency"),
+            ("localSymbol", "localSymbol"),
+            ("instrumentId", "instrumentId"),
+            ("adapterId", "adapterId"),
+            ("assetClass", "assetClass"),
+            ("marketDataTargetId", "marketDataTargetId"),
+        ):
+            if source_key in identity:
+                enriched[target_key] = identity[source_key]
+        enriched["contractIdentity"] = identity
+        metadata = dict(enriched.get("metadata") or {})
+        metadata["contractIdentity"] = identity
+        for key in ("adapterId", "assetClass", "marketDataTargetId"):
+            if key in identity:
+                metadata[key] = identity[key]
+        enriched["metadata"] = metadata
+        return enriched
+
+    async def _binding_with_adapter_contract_identity(
+        self,
+        binding: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        qualifier = self._broker_contract_qualifier
+        if qualifier is None:
+            return dict(binding)
+        request: dict[str, Any] = {"symbol": str(binding.get("symbol") or "").strip().upper()}
+        existing_identity = binding.get("contractIdentity")
+        if isinstance(existing_identity, Mapping):
+            request.update(existing_identity)
+        for source_key, target_key in (
+            ("secType", "secType"),
+            ("sec_type", "secType"),
+            ("exchange", "exchange"),
+            ("currency", "currency"),
+            ("localSymbol", "localSymbol"),
+            ("local_symbol", "localSymbol"),
+        ):
+            value = binding.get(source_key)
+            if value not in (None, ""):
+                request[target_key] = value
+        if not request["symbol"]:
+            return dict(binding)
+        try:
+            qualified = await qualifier(request)
+        except Exception as exc:
+            LOGGER.warning(
+                "Unable to qualify market-data contract for %s: %s",
+                request["symbol"],
+                exc,
+            )
+            return dict(binding)
+        return self._binding_with_market_data_contract_identity(
+            binding,
+            {"contract": qualified},
+        )
 
     @staticmethod
     def _latest_cme_daily_close_before(now: datetime) -> datetime:
@@ -3969,11 +4136,7 @@ class StrategySpecService:
         broad_symbol_fallback = bool(
             symbol and (stream != "bars" or (timeframe and timeframe != "1m"))
         )
-        exact_candidate_ids = (
-            candidate_ids - {symbol}
-            if broad_symbol_fallback
-            else candidate_ids
-        )
+        exact_candidate_ids = candidate_ids - {symbol} if broad_symbol_fallback else candidate_ids
         for subscription_id in candidate_id_list:
             if broad_symbol_fallback and subscription_id == symbol:
                 continue
@@ -4118,12 +4281,13 @@ class StrategySpecService:
             if not stream or not symbol or not requested_subscription_id:
                 continue
             canonical_stream = "latest_price" if stream == "ticker" else stream
+            binding = await self._binding_with_adapter_contract_identity(binding)
             subscription_id = (
                 self._canonical_market_data_subscription_id(binding) or requested_subscription_id
             )
             now = datetime.now(timezone.utc)
-            if canonical_stream in {"latest_price", "dom"} and not is_market_open(now, symbol=symbol):
-                next_open = next_market_open(now, symbol=symbol)
+            market_open, next_open = self._bar_binding_market_window(binding, now=now)
+            if canonical_stream in {"latest_price", "dom"} and not market_open:
                 await self.repository.record_event(
                     package_id=package_id,
                     version_id=version_id,
@@ -4152,6 +4316,19 @@ class StrategySpecService:
                     owner_id=owner_id,
                     source=_MARKET_DATA_SUBSCRIPTION_SOURCE,
                     symbol=symbol,
+                    sec_type=str(binding.get("secType") or binding.get("sec_type") or "").strip()
+                    or None,
+                    exchange=str(binding.get("exchange") or "").strip() or None,
+                    currency=str(binding.get("currency") or "").strip() or None,
+                    local_symbol=str(
+                        binding.get("localSymbol") or binding.get("local_symbol") or ""
+                    ).strip()
+                    or None,
+                    contract=(
+                        dict(binding.get("contractIdentity"))
+                        if isinstance(binding.get("contractIdentity"), Mapping)
+                        else None
+                    ),
                     enable_dom=canonical_stream == "dom",
                     enable_ticker=False,
                     enable_latest_price=canonical_stream == "latest_price",
@@ -4170,6 +4347,18 @@ class StrategySpecService:
                 )
                 response = await self._market_data_client.start_subscription(request)
                 started_any = True
+                if hasattr(response, "model_dump"):
+                    response_payload = response.model_dump(mode="python", exclude_none=True)
+                elif isinstance(response, Mapping):
+                    response_payload = dict(response)
+                else:
+                    response_payload = {
+                        key: value for key, value in vars(response).items() if value is not None
+                    }
+                binding = self._binding_with_market_data_contract_identity(
+                    binding,
+                    response_payload,
+                )
                 resolved_subscription_id = (
                     str(response.subscription_id or "").strip() or subscription_id
                 )
@@ -4185,6 +4374,24 @@ class StrategySpecService:
                         ):
                             normalized["requestedSubscriptionId"] = requested_subscription_id
                             normalized["subscriptionId"] = resolved_subscription_id
+                for normalized_index, normalized in enumerate(normalized_bindings):
+                    normalized_id = str(normalized.get("subscriptionId") or "").strip()
+                    normalized_requested_id = str(
+                        normalized.get("requestedSubscriptionId") or ""
+                    ).strip()
+                    if (
+                        requested_subscription_id
+                        in {
+                            normalized_id,
+                            normalized_requested_id,
+                        }
+                        or resolved_subscription_id == normalized_id
+                    ):
+                        normalized_bindings[normalized_index] = {
+                            **normalized,
+                            **binding,
+                            "subscriptionId": resolved_subscription_id,
+                        }
                 response_status = str(response.status or "").strip().lower()
                 await self.repository.record_event(
                     package_id=package_id,
@@ -4363,6 +4570,20 @@ class StrategySpecService:
                     "Unable to verify Strategy Spec market-data subscriptions"
                 )
             return deployment
+        enriched_bindings = [
+            self._binding_with_market_data_contract_identity(
+                binding,
+                self._market_data_snapshot_for_binding(binding, snapshots=snapshots),
+            )
+            for binding in subscription_bindings
+        ]
+        if enriched_bindings != subscription_bindings:
+            deployment = await self._persist_subscription_binding_updates(
+                deployment,
+                enriched_bindings,
+                persist_subscription_bindings=True,
+            )
+            subscription_bindings = enriched_bindings
         history_snapshots = (
             await self._load_cached_history_snapshots(
                 deployment,
@@ -4505,11 +4726,15 @@ class StrategySpecService:
             and str(item.get("nodeId") or "").strip()
             and str(item.get("nodeType") or "").strip().lower().startswith("feature.")
         }
-        nodes_by_id = {
+        nodes_by_id = (
+            {
             str(getattr(node, "node_id", "") or ""): node
             for node in list(getattr(workflow, "nodes", []) or [])
             if str(getattr(node, "node_id", "") or "").strip()
-        } if workflow is not None else {}
+            }
+            if workflow is not None
+            else {}
+        )
         node_run_outputs: dict[str, Any] = {}
         for run in workflow_node_runs or []:
             node_id_value = getattr(run, "node_id", None)
@@ -4532,7 +4757,10 @@ class StrategySpecService:
             summary = dict(explain.get("summary") or {})
             decision = dict(explain.get("decision") or {})
             is_expected_feature = (str(node_id or ""), node_type) in expected_feature_nodes
-            if node_type in {"source.market_bars", "input.market_bars"} and kind == "node_completed":
+            if (
+                node_type in {"source.market_bars", "input.market_bars"}
+                and kind == "node_completed"
+            ):
                 latest_bar_end_at = None
                 latest_bar_timeframe = None
                 node = nodes_by_id.get(str(node_id or ""))
@@ -4655,7 +4883,11 @@ class StrategySpecService:
                         severity="info",
                         payload=payload,
                     )
-            elif kind == "node_failed" and node_type in {"source.market_bars", "input.market_bars", "source.realtime_subscription"}:
+            elif kind == "node_failed" and node_type in {
+                "source.market_bars",
+                "input.market_bars",
+                "source.realtime_subscription",
+            }:
                 await self.repository.record_event(
                     package_id=package_id,
                     version_id=version_id,
@@ -4905,9 +5137,9 @@ class StrategySpecService:
     ) -> list[dict[str, Any]]:
         default_symbol = str(workflow.execution_profile.symbol or "").strip().upper()
         default_timeframe = str(workflow.execution_profile.timeframe or "").strip()
-        deployment_symbol = str(
-            deployment.get("symbol_override") or deployment.get("symbol") or ""
-        ).strip().upper()
+        deployment_symbol = (
+            str(deployment.get("symbol_override") or deployment.get("symbol") or "").strip().upper()
+        )
         now = evaluation_at or datetime.now(timezone.utc)
         normalized_trigger_timeframe = _normalize_runtime_timeframe(trigger_timeframe)
         if now.tzinfo is None:
@@ -4920,7 +5152,9 @@ class StrategySpecService:
             if node_type not in {"input.market_bars", "source.market_bars"}:
                 continue
             config = dict(node.config or {})
-            symbol = str(config.get("symbol") or default_symbol or deployment_symbol).strip().upper()
+            symbol = (
+                str(config.get("symbol") or default_symbol or deployment_symbol).strip().upper()
+            )
             timeframe = _normalize_runtime_timeframe(config.get("timeframe") or default_timeframe)
             if not symbol or timeframe is None:
                 continue
@@ -5208,9 +5442,9 @@ class StrategySpecService:
                 normalized_contract_id = 0
             if normalized_contract_id > 0:
                 return f"conid:{normalized_contract_id}"
-        local_symbol = str(
-            identity.get("local_symbol") or identity.get("localSymbol") or ""
-        ).strip().upper()
+        local_symbol = (
+            str(identity.get("local_symbol") or identity.get("localSymbol") or "").strip().upper()
+        )
         if local_symbol:
             if sec_type == "FUT" and not StrategySpecService._is_explicit_future_local_symbol(
                 local_symbol,
@@ -5343,8 +5577,6 @@ class StrategySpecService:
             "last_trade_date": None,
             "lastTradeDate": None,
         }
-        if not self._is_index_future_symbol(symbol):
-            return identity
         cached = self._runtime_contract_identity_cache.get(symbol)
         now_mono = time_module.monotonic()
         if cached is not None:
@@ -5352,6 +5584,23 @@ class StrategySpecService:
             if expires_at > now_mono:
                 return dict(cached_identity)
             self._runtime_contract_identity_cache.pop(symbol, None)
+        if self._broker_contract_qualifier is not None:
+            try:
+                qualified = await self._broker_contract_qualifier({"symbol": symbol})
+            except Exception as exc:
+                LOGGER.warning(
+                    "Unable to qualify Strategy Spec runtime contract for %s: %s",
+                    symbol,
+                    exc,
+                )
+            else:
+                self._populate_runtime_contract_identity(identity, [qualified])
+                if self._contract_identity_token(identity) is not None:
+                    self._runtime_contract_identity_cache[symbol] = (
+                        now_mono + self._runtime_contract_identity_ttl_seconds,
+                        dict(identity),
+                    )
+                    return identity
         spec_identity = self._resolve_spec_contract_identity_from_symbol(symbol)
         self._populate_runtime_contract_identity(identity, [spec_identity])
         if self._contract_identity_token(identity) is not None:
@@ -5721,7 +5970,11 @@ class StrategySpecService:
         )
         if shared_result is None:
             return None
-        metrics = shared_result.get("metrics") if isinstance(shared_result.get("metrics"), Mapping) else {}
+        metrics = (
+            shared_result.get("metrics")
+            if isinstance(shared_result.get("metrics"), Mapping)
+            else {}
+        )
         max_trades = int(metrics.get("maxTradesPerDay") or rule["maxTradesPerDay"])
         return {
             **rule,
@@ -5798,16 +6051,18 @@ class StrategySpecService:
         if not str(variables.get("symbol") or "").strip() and deployment_symbol is not None:
             variables["symbol"] = deployment_symbol
         variables["runtimeMode"] = "realtime"
-        variables["__runtimeSignalState__"] = await self._build_runtime_signal_state(
-            deployment
-        )
+        variables["__runtimeSignalState__"] = await self._build_runtime_signal_state(deployment)
         mark_stage("prepare_workflow")
-        trigger_timeframe = str(trigger.get("timeframe") or "").strip() if trigger is not None else ""
+        trigger_timeframe = (
+            str(trigger.get("timeframe") or "").strip() if trigger is not None else ""
+        )
         if trigger_timeframe:
             variables["timeframe"] = trigger_timeframe
         elif workflow.execution_profile.timeframe:
             variables["timeframe"] = workflow.execution_profile.timeframe
-        trigger_timestamp = str(trigger.get("timestamp") or "").strip() if trigger is not None else ""
+        trigger_timestamp = (
+            str(trigger.get("timestamp") or "").strip() if trigger is not None else ""
+        )
         if trigger_timestamp:
             variables["eventTimestamp"] = trigger_timestamp
         runtime_symbol = str(variables.get("symbol") or "").strip().upper()
@@ -6045,20 +6300,27 @@ class StrategySpecService:
             effective_spec,
         )
         signal_node_id = self._resolve_signal_node_id(effective_bundle)
-        risk_rule_id = next(
-            (
-                rule.rule_id
-                for rule in effective_spec.risk_management_spec.strategy_rules
-            ),
+        risk_rule_id = (
+            next(
+                (rule.rule_id for rule in effective_spec.risk_management_spec.strategy_rules),
             None,
-        ) if effective_spec is not None else None
+            )
+            if effective_spec is not None
+            else None
+        )
         for signal in signals:
             side = self._normalize_signal_action(signal.get("action"))
-            symbol = str(
+            symbol = (
+                str(
                 signal.get("symbol")
-                or self._resolve_deployment_symbol(effective_bundle, deployment.get("symbol_override"))
+                    or self._resolve_deployment_symbol(
+                        effective_bundle, deployment.get("symbol_override")
+                    )
                 or ""
-            ).strip().upper()
+                )
+                .strip()
+                .upper()
+            )
             if not side or not symbol:
                 continue
             contract_identity = self._resolve_runtime_contract_identity(
@@ -6159,7 +6421,9 @@ class StrategySpecService:
             ).hexdigest()[:12]
             signal_id = f"signal-{deployment['deployment_id']}-{signal_node_id}-{signal_stamp}"
             intent_id = f"intent-{deployment['deployment_id']}-{signal_node_id}-{signal_stamp}"
-            correlation_id = f"spec-corr-{deployment['deployment_id']}-{signal_node_id}-{signal_stamp}"
+            correlation_id = (
+                f"spec-corr-{deployment['deployment_id']}-{signal_node_id}-{signal_stamp}"
+            )
             runtime_v2_identity = self._resolve_runtime_v2_order_identity(
                 deployment,
                 strategy_intent_ids=(
@@ -6214,12 +6478,15 @@ class StrategySpecService:
                 severity="info",
                 payload=signal_payload,
             )
-            package_name = str(
+            package_name = (
+                str(
                 deployment.get("package_name")
                 or deployment.get("name")
                 or deployment.get("package_key")
                 or ""
-            ).strip() or None
+                ).strip()
+                or None
+            )
             package_display_name = (
                 f"{package_name} v2"
                 if package_name and not package_name.endswith(" v2")
@@ -6849,9 +7116,9 @@ class StrategySpecService:
             )
             filled_quantity = max(self._coerce_float(order.filled_quantity) or 0.0, 0.0)
             raw_order_status = getattr(order, "status", None)
-            order_status = str(
-                getattr(raw_order_status, "value", raw_order_status) or ""
-            ).strip().lower()
+            order_status = (
+                str(getattr(raw_order_status, "value", raw_order_status) or "").strip().lower()
+            )
             fill_confirmed = filled_quantity > 1e-9
             existing_metadata = (
                 dict(position_group.get("metadata") or {})
@@ -7027,12 +7294,12 @@ class StrategySpecService:
             signal_node_id = order_payload.get("signalNodeId")
             position_group_id = order_payload.get("positionGroupId")
             if position_group_id in position_groups_by_id:
-                position_groups_by_id[position_group_id] = (
-                    await self._reconcile_position_group_order_fill(
+                position_groups_by_id[
+                    position_group_id
+                ] = await self._reconcile_position_group_order_fill(
                         position_groups_by_id[position_group_id],
                         order_payload,
                     )
-                )
             order_trace_prefix = f"{deployment['deployment_id']}:{order_id}"
             intent_trace_id = order_payload.get("intentId") or correlation_id or order_trace_prefix
             if signal_node_id and not await self.repository.runtime_event_exists(
@@ -7121,7 +7388,9 @@ class StrategySpecService:
         group_id = int(group.get("position_group_id") or 0)
         if group_id <= 0:
             return dict(group)
-        metadata = dict(group.get("metadata") or {}) if isinstance(group.get("metadata"), Mapping) else {}
+        metadata = (
+            dict(group.get("metadata") or {}) if isinstance(group.get("metadata"), Mapping) else {}
+        )
         reconciled = (
             dict(metadata.get("reconciledOrderFills") or {})
             if isinstance(metadata.get("reconciledOrderFills"), Mapping)
@@ -7160,7 +7429,15 @@ class StrategySpecService:
                     metadata=metadata,
                     close_group=True,
                 )
-                return dict(updated or {**dict(group), "status": "closed", "net_quantity": 0.0, "metadata": metadata})
+                return dict(
+                    updated
+                    or {
+                        **dict(group),
+                        "status": "closed",
+                        "net_quantity": 0.0,
+                        "metadata": metadata,
+                    }
+                )
             return dict(group)
 
         reconciled[order_id] = filled
@@ -7734,7 +8011,9 @@ class StrategySpecService:
         if package_detail is None:
             raise RuntimeError("package disappeared after update install")
         version_row = await self.repository.get_version_by_label(package_id, remote_version_label)
-        version = None if version_row is None else StrategySpecVersionSummary.model_validate(version_row)
+        version = (
+            None if version_row is None else StrategySpecVersionSummary.model_validate(version_row)
+        )
         if version is None:
             raise RuntimeError("installed version was not found after import")
         return StrategySpecInstallUpdateResponse(
@@ -7768,13 +8047,22 @@ class StrategySpecService:
             if provider is None:
                 raise RuntimeError("one_shot_broker_capability_unavailable")
             _adapter_id, capabilities = await provider()
-            if str(capabilities.get("environment") or "").strip().upper() not in {"PAPER", "SIMULATED"}:
+            if str(capabilities.get("environment") or "").strip().upper() not in {
+                "PAPER",
+                "SIMULATED",
+            }:
                 raise ValueError("one_shot_live_environment_blocked")
         bundle = await self._get_version_bundle_or_raise(request.version_id)
         runtime_override = self._normalize_runtime_override(request.runtime_override)
         run_id = f"spec-deployment-{uuid.uuid4().hex[:12]}"
-        subscription_bindings = [] if one_shot else self._build_subscription_bindings(
-            bundle, None, symbol_override=request.symbol_override,
+        subscription_bindings = (
+            []
+            if one_shot
+            else self._build_subscription_bindings(
+                bundle,
+                None,
+                symbol_override=request.symbol_override,
+            )
         )
         runtime_state = self._build_runtime_state(
             bundle,
@@ -8061,9 +8349,11 @@ class StrategySpecService:
             )
             if latest is not None and request.per_symbol_cooldown_seconds:
                 created_at = self._parse_datetime(latest.get("created_at"))
-                if created_at is not None and (
-                    datetime.now(timezone.utc) - created_at
-                ).total_seconds() < request.per_symbol_cooldown_seconds:
+                if (
+                    created_at is not None
+                    and (datetime.now(timezone.utc) - created_at).total_seconds()
+                    < request.per_symbol_cooldown_seconds
+                ):
                     raise ValueError("screener_deployment_symbol_cooldown_active")
 
             await self._validate_deployment_broker_capability(
@@ -8153,7 +8443,9 @@ class StrategySpecService:
         )
         if not runtime_profile_key:
             raise ValueError("runtimeProfileKey is required")
-        version_id = request.version_id if request.version_id is not None else int(current["version_id"])
+        version_id = (
+            request.version_id if request.version_id is not None else int(current["version_id"])
+        )
         version = await self.repository.get_version(version_id)
         if version is None or int(version["package_id"]) != int(current["package_id"]):
             raise ValueError("version does not belong to package")
@@ -8273,7 +8565,9 @@ class StrategySpecService:
         )
 
     @staticmethod
-    def _runtime_rule_payload_from_spec(spec: StrategySpecDocument) -> StrategySpecRiskEESpecPayload:
+    def _runtime_rule_payload_from_spec(
+        spec: StrategySpecDocument,
+    ) -> StrategySpecRiskEESpecPayload:
         if spec.spec_layering_mode == "strategy_v3":
             projection = spec.strategy_v3_projection
             if not isinstance(projection, Mapping):
@@ -8465,7 +8759,9 @@ class StrategySpecService:
         risk_target = dict(risk_payload.get("target") or {})
         risk_target["symbols"] = [symbol]
         risk_payload["target"] = risk_target
-        ee_payload = dict(payload.exit_engine_spec or {}) if payload.exit_engine_spec is not None else None
+        ee_payload = (
+            dict(payload.exit_engine_spec or {}) if payload.exit_engine_spec is not None else None
+        )
         if ee_payload is not None and isinstance(ee_payload.get("strategyEESpec"), Mapping):
             strategy_ee = dict(ee_payload["strategyEESpec"])
             ee_target = dict(strategy_ee.get("target") or {})
@@ -8687,7 +8983,9 @@ class StrategySpecService:
 
     @classmethod
     def _mapping_list(cls, value: Any) -> list[Mapping[str, Any]]:
-        return [item for item in value if isinstance(item, Mapping)] if isinstance(value, list) else []
+        return (
+            [item for item in value if isinstance(item, Mapping)] if isinstance(value, list) else []
+        )
 
     @staticmethod
     def _number_or_none(value: Any) -> float | None:
@@ -8754,11 +9052,20 @@ class StrategySpecService:
         mode = str(params.get("mode") or "").strip()
         unit = str(params.get("unit") or "").strip()
         if mode == "atr_multiple" or unit == "atr":
-            return f"{cls._runtime_rule_value(params.get('value') or params.get('atrMultiplier') or params.get('atrMultiple'))} ATR", params
+            return (
+                f"{cls._runtime_rule_value(params.get('value') or params.get('atrMultiplier') or params.get('atrMultiple'))} ATR",
+                params,
+            )
         if mode == "percent" or unit in {"percent", "pct"}:
-            return f"{cls._runtime_rule_value(params.get('value') or params.get('percent') or params.get('pct'))} percent", params
+            return (
+                f"{cls._runtime_rule_value(params.get('value') or params.get('percent') or params.get('pct'))} percent",
+                params,
+            )
         if params.get("value") is not None:
-            return f"{cls._runtime_rule_value(params.get('value'))} {params.get('unit') or 'points'}", params
+            return (
+                f"{cls._runtime_rule_value(params.get('value'))} {params.get('unit') or 'points'}",
+                params,
+            )
         return "-", params
 
     @classmethod
@@ -8824,7 +9131,11 @@ class StrategySpecService:
         trigger = cls._mapping(exit_protection.get("trigger"))
         execution = cls._mapping(exit_protection.get("execution"))
         allowed_order_types = capabilities.get("allowedOrderTypes")
-        allowed = "/".join(str(item) for item in allowed_order_types) if isinstance(allowed_order_types, list) else cls._runtime_rule_value(defaults.get("orderType") or current.get("orderType"))
+        allowed = (
+            "/".join(str(item) for item in allowed_order_types)
+            if isinstance(allowed_order_types, list)
+            else cls._runtime_rule_value(defaults.get("orderType") or current.get("orderType"))
+        )
         return [
             f"schema {current.get('schemaVersion') or 'order.v1'}",
             f"id {current.get('orderSpecId') or current.get('id') or '-'}",
@@ -8922,7 +9233,12 @@ class StrategySpecService:
         next_group: list[Any] = []
         for rule in cls._mapping_list(rules.get(group)):
             if rule.get("type") == rule_type:
-                next_group.append({**dict(rule), "params": {**dict(cls._mapping(rule.get("params"))), **dict(params)}})
+                next_group.append(
+                    {
+                        **dict(rule),
+                        "params": {**dict(cls._mapping(rule.get("params"))), **dict(params)},
+                    }
+                )
             else:
                 next_group.append(dict(rule))
         rules[group] = next_group
@@ -9204,7 +9520,9 @@ class StrategySpecService:
             row = await self.repository.update_deployment_status(deployment_id, status="running")
             if row is None:
                 raise KeyError("deployment not found")
-        started_at = self._string_or_none(row.get("started_at")) or datetime.now(timezone.utc).isoformat()
+        started_at = (
+            self._string_or_none(row.get("started_at")) or datetime.now(timezone.utc).isoformat()
+        )
         await self.repository.record_event(
             package_id=int(row["package_id"]),
             version_id=int(row["version_id"]),
@@ -9276,16 +9594,16 @@ class StrategySpecService:
         examples: dict[str, list[str]] = {}
         for raw_asset_class, raw_symbols in raw_examples.items():
             asset_class = normalize_asset_class(raw_asset_class)
-            if not asset_class or not isinstance(raw_symbols, Sequence) or isinstance(
+            if (
+                not asset_class
+                or not isinstance(raw_symbols, Sequence)
+                or isinstance(
                 raw_symbols,
                 (str, bytes, bytearray),
+                )
             ):
                 continue
-            symbols = [
-                str(symbol).strip().upper()
-                for symbol in raw_symbols
-                if str(symbol).strip()
-            ]
+            symbols = [str(symbol).strip().upper() for symbol in raw_symbols if str(symbol).strip()]
             if symbols:
                 examples[asset_class] = list(dict.fromkeys(symbols))
         return examples
@@ -9523,7 +9841,13 @@ class StrategySpecService:
                 )
 
         run_id = str(deployment.get("run_id") or "")
-        runtime_events, signal_events, risk_events, order_rows, position_groups = await asyncio.gather(
+        (
+            runtime_events,
+            signal_events,
+            risk_events,
+            order_rows,
+            position_groups,
+        ) = await asyncio.gather(
             self.repository.list_runtime_events(
                 deployment_id=deployment_id,
                 run_id=run_id,
@@ -9729,7 +10053,11 @@ class StrategySpecService:
                 ),
                 timeout=_MARKET_DATA_SUBSCRIPTION_SNAPSHOT_TIMEOUT_SECONDS,
             )
-        except (asyncio.TimeoutError, MarketDataServiceResponseError, MarketDataServiceUnavailable) as exc:
+        except (
+            asyncio.TimeoutError,
+            MarketDataServiceResponseError,
+            MarketDataServiceUnavailable,
+        ) as exc:
             LOGGER.warning(
                 "Unable to load market-data subscription snapshots: %s",
                 repr(exc),
@@ -9863,9 +10191,10 @@ class StrategySpecService:
         summaries: list[dict[str, Any]] = []
         sibling_push_by_symbol: dict[str, bool] = defaultdict(bool)
         recovery_state = self._subscription_recovery_state_for_deployment(deployment)
-        recovery_status = str(
-            recovery_state.get("status") or _SUBSCRIPTION_RECOVERY_NONE
-        ).strip() or _SUBSCRIPTION_RECOVERY_NONE
+        recovery_status = (
+            str(recovery_state.get("status") or _SUBSCRIPTION_RECOVERY_NONE).strip()
+            or _SUBSCRIPTION_RECOVERY_NONE
+        )
 
         for binding in bindings:
             stream = str(binding.get("stream") or "").strip().lower()
@@ -9896,25 +10225,29 @@ class StrategySpecService:
             stream = str(binding.get("stream") or "").strip().lower()
             symbol = str(binding.get("symbol") or "").strip().upper()
             timeframe = str(binding.get("timeframe") or "").strip() or None
-            requested_subscription_id = str(
+            requested_subscription_id = (
+                str(
                 binding.get("requestedSubscriptionId") or binding.get("subscriptionId") or ""
-            ).strip() or None
+                ).strip()
+                or None
+            )
             canonical_id = self._canonical_market_data_subscription_id(binding)
             snapshot = self._market_data_snapshot_for_binding(
                 binding,
                 snapshots=snapshots,
             )
+            binding = self._binding_with_market_data_contract_identity(binding, snapshot)
             subscriber = self._extract_market_data_subscriber(
                 snapshot,
                 stream=stream,
                 owner_id=owner_id,
             )
-            historical_bars = list(snapshot.get("historical_bars") or []) if isinstance(snapshot, Mapping) else []
+            historical_bars = (
+                list(snapshot.get("historical_bars") or []) if isinstance(snapshot, Mapping) else []
+            )
             historical_count = len(historical_bars)
             cached_history = (
-                history_snapshots.get(canonical_id or "")
-                if history_snapshots is not None
-                else None
+                history_snapshots.get(canonical_id or "") if history_snapshots is not None else None
             )
             if historical_count <= 0 and isinstance(cached_history, Mapping):
                 historical_count = int(cached_history.get("count") or 0)
@@ -10111,7 +10444,9 @@ class StrategySpecService:
             reason_code: str | None = None
             if stream == "bars" and not market_open:
                 reason_code = "market_closed"
-                next_open_text = next_market_open_at.isoformat() if next_market_open_at else "unknown"
+                next_open_text = (
+                    next_market_open_at.isoformat() if next_market_open_at else "unknown"
+                )
                 reason = (
                     f"{timeframe or 'bars'} 市场当前关闭，订阅延迟检查已暂停；"
                     f"将在 {next_open_text} 开市后恢复检查。"
@@ -10357,7 +10692,11 @@ class StrategySpecService:
         latest_success_by_id: dict[str, datetime] = {}
         for row in rows:
             event_name = str(row.get("event_name") or "").strip().lower()
-            if event_name not in {"subscription.started", "subscription.active", "historical.bars.loaded"}:
+            if event_name not in {
+                "subscription.started",
+                "subscription.active",
+                "historical.bars.loaded",
+            }:
                 continue
             occurred_at = cls._parse_datetime(row.get("occurred_at"))
             if occurred_at is None:
@@ -10481,14 +10820,11 @@ class StrategySpecService:
             pushed_at = self._parse_datetime(subscriber.get("pushed_at"))
             subscribed_at = self._parse_datetime(subscriber.get("subscribed_at"))
             history = history_snapshots.get(subscription_id)
-            history_expired_without_push = (
-                pushed_at is None
-                and self._history_snapshot_update_due(
+            history_expired_without_push = pushed_at is None and self._history_snapshot_update_due(
                     binding,
                     history if isinstance(history, Mapping) else None,
                     now=now,
                 )
-            )
             if history_expired_without_push:
                 return self._queue_market_data_subscription_recovery(
                     deployment,
@@ -10807,9 +11143,8 @@ class StrategySpecService:
         deployment = await self.repository.get_deployment(deployment_id)
         if deployment is None:
             raise KeyError(deployment_id)
-        should_load_subscription_snapshots = (
-            str(deployment.get("status") or "") == "running"
-            and (recover_market_data or load_history_snapshots)
+        should_load_subscription_snapshots = str(deployment.get("status") or "") == "running" and (
+            recover_market_data or load_history_snapshots
         )
         group_fetch_limit = max(normalized_limit, _RUNTIME_LOG_GROUP_FETCH_LIMIT)
         runtime_event_tasks = (
@@ -10913,13 +11248,10 @@ class StrategySpecService:
             else:
                 self._queue_market_data_subscription_recovery(deployment)
 
-        if (
-            subscription_snapshots_available
-            and self._deployment_market_data_subscriptions_current(
+        if subscription_snapshots_available and self._deployment_market_data_subscriptions_current(
                 deployment,
                 snapshots=subscription_snapshots,
                 history_snapshots=history_snapshots,
-            )
         ):
             recovery_state = self._subscription_recovery_state_for_deployment(deployment)
             recovery_status = str(
@@ -10947,9 +11279,14 @@ class StrategySpecService:
                     ),
                 )
 
-        subscription_rows, deployment_rows, runtime_rows, signal_rows, risk_rows, order_rows = (
-            await runtime_events_future
-        )
+        (
+            subscription_rows,
+            deployment_rows,
+            runtime_rows,
+            signal_rows,
+            risk_rows,
+            order_rows,
+        ) = await runtime_events_future
         live_subscription_rows = (
             self._build_live_subscription_summaries(
                 deployment,
@@ -11058,7 +11395,9 @@ class StrategySpecService:
         )
 
     @staticmethod
-    def _prefer_runtime_business_risk_rows(rows: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    def _prefer_runtime_business_risk_rows(
+        rows: Sequence[Mapping[str, Any]],
+    ) -> list[Mapping[str, Any]]:
         maintenance_events = {
             "spec_runtime.registered",
             "spec_runtime.unregistered",
@@ -11152,13 +11491,13 @@ class StrategySpecService:
                     value = source[alias]
                     if value is None:
                         continue
-                    if output_key == "signalCount" and isinstance(
-                        value, (Mapping, Sequence)
-                    ) and not isinstance(value, (str, bytes)):
+                    if (
+                        output_key == "signalCount"
+                        and isinstance(value, (Mapping, Sequence))
+                        and not isinstance(value, (str, bytes))
+                    ):
                         continue
-                    focused[output_key] = (
-                        dict(value) if isinstance(value, Mapping) else value
-                    )
+                    focused[output_key] = dict(value) if isinstance(value, Mapping) else value
                     found = True
                     break
                 if found:
@@ -11300,22 +11639,31 @@ class StrategySpecService:
     async def get_performance_summary(self) -> StrategySpecPerformanceSummaryResponse:
         packages = await self.repository.list_packages()
         deployments = await self.repository.list_deployments()
-        version_rows = await asyncio.gather(
+        version_rows = (
+            await asyncio.gather(
             *[
                 self.repository.list_versions_for_package(int(package["id"]))
                 for package in packages
             ]
-        ) if packages else []
+            )
+            if packages
+            else []
+        )
         version_count = sum(len(items) for items in version_rows)
-        normalized_deployments = await asyncio.gather(
+        normalized_deployments = (
+            await asyncio.gather(
             *[
                 self._ensure_runtime_projection(item, project_events=False)
                 if str(item["status"]) == "running"
                 else asyncio.sleep(0, result=item)
                 for item in deployments
             ]
-        ) if deployments else []
-        details = await asyncio.gather(
+            )
+            if deployments
+            else []
+        )
+        details = (
+            await asyncio.gather(
             *[
                 self._build_performance_detail(
                     scope="deployment",
@@ -11324,7 +11672,10 @@ class StrategySpecService:
                 )
                 for deployment in normalized_deployments
             ]
-        ) if normalized_deployments else []
+            )
+            if normalized_deployments
+            else []
+        )
         total_realized_pnl = 0.0
         total_unrealized_pnl = 0.0
         total_trade_count = 0
@@ -11350,15 +11701,20 @@ class StrategySpecService:
         end_time: str | None = None,
     ) -> StrategySpecDeploymentPerformanceListResponse:
         deployments = await self.repository.list_deployments()
-        normalized_deployments = await asyncio.gather(
+        normalized_deployments = (
+            await asyncio.gather(
             *[
                 self._ensure_runtime_projection(item, project_events=False)
                 if str(item["status"]) == "running"
                 else asyncio.sleep(0, result=item)
                 for item in deployments
             ]
-        ) if deployments else []
-        details = await asyncio.gather(
+            )
+            if deployments
+            else []
+        )
+        details = (
+            await asyncio.gather(
             *[
                 self._build_performance_detail(
                     scope="deployment",
@@ -11370,7 +11726,10 @@ class StrategySpecService:
                 )
                 for deployment in normalized_deployments
             ]
-        ) if normalized_deployments else []
+            )
+            if normalized_deployments
+            else []
+        )
         items: list[StrategySpecDeploymentPerformanceSummary] = []
         total_net_pnl = 0.0
         total_realized_pnl = 0.0
@@ -11488,9 +11847,8 @@ class StrategySpecService:
             raise KeyError("deployment not found")
         bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
         runtime_log_groups: StrategySpecRuntimeLogGroupsResponse | None = None
-        if (
-            str(deployment.get("status") or "").strip().lower() == "running"
-            and not list(deployment.get("subscription_bindings") or [])
+        if str(deployment.get("status") or "").strip().lower() == "running" and not list(
+            deployment.get("subscription_bindings") or []
         ):
             runtime_log_groups = await self.get_runtime_log_groups(
                 deployment_id,
@@ -11553,19 +11911,21 @@ class StrategySpecService:
                 if metadata_payload.get(key) is not None:
                     return metadata_payload.get(key)
             return None
+
         notes = self._string_or_none(pick("notes", "submission_notes", "submissionNotes"))
-        order_runner = pick("order_runner", "orderRunner", "order_runner_exit_protection", "orderRunnerExitProtection")
+        order_runner = pick(
+            "order_runner",
+            "orderRunner",
+            "order_runner_exit_protection",
+            "orderRunnerExitProtection",
+        )
         runtime_v2_identity = pick("runtime_v2_identity", "runtimeV2Identity")
         entry_order_links = pick("entry_order_links", "entryOrderLinks")
         return {
             "orderId": int(row.get("id") or 0),
             "commandId": self._string_or_none(pick("command_id", "commandId")),
-            "clientOrderId": self._string_or_none(
-                pick("client_order_id", "clientOrderId")
-            ),
-            "adapterOrderId": self._string_or_none(
-                pick("adapter_order_id", "adapterOrderId")
-            ),
+            "clientOrderId": self._string_or_none(pick("client_order_id", "clientOrderId")),
+            "adapterOrderId": self._string_or_none(pick("adapter_order_id", "adapterOrderId")),
             "packageVersionId": self._coerce_int(
                 pick("package_version_id", "packageVersionId", "version_id", "versionId")
             ),
@@ -11684,7 +12044,9 @@ class StrategySpecService:
         package_row = package or await self.repository.get_package(package_id)
         version_id = int(deployment["version_id"]) if deployment is not None else None
         deployment_id = int(deployment["deployment_id"]) if deployment is not None else None
-        order_version_id = None if include_all_deployment_versions and deployment_id is not None else version_id
+        order_version_id = (
+            None if include_all_deployment_versions and deployment_id is not None else version_id
+        )
         normalized_orders_page = max(1, int(orders_page))
         normalized_orders_page_size = max(1, min(int(orders_page_size), 200))
         page_offset = (normalized_orders_page - 1) * normalized_orders_page_size
@@ -11693,7 +12055,13 @@ class StrategySpecService:
             for name in ("summarize_orders_for_spec", "list_order_performance_days")
         )
         if supports_order_aggregates:
-            summary, day_rows, paged_orders, filled_orders_total, position_groups = await asyncio.gather(
+            (
+                summary,
+                day_rows,
+                paged_orders,
+                filled_orders_total,
+                position_groups,
+            ) = await asyncio.gather(
                 self.repository.summarize_orders_for_spec(
                     package_id=package_id,
                     version_id=order_version_id,
@@ -12200,7 +12568,11 @@ class StrategySpecService:
             key_id=self._bundle_signature_key_id,
             secret=self._bundle_signature_secret,
         )
-        runtime_baseline = dict(request.runtime_baseline) if isinstance(request.runtime_baseline, Mapping) else None
+        runtime_baseline = (
+            dict(request.runtime_baseline)
+            if isinstance(request.runtime_baseline, Mapping)
+            else None
+        )
         metrics_spec: dict[str, Any] = {}
         if runtime_baseline is not None:
             metrics_spec["runtimeBaseline"] = runtime_baseline

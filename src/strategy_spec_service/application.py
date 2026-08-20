@@ -493,6 +493,15 @@ def create_app(
                 raise RuntimeError("broker manifest capabilities are unavailable")
             return adapter_id, capabilities
 
+        async def _broker_contract_qualifier(
+            contract: Mapping[str, object],
+        ) -> Mapping[str, object]:
+            assert broker_capability_client is not None
+            qualified = await broker_capability_client.qualify_contract(contract)
+            if not isinstance(qualified, Mapping):
+                raise RuntimeError("broker contract qualification returned no identity")
+            return qualified
+
         broker_capability_provider = _broker_capability_provider
         app.state.broker_capability_client = broker_capability_client
 
@@ -510,11 +519,12 @@ def create_app(
             bundle_signature_secret=settings.bundle_signature_secret,
             require_bundle_signature=settings.require_bundle_signature,
             broker_capability_provider=broker_capability_provider,
+            broker_contract_qualifier=_broker_contract_qualifier,
             broker_switch_gate_reader=BrokerSwitchGateReader(
                 redis_manager,
-                enabled=str(
-                    os.environ.get("BROKER_ADAPTER_SWITCH_GATE_ENABLED", "false")
-                ).strip().lower()
+                enabled=str(os.environ.get("BROKER_ADAPTER_SWITCH_GATE_ENABLED", "false"))
+                .strip()
+                .lower()
                 in {"1", "true", "yes", "on"},
             ),
         )
@@ -535,13 +545,13 @@ def create_app(
                 )
 
         if runtime_evaluation_repository is not None:
-            evaluation_llm_service = RemoteAgentsLlmService(
-                gateway_url=settings.cloud_base_url
-            )
-            app.state.strategy_spec_runtime_evaluation_service = StrategySpecRuntimeEvaluationService(
+            evaluation_llm_service = RemoteAgentsLlmService(gateway_url=settings.cloud_base_url)
+            app.state.strategy_spec_runtime_evaluation_service = (
+                StrategySpecRuntimeEvaluationService(
                 runtime_evaluation_repository,
                 spec_service=app.state.strategy_spec_service,
                 llm_service=evaluation_llm_service,
+            )
             )
             app.state.resume_pending_llm_evaluations_task = asyncio.create_task(
                 app.state.strategy_spec_runtime_evaluation_service.resume_pending_llm_evaluations(),
@@ -549,6 +559,7 @@ def create_app(
             )
         if repository is not None:
             app.state.strategy_spec_service.start_one_shot_candidate_consumer()
+
             async def _warm_package_list_cache() -> None:
                 try:
                     await app.state.strategy_spec_service.list_packages()

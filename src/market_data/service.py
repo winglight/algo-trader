@@ -809,7 +809,9 @@ def _build_latest_price_payload_from_bar(
     bar_payload = payload.get("bar")
     bar = bar_payload if isinstance(bar_payload, Mapping) else payload
     close = bar.get("close")
-    price = float(close) if isinstance(close, (int, float)) and math.isfinite(float(close)) else None
+    price = (
+        float(close) if isinstance(close, (int, float)) and math.isfinite(float(close)) else None
+    )
     metadata = payload.get("metadata")
     metadata_dict = dict(metadata) if isinstance(metadata, Mapping) else {}
     timeframe = payload.get("timeframe")
@@ -1361,11 +1363,7 @@ class SubscriptionFeatureState:
 
     def add_reference(self, owner_id: str, config: MarketDataSubscription) -> None:
         metadata_input = config.metadata
-        metadata_mapping = (
-            dict(metadata_input)
-            if isinstance(metadata_input, Mapping)
-            else {}
-        )
+        metadata_mapping = dict(metadata_input) if isinstance(metadata_input, Mapping) else {}
         name = _derive_owner_name(owner_id, metadata_mapping) or owner_id
         source = _derive_attachment_source(owner_id, metadata_mapping, name)
         timeframe_hint = _normalise_string(
@@ -1988,10 +1986,12 @@ class _SubscriptionHandle:
                         if self.service.settings.allow_degraded_mode:
                             LOGGER.warning(
                                 "IB client unavailable, bar stream disabled for %s in degraded mode",
-                                self.config.subscription_id
+                                self.config.subscription_id,
                             )
                             # In degraded mode, we'll just wait and retry periodically
-                            await asyncio.sleep(max(5.0, self.config.restart_delay(self.service.settings)))
+                            await asyncio.sleep(
+                                max(5.0, self.config.restart_delay(self.service.settings))
+                            )
                             continue
                         else:
                             raise MarketDataServiceError(
@@ -2209,10 +2209,12 @@ class _SubscriptionHandle:
                         if self.service.settings.allow_degraded_mode:
                             LOGGER.warning(
                                 "IB client unavailable, DOM stream disabled for %s in degraded mode",
-                                self.config.subscription_id
+                                self.config.subscription_id,
                             )
                             # In degraded mode, we'll just wait and retry periodically
-                            await asyncio.sleep(max(5.0, self.config.restart_delay(self.service.settings)))
+                            await asyncio.sleep(
+                                max(5.0, self.config.restart_delay(self.service.settings))
+                            )
                             continue
                         else:
                             raise MarketDataServiceError(
@@ -2353,7 +2355,7 @@ class _SubscriptionHandle:
                     if not had_data:
                         LOGGER.warning(
                             "Depth stream closed without data for %s; forcing contract re-qualification",
-                            self.config.subscription_id
+                            self.config.subscription_id,
                         )
                         self.contract = None
                         self.config.contract = None
@@ -2401,10 +2403,12 @@ class _SubscriptionHandle:
                         if self.service.settings.allow_degraded_mode:
                             LOGGER.warning(
                                 "IB client unavailable, price stream disabled for %s in degraded mode",
-                                self.config.subscription_id
+                                self.config.subscription_id,
                             )
                             # In degraded mode, we'll just wait and retry periodically
-                            await asyncio.sleep(max(5.0, self.config.restart_delay(self.service.settings)))
+                            await asyncio.sleep(
+                                max(5.0, self.config.restart_delay(self.service.settings))
+                            )
                             continue
                         else:
                             raise MarketDataServiceError(
@@ -2601,7 +2605,7 @@ class _SubscriptionHandle:
                     if not had_data:
                         LOGGER.warning(
                             "Price stream closed without data for %s; forcing contract re-qualification",
-                            self.config.subscription_id
+                            self.config.subscription_id,
                         )
                         self.contract = None
                         self.config.contract = None
@@ -2729,9 +2733,7 @@ class MarketDataService:
             max_hist = int(getattr(self.settings, "ib_historical_concurrency", 0) or 0)
         except Exception:  # pragma: no cover - defensive
             max_hist = 0
-        self._historical_gate = (
-            _HistoricalRequestGate(max_hist) if max_hist > 0 else None
-        )
+        self._historical_gate = _HistoricalRequestGate(max_hist) if max_hist > 0 else None
 
     async def startup(self) -> None:
         """Start persistence and kick off IB warmup without blocking HTTP startup."""
@@ -3265,12 +3267,9 @@ class MarketDataService:
     ) -> SubscriptionUpsertResult:
         """Create or update a subscription and start corresponding streams."""
 
-        # Live subscriptions must preserve the same canonical CCXT pair contract as
-        # ad-hoc snapshots.  Otherwise the shared IB contract factory reduces a pair
-        # such as ``BTC/USDT`` to an IB-style crypto contract before qualification,
-        # which makes a valid CCXT allowlisted symbol fail with
-        # ``non-allowlisted instruments``.
-        await self._prepare_ccxt_crypto_snapshot_contract(config)
+        # Contract identity is owned by the active broker adapter.  Persist the
+        # qualified result before any generic contract factory is involved.
+        await self._prepare_adapter_qualified_contract(config)
 
         owner_key = _normalise_owner_id(owner_id)
         subscription_id = config.subscription_id
@@ -3377,11 +3376,10 @@ class MarketDataService:
                     if config.enable_dom and not existing_config.enable_dom:
                         upgrade_features.append("dom")
                     if (
-                        (config.enable_ticker or getattr(config, "enable_latest_price", False))
-                        and not (
+                        config.enable_ticker or getattr(config, "enable_latest_price", False)
+                    ) and not (
                             existing_config.enable_ticker
                             or getattr(existing_config, "enable_latest_price", False)
-                        )
                     ):
                         upgrade_features.append("ticker")
                     if config.enable_bars and not existing_config.enable_bars:
@@ -3439,10 +3437,7 @@ class MarketDataService:
                 created_new_stream=False,
             )
 
-        if (
-            plan_action == "recover_stale_latest_price"
-            and upgrade_handle is not None
-        ):
+        if plan_action == "recover_stale_latest_price" and upgrade_handle is not None:
             await self._restart_stream(upgrade_handle, "latest_price")
             self._ensure_stream_watchdog()
             return SubscriptionUpsertResult(
@@ -3635,17 +3630,10 @@ class MarketDataService:
                 if owner_state is None or owner_state.reference_count == 0:
                     passive_record = self._passive_configs.get(subscription_id)
                     if passive_record is None:
-                        raise SubscriptionNotFoundError(
-                            f"subscription {subscription_id} not found"
-                        )
+                        raise SubscriptionNotFoundError(f"subscription {subscription_id} not found")
                     passive_owner_state = passive_record.owners.get(owner_key)
-                    if (
-                        passive_owner_state is None
-                        or passive_owner_state.reference_count == 0
-                    ):
-                        raise SubscriptionNotFoundError(
-                            f"subscription {subscription_id} not found"
-                        )
+                    if passive_owner_state is None or passive_owner_state.reference_count == 0:
+                        raise SubscriptionNotFoundError(f"subscription {subscription_id} not found")
                     if normalised_streams:
                         disabled_passive = passive_owner_state.disable_streams(
                             normalised_streams,
@@ -5305,43 +5293,30 @@ class MarketDataService:
         client = self._ib_client_factory()
         connect = getattr(client, "connect", None)
         if connect is None:
-            raise MarketDataServiceError(
-                "IB client factory returned object without connect()"
-            )
+            raise MarketDataServiceError("IB client factory returned object without connect()")
 
         attempt = 0
         max_attempts = self.settings.ib_connection_retry_attempts
         while True:
             attempt += 1
             try:
-                LOGGER.info(
-                    "Attempting IB connection (attempt %d/%d)",
-                    attempt,
-                    max_attempts
-                )
-                await asyncio.wait_for(
-                    connect(),
-                    timeout=self.settings.ib_connection_timeout
-                )
+                LOGGER.info("Attempting IB connection (attempt %d/%d)", attempt, max_attempts)
+                await asyncio.wait_for(connect(), timeout=self.settings.ib_connection_timeout)
                 LOGGER.info("IB connection established successfully")
                 return client
             except asyncio.TimeoutError:
                 LOGGER.warning(
                     "IB connection attempt %d timed out after %.1f seconds",
                     attempt,
-                    self.settings.ib_connection_timeout
+                    self.settings.ib_connection_timeout,
                 )
             except Exception as exc:
-                LOGGER.warning(
-                    "IB connection attempt %d failed: %s",
-                    attempt,
-                    exc
-                )
+                LOGGER.warning("IB connection attempt %d failed: %s", attempt, exc)
 
             if not self.settings.ib_connection_required and attempt >= max_attempts:
                 LOGGER.error(
                     "Failed to connect to IB after %d attempts, operating in degraded mode",
-                    max_attempts
+                    max_attempts,
                 )
                 return None
 
@@ -5395,67 +5370,131 @@ class MarketDataService:
         environment = str(manifest.get("environment") or "").strip().upper()
         return adapter_id == "sim" or environment == "SIMULATED"
 
+    async def _prepare_adapter_qualified_contract(
+        self,
+        config: MarketDataSubscription,
+    ) -> None:
+        """Replace provisional contract fields with the adapter-qualified identity."""
+
+        symbol = str(config.symbol or "").strip().upper()
+        if not symbol:
+            return
+        try:
+            client = await self._ensure_ib_client()
+        except Exception:
+            return
+        qualifier = getattr(client, "qualify_contract", None)
+        if not callable(qualifier):
+            return
+        # Give the adapter the canonical symbol without imposing the generic
+        # factory's provisional asset class or venue defaults.
+        request = Contract(symbol=symbol)
+        try:
+            qualified = await qualifier(request)
+        except Exception as exc:
+            LOGGER.warning("Adapter contract qualification failed for %s: %s", symbol, exc)
+            return
+        if not isinstance(qualified, Mapping):
+            qualified = {
+                key: getattr(qualified, key, None)
+                for key in (
+                    "symbol",
+                    "secType",
+                    "exchange",
+                    "currency",
+                    "localSymbol",
+                    "conId",
+                )
+            }
+
+        def _value(*keys: str) -> Any:
+            for key in keys:
+                value = qualified.get(key)
+                if value not in (None, ""):
+                    return value
+            return None
+
+        qualified_symbol = str(_value("symbol") or symbol).strip().upper()
+        sec_type = str(_value("secType", "sec_type") or "").strip().upper() or None
+        exchange = str(_value("exchange") or "").strip().upper() or None
+        currency = str(_value("currency") or "").strip().upper() or None
+        local_symbol = str(_value("localSymbol", "local_symbol") or "").strip().upper() or None
+        contract_id = _value("contractId", "contract_id", "conId", "con_id")
+        config.symbol = qualified_symbol
+        config.sec_type = sec_type
+        config.exchange = exchange
+        config.currency = currency
+        config.local_symbol = local_symbol
+        config.contract = Contract(
+            symbol=qualified_symbol,
+            secType=sec_type or "",
+            exchange=exchange,
+            currency=currency,
+            localSymbol=local_symbol,
+            conId=int(contract_id) if str(contract_id or "").isdigit() else 0,
+        )
+
+        manifest = self._broker_manifest_cache
+        if manifest is None:
+            getter = getattr(client, "get_manifest", None)
+            if callable(getter):
+                try:
+                    payload = await getter()
+                except Exception:
+                    payload = None
+                if isinstance(payload, Mapping):
+                    manifest = payload
+                    self._broker_manifest_cache = manifest
+        adapter_id = (
+            str(manifest.get("adapter_id") or "").strip() if isinstance(manifest, Mapping) else ""
+        )
+        capabilities = manifest.get("capabilities") if isinstance(manifest, Mapping) else None
+        native = capabilities.get("native") if isinstance(capabilities, Mapping) else None
+        market_data_targets = (
+            native.get("marketDataTargets") if isinstance(native, Mapping) else None
+        )
+        market_data_target_id = (
+            str(market_data_targets.get(sec_type) or "").strip()
+            if sec_type and isinstance(market_data_targets, Mapping)
+            else ""
+        )
+        instrument_id = _value("instrumentId", "instrument_id")
+        metadata = dict(config.metadata or {})
+        identity = {
+            key: value
+            for key, value in {
+                **dict(qualified),
+                "symbol": qualified_symbol,
+                "secType": sec_type,
+                "exchange": exchange,
+                "currency": currency,
+                "localSymbol": local_symbol,
+                "contractId": contract_id,
+                "instrumentId": instrument_id,
+                "adapterId": adapter_id,
+                "assetClass": sec_type,
+                "marketDataTargetId": market_data_target_id,
+            }.items()
+            if value not in (None, "")
+        }
+        metadata.update(
+            {
+                "adapterQualified": True,
+                "adapterId": adapter_id,
+                "assetClass": sec_type,
+                **({"marketDataTargetId": market_data_target_id} if market_data_target_id else {}),
+                "contractIdentity": identity,
+            }
+        )
+        config.metadata = metadata
+
     async def _prepare_ccxt_crypto_snapshot_contract(
         self,
         config: MarketDataSubscription,
     ) -> None:
-        """Preserve the canonical CCXT symbol for ad-hoc market snapshots.
+        """Compatibility alias for the former adapter-specific preparation hook."""
 
-        The shared contract factory applies Interactive Brokers crypto defaults and
-        turns ``BTC/USDT`` into an IB-style ``BTC`` contract.  CCXT adapters use the
-        slash-delimited symbol as their instrument key, so that transformation makes
-        a valid allowlisted pair fail contract qualification.
-        """
-
-        symbol = str(config.symbol or "").strip().upper()
-        if "/" not in symbol:
-            return
-
-        manifest = self._broker_manifest_cache
-        if manifest is None:
-            try:
-                client = await self._ensure_ib_client()
-                getter = getattr(client, "get_manifest", None)
-                if not callable(getter):
-                    return
-                payload = await getter()
-            except Exception:
-                return
-            if not isinstance(payload, Mapping):
-                return
-            manifest = payload
-            self._broker_manifest_cache = manifest
-
-        adapter_id = str(manifest.get("adapter_id") or "").strip().lower()
-        if adapter_id != "ccxt_crypto":
-            return
-
-        base, separator, quote = symbol.partition("/")
-        if not separator or not base or not quote:
-            return
-
-        capabilities = manifest.get("capabilities")
-        native = capabilities.get("native") if isinstance(capabilities, Mapping) else None
-        native_exchange = (
-            str(native.get("exchangeId") or "").strip().upper()
-            if isinstance(native, Mapping)
-            else ""
-        )
-        exchange = str(config.exchange or native_exchange or "OKX").strip().upper()
-        local_symbol = str(config.local_symbol or symbol.replace("/", "-")).strip().upper()
-
-        config.symbol = symbol
-        config.sec_type = "CRYPTO_SPOT"
-        config.exchange = exchange
-        config.currency = quote
-        config.local_symbol = local_symbol
-        config.contract = Contract(
-            symbol=symbol,
-            secType="CRYPTO_SPOT",
-            exchange=exchange,
-            currency=quote,
-            localSymbol=local_symbol,
-        )
+        await self._prepare_adapter_qualified_contract(config)
 
     # Kept as a compatibility shim for callers and tests written before bar
     # snapshots shared the same CCXT contract preparation path.
@@ -5630,6 +5669,9 @@ class MarketDataService:
             config.metadata = _strip_stale_index_future_contract_metadata(config.metadata)
 
         contract = config.contract
+        metadata = config.metadata if isinstance(config.metadata, Mapping) else {}
+        if isinstance(contract, Contract) and metadata.get("adapterQualified") is True:
+            return contract
         if isinstance(contract, Contract) and getattr(contract, "conId", None):
             return contract
 
@@ -5658,7 +5700,7 @@ class MarketDataService:
                     if self.settings.allow_degraded_mode:
                         LOGGER.warning(
                             "IB client unavailable, using unqualified contract for %s in degraded mode",
-                            config.subscription_id
+                            config.subscription_id,
                         )
                         config.contract = contract_candidate
                         return contract_candidate
@@ -5777,9 +5819,7 @@ class MarketDataService:
                                 f"{config.subscription_id}; IB did not return a conId"
                             )
                             if config.enable_dom or config.enable_ticker:
-                                message += (
-                                    " (required for DOM/ticker subscriptions)"
-                                )
+                                message += " (required for DOM/ticker subscriptions)"
                             if last_exc is not None:
                                 raise ContractQualificationError(message) from last_exc
                             raise ContractQualificationError(message)
@@ -5807,7 +5847,7 @@ class MarketDataService:
                     LOGGER.warning(
                         "Contract qualification failed for %s due to IB error; using unqualified contract in degraded mode: %s",
                         config.subscription_id,
-                        exc
+                        exc,
                     )
                     config.contract = contract_candidate
                     return contract_candidate
@@ -6177,7 +6217,7 @@ class MarketDataService:
             if self.settings.allow_degraded_mode:
                 LOGGER.warning(
                     "IB client unavailable, using placeholder snapshot for %s in degraded mode",
-                    snapshot_config.subscription_id
+                    snapshot_config.subscription_id,
                 )
                 placeholder = self._build_placeholder_snapshot(
                     snapshot_config,
@@ -6626,7 +6666,7 @@ class MarketDataService:
             if self.settings.allow_degraded_mode:
                 LOGGER.warning(
                     "IB client unavailable, using placeholder DOM snapshot for %s in degraded mode",
-                    snapshot_config.subscription_id
+                    snapshot_config.subscription_id,
                 )
                 placeholder = self._build_placeholder_snapshot(
                     snapshot_config,
@@ -6814,7 +6854,7 @@ class MarketDataService:
             if self.settings.allow_degraded_mode:
                 LOGGER.warning(
                     "IB client unavailable, using placeholder ticker snapshot for %s in degraded mode",
-                    snapshot_config.subscription_id
+                    snapshot_config.subscription_id,
                 )
                 placeholder = self._build_placeholder_snapshot(
                     snapshot_config,
@@ -6965,10 +7005,7 @@ class MarketDataService:
         price = latest_price_payload.get("price")
         if not isinstance(price, (int, float)) or not math.isfinite(float(price)):
             return None
-        timestamp = (
-            latest_price_payload.get("timestamp")
-            or latest_price_payload.get("observed_at")
-        )
+        timestamp = latest_price_payload.get("timestamp") or latest_price_payload.get("observed_at")
         return {
             "subscription_id": config.subscription_id,
             "symbol": config.symbol,
@@ -7234,7 +7271,9 @@ class MarketDataService:
             except Exception:
                 explicit_value = None
             if explicit_value is not None and explicit_value > 0:
-                redis_limit = explicit_value if redis_limit is None else min(redis_limit, explicit_value)
+                redis_limit = (
+                    explicit_value if redis_limit is None else min(redis_limit, explicit_value)
+                )
         fallback_cap = getattr(self.settings, "redis_bar_cache_cap", None)
         if fallback_cap:
             try:
@@ -7953,10 +7992,7 @@ class MarketDataService:
                 or 300.0
             ),
         )
-        return (
-            max(0.0, (datetime.now(UTC) - last_requested_at).total_seconds())
-            <= cooldown_seconds
-        )
+        return max(0.0, (datetime.now(UTC) - last_requested_at).total_seconds()) <= cooldown_seconds
 
     def _live_request_key(
         self,
@@ -8174,13 +8210,8 @@ class MarketDataService:
                 task = handle.ticker_task
                 if task is None or task.done():
                     continue
-                last_push = self._stream_push_marks.get(subscription_id, {}).get(
-                    "latest_price"
-                )
-                if (
-                    last_push is not None
-                    and (now - last_push).total_seconds() < heartbeat_interval
-                ):
+                last_push = self._stream_push_marks.get(subscription_id, {}).get("latest_price")
+                if last_push is not None and (now - last_push).total_seconds() < heartbeat_interval:
                     continue
                 cached = self._latest_price.get(subscription_id)
                 if not isinstance(cached, Mapping):
@@ -8566,7 +8597,9 @@ class MarketDataService:
                 reason = "upstream_or_network_lag"
         details = _latest_price_latency_snapshot(latest_price_payload, now=now)
         details["reason"] = reason
-        details["staleness_seconds"] = round(staleness_seconds, 3) if staleness_seconds is not None else None
+        details["staleness_seconds"] = (
+            round(staleness_seconds, 3) if staleness_seconds is not None else None
+        )
         return details
 
     async def _recover_stale_latest_price_from_snapshot(
@@ -8579,14 +8612,9 @@ class MarketDataService:
         now = datetime.now(UTC)
         retry_interval = max(
             30.0,
-            float(
-                getattr(self.settings, "latest_price_max_delay_seconds", 60.0)
-                or 60.0
-            ),
+            float(getattr(self.settings, "latest_price_max_delay_seconds", 60.0) or 60.0),
         )
-        last_attempt_at = self._latest_price_snapshot_fallback_marks.get(
-            config.subscription_id
-        )
+        last_attempt_at = self._latest_price_snapshot_fallback_marks.get(config.subscription_id)
         if last_attempt_at is not None:
             elapsed = max(0.0, (now - last_attempt_at).total_seconds())
             if elapsed < retry_interval:
@@ -8874,7 +8902,11 @@ class MarketDataService:
                 existing_items = await client.lrange(_SYSTEM_NOTIFICATION_REDIS_KEY, 0, 50)
                 for raw_item in existing_items or []:
                     try:
-                        decoded = raw_item.decode("utf-8") if isinstance(raw_item, bytes) else str(raw_item)
+                        decoded = (
+                            raw_item.decode("utf-8")
+                            if isinstance(raw_item, bytes)
+                            else str(raw_item)
+                        )
                         existing = json.loads(decoded)
                     except Exception:
                         continue
@@ -8905,7 +8937,11 @@ class MarketDataService:
         reason: str,
         details: Mapping[str, Any] | None = None,
     ) -> None:
-        subscription_id = _normalise_string(details.get("subscription_id")) if isinstance(details, Mapping) else None
+        subscription_id = (
+            _normalise_string(details.get("subscription_id"))
+            if isinstance(details, Mapping)
+            else None
+        )
         stream = _normalise_string(details.get("stream")) if isinstance(details, Mapping) else None
         symbol = _normalise_string(details.get("symbol")) if isinstance(details, Mapping) else None
         action_text = {
@@ -9175,9 +9211,7 @@ class MarketDataService:
             )
             now = monotonic()
             recovery_state = await self._load_recent_service_restart_attempt()
-            persisted_requested_at = (
-                recovery_state.last_broker_runner_restart_requested_at
-            )
+            persisted_requested_at = recovery_state.last_broker_runner_restart_requested_at
             persisted_elapsed_seconds: float | None = None
             if persisted_requested_at is not None:
                 persisted_elapsed_seconds = max(
@@ -10041,9 +10075,8 @@ class MarketDataService:
         timeframe = handle.config.resolved_bar_timeframe(self.settings)
         bar_size = handle.config.resolved_bar_size(self.settings)
         contract = getattr(handle, "contract", None) or handle.config.contract
-        local_symbol = (
-            handle.config.local_symbol
-            or normalize_contract_local_symbol(getattr(contract, "localSymbol", None))
+        local_symbol = handle.config.local_symbol or normalize_contract_local_symbol(
+            getattr(contract, "localSymbol", None)
         )
         contract_id = getattr(contract, "conId", None)
         interval_token, _, _, _ = _resolve_bar_interval_metadata(
@@ -10109,9 +10142,8 @@ class MarketDataService:
         timeframe = handle.config.resolved_bar_timeframe(self.settings)
         bar_size = handle.config.resolved_bar_size(self.settings)
         contract = getattr(handle, "contract", None) or handle.config.contract
-        local_symbol = (
-            handle.config.local_symbol
-            or normalize_contract_local_symbol(getattr(contract, "localSymbol", None))
+        local_symbol = handle.config.local_symbol or normalize_contract_local_symbol(
+            getattr(contract, "localSymbol", None)
         )
         contract_id = getattr(contract, "conId", None)
         interval_token, _, start_ts, end_ts = _resolve_bar_interval_metadata(
@@ -10623,7 +10655,10 @@ def _config_matches(
         return False
     if currency is not None and (config.currency or None) != currency:
         return False
-    if local_symbol is not None and (config.local_symbol.upper() if config.local_symbol else None) != local_symbol:
+    if (
+        local_symbol is not None
+        and (config.local_symbol.upper() if config.local_symbol else None) != local_symbol
+    ):
         return False
     if timeframe is not None:
         config_timeframe = _coerce_supported_bar_timeframe(config.bar_timeframe)
