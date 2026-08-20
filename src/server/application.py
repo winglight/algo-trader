@@ -19,7 +19,6 @@ from typing import Any, Awaitable, Callable, Mapping
 from urllib.parse import parse_qs, quote, urlparse
 from uuid import uuid4
 
-import httpx
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -2161,6 +2160,7 @@ def create_app(
                 allowed_topics.add(mapping.target)
         allowed_topics.add("notifications")
         allowed_topics.add("license.snapshot")
+        allowed_topics.add("license.recovery")
         allowed_topics.add("system.info")
         allowed_topics.update(
             {

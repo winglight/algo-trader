@@ -164,6 +164,39 @@ class _SubscribeStrategySpecRuntimeWebSocket(_DisconnectedReceiveWebSocket):
         raise RuntimeError('WebSocket is not connected. Need to call "accept" first.')
 
 
+class _SubscribeLicenseRecoveryWebSocket(_DisconnectedReceiveWebSocket):
+    def __init__(self, hub: _FakeHub) -> None:
+        super().__init__(hub)
+        self.app.state.license_recovery_events = {
+            "recovery_guest": {
+                "username": "guest",
+                "event": {
+                    "operation_id": "recovery_guest",
+                    "type": "progress",
+                    "phase": "ready",
+                    "service": "broker-runner",
+                    "progress": 55,
+                },
+            },
+            "recovery_other": {
+                "username": "other-user",
+                "event": {
+                    "operation_id": "recovery_other",
+                    "type": "complete",
+                    "phase": "complete",
+                    "progress": 100,
+                },
+            },
+        }
+        self._received = False
+
+    async def receive_json(self):  # noqa: ANN201
+        if not self._received:
+            self._received = True
+            return {"action": "subscribe", "topics": ["license.recovery"]}
+        raise RuntimeError('WebSocket is not connected. Need to call "accept" first.')
+
+
 class _SubscribeAccountWebSocket(_DisconnectedReceiveWebSocket):
     def __init__(self, hub: _FakeHub, account_client: _FakeAccountClient) -> None:
         super().__init__(hub)
@@ -308,6 +341,24 @@ async def test_websocket_strategy_spec_runtime_subscribe_pushes_initial_snapshot
     assert payload["reason"] == "subscription_snapshot"
     assert payload["runtimeLogGroups"]["risk"][0]["eventName"] == "workflow.risk_node_evaluated"
     assert payload["runtimeLogGroups"]["signal"][0]["eventName"] == "signal.not_generated"
+
+
+@pytest.mark.asyncio
+async def test_websocket_license_recovery_subscribe_replays_only_current_user_state() -> None:
+    hub = _FakeHub()
+    websocket = _SubscribeLicenseRecoveryWebSocket(hub)
+
+    await websocket_events(websocket)  # type: ignore[arg-type]
+
+    assert websocket.sent[1] == {
+        "type": "ack",
+        "action": "subscribe",
+        "topics": ["license.recovery"],
+    }
+    assert len(hub.direct) == 1
+    event = hub.direct[0][1]
+    assert event["event"] == "license.recovery"
+    assert event["payload"]["operation_id"] == "recovery_guest"
 
 
 @pytest.mark.asyncio

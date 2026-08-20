@@ -26,7 +26,7 @@ from src.server.market_data import (
     MarketDataServiceError,
     MarketDataServiceResponseError,
 )
-from src.server.routes.license import publish_license_snapshot
+from src.server.routes.license import LICENSE_RECOVERY_TOPIC, publish_license_snapshot
 from src.server.license import screeners_admin_preview_allowed
 from src.server.routes.screeners import screeners_client_for_app
 from src.server.routes.strategy_spec import _resolve_service_url
@@ -556,6 +556,26 @@ async def websocket_events(websocket: WebSocket) -> None:
                             "timestamp": datetime.now(timezone.utc).isoformat(),
                         },
                     )
+                if LICENSE_RECOVERY_TOPIC in topics:
+                    recovery_events = getattr(app.state, "license_recovery_events", {})
+                    if isinstance(recovery_events, Mapping):
+                        for stored in recovery_events.values():
+                            if not isinstance(stored, Mapping):
+                                continue
+                            if str(stored.get("username") or "") != str(metadata.get("username") or ""):
+                                continue
+                            recovery_event = stored.get("event")
+                            if not isinstance(recovery_event, Mapping):
+                                continue
+                            await hub.send_direct(
+                                client_id,
+                                {
+                                    "type": "event",
+                                    "event": LICENSE_RECOVERY_TOPIC,
+                                    "payload": dict(recovery_event),
+                                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                                },
+                            )
                 if "system.info" in topics:
                     payload = await build_system_info_payload(app)
                     await hub.send_direct(
