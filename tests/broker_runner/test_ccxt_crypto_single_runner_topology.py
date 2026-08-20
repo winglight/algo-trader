@@ -18,6 +18,7 @@ def test_ccxt_crypto_reuses_the_existing_broker_runner_topology() -> None:
     assert "  broker-runner-service:" in compose
     assert "broker-runner-crypto-paper" not in compose
     assert "PYTHONPATH: /app/adapters/packages/ccxt-crypto/src" in compose
+    assert "/app/packages/broker-sdk/src:/app/src" in compose
     assert "broker_runner_crypto" not in backend_script
     assert "broker-runner-crypto-paper" not in watchdog
     assert not (ROOT / "config" / "broker_runner_crypto_paper.env.example").exists()
