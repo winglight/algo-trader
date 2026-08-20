@@ -69,7 +69,7 @@ onlineValidationStartedAtUtc: 2026-08-16T00:38:00Z
 onlineValidationStoppedAtUtc: null
 onlineValidationResumedAtUtc: 2026-08-16T15:27:28Z
 onlineValidationDecision: GATE_F_RUNNING
-onlineValidationStopReason: The 2026-08-16 Gate A public-stream and Gate F failures remain FAIL evidence. After target-scoped recovery remediation, the user approved rapid A-E revalidation instead of repeating the complete A/B duration gates. Rapid A-E passed with no new mutation, and a new formal flat Gate F started from zero at 2026-08-20T04:45:06Z.
+onlineValidationStopReason: The 2026-08-16 Gate A public-stream and Gate F failures remain FAIL evidence. After target-scoped recovery remediation, the user approved rapid A-E revalidation instead of repeating the complete A/B duration gates. Rapid A-E passed with no new mutation. The 2026-08-20T04:45:06Z recorder stopped without a terminal summary after its Runner generation changed and is INVALIDATED_NOT_COUNTED; a replacement formal flat Gate F started from zero at 2026-08-20T06:44:39Z.
 postGateEHardeningCompletedAtUtc: 2026-08-16T10:19:31Z
 postGateEHardeningCommits:
   main: 2b564215e268a0a264c15e2aa6c45ef0876e9a85
@@ -118,7 +118,22 @@ gateFailureRootCauseHardening:
     decision: EXPEDITED_PASS_WITH_USER_WAIVER
     evidence: logs/phase5/phase5-a-e-rapid-20260820T044316Z/summary.json
     formalGatePassClaimed: false
-  activeGateFRun: phase5-gate-f-flat-soak-rerun2-20260820T044457Z
+  invalidatedGateFRun:
+    runId: phase5-gate-f-flat-soak-rerun2-20260820T044457Z
+    disposition: INVALIDATED_NOT_COUNTED
+    startedAtUtc: 2026-08-20T04:45:06.253862Z
+    lastEventAtUtc: 2026-08-20T05:01:06.353245Z
+    eventCount: 18
+    reason: Recorder stopped without a terminal summary after the Runner generation changed; continuity cannot be proven.
+  activeGateFRun: phase5-gate-f-flat-soak-rerun3-20260820T064500Z
+  activeGateFStartedAtUtc: 2026-08-20T06:44:39.581666Z
+mainIntegration:
+  completedAtUtc: 2026-08-20T06:41:00Z
+  mainCommit: 4757ee50c0f7a36d7dc7400ad0b66fa9c6ce2b4c
+  adaptersCommit: 0f34a78d066bbb92ed1b21ce20d8ce21667d686f
+  sharedSdkCommit: db6471668cff2d61c9eecec5f6198937d0d8c71d
+  frontendCommit: dffc2d2db0e2afac3673ede0f329513c4c6defb0
+  validation: "PASS — main targeted 132; adapters 77; shared SDK targeted 17; frontend typecheck and 74 compiled test files; Compose config"
 ```
 
 在本文件完整记录 `decision: APPROVED`、reviewer、UTC 时间、批准 commit/hash 和限制条件前：
@@ -551,7 +566,7 @@ seventyTwoHourSoak:
     rest: logs/phase5/phase5-gate-a-rest-rerun2-20260820T043557Z/evidence.jsonl
     publicStream: logs/phase5/phase5-gate-a-stream-rerun2-20260820T043557Z/evidence.jsonl
     disposition: STOPPED_BY_USER_EXPEDITED_VALIDATION_NOT_COUNTED_AS_FORMAL_PASS
-  activeGateFEvidence: logs/phase5/phase5-gate-f-flat-soak-rerun2-20260820T044457Z/evidence.jsonl
+  activeGateFEvidence: logs/phase5/phase5-gate-f-flat-soak-rerun3-20260820T064500Z/evidence.jsonl
 faultDrills:
   decision: PENDING_ONLINE_EXECUTION
   evidenceContract: phase5-fault-drill-summary.v2
@@ -611,6 +626,6 @@ adapter 42 项及 Ruff 均 PASS。Market Data 与 Orders 已经 service-watchdog
 容器内确认加载新门禁代码。Broker Runner 未重启，Gate F 在部署后继续写入成功样本，generation
 仍为 1、账户/metadata hash 稳定、持仓与 funding ledger 为空。
 
-funding-position canary 尚未获得独立订单批准，在线故障演练也尚未执行。2026-08-16 的 Gate A public-stream 与 Gate F 正式窗口均保留为 FAIL；用户于 2026-08-20 明确批准快速核验 A-E、重点执行 F。快速核验没有新订单 mutation，也不冒充正式四小时 A/B PASS；新的正式 flat Gate F 已于 2026-08-20T04:45:06Z 从零启动，仍执行 72 小时和至少 6 个实际 funding boundary 的完整门槛。因此 Phase 5 当前状态为 `GATE_F_RUNNING`，不得标记为 `VALIDATED/COMPLETED`。
+funding-position canary 尚未获得独立订单批准，在线故障演练也尚未执行。2026-08-16 的 Gate A public-stream 与 Gate F 正式窗口均保留为 FAIL；用户于 2026-08-20 明确批准快速核验 A-E、重点执行 F。快速核验没有新订单 mutation，也不冒充正式四小时 A/B PASS。`phase5-gate-f-flat-soak-rerun2-20260820T044457Z` 在 Runner generation 变化后停止且没有 terminal summary，已标记 `INVALIDATED_NOT_COUNTED`；替代的正式 flat Gate F 已于 2026-08-20T06:44:39Z 从零启动，仍执行 72 小时和至少 6 个实际 funding boundary 的完整门槛。因此 Phase 5 当前状态为 `GATE_F_RUNNING`，不得标记为 `VALIDATED/COMPLETED`。
 
 Gate F 前置稳定性修复 `9db6058` 处理了 OKX 时钟在允许 skew 内略快于 Runner 时，偶发破坏 `eventTime <= availableAt` 并被下游错误表现为 `index_market_data: HTTPException` 的问题。第三次无效窗口中的成功样本持续保持账户 hash、metadata hash、空仓、零 position risk 和零 funding ledger；其中四个非连续 `stale mark data` 样本之间均有成功样本，未超过 120 秒连续 outage 门槛，但会话中止使整个窗口不具备连续性，不能沿用其时长或 funding boundary 计数。
