@@ -1221,7 +1221,7 @@ def test_history_item_timestamp_prefers_closed_bar_end() -> None:
 
 
 @pytest.mark.asyncio
-async def test_unprocessed_live_push_recovers_subscription_without_event_wakeup() -> None:
+async def test_unprocessed_live_push_runs_runtime_without_restarting_subscription() -> None:
     service = StrategySpecService()
     calls: list[tuple[str, int]] = []
 
@@ -1231,16 +1231,11 @@ async def test_unprocessed_live_push_recovers_subscription_without_event_wakeup(
     def _wake_runtime(deployment_id: int) -> None:
         calls.append(("wake", deployment_id))
 
-    def _queue_recovery(deployment):
-        calls.append(("recover", int(deployment["deployment_id"])))
-        return "none"
-
     async def _run_once(deployment_id: int) -> None:
         calls.append(("run_once", deployment_id))
 
     service._ensure_runtime_task = _ensure_runtime_task  # type: ignore[method-assign]
     service._wake_deployment_runtime = _wake_runtime  # type: ignore[method-assign]
-    service._queue_market_data_subscription_recovery = _queue_recovery  # type: ignore[method-assign]
     service._run_deployment_once = _run_once  # type: ignore[method-assign]
 
     await service._wake_runtime_for_unprocessed_live_pushes(
@@ -1257,7 +1252,7 @@ async def test_unprocessed_live_push_recovers_subscription_without_event_wakeup(
         ],
     )
 
-    assert calls == [("ensure", 8), ("recover", 8), ("run_once", 8)]
+    assert calls == [("ensure", 8), ("run_once", 8)]
 
 
 @pytest.mark.asyncio
@@ -1273,16 +1268,11 @@ async def test_unprocessed_live_push_defers_when_runtime_is_already_running() ->
     def _wake_runtime(deployment_id: int) -> None:
         calls.append(("wake", deployment_id))
 
-    def _queue_recovery(deployment):
-        calls.append(("recover", int(deployment["deployment_id"])))
-        return "none"
-
     async def _run_once(deployment_id: int) -> None:
         calls.append(("run_once", deployment_id))
 
     service._ensure_runtime_task = _ensure_runtime_task  # type: ignore[method-assign]
     service._wake_deployment_runtime = _wake_runtime  # type: ignore[method-assign]
-    service._queue_market_data_subscription_recovery = _queue_recovery  # type: ignore[method-assign]
     service._run_deployment_once = _run_once  # type: ignore[method-assign]
 
     try:
@@ -1302,7 +1292,7 @@ async def test_unprocessed_live_push_defers_when_runtime_is_already_running() ->
     finally:
         lock.release()
 
-    assert calls == [("ensure", 8), ("recover", 8), ("wake", 8)]
+    assert calls == [("ensure", 8), ("wake", 8)]
 
 
 @pytest.mark.asyncio

@@ -5512,7 +5512,10 @@ class MarketDataService:
         if not isinstance(manifest, Mapping):
             return False
         adapter_id = str(manifest.get("adapter_id") or "").strip().lower()
-        return adapter_id == "ccxt_crypto" and config.sec_type == "CRYPTO_SPOT"
+        return adapter_id == "ccxt_crypto" and config.sec_type in {
+            "CRYPTO_SPOT",
+            "CRYPTO_PERPETUAL",
+        }
 
     async def _broker_cache_source(self) -> str | None:
         """Return a lightweight source marker without changing Redis key layout."""
