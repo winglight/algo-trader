@@ -702,28 +702,13 @@ def test_license_cloud_sync_route_binds_environment_and_fetches_lease(
 
     monkeypatch.setattr(LocalLicenseManager, "_cloud_request", fake_cloud_request)
 
-    recovery_calls: list[dict[str, Any]] = []
+    scheduled_recoveries: list[dict[str, Any]] = []
 
-    async def fake_recover(snapshot: dict[str, Any], **_kwargs: Any) -> dict[str, Any]:
-        recovery_calls.append(snapshot)
-        return {
-            "service": "local-runtime",
-            "attempted": True,
-            "succeeded": True,
-            "services": [
-                {
-                    "service": "market-data",
-                    "attempted": True,
-                    "succeeded": True,
-                }
-            ],
-        }
+    def fake_schedule(request, **kwargs):  # type: ignore[no-untyped-def]
+        del request
+        scheduled_recoveries.append(kwargs)
 
-    monkeypatch.setattr(
-        license_routes,
-        "_recover_local_runtime_services_after_cloud_sync",
-        fake_recover,
-    )
+    monkeypatch.setattr(license_routes, "_schedule_license_recovery", fake_schedule)
 
     app = FastAPI()
     manager = LocalLicenseManager.default()
@@ -745,6 +730,7 @@ def test_license_cloud_sync_route_binds_environment_and_fetches_lease(
         json={
             "cloud_session_token": "session-token",
             "cloud_gateway_url": "http://cloud-gateway.test",
+            "recovery_operation_id": "recovery_route_test",
         },
     )
 
@@ -756,28 +742,12 @@ def test_license_cloud_sync_route_binds_environment_and_fetches_lease(
     assert payload["cloud_authorization"]["session_token"] is None
     assert payload["cloud_authorization"]["session_token_present"] is True
     assert payload["runtime_recovery"]["service"] == "local-runtime"
-    assert payload["runtime_recovery"]["succeeded"] is True
-    assert payload["runtime_recovery"]["services"][0]["service"] == "market-data"
-    assert recovery_calls
-    assert recovery_calls[0]["environment_id"] == "env_route"
-
-    stream_response = TestClient(app).post(
-        "/license/cloud/sync-stream",
-        json={"cloud_session_token": "session-token"},
-    )
-    assert stream_response.status_code == 200
-    stream_events = [
-        json.loads(line)
-        for line in stream_response.text.splitlines()
-        if line.strip()
-    ]
-    assert [event["type"] for event in stream_events] == [
-        "progress",
-        "progress",
-        "complete",
-    ]
-    assert stream_events[-1]["snapshot"]["environment_id"] == "env_route"
-    assert stream_events[-1]["snapshot"]["runtime_recovery"]["succeeded"] is True
+    assert payload["runtime_recovery"]["status"] == "scheduled"
+    assert payload["runtime_recovery"]["succeeded"] is None
+    assert payload["runtime_recovery"]["operation_id"] == "recovery_route_test"
+    assert len(scheduled_recoveries) == 1
+    assert scheduled_recoveries[0]["operation_id"] == "recovery_route_test"
+    assert scheduled_recoveries[0]["snapshot"]["environment_id"] == "env_route"
 
 
 def test_cloud_bind_request_is_created_by_local_backend(tmp_path: Path, monkeypatch) -> None:
@@ -825,6 +795,85 @@ def test_cloud_bind_request_is_created_by_local_backend(tmp_path: Path, monkeypa
     assert calls[0][3] is not None
     assert calls[0][3]["metadata"] == {"localOrigin": "http://localhost:5173"}
     assert calls[0][4] is False
+
+
+@pytest.mark.asyncio
+async def test_scheduled_license_recovery_pushes_progress_and_waits_for_all_services(
+    monkeypatch,
+) -> None:
+    broadcasts: list[tuple[str, dict[str, Any]]] = []
+    refresh_calls = 0
+
+    class FakeHub:
+        async def broadcast(self, topic: str, payload: dict[str, Any]) -> None:
+            broadcasts.append((topic, payload))
+
+    async def fake_recover(snapshot, *, request, progress_callback):  # type: ignore[no-untyped-def]
+        del snapshot, request
+        await progress_callback(
+            {
+                "type": "progress",
+                "phase": "restarting",
+                "service": "broker-runner",
+                "progress": 10,
+            }
+        )
+        await progress_callback(
+            {
+                "type": "progress",
+                "phase": "ready",
+                "service": "broker-runner",
+                "progress": 55,
+            }
+        )
+        return {
+            "service": "local-runtime",
+            "attempted": True,
+            "succeeded": True,
+            "services": [{"service": "broker-runner", "succeeded": True}],
+        }
+
+    async def fake_snapshot(_request, *, broadcast=False):  # type: ignore[no-untyped-def]
+        assert broadcast is False
+        return {"environment_id": "env_push", "activation_required": False}
+
+    async def fake_refresh() -> bool:
+        nonlocal refresh_calls
+        refresh_calls += 1
+        return True
+
+    monkeypatch.setattr(
+        license_routes,
+        "_recover_local_runtime_services_after_cloud_sync",
+        fake_recover,
+    )
+    monkeypatch.setattr(license_routes, "publish_license_snapshot", fake_snapshot)
+
+    app = FastAPI()
+    app.state.websocket_hub = FakeHub()
+    app.state.refresh_service_status_cache = fake_refresh
+    request = type("Request", (), {"app": app})()
+
+    await license_routes._run_scheduled_license_recovery(
+        request,
+        username="tester",
+        operation_id="recovery_push_test",
+        snapshot={"environment_id": "env_push"},
+    )
+
+    recovery_events = [
+        payload
+        for topic, payload in broadcasts
+        if topic == license_routes.LICENSE_RECOVERY_TOPIC
+    ]
+    assert [event["phase"] for event in recovery_events] == [
+        "restarting",
+        "ready",
+        "complete",
+    ]
+    assert all(event["operation_id"] == "recovery_push_test" for event in recovery_events)
+    assert recovery_events[-1]["snapshot"]["runtime_recovery"]["status"] == "ready"
+    assert refresh_calls == 1
 
 
 def test_cloud_sync_recovery_delegates_local_runtime_restart_to_watchdog(monkeypatch) -> None:

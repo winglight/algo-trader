@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-import json
+import inspect
 import logging
 import os
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 from urllib.parse import quote
+from uuid import uuid4
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from src.server.license import get_license_manager, screeners_admin_preview_allowed
@@ -44,6 +44,7 @@ class CloudLicenseSyncRequest(BaseModel):
     cloud_session_token: str = Field(..., min_length=1)
     cloud_runtime_token: str | None = None
     cloud_runtime_token_expires_at: str | None = None
+    recovery_operation_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class CloudBindRequestCreateRequest(BaseModel):
@@ -155,6 +156,7 @@ LOCAL_RUNTIME_SERVICE_HEALTH_URLS: dict[str, str] = {
 }
 
 RecoveryProgressCallback = Callable[[dict[str, Any]], Awaitable[None]]
+LICENSE_RECOVERY_TOPIC = "license.recovery"
 
 
 def _watchdog_response_detail(body: Any, fallback_text: str = "") -> str | None:
@@ -402,6 +404,142 @@ async def _recover_broker_runner_after_cloud_sync(snapshot: dict[str, Any]) -> d
     return recovery
 
 
+def _remember_license_recovery_event(
+    request: Request,
+    *,
+    username: str,
+    event: dict[str, Any],
+) -> None:
+    events = getattr(request.app.state, "license_recovery_events", None)
+    if not isinstance(events, dict):
+        events = {}
+        request.app.state.license_recovery_events = events
+    operation_id = str(event.get("operation_id") or "").strip()
+    if not operation_id:
+        return
+    events[operation_id] = {"username": username, "event": dict(event)}
+    while len(events) > 32:
+        events.pop(next(iter(events)))
+
+
+async def _publish_license_recovery_event(
+    request: Request,
+    *,
+    username: str,
+    operation_id: str,
+    event: dict[str, Any],
+) -> None:
+    payload = {**event, "operation_id": operation_id}
+    _remember_license_recovery_event(request, username=username, event=payload)
+    hub = getattr(request.app.state, "websocket_hub", None)
+    if hub is not None:
+        await hub.broadcast(LICENSE_RECOVERY_TOPIC, payload)
+
+
+async def _run_scheduled_license_recovery(
+    request: Request,
+    *,
+    username: str,
+    operation_id: str,
+    snapshot: dict[str, Any],
+) -> None:
+    async def report_progress(event: dict[str, Any]) -> None:
+        await _publish_license_recovery_event(
+            request,
+            username=username,
+            operation_id=operation_id,
+            event=event,
+        )
+
+    try:
+        recovery = await _recover_local_runtime_services_after_cloud_sync(
+            snapshot,
+            request=request,
+            progress_callback=report_progress,
+        )
+        final_snapshot = await publish_license_snapshot(request, broadcast=False)
+        final_snapshot["runtime_recovery"] = {
+            **dict(recovery or {}),
+            "operation_id": operation_id,
+            "status": "failed" if recovery and recovery.get("succeeded") is False else "ready",
+        }
+        hub = getattr(request.app.state, "websocket_hub", None)
+        if hub is not None:
+            await hub.broadcast("license.snapshot", final_snapshot)
+
+        refresh_service_status = getattr(
+            request.app.state,
+            "refresh_service_status_cache",
+            None,
+        )
+        if callable(refresh_service_status):
+            try:
+                refresh_result = refresh_service_status()
+                if inspect.isawaitable(refresh_result):
+                    await refresh_result
+            except Exception:
+                LOGGER.warning(
+                    "Failed to push the final service status after license recovery",
+                    exc_info=True,
+                )
+
+        if recovery and recovery.get("succeeded") is False:
+            await report_progress(
+                {
+                    "type": "error",
+                    "phase": "failed",
+                    "progress": 100,
+                    "detail": recovery.get("detail") or recovery.get("reason"),
+                    "snapshot": final_snapshot,
+                }
+            )
+            return
+        await report_progress(
+            {
+                "type": "complete",
+                "phase": "complete",
+                "progress": 100,
+                "snapshot": final_snapshot,
+            }
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        LOGGER.exception("Scheduled Cloud license recovery failed")
+        await report_progress(
+            {
+                "type": "error",
+                "phase": "failed",
+                "progress": 100,
+                "detail": str(exc),
+            }
+        )
+
+
+def _schedule_license_recovery(
+    request: Request,
+    *,
+    username: str,
+    operation_id: str,
+    snapshot: dict[str, Any],
+) -> None:
+    tasks = getattr(request.app.state, "license_recovery_tasks", None)
+    if not isinstance(tasks, set):
+        tasks = set()
+        request.app.state.license_recovery_tasks = tasks
+    task = asyncio.create_task(
+        _run_scheduled_license_recovery(
+            request,
+            username=username,
+            operation_id=operation_id,
+            snapshot=snapshot,
+        ),
+        name=f"license-recovery:{operation_id}",
+    )
+    tasks.add(task)
+    task.add_done_callback(tasks.discard)
+
+
 @router.get("/license/environment/current", summary="Return current local license state")
 async def current_license_environment(request: Request) -> dict[str, Any]:
     return _snapshot_payload(request)
@@ -562,13 +700,37 @@ async def sync_cloud_license(
         runtime_access_token_expires_at=payload.cloud_runtime_token_expires_at,
     )
     snapshot = await publish_license_snapshot(request, broadcast=False)
-    snapshot["runtime_recovery"] = await _recover_local_runtime_services_after_cloud_sync(
-        snapshot,
-        request=request,
-    )
+    operation_id = payload.recovery_operation_id or f"recovery_{uuid4().hex}"
+    snapshot["runtime_recovery"] = {
+        "service": "local-runtime",
+        "operation_id": operation_id,
+        "status": "scheduled",
+        "attempted": False,
+        "succeeded": None,
+        "services": [],
+    }
     hub = getattr(request.app.state, "websocket_hub", None)
     if hub is not None:
         await hub.broadcast("license.snapshot", snapshot)
+    scheduled_event = {
+        "type": "progress",
+        "phase": "license_ready",
+        "progress": 10,
+        "completed": 0,
+        "total": 0,
+        "snapshot": snapshot,
+    }
+    _remember_license_recovery_event(
+        request,
+        username=user.username,
+        event={**scheduled_event, "operation_id": operation_id},
+    )
+    _schedule_license_recovery(
+        request,
+        username=user.username,
+        operation_id=operation_id,
+        snapshot=snapshot,
+    )
     return snapshot
 
 
@@ -579,126 +741,6 @@ async def sync_cloud_license_compat(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     return await sync_cloud_license(payload, request, user)
-
-
-def _ndjson_line(payload: dict[str, Any]) -> bytes:
-    return f"{json.dumps(payload, ensure_ascii=False)}\n".encode()
-
-
-@router.post(
-    "/license/cloud/sync-stream",
-    summary="Bind this environment and stream ordered runtime recovery progress",
-)
-async def sync_cloud_license_stream(
-    payload: CloudLicenseSyncRequest,
-    request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> StreamingResponse:
-    queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
-
-    async def report_progress(event: dict[str, Any]) -> None:
-        await queue.put(event)
-
-    async def run_recovery() -> None:
-        try:
-            await queue.put(
-                {
-                    "type": "progress",
-                    "phase": "binding",
-                    "progress": 3,
-                    "completed": 0,
-                    "total": 0,
-                }
-            )
-            manager = get_license_manager(request)
-            await asyncio.to_thread(
-                manager.sync_with_cloud,
-                username=user.username,
-                session_token=payload.cloud_session_token,
-                runtime_access_token=payload.cloud_runtime_token,
-                runtime_access_token_expires_at=payload.cloud_runtime_token_expires_at,
-            )
-            snapshot = await publish_license_snapshot(request, broadcast=False)
-            await queue.put(
-                {
-                    "type": "progress",
-                    "phase": "license_ready",
-                    "progress": 10,
-                    "completed": 0,
-                    "total": 0,
-                }
-            )
-            recovery = await _recover_local_runtime_services_after_cloud_sync(
-                snapshot,
-                request=request,
-                progress_callback=report_progress,
-            )
-            snapshot["runtime_recovery"] = recovery
-            hub = getattr(request.app.state, "websocket_hub", None)
-            if hub is not None:
-                await hub.broadcast("license.snapshot", snapshot)
-            if recovery and recovery.get("succeeded") is False:
-                await queue.put(
-                    {
-                        "type": "error",
-                        "phase": "failed",
-                        "progress": 100,
-                        "detail": recovery.get("detail") or recovery.get("reason"),
-                        "snapshot": snapshot,
-                    }
-                )
-            else:
-                await queue.put(
-                    {
-                        "type": "complete",
-                        "phase": "complete",
-                        "progress": 100,
-                        "snapshot": snapshot,
-                    }
-                )
-        except Exception as exc:
-            LOGGER.exception("Cloud license streaming recovery failed")
-            await queue.put(
-                {
-                    "type": "error",
-                    "phase": "failed",
-                    "progress": 100,
-                    "detail": str(exc),
-                }
-            )
-
-    async def event_stream():
-        task = asyncio.create_task(run_recovery())
-        try:
-            while True:
-                event = await queue.get()
-                yield _ndjson_line(event)
-                if event.get("type") in {"complete", "error"}:
-                    break
-        finally:
-            if task.done():
-                task.result()
-
-    return StreamingResponse(
-        event_stream(),
-        media_type="application/x-ndjson",
-        headers={
-            "Cache-Control": "no-cache, no-transform",
-            "X-Accel-Buffering": "no",
-        },
-    )
-
-
-@compat_router.post(
-    "/license/cloud/sync-stream",
-    summary="Bind this environment and stream ordered runtime recovery progress",
-)
-async def sync_cloud_license_stream_compat(
-    payload: CloudLicenseSyncRequest,
-    request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> StreamingResponse:
-    return await sync_cloud_license_stream(payload, request, user)
 
 
 @router.post("/license/cloud/bind-request", summary="Create a Cloud Studio local binding request")
