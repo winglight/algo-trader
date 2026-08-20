@@ -4,7 +4,7 @@
 
 ```yaml
 phase: 5
-status: GATE_A_RERUN_RUNNING
+status: GATE_F_RUNNING
 decision: APPROVED
 implementationReview: PENDING
 reviewer: workspace-user
@@ -37,6 +37,17 @@ exceptions:
       - Gate A and Gate B FAIL evidence and status remain unchanged.
       - Point-in-time private readback does not count as a four-hour Gate B PASS.
       - This waiver does not authorize schema changes, deployment binding, Demo order/cancel mutations, funding position canary, or soak.
+  - id: PHASE5_EXPEDITED_A_E_REVALIDATION
+    status: APPROVED
+    approvedBy: workspace-user
+    approvedAtUtc: 2026-08-20T04:42:00Z
+    approvalSource: explicit-user-instruction
+    scope: After the target-recovery remediation, perform a rapid A-E regression and prioritize a fresh formal Gate F instead of repeating both four-hour A/B windows.
+    limits:
+      - The shortened A/B observations are recorded as RAPID_PASS, not formal four-hour Gate PASS.
+      - Previous PASS/FAIL evidence remains unchanged and is not rewritten.
+      - Gate C is readback-only; Gate E reuses the approved canary and performs no new order mutation.
+      - Gate F still requires 72 continuous hours and at least six actual funding boundaries from its new zero point.
 implementationCompletedAtUtc: 2026-08-15T13:19:16Z
 implementationCommits:
   main: 793c8fd4
@@ -57,8 +68,8 @@ runtimeMutationsPerformed: true
 onlineValidationStartedAtUtc: 2026-08-16T00:38:00Z
 onlineValidationStoppedAtUtc: null
 onlineValidationResumedAtUtc: 2026-08-16T15:27:28Z
-onlineValidationDecision: GATE_A_RERUN_RUNNING
-onlineValidationStopReason: The 2026-08-16 Gate A REST rerun passed, but its public-stream companion failed after 7889.954 seconds on the strict ETH mark liveness threshold. Gate F failed after 61322.312 seconds when repeated target-read 503 and stale market-data samples exceeded the 120-second outage boundary; it crossed only two of six required funding boundaries. The failures remain FAIL evidence. Target-scoped recovery reads and heartbeat batch isolation were fixed, deployed, and a new Gate A REST/public-stream pair started from zero on 2026-08-20.
+onlineValidationDecision: GATE_F_RUNNING
+onlineValidationStopReason: The 2026-08-16 Gate A public-stream and Gate F failures remain FAIL evidence. After target-scoped recovery remediation, the user approved rapid A-E revalidation instead of repeating the complete A/B duration gates. Rapid A-E passed with no new mutation, and a new formal flat Gate F started from zero at 2026-08-20T04:45:06Z.
 postGateEHardeningCompletedAtUtc: 2026-08-16T10:19:31Z
 postGateEHardeningCommits:
   main: 2b564215e268a0a264c15e2aa6c45ef0876e9a85
@@ -103,8 +114,11 @@ gateFailureRootCauseHardening:
   regression: "PASS — unified adapter 21; Perpetual adapter 44; Market Data 51; Strategy Spec 43; Shared SDK 8; topology 7; Ruff PASS"
   deployment: "Broker Runner recreated while restoring the missing service-watchdog control plane; Market Data and Strategy Spec restarted through watchdog HTTP actions"
   preflight: "PASS — 10/10 Gate B-shape read-only samples, zero errors, generation=1, max ages mark 0.592s/index 1.478s/funding 20.148s"
-  activeGateARestRun: phase5-gate-a-rest-rerun2-20260820T043557Z
-  activeGateAStreamRun: phase5-gate-a-stream-rerun2-20260820T043557Z
+  expeditedValidation:
+    decision: EXPEDITED_PASS_WITH_USER_WAIVER
+    evidence: logs/phase5/phase5-a-e-rapid-20260820T044316Z/summary.json
+    formalGatePassClaimed: false
+  activeGateFRun: phase5-gate-f-flat-soak-rerun2-20260820T044457Z
 ```
 
 在本文件完整记录 `decision: APPROVED`、reviewer、UTC 时间、批准 commit/hash 和限制条件前：
@@ -533,9 +547,11 @@ seventyTwoHourSoak:
     requiredFundingBoundaries: 6
     failure: maximum continuous soak outage exceeded
     evidence: logs/phase5/phase5-gate-f-flat-soak-20260816T1854Z/summary.json
-  activeGateAEvidence:
+  expeditedGateAEvidence:
     rest: logs/phase5/phase5-gate-a-rest-rerun2-20260820T043557Z/evidence.jsonl
     publicStream: logs/phase5/phase5-gate-a-stream-rerun2-20260820T043557Z/evidence.jsonl
+    disposition: STOPPED_BY_USER_EXPEDITED_VALIDATION_NOT_COUNTED_AS_FORMAL_PASS
+  activeGateFEvidence: logs/phase5/phase5-gate-f-flat-soak-rerun2-20260820T044457Z/evidence.jsonl
 faultDrills:
   decision: PENDING_ONLINE_EXECUTION
   evidenceContract: phase5-fault-drill-summary.v2
@@ -545,7 +561,7 @@ faultDrills:
   onlineMutationPerformedForDrills: false
 secretScan: "PASS for Gate A bounded window"
 reconciliationResult: "Gate E final target reconciliation: open orders=0, fills=2, non-flat positions=0, position risk=0, margin used=0"
-finalDecision: GATE_A_RERUN_RUNNING
+finalDecision: GATE_F_RUNNING
 ```
 
 运行期硬化修复包含：按 broker 实际小数合约步长量化、外部浮点边界 Decimal 规范化、OKX index instrument 映射、毫秒字符串时间戳解析、有界只读恢复、市场发现范围收窄，以及统一 Adapter 内部 Perpetual stream failure 诊断暴露。Spot 与 Perpetual 仍由同一个 `ccxt_crypto` Adapter/Runner 提供，最终诊断同时包含 `CRYPTO_SPOT` 和 `CRYPTO_PERPETUAL` 两个内部 context。
@@ -595,6 +611,6 @@ adapter 42 项及 Ruff 均 PASS。Market Data 与 Orders 已经 service-watchdog
 容器内确认加载新门禁代码。Broker Runner 未重启，Gate F 在部署后继续写入成功样本，generation
 仍为 1、账户/metadata hash 稳定、持仓与 funding ledger 为空。
 
-funding-position canary 尚未获得独立订单批准，在线故障演练也尚未执行。2026-08-16 的 Gate A public-stream 与 Gate F 正式窗口均保留为 FAIL；修复后新的 Gate A REST/public-stream 四小时窗口已于 2026-08-20T04:36:07Z 从零启动。因此 Phase 5 当前状态为 `GATE_A_RERUN_RUNNING`，不得标记为 `VALIDATED/COMPLETED`。
+funding-position canary 尚未获得独立订单批准，在线故障演练也尚未执行。2026-08-16 的 Gate A public-stream 与 Gate F 正式窗口均保留为 FAIL；用户于 2026-08-20 明确批准快速核验 A-E、重点执行 F。快速核验没有新订单 mutation，也不冒充正式四小时 A/B PASS；新的正式 flat Gate F 已于 2026-08-20T04:45:06Z 从零启动，仍执行 72 小时和至少 6 个实际 funding boundary 的完整门槛。因此 Phase 5 当前状态为 `GATE_F_RUNNING`，不得标记为 `VALIDATED/COMPLETED`。
 
 Gate F 前置稳定性修复 `9db6058` 处理了 OKX 时钟在允许 skew 内略快于 Runner 时，偶发破坏 `eventTime <= availableAt` 并被下游错误表现为 `index_market_data: HTTPException` 的问题。第三次无效窗口中的成功样本持续保持账户 hash、metadata hash、空仓、零 position risk 和零 funding ledger；其中四个非连续 `stale mark data` 样本之间均有成功样本，未超过 120 秒连续 outage 门槛，但会话中止使整个窗口不具备连续性，不能沿用其时长或 funding boundary 计数。
