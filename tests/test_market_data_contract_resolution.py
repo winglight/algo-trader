@@ -92,6 +92,53 @@ async def test_latest_price_snapshot_preserves_ccxt_crypto_pair_symbol() -> None
 
 
 @pytest.mark.asyncio
+async def test_latest_price_snapshot_uses_ticker_for_ccxt_perpetual_symbol() -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    snapshot_contracts: list[Contract] = []
+
+    class _CcxtClient:
+        async def get_manifest(self):
+            return {
+                "adapter_id": "ccxt_crypto",
+                "environment": "PAPER",
+                "capabilities": {"native": {"exchangeId": "okx"}},
+            }
+
+        async def qualify_contract(self, contract):
+            return Contract(
+                symbol=contract.symbol,
+                secType="CRYPTO_PERPETUAL",
+                exchange="OKX",
+                currency="USDT",
+                localSymbol="BTC-USDT-SWAP",
+            )
+
+        async def request_market_snapshot(self, contract):
+            snapshot_contracts.append(contract)
+            return {
+                "symbol": contract.symbol,
+                "bid": 119999.0,
+                "ask": 120001.0,
+                "last": 120000.0,
+                "timestamp": "2026-08-11T01:00:00Z",
+            }
+
+        async def get_historical_data(self, *args, **kwargs):
+            raise AssertionError("CCXT perpetual latest price must use a ticker snapshot")
+
+    service._ib_client = _CcxtClient()
+
+    latest = await service.get_latest_price_by_symbol("BTC/USDT:USDT")
+
+    assert len(snapshot_contracts) == 1
+    assert snapshot_contracts[0].symbol == "BTC/USDT:USDT"
+    assert snapshot_contracts[0].secType == "CRYPTO_PERPETUAL"
+    assert latest is not None
+    assert latest["price"] == 120000.0
+    assert latest["subscription_id"] == "BTC/USDT:USDT"
+
+
+@pytest.mark.asyncio
 async def test_latest_bar_snapshot_preserves_ccxt_crypto_pair_symbol() -> None:
     service = MarketDataService(MarketDataServiceSettings())
     qualified_symbols: list[str] = []

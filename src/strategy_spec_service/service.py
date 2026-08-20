@@ -10621,7 +10621,6 @@ class StrategySpecService:
         if not recovery_due:
             return False
         await self._ensure_runtime_task(deployment_id)
-        self._queue_market_data_subscription_recovery(deployment)
         self._deployment_unprocessed_live_push_recovery_at[deployment_id] = now
         run_lock = self._deployment_run_locks.setdefault(deployment_id, asyncio.Lock())
         if run_lock.locked():
