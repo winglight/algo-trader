@@ -10,11 +10,10 @@ services:
       - ../src/strategies:/app/src/strategies
       - ../config:/app/config
       - ../.env:/app/.env:ro
-    environment:
-      APP_MANAGED_SERVICES: "api|http://backend:8000/healthz|||restart_mode=watchdog;account|http://account-service:8100/healthz|||restart_mode=watchdog;orders|http://orders-service:8101/healthz|||restart_mode=watchdog;market-data|http://market-data-service:8102/healthz|||restart_mode=watchdog;risk|http://risk-service:8103/healthz|||restart_mode=watchdog;strategy|http://strategy-service:8104/healthz|||restart_mode=watchdog;audit|http://audit-service:8109/healthz|||restart_mode=watchdog;strategy-spec|http://strategy-spec-service:8114/healthz|||restart_mode=watchdog"
-      SERVICE_WATCHDOG_URL: http://service-watchdog:8110
-      AUDIT_COLLECTOR_URL: http://service-watchdog:8110
-      OPTIONAL_DISCOVERY_SERVICES: audit,strategy-spec
+    env_file:
+      - path: ../.env.example
+      - path: ../.env
+        required: false
     restart: unless-stopped
     networks:
       default:
@@ -31,8 +30,10 @@ services:
       - ../src/strategies:/app/src/strategies
       - ../config:/app/config
       - ../.env:/app/.env:ro
-    environment:
-      AUDIT_COLLECTOR_URL: http://service-watchdog:8110
+    env_file:
+      - path: ../config/account_service.env.example
+      - path: ../config/account_service.env
+        required: false
     restart: unless-stopped
     networks:
       default:
@@ -49,8 +50,10 @@ services:
       - ../src/strategies:/app/src/strategies
       - ../config:/app/config
       - ../.env:/app/.env:ro
-    environment:
-      AUDIT_COLLECTOR_URL: http://service-watchdog:8110
+    env_file:
+      - path: ../config/orders_service.env.example
+      - path: ../config/orders_service.env
+        required: false
     restart: unless-stopped
     networks:
       default:
@@ -67,13 +70,10 @@ services:
       - ../src/strategies:/app/src/strategies
       - ../config:/app/config
       - ../.env:/app/.env:ro
-    environment:
-      MARKET_DATA_STREAM_WATCHDOG_RESTART_THRESHOLD: "6"
-      MARKET_DATA_SERVICE_SELF_RESTART_ENABLED: "true"
-      MARKET_DATA_SERVICE_SELF_RESTART_COOLDOWN_SECONDS: "21600"
-      MARKET_DATA_SERVICE_SELF_RESTART_URL: http://service-watchdog:8110/watchdog/actions/services/market-data/restart
-      MARKET_DATA_IB_RESTART_URL: http://service-watchdog:8110/watchdog/actions/ib-gateway/restart
-      AUDIT_COLLECTOR_URL: http://service-watchdog:8110
+    env_file:
+      - path: ../config/market_data_service.env.example
+      - path: ../config/market_data_service.env
+        required: false
     restart: unless-stopped
     networks:
       default:
@@ -90,8 +90,10 @@ services:
       - ../src/strategies:/app/src/strategies
       - ../config:/app/config
       - ../.env:/app/.env:ro
-    environment:
-      AUDIT_COLLECTOR_URL: http://service-watchdog:8110
+    env_file:
+      - path: ../config/risk_service.env.example
+      - path: ../config/risk_service.env
+        required: false
     restart: unless-stopped
     networks:
       default:
@@ -108,9 +110,10 @@ services:
       - ../src/strategies:/app/src/strategies
       - ../config:/app/config
       - ../.env:/app/.env:ro
-    environment:
-      API_SERVICE_URL: http://backend:8000
-      AUDIT_COLLECTOR_URL: http://service-watchdog:8110
+    env_file:
+      - path: ../config/strategy_service.env.example
+      - path: ../config/strategy_service.env
+        required: false
     restart: unless-stopped
     depends_on:
       orders-service:
@@ -129,9 +132,10 @@ services:
       - ../logs:/app/logs
       - ../config:/app/config
       - ../.env:/app/.env:ro
-    environment:
-      AUDIT_COLLECTOR_URL: http://service-watchdog:8110
-      API_SERVICE_URL: http://backend:8000
+    env_file:
+      - path: ../config/audit_service.env.example
+      - path: ../config/audit_service.env
+        required: false
     command: ["./docker/start_audit_service.sh"]
     restart: unless-stopped
     networks:
@@ -148,11 +152,10 @@ services:
       - ../logs:/app/logs
       - ../config:/app/config
       - ../.env:/app/.env:ro
-    environment:
-      AUDIT_COLLECTOR_URL: http://service-watchdog:8110
-      ORDERS_SERVICE_URL: http://orders-service:8101
-      RISK_SERVICE_URL: http://risk-service:8103
-      MARKET_DATA_SERVICE_URL: http://market-data-service:8102
+    env_file:
+      - path: ../config/strategy_spec_service.env.example
+      - path: ../config/strategy_spec_service.env
+        required: false
     command: ["/bin/sh", "./docker/start_strategy_spec_service.sh"]
     restart: unless-stopped
     networks:
@@ -167,8 +170,6 @@ services:
       - path: ../config/service_watchdog_ghcr.env
         required: false
     command: ["python3", "tools/service_watchdog.py"]
-    environment:
-      REDIS_URL: ${REDIS_URL}
     ports:
       - "8110:8110"
     volumes:
@@ -202,9 +203,10 @@ services:
     container_name: algo-trader-frontend
     ports:
       - "5173:80"
-    environment:
-      VITE_API_BASE_URL: http://backend:8000
-      VITE_WS_URL: ws://backend:8000/ws
+    env_file:
+      - path: ../config/frontend.env.example
+      - path: ../config/frontend.env
+        required: false
     depends_on:
       backend:
         condition: service_started

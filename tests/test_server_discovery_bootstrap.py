@@ -1,10 +1,12 @@
 import pytest
 
 from src.server.application import (
+    _resolve_discovered_managed_services,
     _resolve_optional_discovery_service_names,
     _wait_for_redis_manager_ready,
 )
 from src.server.config import AppSettings
+from src.server.discovery import ServiceDiscovery, ServiceInstance
 
 
 def test_optional_discovery_names_always_include_agents(monkeypatch) -> None:
@@ -31,6 +33,39 @@ def test_optional_discovery_names_always_include_strategy_studio(monkeypatch) ->
     optional_names = _resolve_optional_discovery_service_names(settings)
 
     assert "strategy-studio" in optional_names
+
+
+def test_optional_discovery_names_include_compose_optional_services(monkeypatch) -> None:
+    monkeypatch.delenv("OPTIONAL_DISCOVERY_SERVICES", raising=False)
+
+    optional_names = _resolve_optional_discovery_service_names(AppSettings())
+
+    assert {"broker-runner", "screeners", "strategy-spec"} <= optional_names
+
+
+@pytest.mark.asyncio
+async def test_managed_services_are_populated_from_all_registry_entries() -> None:
+    class _Discovery(ServiceDiscovery):
+        async def get_service(self, name: str):
+            return None
+
+        async def list_services(self):
+            return {
+                "screeners": ServiceInstance(
+                    name="screeners", url="http://screeners-service:8116"
+                )
+            }
+
+    managed, discovered = await _resolve_discovered_managed_services(
+        settings=AppSettings(),
+        service_discovery=_Discovery(),
+        discovery_snapshot={"queried": ()},
+    )
+
+    assert discovered["screeners"].url == "http://screeners-service:8116"
+    assert [(service.name, service.health_url) for service in managed] == [
+        ("screeners", "http://screeners-service:8116/healthz")
+    ]
 
 
 @pytest.mark.asyncio

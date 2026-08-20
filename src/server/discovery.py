@@ -56,6 +56,11 @@ class ServiceDiscovery:
 
         raise NotImplementedError
 
+    async def list_services(self) -> Mapping[str, ServiceInstance]:
+        """Return every currently registered service when supported."""
+
+        return {}
+
 
 class RedisServiceDiscovery(ServiceDiscovery):
     """Service discovery backed by a Redis hash table."""
@@ -76,6 +81,34 @@ class RedisServiceDiscovery(ServiceDiscovery):
         except Exception as exc:  # pragma: no cover - redis runtime errors
             raise ServiceDiscoveryError(f"Failed to query service '{name}'") from exc
 
+        return self._parse_instance(name, raw_value)
+
+    async def list_services(self) -> Mapping[str, ServiceInstance]:
+        client = await self._manager.get_client()
+        try:
+            registrations = await client.hgetall(self._registry_key)
+        except Exception as exc:  # pragma: no cover - redis runtime errors
+            raise ServiceDiscoveryError("Failed to list registered services") from exc
+
+        services: dict[str, ServiceInstance] = {}
+        for raw_name, raw_value in registrations.items():
+            if isinstance(raw_name, bytes):
+                name = raw_name.decode("utf-8", errors="ignore").strip()
+            else:
+                name = str(raw_name).strip()
+            if not name:
+                continue
+            instance = self._parse_instance(name, raw_value)
+            if instance is not None:
+                services[name] = instance
+        return services
+
+    @classmethod
+    def _parse_instance(
+        cls,
+        name: str,
+        raw_value: object,
+    ) -> ServiceInstance | None:
         if raw_value is None:
             return None
 
@@ -103,13 +136,13 @@ class RedisServiceDiscovery(ServiceDiscovery):
         else:
             payload = {"url": raw_text}
 
-        url = self._extract_url(payload)
+        url = cls._extract_url(payload)
         if not url:
             return None
 
-        status = self._coerce_str(payload.get("status"))
-        updated_at = self._coerce_str(payload.get("updated_at"))
-        metadata = self._extract_metadata(payload)
+        status = cls._coerce_str(payload.get("status"))
+        updated_at = cls._coerce_str(payload.get("updated_at"))
+        metadata = cls._extract_metadata(payload)
         return ServiceInstance(
             name=name,
             url=url,

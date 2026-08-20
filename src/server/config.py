@@ -13,7 +13,6 @@ from src.server.services import (
     ManagedServiceConfig,
     extract_restart_metadata,
     normalize_restart_mode,
-    parse_managed_services,
 )
 from .discovery import ServiceInstance, build_service_url, normalize_service_url
 from .websocket import MARKET_DATA_BACKFILL_TOPIC_PREFIX
@@ -746,7 +745,10 @@ def load_app_settings(
     )
     websocket_channel_mappings = _parse_channel_mappings(env.get("APP_WS_CHANNEL_MAP"))
 
-    managed_services = parse_managed_services(env.get("APP_MANAGED_SERVICES"))
+    # Managed-service membership and endpoints are runtime topology, so they
+    # come exclusively from service registration/discovery.  In particular,
+    # do not revive a stale APP_MANAGED_SERVICES value from an older .env.
+    managed_services: tuple[ManagedServiceConfig, ...] = ()
     service_health_timeout = float(
         env.get("SERVICE_HEALTH_TIMEOUT", str(defaults.service_health_timeout))
     )

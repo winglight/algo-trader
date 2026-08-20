@@ -17,17 +17,9 @@ services:
       - ../:/app
       - *ati-shared-sdk-volume
     env_file:
-      - ../.env
-    environment:
-      # A bound local runtime must renew its cloud-issued lease through the
-      # gateway.  Without this monitor, an otherwise valid binding transitions
-      # to grace_offline when its short-lived runtime lease expires, which also
-      # prevents non-bootstrap services from registering in Redis.
-      ATI_CLOUD_LICENSE_SYNC_ENABLED: "1"
-      APP_MANAGED_SERVICES: "api|http://backend:8000/healthz|||restart_mode=watchdog;broker-runner|http://broker-runner-service:8115/healthz|||restart_mode=watchdog;account|http://account-service:8100/healthz|||restart_mode=watchdog;orders|http://orders-service:8101/healthz|||restart_mode=watchdog;market-data|http://market-data-service:8102/healthz|||restart_mode=watchdog;risk|http://risk-service:8103/healthz|||restart_mode=watchdog;strategy|http://strategy-service:8104/healthz|||restart_mode=watchdog;simulation|http://simulation-service:8111/healthz|||restart_mode=watchdog;audit|http://audit-service:8109/healthz|||restart_mode=watchdog;strategy-spec|http://strategy-spec-service:8114/healthz|||restart_mode=watchdog;screeners|http://screeners-service:8116/healthz|||restart_mode=watchdog"
-      SERVICE_WATCHDOG_URL: http://service-watchdog:8110
-      AUDIT_COLLECTOR_URL: http://service-watchdog:8110
-      OPTIONAL_DISCOVERY_SERVICES: audit,simulation,strategy-spec,screeners
+      - path: ../.env.example
+      - path: ../.env
+        required: false
     command: ["/bin/sh", "-lc", "./docker/replace_localhost.sh /app && ./scripts/run/backend.sh --no-reload api"]
     restart: unless-stopped
     networks:
@@ -46,11 +38,10 @@ services:
     volumes:
       - ../:/app
       - *ati-shared-sdk-volume
-    environment:
-      BROKER_RUNNER_SERVICE_REGISTRY_HOST: broker-runner-service
-      BROKER_RUNNER_IB_QUALIFICATION_TIMEOUT: "8"
-      # Local source mount wins over the adapter wheel baked into the image.
-      PYTHONPATH: /app/adapters/packages/ccxt-crypto/src:/app/adapters/packages/ccxt-crypto-perpetual/src:/app/packages/ati-shared-sdk/src:/app/src
+    env_file:
+      - path: ../config/broker_runner_service.env.example
+      - path: ../config/broker_runner_service.env
+        required: false
     command: ["./scripts/run/backend.sh", "--no-reload", "broker_runner"]
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8115/healthz', timeout=3).read()"]
@@ -75,8 +66,10 @@ services:
     volumes:
       - ../:/app
       - *ati-shared-sdk-volume
-    environment:
-      AUDIT_COLLECTOR_URL: http://service-watchdog:8110
+    env_file:
+      - path: ../config/account_service.env.example
+      - path: ../config/account_service.env
+        required: false
     command: ["./scripts/run/backend.sh", "--no-reload", "account"]
     depends_on:
       broker-runner-service:
@@ -98,8 +91,10 @@ services:
     volumes:
       - ../:/app
       - *ati-shared-sdk-volume
-    environment:
-      AUDIT_COLLECTOR_URL: http://service-watchdog:8110
+    env_file:
+      - path: ../config/orders_service.env.example
+      - path: ../config/orders_service.env
+        required: false
     command: ["./scripts/run/backend.sh", "--no-reload", "orders"]
     depends_on:
       broker-runner-service:
@@ -121,18 +116,10 @@ services:
     volumes:
       - ../:/app
       - *ati-shared-sdk-volume
-    environment:
-      MARKET_DATA_STREAM_WATCHDOG_RESTART_THRESHOLD: "6"
-      MARKET_DATA_STREAM_WATCHDOG_STALE_RESTART_AFTER_SECONDS: "600"
-      MARKET_DATA_STREAM_WATCHDOG_STALE_RESTART_COOLDOWN_SECONDS: "1800"
-      MARKET_DATA_SERVICE_SELF_RESTART_ENABLED: "true"
-      MARKET_DATA_SERVICE_SELF_RESTART_COOLDOWN_SECONDS: "21600"
-      MARKET_DATA_SERVICE_SELF_RESTART_URL: http://service-watchdog:8110/watchdog/actions/services/market-data/restart
-      MARKET_DATA_BROKER_RUNNER_RESTART_ENABLED: "true"
-      MARKET_DATA_BROKER_RUNNER_RESTART_COOLDOWN_SECONDS: "600"
-      MARKET_DATA_BROKER_RUNNER_RESTART_URL: http://service-watchdog:8110/watchdog/actions/services/broker-runner/restart
-      MARKET_DATA_IB_RESTART_URL: http://service-watchdog:8110/watchdog/actions/ib-gateway/restart
-      AUDIT_COLLECTOR_URL: http://service-watchdog:8110
+    env_file:
+      - path: ../config/market_data_service.env.example
+      - path: ../config/market_data_service.env
+        required: false
     command: ["./scripts/run/backend.sh", "--no-reload", "market-data"]
     depends_on:
       broker-runner-service:
@@ -154,8 +141,10 @@ services:
     volumes:
       - ../:/app
       - *ati-shared-sdk-volume
-    environment:
-      AUDIT_COLLECTOR_URL: http://service-watchdog:8110
+    env_file:
+      - path: ../config/risk_service.env.example
+      - path: ../config/risk_service.env
+        required: false
     command: ["./scripts/run/backend.sh", "--no-reload", "risk"]
     restart: unless-stopped
     networks:
@@ -174,8 +163,10 @@ services:
     volumes:
       - ../:/app
       - *ati-shared-sdk-volume
-    environment:
-      AUDIT_COLLECTOR_URL: http://service-watchdog:8110
+    env_file:
+      - path: ../config/sim_service.env.example
+      - path: ../config/sim_service.env
+        required: false
     command: ["./scripts/run/backend.sh", "--no-reload", "sim"]
     restart: unless-stopped
     networks:
@@ -194,9 +185,10 @@ services:
     volumes:
       - ../:/app
       - *ati-shared-sdk-volume
-    environment:
-      API_SERVICE_URL: http://backend:8000
-      AUDIT_COLLECTOR_URL: http://service-watchdog:8110
+    env_file:
+      - path: ../config/strategy_service.env.example
+      - path: ../config/strategy_service.env
+        required: false
     command: ["./scripts/run/backend.sh", "--no-reload", "strategy"]
     restart: unless-stopped
     depends_on:
@@ -218,9 +210,10 @@ services:
     volumes:
       - ../:/app
       - *ati-shared-sdk-volume
-    environment:
-      AUDIT_COLLECTOR_URL: http://service-watchdog:8110
-      API_SERVICE_URL: http://backend:8000
+    env_file:
+      - path: ../config/audit_service.env.example
+      - path: ../config/audit_service.env
+        required: false
     command: ["./docker/start_audit_service.sh"]
     restart: unless-stopped
     networks:
@@ -239,11 +232,10 @@ services:
     volumes:
       - ../:/app
       - *ati-shared-sdk-volume
-    environment:
-      AUDIT_COLLECTOR_URL: http://service-watchdog:8110
-      ORDERS_SERVICE_URL: http://orders-service:8101
-      RISK_SERVICE_URL: http://risk-service:8103
-      MARKET_DATA_SERVICE_URL: http://market-data-service:8102
+    env_file:
+      - path: ../config/strategy_spec_service.env.example
+      - path: ../config/strategy_spec_service.env
+        required: false
     command: ["/bin/sh", "./docker/start_strategy_spec_service.sh"]
     restart: unless-stopped
     networks:
@@ -264,11 +256,9 @@ services:
       - ../:/app
       - *ati-shared-sdk-volume
     env_file:
-      - ../config/screeners_service.env
-    environment:
-      SCREENERS_SERVICE_REGISTRY_HOST: screeners-service
-      SCREENERS_BROKER_RUNNER_SERVICE_URL: http://broker-runner-service:8115
-      SCREENERS_STRATEGY_SPEC_SERVICE_URL: http://strategy-spec-service:8114
+      - path: ../config/screeners_service.env.example
+      - path: ../config/screeners_service.env
+        required: false
     command: ["/bin/sh", "./docker/start_screeners_service.sh"]
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8116/healthz', timeout=3).read()"]
@@ -290,12 +280,11 @@ services:
     image: node:20
     container_name: algo-trader-frontend
     working_dir: /app
-    command: ["bash", "-lc", "./scripts/run/frontend.sh ${FRONTEND_MODE:-serve}"]
-    environment:
-      PORT: "5173"
-      FRONTEND_MODE: "${FRONTEND_MODE:-serve}"
-      VITE_DEV_PROXY_TARGET: http://backend:8000
-      VITE_BROKER_ADAPTER_SWITCH_UI_ENABLED: "${VITE_BROKER_ADAPTER_SWITCH_UI_ENABLED:-true}"
+    command: ["bash", "-lc", "./scripts/run/frontend.sh $${FRONTEND_MODE:-serve}"]
+    env_file:
+      - path: ../config/frontend.env.example
+      - path: ../config/frontend.env
+        required: false
     ports:
       - "5173:5173"
     volumes:
@@ -318,6 +307,7 @@ services:
       additional_contexts: *ati-shared-sdk-build-contexts
     container_name: algo-trader-service-watchdog
     env_file:
+      - path: ../config/service_watchdog.env.example
       - path: ../config/service_watchdog.env
         required: false
     command: ["python3", "tools/service_watchdog.py"]

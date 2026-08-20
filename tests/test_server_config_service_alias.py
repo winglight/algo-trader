@@ -1,9 +1,18 @@
 from src.server.config import (
     _merge_managed_services_with_discovery,
     _service_url_from_discovery,
+    load_app_settings,
 )
 from src.server.discovery import ServiceInstance
 from src.server.services import ManagedServiceConfig, ServiceDefinition, parse_managed_services
+
+
+def test_app_managed_services_environment_is_ignored() -> None:
+    settings = load_app_settings(
+        env={"APP_MANAGED_SERVICES": "orders|http://orders-service:8101/healthz"}
+    )
+
+    assert settings.managed_services == ()
 
 
 def test_merge_managed_services_uses_market_data_standard_name() -> None:
