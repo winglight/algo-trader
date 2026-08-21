@@ -6,6 +6,7 @@ import pytest
 
 from ati_shared_sdk.common.workflow_runtime.workflow_engine import StrategyStudioWorkflowEngine
 from ati_shared_sdk.common.strategy_semantics.multi_asset import compute_rolling_statistics
+from ati_shared_sdk.common.strategy_semantics.state_machine import scan_state_machine
 
 
 def test_local_trading_runtime_uses_shared_rolling_formula_and_indicator_semantics() -> None:
@@ -65,3 +66,53 @@ def test_local_trading_runtime_accepts_indicator_float_and_null_warmup_in_rollin
     assert rows[0]["zScoreDecimal"] is None
     assert rows[2]["rollingMeanDecimal"] == "1.5"
     assert rows[2]["zScoreDecimal"] == "1"
+
+
+def test_local_trading_runtime_state_machine_consumes_decimal_string_features() -> None:
+    result = scan_state_machine(
+        [
+            {
+                "symbol": "SPY",
+                "timestamp": "2026-08-21T00:00:00Z",
+                "timeframe": "15m",
+                "open": 100.0,
+                "high": 102.0,
+                "low": 99.0,
+                "close": 101.0,
+                "volume": 1000.0,
+                "rollingStdDevDecimal": "0.25",
+                "zScoreDecimal": "1.5",
+            }
+        ],
+        {
+            "version": "feature_state_machine.v1",
+            "partitionBy": ["symbol"],
+            "orderBy": "timestamp",
+            "evaluation": {
+                "trigger": "bar_close",
+                "transitionPolicy": "first_match",
+                "assignments": "simultaneous",
+                "nullConditionPolicy": "false",
+            },
+            "parameters": {"alpha": 0.5},
+            "machines": [
+                {
+                    "id": "smoother",
+                    "initialState": "ready",
+                    "variables": {"value": {"type": "number", "initial": None}},
+                    "transitions": [
+                        {
+                            "id": "update",
+                            "from": "ready",
+                            "to": "ready",
+                            "when": "rollingStdDevDecimal > 0",
+                            "set": {"value": "parameters.alpha * zScoreDecimal"},
+                        }
+                    ],
+                }
+            ],
+            "exports": {"value": "machine.smoother.variables.value"},
+        },
+    )
+
+    assert result.feature_rows[0]["value"] == pytest.approx(0.75)
