@@ -1,8 +1,9 @@
 # K 线 Indicator 资产库与历史数据无限滚动：前端布局及交互设计
 
-> 状态：待确认（补充设计，不实施）  
+> 状态：已确认并完成首版实现
 > 更新日期：2026-08-20  
 > 关联文档：[K 线实时 Bar 滚动与 PineScript Indicator 集成设计方案](./kline_live_bar_and_pinescript_indicator_design_plan.md)
+> 发布与回退：[K 线历史滚动、实时 Bar 与 Pine Indicator 发布手册](./kline_indicator_release_runbook.md)
 
 ## 1. 本补充设计的目标
 
@@ -84,7 +85,7 @@ Indicators button
 - Toolbar 第一行保留 symbol/timeframe；`Indicators` 收进 `More` 或独立 icon button。
 - active legend 横向滚动，不换成多行挤压图表。
 - Indicator Library 使用全屏 sheet；Import dialog 使用全屏 step flow。
-- 第一版移动端仍使用旧 SVG 图时，Indicator 入口隐藏并显示“Desktop chart only”，不能提供实际不可用的入口。
+- 主行情面板统一使用 Lightweight Charts；移动端入口按可用宽度调整布局，不再分流到旧 SVG 图。
 
 ## 4. Quick Picker 交互
 
@@ -357,7 +358,7 @@ cursor API 能直接跨越非交易时段，应在数据量变大后替代前端
 
 ### 9.5 触发与并发控制
 
-- SVG fallback：保留现有 `scrollLeft <= 80px`，由 MarketMonitorPanel 传入 callback。
+- 其他尚未迁移的 SVG 图表不纳入本功能；主行情面板统一由 Lightweight Charts logical range 触发加载。
 - Lightweight Charts：订阅 visible logical range；`barsBefore < 30` 时触发，不要求用户碰到绝对 0。
 - 只在 `initialStatus === ready && hasEarlier && earlierStatus !== loading` 时触发。
 - 同一个 requestKey 同时只允许一个 earlier request；连续 scroll event 复用 in-flight Promise。

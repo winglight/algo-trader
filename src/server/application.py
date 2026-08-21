@@ -104,6 +104,7 @@ from .notification_settings import (
     NotificationSettingsManager,
     NotificationSettingsRepository,
 )
+from src.indicator_library.service import IndicatorLibraryService
 from .screener_notifications import ScreenerNotificationBridge
 from .market_data import MarketDataCatalog, MarketDataServiceClient
 from .market_stream import MarketSubscriptionStreamManager
@@ -1544,6 +1545,10 @@ def create_app(
                 notification_settings_repository = NotificationSettingsRepository(session_factory)
                 app.state.notification_settings_repository = notification_settings_repository
                 await notification_settings_manager.configure_repository(notification_settings_repository)
+                app.state.indicator_library_service = IndicatorLibraryService(
+                    session_factory,
+                    encryption_secret=settings.jwt_secret,
+                )
                 if resources.notification_manager is None:
                     current_manager = getattr(app.state, "notifications", None)
                     max_size = getattr(current_manager, "_max_size", 200) if current_manager else 200
@@ -2121,6 +2126,7 @@ def create_app(
                 await notification_settings_manager.configure_repository(None)
                 app.state.notification_settings_repository = None
                 notification_settings_repository = None
+            app.state.indicator_library_service = None
             if resources.redis_manager is not None:
                 await resources.redis_manager.close()
             dispatcher = getattr(app.state, "notification_dispatcher", None)
@@ -2275,6 +2281,7 @@ def create_app(
     app.state.ai_model_ops_event_store = resources.ai_model_ops_event_store
     app.state.notification_repository = None
     app.state.notification_settings_repository = None
+    app.state.indicator_library_service = None
 
     service_registry = resources.service_registry or ServiceRegistry()
     if settings.managed_services:

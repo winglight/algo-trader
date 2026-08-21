@@ -94,6 +94,7 @@ class DemoModeMiddleware(BaseHTTPMiddleware):
         "/audit",
         "/config",
         "/data",
+        "/indicators",
         "/license/cloud",
         "/license/onboarding",
         "/license/unbind",

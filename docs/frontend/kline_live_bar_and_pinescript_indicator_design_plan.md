@@ -1,9 +1,12 @@
 # K 线实时 Bar 滚动与 PineScript Indicator 集成设计方案
 
-> 状态：待确认（本阶段仅设计，不实施）  
+> 状态：已确认并完成首版实现
 > 更新日期：2026-08-20  
 > 适用范围：`algo-trader/frontend` 的主行情 K 线面板  
 > 关联目标：实时价格跨周期后持续创建 bar；第一版接入 Resin；第二版增加可切换的中间层
+> 发布与回退：[K 线历史滚动、实时 Bar 与 Pine Indicator 发布手册](./kline_indicator_release_runbook.md)
+
+> 实现说明（2026-08-21）：实时 bar rollover、历史 bars 左滚加载、Indicator 资产库、Runtime Registry、Indicator Orchestrator、IndicatorRenderSpec v1 与 Lightweight Charts renderer 均已落地。当前已注册 PineTS `0.9.31` 与 Resin `0.2.2` adapter，默认切换为 PineTS；下文“第一版 Resin 直连”保留为历史设计记录。PineTS 的 AGPL-3.0-only/商业许可要求仍是生产发布门禁。
 
 ## 1. 结论与推荐方案
 
@@ -270,7 +273,7 @@ PineEnabledMarketChart.tsx
 
 - 新增 `PineEnabledMarketChart.tsx`，使用真实 Lightweight Charts。
 - 保留现有 `CandlestickChart.tsx`，继续服务 Mobile Monitor、Order Entry、Strategy Detail 等场景。
-- 通过 `VITE_PINE_INDICATORS_ENABLED` 或等价 runtime feature flag 控制新图表；关闭时回退到 SVG 图表。
+- 主行情图固定使用 Lightweight Charts；Indicator 固定经过 runtime 中间层，不再维护旧 SVG/Resin 直连的运行时分支。
 
 新图表在启用 Pine 前必须达到以下现有能力基线：
 
@@ -435,8 +438,8 @@ runtime 选择优先级：
 ```text
 indicator instance override
   > user preference
-  > deployment feature flag
-  > default runtime (resin)
+  > deployment setting (`VITE_INDICATOR_RUNTIME_ID`)
+  > default runtime (pinets)
 ```
 
 切换 runtime 只影响新一次 compile/run，不允许把 A 引擎的 compiled artifact 交给 B 引擎。
@@ -619,10 +622,10 @@ frontend/src/features/indicators/renderers/lightweight/LightweightChartsIndicato
 - 删除主行情图 `1d/1w/1M/1y` tags、`chartDuration` 状态/props 和 duration-based reducer trim。
 - 实现 timeframe + chart width 的 `resolveInitialBarLoadPlan`，自动加载 300–800 根首批 bars。
 - 实现左滚分页、并发去重、generation 防串流和 prepend 视口锚定。
-- 新增 feature-flagged `PineEnabledMarketChart`。
+- 新增并固定使用 `PineEnabledMarketChart`。
 - 实现 candle、volume、markers、price lines、resize、locale、auto-follow。
 - 对接历史边界加载与清理生命周期。
-- 保持 SVG fallback，不迁移其他消费者。
+- 主行情面板完成 Lightweight Charts 迁移；其他仍使用 SVG 的消费者不在本次范围内。
 
 门禁：
 
@@ -746,27 +749,27 @@ indicator.render.unsupported
 | Resin/adapter 很新 | API 漂移、缺陷 | 精确 pin、记录 commit、fixtures、feature flag |
 | `new Function` 与 CSP | 生产不可运行或安全面扩大 | Phase 0 门禁；Worker；失败则隔离服务，不盲目放宽全局 CSP |
 | 全量重算开销 | 高频行情 CPU 占用 | debounce、max bars、取消旧任务、Worker；第二版再增量化 |
-| LWC 迁移导致图表回归 | markers/overlay/滚动能力损失 | 仅主面板、能力基线、SVG fallback、视觉 E2E |
+| LWC 迁移导致图表回归 | markers/overlay/滚动能力损失 | 仅主面板、能力基线、视觉 E2E、应用版本回滚 |
 | Pine 与 TradingView 结果不同 | 用户误解 | compatibility report、数据/session 说明、代表性脚本逐值对照 |
 | 第二引擎许可证 | 商业发布风险 | runtime registry 不等于自动可发布；每个 adapter 有 license gate |
 
 ## 12. 发布与回退
 
-建议使用两个独立 flag：
+运行时配置：
 
 ```text
-VITE_KLINE_TICKER_BAR_ROLLOVER_ENABLED
-VITE_PINE_INDICATORS_ENABLED
+VITE_INDICATOR_RUNTIME_ID=pinets
 ```
+
+Indicator 不设置功能开关或中间层开关。`VITE_KLINE_TICKER_BAR_ROLLOVER_ENABLED` 是行情 bar 生命周期的独立安全开关，不参与解析库选择。
 
 发布顺序：
 
-1. 先启用 bar rollover，观察 provisional 创建/对账指标。
-2. 稳定后启用 Lightweight Charts 新主图，但 indicator 入口仍关闭。
-3. 再对少量本地用户开启 Pine indicator。
-4. 第二版 runtime registry 上线时，默认仍固定 `resin`，引擎切换单独灰度。
+1. 先验证 bar rollover，观察 provisional 创建/对账指标。
+2. 在预发布环境验证 Lightweight Charts、Indicator UI 和 RenderSpec 渲染链路。
+3. 默认 runtime 为 `pinets`；许可证门禁未通过或兼容性异常时，通过 `VITE_INDICATOR_RUNTIME_ID=resin` 回退。
 
-回退时关闭 Pine flag 恢复 SVG 图；关闭 rollover flag 恢复仅服务端 bar，但会重新出现无法持续创建 provisional bars 的旧行为。任何回退均不修改后端行情数据和订单状态。
+解析库异常时把 runtime 设置切回 `resin`；Resin 本身异常时回滚应用版本。关闭 rollover flag 可恢复仅服务端 bar，但会重新出现无法持续创建 provisional bars 的旧行为。任何回退均不修改后端行情数据和订单状态。
 
 ## 13. 确认项
 

@@ -5370,6 +5370,30 @@ class MarketDataService:
         environment = str(manifest.get("environment") or "").strip().upper()
         return adapter_id == "sim" or environment == "SIMULATED"
 
+    async def _active_broker_adapter_id(self, *, refresh: bool = False) -> str | None:
+        """Return the active Broker Runner adapter, retaining the last known identity."""
+
+        manifest = self._broker_manifest_cache
+        if refresh or manifest is None:
+            client = self._ib_client
+            if client is None:
+                try:
+                    client = await self._ensure_ib_client()
+                except Exception:
+                    client = None
+            getter = getattr(client, "get_manifest", None)
+            if callable(getter):
+                try:
+                    refreshed_manifest = await getter()
+                except Exception:
+                    refreshed_manifest = None
+                if isinstance(refreshed_manifest, Mapping):
+                    manifest = refreshed_manifest
+                    self._broker_manifest_cache = refreshed_manifest
+        if not isinstance(manifest, Mapping):
+            return None
+        return _normalise_string(manifest.get("adapter_id"))
+
     async def _prepare_adapter_qualified_contract(
         self,
         config: MarketDataSubscription,
@@ -9331,6 +9355,25 @@ class MarketDataService:
         details: Mapping[str, Any] | None = None,
         reconnect_client: bool,
     ) -> bool:
+        # Recovery paths are shared by every Broker Runner adapter.  A stale
+        # stream or qualification failure on CCXT/Alpaca/Sim must never be
+        # escalated to the unrelated IB Gateway.  Refresh the manifest here so
+        # an adapter switch cannot be hidden by the local manifest cache.
+        active_adapter_id = await self._active_broker_adapter_id(refresh=True)
+        if active_adapter_id and active_adapter_id.lower() != "ibkr_paper":
+            payload: dict[str, Any] = {
+                "event": "ib.healthcheck.restart.skipped_non_ib_adapter",
+                "reason": reason,
+                "active_adapter_id": active_adapter_id,
+            }
+            if details:
+                payload["details"] = dict(details)
+            LOGGER.warning(
+                "ib.healthcheck.restart_skipped_non_ib_adapter",
+                extra=payload,
+            )
+            return False
+
         async with self._ib_restart_lock:
             recovery_state = await self._load_recent_service_restart_attempt()
             last_requested_at = recovery_state.last_ib_restart_requested_at
