@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 from ati_shared_sdk.common.llm_types import LlmRunResult
 
-from .runtime_drift import classify_runtime_drift
+from .runtime_drift import classify_runtime_drift, requires_immediate_pause
 from .runtime_evaluation_repository import StrategySpecRuntimeEvaluationRepository
 from .runtime_evaluation_schemas import (
     StrategySpecRuntimeBaselineRequest,
@@ -2244,12 +2244,13 @@ class StrategySpecRuntimeEvaluationService:
             details=dict(drift.get("details") or {}),
         )
 
-    def _recommend(self, perf: dict[str, Any], *, drift_type: str, min_trades: int) -> str:
+    @staticmethod
+    def _recommend(perf: dict[str, Any], *, drift_type: str, min_trades: int) -> str:
+        if requires_immediate_pause(drift_type):
+            return "pause"
         trade_count = int(perf.get("tradeCount") or 0)
         if trade_count < min_trades:
             return "observe"
-        if drift_type in {"execution_drift", "data_drift", "logic_drift"}:
-            return "pause"
         if drift_type in {"signal_drift", "market_drift"}:
             return "optimize"
         net_pnl = float(perf.get("netPnl") or 0)
