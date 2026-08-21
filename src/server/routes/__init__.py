@@ -18,6 +18,7 @@ from . import (
     data,
     docs,
     health,
+    indicators,
     market,
     news,
     notifications,
@@ -42,6 +43,7 @@ def include_routes(app: FastAPI) -> None:
     """Attach all routers to the application instance."""
 
     app.include_router(health.router)
+    app.include_router(indicators.router)
     app.include_router(system.router)
     app.include_router(auth.public_router)
     app.include_router(auth.router)

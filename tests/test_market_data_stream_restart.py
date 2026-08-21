@@ -2596,6 +2596,37 @@ async def test_broker_runner_restart_cooldown_escalates_to_ordered_ib_recovery(
 
 
 @pytest.mark.asyncio
+async def test_broker_runner_cooldown_does_not_restart_ib_for_active_ccxt_adapter(
+    monkeypatch,
+) -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            broker_runner_restart_enabled=True,
+            broker_runner_restart_url="http://watchdog/broker-runner/restart",
+        )
+    )
+    service._last_broker_runner_restart_at = monotonic()
+    service._broker_manifest_cache = {"adapter_id": "ibkr_paper"}
+
+    class _CCXTBrokerClient:
+        async def get_manifest(self):
+            return {"adapter_id": "ccxt_crypto", "environment": "PAPER"}
+
+    service._ib_client = _CCXTBrokerClient()
+    ib_restart = AsyncMock(return_value=True)
+    monkeypatch.setattr(service, "_restart_ib_gateway_locked", ib_restart)
+
+    recovered = await service._request_broker_runner_restart(
+        reason="contract_qualification_unavailable",
+        details={"subscription_id": "BTC-USDT|bar_5m", "stream": "bars"},
+    )
+
+    assert recovered is False
+    assert service._broker_manifest_cache["adapter_id"] == "ccxt_crypto"
+    ib_restart.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_ordered_recovery_forces_broker_runner_restart_past_local_cooldown(
     monkeypatch,
 ) -> None:
