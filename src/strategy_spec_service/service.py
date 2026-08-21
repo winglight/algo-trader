@@ -44,6 +44,7 @@ from ati_shared_sdk.common.workflow_runtime import (
     StrategyStudioWorkflowOutputContract,
 )
 from ati_shared_sdk.common.schemas import (
+    ExitEngineSpec,
     OrderIntent,
     StrategyPackageBundle,
     StrategyPackageManifest,
@@ -56,6 +57,7 @@ from ati_shared_sdk.common.schemas import (
     compute_strategy_spec_hash,
 )
 from ati_shared_sdk.common.risk_ee_spec import (
+    require_executable_exit_engine_spec,
     resolve_ee_rule_semantic,
     validate_strategy_spec_risk_ee,
 )
@@ -8632,6 +8634,12 @@ class StrategySpecService:
                     mode="json",
                 ),
             )
+        if spec.exit_engine_spec is None:
+            raise ValueError("Local strategy activation requires exitEngineSpec.")
+        require_executable_exit_engine_spec(
+            spec.exit_engine_spec,
+            context="Local strategy activation",
+        )
         return StrategySpecRiskEESpecPayload(
             riskManagementSpec=spec.risk_management_spec.model_dump(by_alias=True, exclude_none=True, mode="json"),
             exitEngineSpec=(
@@ -8675,14 +8683,28 @@ class StrategySpecService:
         overlay: StrategySpecRiskEESpecPayload | None,
     ) -> StrategySpecRiskEESpecPayload:
         if overlay is None:
-            return StrategySpecService._ensure_symbol_position_limit(base)
+            resolved = StrategySpecService._ensure_symbol_position_limit(base)
+            if not isinstance(resolved.exit_engine_spec, Mapping):
+                raise ValueError("Local strategy activation requires exitEngineSpec.")
+            require_executable_exit_engine_spec(
+                ExitEngineSpec.model_validate(resolved.exit_engine_spec),
+                context="Local strategy activation",
+            )
+            return resolved
         merged = StrategySpecRiskEESpecPayload(
             riskManagementSpec=overlay.risk_management_spec or base.risk_management_spec,
             exitEngineSpec=overlay.exit_engine_spec if overlay.exit_engine_spec is not None else base.exit_engine_spec,
             orderSpec=overlay.order_spec or base.order_spec,
             simulationSpec=overlay.simulation_spec or base.simulation_spec,
         )
-        return StrategySpecService._ensure_symbol_position_limit(merged)
+        resolved = StrategySpecService._ensure_symbol_position_limit(merged)
+        if not isinstance(resolved.exit_engine_spec, Mapping):
+            raise ValueError("Local strategy activation requires exitEngineSpec.")
+        require_executable_exit_engine_spec(
+            ExitEngineSpec.model_validate(resolved.exit_engine_spec),
+            context="Local strategy activation",
+        )
+        return resolved
 
     @staticmethod
     def _ensure_symbol_position_limit(

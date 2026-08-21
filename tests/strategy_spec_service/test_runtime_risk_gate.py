@@ -268,7 +268,18 @@ def _bundle_with_exit_engine() -> StrategyPackageBundle:
                 "strategyEESpec": {
                     "scope": "strategy_position",
                     "runtime": {"timeframe": "2s"},
-                    "layers": {"risk": [], "profit": []},
+                    "layers": {
+                        "risk": [
+                            {
+                                "ruleId": "hard_stop.fixed_points",
+                                "layer": "risk",
+                                "type": "hardStop",
+                                "enabled": True,
+                                "params": {"mode": "fixed_points", "unit": "points", "value": 4},
+                            }
+                        ],
+                        "profit": [],
+                    },
                 },
                 "fallbackPolicy": {},
             },
@@ -382,12 +393,42 @@ def test_runtime_rule_summary_revalidates_declared_legacy_exit_engine() -> None:
         }
     )
 
-    payload = StrategySpecService._runtime_rule_payload_from_spec(spec)
-    normalized = StrategySpecService._spec_with_runtime_rule_payload(spec, payload)
+    with pytest.raises(ValueError, match="requires an enabled strategyEESpec"):
+        StrategySpecService._runtime_rule_payload_from_spec(spec)
 
-    assert normalized.exit_engine_spec is not None
-    assert normalized.exit_engine_spec.strategy_ee_spec is None
-    assert compute_strategy_spec_hash(normalized)
+
+def test_local_strategy_v3_activation_rejects_empty_exit_lifecycle() -> None:
+    spec = StrategySpecDocument.model_validate(
+        {
+            "metadata": {"workflowId": "wf-v3-no-ee", "name": "Missing exit ownership"},
+            "dataSubscriptionSpec": {
+                "subscriptions": [
+                    {
+                        "subscriptionId": "bars:MNQ:5m",
+                        "stream": "bars",
+                        "symbol": "MNQ",
+                        "timeframe": "5m",
+                    }
+                ]
+            },
+            "specLayeringMode": "strategy_v3",
+            "strategyV3Projection": {
+                "riskOverlay": {"schemaVersion": "strategy-risk-overlay.v3", "rules": []},
+                "exitLifecycle": {"schemaVersion": "strategy-exit-lifecycle.v3", "rules": []},
+                "executionPreference": {
+                    "schemaVersion": "strategy-execution-preference.v3",
+                    "preferences": [],
+                },
+                "validationRequirements": {
+                    "schemaVersion": "strategy-validation-requirements.v3",
+                    "requirements": [],
+                },
+            },
+        }
+    )
+
+    with pytest.raises(ValueError, match="requires at least one enabled executable EE rule"):
+        StrategySpecService._runtime_rule_payload_from_spec(spec)
 
 
 def test_runtime_rule_payload_compiles_strategy_v3_projection_for_local_runner() -> None:
