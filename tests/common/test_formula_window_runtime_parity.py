@@ -5,6 +5,7 @@ import asyncio
 import pytest
 
 from ati_shared_sdk.common.workflow_runtime.workflow_engine import StrategyStudioWorkflowEngine
+from ati_shared_sdk.common.strategy_semantics.multi_asset import compute_rolling_statistics
 
 
 def test_local_trading_runtime_uses_shared_rolling_formula_and_indicator_semantics() -> None:
@@ -47,3 +48,20 @@ def test_local_trading_runtime_uses_shared_rolling_formula_and_indicator_semanti
     assert latest["sum5"] == pytest.approx(535.0)
     assert latest["mean5"] == pytest.approx(107.0)
     assert latest["std5"] == pytest.approx(2.0**0.5)
+
+
+def test_local_trading_runtime_accepts_indicator_float_and_null_warmup_in_rolling_statistics() -> None:
+    rows = compute_rolling_statistics(
+        [{"ratio": None}, {"ratio": 1.0}, {"ratio": 2.0}, {"ratio": 3.0}],
+        config={
+            "version": "feature_rolling_statistics.v1",
+            "valueField": "ratio",
+            "window": 3,
+            "minimumPeriods": 2,
+        },
+    )
+
+    assert rows[0]["rollingWindowCount"] == 0
+    assert rows[0]["zScoreDecimal"] is None
+    assert rows[2]["rollingMeanDecimal"] == "1.5"
+    assert rows[2]["zScoreDecimal"] == "1"
