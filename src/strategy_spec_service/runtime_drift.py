@@ -7,6 +7,13 @@ from typing import Any, Mapping
 from .runtime_evaluation_schemas import StrategySpecRuntimeDriftThresholds
 
 
+IMMEDIATE_PAUSE_DRIFT_TYPES = frozenset({"execution_drift", "data_drift", "logic_drift"})
+
+
+def requires_immediate_pause(drift_type: str) -> bool:
+    return drift_type in IMMEDIATE_PAUSE_DRIFT_TYPES
+
+
 def _number(value: Any) -> float | None:
     if value is None or value == "":
         return None
@@ -54,17 +61,49 @@ def classify_runtime_drift(
     min_trades: int,
 ) -> dict[str, Any]:
     trade_count = int(_number(_metric(paper, "tradeCount", "trade_count")) or 0)
-    if trade_count <= 0:
-        return {
-            "driftType": "insufficient_data",
-            "summary": "No filled trades are available for this deployment in the selected period.",
-            "details": {"tradeCount": trade_count, "baselineConfigured": baseline is not None},
-        }
     if baseline is None:
         return {
             "driftType": "baseline_missing",
             "summary": "No backtest baseline is configured for this deployment.",
             "details": {"tradeCount": trade_count, "baselineConfigured": False},
+        }
+    paper_spec_hash = _string(paper, "specHash")
+    baseline_spec_hash = _string(baseline, "specHash")
+    if paper_spec_hash and baseline_spec_hash and paper_spec_hash != baseline_spec_hash:
+        return {
+            "driftType": "logic_drift",
+            "summary": "Runtime SPEC hash differs from the frozen baseline hash.",
+            "details": {
+                "tradeCount": trade_count,
+                "baselineConfigured": True,
+                "immediatePause": True,
+                "reasonCode": "SPEC_HASH_MISMATCH",
+                "evidence": ["specHash mismatch"],
+            },
+        }
+    execution_mode = (_string(paper, "executionMode", "accountMode", "mode") or "").lower()
+    if _metric(baseline, "paperOnly") is True and execution_mode in {
+        "live",
+        "real",
+        "production",
+    }:
+        return {
+            "driftType": "logic_drift",
+            "summary": "A paper-only Strategy Audit cohort is running in a live execution mode.",
+            "details": {
+                "tradeCount": trade_count,
+                "baselineConfigured": True,
+                "immediatePause": True,
+                "reasonCode": "PAPER_MODE_MISMATCH",
+                "executionMode": execution_mode,
+                "evidence": ["paper-only cohort imported into live execution mode"],
+            },
+        }
+    if trade_count <= 0:
+        return {
+            "driftType": "insufficient_data",
+            "summary": "No filled trades are available for this deployment in the selected period.",
+            "details": {"tradeCount": trade_count, "baselineConfigured": True},
         }
     if trade_count < min_trades:
         return {
@@ -119,10 +158,6 @@ def classify_runtime_drift(
             evidence.append(f"slippageDeviation={slippage_deviation:.4f}")
         if latency_deviation is not None:
             evidence.append(f"latencyDeviation={latency_deviation:.4f}")
-    elif _string(paper, "specHash") and _string(baseline, "specHash") and _string(paper, "specHash") != _string(baseline, "specHash"):
-        drift_type = "logic_drift"
-        summary = "Runtime SPEC hash differs from the configured baseline hash."
-        evidence.append("specHash mismatch")
     elif trade_count_deviation is not None and trade_count_deviation > thresholds.trade_count_deviation_warning:
         drift_type = "signal_drift"
         summary = "Signal or trade frequency deviated from the backtest baseline."
