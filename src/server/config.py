@@ -33,6 +33,7 @@ _CLOUD_ONLY_MANAGED_SERVICE_NAMES = {
     "cloud-frontend-studio",
     "cloud-strategy-studio",
     "cloud-strategy-studio-service",
+    "studio-market-data",
     "studio",
     "strategy-studio",
     "strategy-studio-service",
@@ -45,7 +46,11 @@ def _normalize_managed_service_name(name: str | None) -> str:
 
 def _is_local_managed_service_name(name: str | None) -> bool:
     normalized = _normalize_managed_service_name(name)
-    return bool(normalized) and normalized not in _CLOUD_ONLY_MANAGED_SERVICE_NAMES
+    return (
+        bool(normalized)
+        and not normalized.startswith("cloud-")
+        and normalized not in _CLOUD_ONLY_MANAGED_SERVICE_NAMES
+    )
 
 
 @dataclass(slots=True, frozen=True)
