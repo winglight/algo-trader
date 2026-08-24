@@ -5431,13 +5431,41 @@ class RiskService:
         if not spec_records:
             self._spec_position_cache.pop(key, None)
             return
+        position_signature = self._spec_position_signature(position)
+        previous = self._spec_position_cache.get(key)
         identities, opened_at = await self._load_open_position_strategy_identity_snapshot(position)
+        # Orders can briefly return an empty page while it reconciles with the
+        # broker.  Do not erase an already-confirmed SPEC owner for the same
+        # position lifecycle: doing so temporarily disables that deployment's
+        # EE and makes SL/TP disappear until the next attribution refresh.
+        # A changed position signature is a lifecycle boundary and must not
+        # inherit the previous position's owner.
+        if (
+            not identities
+            and previous is not None
+            and previous.identities
+            and previous.position_signature == position_signature
+        ):
+            identities = set(previous.identities)
+            opened_at = previous.opened_at
+            LOGGER.warning(
+                "Retaining confirmed SPEC position attribution after empty Orders snapshot",
+                extra={
+                    "event": "risk.spec_position.attribution_retained",
+                    "symbol": normalized_symbol,
+                    "account": self._normalize_account(position.account),
+                    "identities": sorted(identities),
+                },
+            )
+            attribution_source = "orders:retained"
+        else:
+            attribution_source = "orders"
         self._spec_position_cache[key] = _SpecPositionManagementCacheEntry(
             identities=tuple(sorted(identities)),
             refreshed_at=datetime.now(timezone.utc),
-            source="orders",
+            source=attribution_source,
             opened_at=opened_at,
-            position_signature=self._spec_position_signature(position),
+            position_signature=position_signature,
         )
 
     async def _ensure_spec_position_management_for_context(
@@ -5591,7 +5619,9 @@ class RiskService:
         needed = abs(float(remaining))
         expected_side = side.strip().upper()
         close_side = "SELL" if expected_side == "BUY" else "BUY"
-        identities: set[str] = set()
+        # The first still-open order owns the whole broker position lifecycle.
+        # Later same-side fills are add-ons; they must not switch EE ownership.
+        first_open_identities: set[str] = set()
         collected = 0.0
         opened_at: datetime | None = None
         ordered_items = sorted(
@@ -5627,7 +5657,9 @@ class RiskService:
                 used = min(needed, quantity)
                 if used <= self._exit_position_epsilon:
                     continue
-                identities.update(self._order_strategy_identity_candidates(item))
+                first_open_identities = set(
+                    self._order_strategy_identity_candidates(item)
+                )
                 collected += used
                 needed -= used
                 item_opened_at = self._parse_datetime_value(
@@ -5637,14 +5669,14 @@ class RiskService:
                     or self._order_mapping_value(item, "created_at", "createdAt")
                 )
                 if isinstance(item_opened_at, datetime) and (
-                    opened_at is None or item_opened_at > opened_at
+                    opened_at is None or item_opened_at < opened_at
                 ):
                     opened_at = item_opened_at
                 if needed <= self._exit_position_epsilon:
                     break
             elif item_side == close_side and effect in {"CLOSE", "REDUCE"}:
                 needed += quantity
-        return identities, collected, opened_at
+        return first_open_identities, collected, opened_at
 
     def _collect_open_position_strategy_identities(
         self,
@@ -6505,6 +6537,12 @@ class RiskService:
             )
             return record, None, decision_trace_id
         await self._restore_spec_ee_state(record=record, context=context)
+        virtual_take_profit_breach = await self._virtual_futures_take_profit_breach_decision(
+            record=record,
+            context=context,
+        )
+        if virtual_take_profit_breach is not None:
+            return record, virtual_take_profit_breach, decision_trace_id
         market_high = context.market_high
         market_low = context.market_low
         if (
@@ -6652,6 +6690,65 @@ class RiskService:
         if deployment_id is None:
             return None
         return f"spec-deployment:{deployment_id}"
+
+    async def _virtual_futures_take_profit_breach_decision(
+        self,
+        *,
+        record: Any,
+        context: PositionRiskContext,
+    ) -> Mapping[str, Any] | None:
+        """Turn a crossed virtual futures TP into an executable full exit."""
+
+        if self._spec_ee_state_store is None or self._state_store is None:
+            return None
+        position_state = await self._state_store.get_position(
+            context.symbol,
+            local_symbol=context.local_symbol,
+            contract_id=context.contract_id,
+        )
+        if not self._is_futures_position(position_state):
+            return None
+        side = "long" if context.quantity > 0 else "short"
+        ee_context = self._spec_ee_state_store.get_or_create(
+            record=record,
+            symbol=context.symbol,
+            quantity=context.quantity,
+            avg_cost=context.avg_cost,
+            side=side,
+            position_opened_at=context.position_opened_at,
+            local_symbol=context.local_symbol,
+            contract_id=context.contract_id,
+        )
+        target_price = self._to_float(ee_context.risk.current_take_profit_price)
+        market_price = self._to_float(context.market_price)
+        if target_price is None or market_price is None:
+            return None
+        crossed = (
+            market_price >= target_price
+            if context.quantity > 0
+            else market_price <= target_price
+        )
+        if not crossed:
+            return None
+        return {
+            "action": {
+                "type": "EXIT_POSITION",
+                "reason": "virtual_futures_take_profit_crossed",
+                "targetPrice": target_price,
+                "quantity": abs(float(context.quantity)),
+            },
+            "source": {
+                "layer": "profit",
+                "ruleId": "virtual_futures_take_profit",
+                "priority": 100,
+            },
+            "explanation": {
+                "marketPrice": market_price,
+                "entryPrice": context.avg_cost,
+                "takeProfitThresholdPrice": target_price,
+                "takeProfitRole": "virtual_market_trigger",
+            },
+        }
 
     def _protective_stop_key(
         self,
