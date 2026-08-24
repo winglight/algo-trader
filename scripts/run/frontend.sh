@@ -53,7 +53,12 @@ run_install() {
     echo "frontend/package.json not found under ${frontend_dir}" >&2
     exit 1
   fi
-  if [ -x "${frontend_dir}/node_modules/.bin/vite" ] && [ -x "${frontend_dir}/node_modules/.bin/tsc" ]; then
+  # The Docker setup keeps node_modules in a named volume.  Checking only a
+  # couple of binaries lets that volume become stale when package.json gains a
+  # dependency, so verify every declared top-level dependency before reusing it.
+  if [ -x "${frontend_dir}/node_modules/.bin/vite" ] \
+    && [ -x "${frontend_dir}/node_modules/.bin/tsc" ] \
+    && npm --prefix "$frontend_dir" ls --depth=0 >/dev/null 2>&1; then
     return
   fi
 
