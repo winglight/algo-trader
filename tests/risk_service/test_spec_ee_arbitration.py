@@ -1594,7 +1594,7 @@ async def test_spec_position_attribution_keeps_confirmed_owner_during_transient_
 
 
 @pytest.mark.asyncio
-async def test_spec_position_attribution_does_not_reuse_owner_after_position_signature_changes() -> None:
+async def test_spec_position_attribution_retains_first_owner_after_same_side_add_on() -> None:
     orders = _OrdersClient([])
     service = RiskService(
         RiskServiceSettings(),
@@ -1625,8 +1625,32 @@ async def test_spec_position_attribution_does_not_reuse_owner_after_position_sig
     await service.refresh_spec_position_management(changed)
 
     cache_entry = service._spec_position_cache[("MNQ", "DU123")]
-    assert cache_entry.identities == ()
+    assert cache_entry.identities == ("spec-deployment:8",)
     assert cache_entry.position_signature == service._spec_position_signature(changed)
+
+
+def test_active_atr_timeframe_uses_strategy_ee_without_legacy_exit_rule() -> None:
+    service = RiskService(
+        RiskServiceSettings(),
+        spec_runtime_registry=_trailing_registry(),
+    )
+
+    assert service.engine.list_rules() == ()
+    assert service.active_atr_timeframe_for_symbol("MNQ") == "5m"
+
+
+@pytest.mark.asyncio
+async def test_flat_account_position_clears_first_owner_attribution() -> None:
+    service = RiskService(RiskServiceSettings())
+    service._spec_position_cache[("MNQ", "DU123")] = _SpecPositionManagementCacheEntry(
+        identities=("spec-deployment:6",),
+        refreshed_at=datetime.now(timezone.utc),
+        source="orders",
+    )
+
+    await service.clear_spec_ee_state_for_flat_symbols(("MNQ",))
+
+    assert ("MNQ", "DU123") not in service._spec_position_cache
 
 
 @pytest.mark.asyncio

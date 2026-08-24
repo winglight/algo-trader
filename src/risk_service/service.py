@@ -815,16 +815,33 @@ class RiskService:
             and rule.matches(symbol)
             and self._rule_atr_timeframe(rule) is not None
         ]
-        if not candidates:
+        if candidates:
+            candidates.sort(
+                key=lambda rule: (
+                    1 if (rule.rule_type or "").strip().lower() == "strategy_exit" else 0,
+                    rule.db_id or 0,
+                ),
+                reverse=True,
+            )
+            return self._rule_atr_timeframe(candidates[0])
+        # The live-price subscriber asks this method for ATR before entering
+        # the SPEC evaluator.  A deployment-owned Strategy EE therefore must
+        # participate even when there is no legacy ``strategy_exit`` rule.
+        registry = self._spec_runtime_registry
+        records = registry.records_for_symbol(symbol) if registry is not None else tuple()
+        spec_candidates = [
+            (record, self._spec_ee_atr_timeframe(record))
+            for record in records
+        ]
+        spec_candidates = [item for item in spec_candidates if item[1] is not None]
+        if not spec_candidates:
             return None
-        candidates.sort(
-            key=lambda rule: (
-                1 if (rule.rule_type or "").strip().lower() == "strategy_exit" else 0,
-                rule.db_id or 0,
-            ),
+        spec_candidates.sort(
+            key=lambda item: self._parse_datetime_value(getattr(item[0], "activated_at", None))
+            or datetime.min.replace(tzinfo=timezone.utc),
             reverse=True,
         )
-        return self._rule_atr_timeframe(candidates[0])
+        return spec_candidates[0][1]
 
     def _atr_history_window(self, target_timeframe: str) -> timedelta:
         seconds = self._interval_seconds(target_timeframe)
@@ -5438,13 +5455,16 @@ class RiskService:
         # broker.  Do not erase an already-confirmed SPEC owner for the same
         # position lifecycle: doing so temporarily disables that deployment's
         # EE and makes SL/TP disappear until the next attribution refresh.
-        # A changed position signature is a lifecycle boundary and must not
-        # inherit the previous position's owner.
+        # Same-side add-ons change quantity and average cost but retain the
+        # first opening order's owner for the whole net position lifecycle.
         if (
             not identities
             and previous is not None
             and previous.identities
-            and previous.position_signature == position_signature
+            and self._same_spec_position_lifecycle(
+                previous.position_signature,
+                position_signature,
+            )
         ):
             identities = set(previous.identities)
             opened_at = previous.opened_at
@@ -5619,7 +5639,7 @@ class RiskService:
         needed = abs(float(remaining))
         expected_side = side.strip().upper()
         close_side = "SELL" if expected_side == "BUY" else "BUY"
-        # The first still-open order owns the whole broker position lifecycle.
+        # The first still-open order owns the whole Account position lifecycle.
         # Later same-side fills are add-ons; they must not switch EE ownership.
         first_open_identities: set[str] = set()
         collected = 0.0
@@ -5837,6 +5857,19 @@ class RiskService:
             round(float(position.avg_cost or 0.0), 9),
             local_symbol,
             contract_id,
+        )
+
+    @staticmethod
+    def _same_spec_position_lifecycle(
+        previous: tuple[str, float, float, str | None, int | None],
+        current: tuple[str, float, float, str | None, int | None],
+    ) -> bool:
+        """Treat same-side size/average changes as one position lifecycle."""
+
+        return (
+            previous[0] == current[0]
+            and previous[3] == current[3]
+            and previous[4] == current[4]
         )
 
     @staticmethod
@@ -6477,8 +6510,19 @@ class RiskService:
     async def clear_spec_ee_state_for_flat_symbols(self, symbols: Iterable[str]) -> None:
         """Clear durable EE state only after the position subscription reports flat."""
 
-        for symbol in symbols:
+        normalized_symbols = {
+            self._normalize_symbol(symbol)
+            for symbol in symbols
+            if self._normalize_symbol(symbol)
+        }
+        for symbol in normalized_symbols:
             await self._clear_spec_ee_state_for_symbol(symbol)
+        if normalized_symbols:
+            self._spec_position_cache = {
+                key: value
+                for key, value in self._spec_position_cache.items()
+                if key[0] not in normalized_symbols
+            }
 
     async def _clear_spec_ee_state_for_symbol(self, symbol: str) -> None:
         normalized_symbol = self._normalize_symbol(symbol)
@@ -6510,6 +6554,14 @@ class RiskService:
         record = self._resolve_spec_exit_record_for_position(context)
         if record is None:
             return None, None, None
+        # Resolve ATR from the owning deployment after order attribution.  It
+        # is the authoritative value for multi-deployment symbols and also
+        # covers direct/API evaluations whose caller did not prefill ATR.
+        atr_timeframe = self._spec_ee_atr_timeframe(record)
+        if atr_timeframe is not None and self._state_store is not None:
+            spec_atr = await self._state_store.get_atr(context.symbol, atr_timeframe)
+            if spec_atr is not None:
+                context.atr_value = spec_atr
         side = "long" if context.quantity > 0 else "short"
         decision_trace_id = f"spec-ee:{record.strategy_id}:{uuid4().hex[:12]}"
         opened_at = self._spec_position_opened_at(context)

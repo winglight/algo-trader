@@ -1302,6 +1302,88 @@ def test_exit_v2_new_opened_at_replaces_same_price_position_state() -> None:
     assert current.position.entry_time == second_opened_at
 
 
+def test_exit_v2_same_side_add_on_rebases_protection_to_account_average_cost() -> None:
+    record = _record(
+        {
+            "schemaVersion": "ee.v2",
+            "eeSpecId": "ee.add-on-average-cost",
+            "enabled": True,
+            "strategyEESpec": {
+                "scope": "strategy_position",
+                "layers": {
+                    "risk": [
+                        {
+                            "ruleId": "hard_stop.atr_multiple",
+                            "layer": "risk",
+                            "type": "hardStop",
+                            "enabled": True,
+                            "params": {
+                                "mode": "atr_multiple",
+                                "unit": "atr",
+                                "value": 1.5,
+                            },
+                        }
+                    ],
+                    "profit": [
+                        {
+                            "ruleId": "trailing_stop.atr",
+                            "layer": "profit",
+                            "type": "trailingStop",
+                            "enabled": True,
+                            "params": {"activateAtRR": 1, "atrMultiple": 1},
+                        }
+                    ],
+                },
+            },
+        }
+    )
+    state_store = SpecEEStateStore()
+    opened_at = "2026-08-24T03:20:00+00:00"
+
+    evaluate_exit_v2(
+        record=record,
+        symbol="MNQ",
+        quantity=-3,
+        avg_cost=29244.50,
+        market_price=29162.25,
+        atr=19.5,
+        side="short",
+        state_store=state_store,
+        position_opened_at=opened_at,
+        local_symbol="MNQU6",
+        contract_id=793356225,
+    )
+    decision = evaluate_exit_v2(
+        record=record,
+        symbol="MNQ",
+        quantity=-4,
+        avg_cost=29221.82,
+        market_price=29154.25,
+        atr=19.5,
+        side="short",
+        state_store=state_store,
+        position_opened_at=opened_at,
+        local_symbol="MNQU6",
+        contract_id=793356225,
+    )
+    current = state_store.get_or_create(
+        record=record,
+        symbol="MNQ",
+        quantity=-4,
+        avg_cost=29221.82,
+        side="short",
+        position_opened_at=opened_at,
+        local_symbol="MNQU6",
+        contract_id=793356225,
+    )
+
+    assert current.position.quantity == 4
+    assert current.position.entry_price == 29221.82
+    assert current.risk.initial_risk_points == 29.25
+    assert decision["source"]["ruleId"] == "trailing_stop.atr"
+    assert decision["action"]["targetPrice"] == 29173.75
+
+
 def test_exit_v2_partial_take_profit_explains_ladder_level() -> None:
     spec = ExitEngineSpec.model_validate(
         {

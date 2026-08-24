@@ -233,6 +233,82 @@ class SpecEEStateStore:
         )
 
     @staticmethod
+    def _same_lifecycle(
+        existing: EEContext,
+        *,
+        quantity: float,
+        side: str,
+        position_opened_at: str | datetime | None = None,
+    ) -> bool:
+        """Return whether an Account snapshot belongs to the same net position.
+
+        Same-side fills change quantity and average cost without starting a
+        new position lifecycle.  A known opening timestamp remains the
+        lifecycle boundary so a later same-side position cannot inherit state
+        after the account was flat.
+        """
+
+        if existing.position.side != side:
+            return False
+        entry_time = _normalize_position_opened_at(position_opened_at)
+        if entry_time is not None:
+            return _normalize_position_opened_at(existing.position.entry_time) == entry_time
+        # Without an opening timestamp, a size change is the only positive
+        # evidence of an add/reduce event in the same net position.  A pure
+        # cost change at unchanged size may be a close/reopen and resets state.
+        return abs(existing.position.quantity - abs(float(quantity))) > 1e-9
+
+    @classmethod
+    def _rebase_context(
+        cls,
+        existing: EEContext,
+        *,
+        symbol: str,
+        quantity: float,
+        avg_cost: float,
+        side: str,
+        position_opened_at: str | datetime | None = None,
+    ) -> EEContext:
+        """Rebase EE risk levels to the Account service's current average cost."""
+
+        entry_time = (
+            _normalize_position_opened_at(position_opened_at)
+            or _normalize_position_opened_at(existing.position.entry_time)
+        )
+        context = cls._build_context(
+            symbol=symbol,
+            quantity=quantity,
+            avg_cost=avg_cost,
+            side=side,
+            position_opened_at=entry_time,
+        )
+        context.state = "ACTIVE" if existing.state not in {"ERROR", "FROZEN"} else existing.state
+        context.position.current_price = existing.position.current_price
+        context.state_metrics.holding_bars = existing.state_metrics.holding_bars
+        context.state_metrics.holding_seconds = existing.state_metrics.holding_seconds
+        context.state_metrics.high_watermark = existing.state_metrics.high_watermark
+        context.state_metrics.low_watermark = existing.state_metrics.low_watermark
+        high = existing.state_metrics.high_watermark
+        low = existing.state_metrics.low_watermark
+        if side == "long":
+            context.state_metrics.mfe_points = (
+                max(float(high) - float(avg_cost), 0.0) if high is not None else 0.0
+            )
+            context.state_metrics.mae_points = (
+                max(float(avg_cost) - float(low), 0.0) if low is not None else 0.0
+            )
+        else:
+            context.state_metrics.mfe_points = (
+                max(float(avg_cost) - float(low), 0.0) if low is not None else 0.0
+            )
+            context.state_metrics.mae_points = (
+                max(float(high) - float(avg_cost), 0.0) if high is not None else 0.0
+            )
+        # Cost-basis-dependent risk levels are intentionally cleared.  The
+        # next EE evaluation recomputes them from Account's average cost.
+        return context
+
+    @staticmethod
     def _build_context(
         *,
         symbol: str,
@@ -312,6 +388,22 @@ class SpecEEStateStore:
             position_opened_at=position_opened_at,
         ):
             return existing
+        if existing is not None and self._same_lifecycle(
+            existing,
+            quantity=quantity,
+            side=position_side,
+            position_opened_at=position_opened_at,
+        ):
+            context = self._rebase_context(
+                existing,
+                symbol=symbol,
+                quantity=quantity,
+                avg_cost=avg_cost,
+                side=position_side,
+                position_opened_at=position_opened_at,
+            )
+            self._states[key] = context
+            return context
         context = self._build_context(
             symbol=symbol,
             quantity=quantity,
@@ -342,10 +434,16 @@ class SpecEEStateStore:
         except Exception:
             return False
         position_side = self._position_side(quantity, side)
-        if not self._same_position(
+        same_position = self._same_position(
             context,
             quantity=quantity,
             avg_cost=avg_cost,
+            side=position_side,
+            position_opened_at=position_opened_at,
+        )
+        if not same_position and not self._same_lifecycle(
+            context,
+            quantity=quantity,
             side=position_side,
             position_opened_at=position_opened_at,
         ):
@@ -356,6 +454,15 @@ class SpecEEStateStore:
             local_symbol=local_symbol,
             contract_id=contract_id,
         )
+        if not same_position:
+            context = self._rebase_context(
+                context,
+                symbol=symbol,
+                quantity=quantity,
+                avg_cost=avg_cost,
+                side=position_side,
+                position_opened_at=position_opened_at,
+            )
         self._states[key] = context
         return True
 
