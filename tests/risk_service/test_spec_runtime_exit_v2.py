@@ -131,6 +131,44 @@ def test_spec_runtime_registry_replaces_stale_record_for_same_deployment() -> No
     assert [record.spec_hash for record in registry.records_for_symbol("MNQ")] == ["new-hash"]
 
 
+def test_spec_runtime_registry_matches_same_symbol_position_to_owning_deployment() -> None:
+    registry = SpecRiskRuntimeRegistry()
+    registry.register(
+        _runtime_record_with_identity(
+            "deployment-6-hash",
+            workflow_id="wf-6",
+            strategy_id="strategy-6",
+            deployment_id=6,
+        )
+    )
+    registry.register(
+        _runtime_record_with_identity(
+            "deployment-8-hash",
+            workflow_id="wf-8",
+            strategy_id="strategy-8",
+            deployment_id=8,
+        )
+    )
+
+    deployment_6 = registry.resolve_by_strategy_identity(
+        symbol="MNQ",
+        identities=("spec-deployment:6",),
+    )
+    deployment_8 = registry.resolve_by_strategy_identity(
+        symbol="MNQ",
+        identities=("spec-deployment:8",),
+    )
+
+    assert deployment_6 is not None
+    assert deployment_6.spec_hash == "deployment-6-hash"
+    assert deployment_8 is not None
+    assert deployment_8.spec_hash == "deployment-8-hash"
+    assert {record.spec_hash for record in registry.records_for_symbol("MNQ")} == {
+        "deployment-6-hash",
+        "deployment-8-hash",
+    }
+
+
 def test_spec_runtime_registry_uses_authoritative_multi_symbol_target_snapshot() -> None:
     registry = SpecRiskRuntimeRegistry()
     stale = _runtime_record("old-hash")

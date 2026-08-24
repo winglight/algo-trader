@@ -8811,10 +8811,27 @@ class StrategySpecService:
         base = self._runtime_rule_payload_from_spec(bundle.normalized_spec)
         overlay = self._runtime_rule_overlay_from_runtime_override(deployment.get("runtime_override"))
         effective = self._merge_runtime_rule_payload(base, overlay)
-        effective = self._apply_symbol_override_to_runtime_rules(
-            effective,
-            deployment.get("symbol_override"),
-        )
+        symbol_override = self._string_or_none(deployment.get("symbol_override"))
+        if symbol_override:
+            effective = self._apply_symbol_override_to_runtime_rules(
+                effective,
+                symbol_override,
+            )
+        else:
+            # A fixed-symbol deployment may inherit its tradable symbol from
+            # dataSubscriptionSpec instead of persisting a symbolOverride.
+            # Keep an explicit EE target authoritative, but do not let an
+            # otherwise executable EE disappear from Risk's symbol snapshot
+            # merely because the deployment used that inherited symbol path.
+            preliminary_spec = self._spec_with_runtime_rule_payload(
+                bundle.normalized_spec,
+                effective,
+            )
+            if not self._risk_runtime_target_symbols(preliminary_spec):
+                effective = self._apply_symbol_override_to_runtime_rules(
+                    effective,
+                    self._resolve_deployment_symbol(bundle, None),
+                )
         return self._spec_with_runtime_rule_payload(bundle.normalized_spec, effective)
 
     @staticmethod
