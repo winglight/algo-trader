@@ -74,6 +74,12 @@ def test_selective_service_images_include_src_package_initializer_dependencies()
         )
 
 
+def test_backend_image_includes_indicator_library_imported_by_application() -> None:
+    dockerfile = (PROJECT_ROOT / "docker/Dockerfile").read_text(encoding="utf-8")
+
+    assert "COPY src/indicator_library ./src/indicator_library" in dockerfile
+
+
 def test_shared_sdk_pythonpath_is_available_to_build_time_env_generators() -> None:
     generators = {
         "Dockerfile.account": "generate_account_env.py",
