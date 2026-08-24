@@ -18,6 +18,9 @@ def test_weekly_release_script_has_image_and_runtime_health_gates() -> None:
     assert "wait_for_service algo-trader-backend 8000" in source
     assert "wait_for_service algo-trader-strategy-spec 8114" in source
     assert "rollback_critical_services" in source
+    assert "normalize_log_directory_permissions" in source
+    assert 'find "$log_dir" -xdev -type d ! -writable' in source
+    assert 'sudo -n find "$log_dir" -xdev -type d -exec chown' in source
     assert "release remains healthy" in source
 
 

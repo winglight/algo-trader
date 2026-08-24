@@ -147,6 +147,29 @@ wait_for_service() {
   return 1
 }
 
+normalize_log_directory_permissions() {
+  local log_dir="$1" owner_id group_id blocked_dir
+  blocked_dir="$(find "$log_dir" -xdev -type d ! -writable -print -quit)"
+  [ -n "$blocked_dir" ] || return 0
+
+  # Log files are written by root-running containers, but rotation is executed
+  # by the ubuntu cron user. Unlink permission belongs to the parent directory,
+  # so normalize directories only; do not rewrite or chown log files.
+  case "$log_dir" in
+    "${WORKSPACE_DIR}"/*/logs|"${SDK_DIR}"/src/logs) ;;
+    *) echo "Refusing privileged permission repair outside workspace log directories: ${log_dir}" >&2; return 1 ;;
+  esac
+  command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null || {
+    echo "Cannot repair log directory permissions without passwordless sudo: ${blocked_dir}" >&2
+    return 1
+  }
+  owner_id="$(id -u)"
+  group_id="$(id -g)"
+  echo "Normalizing log directory ownership for cron cleanup: ${log_dir}"
+  sudo -n find "$log_dir" -xdev -type d -exec chown "${owner_id}:${group_id}" {} +
+  sudo -n find "$log_dir" -xdev -type d -exec chmod u+rwx {} +
+}
+
 previous_backend_image="$(docker inspect --format '{{.Image}}' algo-trader-backend 2>/dev/null || true)"
 previous_strategy_spec_image="$(docker inspect --format '{{.Image}}' algo-trader-strategy-spec 2>/dev/null || true)"
 rollback_critical_services() {
@@ -208,8 +231,12 @@ log_dirs=(
   "${WORKSPACE_DIR}/cloud/logs"
 )
 for log_dir in "${log_dirs[@]}"; do
-  if [ -d "$log_dir" ] && ! bash "$LOG_CLEANUP_SCRIPT" "$log_dir"; then
-    echo "WARNING: could not remove one or more rotated logs from ${log_dir}; release remains healthy." >&2
+  if [ -d "$log_dir" ]; then
+    if ! normalize_log_directory_permissions "$log_dir"; then
+      echo "WARNING: could not normalize permissions for ${log_dir}; release remains healthy." >&2
+    elif ! bash "$LOG_CLEANUP_SCRIPT" "$log_dir"; then
+      echo "WARNING: could not remove one or more rotated logs from ${log_dir}; release remains healthy." >&2
+    fi
   fi
 done
 
