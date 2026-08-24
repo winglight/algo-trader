@@ -1063,6 +1063,30 @@ def test_market_healthz_reports_stale_streams_as_degraded() -> None:
     assert payload["upstream"]["stale_stream_count"] == 1
 
 
+def test_market_healthz_returns_503_for_stale_executable_latest_price() -> None:
+    app = _build_system_app(
+        connected=True,
+        stale_stream_count=1,
+        snapshot_overrides={
+            "stale_streams": [
+                {
+                    "subscription_id": "MNQ",
+                    "symbol": "MNQ",
+                    "stream": "latest_price",
+                    "timeout_seconds": 5.0,
+                    "staleness_seconds": 6.0,
+                }
+            ]
+        },
+    )
+
+    with TestClient(app) as client:
+        response = client.get("/healthz")
+
+    assert response.status_code == 503
+    assert response.json()["restart_required"] is True
+
+
 def test_market_healthz_exposes_recovery_state() -> None:
     app = _build_system_app(
         connected=True,

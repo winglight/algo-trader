@@ -4712,6 +4712,12 @@ class MarketDataService:
                     staleness_seconds = max(0.0, (now - last_push).total_seconds())
                     stale = staleness_seconds > stream_timeout_seconds
                 if stale and stream == "latest_price":
+                    if self._stream_is_warming(
+                        handle,
+                        stream,
+                        timeout_seconds=stream_timeout_seconds,
+                    ):
+                        continue
                     effective_staleness_seconds = _latest_price_effective_staleness_seconds(
                         latest_price_snapshot.get(subscription_id),
                         now=now,
@@ -8479,6 +8485,12 @@ class MarketDataService:
                     )
                     stale = last_push < cutoff
                 if stale and stream == "latest_price":
+                    if self._stream_is_warming(
+                        handle,
+                        stream,
+                        timeout_seconds=stream_timeout_seconds,
+                    ):
+                        continue
                     effective_staleness_seconds = _latest_price_effective_staleness_seconds(
                         latest_price_snapshot.get(subscription_id),
                         now=datetime.now(UTC),
@@ -8522,12 +8534,23 @@ class MarketDataService:
                             ),
                             now=now_for_details,
                         )
-                        if self._should_log_stream_event(
+                        should_alert = self._should_log_stream_event(
                             self._stream_stale_log_marks,
                             subscription_id,
                             stream,
-                            min_interval_seconds=60.0,
-                        ):
+                            min_interval_seconds=max(
+                                5.0,
+                                float(
+                                    getattr(
+                                        self.settings,
+                                        "latest_price_max_delay_seconds",
+                                        5.0,
+                                    )
+                                    or 5.0
+                                ),
+                            ),
+                        )
+                        if should_alert:
                             LOGGER.warning(
                                 "market.latest_price.stale",
                                 extra={
@@ -8537,8 +8560,28 @@ class MarketDataService:
                                     **latest_price_details,
                                 },
                             )
-                        if await self._recover_stale_latest_price_from_snapshot(handle):
-                            continue
+                            await self._emit_system_notification(
+                                title="最新行情延迟告警",
+                                message=(
+                                    f"{handle.config.symbol} 最新价格已延迟 "
+                                    f"{latest_price_details.get('staleness_seconds')} 秒，"
+                                    "Market Data 正在重新订阅。"
+                                ),
+                                level="warning",
+                                metadata={
+                                    "service": "market-data",
+                                    "subscription_id": subscription_id,
+                                    "symbol": handle.config.symbol,
+                                    "stream": stream,
+                                    **latest_price_details,
+                                },
+                                dedupe_key=f"market.latest_price.stale:{subscription_id}",
+                            )
+                        # A snapshot can temporarily refresh consumers, but it
+                        # does not repair the stalled streaming transport.
+                        await self._recover_stale_latest_price_from_snapshot(handle)
+                        await self._restart_stream(handle, stream, force=True)
+                        continue
                     escalated = await self._escalate_persistent_stale_stream(
                         handle,
                         stream,
@@ -8574,7 +8617,9 @@ class MarketDataService:
             latest_price_timeout = float(
                 getattr(self.settings, "latest_price_max_delay_seconds", 1.0) or 1.0
             )
-            return max(timeout_seconds, latest_price_timeout)
+            # The executable risk price feed has an independent low-latency
+            # SLO; the generic bars/DOM timeout must not weaken it.
+            return max(1.0, latest_price_timeout)
         if stream != "bars":
             return timeout_seconds
         try:
@@ -8586,6 +8631,18 @@ class MarketDataService:
             return timeout_seconds
         grace_seconds = min(60.0, max(timeout_seconds, interval_seconds * 0.2))
         return max(timeout_seconds, interval_seconds + grace_seconds)
+
+    @staticmethod
+    def _stream_is_warming(
+        handle: _SubscriptionHandle | Any,
+        stream: str,
+        *,
+        timeout_seconds: float,
+    ) -> bool:
+        started_at = handle.stream_started_at(stream)
+        if started_at is None:
+            return False
+        return max(0.0, monotonic() - started_at) <= max(1.0, timeout_seconds)
 
     def _latest_price_staleness_reason(
         self,
@@ -8638,14 +8695,14 @@ class MarketDataService:
         config = handle.config
         now = datetime.now(UTC)
         retry_interval = max(
-            30.0,
-            float(getattr(self.settings, "latest_price_max_delay_seconds", 60.0) or 60.0),
+            5.0,
+            float(getattr(self.settings, "latest_price_max_delay_seconds", 5.0) or 5.0),
         )
         last_attempt_at = self._latest_price_snapshot_fallback_marks.get(config.subscription_id)
         if last_attempt_at is not None:
             elapsed = max(0.0, (now - last_attempt_at).total_seconds())
             if elapsed < retry_interval:
-                return True
+                return False
         self._latest_price_snapshot_fallback_marks[config.subscription_id] = now
         try:
             payload = await self._fetch_latest_price_snapshot(

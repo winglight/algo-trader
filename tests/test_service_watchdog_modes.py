@@ -40,6 +40,71 @@ def test_parse_services_supports_docker_metadata() -> None:
     assert target.restart_command is None
 
 
+def test_parse_services_supports_per_target_failure_limit() -> None:
+    targets = service_watchdog._parse_services(
+        "market-data|http://market-data:8102/healthz||"
+        "restart_mode=docker,docker_container=algo-trader-market-data,max_failures=3"
+    )
+
+    assert len(targets) == 1
+    assert targets[0].max_failures == 3
+
+
+def test_market_data_uses_three_consecutive_failures_by_default(monkeypatch) -> None:
+    monkeypatch.delenv("SERVICE_WATCHDOG_MARKET_DATA_MAX_FAILURES", raising=False)
+
+    targets = service_watchdog._parse_services(
+        "market-data|http://market-data:8102/healthz||"
+        "restart_mode=docker,docker_container=algo-trader-market-data"
+    )
+
+    assert targets[0].max_failures == 3
+
+
+def test_run_once_uses_per_target_failure_limit(monkeypatch) -> None:
+    target = service_watchdog.ServiceTarget(
+        name="market-data",
+        health_url="http://market-data:8102/healthz",
+        restart_command="true",
+        max_failures=2,
+    )
+    states = {
+        "market-data": service_watchdog.ServiceState(
+            seen_healthy=True,
+            first_healthy_at=datetime.now(timezone.utc) - timedelta(minutes=5),
+        )
+    }
+    restart_calls = {"count": 0}
+
+    async def _unhealthy(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        return service_watchdog.HealthResult(False, 503, "status=503", 1.0)
+
+    def _restart(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        restart_calls["count"] += 1
+        return True, None
+
+    monkeypatch.setattr(service_watchdog, "_check_health", _unhealthy)
+    monkeypatch.setattr(service_watchdog, "_restart_service", _restart)
+    monkeypatch.setattr(service_watchdog, "_license_allows_target_restart", lambda _: True)
+
+    for _ in range(2):
+        asyncio.run(
+            service_watchdog._run_once(
+                targets=[target],
+                states=states,
+                timeout=1.0,
+                check_interval=5.0,
+                max_failures=6,
+                restart_timeout=1.0,
+                restart_cooldown=0.0,
+                post_restart_grace=0.0,
+                min_uptime_before_restart=0.0,
+            )
+        )
+
+    assert restart_calls["count"] == 1
+
+
 def test_restart_service_auto_prefers_docker(monkeypatch) -> None:
     calls: dict[str, int] = {"docker": 0, "command": 0}
 

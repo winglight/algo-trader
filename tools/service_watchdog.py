@@ -349,6 +349,7 @@ class ServiceTarget:
     docker_container: str | None = None
     docker_host: str | None = None
     restart_before_first_healthy: bool = False
+    max_failures: int | None = None
 
 
 @dataclass
@@ -2344,6 +2345,17 @@ def _parse_services(raw: str | None) -> list[ServiceTarget]:
             or metadata.get("docker_endpoint")
             or metadata.get("docker_base_url")
         )
+        target_max_failures: int | None = None
+        if metadata.get("max_failures"):
+            try:
+                target_max_failures = max(1, int(metadata["max_failures"]))
+            except (TypeError, ValueError):
+                _log(f"skip invalid max_failures for {name}: {metadata['max_failures']}")
+        elif _normalize_license_service_name(name) == "market_data":
+            target_max_failures = max(
+                1,
+                int(os.getenv("SERVICE_WATCHDOG_MARKET_DATA_MAX_FAILURES", "3")),
+            )
 
         if restart_mode is None:
             if docker_container:
@@ -2375,6 +2387,7 @@ def _parse_services(raw: str | None) -> list[ServiceTarget]:
                     in {"1", "true", "yes", "on"}
                     or name in restart_before_first_healthy_names
                 ),
+                max_failures=target_max_failures,
             )
         )
     deduped: dict[str, ServiceTarget] = {}
@@ -2566,6 +2579,7 @@ async def _run_once(
 
     for target, raw_result in zip(targets, results):
         state = states.setdefault(target.name, ServiceState())
+        target_max_failures = max(1, int(target.max_failures or max_failures))
         state.last_checked_at = now
 
         if isinstance(raw_result, Exception):
@@ -2628,11 +2642,11 @@ async def _run_once(
         state.failures += 1
         state.last_error = result.error
         _log(
-            f"{target.name} unhealthy #{state.failures}/{max_failures} "
+            f"{target.name} unhealthy #{state.failures}/{target_max_failures} "
             f"status={result.status_code} error={result.error}"
         )
 
-        if state.failures < max_failures:
+        if state.failures < target_max_failures:
             continue
 
         if min_unhealthy_duration > 0 and state.first_failure_at is not None:

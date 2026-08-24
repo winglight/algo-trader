@@ -35,6 +35,13 @@ def test_bootstrap_history_timeout_prefers_historical_timeout_over_watchdog() ->
     assert service._bootstrap_history_timeout_seconds() == 180.0
 
 
+def test_latest_price_defaults_enforce_low_latency_slo() -> None:
+    settings = MarketDataServiceSettings()
+
+    assert settings.stream_watchdog_interval == 1.0
+    assert settings.latest_price_max_delay_seconds == 5.0
+
+
 @pytest.mark.asyncio
 async def test_broker_manifest_declared_realtime_price_stream_is_used() -> None:
     service = MarketDataService(MarketDataServiceSettings())
@@ -929,7 +936,7 @@ async def test_health_snapshot_ignores_stale_streams_when_market_closed(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_stream_watchdog_restarts_latest_price_only_streams() -> None:
+async def test_stream_watchdog_restarts_latest_price_only_streams(monkeypatch) -> None:
     service = MarketDataService(
         MarketDataServiceSettings(latest_price_max_delay_seconds=30.0)
     )
@@ -955,11 +962,31 @@ async def test_stream_watchdog_restarts_latest_price_only_streams() -> None:
     restart_stream = AsyncMock()
     service._restart_stream = restart_stream
     service._live_market_data_paused = Mock(return_value=(False, None))
+    monkeypatch.setattr(
+        service,
+        "_recover_stale_latest_price_from_snapshot",
+        AsyncMock(return_value=True),
+    )
+    monkeypatch.setattr(service, "_emit_system_notification", AsyncMock())
 
     await service._check_stream_activity(timeout_seconds=30.0)
 
     restart_stream.assert_awaited_once()
     assert restart_stream.await_args.args[1] == "latest_price"
+    assert restart_stream.await_args.kwargs["force"] is True
+
+
+def test_latest_price_watchdog_uses_its_own_five_second_slo() -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            stream_watchdog_timeout=30.0,
+            latest_price_max_delay_seconds=5.0,
+        )
+    )
+    handle = SimpleNamespace(config=SimpleNamespace())
+
+    assert service._stream_watchdog_timeout_seconds(handle, "latest_price", 30.0) == 5.0
+    assert service._stream_watchdog_timeout_seconds(handle, "ticker", 30.0) == 30.0
 
 
 @pytest.mark.asyncio
@@ -3133,7 +3160,7 @@ async def test_stale_latest_price_snapshot_fallback_publishes_and_resets_attempt
 
     deferred = await service._recover_stale_latest_price_from_snapshot(handle)
 
-    assert deferred is True
+    assert deferred is False
     fetch_snapshot.assert_awaited_once()
 
 
