@@ -353,6 +353,47 @@ def test_collect_open_position_strategy_identities_rebuilds_open_lots() -> None:
     assert opened_at == new_opened_at
 
 
+def test_collect_current_position_uses_first_open_order_owner_for_all_add_on_fills() -> None:
+    service = RiskService(RiskServiceSettings())
+    first_opened_at = datetime(2026, 8, 24, 3, 20, 11, tzinfo=timezone.utc)
+
+    identities, accumulated, opened_at = service._collect_current_position_strategy_identities(
+        items=[
+            {
+                "id": 7,
+                "symbol": "MNQ",
+                "side": "SELL",
+                "filled_quantity": 1,
+                "strategy": "spec-deployment:6",
+                "executed_at": "2026-08-24T06:05:12+00:00",
+            },
+            {
+                "id": 6,
+                "symbol": "MNQ",
+                "side": "SELL",
+                "filled_quantity": 1,
+                "strategy": "spec-deployment:8",
+                "executed_at": "2026-08-24T04:05:03+00:00",
+            },
+            {
+                "id": 5,
+                "symbol": "MNQ",
+                "side": "SELL",
+                "filled_quantity": 1,
+                "strategy": "spec-deployment:6",
+                "executed_at": first_opened_at.isoformat(),
+            },
+        ],
+        side="SELL",
+        remaining=3,
+        account=None,
+    )
+
+    assert accumulated == 3
+    assert identities == {"spec-deployment:6"}
+    assert opened_at == first_opened_at
+
+
 def _trailing_registry() -> SpecRiskRuntimeRegistry:
     registry = SpecRiskRuntimeRegistry()
     registry.register(
@@ -1506,6 +1547,89 @@ async def test_spec_position_attribution_cache_prevents_repeated_order_polling(m
 
 
 @pytest.mark.asyncio
+async def test_spec_position_attribution_keeps_confirmed_owner_during_transient_empty_order_page() -> None:
+    orders = _OrdersClient([])
+    service = RiskService(
+        RiskServiceSettings(),
+        orders_client=orders,
+        spec_runtime_registry=_registry(),
+    )
+    from src.risk_service.state import PositionState
+
+    position = PositionState(
+        symbol="MNQ",
+        account="DU123",
+        quantity=-3.0,
+        avg_cost=29_244.445,
+        local_symbol="MNQU6",
+        contract_id=793_356_225,
+    )
+    signature = service._spec_position_signature(position)
+    service._spec_position_cache[("MNQ", "DU123")] = _SpecPositionManagementCacheEntry(
+        identities=("spec-deployment:8",),
+        refreshed_at=datetime.now(timezone.utc) - timedelta(minutes=2),
+        source="orders",
+        opened_at=datetime.now(timezone.utc) - timedelta(minutes=30),
+        position_signature=signature,
+    )
+
+    await service.refresh_spec_position_management(position)
+
+    cache_entry = service._spec_position_cache[("MNQ", "DU123")]
+    assert cache_entry.identities == ("spec-deployment:8",)
+    assert cache_entry.opened_at is not None
+    matched = service._resolve_spec_exit_record_for_position(
+        PositionRiskContext(
+            symbol="MNQ",
+            account="DU123",
+            quantity=-3.0,
+            avg_cost=29_244.445,
+            local_symbol="MNQU6",
+            contract_id=793_356_225,
+        ),
+        require_attribution=True,
+    )
+    assert matched is not None
+    assert matched.strategy_id == "guest-default-context__wf-179d25a865"
+
+
+@pytest.mark.asyncio
+async def test_spec_position_attribution_does_not_reuse_owner_after_position_signature_changes() -> None:
+    orders = _OrdersClient([])
+    service = RiskService(
+        RiskServiceSettings(),
+        orders_client=orders,
+        spec_runtime_registry=_registry(),
+    )
+    from src.risk_service.state import PositionState
+
+    previous = PositionState(
+        symbol="MNQ",
+        account="DU123",
+        quantity=-1.0,
+        avg_cost=100.0,
+    )
+    service._spec_position_cache[("MNQ", "DU123")] = _SpecPositionManagementCacheEntry(
+        identities=("spec-deployment:8",),
+        refreshed_at=datetime.now(timezone.utc) - timedelta(minutes=2),
+        source="orders",
+        position_signature=service._spec_position_signature(previous),
+    )
+    changed = PositionState(
+        symbol="MNQ",
+        account="DU123",
+        quantity=-2.0,
+        avg_cost=101.0,
+    )
+
+    await service.refresh_spec_position_management(changed)
+
+    cache_entry = service._spec_position_cache[("MNQ", "DU123")]
+    assert cache_entry.identities == ()
+    assert cache_entry.position_signature == service._spec_position_signature(changed)
+
+
+@pytest.mark.asyncio
 async def test_spec_deployment_position_shadows_legacy_exit_when_runtime_registry_is_empty(monkeypatch) -> None:
     orders = _OrdersClient(
         [
@@ -2173,6 +2297,78 @@ async def test_spec_virtual_stop_breach_exits_after_trailing_move(monkeypatch) -
     trigger_metadata = orders.submissions[-1].raw_payload["metadata"]
     assert trigger_metadata["runtime_exit_trigger_type"] == "exit_engine"
     assert trigger_metadata["runtime_exit_trigger_id"].endswith(":EXIT_POSITION")
+
+
+@pytest.mark.asyncio
+async def test_spec_virtual_futures_take_profit_breach_closes_full_position(monkeypatch) -> None:
+    orders = _OrdersClient(
+        [
+            {
+                "symbol": "MNQ",
+                "side": "BUY",
+                "filled_quantity": 3,
+                "account": "DU123",
+                "strategy": "strategy-trail",
+                "deployment_id": 10,
+                "executed_at": datetime.now(timezone.utc).isoformat(),
+            }
+        ]
+    )
+    store = RiskStateStore(position_epsilon=1e-6)
+    await store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "MNQ",
+                    "position": 3,
+                    "avg_cost": 100,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                }
+            ]
+        }
+    )
+    service = RiskService(
+        RiskServiceSettings(),
+        orders_client=orders,
+        state_store=store,
+        spec_runtime_registry=_trailing_registry(),
+        spec_ee_state_store=SpecEEStateStore(),
+    )
+    monkeypatch.setattr(service, "_is_submission_market_open", lambda _submission: (True, None))
+
+    context = PositionRiskContext(
+        symbol="MNQ",
+        account="DU123",
+        quantity=3.0,
+        avg_cost=100.0,
+        market_price=100.0,
+        atr_value=10.0,
+    )
+    await service.evaluate_position(context)
+    await service.evaluate_position(context)
+    assert service._take_profit_targets
+    assert orders.submissions == []
+
+    events = await service.evaluate_position(
+        PositionRiskContext(
+            symbol="MNQ",
+            account="DU123",
+            quantity=3.0,
+            avg_cost=100.0,
+            market_price=130.0,
+            atr_value=10.0,
+        )
+    )
+
+    assert events
+    assert orders.submissions
+    closing_order = orders.submissions[-1]
+    assert closing_order.position_effect == "CLOSE"
+    assert closing_order.quantity == 3
+    assert closing_order.side.value == "SELL"
+    assert "virtual_futures_take_profit_crossed" in (closing_order.notes or "")
 
 
 def test_spec_protective_order_carries_shadow_runtime_exit_trigger() -> None:
