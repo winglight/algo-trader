@@ -287,7 +287,7 @@ def test_projectx_rejects_instrument_outside_template_allowlist() -> None:
 
 @pytest.mark.parametrize(
     ("execution_mode", "market_data_mode"),
-    [("dry_run", "provider_read_only"), ("read_only", "local")],
+    [("read_only", "local")],
 )
 def test_projectx_rejects_execution_and_market_data_mode_mismatch(
     execution_mode: str, market_data_mode: str
@@ -302,6 +302,25 @@ def test_projectx_rejects_execution_and_market_data_mode_mismatch(
         )
 
     assert exc_info.value.code == "broker_profile_configuration_invalid"
+
+
+def test_projectx_dry_run_accepts_provider_read_only_market_data_without_account() -> None:
+    settings = profile_settings(
+        "projectx_topstep",
+        {
+            "BROKER_RUNNER_PROJECTX_EXECUTION_MODE": "dry_run",
+            "BROKER_RUNNER_PROJECTX_MARKET_DATA_MODE": "provider_read_only",
+            "BROKER_RUNNER_PROJECTX_ALLOWED_ROOTS": "MNQ",
+            "BROKER_RUNNER_PROJECTX_API_BASE_URL": "https://api.topstepx.test",
+            "BROKER_RUNNER_PROJECTX_USERNAME": "user-1",
+            "BROKER_RUNNER_PROJECTX_API_KEY": "secret",
+        },
+    )
+
+    assert settings["execution_mode"] == "dry_run"
+    assert settings["market_data_mode"] == "provider_read_only"
+    assert settings["account"] == "TOPSTEP-DRYRUN-50K"
+    assert settings["allowed_roots"] == ("MNQ",)
 
 
 def test_projectx_provider_api_requires_full_explicit_local_activation_scope() -> None:

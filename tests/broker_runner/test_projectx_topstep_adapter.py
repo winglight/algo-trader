@@ -12,6 +12,9 @@ from src.broker_adapters.projectx_topstep import ProjectXTopstepAdapter
 from src.broker_runner.application import create_app
 from src.broker_runner.settings import BrokerRunnerSettings
 
+from .test_projectx_client import FakeTransport, base_responses, client_settings
+from .test_projectx_read_only_adapter import FakeRealtimeConnection
+
 
 class ExplodingProviderTransport:
     def __init__(self) -> None:
@@ -70,6 +73,41 @@ async def test_dry_run_executes_locally_with_topstep_fee_and_zero_provider_calls
     assert adapter.provider_call_count == 0
     assert transport.calls == []
     assert (tmp_path / "state.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_provider_market_dry_run_uses_real_quote_but_never_account_or_order_api(
+    tmp_path: Path,
+) -> None:
+    transport = FakeTransport(base_responses())
+    realtime = FakeRealtimeConnection()
+    adapter = ProjectXTopstepAdapter(
+        adapter_settings(
+            tmp_path / "hybrid-state.json",
+            **client_settings(account=""),
+            market_data_mode="provider_read_only",
+            market_realtime_connections=[realtime],
+            provider_transport=transport,
+        )
+    )
+    await adapter.start()
+    await adapter._handle_provider_market_event(
+        "GatewayQuote",
+        [{"symbol": "F.US.MNQ", "lastPrice": 22000, "bestBid": 21999.75,
+          "bestAsk": 22000.25, "timestamp": "2026-07-21T15:00:00Z"}],
+    )
+
+    result = await adapter.place_future_order(
+        FutureOrderRequest(symbol="MNQ", side="BUY", quantity=1, order_type="MKT")
+    )
+
+    assert result.status == "Filled"
+    assert result.avg_fill_price == pytest.approx(22000.25)
+    paths = {call["path"] for call in transport.calls}
+    assert paths == {"/api/Auth/loginKey", "/api/Contract/available"}
+    assert realtime.starts == 1
+    assert adapter.dry_run_report()["dataSource"] == "projectx_provider_read_only"
+    await adapter.close()
 
 
 @pytest.mark.asyncio
@@ -156,7 +194,10 @@ async def test_dry_run_halts_after_realtime_equity_reaches_mll(tmp_path: Path) -
         and transition.get("reason") == "equity_floor_breached"
         for transition in snapshot["riskTransitions"]
     )
-    assert report["firmRequirementResult"]["breach"]["ruleId"] == "account.maximum_loss_limit"
+    assert (
+        report["firmRequirementResult"]["breach"]["ruleId"]
+        == "equity_floor.trailing_eod_balance"
+    )
     assert report["firmRequirementResult"]["breach"]["floor"] == pytest.approx(
         snapshot["riskState"]["equityFloor"]
     )

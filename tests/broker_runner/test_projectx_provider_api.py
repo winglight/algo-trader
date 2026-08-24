@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -501,3 +502,104 @@ def test_provider_constructor_rejects_missing_local_activation_controls(tmp_path
 
     with pytest.raises(ValueError, match="local personal device"):
         ProjectXTopstepProviderAdapter(settings)
+
+
+@pytest.mark.asyncio
+async def test_provider_risk_floor_is_monotonic_across_restart(tmp_path: Path) -> None:
+    first, _ = build_provider(tmp_path, startup_responses())
+    await first.start()
+    first._provider_risk_state.equity_floor = 48_500
+    first._equity_floor = 48_500
+    first._persist_provider_risk_state()
+    await first.close()
+
+    second, _ = build_provider(tmp_path, startup_responses())
+    await second.start()
+
+    assert second.provider_status()["equityFloor"] == 48_500
+    assert second.provider_status()["riskStatePersistedAt"] is not None
+    await second.close()
+
+
+@pytest.mark.asyncio
+async def test_provider_advances_eod_floor_while_flat(tmp_path: Path) -> None:
+    adapter, _ = build_provider(tmp_path, startup_responses())
+    await adapter.start()
+    await adapter._handle_realtime_event(
+        "GatewayUserAccount",
+        [{"id": 123, "name": "TOPSTEP-123", "balance": 50_500,
+          "canTrade": True, "simulated": True}],
+    )
+    adapter._provider_clock = lambda: datetime(2026, 7, 22, 22, 1, tzinfo=UTC)
+    await adapter._handle_realtime_event(
+        "GatewayUserAccount",
+        [{"id": 123, "name": "TOPSTEP-123", "balance": 50_500,
+          "canTrade": True, "simulated": True}],
+    )
+
+    assert adapter.provider_status()["equityFloor"] == 48_500
+    await adapter.close()
+
+
+@pytest.mark.asyncio
+async def test_uncertain_order_intent_survives_restart_and_blocks_arming(
+    tmp_path: Path,
+) -> None:
+    responses = startup_responses()
+    responses["/api/Order/search"] = [success(orders=[]), success(orders=[])]
+    responses["/api/Order/place"] = [BrokerConnectionError("connection reset")]
+    first, _ = build_provider(tmp_path, responses)
+    await first.start()
+    await arm(first)
+    with pytest.raises(BrokerOrderError) as uncertain:
+        await first.place_future_order(
+            FutureOrderRequest(symbol="MNQ", side="BUY", quantity=1, order_type="MKT",
+                               client_order_id="uncertain-restart")
+        )
+    assert uncertain.value.code == "order_outcome_uncertain"
+    assert first.provider_status()["unresolvedOrderOutcome"] is True
+    await first.close()
+
+    restart_responses = startup_responses()
+    restart_responses["/api/Order/search"] = [success(orders=[])]
+    second, _ = build_provider(tmp_path, restart_responses)
+    await second.start()
+    await second._handle_realtime_event(
+        "GatewayQuote",
+        [{"symbol": "F.US.MNQ", "lastPrice": 22000, "bestBid": 21999.75,
+          "bestAsk": 22000.25, "timestamp": NOW.isoformat()}],
+    )
+    with pytest.raises(BrokerOrderError) as blocked:
+        await second.arm_provider_execution(
+            {"account": "TOPSTEP-123", "contractId": "CON.F.US.MNQ.U26",
+             "templateHash": RISK_TOPSTEP_50K.template_hash, "quantity": 1,
+             "localDeviceId": "mac-mini-local-1", "confirm": True}
+        )
+    assert blocked.value.code == "provider_order_outcome_unresolved"
+    await second.close()
+
+
+@pytest.mark.asyncio
+async def test_provider_serializes_concurrent_order_mutations(tmp_path: Path) -> None:
+    responses = startup_responses()
+    responses["/api/Order/search"] = [success(orders=[]), success(orders=[])]
+    responses["/api/Order/place"] = [success(orderId=9001)]
+    adapter, transport = build_provider(tmp_path, responses)
+    await adapter.start()
+    await arm(adapter)
+    requests = [
+        FutureOrderRequest(symbol="MNQ", side="BUY", quantity=1, order_type="MKT",
+                           client_order_id=f"concurrent-{index}")
+        for index in (1, 2)
+    ]
+
+    results = await asyncio.gather(
+        *(adapter.place_future_order(request) for request in requests),
+        return_exceptions=True,
+    )
+
+    assert len([call for call in transport.calls if call["path"] == "/api/Order/place"]) == 1
+    assert sum(not isinstance(item, Exception) for item in results) == 1
+    errors = [item for item in results if isinstance(item, BrokerOrderError)]
+    assert errors[0].code == "provider_open_order_exists"
+    await adapter.close()
