@@ -11,6 +11,7 @@ COPY packages/broker-sdk ./packages/broker-sdk
 COPY src/__init__.py ./src/__init__.py
 COPY src/ib_log_filter.py ./src/ib_log_filter.py
 COPY src/config.py ./src/config.py
+COPY src/indicator_library ./src/indicator_library
 COPY src/server ./src/server
 COPY src/market_data ./src/market_data
 COPY src/strategy ./src/strategy
