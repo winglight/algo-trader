@@ -379,6 +379,80 @@ def test_effective_risk_ee_summary_uses_effective_spec_hash() -> None:
     assert strategy_ee["target"]["symbols"] == ["MNQ"]
 
 
+def test_effective_spec_infers_empty_ee_target_from_deployment_subscription() -> None:
+    service = StrategySpecService(repository=_FakeRepository())
+    bundle = _bundle_with_exit_engine()
+    spec_payload = bundle.normalized_spec.model_dump(
+        by_alias=True,
+        exclude_none=True,
+        mode="json",
+    )
+    spec_payload["dataSubscriptionSpec"] = {
+        "subscriptions": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+            }
+        ]
+    }
+    bundle = bundle.model_copy(
+        update={"normalized_spec": StrategySpecDocument.model_validate(spec_payload)}
+    )
+    deployment = _deployment_row(symbol_override=None)
+
+    effective_spec = service._effective_spec_for_deployment(bundle, deployment)
+    payload = service._risk_runtime_registration_payload(
+        deployment=deployment,
+        spec=effective_spec,
+        status="running",
+    )
+
+    assert effective_spec.exit_engine_spec is not None
+    assert effective_spec.exit_engine_spec.strategy_ee_spec is not None
+    assert effective_spec.exit_engine_spec.strategy_ee_spec.target == {"symbols": ["MNQ"]}
+    assert payload["metadata"]["deploymentId"] == 8
+    assert payload["metadata"]["symbols"] == ["MNQ"]
+
+
+def test_effective_spec_preserves_explicit_multi_symbol_ee_target_without_override() -> None:
+    service = StrategySpecService(repository=_FakeRepository())
+    bundle = _bundle_with_exit_engine()
+    spec_payload = bundle.normalized_spec.model_dump(
+        by_alias=True,
+        exclude_none=True,
+        mode="json",
+    )
+    spec_payload["dataSubscriptionSpec"] = {
+        "subscriptions": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+            }
+        ]
+    }
+    spec_payload["exitEngineSpec"]["strategyEESpec"]["target"] = {
+        "symbols": ["MNQ", "NQ"]
+    }
+    bundle = bundle.model_copy(
+        update={"normalized_spec": StrategySpecDocument.model_validate(spec_payload)}
+    )
+
+    effective_spec = service._effective_spec_for_deployment(
+        bundle,
+        _deployment_row(symbol_override=None),
+    )
+
+    assert effective_spec.exit_engine_spec is not None
+    assert effective_spec.exit_engine_spec.strategy_ee_spec is not None
+    assert effective_spec.exit_engine_spec.strategy_ee_spec.target == {
+        "symbols": ["MNQ", "NQ"]
+    }
+
+
 def test_runtime_rule_summary_revalidates_declared_legacy_exit_engine() -> None:
     spec = StrategySpecDocument.model_validate(
         {
@@ -514,7 +588,22 @@ async def test_risk_runtime_registration_uses_effective_spec_hash() -> None:
                     "strategyEESpec": {
                         "scope": "strategy_position",
                         "runtime": {"timeframe": "5m"},
-                        "layers": {"risk": [], "profit": []},
+                        "layers": {
+                            "risk": [
+                                {
+                                    "ruleId": "hard_stop.fixed_points",
+                                    "layer": "risk",
+                                    "type": "hardStop",
+                                    "enabled": True,
+                                    "params": {
+                                        "mode": "fixed_points",
+                                        "unit": "points",
+                                        "value": 4,
+                                    },
+                                }
+                            ],
+                            "profit": [],
+                        },
                     },
                     "fallbackPolicy": {},
                 }
