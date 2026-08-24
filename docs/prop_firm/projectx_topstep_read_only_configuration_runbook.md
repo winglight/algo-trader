@@ -141,6 +141,8 @@ BROKER_RUNNER_PROJECTX_API_KEY="<topstepx-api-key>"
 BROKER_RUNNER_PROJECTX_ACTIVE_CONTRACT_ID=""
 BROKER_RUNNER_PROJECTX_LIVE=false
 BROKER_RUNNER_PROJECTX_REQUEST_TIMEOUT_SECONDS=15.0
+BROKER_RUNNER_PROJECTX_RECONCILE_INTERVAL_SECONDS=60
+BROKER_RUNNER_PROJECTX_FULL_RECONCILE_INTERVAL_SECONDS=900
 
 # read-only 下必须保持 provider mutation activation 关闭
 BROKER_RUNNER_PROJECTX_PROVIDER_API_ACTIVATION_ENABLED=false
@@ -149,6 +151,8 @@ BROKER_RUNNER_PROJECTX_REMOTE_EXECUTION=false
 BROKER_RUNNER_PROJECTX_LOCAL_DEVICE_ID=""
 BROKER_RUNNER_PROJECTX_TEMPLATE_HASH=""
 BROKER_RUNNER_PROJECTX_PROVIDER_EQUITY_FLOOR=0
+BROKER_RUNNER_PROJECTX_PROVIDER_RISK_STATE_PATH="logs/projectx_topstep/provider_risk_state.json"
+BROKER_RUNNER_PROJECTX_PROVIDER_PENDING_STATE_PATH="logs/projectx_topstep/provider_pending_intents.json"
 ```
 
 字段说明：
@@ -166,6 +170,29 @@ BROKER_RUNNER_PROJECTX_PROVIDER_EQUITY_FLOOR=0
 | `LIVE` | 明确布尔值 | Trading Combine/XFA 等模拟 provider 数据通常使用 `false`；只有 ProjectX 明确为该账户提供 live contract/data entitlement 时才使用 `true` |
 | `ALLOWED_ROOTS` | 只能为 `MNQ` | 当前版本拒绝其他品种或多个 root |
 | `REQUEST_TIMEOUT_SECONDS` | `1–60` | 建议从 `15.0` 开始 |
+| `RECONCILE_INTERVAL_SECONDS` | `5–3600` | 增量 REST 对账周期，默认 60 秒；对账比较完整 account/position/order/trade 内容，而不只比较 ID |
+| `FULL_RECONCILE_INTERVAL_SECONDS` | `60–86400` | 重新选择 account 与解析 active MNQ contract 的完整对账周期，默认 900 秒 |
+
+`PROVIDER_RISK_STATE_PATH` 与 `PROVIDER_PENDING_STATE_PATH` 在 read-only 中不会产生 provider mutation；提前配置它们是为了将来受控进入 `provider_api` 时保持重启安全。两者必须位于本机持久卷，不得放在 `/tmp`、容器临时层或多人共享目录。risk state 保存单调不下降的 Topstep MLL/EOD floor；pending state 保存网络中断时结果未知的下单意图。任一文件损坏或 account/contract/template identity 不匹配时，provider 模式失败关闭。
+
+### 4.3.1 使用真实 ProjectX 行情的本地 dry-run
+
+若目标是测试策略真实行情效果、但绝不读取 provider account 或调用订单 API，使用以下组合：
+
+```dotenv
+BROKER_RUNNER_PROJECTX_EXECUTION_MODE=dry_run
+BROKER_RUNNER_PROJECTX_MARKET_DATA_MODE=provider_read_only
+BROKER_RUNNER_PROJECTX_ACCOUNT="TOPSTEP-DRYRUN-50K"
+BROKER_RUNNER_PROJECTX_ALLOWED_ROOTS="MNQ"
+BROKER_RUNNER_PROJECTX_API_BASE_URL="https://api.topstepx.com"
+BROKER_RUNNER_PROJECTX_RTC_BASE_URL="https://rtc.topstepx.com"
+BROKER_RUNNER_PROJECTX_USERNAME="<topstepx-username>"
+BROKER_RUNNER_PROJECTX_API_KEY="<topstepx-api-key>"
+BROKER_RUNNER_PROJECTX_ACTIVE_CONTRACT_ID=""
+BROKER_RUNNER_PROJECTX_PROVIDER_API_ACTIVATION_ENABLED=false
+```
+
+这个组合只允许 Auth、Contract、History 与 market hub。订单、成交、持仓、账户余额、Topstep 手续费和 risk state 全部在本地模拟；不会调用 Account、Order、Position 或 Trade provider API。provider quote 缺失时下单失败关闭，买入按 ask、卖出按 bid，再叠加显式配置的 slippage。
 
 `ACTIVE_CONTRACT_ID` 留空时，解析结果必须恰好一条。若换月期间返回 0 条或多条，系统会失败关闭，不会猜测主力合约。此时从 ProjectX `Contract/available` 响应中找到满足上述 MNQ 条件的精确 `id`，填入 `ACTIVE_CONTRACT_ID` 后重新验证。官方接口说明：[List Available Contracts](https://gateway.docs.projectx.com/docs/api-reference/market-data/available-contracts/)。
 

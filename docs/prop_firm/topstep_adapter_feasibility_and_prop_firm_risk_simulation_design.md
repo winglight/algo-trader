@@ -1306,7 +1306,20 @@ scripts/validation/projectx_read_only_soak.py \
 
 真实 canary 的固定流程为 exact arm → 单次 1 MNQ DAY limit（含 stop/take-profit bracket）→ 向远离盘口方向改单 1 tick → 撤单 → 检查未意外成交 → finally kill switch → REST 空仓/无挂单复核。mutation 不自动重发；即使本地证据写入等非 provider 异常发生，`finally` 仍会请求 kill switch。证据位于 `logs/projectx-provider-canary/<run-id>/`，只记录 scope/order 加盐指纹和安全统计，不保存原始 account、contract、device 或 client order ID。限价单仍存在被成交并产生费用或亏损的可能，因此代码与离线测试完成不等于真实 canary 已获授权或已通过。
 
-## 13. 首版范围
+## 13. Topstep adapter 本地代码条件验收（2026-08-24）
+
+进入任何真实 provider mutation 验收前，以下六项本地条件已实现：
+
+1. **可重复的测试基线**：ProjectX client、profile、dry-run、read-only 与 provider API 使用 fake transport / fake realtime connection 离线验收，不依赖 Topstep 服务。
+2. **混合 dry-run**：`execution_mode=dry_run + market_data_mode=provider_read_only` 使用 ProjectX Contract/History/market hub，OMS、account、fill、fees 与 risk 全部留在本地；代码边界不选择 provider account，也不构造 Account/Order/Position/Trade API 调用。
+3. **持续对账**：read-only/provider 默认每 60 秒对账 position/order/trade，每 900 秒连同 account 与 active MNQ contract 完整对账；报告记录完整 payload fingerprint 的差异字段、分类和修复来源。
+4. **实时 bars 与断线补洞**：market hub quote/trade 聚合为完成 bar；重连后从最后完成 bar 的下一时间桶使用 History API 补洞，避免把断线区间静默当成无交易。
+5. **MLL/EOD floor 重启持久化**：provider risk state 原子写盘，恢复时 floor 只允许取配置值与持久值中的较高者，并严格验证 account、contract 与 template hash；损坏或 identity 漂移失败关闭。
+6. **订单意图账本与并发互斥**：provider mutation 由单一 async mutex 串行化；调用 Order API 前原子记录 intent。网络异常且 REST 无法确认结果时保存 `uncertain`、自动 disarm/engage kill switch，并跨重启禁止 arm 和新订单，直到对账找到对应 `customTag`。
+
+这些条件只说明本地实现边界完成，不代表真实 Topstep 账户 canary 已通过。真实订单仍需单独授权，并执行文档中的 1 MNQ 限价 canary、撤单、kill switch 和 UI/REST 双向对账。
+
+## 14. 首版范围
 
 ```text
 Task template   = Topstep 50K Combine 2026.07.21
@@ -1330,7 +1343,7 @@ Optimization    = monthly target success probability
 - 未发布的 XFA scaling tier；
 - 对 prohibited behavior 做虚假的完全自动合规承诺。
 
-## 14. 仓库改造落点
+## 15. 仓库改造落点
 
 - Shared schema / templates：`packages/ati-shared-sdk/src/ati_shared_sdk/common/`
 - Cloud 同步 SDK：`cloud/packages/ati-shared-sdk/src/ati_shared_sdk/common/`
@@ -1348,7 +1361,7 @@ Optimization    = monthly target success probability
 - Simulation UI：`cloud/frontend-studio/src/pages/StudioSimulationsPage.tsx`
 - 跨模块规格：`docs/specification.md`
 
-## 15. 官方资料
+## 16. 官方资料
 
 ### Topstep / ProjectX
 

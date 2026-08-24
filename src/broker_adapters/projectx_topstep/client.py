@@ -119,8 +119,8 @@ class ProjectXGatewayClient:
         self.account_selector = str(settings.get("account") or "").strip()
         self.active_contract_id = str(settings.get("active_contract_id") or "").strip() or None
         self.live = bool(settings.get("live", False))
-        if not self.username or not self.api_key or not self.base_url or not self.account_selector:
-            raise ValueError("ProjectX username, API key, base URL and account selector are required")
+        if not self.username or not self.api_key or not self.base_url:
+            raise ValueError("ProjectX username, API key and base URL are required")
         self._transport = transport or HttpxProjectXTransport(
             self.base_url,
             timeout_seconds=float(settings.get("request_timeout_seconds") or 15.0),
@@ -184,6 +184,10 @@ class ProjectXGatewayClient:
         return self._object_list(payload, "accounts")
 
     async def select_account(self) -> dict[str, Any]:
+        if not self.account_selector:
+            raise BrokerContractError(
+                "ProjectX account selector is required for account operations"
+            )
         accounts = [
             item
             for item in await self.search_accounts()

@@ -7,6 +7,7 @@ method is a stable fail-closed error and no local simulated order is created.
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Mapping
@@ -93,18 +94,32 @@ class ProjectXTopstepReadOnlyAdapter:
         self._trades: list[dict[str, Any]] = []
         self._quote: dict[str, Any] | None = None
         self._quote_queues: set[asyncio.Queue[RealTimePrice]] = set()
+        self._bar_queues: dict[int, set[asyncio.Queue[HistoricalBar]]] = {}
+        self._current_bars: dict[int, HistoricalBar] = {}
+        self._last_completed_bars: dict[int, datetime] = {}
+        self._bar_backfill_locks: dict[int, asyncio.Lock] = {}
         self._reconcile_lock = asyncio.Lock()
         self._reconcile_sequence = 0
         self._last_reconciled_at: datetime | None = None
         self._reconciliation_history: list[dict[str, Any]] = []
         self._realtime_connections = realtime_connections
         self._token_refresh_task: asyncio.Task[None] | None = None
+        self._reconciliation_task: asyncio.Task[None] | None = None
+        self._reconcile_interval_seconds = float(settings.get("reconcile_interval_seconds") or 60)
+        self._full_reconcile_interval_seconds = float(
+            settings.get("full_reconcile_interval_seconds") or 900
+        )
         self._stream_states = {"user": False, "market": False}
 
     async def start(self) -> None:
         await self.connect()
 
     async def close(self) -> None:
+        if self._reconciliation_task is not None:
+            self._reconciliation_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._reconciliation_task
+            self._reconciliation_task = None
         if self._token_refresh_task is not None:
             self._token_refresh_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -146,7 +161,7 @@ class ProjectXTopstepReadOnlyAdapter:
                         ("SubscribeContractTrades", [contract_id]),
                     ],
                     event_handler=self._handle_realtime_event,
-                    reconnect_handler=lambda: self._reconcile(reason="market_stream_reconnect"),
+                    reconnect_handler=self._on_market_reconnect,
                     state_handler=lambda state: self._handle_stream_state("market", state),
                 ),
             ]
@@ -165,6 +180,9 @@ class ProjectXTopstepReadOnlyAdapter:
         self._notify_connection("connected")
         self._token_refresh_task = asyncio.create_task(
             self._token_refresh_loop(), name="projectx-token-refresh"
+        )
+        self._reconciliation_task = asyncio.create_task(
+            self._reconciliation_loop(), name="projectx-periodic-reconciliation"
         )
 
     async def disconnect(self, reason: str | None = None) -> None:
@@ -463,11 +481,22 @@ class ProjectXTopstepReadOnlyAdapter:
         )
 
         async def iterator() -> AsyncIterator[HistoricalBar]:
-            if emit_history:
-                for bar in history:
-                    yield bar
-            elif history:
-                yield history[-1]
+            interval = _bar_interval_seconds(bar_size)
+            queue: asyncio.Queue[HistoricalBar] = asyncio.Queue(maxsize=64)
+            self._bar_queues.setdefault(interval, set()).add(queue)
+            if history:
+                self._last_completed_bars[interval] = history[-1].time
+            try:
+                if emit_history:
+                    for bar in history:
+                        yield bar
+                elif history:
+                    yield history[-1]
+                if keep_up_to_date:
+                    while True:
+                        yield await queue.get()
+            finally:
+                self._bar_queues.get(interval, set()).discard(queue)
 
         return iterator()
 
@@ -547,17 +576,17 @@ class ProjectXTopstepReadOnlyAdapter:
             if self._last_reconciled_at
             else None,
             "reconciliationHistory": list(self._reconciliation_history),
+            "reconciliationHealthy": not any(
+                item.get("unexplainedDifferenceCount", 0)
+                for item in self._reconciliation_history[-1:]
+            ),
             "providerCallCounts": dict(self._client.call_counts),
             "localSimulatedOrderCount": 0,
         }
 
     async def _reconcile(self, *, reason: str) -> None:
         async with self._reconcile_lock:
-            before = {
-                "positionIds": sorted(str(item.get("id")) for item in self._positions),
-                "openOrderIds": sorted(str(item.get("id")) for item in self._orders),
-                "tradeIds": sorted(str(item.get("id")) for item in self._trades),
-            }
+            before = self._reconciliation_fingerprint()
             self._account = self._client.selected_account
             self._contract = self._client.selected_contract
             self._positions = await self._client.open_positions()
@@ -565,19 +594,25 @@ class ProjectXTopstepReadOnlyAdapter:
             self._trades = await self._client.trades(start=datetime.now(UTC) - timedelta(hours=72))
             self._reconcile_sequence += 1
             self._last_reconciled_at = datetime.now(UTC)
-            after = {
-                "positionIds": sorted(str(item.get("id")) for item in self._positions),
-                "openOrderIds": sorted(str(item.get("id")) for item in self._orders),
-                "tradeIds": sorted(str(item.get("id")) for item in self._trades),
-            }
+            after = self._reconciliation_fingerprint()
             repaired_fields = [key for key in after if before[key] != after[key]]
+            differences = [] if reason == "startup" else [
+                {
+                    "field": key,
+                    "classification": "stream_snapshot_divergence",
+                    "action": "replaced_with_provider_snapshot",
+                }
+                for key in repaired_fields
+            ]
             self._reconciliation_history.append(
                 {
                     "sequence": self._reconcile_sequence,
                     "reason": reason,
                     "timestamp": self._last_reconciled_at.isoformat(),
                     "repairedFields": repaired_fields,
-                    "unexplainedDifferenceCount": 0,
+                    "differenceCount": len(differences),
+                    "differences": differences,
+                    "unexplainedDifferenceCount": len(differences),
                     "authoritativeSource": "projectx_rest_snapshot",
                 }
             )
@@ -633,11 +668,137 @@ class ProjectXTopstepReadOnlyAdapter:
                     with suppress(asyncio.QueueEmpty):
                         queue.get_nowait()
                 queue.put_nowait(price)
+            self._update_bars(price.timestamp, price.last, price.volume)
+        elif target in {"GatewayTrade", "GatewayContractTrade"}:
+            if str(item.get("symbol") or item.get("contractId") or "") not in {
+                MNQ_SYMBOL_ID,
+                str(self._contract.get("id") or ""),
+            }:
+                return
+            self._update_bars(
+                _parse_datetime(item.get("timestamp") or item.get("creationTimestamp")),
+                _optional_float(item.get("price")),
+                _optional_float(item.get("size")),
+            )
 
     async def _token_refresh_loop(self) -> None:
         while True:
             await asyncio.sleep(60)
             await self._client.authenticate()
+
+    async def _reconciliation_loop(self) -> None:
+        elapsed = 0.0
+        while True:
+            await asyncio.sleep(self._reconcile_interval_seconds)
+            elapsed += self._reconcile_interval_seconds
+            full = elapsed >= self._full_reconcile_interval_seconds
+            try:
+                if full:
+                    await self._client.select_account()
+                    await self._client.resolve_mnq_contract()
+                    elapsed = 0.0
+                await self._reconcile(reason="periodic_full" if full else "periodic")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                now = datetime.now(UTC)
+                self._reconciliation_history.append(
+                    {
+                        "sequence": self._reconcile_sequence,
+                        "reason": "periodic_full" if full else "periodic",
+                        "timestamp": now.isoformat(),
+                        "repairedFields": [],
+                        "differenceCount": 1,
+                        "differences": [{
+                            "field": "providerSnapshot",
+                            "classification": "reconciliation_failed",
+                            "action": "fail_closed_and_retry",
+                            "errorType": type(exc).__name__,
+                        }],
+                        "unexplainedDifferenceCount": 1,
+                        "authoritativeSource": "unavailable",
+                    }
+                )
+                self._reconciliation_history = self._reconciliation_history[-100:]
+                await self._on_reconciliation_failure(exc)
+
+    async def _on_reconciliation_failure(self, exc: Exception) -> None:
+        self._reconnect_reason = f"reconciliation_failed:{type(exc).__name__}"
+
+    async def _on_market_reconnect(self) -> None:
+        await self._reconcile(reason="market_stream_reconnect")
+        for interval in list(self._bar_queues):
+            await self._backfill_bar_gap(interval)
+
+    def _reconciliation_fingerprint(self) -> dict[str, str]:
+        def stable(value: Any) -> str:
+            return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+
+        return {
+            "account": stable(self._account),
+            "contract": stable(self._contract),
+            "positions": stable(sorted(self._positions, key=lambda item: str(item.get("id")))),
+            "openOrders": stable(sorted(self._orders, key=lambda item: str(item.get("id")))),
+            "trades": stable(sorted(self._trades, key=lambda item: str(item.get("id")))),
+        }
+
+    def _update_bars(
+        self, timestamp: datetime, price: float | None, volume: float | None
+    ) -> None:
+        if price is None:
+            return
+        for interval in list(self._bar_queues):
+            start = _bucket_start(timestamp, interval)
+            current = self._current_bars.get(interval)
+            if current is not None and start > current.time:
+                self._publish_completed_bar(interval, current)
+                current = None
+            if current is None:
+                current = HistoricalBar(
+                    time=start,
+                    open=price,
+                    high=price,
+                    low=price,
+                    close=price,
+                    volume=float(volume or 0.0),
+                    wap=None,
+                    count=1,
+                )
+                self._current_bars[interval] = current
+            else:
+                current.high = max(current.high, price)
+                current.low = min(current.low, price)
+                current.close = price
+                current.volume += float(volume or 0.0)
+                current.count = int(current.count or 0) + 1
+
+    def _publish_completed_bar(self, interval: int, bar: HistoricalBar) -> None:
+        self._last_completed_bars[interval] = bar.time
+        for queue in list(self._bar_queues.get(interval, set())):
+            if queue.full():
+                with suppress(asyncio.QueueEmpty):
+                    queue.get_nowait()
+            queue.put_nowait(bar)
+
+    async def _backfill_bar_gap(self, interval: int) -> None:
+        last = self._last_completed_bars.get(interval)
+        if last is None:
+            return
+        lock = self._bar_backfill_locks.setdefault(interval, asyncio.Lock())
+        async with lock:
+            end = datetime.now(UTC)
+            rows = await self._client.bars(
+                start=last + timedelta(seconds=interval),
+                end=end,
+                unit=_interval_unit(interval)[0],
+                unit_number=_interval_unit(interval)[1],
+                limit=20_000,
+            )
+            for item in rows:
+                bar = _history_bar(item)
+                if bar.time > last and bar.time + timedelta(seconds=interval) <= end:
+                    self._publish_completed_bar(interval, bar)
+                    last = bar.time
 
     async def _handle_stream_state(self, stream: str, state: str) -> None:
         self._stream_states[stream] = state == "connected"
@@ -834,3 +995,37 @@ def _duration_delta(value: str) -> timedelta:
     if parts[1] not in units:
         raise BrokerContractError(f"Unsupported ProjectX duration: {value}")
     return timedelta(**{units[parts[1]]: amount})
+
+
+def _bar_interval_seconds(value: str) -> int:
+    unit, amount = _bar_unit(value)
+    multipliers = {2: 60, 3: 3600, 4: 86400}
+    return multipliers[unit] * amount
+
+
+def _interval_unit(seconds: int) -> tuple[int, int]:
+    if seconds % 86400 == 0:
+        return 4, seconds // 86400
+    if seconds % 3600 == 0:
+        return 3, seconds // 3600
+    if seconds % 60 == 0:
+        return 2, seconds // 60
+    raise BrokerContractError(f"Unsupported ProjectX interval: {seconds} seconds")
+
+
+def _bucket_start(timestamp: datetime, interval: int) -> datetime:
+    epoch = int(timestamp.astimezone(UTC).timestamp())
+    return datetime.fromtimestamp(epoch - epoch % interval, tz=UTC)
+
+
+def _history_bar(item: Mapping[str, Any]) -> HistoricalBar:
+    return HistoricalBar(
+        time=_parse_datetime(item.get("t")),
+        open=float(item.get("o")),
+        high=float(item.get("h")),
+        low=float(item.get("l")),
+        close=float(item.get("c")),
+        volume=float(item.get("v") or 0.0),
+        wap=None,
+        count=None,
+    )
