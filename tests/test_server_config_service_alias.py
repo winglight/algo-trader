@@ -44,6 +44,14 @@ def test_merge_managed_services_excludes_cloud_only_discovery_entries() -> None:
         "market-data": ServiceInstance(name="market-data", url="http://127.0.0.1:8102"),
         "strategy-studio": ServiceInstance(name="strategy-studio", url="http://127.0.0.1:8112"),
         "agents": ServiceInstance(name="agents", url="http://127.0.0.1:8113"),
+        "cloud-gateway": ServiceInstance(name="cloud-gateway", url="http://cloud-gateway:8200"),
+        "cloud-platform": ServiceInstance(name="cloud-platform", url="http://cloud-platform:8201"),
+        "cloud-waffo-payment": ServiceInstance(
+            name="cloud-waffo-payment", url="http://cloud-waffo-payment:8205"
+        ),
+        "studio-market-data": ServiceInstance(
+            name="studio-market-data", url="http://cloud-studio-market-data:8116"
+        ),
     }
 
     merged = _merge_managed_services_with_discovery((), discovered)

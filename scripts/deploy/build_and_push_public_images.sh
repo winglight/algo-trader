@@ -215,6 +215,9 @@ for item in "${services[@]}"; do
   if [ "$image" != "frontend" ]; then
     args+=(--build-context "ati_shared_sdk=${SDK_DIR}")
     args+=(--build-arg "BASE_IMAGE=${BASE_IMAGE}")
+    if [ "$image" = "backend" ]; then
+      args+=(--build-arg "APP_VERSION=${TAG}")
+    fi
   else
     args+=(--build-arg "APP_VERSION=${TAG}")
     # Public authentication is mandatory. The frontend source tree contains a

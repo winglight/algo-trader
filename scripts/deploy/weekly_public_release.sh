@@ -147,6 +147,13 @@ wait_for_service() {
   return 1
 }
 
+validate_running_version() {
+  local expected="$1"
+  docker exec algo-trader-backend python -c \
+    "from src.server.config import load_app_settings; actual = load_app_settings().version; assert actual == '${expected}', f'expected ${expected}, got {actual}'"
+  echo "Running backend version: ${expected}"
+}
+
 normalize_log_directory_permissions() {
   local log_dir="$1" owner_id group_id blocked_dir
   blocked_dir="$(find "$log_dir" -xdev -type d ! -writable -print -quit)"
@@ -192,13 +199,13 @@ next_version="$(bump_version "$current_version")"
 release_version="$next_version"
 echo "Publishing public images: ${current_version} -> ${next_version}"
 
-"$BUILD_SCRIPT" --owner "$OWNER" --current-version "$current_version"
+"$BUILD_SCRIPT" --owner "$OWNER" --version "$next_version"
 
 # Import the exact immutable tag before it is allowed to replace the runtime.
 # These checks catch missing COPY directives and mismatched Shared SDK builds.
 validate_image_import \
   "ghcr.io/${OWNER}/algo-trader/backend:${next_version}" \
-  "from src.server.application import create_app; assert callable(create_app)"
+  "from src.server.application import create_app; from src.server.config import load_app_settings; assert callable(create_app); assert load_app_settings().version == '${next_version}'"
 validate_image_import \
   "ghcr.io/${OWNER}/algo-trader/strategy-spec-service:${next_version}" \
   "from src.strategy_spec_service.application import create_app; assert callable(create_app)"
@@ -214,7 +221,9 @@ if ! ATI_ALLOW_UPDATE=1 bash "${PUBLIC_INSTALL_DIR}/setup_and_run.sh" --non-inte
   exit 1
 fi
 
-if ! wait_for_service algo-trader-backend 8000 || ! wait_for_service algo-trader-strategy-spec 8114; then
+if ! wait_for_service algo-trader-backend 8000 \
+  || ! wait_for_service algo-trader-strategy-spec 8114 \
+  || ! validate_running_version "$next_version"; then
   rollback_critical_services
   exit 1
 fi
