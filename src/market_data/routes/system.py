@@ -18,7 +18,7 @@ router = APIRouter(tags=["system"])
 
 @router.get("/healthz", summary="Health check")
 async def health(request: Request) -> JSONResponse:
-    """Report service readiness without treating stale streams as full downtime."""
+    """Report readiness, including executable latest-price stream health."""
 
     service = getattr(request.app.state, "market_data_service", None)
     query_service = getattr(request.app.state, "market_data_query", None)
@@ -38,6 +38,10 @@ async def health(request: Request) -> JSONResponse:
         dependencies["ib"] = upstream["ib_connected"]
     streams_healthy = upstream["stale_stream_count"] == 0
     dependencies["streams"] = streams_healthy
+    executable_price_stale = any(
+        isinstance(item, dict) and item.get("stream") == "latest_price"
+        for item in upstream.get("stale_streams", [])
+    )
 
     local_ready = bool(provider_ready and indexer_ready)
     status = "ok" if local_ready and all(dependencies.values()) else "degraded"
@@ -50,8 +54,12 @@ async def health(request: Request) -> JSONResponse:
     if not streams_healthy:
         payload["stream_status"] = "degraded"
         payload["warnings"] = ["stale_streams_detected"]
+    if executable_price_stale:
+        payload["restart_required"] = True
+    # The external watchdog owns container restarts.  A stale executable price
+    # stream must therefore make the health endpoint fail while it persists.
     return JSONResponse(
-        status_code=200 if local_ready else 503,
+        status_code=200 if local_ready and not executable_price_stale else 503,
         content=jsonable_encoder(payload),
     )
 
