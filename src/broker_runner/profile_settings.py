@@ -341,11 +341,6 @@ def profile_settings(profile_id: str, source: Mapping[str, str]) -> dict[str, ob
                 "broker_profile_configuration_invalid",
                 f"{prefix}MARKET_DATA_MODE must be local or provider_read_only",
             )
-        if execution_mode == "dry_run" and market_data_mode != "local":
-            raise AdapterProfileError(
-                "broker_profile_configuration_invalid",
-                "Phase 2 dry_run supports local market data only",
-            )
         if execution_mode == "read_only" and market_data_mode != "provider_read_only":
             raise AdapterProfileError(
                 "broker_profile_configuration_invalid",
@@ -357,7 +352,7 @@ def profile_settings(profile_id: str, source: Mapping[str, str]) -> dict[str, ob
                 source.get(f"{prefix}ALLOWED_ROOTS")
                 or (
                     ",".join(TOPSTEP_SUPPORTED_FUTURE_ROOTS)
-                    if execution_mode == "dry_run"
+                    if execution_mode == "dry_run" and market_data_mode == "local"
                     else "MNQ"
                 )
             ).split(",")
@@ -403,19 +398,20 @@ def profile_settings(profile_id: str, source: Mapping[str, str]) -> dict[str, ob
                 "broker_profile_configuration_invalid",
                 f"{prefix}ACCOUNT cannot be empty",
             )
-        if execution_mode != "dry_run":
+        if execution_mode != "dry_run" or market_data_mode == "provider_read_only":
             explicit_account = str(source.get(f"{prefix}ACCOUNT") or "").strip()
             api_base_url = str(source.get(f"{prefix}API_BASE_URL") or "").strip()
             username = str(source.get(f"{prefix}USERNAME") or "").strip()
             api_key = str(source.get(f"{prefix}API_KEY") or "").strip()
-            if not explicit_account or not api_base_url or not username or not api_key:
+            account_required = execution_mode != "dry_run"
+            if (account_required and not explicit_account) or not api_base_url or not username or not api_key:
                 raise AdapterProfileError(
                     "broker_profile_configuration_invalid",
-                    f"{prefix}ACCOUNT, {prefix}API_BASE_URL, {prefix}USERNAME and {prefix}API_KEY are required for {execution_mode}",
+                    f"ProjectX provider market data requires API base URL, username and API key; account is additionally required for {execution_mode}",
                 )
             settings.update(
                 {
-                    "account": explicit_account,
+                    "account": explicit_account if account_required else settings["account"],
                     "api_base_url": api_base_url,
                     "rtc_base_url": str(
                         source.get(f"{prefix}RTC_BASE_URL") or "https://rtc.topstepx.com"
@@ -436,6 +432,20 @@ def profile_settings(profile_id: str, source: Mapping[str, str]) -> dict[str, ob
                         default=15.0,
                         minimum=1.0,
                         maximum=60.0,
+                    ),
+                    "reconcile_interval_seconds": _strict_int(
+                        source.get(f"{prefix}RECONCILE_INTERVAL_SECONDS"),
+                        name=f"{prefix}RECONCILE_INTERVAL_SECONDS",
+                        default=60,
+                        minimum=5,
+                        maximum=3600,
+                    ),
+                    "full_reconcile_interval_seconds": _strict_int(
+                        source.get(f"{prefix}FULL_RECONCILE_INTERVAL_SECONDS"),
+                        name=f"{prefix}FULL_RECONCILE_INTERVAL_SECONDS",
+                        default=900,
+                        minimum=60,
+                        maximum=86400,
                     ),
                 }
             )
@@ -487,6 +497,14 @@ def profile_settings(profile_id: str, source: Mapping[str, str]) -> dict[str, ob
                     "confirmed_account": settings["account"],
                     "template_hash": template_hash,
                     "provider_equity_floor": equity_floor,
+                    "provider_risk_state_path": str(
+                        source.get(f"{prefix}PROVIDER_RISK_STATE_PATH")
+                        or "logs/projectx_topstep/provider_risk_state.json"
+                    ).strip(),
+                    "provider_pending_state_path": str(
+                        source.get(f"{prefix}PROVIDER_PENDING_STATE_PATH")
+                        or "logs/projectx_topstep/provider_pending_intents.json"
+                    ).strip(),
                 }
             )
         return settings
