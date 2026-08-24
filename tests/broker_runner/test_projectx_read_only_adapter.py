@@ -239,6 +239,70 @@ async def test_read_only_reconnect_reconciles_before_resubscribe() -> None:
     await adapter.close()
 
 
+@pytest.mark.asyncio
+async def test_reconciliation_reports_full_snapshot_divergence() -> None:
+    responses = provider_responses()
+    responses["/api/Position/searchOpen"].append(success(positions=[]))
+    responses["/api/Order/searchOpen"].append(success(orders=[]))
+    responses["/api/Trade/search"].append(success(trades=[]))
+    transport = FakeTransport(responses)
+    client = ProjectXGatewayClient(client_settings(), transport=transport)
+    adapter = ProjectXTopstepReadOnlyAdapter(
+        {**client_settings(), "execution_mode": "read_only"},
+        client=client,
+        realtime_connections=[FakeRealtimeConnection()],
+    )
+    await adapter.start()
+
+    await adapter._reconcile(reason="periodic")
+
+    latest = adapter.read_only_report()["reconciliationHistory"][-1]
+    assert latest["differenceCount"] == 3
+    assert latest["unexplainedDifferenceCount"] == 3
+    assert {item["field"] for item in latest["differences"]} == {
+        "positions", "openOrders", "trades"
+    }
+    assert adapter.read_only_report()["reconciliationHealthy"] is False
+    await adapter.close()
+
+
+@pytest.mark.asyncio
+async def test_realtime_trade_builds_completed_bar_after_history_seed() -> None:
+    responses = provider_responses()
+    responses["/api/History/retrieveBars"] = [
+        success(bars=[{"t": "2026-07-21T14:59:00Z", "o": 21990, "h": 21995,
+                       "l": 21989, "c": 21994, "v": 10}])
+    ]
+    transport = FakeTransport(responses)
+    client = ProjectXGatewayClient(client_settings(), transport=transport)
+    adapter = ProjectXTopstepReadOnlyAdapter(
+        {**client_settings(), "execution_mode": "read_only"},
+        client=client,
+        realtime_connections=[FakeRealtimeConnection()],
+    )
+    await adapter.start()
+    stream = await adapter.stream_historical_bars(
+        {"symbol": "MNQ"}, bar_size="1 min", keep_up_to_date=True
+    )
+    assert (await anext(stream)).close == 21994
+    await adapter._handle_realtime_event(
+        "GatewayContractTrade",
+        [{"contractId": "CON.F.US.MNQ.U26", "price": 22000, "size": 2,
+          "timestamp": "2026-07-21T15:00:10Z"}],
+    )
+    await adapter._handle_realtime_event(
+        "GatewayContractTrade",
+        [{"contractId": "CON.F.US.MNQ.U26", "price": 22001, "size": 1,
+          "timestamp": "2026-07-21T15:01:01Z"}],
+    )
+
+    completed = await anext(stream)
+    assert completed.time.isoformat() == "2026-07-21T15:00:00+00:00"
+    assert (completed.open, completed.close, completed.volume) == (22000, 22000, 2)
+    await stream.aclose()
+    await adapter.close()
+
+
 def test_read_only_manifest_exposes_mode_without_credentials() -> None:
     adapter, _, _ = build_adapter()
     manifest = adapter.manifest()

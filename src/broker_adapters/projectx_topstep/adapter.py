@@ -1,17 +1,19 @@
-"""TopstepX / ProjectX adapter with a fail-closed local dry-run mode.
+"""TopstepX / ProjectX local execution adapter.
 
-Dry-run deliberately has no provider client dependency.  Orders, fills,
-account state, fees and generic account-rule state remain local and are
-persisted atomically.  Provider-backed modes are separate implementations;
-until those phases are installed they fail closed during construction.
+Orders, fills, positions and account state always remain local in ``dry_run``.
+Market data can either be deterministic local data or the provider read-only
+feed; the latter authenticates and reads contracts/history/market streams but
+never selects an account or constructs a provider mutation path.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+from contextlib import suppress
 from dataclasses import asdict
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Mapping
@@ -23,6 +25,7 @@ from ati_shared_sdk.common.broker.adapter import (
 )
 from ati_shared_sdk.common.broker.dto import (
     AccountSummaryItem,
+    HistoricalBar,
     RealTimePrice,
     StockOrderRequest,
 )
@@ -43,6 +46,8 @@ from src.broker_adapters.sim.adapter import (
     SimOrder,
     SimPosition,
 )
+from .client import MNQ_SYMBOL_ID, ProjectXGatewayClient, ProjectXSignalRConnection
+from .read_only import _bar_unit, _duration_delta, _parse_datetime
 
 
 DRY_RUN = "dry_run"
@@ -71,6 +76,7 @@ class ProjectXTopstepAdapter(SimBrokerAdapter):
 
     def __init__(self, settings: Mapping[str, Any] | None = None) -> None:
         settings = dict(settings or {})
+        self._projectx_settings = settings
         self.execution_mode = str(settings.get("execution_mode") or DRY_RUN).strip().lower()
         if self.execution_mode not in SUPPORTED_EXECUTION_MODES:
             raise ValueError("execution_mode must be dry_run, read_only, or provider_api")
@@ -93,6 +99,11 @@ class ProjectXTopstepAdapter(SimBrokerAdapter):
                 f"Topstep 50K dry-run unsupported roots: {unsupported_roots or ['<empty>']}"
             )
         self._allowed_roots = tuple(dict.fromkeys(allowed_roots))
+        self._market_data_mode = str(settings.get("market_data_mode") or "local").strip().lower()
+        if self._market_data_mode not in {"local", "provider_read_only"}:
+            raise ValueError("market_data_mode must be local or provider_read_only")
+        if self._market_data_mode == "provider_read_only" and self._allowed_roots != ("MNQ",):
+            raise ValueError("provider-backed dry-run currently permits MNQ only")
 
         self._fee_profile = resolve_fee_profile(fee_profile_id)
         self._fee_profile_id = fee_profile_id
@@ -101,6 +112,18 @@ class ProjectXTopstepAdapter(SimBrokerAdapter):
         ).expanduser()
         self._provider_transport = settings.get("provider_transport")
         self._provider_call_count = 0
+        self._provider_client: ProjectXGatewayClient | None = None
+        self._provider_connections: list[Any] = []
+        self._provider_quote: RealTimePrice | None = None
+        self._provider_quote_queues: set[asyncio.Queue[RealTimePrice]] = set()
+        self._provider_bar_queues: dict[int, set[asyncio.Queue[HistoricalBar]]] = {}
+        self._provider_current_bars: dict[int, HistoricalBar] = {}
+        self._provider_last_completed: dict[int, HistoricalBar] = {}
+        self._provider_backfill_locks: dict[int, asyncio.Lock] = {}
+        if self._market_data_mode == "provider_read_only":
+            self._provider_client = ProjectXGatewayClient(
+                {**settings, "account": ""}, transport=self._provider_transport
+            )
         configured_clock = settings.get("clock")
         self._clock: Callable[[], datetime] = (
             configured_clock if callable(configured_clock) else lambda: datetime.now(UTC)
@@ -126,6 +149,52 @@ class ProjectXTopstepAdapter(SimBrokerAdapter):
         self._bars = {root: self._bars[root] for root in self._allowed_roots}
         self._generated_sessions = {root: self._generated_sessions[root] for root in self._allowed_roots}
         self._restore_state_if_present()
+
+    async def connect(self) -> None:
+        await super().connect()
+        if self._provider_client is None:
+            return
+        await self._provider_client.authenticate()
+        await self._provider_client.resolve_mnq_contract()
+        contract_id = str(self._provider_client.selected_contract["id"])
+        configured_connections = self._settings_value("market_realtime_connections")
+        if isinstance(configured_connections, list):
+            self._provider_connections = configured_connections
+        else:
+            rtc_base_url = str(self._settings_value("rtc_base_url") or "https://rtc.topstepx.com").rstrip("/")
+            self._provider_connections = [
+                ProjectXSignalRConnection(
+                    hub_url=f"{rtc_base_url}/hubs/market",
+                    token_factory=lambda: self._provider_client.token,
+                    subscriptions=lambda: [
+                        ("SubscribeContractQuotes", [contract_id]),
+                        ("SubscribeContractTrades", [contract_id]),
+                    ],
+                    event_handler=self._handle_provider_market_event,
+                    reconnect_handler=self._recover_provider_bar_gaps,
+                )
+            ]
+        started: list[Any] = []
+        try:
+            for connection in self._provider_connections:
+                await connection.start()
+                started.append(connection)
+        except Exception:
+            for connection in started:
+                await connection.close()
+            await super().disconnect(reason="provider_market_connect_failed")
+            raise
+
+    async def close(self) -> None:
+        for connection in self._provider_connections:
+            await connection.close()
+        self._provider_connections.clear()
+        if self._provider_client is not None:
+            await self._provider_client.close()
+        await super().close()
+
+    def _settings_value(self, key: str) -> Any:
+        return getattr(self, "_projectx_settings", {}).get(key)
 
     @property
     def provider_call_count(self) -> int:
@@ -167,9 +236,11 @@ class ProjectXTopstepAdapter(SimBrokerAdapter):
             native={
                 "symbols": list(self._allowed_roots),
                 "executionMode": self.execution_mode,
+                "marketDataMode": self._market_data_mode,
                 "feeProfileId": self._fee_profile_id,
                 "providerOrderApiEnabled": False,
                 "providerAccountApiEnabled": False,
+                "providerMarketDataApiEnabled": self._provider_client is not None,
             },
         )
 
@@ -259,8 +330,120 @@ class ProjectXTopstepAdapter(SimBrokerAdapter):
             generic_tick_list=generic_tick_list,
             snapshot_timeout=snapshot_timeout,
         )
+        if self._market_data_mode == "provider_read_only":
+            snapshot["source"] = "projectx.market_hub.dry_run"
         await self._evaluate_risk_and_safety()
         return snapshot
+
+    def _latest_price(self, instrument: Any) -> RealTimePrice:
+        if self._market_data_mode == "provider_read_only":
+            if self._provider_quote is None:
+                raise BrokerOrderError(
+                    "ProjectX provider quote is unavailable for dry-run execution",
+                    code="provider_quote_required",
+                )
+            return self._provider_quote
+        return super()._latest_price(instrument)
+
+    def _fill_price(self, order: SimOrder, instrument: Any) -> float:
+        if self._market_data_mode != "provider_read_only":
+            return super()._fill_price(order, instrument)
+        quote = self._latest_price(instrument)
+        executable = quote.ask if order.side == "BUY" else quote.bid
+        reference = executable if executable is not None else quote.last
+        if reference is None:
+            raise BrokerOrderError(
+                "ProjectX provider quote has no executable price",
+                code="provider_quote_required",
+            )
+        slippage = reference * (float(self._projectx_settings.get("slippage_bps") or 0.0) / 10000.0)
+        price = reference + slippage if order.side == "BUY" else reference - slippage
+        return round(price / instrument.tick_size) * instrument.tick_size
+
+    async def get_historical_data(
+        self,
+        contract: Mapping[str, Any],
+        *,
+        end_datetime: datetime | str | None = None,
+        duration: str = "1 D",
+        bar_size: str = "1 min",
+        what_to_show: str = "TRADES",
+        use_rth: bool = True,
+    ) -> list[HistoricalBar]:
+        if self._provider_client is None:
+            return await super().get_historical_data(
+                contract,
+                end_datetime=end_datetime,
+                duration=duration,
+                bar_size=bar_size,
+                what_to_show=what_to_show,
+                use_rth=use_rth,
+            )
+        self._assert_provider_mnq(contract)
+        end = _parse_datetime(end_datetime) if end_datetime is not None else self._now()
+        unit, unit_number = _bar_unit(bar_size)
+        rows = await self._provider_client.bars(
+            start=end - _duration_delta(duration),
+            end=end,
+            unit=unit,
+            unit_number=unit_number,
+            limit=20_000,
+        )
+        bars = [self._historical_bar(item) for item in rows]
+        bars.sort(key=lambda item: item.time)
+        return bars
+
+    async def stream_historical_bars(
+        self,
+        contract: Mapping[str, Any],
+        *,
+        end_datetime: datetime | str | None = None,
+        duration: str = "1 D",
+        bar_size: str = "1 min",
+        what_to_show: str = "TRADES",
+        use_rth: bool = True,
+        keep_up_to_date: bool = True,
+        emit_history: bool = False,
+    ) -> AsyncIterator[HistoricalBar]:
+        if self._provider_client is None:
+            return await super().stream_historical_bars(
+                contract,
+                end_datetime=end_datetime,
+                duration=duration,
+                bar_size=bar_size,
+                what_to_show=what_to_show,
+                use_rth=use_rth,
+                keep_up_to_date=keep_up_to_date,
+                emit_history=emit_history,
+            )
+        history = await self.get_historical_data(
+            contract,
+            end_datetime=end_datetime,
+            duration=duration,
+            bar_size=bar_size,
+            what_to_show=what_to_show,
+            use_rth=use_rth,
+        )
+        interval = self._bar_interval_seconds(bar_size)
+        if history:
+            self._provider_last_completed[interval] = history[-1]
+        queue: asyncio.Queue[HistoricalBar] = asyncio.Queue(maxsize=128)
+        self._provider_bar_queues.setdefault(interval, set()).add(queue)
+        self._provider_backfill_locks.setdefault(interval, asyncio.Lock())
+
+        async def iterator() -> AsyncIterator[HistoricalBar]:
+            try:
+                if emit_history:
+                    for bar in history:
+                        yield bar
+                elif history:
+                    yield history[-1]
+                while keep_up_to_date:
+                    yield await queue.get()
+            finally:
+                self._provider_bar_queues.get(interval, set()).discard(queue)
+
+        return iterator()
 
     async def stream_real_time_price(
         self,
@@ -268,7 +451,27 @@ class ProjectXTopstepAdapter(SimBrokerAdapter):
         *,
         snapshot: bool = False,
     ) -> AsyncIterator[RealTimePrice]:
-        source = await super().stream_real_time_price(contract, snapshot=snapshot)
+        if self._provider_client is None:
+            source = await super().stream_real_time_price(contract, snapshot=snapshot)
+        else:
+            self._assert_provider_mnq(contract)
+            queue: asyncio.Queue[RealTimePrice] = asyncio.Queue(maxsize=32)
+            self._provider_quote_queues.add(queue)
+
+            async def provider_source() -> AsyncIterator[RealTimePrice]:
+                try:
+                    if self._provider_quote is not None:
+                        yield self._provider_quote
+                        if snapshot:
+                            return
+                    while True:
+                        yield await queue.get()
+                        if snapshot:
+                            return
+                finally:
+                    self._provider_quote_queues.discard(queue)
+
+            source = provider_source()
 
         async def guarded() -> AsyncIterator[RealTimePrice]:
             async for price in source:
@@ -276,6 +479,185 @@ class ProjectXTopstepAdapter(SimBrokerAdapter):
                 yield price
 
         return guarded()
+
+    async def _handle_provider_market_event(self, target: str, arguments: list[Any]) -> None:
+        payload = next((item for item in reversed(arguments) if isinstance(item, Mapping)), None)
+        if payload is None:
+            return
+        item = dict(payload)
+        if target == "GatewayQuote":
+            if str(item.get("symbol") or "") != MNQ_SYMBOL_ID:
+                return
+            timestamp = _parse_datetime(item.get("timestamp") or item.get("lastUpdated"))
+            price = RealTimePrice(
+                symbol="MNQ",
+                bid=self._optional_float(item.get("bestBid")),
+                ask=self._optional_float(item.get("bestAsk")),
+                last=self._optional_float(item.get("lastPrice")),
+                last_size=self._optional_float(item.get("lastSize")),
+                close=None,
+                timestamp=timestamp,
+            )
+            self._provider_quote = price
+            self._provider_call_count += 1
+            self._publish_quote(price)
+            await self._update_provider_bars(price, volume=float(item.get("lastSize") or 0.0))
+        elif target in {"GatewayTrade", "GatewayContractTrade"}:
+            contract_id = str(item.get("contractId") or "")
+            if contract_id and contract_id != str(self._provider_client.selected_contract["id"]):
+                return
+            last = self._optional_float(item.get("price") or item.get("lastPrice"))
+            if last is None:
+                return
+            timestamp = _parse_datetime(
+                item.get("timestamp") or item.get("creationTimestamp") or item.get("lastUpdated")
+            )
+            quote = RealTimePrice(
+                symbol="MNQ",
+                bid=self._provider_quote.bid if self._provider_quote else None,
+                ask=self._provider_quote.ask if self._provider_quote else None,
+                last=last,
+                last_size=self._optional_float(item.get("volume") or item.get("size")),
+                close=None,
+                timestamp=timestamp,
+            )
+            self._provider_quote = quote
+            self._publish_quote(quote)
+            await self._update_provider_bars(
+                quote, volume=float(item.get("volume") or item.get("size") or 0.0)
+            )
+
+    def _publish_quote(self, price: RealTimePrice) -> None:
+        for queue in list(self._provider_quote_queues):
+            if queue.full():
+                with suppress(asyncio.QueueEmpty):
+                    queue.get_nowait()
+            queue.put_nowait(price)
+
+    async def _update_provider_bars(self, price: RealTimePrice, *, volume: float) -> None:
+        mark = price.last if price.last is not None else price.bid
+        if mark is None:
+            return
+        for interval, queues in list(self._provider_bar_queues.items()):
+            bucket = self._bucket_start(price.timestamp, interval)
+            current = self._provider_current_bars.get(interval)
+            if current is not None and bucket == current.time:
+                current.high = max(current.high, mark)
+                current.low = min(current.low, mark)
+                current.close = mark
+                current.volume += volume
+                continue
+            if current is not None and bucket > current.time:
+                await self._publish_completed_bar(interval, current)
+            last_completed = self._provider_last_completed.get(interval)
+            if last_completed is not None and bucket > last_completed.time + timedelta(seconds=interval):
+                await self._backfill_provider_gap(
+                    interval,
+                    last_completed.time + timedelta(seconds=interval),
+                    bucket,
+                )
+            self._provider_current_bars[interval] = HistoricalBar(
+                time=bucket,
+                open=mark,
+                high=mark,
+                low=mark,
+                close=mark,
+                volume=volume,
+                wap=None,
+                count=None,
+            )
+
+    async def _publish_completed_bar(self, interval: int, bar: HistoricalBar) -> None:
+        previous = self._provider_last_completed.get(interval)
+        if previous is not None and bar.time <= previous.time:
+            return
+        self._provider_last_completed[interval] = bar
+        for queue in list(self._provider_bar_queues.get(interval, set())):
+            if queue.full():
+                with suppress(asyncio.QueueEmpty):
+                    queue.get_nowait()
+            queue.put_nowait(bar)
+
+    async def _backfill_provider_gap(self, interval: int, start: datetime, end: datetime) -> None:
+        if self._provider_client is None or end <= start:
+            return
+        lock = self._provider_backfill_locks.setdefault(interval, asyncio.Lock())
+        async with lock:
+            unit, unit_number = self._interval_unit(interval)
+            rows = await self._provider_client.bars(
+                start=start,
+                end=end,
+                unit=unit,
+                unit_number=unit_number,
+                limit=20_000,
+            )
+            for row in sorted((self._historical_bar(item) for item in rows), key=lambda item: item.time):
+                if row.time < end:
+                    await self._publish_completed_bar(interval, row)
+
+    async def _recover_provider_bar_gaps(self) -> None:
+        now = self._now()
+        for interval, last in list(self._provider_last_completed.items()):
+            await self._backfill_provider_gap(
+                interval, last.time + timedelta(seconds=interval), now
+            )
+
+    def _assert_provider_mnq(self, contract: Mapping[str, Any]) -> None:
+        symbol = str(contract.get("symbol") or contract.get("localSymbol") or "").upper()
+        if symbol != "MNQ" and not symbol.startswith("MNQ"):
+            raise BrokerCapabilityError(
+                "ProjectX provider-backed dry-run permits MNQ only",
+                code="unsupported_instrument",
+            )
+
+    @staticmethod
+    def _historical_bar(item: Mapping[str, Any]) -> HistoricalBar:
+        return HistoricalBar(
+            time=_parse_datetime(item.get("t")),
+            open=float(item.get("o")),
+            high=float(item.get("h")),
+            low=float(item.get("l")),
+            close=float(item.get("c")),
+            volume=float(item.get("v") or 0.0),
+            wap=None,
+            count=None,
+        )
+
+    @staticmethod
+    def _bar_interval_seconds(bar_size: str) -> int:
+        normalized = str(bar_size).strip().lower()
+        number = int(normalized.split()[0])
+        if "sec" in normalized:
+            return number
+        if "min" in normalized:
+            return number * 60
+        if "hour" in normalized:
+            return number * 3600
+        raise BrokerCapabilityError(
+            f"Unsupported ProjectX realtime bar size: {bar_size}",
+            code="bar_size_not_supported",
+        )
+
+    @staticmethod
+    def _interval_unit(interval: int) -> tuple[int, int]:
+        if interval % 3600 == 0:
+            return 3, interval // 3600
+        if interval % 60 == 0:
+            return 2, interval // 60
+        return 1, interval
+
+    @staticmethod
+    def _bucket_start(timestamp: datetime, interval: int) -> datetime:
+        value = timestamp if timestamp.tzinfo else timestamp.replace(tzinfo=UTC)
+        epoch = int(value.astimezone(UTC).timestamp())
+        return datetime.fromtimestamp(epoch - epoch % interval, tz=UTC)
+
+    @staticmethod
+    def _optional_float(value: Any) -> float | None:
+        try:
+            return float(value) if value is not None else None
+        except (TypeError, ValueError):
+            return None
 
     def _order_update(self, order: SimOrder, source: str) -> TradeUpdate:
         update = super()._order_update(order, source)
@@ -359,8 +741,16 @@ class ProjectXTopstepAdapter(SimBrokerAdapter):
             "schemaVersion": 1,
             "adapterId": self.adapter_id,
             "executionMode": DRY_RUN,
-            "dataSource": "local",
-            "fillModel": "simulated_latest_mark",
+            "dataSource": (
+                "projectx_provider_read_only"
+                if self._market_data_mode == "provider_read_only"
+                else "local"
+            ),
+            "fillModel": (
+                "local_simulated_provider_quote"
+                if self._market_data_mode == "provider_read_only"
+                else "simulated_latest_mark"
+            ),
             "seed": self._seed,
             "feeProfileId": self._fee_profile_id,
             "simulatedOrders": snapshot["orders"],

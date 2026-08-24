@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from shutil import copy2
 from typing import Any, Mapping
@@ -42,16 +43,50 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
         client: ProjectXGatewayClient | None = None,
         realtime_connections: list[Any] | None = None,
     ) -> None:
+        activation_enabled = settings.get("provider_api_activation_enabled") is True
+        local_device_attested = settings.get("local_personal_device_attested") is True
+        device_id = str(settings.get("local_device_id") or "").strip()
+        confirmed_account = str(settings.get("confirmed_account") or "").strip()
+        confirmed_contract_id = str(settings.get("active_contract_id") or "").strip()
+        confirmed_template_hash = str(settings.get("template_hash") or "").strip()
+        configured_equity_floor = float(settings.get("provider_equity_floor") or 0.0)
+        # Validate the irreversible provider boundary before constructing an
+        # HTTP client. This also keeps malformed configuration independent of
+        # optional transport dependencies.
+        if not activation_enabled:
+            raise ValueError("provider_api_activation_enabled=true is required")
+        if not local_device_attested or not device_id:
+            raise ValueError("provider_api requires a local personal device attestation")
+        if not confirmed_account or not confirmed_contract_id:
+            raise ValueError("provider_api requires confirmed account and active contract IDs")
+        if confirmed_template_hash != RISK_TOPSTEP_50K.template_hash:
+            raise ValueError("provider_api template hash does not match the installed Topstep template")
+        if configured_equity_floor <= 0:
+            raise ValueError("provider_api requires the current equity floor confirmed from TopstepX")
+
         super().__init__(settings, client=client, realtime_connections=realtime_connections)
         self.execution_mode = "provider_api"
-        self._activation_enabled = settings.get("provider_api_activation_enabled") is True
-        self._local_device_attested = settings.get("local_personal_device_attested") is True
-        self._device_id = str(settings.get("local_device_id") or "").strip()
-        self._confirmed_account = str(settings.get("confirmed_account") or "").strip()
-        self._confirmed_contract_id = str(settings.get("active_contract_id") or "").strip()
-        self._confirmed_template_hash = str(settings.get("template_hash") or "").strip()
-        self._equity_floor = float(settings.get("provider_equity_floor") or 0.0)
+        self._activation_enabled = activation_enabled
+        self._local_device_attested = local_device_attested
+        self._device_id = device_id
+        self._confirmed_account = confirmed_account
+        self._confirmed_contract_id = confirmed_contract_id
+        self._confirmed_template_hash = confirmed_template_hash
+        self._equity_floor = configured_equity_floor
         self._dry_run_state_path = Path(str(settings.get("state_path") or ""))
+        self._risk_state_path = Path(
+            str(settings.get("provider_risk_state_path") or "")
+        ) if settings.get("provider_risk_state_path") else self._dry_run_state_path.with_name(
+            f"{self._dry_run_state_path.stem}.provider-risk.json"
+        )
+        self._pending_state_path = Path(
+            str(settings.get("provider_pending_state_path") or "")
+        ) if settings.get("provider_pending_state_path") else self._dry_run_state_path.with_name(
+            f"{self._dry_run_state_path.stem}.provider-pending.json"
+        )
+        self._mutation_lock = asyncio.Lock()
+        self._pending_intents: list[dict[str, Any]] = []
+        self._risk_state_persisted_at: datetime | None = None
         self._armed = False
         self._kill_switch = True
         self._activation_audit: list[dict[str, Any]] = []
@@ -64,22 +99,16 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
             session_reopen_time="17:00",
         )
         self._provider_risk_state.equity_floor = self._equity_floor
+        self._restore_provider_risk_state()
+        self._restore_pending_intents()
         self._emergency_in_progress = False
-        if not self._activation_enabled:
-            raise ValueError("provider_api_activation_enabled=true is required")
-        if not self._local_device_attested or not self._device_id:
-            raise ValueError("provider_api requires a local personal device attestation")
-        if not self._confirmed_account or not self._confirmed_contract_id:
-            raise ValueError("provider_api requires confirmed account and active contract IDs")
-        if self._confirmed_template_hash != RISK_TOPSTEP_50K.template_hash:
-            raise ValueError("provider_api template hash does not match the installed Topstep template")
-        if self._equity_floor <= 0:
-            raise ValueError("provider_api requires the current equity floor confirmed from TopstepX")
 
     async def start(self) -> None:
         await super().start()
         self._validate_provider_identity()
         self._archive_verified_flat_dry_run_state()
+        await self._reconcile_pending_intents()
+        self._persist_provider_risk_state()
 
     def manifest(self) -> BrokerAdapterManifest:
         return BrokerAdapterManifest(
@@ -141,6 +170,16 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
             raise BrokerOrderError(
                 "Provider execution cannot be armed with open orders",
                 code="provider_activation_open_orders",
+            )
+        if self._pending_intents:
+            raise BrokerOrderError(
+                "Provider execution cannot be armed while an order outcome is unresolved",
+                code="provider_order_outcome_unresolved",
+            )
+        if self._provider_risk_state.hard_breach or self._provider_risk_state.session_locked:
+            raise BrokerOrderError(
+                "Provider risk state is halted and cannot be armed",
+                code="account_risk_halt",
             )
         if any(float(item.get("size") or 0.0) != 0 for item in self._positions):
             raise BrokerOrderError(
@@ -223,6 +262,11 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
             "templateHash": self._confirmed_template_hash,
             "maxOrderQuantity": 1,
             "equityFloor": self._equity_floor,
+            "riskStatePersistedAt": self._risk_state_persisted_at.isoformat()
+            if self._risk_state_persisted_at
+            else None,
+            "pendingIntentCount": len(self._pending_intents),
+            "unresolvedOrderOutcome": bool(self._pending_intents),
             "localDeviceId": self._device_id,
             "quote": quote,
             "audit": list(self._activation_audit),
@@ -235,25 +279,39 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
         await self._evaluate_provider_risk()
 
     async def _evaluate_provider_risk(self) -> None:
-        if self._emergency_in_progress or not self._positions:
+        if self._emergency_in_progress or not self._account:
             return
         current = self._current_position()
-        if current == 0 or self._quote is None:
+        if current != 0 and self._quote is None:
             return
         balance = float(self._account.get("balance") or 0.0)
-        position = self._positions[0]
-        mark = float(self._quote.get("lastPrice") or 0.0)
-        unrealized = (mark - float(position.get("averagePrice") or 0.0)) * current * 2.0
-        equity = balance + unrealized - 0.61
+        unrealized = 0.0
+        if current:
+            position = self._positions[0]
+            assert self._quote is not None
+            mark = float(self._quote.get("lastPrice") or 0.0)
+            unrealized = (mark - float(position.get("averagePrice") or 0.0)) * current * 2.0
+        equity = balance + unrealized - (0.61 if current else 0.0)
         transition = self._provider_risk_state.advance(
             timestamp=self._now_utc(), equity=equity, balance=balance
         )
         self._equity_floor = self._provider_risk_state.equity_floor
+        self._persist_provider_risk_state()
+        if current == 0:
+            if transition.hard_breach or transition.session_locked:
+                self._armed = False
+                self._kill_switch = True
+            return
         local = self._now_utc().astimezone(CHICAGO)
         minute = local.hour * 60 + local.minute
         close_guard = 15 * 60 + 8 <= minute < SESSION_REOPEN_MINUTE
         buffer_guard = equity <= self._equity_floor + 150.0
-        if not close_guard and not buffer_guard and not transition.hard_breach:
+        if (
+            not close_guard
+            and not buffer_guard
+            and not transition.hard_breach
+            and not transition.session_locked
+        ):
             return
         reason = (
             "market_close_protection"
@@ -261,6 +319,8 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
             else "maximum_loss_limit"
             if transition.hard_breach
             else "maximum_loss_liquidation_buffer"
+            if buffer_guard
+            else "daily_loss_limit"
         )
         self._emergency_in_progress = True
         try:
@@ -268,45 +328,98 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
         finally:
             self._emergency_in_progress = False
 
+    async def _on_reconciliation_failure(self, exc: Exception) -> None:
+        await super()._on_reconciliation_failure(exc)
+        self._armed = False
+        self._kill_switch = True
+        self._activation_audit.append(
+            {
+                "event": "provider_reconciliation_failed",
+                "timestamp": self._now_utc().isoformat(),
+                "errorType": type(exc).__name__,
+            }
+        )
+
     async def place_future_order(self, request: FutureOrderRequest) -> OrderResult:
-        self._assert_armed()
-        await self.ensure_connected()
-        self._validate_request_shape(request)
-        client_order_id = str(request.client_order_id or "").strip()
-        existing = await self._find_order_by_client_id(client_order_id)
-        if existing is not None:
-            return self._order_result(existing)
-        await self._provider_preflight(request)
-        order_type = ORDER_TYPES.get(request.order_type)
-        if order_type is None:
-            raise BrokerOrderError(
-                f"ProjectX provider mode does not support {request.order_type}",
-                code="order_type_not_supported",
+        async with self._mutation_lock:
+            self._assert_armed()
+            await self.ensure_connected()
+            self._validate_request_shape(request)
+            client_order_id = str(request.client_order_id or "").strip()
+            if self._pending_intents:
+                raise BrokerOrderError(
+                    "An earlier ProjectX order outcome is unresolved",
+                    code="provider_order_outcome_unresolved",
+                )
+            existing = await self._find_order_by_client_id(client_order_id)
+            if existing is not None:
+                return self._order_result(existing)
+            await self._provider_preflight(request)
+            order_type = ORDER_TYPES.get(request.order_type)
+            if order_type is None:
+                raise BrokerOrderError(
+                    f"ProjectX provider mode does not support {request.order_type}",
+                    code="order_type_not_supported",
+                )
+            bracket_payload = self._bracket_payload(request.adapter_parameters)
+            payload = {
+                "accountId": int(self._account["id"]),
+                "contractId": self._confirmed_contract_id,
+                "type": order_type,
+                "side": 0 if request.side == "BUY" else 1,
+                "size": 1,
+                "limitPrice": request.limit_price,
+                "stopPrice": request.stop_price,
+                "trailPrice": None,
+                "customTag": client_order_id,
+                **bracket_payload,
+            }
+            intent = {
+                "clientOrderId": client_order_id,
+                "state": "submitting",
+                "createdAt": self._now_utc().isoformat(),
+                "payload": payload,
+            }
+            self._pending_intents = [intent]
+            self._persist_pending_intents()
+            try:
+                order_id = await self._client.place_order(payload)
+            except BrokerConnectionError as exc:
+                recovered = await self._recover_uncertain_order(client_order_id)
+                if recovered is not None:
+                    self._pending_intents = []
+                    self._persist_pending_intents()
+                    self._cache_submitted_order(recovered)
+                    return self._order_result(recovered)
+                intent["state"] = "uncertain"
+                intent["updatedAt"] = self._now_utc().isoformat()
+                self._persist_pending_intents()
+                self._armed = False
+                self._kill_switch = True
+                raise BrokerOrderError(
+                    "ProjectX order outcome is uncertain; automatic retry is disabled",
+                    code="order_outcome_uncertain",
+                    details={"clientOrderId": client_order_id},
+                ) from exc
+            except BrokerOrderError:
+                self._pending_intents = []
+                self._persist_pending_intents()
+                raise
+            self._pending_intents = []
+            self._persist_pending_intents()
+            self._cache_submitted_order(
+                {
+                    "id": order_id,
+                    "accountId": int(self._account["id"]),
+                    "contractId": self._confirmed_contract_id,
+                    "status": 6,
+                    "size": 1,
+                    "fillVolume": 0,
+                    "customTag": client_order_id,
+                    "creationTimestamp": self._now_utc().isoformat(),
+                    "updateTimestamp": self._now_utc().isoformat(),
+                }
             )
-        bracket_payload = self._bracket_payload(request.adapter_parameters)
-        payload = {
-            "accountId": int(self._account["id"]),
-            "contractId": self._confirmed_contract_id,
-            "type": order_type,
-            "side": 0 if request.side == "BUY" else 1,
-            "size": 1,
-            "limitPrice": request.limit_price,
-            "stopPrice": request.stop_price,
-            "trailPrice": None,
-            "customTag": client_order_id,
-            **bracket_payload,
-        }
-        try:
-            order_id = await self._client.place_order(payload)
-        except BrokerConnectionError as exc:
-            recovered = await self._recover_uncertain_order(client_order_id)
-            if recovered is not None:
-                return self._order_result(recovered)
-            raise BrokerOrderError(
-                "ProjectX order outcome is uncertain; automatic retry is disabled",
-                code="order_outcome_uncertain",
-                details={"clientOrderId": client_order_id},
-            ) from exc
         return OrderResult(
             adapter_id=self.adapter_id,
             adapter_order_id=str(order_id),
@@ -479,6 +592,128 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
         )
         if not archive.exists():
             copy2(self._dry_run_state_path, archive)
+
+    def _restore_provider_risk_state(self) -> None:
+        if not self._risk_state_path.exists():
+            return
+        payload = self._read_state_file(self._risk_state_path, "provider risk")
+        expected = (1, self.adapter_id, self._confirmed_account, self._confirmed_contract_id)
+        actual = (
+            payload.get("schemaVersion"),
+            payload.get("adapterId"),
+            str(payload.get("account") or ""),
+            str(payload.get("contractId") or ""),
+        )
+        if actual != expected or payload.get("templateHash") != self._confirmed_template_hash:
+            raise BrokerContractError("Persisted provider risk state identity is invalid")
+        try:
+            persisted_floor = float(payload["equityFloor"])
+            if persisted_floor < 0:
+                raise ValueError
+            self._equity_floor = max(self._equity_floor, persisted_floor)
+            state = self._provider_risk_state
+            state.equity_floor = self._equity_floor
+            session = payload.get("currentSession")
+            state.current_session = date.fromisoformat(str(session)) if session else None
+            state.session_start_balance = float(payload["sessionStartBalance"])
+            state.last_balance = float(payload["lastBalance"])
+            state.hard_breach = bool(payload.get("hardBreach"))
+            state.session_locked = bool(payload.get("sessionLocked"))
+            self._risk_state_persisted_at = datetime.fromisoformat(
+                str(payload["updatedAt"]).replace("Z", "+00:00")
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise BrokerContractError("Persisted provider risk state is malformed") from exc
+
+    def _persist_provider_risk_state(self) -> None:
+        updated = self._now_utc()
+        state = self._provider_risk_state
+        self._write_state_file(
+            self._risk_state_path,
+            {
+                "schemaVersion": 1,
+                "adapterId": self.adapter_id,
+                "account": self._confirmed_account,
+                "contractId": self._confirmed_contract_id,
+                "templateHash": self._confirmed_template_hash,
+                "equityFloor": self._equity_floor,
+                "currentSession": state.current_session.isoformat()
+                if state.current_session
+                else None,
+                "sessionStartBalance": state.session_start_balance,
+                "lastBalance": state.last_balance,
+                "hardBreach": state.hard_breach,
+                "sessionLocked": state.session_locked,
+                "updatedAt": updated.isoformat(),
+            },
+        )
+        self._risk_state_persisted_at = updated
+
+    def _restore_pending_intents(self) -> None:
+        if not self._pending_state_path.exists():
+            return
+        payload = self._read_state_file(self._pending_state_path, "provider pending intent")
+        expected = (1, self.adapter_id, self._confirmed_account, self._confirmed_contract_id)
+        actual = (
+            payload.get("schemaVersion"),
+            payload.get("adapterId"),
+            str(payload.get("account") or ""),
+            str(payload.get("contractId") or ""),
+        )
+        intents = payload.get("intents")
+        if actual != expected or not isinstance(intents, list):
+            raise BrokerContractError("Persisted provider pending-intent state is invalid")
+        self._pending_intents = [dict(item) for item in intents if isinstance(item, Mapping)]
+
+    def _persist_pending_intents(self) -> None:
+        self._write_state_file(
+            self._pending_state_path,
+            {
+                "schemaVersion": 1,
+                "adapterId": self.adapter_id,
+                "account": self._confirmed_account,
+                "contractId": self._confirmed_contract_id,
+                "intents": self._pending_intents,
+                "updatedAt": self._now_utc().isoformat(),
+            },
+        )
+
+    async def _reconcile_pending_intents(self) -> None:
+        if not self._pending_intents:
+            return
+        unresolved: list[dict[str, Any]] = []
+        for intent in self._pending_intents:
+            client_order_id = str(intent.get("clientOrderId") or "")
+            recovered = await self._recover_uncertain_order(client_order_id)
+            if recovered is None:
+                unresolved.append(intent)
+            else:
+                self._cache_submitted_order(recovered)
+        self._pending_intents = unresolved
+        self._persist_pending_intents()
+
+    def _cache_submitted_order(self, order: Mapping[str, Any]) -> None:
+        self._upsert_or_remove(self._orders, dict(order), remove=False)
+
+    @staticmethod
+    def _read_state_file(path: Path, label: str) -> dict[str, Any]:
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise BrokerContractError(f"Persisted {label} state is invalid") from exc
+        if not isinstance(payload, dict):
+            raise BrokerContractError(f"Persisted {label} state is invalid")
+        return payload
+
+    @staticmethod
+    def _write_state_file(path: Path, payload: Mapping[str, Any]) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(f"{path.suffix}.tmp")
+        temporary.write_text(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        temporary.replace(path)
 
     async def _find_order_by_client_id(self, client_order_id: str) -> Mapping[str, Any] | None:
         rows = await self._client.orders(start=self._now_utc() - timedelta(hours=72))
