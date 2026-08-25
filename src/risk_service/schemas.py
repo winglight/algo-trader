@@ -418,6 +418,7 @@ class OrderEvaluationPayload(BaseModel):
     symbol: str
     side: OrderSide
     quantity: float
+    adapter_id: str | None = Field(default=None, alias="adapterId")
     current_position: float | None = None
     account_equity: float | None = None
     entry_price: float | None = Field(default=None, alias="entryPrice")

@@ -126,7 +126,7 @@ async def test_evaluate_order_returns_blocked_response_when_global_halt_active()
     assert response.reason == "risk_global_halt"
     assert len(response.events) == 1
     assert response.events[0].id == "global_halt:daily"
-    assert "全局风控已暂停开仓/下单" in response.events[0].message
+    assert "当前 Broker Adapter 的账户风控已暂停开仓/下单" in response.events[0].message
     assert "当日PnL -1200.00 ≤ 阈值 -1000.00" in response.events[0].message
     assert response.events[0].metrics["event"] == "GLOBAL_TRADING_HALTED"
     assert response.events[0].metrics["remaining_duration"] == "2小时"

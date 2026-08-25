@@ -102,18 +102,18 @@ def _resolve_execution_mode(enabled: bool, dry_run: bool) -> str:
 
 
 @router.get("/risk/global-settings", summary="Get global risk settings")
-async def get_global_settings(request: Request) -> dict[str, Any]:
+async def get_global_settings(request: Request, adapter_id: str) -> dict[str, Any]:
     cache = _get_cache(request)
-    settings = await cache.load_settings()
+    settings = await cache.load_settings(adapter_id)
     if settings is None:
         settings = _default_global_settings()
-    return {"settings": asdict(settings)}
+    return {"adapter_id": adapter_id, "settings": asdict(settings)}
 
 
 @router.post("/risk/global-settings", summary="Update global risk settings")
-async def update_global_settings(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+async def update_global_settings(request: Request, payload: dict[str, Any], adapter_id: str) -> dict[str, Any]:
     cache = _get_cache(request)
-    current = await cache.load_settings()
+    current = await cache.load_settings(adapter_id)
     if current is None:
         current = _default_global_settings()
     try:
@@ -129,42 +129,54 @@ async def update_global_settings(request: Request, payload: dict[str, Any]) -> d
             ),
             halt_duration_days=int(payload.get("halt_duration_days", current.halt_duration_days)),
             single_trade_max_loss=(
-                float(single_trade)
+                current.single_trade_max_loss
+                if "single_trade_max_loss" not in payload
+                else float(single_trade)
                 if single_trade is not None and str(single_trade).strip() != ""
-                else current.single_trade_max_loss
+                else None
             ),
             daily_max_loss=(
-                float(daily_max) if daily_max is not None and str(daily_max).strip() != "" else current.daily_max_loss
+                current.daily_max_loss
+                if "daily_max_loss" not in payload
+                else float(daily_max)
+                if daily_max is not None and str(daily_max).strip() != ""
+                else None
             ),
             weekend_force_close=bool(weekend) if weekend is not None else current.weekend_force_close,
         )
     except Exception:
         settings = current
-    await cache.save_settings(settings)
-    return {"settings": asdict(settings)}
+    await cache.save_settings(settings, adapter_id)
+    return {"adapter_id": adapter_id, "settings": asdict(settings)}
 
 
 @router.get("/risk/global-status", summary="Get global risk runtime status")
-async def get_global_status(request: Request) -> dict[str, Any]:
+async def get_global_status(request: Request, adapter_id: str) -> dict[str, Any]:
     cache = _get_cache(request)
+    await cache.bind_adapter(adapter_id)
+    daily_equity = await cache.load_daily_equity_ledger()
     return {
+        "adapter_id": adapter_id,
         "daily_halt": await cache.is_daily_halt(),
         "halt_until": await cache.get_halt_until(),
         "loss_streak_trades": await cache.get_loss_streak_trades(),
         "loss_streak_days": await cache.get_loss_streak_days(),
         "today_drawdown_ratio": await cache.get_drawdown_ratio(),
         "day_date": await cache.get_day_date(),
+        "daily_equity": daily_equity,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
 
 @router.post("/risk/global-halt/clear", summary="Clear global halt state")
-async def clear_global_halt(request: Request) -> dict[str, Any]:
+async def clear_global_halt(request: Request, adapter_id: str) -> dict[str, Any]:
     cache = _get_cache(request)
+    if await cache.bind_adapter(adapter_id) is None:
+        return {"adapter_id": adapter_id, "cleared": False}
     await cache.set_halt_until(None)
     await cache.set_daily_halt(False)
     await cache.clear_halt_snapshot()
-    return {"cleared": True}
+    return {"adapter_id": adapter_id, "cleared": True}
 
 
 @router.post(
@@ -185,18 +197,20 @@ async def reset_account_risk_state(
 
 
 @router.get("/risk/global-halt/diagnostics", summary="Get global halt diagnostics")
-async def get_global_halt_diagnostics(request: Request) -> dict[str, Any]:
+async def get_global_halt_diagnostics(request: Request, adapter_id: str) -> dict[str, Any]:
     runtime = getattr(request.app.state, "global_runtime", None)
     if runtime is not None:
-        return await runtime.describe_halt_status()
+        return await runtime.describe_halt_status(adapter_id)
     cache = _get_cache(request)
-    settings = await cache.load_settings()
+    await cache.bind_adapter(adapter_id)
+    settings = await cache.load_settings(adapter_id)
     if settings is None:
         settings = _default_global_settings()
     drawdown_ratio = await cache.get_drawdown_ratio()
     loss_streak_trades = await cache.get_loss_streak_trades()
     loss_streak_days = await cache.get_loss_streak_days()
     return {
+        "adapter_id": adapter_id,
         "daily_halt": await cache.is_daily_halt(),
         "halt_until": await cache.get_halt_until(),
         "timestamp": datetime.now(timezone.utc).isoformat(),
