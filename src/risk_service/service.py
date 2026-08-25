@@ -68,7 +68,12 @@ from src.strategy.orders_client import (
 from ati_shared_sdk.common.audit import AuditEventReporter
 from .config import RiskServiceSettings
 from .sim_client import SimulationClient
-from .spec_runtime import SpecEEStateStore, SpecRiskRuntimeRegistry, evaluate_exit_v2
+from .spec_runtime import (
+    SpecEEStateStore,
+    SpecRiskRuntimeRegistry,
+    evaluate_exit_v2,
+    evaluate_position_risk_v2,
+)
 from .state import PositionState, PriceState, RiskStateStore, compute_unrealized_pnl
 
 LOGGER = logging.getLogger(__name__)
@@ -6611,6 +6616,18 @@ class RiskService:
             context=context,
             opened_at=opened_at,
         )
+        position_risk_decision = evaluate_position_risk_v2(
+            record=record,
+            symbol=context.symbol,
+            quantity=context.quantity,
+            avg_cost=context.avg_cost,
+            market_price=context.market_price,
+            holding_seconds=holding_seconds,
+            position_opened_at=opened_at,
+            timestamp=context.market_timestamp,
+        )
+        if position_risk_decision is not None:
+            return record, position_risk_decision, decision_trace_id
         try:
             decision = evaluate_exit_v2(
                 record=record,

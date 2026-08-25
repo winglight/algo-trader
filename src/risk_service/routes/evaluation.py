@@ -416,10 +416,14 @@ async def evaluate_order(payload: OrderEvaluationPayload, request: Request) -> O
             decision_trace_id=payload.decision_trace_id,
             entry_price=payload.entry_price,
             stop_price=payload.stop_price,
+            risk_distance=payload.risk_distance,
+            reference_levels=payload.reference_levels,
             atr=payload.atr,
             account_equity=account_equity,
             positions_by_symbol=positions_by_symbol,
             legacy_events=legacy_events,
+            timestamp=payload.timestamp,
+            last_realized_loss_at=payload.last_realized_loss_at,
         )
     else:
         decision = await service.evaluate_order(

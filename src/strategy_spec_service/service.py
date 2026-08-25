@@ -6516,6 +6516,12 @@ class StrategySpecService:
                 "specHash": effective_spec.spec_hash if effective_spec is not None else None,
                 "entryPrice": limit_price,
                 "stopPrice": self._resolve_signal_price(signal, "stopPrice", "stopLoss"),
+                "riskDistance": self._resolve_signal_price(signal, "riskDistance"),
+                "referenceLevels": (
+                    dict(signal.get("referenceLevels"))
+                    if isinstance(signal.get("referenceLevels"), Mapping)
+                    else None
+                ),
                 "atr": risk_workflow_atr,
                 "contractIdentity": contract_identity,
             }
@@ -6780,6 +6786,26 @@ class StrategySpecService:
                     if effective_spec is not None and effective_spec.exit_engine_spec is not None
                     else None
                 )
+                last_realized_loss_at: str | None = None
+                latest_loss_finder = getattr(
+                    self.repository,
+                    "find_latest_attributed_exit_order_for_spec",
+                    None,
+                )
+                if callable(latest_loss_finder):
+                    latest_loss = await latest_loss_finder(
+                        package_id=int(deployment["package_id"]),
+                        version_id=int(deployment["version_id"]),
+                        deployment_id=int(deployment["deployment_id"]),
+                        symbol=symbol,
+                        realized_loss_only=True,
+                    )
+                    if isinstance(latest_loss, Mapping):
+                        last_realized_loss_at = self._string_or_none(
+                            latest_loss.get("executed_at")
+                            or latest_loss.get("updated_at")
+                            or latest_loss.get("created_at")
+                        )
                 risk_decision = await self._risk_client.evaluate_order(
                     OrderEvaluationRequest(
                         symbol=symbol,
@@ -6787,6 +6813,12 @@ class StrategySpecService:
                         quantity=quantity,
                         entryPrice=limit_price,
                         stopPrice=self._resolve_signal_price(signal, "stopPrice", "stopLoss"),
+                        riskDistance=self._resolve_signal_price(signal, "riskDistance"),
+                        referenceLevels=(
+                            dict(signal.get("referenceLevels"))
+                            if isinstance(signal.get("referenceLevels"), Mapping)
+                            else None
+                        ),
                         atr=risk_workflow_atr,
                         localSymbol=self._string_or_none(contract_identity.get("local_symbol")),
                         contractId=self._coerce_int(contract_identity.get("contract_id")),
@@ -6797,6 +6829,8 @@ class StrategySpecService:
                         riskManagementSpec=risk_management_payload,
                         exitEngineSpec=exit_engine_payload,
                         sourcePackageKey=str(deployment["package_key"]),
+                        timestamp=datetime.now(timezone.utc).isoformat(),
+                        lastRealizedLossAt=last_realized_loss_at,
                     )
                 )
             except Exception as exc:

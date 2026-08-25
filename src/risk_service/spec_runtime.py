@@ -536,10 +536,14 @@ def evaluate_order_v2(
     decision_trace_id: str | None,
     entry_price: float | None = None,
     stop_price: float | None = None,
+    risk_distance: float | None = None,
+    reference_levels: Mapping[str, Any] | None = None,
     atr: float | None = None,
     account_equity: float | None = None,
     positions_by_symbol: Mapping[str, float] | None = None,
     legacy_events: Sequence[RiskEvent] = (),
+    timestamp: str | datetime | None = None,
+    last_realized_loss_at: str | datetime | None = None,
 ) -> RiskDecision:
     spec = record.risk_management_spec
     legacy_blocking_events = tuple(
@@ -580,7 +584,10 @@ def evaluate_order_v2(
         quantity=quantity,
         entry_price=entry_price,
         stop_price=stop_price,
+        risk_distance=risk_distance,
+        reference_levels=reference_levels,
         atr=atr,
+        timestamp=timestamp,
     )
     runtime_context: dict[str, Any] = {}
     point_value = _default_point_value(symbol)
@@ -588,13 +595,17 @@ def evaluate_order_v2(
         runtime_context["instrument"] = {"pointValue": point_value}
     if account_equity is not None:
         runtime_context["account"] = {"equity": float(account_equity)}
-    for scope in ("order", "position"):
+    runtime_context["clock"] = {"timestamp": signal["timestamp"]}
+    runtime_context["lifecycle"] = {"lastRealizedLossAt": last_realized_loss_at}
+    for scope in ("preEntry", "order", "position"):
         for rule in spec.rules.get(scope, []):
             if not isinstance(rule, Mapping) or rule.get("enabled") is False:
                 continue
             rule_type = str(rule.get("type") or rule.get("ruleType") or "").strip()
             params = dict(rule.get("params") or rule.get("config") or {}) if isinstance(rule.get("params") or rule.get("config"), Mapping) else {}
             rule_id = str(rule.get("ruleId") or rule.get("rule_id") or "").strip()
+            if rule_type in {"max_position_age", "max_unrealized_loss"}:
+                continue
             runtime_rule = dict(rule)
             if scope == "order" and rule_type == "max_risk_per_trade" and _float_param(params, "atrMultiple", "atr_multiple") is None:
                 atr_multiple = _risk_stop_atr_multiple(record)
@@ -653,6 +664,63 @@ def evaluate_order_v2(
             events=tuple(events),
         )
     return RiskDecision(permitted=True)
+
+
+def evaluate_position_risk_v2(
+    *,
+    record: SpecRuntimeRecord,
+    symbol: str,
+    quantity: float,
+    avg_cost: float,
+    market_price: float,
+    holding_seconds: int | None,
+    position_opened_at: str | datetime | None,
+    timestamp: str | datetime | None = None,
+) -> dict[str, Any] | None:
+    """Evaluate continuous Strategy Risk rules against an actual open position."""
+
+    spec = record.risk_management_spec
+    if spec is None or not spec.enabled:
+        return None
+    point_value = _default_point_value(symbol) or 1.0
+    signed_quantity = float(quantity)
+    unrealized_pnl = (float(market_price) - float(avg_cost)) * signed_quantity * point_value
+    current_time = timestamp or datetime.now(timezone.utc)
+    signal = {
+        "timestamp": current_time,
+        "symbol": symbol,
+        "positionOpenedAt": position_opened_at,
+        "positionAgeSeconds": holding_seconds,
+        "unrealizedPnl": unrealized_pnl,
+    }
+    for rule in spec.rules.get("position", []):
+        if not isinstance(rule, Mapping) or rule.get("enabled") is False:
+            continue
+        rule_type = str(rule.get("type") or rule.get("ruleType") or "").strip()
+        if rule_type not in {"max_position_age", "max_unrealized_loss"}:
+            continue
+        result = evaluate_runtime_risk_rule(rule, scope="position", signal=signal)
+        if not isinstance(result, Mapping) or str(result.get("decision") or "").lower() != "block":
+            continue
+        return {
+            "permitted": False,
+            "reason": result.get("reason"),
+            "action": {
+                "type": "EXIT_POSITION",
+                "quantity": abs(float(quantity)),
+                "reason": result.get("reason"),
+            },
+            "source": {
+                "ruleId": result.get("ruleId"),
+                "ruleType": rule_type,
+                "layer": "risk",
+            },
+            "metrics": dict(result.get("metrics") or {}),
+            "workflowId": record.workflow_id,
+            "strategyId": record.strategy_id,
+            "specHash": record.spec_hash,
+        }
+    return None
 
 
 def _block_opposite_position_entry(
@@ -822,7 +890,10 @@ def _order_runtime_signal(
     quantity: float,
     entry_price: float | None,
     stop_price: float | None,
+    risk_distance: float | None,
+    reference_levels: Mapping[str, Any] | None,
     atr: float | None,
+    timestamp: str | datetime | None,
 ) -> dict[str, Any]:
     signal: dict[str, Any] = {
         "symbol": symbol,
@@ -830,6 +901,7 @@ def _order_runtime_signal(
         "quantity": abs(float(quantity)),
         "riskAdjustedQuantity": abs(float(quantity)),
         "targetQuantity": abs(float(quantity)),
+        "timestamp": timestamp or datetime.now(timezone.utc),
     }
     if entry_price is not None:
         signal["entryPrice"] = float(entry_price)
@@ -841,6 +913,10 @@ def _order_runtime_signal(
                 signal["riskDistance"] = float(entry_price) - float(stop_price)
             else:
                 signal["riskDistance"] = float(stop_price) - float(entry_price)
+    if risk_distance is not None:
+        signal["riskDistance"] = float(risk_distance)
+    if reference_levels:
+        signal["referenceLevels"] = dict(reference_levels)
     if atr is not None:
         signal["atr"] = float(atr)
     return signal

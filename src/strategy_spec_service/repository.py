@@ -1875,6 +1875,7 @@ class StrategySpecRepository(BaseRepository):
         version_id: int | None,
         deployment_id: int | None,
         symbol: str,
+        realized_loss_only: bool = False,
     ) -> dict[str, Any] | None:
         if not await self._table_exists("orders"):
             return None
@@ -1916,6 +1917,22 @@ class StrategySpecRepository(BaseRepository):
             )
         if exit_matches:
             conditions.append(f"({' OR '.join(exit_matches)})")
+        if realized_loss_only:
+            loss_matches: list[str] = []
+            if "realized_pnl" in available:
+                loss_matches.append("realized_pnl < 0")
+            if "pnl" in available:
+                loss_matches.append("pnl < 0")
+            if "raw_payload" in available:
+                loss_matches.extend(
+                    [
+                        "CAST(JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.realized_pnl')) AS DECIMAL(24,8)) < 0",
+                        "CAST(JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.realizedPnl')) AS DECIMAL(24,8)) < 0",
+                    ]
+                )
+            if not loss_matches:
+                return None
+            conditions.append(f"({' OR '.join(loss_matches)})")
 
         order_time_expr = "COALESCE(executed_at, updated_at, created_at)"
         where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
