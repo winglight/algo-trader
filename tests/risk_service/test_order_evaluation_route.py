@@ -93,6 +93,16 @@ class _GlobalRuntimeStub:
         }
 
 
+class _GlobalRuntimeWithEquityStub:
+    async def describe_halt_status(self) -> dict[str, object]:
+        return {
+            "daily_halt": False,
+            "halt_active": False,
+            "halt_until": None,
+            "metrics": {"latest_equity": 20_000.0},
+        }
+
+
 def test_position_evaluation_payload_preserves_account_in_context() -> None:
     payload = PositionEvaluationPayload(
         symbol="MNQ",
@@ -272,6 +282,93 @@ async def test_evaluate_order_v2_allow_matches_simulation_golden() -> None:
 
 
 @pytest.mark.asyncio
+async def test_evaluate_order_v2_sizes_from_entry_stop_and_mnq_point_value() -> None:
+    risk_service = _RiskServiceV2Stub()
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                risk_service=risk_service,
+                spec_runtime_registry=_SpecRuntimeRegistryStub(),
+            )
+        )
+    )
+    payload = OrderEvaluationPayload(
+        symbol="MNQ",
+        side=OrderSide.BUY,
+        quantity=1.0,
+        entryPrice=23_400.0,
+        stopPrice=23_360.0,
+        workflowId="wf-1",
+        strategyId="pkg-1",
+        specHash="hash-1",
+        riskManagementSpec={
+            "schemaVersion": "risk.v2",
+            "riskSpecId": "risk.pkg-1",
+            "enabled": True,
+            "rules": {
+                "order": [
+                    {
+                        "ruleId": "risk.budget",
+                        "type": "risk_budget_position_sizing",
+                        "enabled": True,
+                        "params": {"riskBudget": 200, "maxQuantity": 1},
+                    }
+                ]
+            },
+        },
+    )
+
+    response = await evaluate_order(payload, request)
+
+    assert response.permitted is True
+    assert response.events == []
+
+
+@pytest.mark.asyncio
+async def test_evaluate_order_v2_sizes_from_latest_account_equity() -> None:
+    risk_service = _RiskServiceV2Stub()
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                risk_service=risk_service,
+                spec_runtime_registry=_SpecRuntimeRegistryStub(),
+                global_runtime=_GlobalRuntimeWithEquityStub(),
+            )
+        )
+    )
+    payload = OrderEvaluationPayload(
+        symbol="MNQ",
+        side=OrderSide.SELL,
+        quantity=1.0,
+        entryPrice=23_400.0,
+        stopPrice=23_440.0,
+        workflowId="wf-1",
+        strategyId="pkg-1",
+        specHash="hash-1",
+        riskManagementSpec={
+            "schemaVersion": "risk.v2",
+            "riskSpecId": "risk.pkg-1",
+            "enabled": True,
+            "rules": {
+                "order": [
+                    {
+                        "ruleId": "risk.budget",
+                        "type": "risk_budget_position_sizing",
+                        "enabled": True,
+                        "params": {"riskPct": 0.01, "maxQuantity": 1},
+                    }
+                ]
+            },
+        },
+    )
+
+    response = await evaluate_order(payload, request)
+
+    assert response.permitted is True
+    assert response.events == []
+
+
+@pytest.mark.asyncio
 async def test_evaluate_order_v2_delegates_order_rules_to_shared_runtime_semantics(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[tuple[str, str]] = []
 
@@ -446,6 +543,51 @@ async def test_evaluate_order_v2_blocks_when_max_open_positions_reached() -> Non
     assert response.events[0].metrics["isReducingExistingPosition"] is False
     assert risk_service.preview_calls == 1
     assert risk_service.evaluate_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_evaluate_order_v2_blocks_when_single_asset_position_limit_would_be_exceeded() -> None:
+    risk_service = _RiskServiceV2Stub(positions_by_symbol={"MNQ": 1.0})
+    registry = _SpecRuntimeRegistryStub()
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                risk_service=risk_service,
+                spec_runtime_registry=registry,
+            )
+        )
+    )
+    payload = OrderEvaluationPayload(
+        symbol="MNQ",
+        side=OrderSide.BUY,
+        quantity=2.0,
+        workflowId="wf-1",
+        strategyId="pkg-1",
+        specHash="hash-1",
+        decisionTraceId="dt-symbol-position",
+        riskManagementSpec={
+            "schemaVersion": "risk.v2",
+            "riskSpecId": "risk.pkg-1",
+            "enabled": True,
+            "rules": {
+                "position": [
+                    {
+                        "ruleId": "position.max_symbol",
+                        "type": "max_symbol_position",
+                        "enabled": True,
+                        "params": {"maxSymbolPosition": 2},
+                    }
+                ],
+            },
+        },
+    )
+
+    response = await evaluate_order(payload, request)
+
+    assert response.permitted is False
+    assert response.events[0].id == "position.max_symbol"
+    assert response.events[0].metrics["currentPosition"] == 1.0
+    assert response.events[0].metrics["proposedPosition"] == 3.0
 
 
 @pytest.mark.asyncio
