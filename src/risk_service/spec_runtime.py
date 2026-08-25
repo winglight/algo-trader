@@ -537,6 +537,7 @@ def evaluate_order_v2(
     entry_price: float | None = None,
     stop_price: float | None = None,
     atr: float | None = None,
+    account_equity: float | None = None,
     positions_by_symbol: Mapping[str, float] | None = None,
     legacy_events: Sequence[RiskEvent] = (),
 ) -> RiskDecision:
@@ -581,6 +582,12 @@ def evaluate_order_v2(
         stop_price=stop_price,
         atr=atr,
     )
+    runtime_context: dict[str, Any] = {}
+    point_value = _default_point_value(symbol)
+    if point_value is not None:
+        runtime_context["instrument"] = {"pointValue": point_value}
+    if account_equity is not None:
+        runtime_context["account"] = {"equity": float(account_equity)}
     for scope in ("order", "position"):
         for rule in spec.rules.get(scope, []):
             if not isinstance(rule, Mapping) or rule.get("enabled") is False:
@@ -601,6 +608,7 @@ def evaluate_order_v2(
                 default_quantity=quantity,
                 positions_by_symbol=positions_by_symbol or {},
                 point_value_resolver=_default_point_value,
+                runtime_context=runtime_context,
             )
             if result is None:
                 if rule_type:
@@ -828,6 +836,11 @@ def _order_runtime_signal(
         signal["price"] = float(entry_price)
     if stop_price is not None:
         signal["stopPrice"] = float(stop_price)
+        if entry_price is not None:
+            if side is OrderSide.BUY:
+                signal["riskDistance"] = float(entry_price) - float(stop_price)
+            else:
+                signal["riskDistance"] = float(stop_price) - float(entry_price)
     if atr is not None:
         signal["atr"] = float(atr)
     return signal

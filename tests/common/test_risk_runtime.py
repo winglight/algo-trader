@@ -38,7 +38,6 @@ _RUNTIME_RISK_SMOKE_PARAMS = {
     "daily_max_loss": {"dailyMaxLoss": 1000},
     "max_open_positions": {"maxOpenPositions": 10},
     "max_symbol_position": {"maxSymbolPosition": 10},
-    "max_strategy_exposure": {"maxStrategyExposure": 100000},
     "reduce_on_risk_score": {"degradeThreshold": 0.7, "blockThreshold": 0.9},
     "max_unrealized_loss": {"maxUnrealizedLoss": 1000},
     "max_position_age": {"maxAgeMinutes": 60},
@@ -510,22 +509,20 @@ def test_runtime_risk_rule_max_symbol_position_blocks_added_quantity() -> None:
     assert result["metrics"]["proposedPosition"] == pytest.approx(3)
 
 
-def test_runtime_risk_rule_max_strategy_exposure_blocks_proposed_exposure() -> None:
+def test_runtime_risk_rule_max_notional_blocks_when_entry_price_is_missing() -> None:
     result = evaluate_runtime_risk_rule(
         {
-            "ruleId": "position.max_exposure",
-            "type": "max_strategy_exposure",
-            "params": {"maxStrategyExposure": 500},
+            "ruleId": "order.max_notional",
+            "type": "max_notional",
+            "params": {"maxNotional": 500},
         },
-        scope="position",
-        signal={"symbol": "MNQ", "quantity": 2, "price": 100},
-        positions_by_symbol={"MES": 4},
+        scope="order",
+        signal={"symbol": "MNQ", "quantity": 2},
     )
 
     assert result is not None
     assert result["decision"] == "block"
-    assert result["metrics"]["currentExposure"] == pytest.approx(400)
-    assert result["metrics"]["proposedExposure"] == pytest.approx(600)
+    assert "missing entry price" in result["reason"]
 
 
 def test_runtime_risk_rule_reduce_on_risk_score_blocks_at_block_threshold() -> None:

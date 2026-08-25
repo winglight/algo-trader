@@ -6507,6 +6507,16 @@ class StrategySpecService:
                 "side": side.lower(),
                 "quantity": quantity,
                 "ruleId": risk_rule_id,
+                "workflowId": (
+                    effective_spec.metadata.workflow_id
+                    if effective_spec is not None
+                    else workflow.workflow_id
+                ),
+                "strategyId": str(deployment["package_key"]),
+                "specHash": effective_spec.spec_hash if effective_spec is not None else None,
+                "entryPrice": limit_price,
+                "stopPrice": self._resolve_signal_price(signal, "stopPrice", "stopLoss"),
+                "atr": risk_workflow_atr,
                 "contractIdentity": contract_identity,
             }
             if quantity <= 0:
