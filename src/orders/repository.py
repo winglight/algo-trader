@@ -1251,6 +1251,9 @@ class OrderRepository(BaseRepository):
         if query.symbol and "symbol" in available:
             conditions.append("symbol = ?")
             params.append(query.symbol)
+        if query.adapter_id and "adapter_id" in available:
+            conditions.append("adapter_id = ?")
+            params.append(query.adapter_id)
         if query.statuses and "status" in available:
             placeholders = ", ".join(["?"] * len(query.statuses))
             conditions.append(f"status IN ({placeholders})")

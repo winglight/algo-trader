@@ -16,7 +16,8 @@ from src.risk.models import RiskEvent, RiskEventLevel
 from .config import RiskServiceSettings
 
 
-_KEY_SETTINGS = "risk:global:settings"
+_KEY_LEGACY_SETTINGS = "risk:global:settings"
+_KEY_SETTINGS_PREFIX = "risk:account:settings:"
 _KEY_INITIAL = "risk:global:today:initial_equity"
 _KEY_PEAK = "risk:global:today:peak_equity"
 _KEY_DRAW_RATIO = "risk:global:today:drawdown_ratio"
@@ -28,6 +29,9 @@ _KEY_DAY_DATE = "risk:global:day:date"
 _KEY_HALT_NOTIFY = "risk:global:halt:notify"
 _KEY_HALT_SNAPSHOT = "risk:global:halt:snapshot"
 _KEY_WEEKEND_FORCE_CLOSE_TOKEN = "risk:global:weekend_force_close:token"
+_KEY_DAY_EQUITY_CHANGE = "risk:account:today:equity_change"
+_KEY_DAY_BROKER_PNL = "risk:account:today:broker_pnl"
+_KEY_DAILY_EQUITY_LEDGER = "risk:account:daily_equity"
 _KEY_ACTIVE_SCOPE = "risk:global:active_scope"
 _KEY_ADAPTER_SCOPE_PREFIX = "risk:global:adapter_scope:"
 
@@ -66,6 +70,21 @@ class GlobalRiskCache:
         self._scope = scope
         return scope
 
+    async def bind_adapter(self, adapter_id: str) -> str | None:
+        normalized_adapter = str(adapter_id or "").strip().lower()
+        if not normalized_adapter:
+            return None
+        client = await self._client()
+        raw_scope = await client.get(f"{_KEY_ADAPTER_SCOPE_PREFIX}{normalized_adapter}")
+        if isinstance(raw_scope, bytes):
+            raw_scope = raw_scope.decode("utf-8", errors="ignore")
+        scope = str(raw_scope or "").strip()
+        if not scope:
+            self._scope = f"{normalized_adapter}:unbound"
+            return None
+        self._scope = scope
+        return scope
+
     async def active_scope(self) -> str | None:
         if self._scope:
             return self._scope
@@ -81,9 +100,15 @@ class GlobalRiskCache:
         scope = await self.active_scope()
         return f"{base}:{scope or 'unbound'}"
 
-    async def load_settings(self) -> GlobalRiskSettings | None:
+    async def load_settings(self, adapter_id: str | None = None) -> GlobalRiskSettings | None:
         client = await self._client()
-        raw = await client.get(_KEY_SETTINGS)
+        normalized_adapter = str(adapter_id or "").strip().lower()
+        if not normalized_adapter:
+            scope = await self.active_scope()
+            normalized_adapter = str(scope or "").split(":", 1)[0]
+        raw = await client.get(f"{_KEY_SETTINGS_PREFIX}{normalized_adapter}") if normalized_adapter else None
+        if not raw:
+            raw = await client.get(_KEY_LEGACY_SETTINGS)
         if not raw:
             return None
         try:
@@ -100,8 +125,14 @@ class GlobalRiskCache:
         except Exception:
             return None
 
-    async def save_settings(self, settings: GlobalRiskSettings) -> None:
+    async def save_settings(self, settings: GlobalRiskSettings, adapter_id: str | None = None) -> None:
         client = await self._client()
+        normalized_adapter = str(adapter_id or "").strip().lower()
+        if not normalized_adapter:
+            scope = await self.active_scope()
+            normalized_adapter = str(scope or "").split(":", 1)[0]
+        if not normalized_adapter:
+            raise ValueError("adapter_id is required for account risk settings")
         payload = {
             "max_drawdown_ratio": settings.max_drawdown_ratio,
             "max_loss_streak_trades": settings.max_loss_streak_trades,
@@ -111,7 +142,99 @@ class GlobalRiskCache:
             "daily_max_loss": settings.daily_max_loss,
             "weekend_force_close": settings.weekend_force_close,
         }
-        await client.set(_KEY_SETTINGS, json.dumps(payload))
+        await client.set(f"{_KEY_SETTINGS_PREFIX}{normalized_adapter}", json.dumps(payload))
+
+    async def record_daily_equity(
+        self,
+        *,
+        date_key: str,
+        equity: float,
+        observed_at: datetime,
+        broker_daily_pnl: float | None,
+    ) -> dict[str, Any]:
+        scope = await self.active_scope()
+        if not scope:
+            raise ValueError("account risk scope is not bound")
+        client = await self._client()
+        ledger_key = f"{_KEY_DAILY_EQUITY_LEDGER}:{scope}:{date_key}"
+        raw = await client.get(ledger_key)
+        ledger: dict[str, Any] = {}
+        if raw:
+            try:
+                if isinstance(raw, bytes):
+                    raw = raw.decode("utf-8", errors="ignore")
+                parsed = json.loads(str(raw))
+                if isinstance(parsed, dict):
+                    ledger = parsed
+            except Exception:
+                ledger = {}
+        opening = float(ledger.get("opening_equity", equity))
+        peak = max(float(ledger.get("peak_equity", equity)), float(equity))
+        low = min(float(ledger.get("low_equity", equity)), float(equity))
+        equity_change = float(equity) - opening
+        ledger.update({
+            "date": date_key,
+            "scope": scope,
+            "opening_equity": opening,
+            "peak_equity": peak,
+            "low_equity": low,
+            "latest_equity": float(equity),
+            "equity_change": equity_change,
+            "broker_daily_pnl": broker_daily_pnl,
+            "first_observed_at": ledger.get("first_observed_at") or observed_at.isoformat(),
+            "last_observed_at": observed_at.isoformat(),
+            "sample_count": int(ledger.get("sample_count", 0)) + 1,
+        })
+        await client.set(ledger_key, json.dumps(ledger, separators=(",", ":")))
+        await client.expire(ledger_key, 400 * 24 * 60 * 60)
+        await client.set(await self._key(_KEY_DAY_EQUITY_CHANGE), str(equity_change))
+        if broker_daily_pnl is None:
+            await client.delete(await self._key(_KEY_DAY_BROKER_PNL))
+        else:
+            await client.set(await self._key(_KEY_DAY_BROKER_PNL), str(float(broker_daily_pnl)))
+        return ledger
+
+    async def get_day_equity_change(self) -> float | None:
+        client = await self._client()
+        raw = await client.get(await self._key(_KEY_DAY_EQUITY_CHANGE))
+        try:
+            return float(raw) if raw is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    async def get_day_broker_pnl(self) -> float | None:
+        client = await self._client()
+        raw = await client.get(await self._key(_KEY_DAY_BROKER_PNL))
+        try:
+            return float(raw) if raw is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    async def clear_day_equity_metrics(self) -> None:
+        client = await self._client()
+        await client.delete(
+            await self._key(_KEY_DAY_EQUITY_CHANGE),
+            await self._key(_KEY_DAY_BROKER_PNL),
+        )
+
+    async def load_daily_equity_ledger(self, date_key: str | None = None) -> dict[str, Any] | None:
+        scope = await self.active_scope()
+        if not scope:
+            return None
+        effective_date = date_key or await self.get_day_date()
+        if not effective_date:
+            return None
+        client = await self._client()
+        raw = await client.get(f"{_KEY_DAILY_EQUITY_LEDGER}:{scope}:{effective_date}")
+        if not raw:
+            return None
+        try:
+            if isinstance(raw, bytes):
+                raw = raw.decode("utf-8", errors="ignore")
+            parsed = json.loads(str(raw))
+        except Exception:
+            return None
+        return parsed if isinstance(parsed, dict) else None
 
     async def set_day_initial_equity(self, value: float) -> None:
         client = await self._client()
@@ -327,6 +450,8 @@ class GlobalRiskCache:
                 _KEY_DAY_DATE,
                 _KEY_HALT_SNAPSHOT,
                 _KEY_WEEKEND_FORCE_CLOSE_TOKEN,
+                _KEY_DAY_EQUITY_CHANGE,
+                _KEY_DAY_BROKER_PNL,
             )
         ]
         scoped_keys.extend(
@@ -452,14 +577,55 @@ class GlobalRiskRuntime:
     async def wait_stopped(self) -> None:
         await self._shutdown.wait()
 
-    async def describe_halt_status(self) -> dict[str, Any]:
-        settings = await self._cache.load_settings()
+    async def describe_halt_status(self, adapter_id: str | None = None) -> dict[str, Any]:
+        if adapter_id and await self._cache.bind_adapter(adapter_id) is None:
+            settings = await self._cache.load_settings(adapter_id) or GlobalRiskSettings(0.05, 3, 2, 1)
+            return {
+                "adapter_id": adapter_id,
+                "scope_bound": False,
+                "daily_halt": False,
+                "halt_active": False,
+                "halt_scope": None,
+                "halt_until": None,
+                "remaining_seconds": None,
+                "remaining_duration": None,
+                "halt_reason_summary": None,
+                "active_reasons": [],
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "thresholds": {
+                    "max_drawdown_ratio": settings.max_drawdown_ratio,
+                    "max_loss_streak_trades": settings.max_loss_streak_trades,
+                    "consecutive_loss_days_threshold": settings.consecutive_loss_days_threshold,
+                    "daily_max_loss": settings.daily_max_loss,
+                    "single_trade_max_loss": settings.single_trade_max_loss,
+                },
+                "metrics": {
+                    "drawdown_ratio": 0.0,
+                    "daily_pnl": 0.0,
+                    "loss_streak_trades": 0,
+                    "loss_streak_days": 0,
+                    "opening_equity": None,
+                    "latest_equity": None,
+                    "equity_change": None,
+                    "broker_daily_pnl": None,
+                    "equity_sample_count": 0,
+                },
+                "triggers": {
+                    "drawdown": False,
+                    "loss_streak_trades": False,
+                    "daily_max_loss": False,
+                    "loss_streak_days": False,
+                },
+                "trigger_snapshot": None,
+            }
+        settings = await self._cache.load_settings(adapter_id)
         if settings is None:
             settings = GlobalRiskSettings(0.05, 3, 2, 1)
         drawdown_ratio = await self._cache.get_drawdown_ratio()
         loss_streak_trades = await self._cache.get_loss_streak_trades()
         loss_streak_days = await self._cache.get_loss_streak_days()
         daily_pnl = await self._calculate_daily_pnl()
+        daily_equity = await self._cache.load_daily_equity_ledger()
         daily_halt = await self._cache.is_daily_halt()
         halt_until = await self._cache.get_halt_until()
         daily_max_loss = settings.daily_max_loss
@@ -481,6 +647,11 @@ class GlobalRiskRuntime:
             "daily_pnl": daily_pnl,
             "loss_streak_trades": loss_streak_trades,
             "loss_streak_days": loss_streak_days,
+            "opening_equity": daily_equity.get("opening_equity") if daily_equity else None,
+            "latest_equity": daily_equity.get("latest_equity") if daily_equity else None,
+            "equity_change": daily_equity.get("equity_change") if daily_equity else None,
+            "broker_daily_pnl": daily_equity.get("broker_daily_pnl") if daily_equity else None,
+            "equity_sample_count": daily_equity.get("sample_count") if daily_equity else 0,
         }
         triggers_payload = {
             "drawdown": drawdown_triggered,
@@ -522,6 +693,8 @@ class GlobalRiskRuntime:
         if halt_active and not effective_reason_summary and snapshot_reason_summary:
             effective_reason_summary = snapshot_reason_summary
         return {
+            "adapter_id": adapter_id or str(await self._cache.active_scope() or "").split(":", 1)[0] or None,
+            "scope_bound": bool(await self._cache.active_scope()),
             "daily_halt": daily_halt,
             "halt_active": halt_active,
             "halt_scope": halt_scope,
@@ -614,29 +787,23 @@ class GlobalRiskRuntime:
             if realized is not None or unrealized is not None:
                 daily_pnl = float(realized or 0.0) + float(unrealized or 0.0)
 
-        await self._ensure_initial_equity()
-        initial = await self._cache.get_day_initial_equity()
-        if initial is None or initial <= 0:
-            await self._cache.set_day_initial_equity(equity)
-            initial = equity
-
-        peak = await self._cache.get_day_peak_equity()
-        if peak is None or peak <= 0:
-            peak = max(initial, equity)
-
-        if daily_pnl is not None and daily_pnl >= 0:
-            await self._cache.set_day_initial_equity(equity)
-            await self._cache.set_day_peak_equity(equity)
-            await self._cache.set_drawdown_ratio(0.0)
-            await self._evaluate_daily_halt()
-            return
-
-        if equity >= peak:
-            peak = equity
-            ratio = 0.0
-        else:
-            ratio = max(0.0, (peak - equity) / peak)
-
+        observed_at = self._coerce_timestamp(payload.get("updated_at")) or datetime.now(timezone.utc)
+        day_key = observed_at.astimezone(self._tz).strftime("%Y-%m-%d")
+        previous_day = await self._cache.get_day_date()
+        if previous_day is not None and previous_day != day_key:
+            await self._evaluate_loss_streak_days()
+            await self._reset_daily_halt()
+        await self._cache.set_day_date(day_key)
+        ledger = await self._cache.record_daily_equity(
+            date_key=day_key,
+            equity=equity,
+            observed_at=observed_at,
+            broker_daily_pnl=daily_pnl,
+        )
+        initial = float(ledger["opening_equity"])
+        peak = float(ledger["peak_equity"])
+        ratio = max(0.0, (peak - equity) / peak) if peak > 0 else 0.0
+        await self._cache.set_day_initial_equity(initial)
         await self._cache.set_day_peak_equity(peak)
         await self._cache.set_drawdown_ratio(ratio)
         await self._evaluate_daily_halt()
@@ -703,11 +870,26 @@ class GlobalRiskRuntime:
             return -number if negative else number
         return None
 
+    @staticmethod
+    def _coerce_timestamp(value: Any) -> datetime | None:
+        if value is None:
+            return None
+        try:
+            parsed = datetime.fromisoformat(str(value))
+        except (TypeError, ValueError):
+            return None
+        return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+
     async def _consume_account_positions(self, channel: str) -> None:
         try:
             async for payload in await self._pubsub.listen(channel):
                 if not isinstance(payload, Mapping):
                     continue
+                adapter_id = str(payload.get("adapter_id") or "").strip()
+                account = str(payload.get("account") or "").strip()
+                if not adapter_id or not account:
+                    continue
+                await self._cache.bind_scope(adapter_id=adapter_id, account=account)
                 positions = payload.get("positions")
                 if not isinstance(positions, list):
                     continue
@@ -720,7 +902,7 @@ class GlobalRiskRuntime:
                         latest[symbol.strip().upper()] = pos
                 self._latest_positions = latest
                 
-                settings = await self._cache.load_settings()
+                settings = await self._cache.load_settings(adapter_id)
                 if not settings or settings.single_trade_max_loss is None:
                     continue
                 
@@ -814,9 +996,9 @@ class GlobalRiskRuntime:
                 if prev is None:
                     await self._cache.set_day_date(day_key)
                 elif prev != day_key:
-                    await self._cache.set_day_date(day_key)
-                    await self._reset_daily_halt()
                     await self._evaluate_loss_streak_days()
+                    await self._reset_daily_halt()
+                    await self._cache.set_day_date(day_key)
                 await asyncio.sleep(5.0)
         except asyncio.CancelledError:
             raise
@@ -884,24 +1066,12 @@ class GlobalRiskRuntime:
         await self._cache.set_drawdown_ratio(0.0)
         await self._cache.clear_day_initial_equity()
         await self._cache.clear_day_peak_equity()
+        await self._cache.clear_day_equity_metrics()
 
     async def reset_account_risk_state(self, *, target_adapter_id: str) -> None:
-        """Clear account-derived state before the active broker account changes."""
-        await self._cache.set_halt_until(None)
-        await self._cache.set_daily_halt(False)
-        await self._cache.clear_halt_snapshot()
-        await self._cache.clear_halt_notifications()
-        await self._cache.set_loss_streak_trades(0)
-        await self._cache.set_loss_streak_days(0)
-        await self._cache.set_drawdown_ratio(0.0)
-        await self._cache.clear_day_initial_equity()
-        await self._cache.clear_day_peak_equity()
-        await self._cache.clear_adapter_account_state(target_adapter_id)
+        """Switch runtime context without erasing adapter/account risk history."""
+        await self._cache.bind_adapter(target_adapter_id)
         self._latest_positions.clear()
-
-    async def _ensure_initial_equity(self) -> None:
-        # Placeholder for ensure initial equity logic if needed
-        pass
 
     async def _evaluate_daily_halt(self) -> None:
         settings = await self._cache.load_settings()
@@ -941,50 +1111,37 @@ class GlobalRiskRuntime:
             )
 
     async def _calculate_daily_pnl(self) -> float:
-        if self._orders_client is None:
-            return 0.0
-        try:
-            # We fetch more items to cover the day
-            response = await self._orders_client.list_orders(status=["FILLED", "PARTIALLY_FILLED"], page=1, page_size=200)
-        except Exception:
-            return 0.0
-        items = response.get("items") if isinstance(response, Mapping) else None
-        if not isinstance(items, list):
-            return 0.0
-            
-        day_pnl = 0.0
-        now = datetime.now(self._tz)
-        day_start = datetime(now.year, now.month, now.day, tzinfo=self._tz)
-        
-        for item in items:
-            updated_at = item.get("updated_at") if isinstance(item, Mapping) else None
-            try:
-                ts = datetime.fromisoformat(str(updated_at)) if updated_at else None
-            except Exception:
-                ts = None
-            if ts and ts >= day_start:
-                pnl = item.get("realized_pnl")
-                try:
-                    pnl_value = float(pnl) if pnl is not None else 0.0
-                except (TypeError, ValueError):
-                    pnl_value = 0.0
-                day_pnl += pnl_value
-        return day_pnl
+        equity_change = await self._cache.get_day_equity_change()
+        if equity_change is not None:
+            return equity_change
+        broker_daily_pnl = await self._cache.get_day_broker_pnl()
+        return broker_daily_pnl if broker_daily_pnl is not None else 0.0
 
     async def _evaluate_loss_streak_trades(self) -> None:
         if self._orders_client is None:
             return
+        scope = await self._cache.active_scope()
+        adapter_id = str(scope or "").split(":", 1)[0]
+        if not adapter_id:
+            return
         try:
-            response = await self._orders_client.list_orders(status=["FILLED", "PARTIALLY_FILLED"], page=1, page_size=50)
+            response = await self._orders_client.list_orders({
+                "status": ["FILLED", "PARTIALLY_FILLED"],
+                "adapter_id": adapter_id,
+                "page": 1,
+                "page_size": 50,
+            })
         except Exception:
             return
-        items = response.get("items") if isinstance(response, Mapping) else None
+        items = getattr(response, "items", None)
+        if not isinstance(items, list):
+            items = response.get("items") if isinstance(response, Mapping) else None
         if not isinstance(items, list):
             return
         # Count consecutive negative realized PnL from most recent backwards until first non-negative
         count = 0
         for item in items:
-            pnl = item.get("realized_pnl") if isinstance(item, Mapping) else None
+            pnl = item.get("realized_pnl") if isinstance(item, Mapping) else getattr(item, "realized_pnl", None)
             try:
                 pnl_value = float(pnl) if pnl is not None else 0.0
             except (TypeError, ValueError):
@@ -1196,7 +1353,7 @@ class GlobalRiskRuntime:
                 triggers_map,
             )
         if not reasons:
-            reasons.append("全局停交易保护仍在生效")
+            reasons.append("账户停交易保护仍在生效")
 
         scope_text = scope or "global"
         remaining_duration_raw = diagnostics.get("remaining_duration")
@@ -1206,7 +1363,7 @@ class GlobalRiskRuntime:
             else None
         )
         message = (
-            f"全局停交易已触发（范围：{scope_text}）"
+            f"账户风控停交易已触发（Adapter：{diagnostics.get('adapter_id') or 'unknown'}，范围：{scope_text}）"
             f"{f'，剩余中断：{remaining_duration}' if remaining_duration else ''}"
             f"{f'，恢复时间：{until_iso}' if until_iso else ''}。"
             f"\n触发规则：{'；'.join(reasons)}。"
@@ -1214,6 +1371,7 @@ class GlobalRiskRuntime:
         )
         payload_metrics: dict[str, float | int | str | None] = {
             "event": "GLOBAL_TRADING_HALTED",
+            "adapter_id": diagnostics.get("adapter_id"),
             "scope": scope,
             "until": until_iso,
             "remaining_seconds": diagnostics.get("remaining_seconds"),
