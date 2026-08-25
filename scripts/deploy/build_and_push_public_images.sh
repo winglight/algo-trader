@@ -198,6 +198,7 @@ services=(
   "sim-service|docker/Dockerfile.sim"
   "strategy-spec-service|docker/Dockerfile.strategy-spec-service"
   "strategy-service|docker/Dockerfile.strategy"
+  "screeners-service|docker/Dockerfile.screeners"
   "frontend|docker/Dockerfile.frontend"
 )
 

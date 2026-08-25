@@ -175,7 +175,15 @@ EE 中的 Risk Layer 是 position-level exit risk，不等同于 Risk 服务的 
 
 用于持仓层面的风控，和 EE Risk Layer 不冲突。Position rules 更偏 Risk 服务统一风控，EE Risk Layer 偏退出动作。
 
-当前只暴露 `max_symbol_position`，用于限制当前单资产持仓数量加新订单数量后的累计值。`max_strategy_exposure` 已删除：当前策略仅持有一种资产，累计数量统一由 `max_symbol_position` 限制，避免与单笔 `max_notional` 产生含义重叠。持仓止损、浮亏退出和持仓时间退出属于 EE Spec，不在 Risk Spec 重复配置。
+当前暴露三项持仓规则：
+
+- `max_symbol_position.maxSymbolPosition`：下单前限制当前单资产持仓数量加新订单数量后的累计值。
+- `max_position_age.maxAgeSeconds`：持续读取真实开仓时间，超过阈值后发出全平退出。
+- `max_unrealized_loss.maxUnrealizedLoss`：持续读取按合约 point value 计算的账户币种浮动盈亏，达到负向阈值后发出全平退出。
+
+`max_strategy_exposure` 已删除：当前策略仅持有一种资产，累计数量统一由 `max_symbol_position` 限制，避免与单笔 `max_notional` 产生含义重叠。上述两项持续持仓保护属于策略 Risk 的硬边界；EE 仍负责止损、止盈、移动保护等退出策略，两者使用不同阈值名称和触发来源。
+
+Pre-entry 还暴露 `time_window_gate` 与 `cooldown_after_realized_loss`。交易时段在 UI 中以 IANA 时区编辑，默认 `America/New_York`，RTH/ETH 默认同时选中；保存时编译成标准时/夏令时两套 UTC 窗口。亏损冷却只读取该 deployment/策略已归属订单中最近一次负 realized P&L 的退出时间，规范阈值名为 `cooldownSeconds`。
 
 #### Account rules
 

@@ -574,6 +574,54 @@ def test_runtime_risk_rule_max_unrealized_loss_blocks_from_signal_pnl() -> None:
     assert result["metrics"]["unrealizedPnl"] == pytest.approx(-750)
 
 
+def test_runtime_time_window_uses_persisted_utc_dst_boundaries() -> None:
+    params = {
+        "timezone": "America/New_York",
+        "windows": [
+            {
+                "windowId": "RTH",
+                "label": "RTH",
+                "startUtcStandard": "14:30",
+                "endUtcStandard": "21:00",
+                "startUtcDaylight": "13:30",
+                "endUtcDaylight": "20:00",
+            }
+        ],
+    }
+    summer = evaluate_runtime_risk_rule(
+        {"ruleId": "rth", "type": "time_window_gate", "params": params},
+        scope="preEntry",
+        signal={"timestamp": "2026-07-15T13:30:00Z"},
+    )
+    winter = evaluate_runtime_risk_rule(
+        {"ruleId": "rth", "type": "time_window_gate", "params": params},
+        scope="preEntry",
+        signal={"timestamp": "2026-01-15T13:30:00Z"},
+    )
+
+    assert summer is not None and summer["decision"] == "allow"
+    assert winter is not None and winter["decision"] == "block"
+
+
+def test_runtime_cooldown_after_realized_loss_uses_canonical_threshold() -> None:
+    result = evaluate_runtime_risk_rule(
+        {
+            "ruleId": "loss-cooldown",
+            "type": "cooldown_after_realized_loss",
+            "params": {"cooldownSeconds": 900},
+        },
+        scope="preEntry",
+        signal={"timestamp": "2026-07-15T14:10:00Z"},
+        runtime_context={
+            "clock": {"timestamp": "2026-07-15T14:10:00Z"},
+            "lifecycle": {"lastRealizedLossAt": "2026-07-15T14:00:00Z"},
+        },
+    )
+
+    assert result is not None and result["decision"] == "block"
+    assert result["metrics"]["remainingSeconds"] == pytest.approx(300)
+
+
 def test_runtime_risk_rule_max_position_age_blocks_from_entry_timestamp() -> None:
     result = evaluate_runtime_risk_rule(
         {

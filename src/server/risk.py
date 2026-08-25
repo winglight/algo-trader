@@ -282,6 +282,8 @@ class OrderEvaluationRequest(BaseModel):
     account_equity: float | None = None
     entry_price: float | None = Field(default=None, alias="entryPrice")
     stop_price: float | None = Field(default=None, alias="stopPrice")
+    risk_distance: float | None = Field(default=None, alias="riskDistance")
+    reference_levels: Mapping[str, Any] | None = Field(default=None, alias="referenceLevels")
     atr: float | None = None
     local_symbol: str | None = Field(default=None, alias="localSymbol")
     contract_id: int | None = Field(default=None, alias="contractId")
@@ -292,6 +294,8 @@ class OrderEvaluationRequest(BaseModel):
     risk_management_spec: Mapping[str, Any] | None = Field(default=None, alias="riskManagementSpec")
     exit_engine_spec: Mapping[str, Any] | None = Field(default=None, alias="exitEngineSpec")
     source_package_key: str | None = Field(default=None, alias="sourcePackageKey")
+    timestamp: str | None = None
+    last_realized_loss_at: str | None = Field(default=None, alias="lastRealizedLossAt")
 
 
 class OrderEvaluationResponse(BaseModel):

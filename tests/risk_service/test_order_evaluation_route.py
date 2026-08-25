@@ -325,6 +325,54 @@ async def test_evaluate_order_v2_sizes_from_entry_stop_and_mnq_point_value() -> 
 
 
 @pytest.mark.asyncio
+async def test_evaluate_order_v2_sizes_from_smc_structure_reference() -> None:
+    risk_service = _RiskServiceV2Stub()
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                risk_service=risk_service,
+                spec_runtime_registry=_SpecRuntimeRegistryStub(),
+            )
+        )
+    )
+    payload = OrderEvaluationPayload(
+        symbol="MNQ",
+        side=OrderSide.BUY,
+        quantity=1.0,
+        entryPrice=29_382.75,
+        referenceLevels={"structureExtreme": 29_367.0},
+        workflowId="wf-3a49aa0608",
+        strategyId="wf-3a49aa0608-v3",
+        specHash="28c85a338063280cd04d99f6e89a413448fbf8d0886aa0e1db841c22990bd177",
+        riskManagementSpec={
+            "schemaVersion": "risk.v2",
+            "riskSpecId": "risk.smc",
+            "enabled": True,
+            "rules": {
+                "order": [
+                    {
+                        "ruleId": "smc.risk.budget",
+                        "type": "risk_budget_position_sizing",
+                        "enabled": True,
+                        "params": {
+                            "reference": "structureExtreme",
+                            "riskBudget": 200,
+                            "pointValue": 2,
+                            "maxQuantity": 1,
+                        },
+                    }
+                ]
+            },
+        },
+    )
+
+    response = await evaluate_order(payload, request)
+
+    assert response.permitted is True
+    assert response.events == []
+
+
+@pytest.mark.asyncio
 async def test_evaluate_order_v2_sizes_from_latest_account_equity() -> None:
     risk_service = _RiskServiceV2Stub()
     request = SimpleNamespace(
