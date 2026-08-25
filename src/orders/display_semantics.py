@@ -25,7 +25,58 @@ def _metadata(record: OrderRecord) -> Mapping[str, Any]:
     return metadata if isinstance(metadata, Mapping) else {}
 
 
+def resolve_declared_position_effect(record: OrderRecord) -> PositionEffect | None:
+    """Resolve the immutable OPEN/CLOSE intent from the original submission."""
+
+    raw_payload = getattr(record, "raw_payload", None)
+    if not isinstance(raw_payload, Mapping):
+        return None
+    containers: list[Mapping[str, Any]] = [raw_payload]
+    metadata = raw_payload.get("metadata")
+    if isinstance(metadata, Mapping):
+        containers.append(metadata)
+    aliases = {
+        "O": PositionEffect.OPEN,
+        "OPEN": PositionEffect.OPEN,
+        "ENTRY": PositionEffect.OPEN,
+        "C": PositionEffect.CLOSE,
+        "CLOSE": PositionEffect.CLOSE,
+        "CLOSED": PositionEffect.CLOSE,
+        "EXIT": PositionEffect.CLOSE,
+        "REDUCE": PositionEffect.REDUCE,
+        "REDUCE_ONLY": PositionEffect.REDUCE,
+        "REDUCEONLY": PositionEffect.REDUCE,
+        "REVERSE": PositionEffect.REVERSE,
+        "UNKNOWN": PositionEffect.UNKNOWN,
+    }
+    for container in containers:
+        for key in (
+            "position_effect",
+            "positionEffect",
+            "order_intent",
+            "orderIntent",
+            "intent_type",
+            "intentType",
+        ):
+            value = container.get(key)
+            if value is None:
+                continue
+            effect = aliases.get(str(value).strip().upper())
+            if effect is not None:
+                return effect
+    return None
+
+
 def _is_exit_order(record: OrderRecord, metadata: Mapping[str, Any]) -> bool:
+    declared_effect = resolve_declared_position_effect(record)
+    if declared_effect is PositionEffect.OPEN:
+        return False
+    if declared_effect in {
+        PositionEffect.CLOSE,
+        PositionEffect.REDUCE,
+        PositionEffect.REVERSE,
+    }:
+        return True
     effect = record.position_effect
     if isinstance(effect, PositionEffect):
         if effect in {PositionEffect.CLOSE, PositionEffect.REDUCE, PositionEffect.REVERSE}:

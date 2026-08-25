@@ -58,7 +58,10 @@ from ati_shared_sdk.common.trade_attribution import (
     build_close_order_attributions,
 )
 from .config import OrdersServiceSettings
-from .display_semantics import resolve_exit_reason_semantic
+from .display_semantics import (
+    resolve_declared_position_effect,
+    resolve_exit_reason_semantic,
+)
 from .models import (
     OrderFillRecord,
     OrderRecord,
@@ -1348,29 +1351,25 @@ class OrderExecutionService:
         }
         return aliases.get(text)
 
+    def _declared_position_effect_from_order_payload(
+        self, order: OrderRecord
+    ) -> PositionEffect | None:
+        """Return the immutable position intent carried by the submission payload."""
+        return resolve_declared_position_effect(order)
+
     def _infer_position_effect_from_order_payload(
         self,
         order: OrderRecord,
         *,
         prefer_unknown: bool = False,
     ) -> PositionEffect | None:
+        declared = self._declared_position_effect_from_order_payload(order)
+        if declared is not None:
+            return declared
         explicit = self._normalise_position_effect(order.position_effect)
         if explicit is not None:
             return explicit
         for container in self._iter_order_payload_mappings(order):
-            from_payload = self._normalise_position_effect(
-                self._metadata_text(
-                    container,
-                    "position_effect",
-                    "positionEffect",
-                    "order_intent",
-                    "orderIntent",
-                    "intent_type",
-                    "intentType",
-                )
-            )
-            if from_payload is not None:
-                return from_payload
             execution_kind = self._metadata_text(
                 container, "execution_kind", "executionKind"
             )
@@ -6685,6 +6684,26 @@ class OrderExecutionService:
         )
         raw_metadata = raw_payload.get("metadata")
         metadata = raw_metadata if isinstance(raw_metadata, Mapping) else {}
+        effect = (
+            self._declared_position_effect_from_order_payload(record)
+            or self._normalise_position_effect(record.position_effect)
+        )
+        current_position = self._resolve_trade_attribution_position_hint(
+            raw_payload, metadata
+        )
+        close_only = self._resolve_trade_attribution_close_only(
+            raw_payload, metadata
+        )
+        if effect is PositionEffect.OPEN:
+            # An explicit entry is authoritative.  Treat its whole quantity as
+            # a new lot even if an incomplete historical ledger contains an
+            # unmatched order on the opposite side.
+            current_position = 0.0
+            close_only = False
+        elif effect in {PositionEffect.CLOSE, PositionEffect.REDUCE}:
+            # A declared close must never become a phantom opposite-side lot
+            # merely because its opening fill is absent from cached history.
+            close_only = True
         return FilledOrderSnapshot(
             order_id=record.id,
             symbol=record.symbol,
@@ -6696,12 +6715,8 @@ class OrderExecutionService:
             strategy_id=self._normalise_identifier(record.metrics_owner_id)
             or self._normalise_identifier(record.strategy),
             strategy_name=self._normalise_identifier(record.strategy_name),
-            current_position=self._resolve_trade_attribution_position_hint(
-                raw_payload, metadata
-            ),
-            close_only=self._resolve_trade_attribution_close_only(
-                raw_payload, metadata
-            ),
+            current_position=current_position,
+            close_only=close_only,
             local_symbol=record.local_symbol,
             contract_fingerprint=record.contract_fingerprint,
             last_trade_date=record.last_trade_date,
@@ -6757,6 +6772,14 @@ class OrderExecutionService:
     ) -> bool:
         if order.id is None:
             return False
+        declared_effect = self._declared_position_effect_from_order_payload(order)
+        current_effect = self._normalise_position_effect(order.position_effect)
+        authoritative_effect = declared_effect or current_effect
+        if authoritative_effect is PositionEffect.OPEN:
+            # Close attribution is derived from a best-effort historical lot
+            # reconstruction.  It must not override an explicitly declared
+            # entry, and any prior false close links should be removed.
+            attribution = None
         if attribution is None:
             payload = {
                 "position_side": None,
@@ -6765,6 +6788,8 @@ class OrderExecutionService:
                 "entry_strategy_ids": None,
                 "entry_strategy_names": None,
             }
+            if declared_effect is PositionEffect.OPEN and current_effect is not PositionEffect.OPEN:
+                payload["position_effect"] = PositionEffect.OPEN
         else:
             payload = attribution.as_persistence_payload()
             payload.update(
@@ -6776,7 +6801,6 @@ class OrderExecutionService:
             )
             if inferred_effect is not None:
                 payload["position_effect"] = inferred_effect
-            current_effect = self._normalise_position_effect(order.position_effect)
             if current_effect in {
                 None,
                 PositionEffect.UNKNOWN,
@@ -6826,6 +6850,12 @@ class OrderExecutionService:
         order: OrderRecord,
         attribution: CloseOrderAttribution,
     ) -> PositionEffect | None:
+        declared_effect = self._declared_position_effect_from_order_payload(order)
+        current_effect = declared_effect or self._normalise_position_effect(
+            order.position_effect
+        )
+        if current_effect is PositionEffect.OPEN:
+            return PositionEffect.OPEN
         matched_quantity = sum(
             max(self._safe_float(link.quantity) or 0.0, 0.0)
             for link in attribution.entry_links
@@ -6840,7 +6870,6 @@ class OrderExecutionService:
             and filled_quantity > matched_quantity + 1e-9
         ):
             return PositionEffect.REVERSE
-        current_effect = self._normalise_position_effect(order.position_effect)
         if current_effect is PositionEffect.REDUCE:
             return PositionEffect.REDUCE
         return PositionEffect.CLOSE

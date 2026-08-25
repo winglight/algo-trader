@@ -18,7 +18,10 @@ from ati_shared_sdk.common.schemas import OrderIntent as RuntimeOrderIntent
 from ati_shared_sdk.common.orders import OrderSide
 from ati_shared_sdk.common.broker_switch import BrokerSwitchGateError
 from src.orders.models import OrderQuery, OrderSource, OrderStatus, OrderType, OrderRecord, PositionEffect
-from src.orders.display_semantics import resolve_exit_reason_semantic
+from src.orders.display_semantics import (
+    resolve_declared_position_effect,
+    resolve_exit_reason_semantic,
+)
 from src.orders.repository import OrderRepository
 from src.orders.service import (
     BrokerExitCleanupResult,
@@ -223,6 +226,9 @@ def _record_payload(record: OrderRecord) -> dict[str, Any]:
         metadata_value = raw_payload.get("metadata")
         if isinstance(metadata_value, Mapping):
             metadata = metadata_value
+    declared_effect = resolve_declared_position_effect(record)
+    if declared_effect is not None:
+        payload["position_effect"] = declared_effect.value
     execution_kind = None
     if isinstance(metadata, Mapping):
         execution_kind = metadata.get("execution_kind") or metadata.get("executionKind")
