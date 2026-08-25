@@ -4,7 +4,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import src.orders.routes.orders as orders_routes
-from src.orders.models import OrderRecord
+from src.orders.models import OrderRecord, PositionEffect
 
 
 class _FailingService:
@@ -66,3 +66,22 @@ def test_record_payload_disables_pnl_estimated_flag() -> None:
     )
     payload = orders_routes._record_payload(record)
     assert payload["pnl_estimated"] is False
+
+
+def test_record_payload_prefers_declared_open_over_stale_close_attribution() -> None:
+    record = OrderRecord(
+        adapter_id="ibkr_paper",
+        symbol="MNQ",
+        position_effect=PositionEffect.CLOSE,
+        position_side="Short",
+        raw_payload={
+            "position_effect": "OPEN",
+            "intent_type": "ENTRY",
+            "metadata": {"positionEffect": "OPEN", "intentType": "ENTRY"},
+        },
+    )
+
+    payload = orders_routes._record_payload(record)
+
+    assert payload["position_effect"] == "OPEN"
+    assert "exit_reason_semantic" not in payload

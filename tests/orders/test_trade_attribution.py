@@ -895,6 +895,98 @@ async def test_trade_attribution_identifies_manual_close_and_reversal() -> None:
 
 
 @pytest.mark.asyncio
+async def test_declared_open_self_heals_false_close_attribution() -> None:
+    repository = _UpdatingRepository()
+    service = OrderExecutionService(
+        repository=repository,
+        settings=OrdersServiceSettings(),
+    )
+    order = OrderRecord(
+        adapter_id="ibkr_paper",
+        id=16,
+        symbol="MNQ",
+        side=OrderSide.BUY,
+        status=OrderStatus.FILLED,
+        quantity=1.0,
+        filled_quantity=1.0,
+        position_effect=PositionEffect.CLOSE,
+        position_side="Short",
+        entry_order_links=[{"order_id": "stale-short", "quantity": 1.0}],
+        raw_payload={
+            "position_effect": "OPEN",
+            "intent_type": "ENTRY",
+            "metadata": {
+                "positionEffect": "OPEN",
+                "intentType": "ENTRY",
+                "execution_kind": "intent",
+            },
+        },
+    )
+    false_attribution = build_close_order_attributions(
+        [
+            FilledOrderSnapshot(
+                order_id="stale-short",
+                symbol="MNQ",
+                account=None,
+                side="SELL",
+                quantity=1.0,
+                executed_at=_dt(12, 45),
+            ),
+            FilledOrderSnapshot(
+                order_id=16,
+                symbol="MNQ",
+                account=None,
+                side="BUY",
+                quantity=1.0,
+                executed_at=_dt(12, 50),
+            ),
+        ]
+    )["16"]
+
+    changed = await service._persist_trade_attribution(order, false_attribution)
+
+    assert changed is True
+    assert repository.updated_fields is not None
+    assert repository.updated_fields["position_effect"] is PositionEffect.OPEN
+    assert repository.updated_fields["position_side"] is None
+    assert repository.updated_fields["entry_order_links"] is None
+    assert order.position_effect is PositionEffect.OPEN
+
+
+def test_declared_open_snapshot_cannot_consume_stale_opposite_lot() -> None:
+    service = _service()
+    order = OrderRecord(
+        adapter_id="ibkr_paper",
+        id=16,
+        symbol="MNQ",
+        side=OrderSide.BUY,
+        status=OrderStatus.FILLED,
+        quantity=1.0,
+        filled_quantity=1.0,
+        executed_at=_dt(12, 50),
+        position_effect=PositionEffect.OPEN,
+        raw_payload={"metadata": {"positionEffect": "OPEN", "intentType": "ENTRY"}},
+    )
+
+    snapshot = service._to_filled_order_snapshot(order)  # noqa: SLF001
+    result = build_close_order_attributions(
+        [
+            FilledOrderSnapshot(
+                order_id="stale-short",
+                symbol="MNQ",
+                account=None,
+                side="SELL",
+                quantity=1.0,
+                executed_at=_dt(12, 45),
+            ),
+            snapshot,
+        ]
+    )
+
+    assert "16" not in result
+
+
+@pytest.mark.asyncio
 async def test_backfill_uses_full_ledger_for_missing_owner_candidates() -> None:
     repository = _BackfillRepository()
     service = OrderExecutionService(
