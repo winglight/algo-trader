@@ -18,6 +18,13 @@ def test_public_nginx_proxies_broker_runtime_control_plane() -> None:
     assert "proxy_pass $backend_origin$request_uri;" in config
 
 
+def test_public_nginx_proxies_screeners_api_routes() -> None:
+    config = Path("docker/nginx.conf").read_text(encoding="utf-8")
+
+    assert "|screeners|" in config
+    assert "proxy_pass $backend_origin$request_uri;" in config
+
+
 def test_public_nginx_reresolves_backend_after_container_recreation() -> None:
     config = Path("docker/nginx.conf").read_text(encoding="utf-8")
 

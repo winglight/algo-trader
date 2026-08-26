@@ -32,11 +32,10 @@ def test_small_cap_hod_preset_is_unified_ib_definition_and_compiles() -> None:
     assert [source.catalogKey for source in definition.discoverySources] == [
         "TOP_AFTER_HOURS_PERC_GAIN"
     ]
-    assert definition.discoverySources[0].parameters["floatSharesBelow"] == 20_000_000
+    assert "floatSharesBelow" not in definition.discoverySources[0].parameters
     assert definition.discoverySources[0].parameterOperators == {
         "priceAbove": "GTE",
         "priceBelow": "LTE",
-        "floatSharesBelow": "LTE",
     }
     assert {item.fieldKey for item in definition.filters} == {
         "relative_volume",
