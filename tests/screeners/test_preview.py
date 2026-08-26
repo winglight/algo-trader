@@ -124,6 +124,12 @@ class FakePreviewBroker:
 
     async def historical_bars(self, contract, **kwargs):
         assert contract["conId"] == 101
+        assert kwargs == {
+            "duration": "35 D",
+            "bar_size": "5 mins",
+            "what_to_show": "TRADES",
+            "use_rth": False,
+        }
         start = datetime(2026, 7, 1, 14, 30, tzinfo=timezone.utc)
         return [
             HistoricalBar(
@@ -306,6 +312,12 @@ async def test_preview_runs_primary_scan_then_local_custom_filters_without_actio
     assert any("screener.preview.completed" in event["message"] for event in redis.events)
     await coordinator.wait_for_enrichment()
     assert any("screener.preview.enrichment.updated" in event["message"] for event in redis.events)
+    updates = [
+        json.loads(event["message"])["payload"]
+        for event in redis.events
+        if "screener.preview.enrichment.updated" in event["message"]
+    ]
+    assert any(update.get("fields", {}).get("relative_volume") == 5 for update in updates)
     assert repository.cache_writes
     assert repository.cache_writes[0]["expires_at"] - repository.cache_writes[0]["fetched_at"] == timedelta(hours=24)
     await coordinator.stop()

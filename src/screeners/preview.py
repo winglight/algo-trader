@@ -657,7 +657,17 @@ class PreviewCoordinator:
                     ),
                 )
                 async def load_history():
-                    bars = await self.broker_runner.historical_bars(candidate.contract)
+                    # A 20-session RVOL baseline needs substantially more than
+                    # 20 calendar days once weekends and market holidays are
+                    # excluded. Keep enough history for the current session plus
+                    # all 20 comparable prior sessions.
+                    bars = await self.broker_runner.historical_bars(
+                        candidate.contract,
+                        duration="35 D",
+                        bar_size="5 mins",
+                        what_to_show="TRADES",
+                        use_rth=False,
+                    )
                     candidate.formula_rows = _formula_rows(candidate.symbol, bars)
                     return bars
 

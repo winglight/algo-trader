@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping
 
 from ati_shared_sdk.common.broker import BrokerRunnerClient
@@ -16,11 +16,18 @@ from ati_shared_sdk.common.broker.dto import (
     ScreenerSnapshot,
     ScreenerSymbolRow,
 )
+from ati_shared_sdk.common.market_data.api import MarketDataServiceClient
 
 
 class ScreenersBrokerRunnerClient:
-    def __init__(self, client: BrokerRunnerClient) -> None:
+    def __init__(
+        self,
+        client: BrokerRunnerClient,
+        *,
+        market_data_client: MarketDataServiceClient | None = None,
+    ) -> None:
         self._client = client
+        self._market_data_client = market_data_client
 
     async def manifest(self) -> dict[str, object]:
         return dict(await self._client.get_manifest())
@@ -104,11 +111,45 @@ class ScreenersBrokerRunnerClient:
         contract: Mapping[str, Any],
         *,
         end_datetime: datetime | str | None = None,
-        duration: str = "20 D",
+        duration: str = "35 D",
         bar_size: str = "5 mins",
         what_to_show: str = "TRADES",
         use_rth: bool = False,
     ) -> list[HistoricalBar]:
+        if self._market_data_client is not None:
+            end_at = (
+                end_datetime
+                if isinstance(end_datetime, datetime)
+                else datetime.now(timezone.utc)
+            )
+            if end_at.tzinfo is None:
+                end_at = end_at.replace(tzinfo=timezone.utc)
+            duration_parts = duration.strip().upper().split()
+            duration_days = (
+                int(duration_parts[0])
+                if len(duration_parts) == 2 and duration_parts[1] == "D"
+                else 35
+            )
+            response = await self._market_data_client.fetch_historical(
+                symbol=str(contract.get("symbol") or "").strip().upper(),
+                timeframe=_market_timeframe(bar_size),
+                start=end_at - timedelta(days=max(1, duration_days)),
+                end=end_at,
+                schedule_backfill=False,
+            )
+            return [
+                HistoricalBar(
+                    time=item.timestamp,
+                    open=item.open,
+                    high=item.high,
+                    low=item.low,
+                    close=item.close,
+                    volume=float(item.volume or 0.0),
+                    wap=None,
+                    count=None,
+                )
+                for item in response.items
+            ]
         return await self._client.get_historical_data(
             contract,
             end_datetime=end_datetime,
@@ -137,6 +178,21 @@ class ScreenersBrokerRunnerClient:
 
 
 __all__ = ["ScreenersBrokerRunnerClient"]
+
+
+def _market_timeframe(bar_size: str) -> str:
+    normalized = bar_size.strip().lower()
+    aliases = {
+        "1 min": "bar_1m",
+        "1 mins": "bar_1m",
+        "5 min": "bar_5m",
+        "5 mins": "bar_5m",
+        "15 min": "bar_15m",
+        "15 mins": "bar_15m",
+        "1 hour": "bar_1h",
+        "1 day": "bar_1d",
+    }
+    return aliases.get(normalized, f"bar_{normalized.replace(' ', '')}")
 
 
 def _optional_int(value: object) -> int | None:

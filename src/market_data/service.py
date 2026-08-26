@@ -5284,7 +5284,7 @@ class MarketDataService:
         simulated_adapter = await self._broker_adapter_is_simulated()
         if history_cache_manager is not None and trimmed_bars and not simulated_adapter:
             with suppress(Exception):
-                await history_cache_manager.replace_bars(
+                await history_cache_manager.store_bars(
                     symbol=handle.config.symbol,
                     timeframe=timeframe,
                     bars=trimmed_bars,

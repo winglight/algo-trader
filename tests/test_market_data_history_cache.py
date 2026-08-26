@@ -12,30 +12,70 @@ from src.market_data.history_cache import (
     _normalise_bar,
     redis_bar_key,
 )
-from ati_shared_sdk.redis_client.serialization import serialize_message
+from ati_shared_sdk.redis_client.serialization import deserialize_message, serialize_message
 
 
 class _FakePipeline:
+    def __init__(self, redis: "_FakeRedis") -> None:
+        self.redis = redis
+        self.commands: list[tuple[Any, ...]] = []
+
     def delete(self, key: str) -> "_FakePipeline":
+        self.commands.append(("delete", key))
         return self
 
     def rpush(self, key: str, *values: Any) -> "_FakePipeline":
+        self.commands.append(("rpush", key, *values))
+        return self
+
+    def lset(self, key: str, index: int, value: Any) -> "_FakePipeline":
+        self.commands.append(("lset", key, index, value))
+        return self
+
+    def linsert(
+        self, key: str, where: str, pivot: Any, value: Any
+    ) -> "_FakePipeline":
+        self.commands.append(("linsert", key, where, pivot, value))
         return self
 
     def ltrim(self, key: str, start: int, end: int) -> "_FakePipeline":
+        self.commands.append(("ltrim", key, start, end))
         return self
 
     def expire(self, key: str, seconds: int) -> "_FakePipeline":
+        self.commands.append(("expire", key, seconds))
         return self
 
     async def execute(self) -> None:
-        return None
+        self.redis.executed_operations.append([item[0] for item in self.commands])
+        for command in self.commands:
+            operation, key, *args = command
+            values = self.redis.lists.setdefault(key, [])
+            if operation == "delete":
+                self.redis.lists.pop(key, None)
+            elif operation == "rpush":
+                values.extend(args)
+            elif operation == "lset":
+                values[int(args[0])] = args[1]
+            elif operation == "linsert":
+                where, pivot, value = args
+                pivot_index = values.index(pivot)
+                values.insert(pivot_index if where == "BEFORE" else pivot_index + 1, value)
+            elif operation == "ltrim":
+                start, end = int(args[0]), int(args[1])
+                normalized_start = start if start >= 0 else max(0, len(values) + start)
+                normalized_end = end if end >= 0 else len(values) + end
+                self.redis.lists[key] = values[normalized_start : normalized_end + 1]
+            elif operation == "expire":
+                self.redis.expirations.append((key, int(args[0])))
 
 
 class _FakeRedis:
     def __init__(self) -> None:
         self.hashes: dict[str, dict[str, Any]] = {}
         self.lists: dict[str, list[Any]] = {}
+        self.expirations: list[tuple[str, int]] = []
+        self.executed_operations: list[list[str]] = []
 
     async def hgetall(self, key: str) -> dict[str, Any]:
         return dict(self.hashes.get(key, {}))
@@ -67,11 +107,17 @@ class _FakeRedis:
     async def llen(self, key: str) -> int:
         return len(self.lists.get(key, []))
 
+    async def exists(self, key: str) -> bool:
+        return key in self.lists
+
+    async def expire(self, key: str, seconds: int) -> None:
+        self.expirations.append((key, seconds))
+
     async def lrange(self, key: str, start: int, end: int) -> list[Any]:
         return list(self.lists.get(key, []))
 
     def pipeline(self) -> _FakePipeline:
-        return _FakePipeline()
+        return _FakePipeline(self)
 
 
 class _FakeRedisManager:
@@ -112,13 +158,58 @@ def test_history_cache_normalise_preserves_bar_close_metadata() -> None:
     assert normalised["end"] == "2026-05-19T01:10:00+00:00"
 
 
-def test_history_cache_ttl_is_bounded_by_strategy_window_policy() -> None:
+def test_history_cache_uses_sliding_24_hour_ttl_for_every_timeframe() -> None:
     manager = HistoryCacheManager(redis_manager=None, ttl_seconds=1)
 
-    assert manager._ttl_for_timeframe("bar_5m") == 30 * 24 * 60 * 60
-    assert manager._ttl_for_timeframe("bar_1d") == 30 * 24 * 60 * 60
-    assert manager._ttl_for_timeframe("bar_1w") == 30 * 24 * 60 * 60
-    assert manager._ttl_for_timeframe("bar_1mo") == 30 * 24 * 60 * 60
+    assert manager._ttl_for_timeframe("bar_5m") == 24 * 60 * 60
+    assert manager._ttl_for_timeframe("bar_1d") == 24 * 60 * 60
+    assert manager._ttl_for_timeframe("bar_1w") == 24 * 60 * 60
+    assert manager._ttl_for_timeframe("bar_1mo") == 24 * 60 * 60
+
+
+@pytest.mark.asyncio
+async def test_history_cache_upserts_individual_bars_and_renews_ttl_on_hit() -> None:
+    redis = _FakeRedis()
+    key = redis_bar_key("AAPL", "bar_5m")
+
+    def bar(timestamp: str, close: float) -> dict[str, Any]:
+        return {
+            "symbol": "AAPL",
+            "timestamp": timestamp,
+            "open": close,
+            "high": close,
+            "low": close,
+            "close": close,
+            "volume": 100,
+        }
+
+    redis.lists[key] = [
+        serialize_message(bar("2026-08-26T10:00:00+00:00", 10)),
+        serialize_message(bar("2026-08-26T10:10:00+00:00", 12)),
+    ]
+    manager = HistoryCacheManager(redis_manager=_FakeRedisManager(redis))
+
+    await manager.store_bars(
+        symbol="AAPL",
+        timeframe="bar_5m",
+        bars=[
+            bar("2026-08-26T10:00:00+00:00", 11),
+            bar("2026-08-26T10:05:00+00:00", 11.5),
+        ],
+    )
+
+    cached = [deserialize_message(item) for item in redis.lists[key]]
+    assert [item["timestamp"] for item in cached] == [
+        "2026-08-26T10:00:00+00:00",
+        "2026-08-26T10:05:00+00:00",
+        "2026-08-26T10:10:00+00:00",
+    ]
+    assert cached[0]["close"] == 11
+    assert "delete" not in redis.executed_operations[-1]
+    assert redis.expirations[-1] == (key, 24 * 60 * 60)
+
+    await manager.read_bars(symbol="AAPL", timeframe="bar_5m")
+    assert redis.expirations[-1] == (key, 24 * 60 * 60)
 
 
 @pytest.mark.asyncio

@@ -81,6 +81,8 @@ def _default_content() -> str:
         "SCREENERS_SERVICE_DISCOVERY_ENABLED": settings.service_discovery_enabled,
         "SCREENERS_BROKER_RUNNER_SERVICE_NAME": settings.broker_runner_service_name,
         "SCREENERS_BROKER_RUNNER_SERVICE_URL": settings.broker_runner_service_url or "",
+        "SCREENERS_MARKET_DATA_SERVICE_NAME": settings.market_data_service_name,
+        "SCREENERS_MARKET_DATA_SERVICE_URL": settings.market_data_service_url or "",
         "SCREENERS_STRATEGY_SPEC_SERVICE_NAME": settings.strategy_spec_service_name,
         "SCREENERS_STRATEGY_SPEC_SERVICE_URL": settings.strategy_spec_service_url or "",
         "SCREENERS_DEPENDENCY_TIMEOUT_SECONDS": settings.dependency_timeout_seconds,
