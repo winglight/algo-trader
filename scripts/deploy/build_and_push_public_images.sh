@@ -241,7 +241,8 @@ if [ "$PUSH" -eq 1 ] && [ "$NO_PRUNE" -eq 0 ]; then
   bash "${PROJECT_ROOT}/scripts/deploy/prune_public_image_versions.sh" \
     --owner "$OWNER" \
     --tag "$TAG" \
-    --keep "$PRUNE_KEEP"
+    --keep "$PRUNE_KEEP" \
+    --keep-untagged
 fi
 
 echo "Public image build complete."

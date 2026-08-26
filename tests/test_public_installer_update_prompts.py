@@ -317,6 +317,7 @@ def test_all_public_application_images_are_published_by_the_ghcr_release() -> No
         "sim-service",
         "strategy-spec-service",
         "strategy-service",
+        "screeners-service",
         "frontend",
     }
 
@@ -325,6 +326,9 @@ def test_all_public_application_images_are_published_by_the_ghcr_release() -> No
         assert f"ghcr.io/winglight/algo-trader/{image}:" in compose
         assert f'"{image}|' in build_script
         assert f'"{image}"' in prune_script
+
+    assert "--keep-untagged" in build_script
+    assert "KEEP_UNTAGGED=1" in prune_script
 
 
 def test_public_image_build_does_not_mutate_the_public_repository() -> None:

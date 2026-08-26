@@ -12,7 +12,7 @@ VERSION=""
 CURRENT_VERSION=""
 KEEP="${KEEP_VERSIONS:-1}"
 DRY_RUN=0
-KEEP_UNTAGGED=0
+KEEP_UNTAGGED=1
 
 usage() {
   cat <<'EOF'
@@ -25,9 +25,12 @@ Options:
   --current-version <v>    Alias for --version.
   --tag <tag>              Alias for --version.
   --keep <count>           Keep newest N package versions per tag. Default: 1.
-  --keep-untagged          Do not delete untagged versions. By default, only
-                           untagged versions not referenced by retained image
-                           indexes are deleted.
+  --keep-untagged          Keep untagged versions (the safe default). Multi-arch
+                           child manifests are exposed as untagged versions.
+  --delete-unreferenced-untagged
+                           Delete untagged versions not referenced by retained
+                           indexes. Use only when registry inspection is known
+                           to work for every package.
   --dry-run                Print matching versions without deleting them.
   --help, -h               Show this help.
 
@@ -58,6 +61,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     --keep-untagged)
       KEEP_UNTAGGED=1
+      shift
+      ;;
+    --delete-unreferenced-untagged)
+      KEEP_UNTAGGED=0
       shift
       ;;
     --dry-run)
