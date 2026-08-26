@@ -6156,6 +6156,10 @@ class RiskService:
         holding_bars = explanation_float("holdingBars", "holding_bars")
         max_data_age_seconds = explanation_float("maxDataAgeSeconds", "max_data_age_seconds")
         data_age_seconds = explanation_float("dataAgeSeconds", "data_age_seconds")
+        stop_source = self._to_text(explanation.get("sourceStop") or explanation.get("source_stop"))
+        stop_source_rule_id = self._to_text(
+            explanation.get("sourceStopRuleId") or explanation.get("source_stop_rule_id")
+        )
         close_percent = self._to_float(action.get("closePercent") or action.get("close_percent") or explanation.get("closePercent"))
         activate_at_rr = self._to_float(rule_params.get("activateAtRR"))
         atr_value = self._to_float(context.atr_value)
@@ -6199,14 +6203,37 @@ class RiskService:
             calculation = ""
             if entry_price is not None:
                 if rule_semantic == "hard_stop.atr_multiple":
-                    if atr_value is not None and rule_value is not None:
+                    raw_stop_threshold = explanation_float(
+                        "rawStopThresholdPrice",
+                        "raw_stop_threshold_price",
+                    )
+                    stop_was_calculated_from_snapshot_atr = (
+                        atr_value is not None
+                        and rule_value is not None
+                        and raw_stop_threshold is not None
+                        and target_price is not None
+                        and stop_source != "currentStopPrice"
+                    )
+                    if stop_was_calculated_from_snapshot_atr:
                         risk_points = atr_value * rule_value
                         operator = "-" if side == "long" else "+"
                         calculation = (
                             f" (entry {self._format_price(entry_price)} {operator} "
-                            f"ATR {self._format_price(atr_value)} * {self._format_price(rule_value)} "
-                            f"= {self._format_price(risk_points)} points)"
+                            f"snapshot ATR {self._format_price(atr_value)} * {self._format_price(rule_value)} "
+                            f"= raw stop {self._format_price(raw_stop_threshold)}; "
+                            f"risk distance {self._format_price(risk_points)} points"
                         )
+                        if not math.isclose(
+                            raw_stop_threshold,
+                            target_price,
+                            rel_tol=0.0,
+                            abs_tol=1e-9,
+                        ):
+                            calculation += (
+                                f"; effective stop {self._format_price(target_price)} "
+                                "after price normalization"
+                            )
+                        calculation += ")"
                 elif rule_semantic == "max_unrealized_loss.points" and max_loss_points is not None:
                     operator = "-" if side == "long" else "+"
                     calculation = (
@@ -6250,6 +6277,11 @@ class RiskService:
             )
         if breach_points is not None:
             details.append(f"breach {self._format_price(max(breach_points, 0.0))} points")
+        if stop_source == "currentStopPrice" and target_price is not None:
+            source_detail = f"active stored stop {self._format_price(target_price)}"
+            if stop_source_rule_id:
+                source_detail += f" from rule {stop_source_rule_id}"
+            details.append(f"trigger source: {source_detail}")
         if rule_semantic == "profit_giveback.percent":
             giveback_detail: list[str] = []
             if mfe_points is not None:
@@ -6342,17 +6374,20 @@ class RiskService:
             params_detail.append(f"activateAtRR={self._format_price(activate_at_rr)}")
         if min_mfe_atr_multiple is not None:
             params_detail.append(f"minMfeAtrMultiple={self._format_price(min_mfe_atr_multiple)}")
-        if atr_value is not None:
-            params_detail.append(f"atr={self._format_price(atr_value)}")
-        if current_rr is not None:
-            params_detail.append(f"currentRR={self._format_price(current_rr)}")
         if trigger_mode:
             params_detail.append(f"triggerMode={trigger_mode}")
         if monitor_timeframe:
             params_detail.append(f"monitorTimeframe={monitor_timeframe}")
-        params_detail.append(f"quantity={self._format_price(quantity)}")
         if params_detail:
             details.append("rule params: " + ", ".join(params_detail))
+
+        runtime_context: list[str] = []
+        if atr_value is not None:
+            runtime_context.append(f"snapshotATR={self._format_price(atr_value)}")
+        if current_rr is not None:
+            runtime_context.append(f"currentRR={self._format_price(current_rr)}")
+        runtime_context.append(f"quantity={self._format_price(quantity)}")
+        details.append("runtime context: " + ", ".join(runtime_context))
 
         metrics: dict[str, float | int | str] = {
             "position_side": side,
@@ -6432,6 +6467,10 @@ class RiskService:
                 metrics["giveback_threshold"] = target_price
         if breach_points is not None:
             metrics["breach_points"] = max(breach_points, 0.0)
+        if stop_source:
+            metrics["stop_source"] = stop_source
+        if stop_source_rule_id:
+            metrics["stop_source_rule_id"] = stop_source_rule_id
 
         message = (
             f"Strategy EE {ee_rule_id} requested {action_type}: {reason}. "
@@ -6696,6 +6735,7 @@ class RiskService:
         reason = str(action.get("reason") or decision.get("reason") or action_type).strip()
         explanation = decision.get("explanation") if isinstance(decision.get("explanation"), Mapping) else {}
         rule_layer, rule_type, rule_params = self._find_spec_ee_rule(record, ee_rule_id)
+        rule_semantic = resolve_ee_rule_semantic(rule_type, rule_params)
         message, detail_metrics = self._format_spec_exit_message(
             ee_rule_id=ee_rule_id,
             action_type=action_type,
@@ -6729,11 +6769,16 @@ class RiskService:
         deployment_id = self._to_int(record.metadata.get("deploymentId") or record.metadata.get("deployment_id"))
         if deployment_id is not None:
             metrics["deployment_id"] = deployment_id
+        event_level = (
+            RiskEventLevel.CRITICAL
+            if rule_semantic == "stale_data.freeze_or_exit"
+            else RiskEventLevel.INFO
+        )
         return RiskEvent(
             rule_id=f"spec-ee:{record.strategy_id}:{ee_rule_id}",
             symbol=context.symbol,
             message=message,
-            level=RiskEventLevel.CRITICAL,
+            level=event_level,
             created_at=datetime.now(timezone.utc),
             metrics=metrics,
             actions=(

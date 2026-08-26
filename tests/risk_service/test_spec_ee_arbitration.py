@@ -6,7 +6,7 @@ import pytest
 
 from src.orders.models import OrderSource, OrderType
 from src.risk.engine import PositionRiskContext
-from src.risk.models import RiskRule
+from src.risk.models import RiskEventLevel, RiskRule
 from src.risk_service.config import RiskServiceSettings
 from src.risk_service.service import RiskService, _SpecPositionManagementCacheEntry
 from src.risk_service.state import RiskStateStore
@@ -946,7 +946,7 @@ async def test_spec_strategy_ee_submits_spec_attributed_exit_when_hard_stop_cros
     monkeypatch.setattr(service, "_is_submission_market_open", lambda _submission: (True, None))
     service.engine.upsert_rule(_strategy_exit_rule())
 
-    await service.evaluate_position(
+    events = await service.evaluate_position(
         PositionRiskContext(
             symbol="MNQ",
             account="DU123",
@@ -957,6 +957,8 @@ async def test_spec_strategy_ee_submits_spec_attributed_exit_when_hard_stop_cros
         )
     )
 
+    assert events
+    assert events[0].level is RiskEventLevel.INFO
     assert len(orders.submissions) == 1
     submission = orders.submissions[0]
     assert submission.order_source is OrderSource.RISK
@@ -970,11 +972,12 @@ async def test_spec_strategy_ee_submits_spec_attributed_exit_when_hard_stop_cros
     notes = submission.notes or ""
     assert "Strategy EE hard_stop.atr_multiple requested EXIT_POSITION" in notes
     assert "SHORT market price 102 >= hard stop threshold 101.5" in notes
-    assert "entry 100 + ATR 1 * 1.5 = 1.5 points" in notes
+    assert "entry 100 + snapshot ATR 1 * 1.5 = raw stop 101.5; risk distance 1.5 points" in notes
     assert "breach 0.5 points" in notes
     assert "mode=atr_multiple" in notes
     assert "triggerMode=realtime_price" in notes
     assert "monitorTimeframe=5m" in notes
+    assert "runtime context: snapshotATR=1, currentRR=-1.3333, quantity=1" in notes
     assert "strategy_exit_stop_loss" not in (submission.notes or "")
     assert submission.raw_payload is not None
     metadata = submission.raw_payload["metadata"]
@@ -986,6 +989,63 @@ async def test_spec_strategy_ee_submits_spec_attributed_exit_when_hard_stop_cros
     assert metadata["stop_threshold"] == 101.5
     assert metadata["breach_points"] == 0.5
     assert metadata["rule_value"] == 1.5
+
+
+@pytest.mark.asyncio
+async def test_spec_strategy_ee_notes_use_stored_stop_instead_of_current_snapshot_atr(monkeypatch) -> None:
+    orders = _OrdersClient()
+    store = RiskStateStore(position_epsilon=1e-6)
+    await store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "MNQ",
+                    "position": -1,
+                    "avg_cost": 100,
+                    "account": "DU123",
+                }
+            ]
+        }
+    )
+    service = RiskService(
+        RiskServiceSettings(),
+        orders_client=orders,
+        state_store=store,
+        spec_runtime_registry=_registry(),
+        spec_ee_state_store=SpecEEStateStore(),
+    )
+    monkeypatch.setattr(service, "_is_submission_market_open", lambda _submission: (True, None))
+
+    await service.evaluate_position(
+        PositionRiskContext(
+            symbol="MNQ",
+            account="DU123",
+            quantity=-1.0,
+            avg_cost=100.0,
+            market_price=100.0,
+            atr_value=1.0,
+        )
+    )
+
+    events = await service.evaluate_position(
+        PositionRiskContext(
+            symbol="MNQ",
+            account="DU123",
+            quantity=-1.0,
+            avg_cost=100.0,
+            market_price=102.0,
+            atr_value=10.0,
+        )
+    )
+
+    assert events
+    assert events[0].level is RiskEventLevel.INFO
+    notes = orders.submissions[-1].notes or ""
+    assert "current_stop_crossed" in notes
+    assert "SHORT market price 102 >= hard stop threshold 101.5" in notes
+    assert "trigger source: active stored stop 101.5 from rule hard_stop.atr_multiple" in notes
+    assert "entry 100 + snapshot ATR 10 * 1.5" not in notes
+    assert "runtime context: snapshotATR=10" in notes
 
 
 @pytest.mark.asyncio
@@ -2248,6 +2308,11 @@ async def test_spec_virtual_stop_throttle_keeps_tighter_ee_stop_for_exit(monkeyp
     assert orders.submissions
     assert orders.submissions[-1].position_effect == "CLOSE"
     assert "current_stop_crossed" in (orders.submissions[-1].notes or "")
+    notes = orders.submissions[-1].notes or ""
+    assert "LONG market price 107 <= target threshold 107.5" in notes
+    assert "trigger source: active stored stop 107.5 from rule trailing_stop.atr" in notes
+    assert "entry 100 - snapshot ATR 10 * 1.5" not in notes
+    assert "runtime context: snapshotATR=10" in notes
 
 
 @pytest.mark.asyncio
