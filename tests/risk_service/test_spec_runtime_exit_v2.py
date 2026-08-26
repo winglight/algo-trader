@@ -5,14 +5,95 @@ from pydantic import ValidationError
 
 from ati_shared_sdk.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, EEStateMetrics, evaluate_ee
 from ati_shared_sdk.common.schemas.strategy_spec import ExitEngineSpec
+from src.risk_service.config import RiskServiceSettings
+from src.risk_service.service import RiskService
 from src.risk_service.spec_runtime import (
     SpecEEStateStore,
     SpecRiskRuntimeRegistry,
     build_spec_runtime_record,
     evaluate_exit_v2,
+    evaluate_position_risk_v2,
 )
-from src.risk_service.config import RiskServiceSettings
-from src.risk_service.service import RiskService
+
+
+def test_continuous_strategy_risk_closes_on_actual_unrealized_loss() -> None:
+    record = build_spec_runtime_record(
+        {
+            "workflowId": "wf-risk",
+            "strategyId": "strategy-risk",
+            "specHash": "hash-risk",
+            "riskManagementSpec": {
+                "schemaVersion": "risk.v2",
+                "riskSpecId": "risk.runtime",
+                "enabled": True,
+                "rules": {
+                    "position": [
+                        {
+                            "ruleId": "max-unrealized",
+                            "type": "max_unrealized_loss",
+                            "enabled": True,
+                            "params": {"maxUnrealizedLoss": 500},
+                        }
+                    ]
+                },
+            },
+        }
+    )
+
+    decision = evaluate_position_risk_v2(
+        record=record,
+        symbol="MNQ",
+        quantity=1,
+        avg_cost=20000,
+        market_price=19700,
+        holding_seconds=60,
+        position_opened_at="2026-07-15T14:00:00Z",
+        timestamp="2026-07-15T14:01:00Z",
+    )
+
+    assert decision is not None
+    assert decision["action"]["type"] == "EXIT_POSITION"
+    assert decision["source"]["ruleId"] == "max-unrealized"
+
+
+def test_continuous_strategy_risk_closes_on_actual_position_age() -> None:
+    record = build_spec_runtime_record(
+        {
+            "workflowId": "wf-risk",
+            "strategyId": "strategy-risk",
+            "specHash": "hash-risk-age",
+            "riskManagementSpec": {
+                "schemaVersion": "risk.v2",
+                "riskSpecId": "risk.runtime",
+                "enabled": True,
+                "rules": {
+                    "position": [
+                        {
+                            "ruleId": "max-age",
+                            "type": "max_position_age",
+                            "enabled": True,
+                            "params": {"maxAgeSeconds": 600},
+                        }
+                    ]
+                },
+            },
+        }
+    )
+
+    decision = evaluate_position_risk_v2(
+        record=record,
+        symbol="MNQ",
+        quantity=1,
+        avg_cost=20000,
+        market_price=20001,
+        holding_seconds=601,
+        position_opened_at="2026-07-15T14:00:00Z",
+        timestamp="2026-07-15T14:10:01Z",
+    )
+
+    assert decision is not None
+    assert decision["action"]["type"] == "EXIT_POSITION"
+    assert decision["source"]["ruleId"] == "max-age"
 
 
 def _record(exit_engine_spec: dict):

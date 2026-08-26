@@ -3534,6 +3534,7 @@ class MarketDataService:
 
         if replaced_subscription_id and replaced_subscription_id != subscription_id:
             self._cancel_bar_close_confirmation_task(replaced_subscription_id)
+            self._clear_subscription_stream_tracking(replaced_subscription_id)
             async with self._state_lock:
                 self._latest_dom.pop(replaced_subscription_id, None)
                 self._latest_ticker.pop(replaced_subscription_id, None)
@@ -3548,6 +3549,10 @@ class MarketDataService:
                 self._dom_processors.pop(replaced_subscription_id, None)
 
         if handle_to_start is not None:
+            if plan_action == "start":
+                # Passive subscriptions can be reactivated under the same ID.
+                # Never carry freshness/restart marks from the previous handle.
+                self._clear_subscription_stream_tracking(subscription_id)
             self._ensure_bootstrap_task(
                 handle_to_start,
                 reason="subscription_start",
@@ -3590,6 +3595,24 @@ class MarketDataService:
             started_at is not None
             and monotonic() - started_at > stale_after_seconds
         )
+
+    def _clear_subscription_stream_tracking(self, subscription_id: str) -> None:
+        """Discard runtime-only watchdog state when a subscription lifecycle ends."""
+
+        for marks in (
+            self._stream_resubscribe_attempts,
+            self._stream_push_marks,
+            self._stream_restart_counts,
+            self._stream_restart_marks,
+            self._stream_stale_log_marks,
+            self._stream_deferred_log_marks,
+            self._stream_stale_escalation_marks,
+        ):
+            marks.pop(subscription_id, None)
+        self._latest_price_snapshot_fallback_marks.pop(subscription_id, None)
+        for key in tuple(self._ib_competing_sessions):
+            if key[0] == subscription_id:
+                self._ib_competing_sessions.pop(key, None)
 
     async def remove_subscription(
         self,
@@ -3809,6 +3832,7 @@ class MarketDataService:
             self._cancel_bootstrap_task(subscription_id)
             self._cancel_bar_close_confirmation_task(subscription_id)
             await handle_to_stop.stop(reason=stop_reason or "owner_release")
+            self._clear_subscription_stream_tracking(subscription_id)
             async with self._state_lock:
                 self._latest_dom.pop(subscription_id, None)
                 self._latest_ticker.pop(subscription_id, None)
@@ -4685,8 +4709,12 @@ class MarketDataService:
                 )
                 if paused:
                     continue
+                latest_price_payload = latest_price_snapshot.get(subscription_id)
                 stream_timeout_seconds = self._stream_watchdog_timeout_seconds(
-                    handle, stream, timeout_seconds
+                    handle,
+                    stream,
+                    timeout_seconds,
+                    latest_price_payload=latest_price_payload,
                 )
                 last_push = push_snapshot.get(subscription_id, {}).get(stream)
                 stale = False
@@ -4719,7 +4747,7 @@ class MarketDataService:
                     ):
                         continue
                     effective_staleness_seconds = _latest_price_effective_staleness_seconds(
-                        latest_price_snapshot.get(subscription_id),
+                        latest_price_payload,
                         now=now,
                     )
                     if (
@@ -4732,7 +4760,7 @@ class MarketDataService:
                         staleness_seconds = effective_staleness_seconds
                 elif stream == "latest_price":
                     effective_staleness_seconds = _latest_price_effective_staleness_seconds(
-                        latest_price_snapshot.get(subscription_id),
+                        latest_price_payload,
                         now=now,
                     )
                     if (
@@ -4753,7 +4781,7 @@ class MarketDataService:
                         **(
                             self._latest_price_staleness_reason(
                                 handle=handle,
-                                latest_price_payload=latest_price_snapshot.get(subscription_id),
+                                latest_price_payload=latest_price_payload,
                                 staleness_seconds=staleness_seconds,
                                 now=now,
                             )
@@ -8359,6 +8387,7 @@ class MarketDataService:
             self._cancel_bootstrap_task(subscription_id)
             self._cancel_bar_close_confirmation_task(subscription_id)
             await handle.stop(reason=reason)
+            self._clear_subscription_stream_tracking(subscription_id)
             async with self._state_lock:
                 self._latest_dom.pop(subscription_id, None)
                 self._latest_ticker.pop(subscription_id, None)
@@ -8404,6 +8433,8 @@ class MarketDataService:
                 self._passive_marks.pop(key, None)
                 self._subscription_owners.pop(key, None)
         if stale:
+            for key in stale:
+                self._clear_subscription_stream_tracking(key)
             async with self._state_lock:
                 for key in stale:
                     self._cancel_bar_close_confirmation_task(key)
@@ -8467,8 +8498,12 @@ class MarketDataService:
                     continue
                 if stream == "bars" and bootstrap_task is not None and not bootstrap_task.done():
                     continue
+                latest_price_payload = latest_price_snapshot.get(subscription_id)
                 stream_timeout_seconds = self._stream_watchdog_timeout_seconds(
-                    handle, stream, timeout_seconds
+                    handle,
+                    stream,
+                    timeout_seconds,
+                    latest_price_payload=latest_price_payload,
                 )
                 cutoff = datetime.now(UTC) - timedelta(seconds=stream_timeout_seconds)
                 last_push = push_snapshot.get(subscription_id, {}).get(stream)
@@ -8492,7 +8527,7 @@ class MarketDataService:
                     ):
                         continue
                     effective_staleness_seconds = _latest_price_effective_staleness_seconds(
-                        latest_price_snapshot.get(subscription_id),
+                        latest_price_payload,
                         now=datetime.now(UTC),
                     )
                     if (
@@ -8506,7 +8541,7 @@ class MarketDataService:
                         staleness_seconds = effective_staleness_seconds
                 elif stream == "latest_price":
                     effective_staleness_seconds = _latest_price_effective_staleness_seconds(
-                        latest_price_snapshot.get(subscription_id),
+                        latest_price_payload,
                         now=datetime.now(UTC),
                     )
                     if (
@@ -8519,12 +8554,12 @@ class MarketDataService:
                     if stream == "latest_price":
                         now_for_details = datetime.now(UTC)
                         effective_staleness_seconds = _latest_price_effective_staleness_seconds(
-                            latest_price_snapshot.get(subscription_id),
+                            latest_price_payload,
                             now=now_for_details,
                         )
                         latest_price_details = self._latest_price_staleness_reason(
                             handle=handle,
-                            latest_price_payload=latest_price_snapshot.get(subscription_id),
+                            latest_price_payload=latest_price_payload,
                             staleness_seconds=effective_staleness_seconds
                             if effective_staleness_seconds is not None
                             else (
@@ -8611,6 +8646,8 @@ class MarketDataService:
         handle: _SubscriptionHandle,
         stream: str,
         default_timeout_seconds: float,
+        *,
+        latest_price_payload: Mapping[str, Any] | None = None,
     ) -> float:
         timeout_seconds = max(float(default_timeout_seconds), 1.0)
         if stream == "latest_price":
@@ -8619,7 +8656,29 @@ class MarketDataService:
             )
             # The executable risk price feed has an independent low-latency
             # SLO; the generic bars/DOM timeout must not weaken it.
-            return max(1.0, latest_price_timeout)
+            latest_price_timeout = max(1.0, latest_price_timeout)
+            price_source = (
+                _normalise_string(latest_price_payload.get("price_source"))
+                if isinstance(latest_price_payload, Mapping)
+                else None
+            )
+            latest_price_from_bars = price_source == "bar_close_5s"
+            if price_source is None:
+                config = getattr(handle, "config", None)
+                latest_price_from_bars = bool(
+                    getattr(config, "enable_latest_price", False)
+                    and not getattr(config, "enable_ticker", False)
+                )
+            if latest_price_from_bars:
+                # The fallback feed publishes one update per 5-second bar. A
+                # timeout equal to that cadence fires before the next update
+                # once normal scheduling/transport jitter is included. Require
+                # two missed bar periods before declaring the stream stale.
+                bar_interval_seconds = _timeframe_interval(
+                    _LATEST_PRICE_BAR_TIMEFRAME
+                ).total_seconds()
+                return max(latest_price_timeout, bar_interval_seconds * 2.0)
+            return latest_price_timeout
         if stream != "bars":
             return timeout_seconds
         try:

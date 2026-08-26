@@ -46,6 +46,44 @@ def _get_spec_registry(request: Request):
     return getattr(request.app.state, "spec_runtime_registry", None)
 
 
+async def _resolve_order_account_equity(
+    payload: OrderEvaluationPayload,
+    request: Request,
+) -> float | None:
+    if payload.account_equity is not None and payload.account_equity > 0:
+        return float(payload.account_equity)
+    runtime = getattr(request.app.state, "global_runtime", None)
+    if runtime is not None:
+        diagnostics = (
+            await runtime.describe_halt_status(payload.adapter_id)
+            if payload.adapter_id
+            else await runtime.describe_halt_status()
+        )
+        metrics = diagnostics.get("metrics")
+        if isinstance(metrics, dict):
+            latest_equity = metrics.get("latest_equity")
+            try:
+                parsed_equity = float(latest_equity)
+            except (TypeError, ValueError):
+                parsed_equity = 0.0
+            if parsed_equity > 0:
+                return parsed_equity
+    manager = getattr(request.app.state, "redis_manager", None)
+    if manager is None:
+        return None
+    cache = GlobalRiskCache(manager)
+    if payload.adapter_id:
+        await cache.bind_adapter(payload.adapter_id)
+    ledger = await cache.load_daily_equity_ledger()
+    if not isinstance(ledger, dict):
+        return None
+    try:
+        parsed_equity = float(ledger.get("latest_equity"))
+    except (TypeError, ValueError):
+        return None
+    return parsed_equity if parsed_equity > 0 else None
+
+
 def _parse_exit_payload_datetime(value: object) -> datetime | None:
     if isinstance(value, datetime):
         parsed = value
@@ -197,7 +235,11 @@ async def _build_global_halt_decision(
     halt_until: str | None = None
     diagnostics: dict[str, object] = {}
     if runtime is not None:
-        diagnostics = await runtime.describe_halt_status()
+        diagnostics = (
+            await runtime.describe_halt_status(payload.adapter_id)
+            if payload.adapter_id
+            else await runtime.describe_halt_status()
+        )
         daily_halt = bool(diagnostics.get("daily_halt"))
         raw_halt_until = diagnostics.get("halt_until")
         halt_until = str(raw_halt_until).strip() or None if raw_halt_until is not None else None
@@ -206,6 +248,8 @@ async def _build_global_halt_decision(
         if manager is None:
             return None
         cache = GlobalRiskCache(manager)
+        if payload.adapter_id:
+            await cache.bind_adapter(payload.adapter_id)
         daily_halt = await cache.is_daily_halt()
         halt_until = await cache.get_halt_until()
         diagnostics = {
@@ -249,7 +293,7 @@ async def _build_global_halt_decision(
         remaining_duration = _format_remaining_duration(remaining_seconds)
 
     rule_id = "global_halt:daily" if daily_halt else "global_halt:until"
-    message_parts = ["全局风控已暂停开仓/下单"]
+    message_parts = ["当前 Broker Adapter 的账户风控已暂停开仓/下单"]
     if active_reasons:
         message_parts.append(f"触发条件：{'；'.join(active_reasons)}")
     elif halt_reason_summary:
@@ -263,6 +307,7 @@ async def _build_global_halt_decision(
     side = payload.side if isinstance(payload.side, OrderSide) else None
     event_metrics = {
         "event": "GLOBAL_TRADING_HALTED",
+        "adapter_id": payload.adapter_id,
         "daily_halt": str(daily_halt).lower(),
         "halt_until": halt_until_text,
         "remaining_seconds": remaining_seconds,
@@ -362,6 +407,7 @@ async def evaluate_order(payload: OrderEvaluationPayload, request: Request) -> O
         context = payload.to_context(fallback_position=fallback_position)
         legacy_events = await service.preview_order_events(context)
         positions_by_symbol = await service.resolve_open_positions_by_symbol()
+        account_equity = await _resolve_order_account_equity(payload, request)
         decision = evaluate_order_v2(
             record=runtime_record,
             symbol=payload.symbol,
@@ -370,9 +416,14 @@ async def evaluate_order(payload: OrderEvaluationPayload, request: Request) -> O
             decision_trace_id=payload.decision_trace_id,
             entry_price=payload.entry_price,
             stop_price=payload.stop_price,
+            risk_distance=payload.risk_distance,
+            reference_levels=payload.reference_levels,
             atr=payload.atr,
+            account_equity=account_equity,
             positions_by_symbol=positions_by_symbol,
             legacy_events=legacy_events,
+            timestamp=payload.timestamp,
+            last_realized_loss_at=payload.last_realized_loss_at,
         )
     else:
         decision = await service.evaluate_order(

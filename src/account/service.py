@@ -1748,6 +1748,14 @@ class AccountDataService:
         if self._pubsub is None:
             return
         payload = account.to_dict()
+        adapter_field = account.fields.get("BrokerAdapterId")
+        adapter_id = (
+            str(adapter_field.get("value") or "").strip()
+            if isinstance(adapter_field, Mapping)
+            else ""
+        )
+        if adapter_id:
+            payload["adapter_id"] = adapter_id
         account_signature_payload = {key: value for key, value in payload.items() if key != "updated_at"}
         if not self._account_update_publish_pending:
             await self._publish_if_changed(
@@ -1766,6 +1774,7 @@ class AccountDataService:
         )
         positions_payload = {
             "account": account.account,
+            "adapter_id": adapter_id or None,
             "updated_at": positions_updated_at.isoformat(),
             "account_updated_at": account.updated_at.isoformat(),
             "positions": [position.to_dict() for position in positions],

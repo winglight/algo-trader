@@ -60,7 +60,7 @@ def test_environment_generator_produces_private_service_config(tmp_path: Path) -
     assert "LOG_RETENTION_DAYS=7" in content
 
 
-def test_public_compose_and_public_watchdog_do_not_include_screeners() -> None:
+def test_legacy_ghcr_compose_and_watchdog_do_not_include_screeners() -> None:
     public_files = (
         ROOT / "docker" / "docker-compose.ghcr.yml",
         ROOT / "config" / "service_watchdog_public.env.example",
@@ -69,26 +69,25 @@ def test_public_compose_and_public_watchdog_do_not_include_screeners() -> None:
     for path in public_files:
         assert "screeners" not in path.read_text(encoding="utf-8").lower(), path
 
-    public_runtime_files = (
-        ROOT / "public" / "docker-compose.yml",
-        ROOT / "public" / "middle" / "docker-compose.yml",
-        ROOT / "public" / "setup_and_run.sh",
-        ROOT / "public" / "scripts" / "install.sh",
-        ROOT / "public" / "scripts" / "install_docker.sh",
-        ROOT / "public" / "scripts" / "installer_lib.sh",
-        ROOT / "public" / "algo_trader.sql",
+def test_public_runtime_and_image_release_include_screeners() -> None:
+    public_compose = (ROOT / "public" / "docker-compose.yml").read_text(
+        encoding="utf-8"
     )
-    for path in public_runtime_files:
-        content = path.read_text(encoding="utf-8").lower()
-        assert "screeners" not in content, path
-        assert "screener" not in content, path
-        assert "8116" not in content, path
-
+    public_installer = (ROOT / "public" / "setup_and_run.sh").read_text(
+        encoding="utf-8"
+    )
     public_build = (
         ROOT / "scripts" / "deploy" / "build_and_push_public_images.sh"
-    ).read_text(encoding="utf-8").lower()
-    assert "dockerfile.screeners" not in public_build
-    assert "screeners-service" not in public_build
+    ).read_text(encoding="utf-8")
+    public_prune = (
+        ROOT / "scripts" / "deploy" / "prune_public_image_versions.sh"
+    ).read_text(encoding="utf-8")
+
+    assert "screeners-service:" in public_compose
+    assert "algo-trader/screeners-service:" in public_compose
+    assert 'mv "$SCREENERS_CANDIDATE" "$SCREENERS_ENV"' in public_installer
+    assert '"screeners-service|docker/Dockerfile.screeners"' in public_build
+    assert '"screeners-service"' in public_prune
 
 
 def test_private_runtime_wires_screeners_into_launcher_compose_and_watchdog() -> None:
