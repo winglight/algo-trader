@@ -310,10 +310,21 @@ class HistoryCacheManager:
         except Exception:
             LOGGER.exception("Failed to inspect history cache bar count")
             return False
+        raw_status = status_values.get(key)
+        status: Mapping[str, Any] = {}
+        if raw_status is not None:
+            try:
+                decoded_status = json.loads(raw_status)
+            except (TypeError, json.JSONDecodeError):
+                decoded_status = {}
+            if isinstance(decoded_status, Mapping):
+                status = decoded_status
         if bar_count <= 0:
             if key not in existing_keys:
                 return True
-            return key not in status_keys
+            if raw_status is None:
+                return True
+            return status.get("status") == "degraded"
         _, last_bar_at = await self._bar_time_bounds(
             client,
             key=redis_bar_key(target.symbol, target.timeframe),
@@ -322,16 +333,11 @@ class HistoryCacheManager:
         latest_at = _parse_timestamp(last_bar_at)
         if latest_at is None:
             return True
-        raw_status = status_values.get(key)
         if raw_status is None:
             return True
-        try:
-            status = json.loads(raw_status)
-        except (TypeError, json.JSONDecodeError):
-            return False
         # A direct historical query failure is recoverable.  Keeping the
         # degraded marker must not permanently suppress later target syncs.
-        return isinstance(status, Mapping) and status.get("status") == "degraded"
+        return status.get("status") == "degraded"
 
     async def append_bars(
         self,
