@@ -133,7 +133,7 @@ def test_deploy_repairs_only_the_known_public_release_artifact() -> None:
     )
 
 
-def test_public_runtime_screeners_env_does_not_block_repository_update() -> None:
+def test_public_runtime_service_envs_do_not_block_repository_update() -> None:
     source = SCRIPT.read_text(encoding="utf-8")
     update_repo = source[
         source.index("update_repo()") : source.index(
@@ -142,8 +142,8 @@ def test_public_runtime_screeners_env_does_not_block_repository_update() -> None
     ]
 
     assert "--untracked-files=all" in update_repo
-    assert r"/^?? config\/screeners_service\.env$/d" in update_repo
-    assert r"/^?? config\/screeners_service\.env\.candidate\.[^/]*$/d" in update_repo
+    assert r"/^?? config\/[^/][^/]*\.env$/d" in update_repo
+    assert r"/^?? config\/[^/][^/]*\.env\.candidate\.[^/]*$/d" in update_repo
     assert r"/^ M \.env\.example$/d" in update_repo
     assert '&& ! ( "$DRY_RUN"' not in update_repo
 

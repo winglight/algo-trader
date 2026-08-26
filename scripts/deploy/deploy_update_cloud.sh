@@ -152,14 +152,15 @@ update_repo() {
 
   # Root submodule worktrees are intentionally outside this cloud-only script's
   # scope. Protect every tracked/untracked root or cloud file from overwrite.
-  # The public installer owns its generated Screeners env locally; tolerate it
-  # while pulling the .gitignore fix that makes it invisible to future checks.
+  # The public installer owns generated service env files under config/;
+  # tolerate them while pulling the .gitignore fix that makes them invisible
+  # to future checks. Files below subdirectories remain protected.
   local dirty_status
   dirty_status="$(git -C "$path" status --porcelain --ignore-submodules=all --untracked-files=all)"
   if [[ "$name" == "public-ib" ]]; then
     dirty_status="$(printf '%s\n' "$dirty_status" | sed \
-      -e '/^?? config\/screeners_service\.env$/d' \
-      -e '/^?? config\/screeners_service\.env\.candidate\.[^/]*$/d')"
+      -e '/^?? config\/[^/][^/]*\.env$/d' \
+      -e '/^?? config\/[^/][^/]*\.env\.candidate\.[^/]*$/d')"
     if [[ "$KNOWN_PUBLIC_RELEASE_DRIFT" -eq 1 ]]; then
       dirty_status="$(printf '%s\n' "$dirty_status" | sed \
         -e '/^ M \.env\.example$/d')"
