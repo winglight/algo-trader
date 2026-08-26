@@ -157,56 +157,37 @@ EE 中的 Risk Layer 是 position-level exit risk，不等同于 Risk 服务的 
 
 用于策略产生信号后、订单创建前。
 
-预定义规则：
+当前可编辑规则：
 
-- `time_window_gate`：交易时间窗口。
 - `daily_trade_limit`：策略每日最大交易次数。
-- `loss_streak_gate`：连续亏损后暂停。
-- `market_data_freshness_gate`：行情过期阻断。
-- `trend_alignment_gate`：多周期趋势一致性。
-- `regime_filter_gate`：震荡/趋势环境过滤。
-- `entry_location_gate`：入场位置过差时阻断或降级。
-- `event_blackout_gate`：CPI/FOMC 等事件窗口禁入。
 
 #### Order rules
 
 用于订单参数与下单前保护。
 
-预定义规则：
+当前可编辑规则：
 
 - `max_order_quantity`：单笔最大数量。
 - `max_notional`：单笔最大名义金额。
-- `max_risk_per_trade`：单笔最大风险金额或 R。
-- `slippage_guard`：最大滑点 ticks / pct。
-- `stale_quote_reject`：报价过期拒绝。
-- `limit_price_band`：限价偏离 last/bid/ask 上限。
-- `duplicate_order_guard`：重复订单保护。
-- `cooldown_after_order`：下单冷却。
+- `max_risk_per_trade`：按止损距离计算的单笔最大风险金额。
 
 #### Position rules
 
 用于持仓层面的风控，和 EE Risk Layer 不冲突。Position rules 更偏 Risk 服务统一风控，EE Risk Layer 偏退出动作。
 
-预定义规则：
+当前暴露三项持仓规则：
 
-- `max_open_positions`：策略最大持仓数。
-- `max_symbol_position`：单资产最大持仓。
-- `max_strategy_exposure`：策略总敞口。
-- `max_unrealized_loss`：浮亏保护。
-- `max_position_age`：最大持仓时间。
-- `reduce_on_risk_score`：风险分数升高时减仓。
+- `max_symbol_position.maxSymbolPosition`：下单前限制当前单资产持仓数量加新订单数量后的累计值。
+- `max_position_age.maxAgeSeconds`：持续读取真实开仓时间，超过阈值后发出全平退出。
+- `max_unrealized_loss.maxUnrealizedLoss`：持续读取按合约 point value 计算的账户币种浮动盈亏，达到负向阈值后发出全平退出。
+
+`max_strategy_exposure` 已删除：当前策略仅持有一种资产，累计数量统一由 `max_symbol_position` 限制，避免与单笔 `max_notional` 产生含义重叠。上述两项持续持仓保护属于策略 Risk 的硬边界；EE 仍负责止损、止盈、移动保护等退出策略，两者使用不同阈值名称和触发来源。
+
+Pre-entry 还暴露 `time_window_gate` 与 `cooldown_after_realized_loss`。交易时段在 UI 中以 IANA 时区编辑，默认 `America/New_York`，RTH/ETH 默认同时选中；保存时编译成标准时/夏令时两套 UTC 窗口。亏损冷却只读取该 deployment/策略已归属订单中最近一次负 realized P&L 的退出时间，规范阈值名为 `cooldownSeconds`。
 
 #### Account rules
 
-用于账户级保护。
-
-预定义规则：
-
-- `daily_max_loss`：日内最大亏损。
-- `max_drawdown`：最大回撤。
-- `max_margin_usage`：保证金使用率。
-- `global_halt`：全局停机。
-- `loss_streak_days`：连续亏损日暂停。
+Account 和 Global 规则已从策略 Risk Spec 移除，按 adapter/account 独立维护并执行。
 
 ### 5.3 风控决策输出
 

@@ -570,6 +570,7 @@ class OrderQuery:
 
     command_id: str | None = None
     symbol: str | None = None
+    adapter_id: str | None = None
     statuses: Sequence[OrderStatus] | None = None
     strategy: str | None = None
     decision_trace_id: str | None = None

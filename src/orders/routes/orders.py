@@ -1799,6 +1799,7 @@ async def list_orders(
     request: Request,
     command_id: str | None = Query(None, description="Filter by command id"),
     symbol: str | None = Query(None, description="Filter by symbol"),
+    adapter_id: str | None = Query(None, description="Filter by broker adapter"),
     decision_trace_id: str | None = Query(None, description="Filter by decision trace id"),
     sim_run_id: str | None = Query(None, description="Filter by simulation run id"),
     exec_plan_id: str | None = Query(None, description="Filter by execution plan id"),
@@ -1841,6 +1842,7 @@ async def list_orders(
     query = OrderQuery(
         command_id=command_id,
         symbol=symbol,
+        adapter_id=adapter_id,
         statuses=statuses or None,
         strategy=strategy,
         decision_trace_id=decision_trace_id,

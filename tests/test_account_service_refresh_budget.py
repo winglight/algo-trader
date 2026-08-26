@@ -817,7 +817,7 @@ def test_publish_positions_uses_position_snapshot_timestamp() -> None:
         account = AccountSnapshot(
             account="DU123456",
             currency="USD",
-            fields={},
+            fields={"BrokerAdapterId": {"value": "ibkr_paper", "currency": None}},
             metrics={"NetLiquidation": 100000.0},
             updated_at=account_updated_at,
         )
@@ -841,6 +841,7 @@ def test_publish_positions_uses_position_snapshot_timestamp() -> None:
         _, positions_payload = pubsub.messages[-2]
         assert positions_payload["updated_at"] == positions_updated_at.isoformat()
         assert positions_payload["account_updated_at"] == account_updated_at.isoformat()
+        assert positions_payload["adapter_id"] == "ibkr_paper"
         assert positions_payload["positions"][0]["updated_at"] == positions_updated_at.isoformat()
 
     asyncio.run(_run())

@@ -282,6 +282,8 @@ class OrderEvaluationRequest(BaseModel):
     account_equity: float | None = None
     entry_price: float | None = Field(default=None, alias="entryPrice")
     stop_price: float | None = Field(default=None, alias="stopPrice")
+    risk_distance: float | None = Field(default=None, alias="riskDistance")
+    reference_levels: Mapping[str, Any] | None = Field(default=None, alias="referenceLevels")
     atr: float | None = None
     local_symbol: str | None = Field(default=None, alias="localSymbol")
     contract_id: int | None = Field(default=None, alias="contractId")
@@ -292,6 +294,8 @@ class OrderEvaluationRequest(BaseModel):
     risk_management_spec: Mapping[str, Any] | None = Field(default=None, alias="riskManagementSpec")
     exit_engine_spec: Mapping[str, Any] | None = Field(default=None, alias="exitEngineSpec")
     source_package_key: str | None = Field(default=None, alias="sourcePackageKey")
+    timestamp: str | None = None
+    last_realized_loss_at: str | None = Field(default=None, alias="lastRealizedLossAt")
 
 
 class OrderEvaluationResponse(BaseModel):
@@ -591,6 +595,8 @@ class GlobalRiskStatusResponse(BaseModel):
     loss_streak_days: int
     today_drawdown_ratio: float
     day_date: str | None = None
+    adapter_id: str | None = None
+    daily_equity: Mapping[str, Any] | None = None
     timestamp: str
 
 
@@ -619,6 +625,11 @@ class GlobalRiskHaltMetrics(BaseModel):
     daily_pnl: float | None = None
     loss_streak_trades: int
     loss_streak_days: int
+    opening_equity: float | None = None
+    latest_equity: float | None = None
+    equity_change: float | None = None
+    broker_daily_pnl: float | None = None
+    equity_sample_count: int = 0
 
 
 class GlobalRiskHaltTriggers(BaseModel):
@@ -1057,22 +1068,23 @@ class RiskServiceClient:
         payload = await self._request("DELETE", f"/risk/exit/templates/{template_id}")
         return dict(payload) if isinstance(payload, Mapping) else {}
 
-    async def get_global_settings(self) -> GlobalRiskSettingsResponse:
-        payload = await self._request("GET", "/risk/global-settings")
+    async def get_global_settings(self, adapter_id: str) -> GlobalRiskSettingsResponse:
+        payload = await self._request("GET", "/risk/global-settings", params={"adapter_id": adapter_id})
         return GlobalRiskSettingsResponse.model_validate(payload or {"settings": {}})
 
     async def update_global_settings(
-        self, payload: GlobalRiskSettingsPayload
+        self, adapter_id: str, payload: GlobalRiskSettingsPayload
     ) -> GlobalRiskSettingsResponse:
         response = await self._request(
             "POST",
             "/risk/global-settings",
+            params={"adapter_id": adapter_id},
             json=payload.model_dump(mode="json", exclude_none=True),
         )
         return GlobalRiskSettingsResponse.model_validate(response or {"settings": {}})
 
-    async def get_global_status(self) -> GlobalRiskStatusResponse:
-        payload = await self._request("GET", "/risk/global-status")
+    async def get_global_status(self, adapter_id: str) -> GlobalRiskStatusResponse:
+        payload = await self._request("GET", "/risk/global-status", params={"adapter_id": adapter_id})
         return GlobalRiskStatusResponse.model_validate(payload or {})
 
     async def get_sim_settings(self) -> RiskSimSettingsPayload:
@@ -1089,12 +1101,12 @@ class RiskServiceClient:
         )
         return RiskSimSettingsPayload.model_validate(response or {})
 
-    async def clear_global_halt(self) -> GlobalRiskHaltClearResponse:
-        payload = await self._request("POST", "/risk/global-halt/clear")
+    async def clear_global_halt(self, adapter_id: str) -> GlobalRiskHaltClearResponse:
+        payload = await self._request("POST", "/risk/global-halt/clear", params={"adapter_id": adapter_id})
         return GlobalRiskHaltClearResponse.model_validate(payload or {"cleared": False})
 
-    async def get_global_halt_diagnostics(self) -> GlobalRiskHaltDiagnosticsResponse:
-        payload = await self._request("GET", "/risk/global-halt/diagnostics")
+    async def get_global_halt_diagnostics(self, adapter_id: str) -> GlobalRiskHaltDiagnosticsResponse:
+        payload = await self._request("GET", "/risk/global-halt/diagnostics", params={"adapter_id": adapter_id})
         return GlobalRiskHaltDiagnosticsResponse.model_validate(payload or {})
 
     async def is_ready(self) -> bool:

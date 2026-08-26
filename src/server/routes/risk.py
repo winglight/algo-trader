@@ -843,11 +843,12 @@ async def delete_exit_template(
 )
 async def get_global_settings(
     request: Request,
+    adapter_id: str,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> GlobalRiskSettingsResponse:
     client = _get_risk_client(request)
     try:
-        return await client.get_global_settings()
+        return await client.get_global_settings(adapter_id)
     except RiskServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -865,11 +866,12 @@ async def get_global_settings(
 async def update_global_settings(
     payload: GlobalRiskSettingsPayload,
     request: Request,
+    adapter_id: str,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> GlobalRiskSettingsResponse:
     client = _get_risk_client(request)
     try:
-        return await client.update_global_settings(payload)
+        return await client.update_global_settings(adapter_id, payload)
     except RiskServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -929,11 +931,12 @@ async def update_sim_settings(
 )
 async def get_global_status(
     request: Request,
+    adapter_id: str,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> GlobalRiskStatusResponse:
     client = _get_risk_client(request)
     try:
-        return await client.get_global_status()
+        return await client.get_global_status(adapter_id)
     except RiskServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -950,11 +953,12 @@ async def get_global_status(
 )
 async def clear_global_halt(
     request: Request,
+    adapter_id: str,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> GlobalRiskHaltClearResponse:
     client = _get_risk_client(request)
     try:
-        return await client.clear_global_halt()
+        return await client.clear_global_halt(adapter_id)
     except RiskServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -971,11 +975,12 @@ async def clear_global_halt(
 )
 async def get_global_halt_diagnostics(
     request: Request,
+    adapter_id: str,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> GlobalRiskHaltDiagnosticsResponse:
     client = _get_risk_client(request)
     try:
-        return await client.get_global_halt_diagnostics()
+        return await client.get_global_halt_diagnostics(adapter_id)
     except RiskServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

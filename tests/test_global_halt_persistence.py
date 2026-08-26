@@ -12,7 +12,7 @@ from src.orders.config import OrdersServiceSettings
 from src.orders.models import OrderType
 from src.orders.service import OrderExecutionError, OrderExecutionService, OrderSubmission
 from src.risk_service.config import RiskServiceSettings
-from src.risk_service.global_state import GlobalRiskCache, GlobalRiskRuntime
+from src.risk_service.global_state import GlobalRiskCache, GlobalRiskRuntime, GlobalRiskSettings
 
 
 class _FakeRedisClient:
@@ -185,7 +185,68 @@ async def test_account_equity_baselines_are_isolated_by_adapter_and_account() ->
 
 
 @pytest.mark.asyncio
-async def test_adapter_switch_reset_clears_target_adapter_risk_baseline() -> None:
+async def test_account_risk_settings_are_isolated_by_adapter() -> None:
+    client = _FakeRedisClient()
+    cache = GlobalRiskCache(_FakeRedisManager(client))
+    ib_settings = GlobalRiskSettings(0.04, 2, 2, 1, daily_max_loss=500.0)
+    alpaca_settings = GlobalRiskSettings(0.10, 5, 4, 2, daily_max_loss=2_000.0)
+
+    await cache.save_settings(ib_settings, "ibkr_paper")
+    await cache.save_settings(alpaca_settings, "alpaca_paper")
+
+    assert await cache.load_settings("ibkr_paper") == ib_settings
+    assert await cache.load_settings("alpaca_paper") == alpaca_settings
+    assert "risk:account:settings:ibkr_paper" in client.store
+    assert "risk:account:settings:alpaca_paper" in client.store
+
+
+@pytest.mark.asyncio
+async def test_reading_an_adapter_scope_does_not_change_the_runtime_active_scope() -> None:
+    client = _FakeRedisClient()
+    runtime_cache = GlobalRiskCache(_FakeRedisManager(client))
+    ib_scope = await runtime_cache.bind_scope(adapter_id="ibkr_paper", account="ib-account")
+    await runtime_cache.bind_scope(adapter_id="alpaca_paper", account="alpaca-account")
+    client.store["risk:global:active_scope"] = ib_scope
+
+    request_cache = GlobalRiskCache(_FakeRedisManager(client))
+    assert await request_cache.bind_adapter("alpaca_paper") == client.store[
+        "risk:global:adapter_scope:alpaca_paper"
+    ]
+    assert client.store["risk:global:active_scope"] == ib_scope
+
+
+@pytest.mark.asyncio
+async def test_daily_equity_ledger_records_account_funds_change_without_resetting_peak() -> None:
+    client = _FakeRedisClient()
+    cache = GlobalRiskCache(_FakeRedisManager(client))
+    scope = await cache.bind_scope(adapter_id="ibkr_paper", account="paper-account-a")
+    observed_at = datetime(2026, 8, 25, 13, 30, tzinfo=timezone.utc)
+
+    await cache.record_daily_equity(
+        date_key="2026-08-25",
+        equity=100_000.0,
+        observed_at=observed_at,
+        broker_daily_pnl=0.0,
+    )
+    ledger = await cache.record_daily_equity(
+        date_key="2026-08-25",
+        equity=98_750.0,
+        observed_at=observed_at + timedelta(minutes=5),
+        broker_daily_pnl=250.0,
+    )
+
+    assert ledger["scope"] == scope
+    assert ledger["opening_equity"] == 100_000.0
+    assert ledger["peak_equity"] == 100_000.0
+    assert ledger["latest_equity"] == 98_750.0
+    assert ledger["equity_change"] == -1_250.0
+    assert ledger["broker_daily_pnl"] == 250.0
+    assert ledger["sample_count"] == 2
+    assert await cache.get_day_equity_change() == -1_250.0
+
+
+@pytest.mark.asyncio
+async def test_clear_adapter_account_state_clears_only_target_adapter_baseline() -> None:
     client = _FakeRedisClient()
     cache = GlobalRiskCache(_FakeRedisManager(client))
 
@@ -223,12 +284,23 @@ class _SpyCache:
         self.scope: tuple[str, str] | None = None
         self.cleared_halt_notifications = False
         self.cleared_adapter_ids: list[str] = []
+        self.equity_change: float | None = None
+        self.broker_daily_pnl: float | None = None
+        self.daily_equity: dict[str, Any] | None = None
+        self.day_date: str | None = None
 
     async def bind_scope(self, *, adapter_id: str, account: str) -> str:
         self.scope = (adapter_id, account)
         return f"{adapter_id}:test"
 
-    async def load_settings(self):
+    async def bind_adapter(self, adapter_id: str) -> str:
+        self.scope = (adapter_id, self.scope[1] if self.scope else "test-account")
+        return f"{adapter_id}:test"
+
+    async def active_scope(self) -> str | None:
+        return f"{self.scope[0]}:test" if self.scope else "ibkr_paper:test"
+
+    async def load_settings(self, adapter_id: str | None = None):
         return SimpleNamespace(
             max_drawdown_ratio=0.05,
             max_loss_streak_trades=3,
@@ -308,10 +380,48 @@ class _SpyCache:
         self.peak_equity = value
 
     async def get_day_date(self) -> str | None:
-        return None
+        return self.day_date
 
     async def set_day_date(self, date_key: str) -> None:
         self.day_date = date_key
+
+    async def record_daily_equity(
+        self,
+        *,
+        date_key: str,
+        equity: float,
+        observed_at: datetime,
+        broker_daily_pnl: float | None,
+    ) -> dict[str, Any]:
+        opening = self.initial_equity if self.initial_equity is not None else equity
+        peak = max(self.peak_equity if self.peak_equity is not None else equity, equity)
+        self.equity_change = equity - opening
+        self.broker_daily_pnl = broker_daily_pnl
+        self.daily_equity = {
+            "date": date_key,
+            "opening_equity": opening,
+            "peak_equity": peak,
+            "low_equity": min(opening, equity),
+            "latest_equity": equity,
+            "equity_change": self.equity_change,
+            "broker_daily_pnl": broker_daily_pnl,
+            "sample_count": 1,
+            "last_observed_at": observed_at.isoformat(),
+        }
+        return self.daily_equity
+
+    async def get_day_equity_change(self) -> float | None:
+        return self.equity_change
+
+    async def get_day_broker_pnl(self) -> float | None:
+        return self.broker_daily_pnl
+
+    async def load_daily_equity_ledger(self, date_key: str | None = None) -> dict[str, Any] | None:
+        return self.daily_equity
+
+    async def clear_day_equity_metrics(self) -> None:
+        self.equity_change = None
+        self.broker_daily_pnl = None
 
     async def clear_day_initial_equity(self) -> None:
         self.cleared_initial_equity = True
@@ -379,6 +489,36 @@ async def test_evaluate_daily_halt_sets_ttl_boundary_when_halted() -> None:
 
 
 @pytest.mark.asyncio
+async def test_loss_streak_query_is_filtered_to_the_bound_adapter() -> None:
+    captured: dict[str, Any] = {}
+
+    class _OrdersClient:
+        async def list_orders(self, params: dict[str, Any]) -> Any:
+            captured.update(params)
+            return SimpleNamespace(items=[SimpleNamespace(realized_pnl=-25.0), SimpleNamespace(realized_pnl=10.0)])
+
+    runtime = GlobalRiskRuntime(
+        settings=RiskServiceSettings(),
+        redis_manager=SimpleNamespace(),
+        pubsub=SimpleNamespace(),
+        orders_client=_OrdersClient(),
+    )
+    spy_cache = _SpyCache()
+    spy_cache.scope = ("ibkr_paper", "paper-account-a")
+    runtime._cache = spy_cache  # type: ignore[assignment]
+
+    async def _skip_halt_evaluation() -> None:
+        return None
+
+    runtime._evaluate_daily_halt = _skip_halt_evaluation  # type: ignore[method-assign]
+    await runtime._evaluate_loss_streak_trades()
+
+    assert captured["adapter_id"] == "ibkr_paper"
+    assert captured["status"] == ["FILLED", "PARTIALLY_FILLED"]
+    assert spy_cache.loss_streak_trades == 1
+
+
+@pytest.mark.asyncio
 async def test_day_boundary_watcher_bootstrap_does_not_clear_existing_halt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -433,7 +573,7 @@ async def test_reset_daily_halt_clears_initial_equity() -> None:
 
 
 @pytest.mark.asyncio
-async def test_reset_account_risk_state_clears_halts_metrics_and_equity_baselines() -> None:
+async def test_adapter_switch_preserves_account_risk_history() -> None:
     runtime = GlobalRiskRuntime(
         settings=RiskServiceSettings(),
         redis_manager=SimpleNamespace(),
@@ -453,21 +593,19 @@ async def test_reset_account_risk_state_clears_halts_metrics_and_equity_baseline
 
     await runtime.reset_account_risk_state(target_adapter_id="alpaca_paper")
 
-    assert spy_cache.halt_until is None
-    assert spy_cache.daily_halt_calls[-1] == (False, None)
-    assert spy_cache.halt_snapshot is None
-    assert spy_cache.cleared_halt_notifications is True
-    assert spy_cache.loss_streak_trades == 0
-    assert spy_cache.loss_streak_days == 0
-    assert spy_cache.drawdown_ratio == 0.0
-    assert spy_cache.initial_equity is None
-    assert spy_cache.peak_equity is None
-    assert spy_cache.cleared_adapter_ids == ["alpaca_paper"]
+    assert spy_cache.halt_until is not None
+    assert spy_cache.halt_snapshot == {"scope": "global"}
+    assert spy_cache.loss_streak_trades == 3
+    assert spy_cache.loss_streak_days == 2
+    assert spy_cache.drawdown_ratio == 0.08
+    assert spy_cache.initial_equity == 125_000.0
+    assert spy_cache.peak_equity == 130_000.0
+    assert spy_cache.cleared_adapter_ids == []
     assert runtime._latest_positions == {}
 
 
 @pytest.mark.asyncio
-async def test_account_snapshot_positive_pnl_clears_stale_drawdown_baseline() -> None:
+async def test_account_snapshot_positive_broker_pnl_does_not_move_equity_baseline() -> None:
     runtime = GlobalRiskRuntime(
         settings=RiskServiceSettings(),
         redis_manager=SimpleNamespace(),
@@ -497,9 +635,10 @@ async def test_account_snapshot_positive_pnl_clears_stale_drawdown_baseline() ->
         }
     )
 
-    assert spy_cache.drawdown_ratio == 0.0
-    assert spy_cache.initial_equity == 102_075.97
-    assert spy_cache.peak_equity == 102_075.97
+    assert spy_cache.drawdown_ratio == pytest.approx((125_880.0 - 102_075.97) / 125_880.0)
+    assert spy_cache.initial_equity == 125_880.0
+    assert spy_cache.peak_equity == 125_880.0
+    assert spy_cache.equity_change == pytest.approx(102_075.97 - 125_880.0)
     assert spy_cache.evaluate_calls == 1
     assert spy_cache.scope == ("ibkr_paper", "paper-account-a")
 

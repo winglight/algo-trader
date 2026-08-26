@@ -342,6 +342,7 @@ services=(
   "sim-service"
   "strategy-spec-service"
   "strategy-service"
+  "screeners-service"
   "frontend"
 )
 

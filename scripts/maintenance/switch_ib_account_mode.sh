@@ -9,6 +9,10 @@ usage() {
   cat <<'EOF'
 Usage:
   ./scripts/maintenance/switch_ib_account_mode.sh <paper|live> [--dry-run] [--clear-redis-cache]
+
+The broker-runner container is recreated so Docker Compose reloads the updated
+env_file. After it becomes healthy, market-data is recreated to reconnect its
+long-lived IB subscriptions.
 EOF
 }
 
@@ -64,6 +68,10 @@ run_cmd() {
   if [[ "${DRY_RUN}" -eq 0 ]]; then
     "$@"
   fi
+}
+
+compose_cmd() {
+  run_cmd docker compose -f "${MAIN_COMPOSE_PATH}" "$@"
 }
 
 clear_redis_market_cache() {
@@ -130,11 +138,35 @@ upsert_env_key() {
   local value="$3"
   local tmp_file
 
-  tmp_file="$(mktemp)"
+  # Keep the replacement on the same filesystem for an atomic rename, and
+  # preserve the env file's ownership/mode instead of inheriting mktemp's 0600.
+  tmp_file="$(mktemp "${file_path}.tmp.XXXXXX")"
+  cp -p "${file_path}" "${tmp_file}"
   grep -v -E "^${key}=" "${file_path}" > "${tmp_file}" || true
   printf '%s=%s\n' "${key}" "${value}" >> "${tmp_file}"
   mv "${tmp_file}" "${file_path}"
 }
+
+COMPOSE_WAIT_TIMEOUT="${COMPOSE_WAIT_TIMEOUT:-120}"
+if ! [[ "${COMPOSE_WAIT_TIMEOUT}" =~ ^[1-9][0-9]*$ ]]; then
+  echo "COMPOSE_WAIT_TIMEOUT must be a positive integer" >&2
+  exit 1
+fi
+
+if [[ "${DRY_RUN}" -eq 0 ]]; then
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "Missing required command: docker" >&2
+    exit 1
+  fi
+  if ! docker compose version >/dev/null 2>&1; then
+    echo "Docker Compose v2 is required (docker compose)" >&2
+    exit 1
+  fi
+  if ! docker compose -f "${MAIN_COMPOSE_PATH}" config --quiet; then
+    echo "Invalid Docker Compose configuration: ${MAIN_COMPOSE_PATH}" >&2
+    exit 1
+  fi
+fi
 
 if [[ "${DRY_RUN}" -eq 1 ]]; then
   echo "Switching broker runner IB adapter mode to ${MODE}"
@@ -147,7 +179,8 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
   if [[ "${CLEAR_REDIS_CACHE}" -eq 1 ]]; then
     echo "- Would clear Redis market data cache keys"
   fi
-  echo "- Would request watchdog restart for broker-runner and market-data"
+  echo "- Would recreate and wait for broker-runner-service"
+  echo "- Would recreate and wait for market-data-service"
 else
   echo "Switching broker runner IB adapter mode to ${MODE}"
   echo "- Updating config/broker_runner_service.env only"
@@ -164,14 +197,17 @@ fi
 if [[ "${CLEAR_REDIS_CACHE}" -eq 1 ]]; then
   clear_redis_market_cache
 fi
-WATCHDOG_URL="${SERVICE_WATCHDOG_URL:-http://127.0.0.1:8110}"
-request_watchdog_restart() {
-  local service_name="$1"
-  run_cmd curl -fsS -X POST \
-    -H "Content-Type: application/json" \
-    -d "{\"reason\":\"switch_ib_account_mode:${MODE}\",\"source\":\"maintenance:switch_ib_account_mode\"}" \
-    "${WATCHDOG_URL%/}/watchdog/actions/services/${service_name}/restart" >/dev/null
-}
 
-request_watchdog_restart "broker-runner"
-request_watchdog_restart "market-data"
+# A Docker/watchdog restart preserves the container's original environment and
+# therefore does not reload config/broker_runner_service.env. Recreate each
+# consumer in dependency order so the selected IB port actually takes effect.
+compose_cmd up -d --no-deps --force-recreate --wait \
+  --wait-timeout "${COMPOSE_WAIT_TIMEOUT}" broker-runner-service
+compose_cmd up -d --no-deps --force-recreate --wait \
+  --wait-timeout "${COMPOSE_WAIT_TIMEOUT}" market-data-service
+
+if [[ "${DRY_RUN}" -eq 1 ]]; then
+  echo "Dry run complete; IB account mode was not changed"
+else
+  echo "IB account mode switched to ${MODE} (ib-gateway:${TARGET_PORT})"
+fi
