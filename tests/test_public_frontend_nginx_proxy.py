@@ -8,14 +8,23 @@ def test_public_nginx_proxies_spec_api_routes() -> None:
 
     assert "specs" in config
     assert "spec" in config
-    assert "proxy_pass http://backend:8000$request_uri;" in config
+    assert "proxy_pass $backend_origin$request_uri;" in config
 
 
 def test_public_nginx_proxies_broker_runtime_control_plane() -> None:
     config = Path("docker/nginx.conf").read_text(encoding="utf-8")
 
     assert "|runtime)(/|$)" in config
-    assert "proxy_pass http://backend:8000$request_uri;" in config
+    assert "proxy_pass $backend_origin$request_uri;" in config
+
+
+def test_public_nginx_reresolves_backend_after_container_recreation() -> None:
+    config = Path("docker/nginx.conf").read_text(encoding="utf-8")
+
+    assert "resolver 127.0.0.11 valid=10s ipv6=off;" in config
+    assert "set $backend_origin http://backend:8000;" in config
+    assert "rewrite ^/api/(.*)$ /$1 break;" in config
+    assert "proxy_pass http://backend:8000" not in config
 
 
 def test_public_frontend_build_aligns_auth_and_enables_selector() -> None:
