@@ -152,8 +152,20 @@ update_repo() {
 
   # Root submodule worktrees are intentionally outside this cloud-only script's
   # scope. Protect every tracked/untracked root or cloud file from overwrite.
-  if [[ -n "$(git -C "$path" status --porcelain --ignore-submodules=all)" \
-    && ! ( "$DRY_RUN" -eq 1 && "$name" == "public-ib" && "$KNOWN_PUBLIC_RELEASE_DRIFT" -eq 1 ) ]]; then
+  # The public installer owns its generated Screeners env locally; tolerate it
+  # while pulling the .gitignore fix that makes it invisible to future checks.
+  local dirty_status
+  dirty_status="$(git -C "$path" status --porcelain --ignore-submodules=all --untracked-files=all)"
+  if [[ "$name" == "public-ib" ]]; then
+    dirty_status="$(printf '%s\n' "$dirty_status" | sed \
+      -e '/^?? config\/screeners_service\.env$/d' \
+      -e '/^?? config\/screeners_service\.env\.candidate\.[^/]*$/d')"
+    if [[ "$KNOWN_PUBLIC_RELEASE_DRIFT" -eq 1 ]]; then
+      dirty_status="$(printf '%s\n' "$dirty_status" | sed \
+        -e '/^ M \.env\.example$/d')"
+    fi
+  fi
+  if [[ -n "$dirty_status" ]]; then
     die "$name has uncommitted non-submodule changes: $path"
   fi
 
@@ -185,7 +197,7 @@ update_repo() {
 
 repair_known_public_release_drift() {
   local status generated_sha256
-  status="$(git -C "$IB_DIR" status --porcelain --ignore-submodules=all)"
+  status="$(git -C "$IB_DIR" status --porcelain --ignore-submodules=all -- .env.example)"
   [[ "$status" == " M .env.example" ]] || return 0
 
   # Before 2026-08-15, the scheduled public image build ran

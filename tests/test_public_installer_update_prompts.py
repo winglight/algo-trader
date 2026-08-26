@@ -331,6 +331,12 @@ def test_all_public_application_images_are_published_by_the_ghcr_release() -> No
     assert "KEEP_UNTAGGED=1" in prune_script
 
 
+def test_public_compose_uses_a_stable_project_name() -> None:
+    compose = (ROOT / "public" / "docker-compose.yml").read_text(encoding="utf-8")
+
+    assert compose.startswith("name: ${COMPOSE_PROJECT_NAME:-ati-local-runtime}\n")
+
+
 def test_public_image_build_does_not_mutate_the_public_repository() -> None:
     build_script = (ROOT / "scripts" / "deploy" / "build_and_push_public_images.sh").read_text(
         encoding="utf-8"
