@@ -18,10 +18,7 @@ class SmallCapHodPresetRequest(BaseModel):
     connectionProfileId: str | None = Field(default=None, max_length=191)
     priceAbove: float = Field(default=2.0, gt=0)
     priceBelow: float = Field(default=20.0, gt=0)
-    # This native IB filter is account/profile dependent and returns 10360 for
-    # otherwise valid scanner subscriptions on some Paper accounts. Keep it
-    # opt-in instead of making every default Preview depend on that entitlement.
-    floatSharesBelow: int | None = Field(default=None, gt=0)
+    floatSharesBelow: int | None = Field(default=20_000_000, gt=0)
     relativeVolumeAtLeast: float = Field(default=5.0, gt=0)
     requireNews: bool = True
     maxRowsPerSource: int = Field(default=50, ge=1, le=500)
