@@ -337,6 +337,24 @@ def test_public_compose_uses_a_stable_project_name() -> None:
     assert compose.startswith("name: ${COMPOSE_PROJECT_NAME:-ati-local-runtime}\n")
 
 
+def test_public_installer_migrates_legacy_shared_network_ownership_once() -> None:
+    setup = (ROOT / "public" / "setup_and_run.sh").read_text(encoding="utf-8")
+
+    assert "migrate_legacy_compose_owned_shared_network()" in setup
+    assert ".shared-network-external-v1" in setup
+    assert 'legacy_owner" = "middle"' in setup
+    assert 'docker rm -f "$container_id"' in setup
+    assert '-p "$legacy_owner"' in setup
+
+    middle_compose = (ROOT / "public" / "middle" / "docker-compose.yml").read_text(
+        encoding="utf-8"
+    )
+    assert middle_compose.startswith(
+        "name: ${ATI_MIDDLE_COMPOSE_PROJECT_NAME:-ati-local-middle}\n"
+    )
+    assert "name: ${ATI_MARIADB_VOLUME_NAME:-middle_mariadb-data}" in middle_compose
+
+
 def test_public_image_build_does_not_mutate_the_public_repository() -> None:
     build_script = (ROOT / "scripts" / "deploy" / "build_and_push_public_images.sh").read_text(
         encoding="utf-8"
