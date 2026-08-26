@@ -976,7 +976,7 @@ async def test_stream_watchdog_restarts_latest_price_only_streams(monkeypatch) -
     assert restart_stream.await_args.kwargs["force"] is True
 
 
-def test_latest_price_watchdog_uses_its_own_five_second_slo() -> None:
+def test_latest_price_watchdog_uses_source_aware_slo() -> None:
     service = MarketDataService(
         MarketDataServiceSettings(
             stream_watchdog_timeout=30.0,
@@ -986,7 +986,88 @@ def test_latest_price_watchdog_uses_its_own_five_second_slo() -> None:
     handle = SimpleNamespace(config=SimpleNamespace())
 
     assert service._stream_watchdog_timeout_seconds(handle, "latest_price", 30.0) == 5.0
+    latest_price_only_handle = SimpleNamespace(
+        config=SimpleNamespace(enable_latest_price=True, enable_ticker=False)
+    )
+    assert (
+        service._stream_watchdog_timeout_seconds(
+            latest_price_only_handle,
+            "latest_price",
+            30.0,
+            latest_price_payload={"price_source": "bar_close_5s"},
+        )
+        == 10.0
+    )
+    assert (
+        service._stream_watchdog_timeout_seconds(
+            latest_price_only_handle,
+            "latest_price",
+            30.0,
+            latest_price_payload={"price_source": "last"},
+        )
+        == 5.0
+    )
     assert service._stream_watchdog_timeout_seconds(handle, "ticker", 30.0) == 30.0
+
+
+@pytest.mark.asyncio
+async def test_stream_watchdog_allows_normal_five_second_bar_jitter() -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(latest_price_max_delay_seconds=5.0)
+    )
+    service._ib_client = SimpleNamespace(
+        connection_state_snapshot=lambda: {"connected": True}
+    )
+    service._subscription_owners["MNQ"] = {
+        "owner": SimpleNamespace(dom=0, ticker=0, latest_price=1, bars=0)
+    }
+    service._subscriptions["MNQ"] = SimpleNamespace(
+        config=SimpleNamespace(
+            subscription_id="MNQ",
+            symbol="MNQ",
+            exchange="CME",
+            sec_type="FUT",
+            enable_dom=False,
+            enable_ticker=False,
+            enable_latest_price=True,
+            enable_bars=False,
+        ),
+        stream_started_at=lambda stream: monotonic() - 120.0,
+    )
+    observed_at = datetime.now(timezone.utc) - timedelta(seconds=6)
+    service._stream_push_marks["MNQ"] = {"latest_price": observed_at}
+    service._latest_price["MNQ"] = {
+        "subscription_id": "MNQ",
+        "symbol": "MNQ",
+        "price_source": "bar_close_5s",
+        "observed_at": observed_at.isoformat(),
+        "timestamp": (observed_at - timedelta(seconds=2)).isoformat(),
+        "price": 21000.0,
+    }
+    restart_stream = AsyncMock()
+    service._restart_stream = restart_stream
+    service._live_market_data_paused = Mock(return_value=(False, None))
+
+    await service._check_stream_activity(timeout_seconds=30.0)
+
+    restart_stream.assert_not_awaited()
+
+    missed_two_bars_at = datetime.now(timezone.utc) - timedelta(seconds=11)
+    service._stream_push_marks["MNQ"] = {"latest_price": missed_two_bars_at}
+    service._latest_price["MNQ"] = {
+        **service._latest_price["MNQ"],
+        "observed_at": missed_two_bars_at.isoformat(),
+    }
+    service._recover_stale_latest_price_from_snapshot = AsyncMock(return_value=True)
+    service._emit_system_notification = AsyncMock()
+
+    await service._check_stream_activity(timeout_seconds=30.0)
+
+    restart_stream.assert_awaited_once_with(
+        service._subscriptions["MNQ"],
+        "latest_price",
+        force=True,
+    )
 
 
 @pytest.mark.asyncio
@@ -1907,6 +1988,13 @@ async def test_watchdog_expires_stale_websocket_latest_price_owner() -> None:
         "symbol": "MNQ",
         "price": 21001.25,
     }
+    service._stream_push_marks[subscription_id] = {
+        "latest_price": datetime.now(timezone.utc) - timedelta(hours=2)
+    }
+    service._stream_restart_counts[subscription_id] = {"latest_price": 7}
+    service._stream_stale_log_marks[subscription_id] = {
+        "latest_price": datetime.now(timezone.utc)
+    }
 
     await service._cleanup_expired_websocket_owners()
 
@@ -1915,6 +2003,9 @@ async def test_watchdog_expires_stale_websocket_latest_price_owner() -> None:
     assert subscription_id not in service._subscriptions
     assert subscription_id not in service._subscription_owners
     assert subscription_id not in service._latest_price
+    assert subscription_id not in service._stream_push_marks
+    assert subscription_id not in service._stream_restart_counts
+    assert subscription_id not in service._stream_stale_log_marks
 
 
 @pytest.mark.asyncio
