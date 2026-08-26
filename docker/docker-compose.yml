@@ -274,6 +274,8 @@ services:
     depends_on:
       broker-runner-service:
         condition: service_healthy
+      market-data-service:
+        condition: service_started
       strategy-spec-service:
         condition: service_started
     restart: unless-stopped

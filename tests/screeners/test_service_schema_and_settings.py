@@ -37,6 +37,7 @@ def test_settings_apply_bounds_and_service_contract() -> None:
             "SCREENERS_REDIS_URL": '""',
             "REDIS_URL": "redis://redis:6379/0",
             "SCREENERS_BROKER_RUNNER_SERVICE_URL": "http://runner:8115",
+            "SCREENERS_MARKET_DATA_SERVICE_URL": "http://market:8102",
         }
     )
     assert settings.port == 9123
@@ -46,6 +47,7 @@ def test_settings_apply_bounds_and_service_contract() -> None:
     assert settings.service_registry_enabled is False
     assert settings.redis_url == "redis://redis:6379/0"
     assert settings.broker_runner_service_url == "http://runner:8115"
+    assert settings.market_data_service_url == "http://market:8102"
     assert settings.preview_field_timeout_seconds == 60.0
     assert settings.dependency_timeout_seconds == 75.0
 
@@ -57,6 +59,7 @@ def test_environment_generator_produces_private_service_config(tmp_path: Path) -
     assert "SCREENERS_PORT=8116" in content
     assert "SCREENERS_SERVICE_REGISTRY_NAME=screeners" in content
     assert "SCREENERS_RETENTION_DAYS=7" in content
+    assert "SCREENERS_MARKET_DATA_SERVICE_NAME=market-data" in content
     assert "LOG_RETENTION_DAYS=7" in content
 
 

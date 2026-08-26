@@ -1623,6 +1623,13 @@ def _history_cache_covers_window(
 
     interval = _resolve_bar_interval(timeframe) or timedelta(seconds=1)
     tolerance = interval * 2
+    if start is not None and end is not None:
+        requested_span = ensure_utc_datetime(end) - ensure_utc_datetime(start)
+        if requested_span >= timedelta(days=7):
+            # Long historical windows commonly begin/end on weekends or market
+            # holidays. Treat those non-trading edges as covered so an
+            # otherwise complete symbol cache is reused instead of refetched.
+            tolerance = max(tolerance, timedelta(days=4))
     first = _parse_record_timestamp(items[0])
     last = _parse_record_timestamp(items[-1])
     if first is None or last is None:
@@ -2031,6 +2038,26 @@ async def get_historical(
             )
 
         if source_value == "ib":
+            cached_items = await _load_history_cache_records(
+                request,
+                symbol=symbol,
+                timeframe=timeframe_value,
+                start=start,
+                end=end,
+            )
+            if _history_cache_covers_window(
+                cached_items,
+                timeframe=timeframe_value,
+                start=start,
+                end=end,
+            ):
+                return _build_historical_response(
+                    symbol=symbol,
+                    timeframe=timeframe_value,
+                    items=cached_items,
+                    start=start,
+                    end=end,
+                )
             fetch_result = await _fetch_ib_bars(
                 request,
                 symbol=symbol,

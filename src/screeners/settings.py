@@ -43,6 +43,8 @@ class ScreenersSettings:
     service_discovery_enabled: bool = True
     broker_runner_service_name: str = "broker-runner"
     broker_runner_service_url: str | None = None
+    market_data_service_name: str = "market-data"
+    market_data_service_url: str | None = None
     strategy_spec_service_name: str = "strategy-spec"
     strategy_spec_service_url: str | None = None
     # Must exceed the 60-second Preview field budget; otherwise the HTTP client
@@ -181,6 +183,13 @@ def load_screeners_settings(env: Mapping[str, object] | None = None) -> Screener
         broker_runner_service_url=_optional(
             _optional(values.get("SCREENERS_BROKER_RUNNER_SERVICE_URL"))
             or _optional(values.get("BROKER_RUNNER_SERVICE_URL"))
+        ),
+        market_data_service_name=values.get(
+            "SCREENERS_MARKET_DATA_SERVICE_NAME", defaults.market_data_service_name
+        ),
+        market_data_service_url=_optional(
+            _optional(values.get("SCREENERS_MARKET_DATA_SERVICE_URL"))
+            or _optional(values.get("MARKET_DATA_SERVICE_URL"))
         ),
         strategy_spec_service_name=values.get(
             "SCREENERS_STRATEGY_SPEC_SERVICE_NAME",

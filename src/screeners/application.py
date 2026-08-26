@@ -27,6 +27,7 @@ from ati_shared_sdk.common.service_config import (
 from ati_shared_sdk.database.engine import AsyncEngine, create_async_engine
 from ati_shared_sdk.database.settings import DatabaseSettings
 from ati_shared_sdk.common.broker import BrokerRunnerClient
+from ati_shared_sdk.common.market_data.api import MarketDataServiceClient
 from ati_shared_sdk.redis_client.manager import RedisClientManager
 from ati_shared_sdk.redis_client.service_registry import (
     ServiceRegistrar,
@@ -60,6 +61,7 @@ class ScreenersResources:
     broker_runner_client: ScreenersBrokerRunnerClient | None = None
     database_factory: Callable[[], AsyncEngine] | None = None
     broker_runner_resolver: ServiceConfigResolver | None = None
+    market_data_resolver: ServiceConfigResolver | None = None
     strategy_spec_resolver: ServiceConfigResolver | None = None
     runtime_coordinator: RuntimeCoordinator | None = None
     action_coordinator: ScreenerActionCoordinator | None = None
@@ -205,6 +207,12 @@ def create_app(
             explicit_base_url=settings.broker_runner_service_url,
             metadata_keys=("broker_runner_base_url", "rest_base_url", "api_url", "url"),
         )
+        market_data_resolver = resources.market_data_resolver or ServiceConfigResolver(
+            settings.market_data_service_name,
+            discovery=discovery,
+            explicit_base_url=settings.market_data_service_url,
+            metadata_keys=("market_data_base_url", "rest_base_url", "api_url", "url"),
+        )
         strategy_resolver = resources.strategy_spec_resolver or ServiceConfigResolver(
             settings.strategy_spec_service_name,
             discovery=discovery,
@@ -212,13 +220,23 @@ def create_app(
             metadata_keys=("strategy_spec_base_url", "rest_base_url", "api_url", "url"),
         )
         broker_runner_client = resources.broker_runner_client
+        market_data_client: MarketDataServiceClient | None = None
         if broker_runner_client is None:
+            market_endpoint = market_data_resolver.endpoint
+            market_data_client = MarketDataServiceClient(
+                settings.market_data_service_url or "",
+                timeout=settings.dependency_timeout_seconds,
+                base_url_resolver=(
+                    market_endpoint.resolve if market_endpoint is not None else None
+                ),
+            )
             broker_runner_client = ScreenersBrokerRunnerClient(
                 BrokerRunnerClient(
                     broker_resolver,
                     redis_manager=resources.redis_manager,
                     timeout=settings.dependency_timeout_seconds,
-                )
+                ),
+                market_data_client=market_data_client,
             )
         catalog_coordinator = (
             CatalogCoordinator(
@@ -329,6 +347,7 @@ def create_app(
         app.state.redis_manager = resources.redis_manager
         app.state.database_engine = database_engine
         app.state.broker_runner_resolver = broker_resolver
+        app.state.market_data_resolver = market_data_resolver
         app.state.screeners_broker_runner_client = broker_runner_client
         app.state.screeners_runtime_coordinator = runtime_coordinator
         app.state.screeners_action_coordinator = action_coordinator
@@ -349,6 +368,8 @@ def create_app(
             yield
         finally:
             await service.stop()
+            if market_data_client is not None:
+                await market_data_client.aclose()
             if registrar is not None:
                 try:
                     await registrar.stop()

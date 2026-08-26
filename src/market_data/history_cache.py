@@ -21,8 +21,8 @@ _STATUS_HASH_KEY = "market:history_cache:status"
 _BAR_KEY_PREFIX = "market:history_cache:bars"
 _DEFAULT_MAX_BARS = 500_000
 _DEFAULT_RECENT_WARM_BARS = 1000
-_DEFAULT_TTL_SECONDS = 30 * 24 * 60 * 60
-_MAX_TTL_SECONDS = 30 * 24 * 60 * 60
+_DEFAULT_TTL_SECONDS = 24 * 60 * 60
+_MAX_TTL_SECONDS = 24 * 60 * 60
 
 
 @dataclass(slots=True, frozen=True)
@@ -159,13 +159,11 @@ class HistoryCacheManager:
         self._tasks: set[asyncio.Task[None]] = set()
         self._warm_tasks_by_key: dict[str, asyncio.Task[None]] = {}
         self._lock = asyncio.Lock()
+        self._write_lock = asyncio.Lock()
 
     def _ttl_for_timeframe(self, timeframe: str) -> int:
-        interval_seconds = max(1, int(_timeframe_interval(timeframe).total_seconds()))
-        return min(
-            _MAX_TTL_SECONDS,
-            max(_DEFAULT_TTL_SECONDS, self._ttl_seconds, interval_seconds * 3),
-        )
+        del timeframe
+        return min(_MAX_TTL_SECONDS, max(_DEFAULT_TTL_SECONDS, self._ttl_seconds))
 
     async def sync_targets(
         self,
@@ -350,7 +348,9 @@ class HistoryCacheManager:
         if client is None:
             return
         key = target_key(symbol, timeframe)
-        if not await client.hexists(_TARGETS_HASH_KEY, key):
+        if not await client.hexists(_TARGETS_HASH_KEY, key) and not await client.exists(
+            redis_bar_key(symbol, timeframe)
+        ):
             return
         await self._write_bars(client, symbol=symbol, timeframe=timeframe, incoming=bars)
 
@@ -375,20 +375,9 @@ class HistoryCacheManager:
         timeframe: str,
         bars: Iterable[Mapping[str, Any]],
     ) -> None:
-        """Atomically replace a dataset, as required after an adapter switch."""
+        """Compatibility alias; history datasets are always merged per bar."""
 
-        client = await self._redis_client()
-        if client is None:
-            return
-        merged = _merge_bars([], bars, max_bars=self._max_bars, symbol=symbol)
-        key = redis_bar_key(symbol, timeframe)
-        pipe = client.pipeline()
-        pipe.delete(key)
-        if merged:
-            pipe.rpush(key, *[serialize_message(item) for item in merged])
-            pipe.ltrim(key, -self._max_bars, -1)
-            pipe.expire(key, self._ttl_for_timeframe(timeframe))
-        await pipe.execute()
+        await self.store_bars(symbol=symbol, timeframe=timeframe, bars=bars)
 
     async def read_bars(
         self,
@@ -605,21 +594,72 @@ class HistoryCacheManager:
         timeframe: str,
         incoming: Iterable[Mapping[str, Any]],
     ) -> None:
+        async with self._write_lock:
+            await self._write_bars_locked(
+                client,
+                symbol=symbol,
+                timeframe=timeframe,
+                incoming=incoming,
+            )
+
+    async def _write_bars_locked(
+        self,
+        client: Any,
+        *,
+        symbol: str,
+        timeframe: str,
+        incoming: Iterable[Mapping[str, Any]],
+    ) -> None:
         key = redis_bar_key(symbol, timeframe)
         existing_payloads = await client.lrange(key, -self._max_bars, -1)
         existing: list[dict[str, Any]] = []
+        existing_payload_by_timestamp: dict[str, Any] = {}
         for payload in existing_payloads or []:
             try:
                 decoded = deserialize_message(payload)
             except Exception:
                 continue
             if isinstance(decoded, Mapping):
-                existing.append(dict(decoded))
-        merged = _merge_bars(existing, incoming, max_bars=self._max_bars, symbol=symbol)
+                normalised = _normalise_bar(decoded, symbol=symbol)
+                if normalised is not None:
+                    existing.append(normalised)
+                    existing_payload_by_timestamp[normalised["timestamp"]] = payload
+        incoming_by_timestamp = {
+            normalised["timestamp"]: normalised
+            for record in incoming
+            if (normalised := _normalise_bar(record, symbol=symbol)) is not None
+        }
         pipe = client.pipeline()
-        pipe.delete(key)
-        if merged:
-            pipe.rpush(key, *[serialize_message(item) for item in merged])
+
+        # Update existing bars in place first. Newly discovered timestamps are
+        # inserted in chronological order without deleting/replacing the full
+        # symbol/timeframe dataset.
+        existing_index = {
+            record["timestamp"]: index for index, record in enumerate(existing)
+        }
+        updated_payload_by_timestamp = dict(existing_payload_by_timestamp)
+        for timestamp, record in incoming_by_timestamp.items():
+            if timestamp not in existing_index:
+                continue
+            payload = serialize_message(record)
+            pipe.lset(key, existing_index[timestamp], payload)
+            updated_payload_by_timestamp[timestamp] = payload
+
+        existing_timestamps = sorted(existing_index)
+        for timestamp in sorted(set(incoming_by_timestamp) - set(existing_index)):
+            payload = serialize_message(incoming_by_timestamp[timestamp])
+            pivot = next((item for item in existing_timestamps if item > timestamp), None)
+            if pivot is None:
+                pipe.rpush(key, payload)
+            else:
+                pipe.linsert(
+                    key,
+                    "BEFORE",
+                    updated_payload_by_timestamp[pivot],
+                    payload,
+                )
+
+        if existing or incoming_by_timestamp:
             pipe.ltrim(key, -self._max_bars, -1)
             pipe.expire(key, self._ttl_for_timeframe(timeframe))
         await pipe.execute()

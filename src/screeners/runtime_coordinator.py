@@ -37,7 +37,7 @@ from .runtime import (
     SessionWindow,
     evaluate_filters,
 )
-from .runtime_resources import AsyncSingleFlightCache, ReferenceCountedStreamPool
+from .runtime_resources import ReferenceCountedStreamPool
 from .settings import ScreenersSettings
 
 if False:  # pragma: no cover - type-only cycle guard
@@ -116,7 +116,7 @@ class _Worker:
     candidate_tasks: dict[str, asyncio.Task[None]] = field(default_factory=dict)
     candidate_contracts: dict[str, dict[str, Any]] = field(default_factory=dict)
     qualified_candidate_ids: set[str] = field(default_factory=set)
-    history_cache: AsyncSingleFlightCache[str, list[HistoricalBar]] | None = None
+    history_semaphore: asyncio.Semaphore | None = None
     price_pool: ReferenceCountedStreamPool[str, RealTimePrice] | None = None
     event_count: int = 0
     error_count: int = 0
@@ -257,10 +257,8 @@ class _Worker:
             if self.definition.detector is not None
             else None
         )
-        self.history_cache = AsyncSingleFlightCache(
-            max_concurrency=self.settings.runtime_history_concurrency,
-            # 5-minute bars change during the session; cache one bar interval.
-            ttl_seconds=300,
+        self.history_semaphore = asyncio.Semaphore(
+            self.settings.runtime_history_concurrency
         )
 
         async def price_factory(contract_key: str) -> AsyncIterator[RealTimePrice]:
@@ -800,31 +798,27 @@ class _Worker:
     async def _enrich(
         self, candidate: RuntimeCandidate
     ) -> tuple[list[HistoricalBar], dict[str, Any], bool]:
-        if self.history_cache is None:
-            raise RuntimeError("screener_runtime_history_cache_unavailable")
-        contract_key = _contract_key(candidate.contract)
-        key = f"{contract_key}:20D:5m:TRADES"
+        if self.history_semaphore is None:
+            raise RuntimeError("screener_runtime_history_limiter_unavailable")
 
         async def history_factory() -> list[HistoricalBar]:
             try:
-                return await self.broker.historical_bars(
-                    candidate.contract,
-                    duration="20 D",
-                    bar_size="5 mins",
-                    what_to_show="TRADES",
-                    use_rth=False,
-                )
+                async with self.history_semaphore:
+                    return await self.broker.historical_bars(
+                        candidate.contract,
+                        duration="35 D",
+                        bar_size="5 mins",
+                        what_to_show="TRADES",
+                        use_rth=False,
+                    )
             except Exception as exc:
                 raise ScreenerResourceError(
                     resource="historical bars",
-                    path="/broker/market/historical-bars",
+                    path="/market/historical",
                     cause=exc,
                 ) from exc
 
-        bars_task = self.history_cache.get(
-            key,
-            history_factory,
-        )
+        bars_task = history_factory()
 
         async def market_snapshot() -> dict[str, Any]:
             try:
@@ -1099,9 +1093,7 @@ class _Worker:
         if self.price_pool is not None:
             await self.price_pool.close()
             self.price_pool = None
-        if self.history_cache is not None:
-            await self.history_cache.close()
-            self.history_cache = None
+        self.history_semaphore = None
         if status is not None and self.run_id is not None:
             await self.repository.finish_session_run(
                 self.run_id, status=status, counts=self._summary()
