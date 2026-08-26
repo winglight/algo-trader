@@ -88,6 +88,7 @@ def test_public_runtime_and_image_release_include_screeners() -> None:
     assert 'mv "$SCREENERS_CANDIDATE" "$SCREENERS_ENV"' in public_installer
     assert '"screeners-service|docker/Dockerfile.screeners"' in public_build
     assert '"screeners-service"' in public_prune
+    assert "--keep-untagged" in public_build
 
 
 def test_private_runtime_wires_screeners_into_launcher_compose_and_watchdog() -> None:
