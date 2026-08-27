@@ -9,7 +9,7 @@ Phase 2 尚未标记为完成，也尚未提交。代码实现和自动化验证
 
 ### Broker SDK
 
-- `supports_screener` 与 native `supports_scanner` 分离，默认安全关闭；
+- Screener 能力统一由 `supports_screener` 声明，provider 原生 scanner 细节只放在 `native.scanner`；
 - 新增 adapter-neutral discovery request、完整 replace snapshot、symbol identity DTO；
 - 新增统一 Physical Task DTO，支持 `SUBSCRIPTION` 和 future REST `INTERVAL` 语义；
 - 新增新闻 provider/metadata 与 fundamental report DTO；

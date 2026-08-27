@@ -167,7 +167,7 @@ packages/broker-sdk/src/algo_trader_broker_sdk/dto.py
 tests/broker_sdk/test_sdk_contract.py
 ```
 
-增加 Adapter-neutral `supports_screener/screener` capability、通用 Discovery Source/Physical Task DTO、scanner async iterator contract、snapshot DTO 和 capability projection；保留 `supports_scanner` 表示 native scanner，不能把它继续当多 Adapter 总开关。按 Phase 0 结果增加 vendor-neutral news/fundamental DTO。新增字段使用安全默认 false/none，protocol minor version 按 SDK 规则更新。通用 DTO 不出现 `ib_async` 类型或 Alpaca REST path。
+增加 Adapter-neutral `supports_screener/screener` capability、通用 Discovery Source/Physical Task DTO、scanner async iterator contract、snapshot DTO 和 capability projection；provider 原生 scanner 支持只由 `native.scanner` 描述，不再增加重复的顶层开关。按 Phase 0 结果增加 vendor-neutral news/fundamental DTO。新增字段使用安全默认 false/none，protocol minor version按 SDK 规则更新。通用 DTO 不出现 `ib_async` 类型或 Alpaca REST path。
 
 ### 6.2 IB Adapter
 

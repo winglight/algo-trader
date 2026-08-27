@@ -470,7 +470,7 @@ V1 复用这些能力，并补齐长期 scanner stream、scanner capability deta
 
 ### 5.2 SDK/capability 扩展
 
-Broker SDK 新增 Adapter-neutral `supportsScreener/screener` capability；现有 `supportsScanner` 只表示是否有 IB 风格 native scanner，不再作为未来多 Adapter 的产品总开关。V1 IB 同时声明公共能力和 `native.scanner` 细节：
+Broker SDK 使用唯一的 Adapter-neutral `supportsScreener/screener` capability；provider 原生 scanner 的能力细节由 `native.scanner` 描述。V1 IB 同时声明公共能力和 `native.scanner` 细节：
 
 ```json
 {
@@ -481,7 +481,6 @@ Broker SDK 新增 Adapter-neutral `supportsScreener/screener` capability；现�
     "fieldCatalog": true,
     "semanticNotices": true
   },
-  "supportsScanner": true,
   "native": {
     "scanner": {
       "provider": "ib",
@@ -500,7 +499,7 @@ Broker SDK 新增 Adapter-neutral `supportsScreener/screener` capability；现�
 }
 ```
 
-数值由 adapter contract test 冻结，不由 Screeners 猜测。V1 Start gate 要求 `supportsScreener=true`、`supportsScanner=true` 且 `native.scanner.provider=ib`。尚未实现 Screener contract 的 Adapter 声明 `supportsScreener=false`；未来 Alpaca V2 可以声明 `supportsScreener=true`、`supportsScanner=false` 并使用 REST Discovery，不需要伪装成 IB scanner。
+数值由 adapter contract test 冻结，不由 Screeners 猜测。V1 Start gate 要求 `supportsScreener=true`、provider 为 IB，并具备 `native.scanner` streaming 声明或受支持的 interval discovery mode。尚未实现 Screener contract 的 Adapter 声明 `supportsScreener=false`；未来 Alpaca V2 可以声明 `supportsScreener=true` 并使用 REST Discovery，不需要伪装成 IB scanner。
 
 ### 5.3 IB Adapter 修改方案
 
@@ -565,7 +564,7 @@ async def stream_scanner_data(
 
 上例数值只是 schema 示例；实际值由 Paper baseline fixture 冻结。Adapter 将 IB 异常映射为公共 code：`scanner_invalid_subscription`、`scanner_subscription_limit`、`scanner_permission_denied`、`scanner_pacing_violation`、`scanner_connection_lost`。具体 IB code 到公共 code 的映射通过 fixture/contract test 固定，Screeners 不读取 IB error number 或 message 文本。
 
-V1 的非 IB adapter 不实现 `stream_scanner_data()`，声明 `supportsScreener=false`、`supportsScanner=false`；若被调用，由 Runner 在进入 adapter 前返回 `scanner_not_supported`。这不是要求其他 adapter 增加空 Scanner 实现。
+V1 的非 IB adapter 不实现 `stream_scanner_data()`，声明 `supportsScreener=false`；若被调用，由 Runner 在进入 adapter 前返回 `scanner_not_supported`。这不是要求其他 adapter 增加空 Scanner 实现。
 
 Runner 的 Catalog query 响应同时补充来源元数据，XML 内容仍只来自 active Adapter：
 

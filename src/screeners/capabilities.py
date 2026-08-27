@@ -64,7 +64,7 @@ def project_screener_capability(
     provider = _text(native_screener.get("provider")) or "unknown"
     logical_supported = bool(capabilities.get("supports_screener"))
     scanner_supported = bool(
-        capabilities.get("supports_scanner")
+        logical_supported
         and native_scanner.get("supported")
         and native_scanner.get("streaming")
     )
@@ -77,7 +77,7 @@ def project_screener_capability(
     interval_supported = "INTERVAL" in declared_modes
     discovery_available = scanner_supported or interval_supported
     is_v1_provider = provider == "ib"
-    supported = logical_supported and scanner_supported and is_v1_provider
+    supported = logical_supported and discovery_available and is_v1_provider
     blockers: list[str] = []
     if not logical_supported:
         blockers.append("screener_adapter_not_supported")

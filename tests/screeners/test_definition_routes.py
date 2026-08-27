@@ -39,7 +39,6 @@ class FakeBroker:
             "environment": "PAPER",
             "capabilities": {
                 "supports_screener": True,
-                "supports_scanner": True,
                 "native": {
                     "screener": {"provider": "ib"},
                     "scanner": {

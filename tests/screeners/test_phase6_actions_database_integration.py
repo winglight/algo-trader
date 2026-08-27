@@ -47,7 +47,6 @@ async def test_phase6_event_action_idempotency_and_trace_persistence() -> None:
                 "environment": "PAPER",
                 "capabilities": {
                     "supports_screener": True,
-                    "supports_scanner": True,
                     "native": {
                         "screener": {"provider": "ib"},
                         "scanner": {"supported": True, "streaming": True},

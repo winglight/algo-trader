@@ -6,6 +6,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 WORKSPACE_DIR="$(cd "${PROJECT_ROOT}/.." && pwd)"
 SDK_DIR="${ATI_SHARED_SDK_DIR:-${WORKSPACE_DIR}/ati-shared-sdk}"
+PUBLIC_SOURCE_DIR="${ATI_PUBLIC_SOURCE_DIR:-${WORKSPACE_DIR}/algo-trader-ib}"
 BUILD_SCRIPT="${PROJECT_ROOT}/scripts/deploy/build_and_push_public_images.sh"
 LOG_CLEANUP_SCRIPT="${PROJECT_ROOT}/scripts/maintenance/cleanup_old_logs.sh"
 VERSION_FILE="${ATI_PUBLIC_VERSION_FILE:-${WORKSPACE_DIR}/.public-image-current-version}"
@@ -25,9 +26,9 @@ Usage:
   scripts/deploy/weekly_public_release.sh --show-next-version
 
 The release job updates the Algo Trader and ATI Shared SDK main branches with
-ff-only pulls, publishes the next public image version, validates critical
-application imports, updates the VPS runtime, and requires critical health
-checks before pruning rollback images.
+ff-only pulls, publishes the next public image version, validates application
+imports, updates every VPS application container to the immutable release tag,
+and requires full image and health checks before pruning rollback images.
 EOF
 }
 
@@ -75,7 +76,8 @@ for command_name in bash docker flock git; do
   command -v "$command_name" >/dev/null 2>&1 || { echo "Required command not found: ${command_name}" >&2; exit 1; }
 done
 [ -x "$BUILD_SCRIPT" ] || { echo "Build script is missing: ${BUILD_SCRIPT}" >&2; exit 1; }
-[ -x "${PUBLIC_INSTALL_DIR}/setup_and_run.sh" ] || { echo "Public installation not found: ${PUBLIC_INSTALL_DIR}" >&2; exit 1; }
+[ -x "${PUBLIC_SOURCE_DIR}/scripts/install.sh" ] || { echo "Public installer source not found: ${PUBLIC_SOURCE_DIR}" >&2; exit 1; }
+[ -d "${PUBLIC_INSTALL_DIR}" ] || { echo "Public installation not found: ${PUBLIC_INSTALL_DIR}" >&2; exit 1; }
 [ -d "${SDK_DIR}/.git" ] || { echo "ATI Shared SDK repository not found: ${SDK_DIR}" >&2; exit 1; }
 
 exec 9>"$LOCK_FILE"
@@ -130,11 +132,11 @@ validate_image_import() {
 }
 
 wait_for_service() {
-  local container="$1" port="$2" attempts=60 state
+  local container="$1" port="$2" health_path="${3:-/healthz}" attempts=60 state
   while [ "$attempts" -gt 0 ]; do
     state="$(docker inspect --format '{{.State.Status}}|{{.RestartCount}}' "$container" 2>/dev/null || true)"
     if [ "$state" = "running|0" ] && docker exec "$container" python -c \
-      "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${port}/healthz', timeout=5).read()" \
+      "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${port}${health_path}', timeout=5).read()" \
       >/dev/null 2>&1; then
       echo "Healthy: ${container}"
       return 0
@@ -150,8 +152,160 @@ wait_for_service() {
 validate_running_version() {
   local expected="$1"
   docker exec algo-trader-backend python -c \
-    "from src.server.config import load_app_settings; actual = load_app_settings().version; assert actual == '${expected}', f'expected ${expected}, got {actual}'"
+    "import json, urllib.request; actual = json.load(urllib.request.urlopen('http://127.0.0.1:8000/system/info', timeout=5)).get('version'); assert actual == '${expected}', f'expected ${expected}, got {actual}'"
   echo "Running backend version: ${expected}"
+}
+
+APPLICATION_SERVICES=(
+  backend
+  broker-runner-service
+  account-service
+  orders-service
+  market-data-service
+  risk-service
+  simulation-service
+  strategy-spec-service
+  strategy-service
+  screeners-service
+  service-watchdog
+  frontend
+)
+declare -A SERVICE_CONTAINERS=(
+  [backend]=algo-trader-backend
+  [broker-runner-service]=algo-trader-broker-runner
+  [account-service]=algo-trader-account
+  [orders-service]=algo-trader-orders
+  [market-data-service]=algo-trader-market-data
+  [risk-service]=algo-trader-risk
+  [simulation-service]=algo-trader-sim
+  [strategy-spec-service]=algo-trader-strategy-spec
+  [strategy-service]=algo-trader-strategy
+  [screeners-service]=algo-trader-screeners
+  [service-watchdog]=algo-trader-service-watchdog
+  [frontend]=algo-trader-frontend
+)
+declare -A SERVICE_PACKAGES=(
+  [backend]=backend
+  [broker-runner-service]=broker-runner-service
+  [account-service]=account-service
+  [orders-service]=orders-service
+  [market-data-service]=market-data-service
+  [risk-service]=risk-service
+  [simulation-service]=sim-service
+  [strategy-spec-service]=strategy-spec-service
+  [strategy-service]=strategy-service
+  [screeners-service]=screeners-service
+  [service-watchdog]=backend
+  [frontend]=frontend
+)
+declare -A SERVICE_PORTS=(
+  [backend]=8000
+  [broker-runner-service]=8115
+  [account-service]=8100
+  [orders-service]=8101
+  [market-data-service]=8102
+  [risk-service]=8103
+  [simulation-service]=8111
+  [strategy-spec-service]=8114
+  [strategy-service]=8104
+  [screeners-service]=8116
+  [service-watchdog]=8110
+)
+declare -A SERVICE_HEALTH_PATHS=(
+  [service-watchdog]=/watchdog/collect/healthz
+)
+declare -A previous_image_ids=()
+previous_app_version="0.1.0"
+
+set_runtime_env_value() {
+  local key="$1" value="$2" env_file="${PUBLIC_INSTALL_DIR}/.env" tmp
+  [ -f "$env_file" ] || { echo "Runtime environment not found: ${env_file}" >&2; return 1; }
+  tmp="$(mktemp "${env_file}.tmp.XXXXXX")"
+  awk -v key="$key" -v value="$value" '
+    BEGIN { replaced = 0 }
+    $0 ~ "^[[:space:]]*" key "=" {
+      if (!replaced) print key "=" value
+      replaced = 1
+      next
+    }
+    { print }
+    END { if (!replaced) print key "=" value }
+  ' "$env_file" >"$tmp"
+  chmod 600 "$tmp"
+  mv "$tmp" "$env_file"
+}
+
+pin_runtime_release() {
+  local tag="$1" app_version="${2:-$1}"
+  set_runtime_env_value ATI_IMAGE_TAG "$tag"
+  set_runtime_env_value BROKER_RUNNER_IMAGE "ghcr.io/${OWNER}/algo-trader/broker-runner-service:${tag}"
+  set_runtime_env_value FRONTEND_IMAGE "ghcr.io/${OWNER}/algo-trader/frontend:${tag}"
+  set_runtime_env_value APP_VERSION "$app_version"
+}
+
+capture_running_images() {
+  local service container detected_version
+  for service in "${APPLICATION_SERVICES[@]}"; do
+    container="${SERVICE_CONTAINERS[$service]}"
+    previous_image_ids[$service]="$(docker inspect --format '{{.Image}}' "$container" 2>/dev/null || true)"
+  done
+  detected_version="$(docker exec algo-trader-backend python -c \
+    "import json, urllib.request; print(json.load(urllib.request.urlopen('http://127.0.0.1:8000/system/info', timeout=5)).get('version', ''))" \
+    2>/dev/null || true)"
+  if [ -n "$detected_version" ]; then
+    previous_app_version="$detected_version"
+  fi
+}
+
+expected_service_image() {
+  local service="$1" tag="$2"
+  printf 'ghcr.io/%s/algo-trader/%s:%s\n' "$OWNER" "${SERVICE_PACKAGES[$service]}" "$tag"
+}
+
+validate_running_images() {
+  local tag="$1" service container expected actual failed=0
+  for service in "${APPLICATION_SERVICES[@]}"; do
+    container="${SERVICE_CONTAINERS[$service]}"
+    expected="$(expected_service_image "$service" "$tag")"
+    actual="$(docker inspect --format '{{.Config.Image}}' "$container" 2>/dev/null || true)"
+    if [ "$actual" != "$expected" ]; then
+      echo "Image mismatch: ${container}; expected ${expected}, got ${actual:-missing}" >&2
+      failed=1
+    else
+      echo "Running image: ${container} -> ${expected}"
+    fi
+  done
+  [ "$failed" -eq 0 ]
+}
+
+wait_for_frontend() {
+  local attempts=60 state
+  while [ "$attempts" -gt 0 ]; do
+    state="$(docker inspect --format '{{.State.Status}}|{{.RestartCount}}' algo-trader-frontend 2>/dev/null || true)"
+    if [ "$state" = "running|0" ] && docker exec algo-trader-frontend \
+      wget -qO- http://127.0.0.1/healthz >/dev/null 2>&1; then
+      echo "Healthy: algo-trader-frontend"
+      return 0
+    fi
+    sleep 2
+    attempts=$((attempts - 1))
+  done
+  echo "Health check failed: algo-trader-frontend (${state:-missing})" >&2
+  docker logs --tail 120 algo-trader-frontend >&2 || true
+  return 1
+}
+
+validate_all_services() {
+  local tag="$1" service
+  validate_running_images "$tag" || return 1
+  for service in "${!SERVICE_PORTS[@]}"; do
+    wait_for_service \
+      "${SERVICE_CONTAINERS[$service]}" \
+      "${SERVICE_PORTS[$service]}" \
+      "${SERVICE_HEALTH_PATHS[$service]:-/healthz}" || return 1
+  done
+  wait_for_frontend || return 1
+  validate_running_version "$tag"
 }
 
 normalize_log_directory_permissions() {
@@ -177,27 +331,32 @@ normalize_log_directory_permissions() {
   sudo -n find "$log_dir" -xdev -type d -exec chmod u+rwx {} +
 }
 
-previous_backend_image="$(docker inspect --format '{{.Image}}' algo-trader-backend 2>/dev/null || true)"
-previous_strategy_spec_image="$(docker inspect --format '{{.Image}}' algo-trader-strategy-spec 2>/dev/null || true)"
-rollback_critical_services() {
-  echo "Rolling back critical services to their pre-update images..." >&2
-  [ -n "$previous_backend_image" ] && docker tag "$previous_backend_image" "ghcr.io/${OWNER}/algo-trader/backend:latest"
-  [ -n "$previous_strategy_spec_image" ] && docker tag "$previous_strategy_spec_image" "ghcr.io/${OWNER}/algo-trader/strategy-spec-service:latest"
+rollback_application_services() {
+  local rollback_tag="rollback-${release_version//./-}-$(date +%s)" service image_id package
+  echo "Rolling back every application service to its pre-update image..." >&2
+  for service in "${APPLICATION_SERVICES[@]}"; do
+    image_id="${previous_image_ids[$service]:-}"
+    package="${SERVICE_PACKAGES[$service]}"
+    [ -n "$image_id" ] || continue
+    docker tag "$image_id" "ghcr.io/${OWNER}/algo-trader/${package}:${rollback_tag}"
+  done
+  pin_runtime_release "$rollback_tag" "$previous_app_version"
   docker compose -f "${PUBLIC_INSTALL_DIR}/docker-compose.yml" up -d \
-    --no-deps --force-recreate --pull never backend strategy-spec-service
-  wait_for_service algo-trader-backend 8000 || true
-  wait_for_service algo-trader-strategy-spec 8114 || true
+    --force-recreate --pull never "${APPLICATION_SERVICES[@]}"
+  validate_running_images "$rollback_tag" || true
 }
 
 echo "Synchronizing release source repositories..."
 sync_repository "$PROJECT_ROOT" "Algo Trader"
 sync_project_submodules
 sync_repository "$SDK_DIR" "ATI Shared SDK"
+sync_repository "$PUBLIC_SOURCE_DIR" "Algo Trader public installer"
 
 current_version="$(read_current_version)"
 next_version="$(bump_version "$current_version")"
 release_version="$next_version"
 echo "Publishing public images: ${current_version} -> ${next_version}"
+capture_running_images
 
 "$BUILD_SCRIPT" --owner "$OWNER" --version "$next_version"
 
@@ -210,23 +369,28 @@ validate_image_import \
   "ghcr.io/${OWNER}/algo-trader/strategy-spec-service:${next_version}" \
   "from src.strategy_spec_service.application import create_app; assert callable(create_app)"
 
+echo "Updating the existing public installation non-interactively..."
+if ! ATI_ALLOW_UPDATE=1 ATI_UPDATE_IMAGE_TAG="$next_version" \
+  ATI_INSTALL_DIR="$PUBLIC_INSTALL_DIR" \
+  bash "${PUBLIC_SOURCE_DIR}/scripts/install.sh" --non-interactive --update; then
+  rollback_application_services
+  exit 1
+fi
+
+pin_runtime_release "$next_version"
+docker compose -f "${PUBLIC_INSTALL_DIR}/docker-compose.yml" pull "${APPLICATION_SERVICES[@]}"
+docker compose -f "${PUBLIC_INSTALL_DIR}/docker-compose.yml" up -d \
+  --force-recreate --pull never "${APPLICATION_SERVICES[@]}"
+
+if ! validate_all_services "$next_version"; then
+  rollback_application_services
+  exit 1
+fi
+
 version_tmp="$(mktemp "${VERSION_FILE}.tmp.XXXXXX")"
 printf '%s\n' "$next_version" >"$version_tmp"
 mv "$version_tmp" "$VERSION_FILE"
-echo "Recorded validated published version: ${next_version}"
-
-echo "Updating the existing public installation non-interactively..."
-if ! ATI_ALLOW_UPDATE=1 bash "${PUBLIC_INSTALL_DIR}/setup_and_run.sh" --non-interactive --update; then
-  rollback_critical_services
-  exit 1
-fi
-
-if ! wait_for_service algo-trader-backend 8000 \
-  || ! wait_for_service algo-trader-strategy-spec 8114 \
-  || ! validate_running_version "$next_version"; then
-  rollback_critical_services
-  exit 1
-fi
+echo "Recorded validated running version: ${next_version}"
 
 echo "Removing Docker images and build cache not used by containers..."
 docker image prune --all --force
