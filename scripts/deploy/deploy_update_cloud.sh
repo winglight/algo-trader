@@ -14,6 +14,7 @@ RUNTIME_LOG_PRUNE_CRON_FILE="${RUNTIME_LOG_PRUNE_CRON_FILE:-/etc/cron.d/ati-loca
 LOG_DIR="${DEPLOY_LOG_DIR:-$HOME/deploy-logs}"
 LOCK_FILE="${DEPLOY_LOCK_FILE:-$HOME/.deploy_update.lock}"
 SDK_IMAGE_REVISION_FILE="${SDK_IMAGE_REVISION_FILE:-$HOME/.local/state/ati-cloud-deploy/shared-sdk-image-revision}"
+STRATEGY_STUDIO_IMAGE_FINGERPRINT_FILE="${STRATEGY_STUDIO_IMAGE_FINGERPRINT_FILE:-$HOME/.local/state/ati-cloud-deploy/strategy-studio-image-fingerprint}"
 DRY_RUN=0
 FORCE_DEPLOY=0
 SKIP_GIT=0
@@ -398,17 +399,47 @@ verify_strategy_studio_image_definitions() {
   fi
 }
 
-refresh_strategy_studio_sdk_images() {
+strategy_studio_dependency_fingerprint() {
   local sdk_revision="$1"
+  local relative_path path file_digest
+  local -a dependency_inputs=(
+    "backend/pyproject.toml"
+    "docker/Dockerfile.strategy-studio-base"
+    "docker/install_strategy_studio_base_dependencies.py"
+    "scripts/build_strategy_studio_base.sh"
+  )
+
+  {
+    printf 'shared-sdk-revision=%s\n' "$sdk_revision"
+    for relative_path in "${dependency_inputs[@]}"; do
+      path="$CLOUD_DIR/$relative_path"
+      [[ -f "$path" ]] || die "Strategy Studio dependency input is missing: $path"
+      file_digest="$(sha256sum "$path" | awk '{print $1}')"
+      printf '%s=%s\n' "$relative_path" "$file_digest"
+    done
+  } | sha256sum | awk '{print $1}'
+}
+
+refresh_strategy_studio_dependency_images() {
+  local sdk_changed="$1"
+  local sdk_revision="$2"
+  local dependency_fingerprint="$3"
   local image_tag="sdk-${sdk_revision:0:12}"
 
   if [[ "$DRY_RUN" -eq 1 ]]; then
-    log "shared SDK changed; backend and Strategy Studio dependency base images would be rebuilt and pushed (tag: $image_tag)"
+    log "Strategy Studio dependency inputs changed; dependency base image would be rebuilt and pushed (fingerprint: ${dependency_fingerprint:0:12})"
+    if [[ "$sdk_changed" -eq 1 ]]; then
+      log "shared SDK changed; backend base image would also be rebuilt and pushed (tag: $image_tag)"
+    fi
     return 0
   fi
 
-  log "Shared SDK changed; rebuilding backend base image before Strategy Studio dependency base (tag: $image_tag)"
-  run "$ROOT_DIR/scripts/deploy/build_and_push_base.sh" --tag "$image_tag"
+  if [[ "$sdk_changed" -eq 1 ]]; then
+    log "Shared SDK changed; rebuilding backend base image before Strategy Studio dependency base (tag: $image_tag)"
+    run "$ROOT_DIR/scripts/deploy/build_and_push_base.sh" --tag "$image_tag"
+  else
+    log "Strategy Studio dependency inputs changed without a shared SDK revision change; keeping the current backend base image."
+  fi
   run "$CLOUD_DIR/scripts/build_strategy_studio_base.sh" --push
 }
 
@@ -418,6 +449,14 @@ record_strategy_studio_sdk_image_revision() {
   run mkdir -p "$(dirname "$SDK_IMAGE_REVISION_FILE")"
   printf '%s\n' "$sdk_revision" >"$SDK_IMAGE_REVISION_FILE"
   log "Recorded Strategy Studio dependency images at shared SDK revision ${sdk_revision:0:12}"
+}
+
+record_strategy_studio_image_fingerprint() {
+  local dependency_fingerprint="$1"
+
+  run mkdir -p "$(dirname "$STRATEGY_STUDIO_IMAGE_FINGERPRINT_FILE")"
+  printf '%s\n' "$dependency_fingerprint" >"$STRATEGY_STUDIO_IMAGE_FINGERPRINT_FILE"
+  log "Recorded Strategy Studio dependency image fingerprint ${dependency_fingerprint:0:12}"
 }
 
 install_runtime_log_prune_task() {
@@ -450,8 +489,10 @@ install_runtime_log_prune_task() {
 }
 
 deploy_cloud() {
-  local sdk_changed="$1"
-  local sdk_revision="$2"
+  local strategy_studio_image_changed="$1"
+  local sdk_changed="$2"
+  local sdk_revision="$3"
+  local strategy_studio_image_fingerprint="$4"
   local compose_file="$CLOUD_DIR/docker/docker-compose.cloud-platform.yml"
 
   # Service env files retain deployment secrets, but tracked platform-owned
@@ -462,10 +503,11 @@ deploy_cloud() {
   # Nginx production stages; the post-deploy checks below reject Vite dev HTML.
   verify_frontend_build_definitions
   verify_strategy_studio_image_definitions
-  if [[ "$sdk_changed" -eq 1 ]]; then
-    refresh_strategy_studio_sdk_images "$sdk_revision"
+  if [[ "$strategy_studio_image_changed" -eq 1 ]]; then
+    refresh_strategy_studio_dependency_images \
+      "$sdk_changed" "$sdk_revision" "$strategy_studio_image_fingerprint"
   else
-    log "Shared SDK repository did not change; dependency base image rebuild skipped."
+    log "Strategy Studio dependency inputs did not change; dependency base image rebuild skipped."
   fi
   run docker compose -f "$compose_file" build --pull \
     cloud-strategy-studio-service \
@@ -491,6 +533,9 @@ deploy_cloud() {
   if [[ "$sdk_changed" -eq 1 && "$DRY_RUN" -eq 0 ]]; then
     record_strategy_studio_sdk_image_revision "$sdk_revision"
   fi
+  if [[ "$strategy_studio_image_changed" -eq 1 && "$DRY_RUN" -eq 0 ]]; then
+    record_strategy_studio_image_fingerprint "$strategy_studio_image_fingerprint"
+  fi
 }
 
 prune_docker_system() {
@@ -501,8 +546,10 @@ prune_docker_system() {
 main() {
   local root_before cloud_before sdk_before ib_before website_before
   local root_after cloud_after sdk_after ib_after website_after
-  local sdk_image_revision=""
-  local submodules_before submodules_after changed=0 sdk_changed=0 website_present=0
+  local sdk_image_revision="" strategy_studio_image_fingerprint=""
+  local strategy_studio_image_fingerprint_after=""
+  local submodules_before submodules_after changed=0 sdk_changed=0
+  local strategy_studio_image_changed=0 website_present=0
   ensure_external_repo_links
   if [[ -d "$WEBSITE_DIR/.git" || -f "$WEBSITE_DIR/.git" ]]; then
     website_present=1
@@ -547,11 +594,21 @@ main() {
     changed=1
     log "shared SDK image revision changed: ${sdk_image_revision:-unrecorded} -> ${sdk_after:0:12}"
   fi
+  strategy_studio_image_fingerprint_after="$(strategy_studio_dependency_fingerprint "$sdk_after")"
+  if [[ -f "$STRATEGY_STUDIO_IMAGE_FINGERPRINT_FILE" ]]; then
+    strategy_studio_image_fingerprint="$(tr -d '[:space:]' <"$STRATEGY_STUDIO_IMAGE_FINGERPRINT_FILE")"
+  fi
+  if [[ "$strategy_studio_image_fingerprint" != "$strategy_studio_image_fingerprint_after" ]]; then
+    strategy_studio_image_changed=1
+    changed=1
+    log "Strategy Studio dependency image fingerprint changed: ${strategy_studio_image_fingerprint:-unrecorded} -> ${strategy_studio_image_fingerprint_after:0:12}"
+  fi
   if [[ "$ib_before" != "$ib_after" ]]; then
     log "public IB repository changed; cloud deployment remains unaffected"
   fi
   if [[ "$FORCE_DEPLOY" -eq 1 || "$changed" -eq 1 ]]; then
-    deploy_cloud "$sdk_changed" "$sdk_after"
+    deploy_cloud "$strategy_studio_image_changed" "$sdk_changed" "$sdk_after" \
+      "$strategy_studio_image_fingerprint_after"
     prune_docker_system
   else
     log "No cloud repository change; cloud containers were not redeployed."

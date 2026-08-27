@@ -56,36 +56,49 @@ def test_cloud_deploy_script_migrates_service_envs_before_recreate() -> None:
     )
 
 
-def test_cloud_deploy_script_rebuilds_sdk_images_only_for_sdk_repo_update() -> None:
+def test_cloud_deploy_script_rebuilds_dependency_image_for_all_dependency_inputs() -> None:
     source = SCRIPT.read_text(encoding="utf-8")
     refresh_block = source[
-        source.index("refresh_strategy_studio_sdk_images()") : source.index(
+        source.index("strategy_studio_dependency_fingerprint()") : source.index(
             "install_runtime_log_prune_task()"
         )
+    ]
+    image_refresh_block = refresh_block[
+        refresh_block.index("refresh_strategy_studio_dependency_images()") :
     ]
     deploy_block = source[source.index("deploy_cloud()") : source.index("main()")]
     main = source[source.index("main()") :]
 
     assert 'SDK_IMAGE_REVISION_FILE="${SDK_IMAGE_REVISION_FILE:-' in source
+    assert 'STRATEGY_STUDIO_IMAGE_FINGERPRINT_FILE="${STRATEGY_STUDIO_IMAGE_FINGERPRINT_FILE:-' in source
+    assert '"backend/pyproject.toml"' in refresh_block
+    assert '"docker/Dockerfile.strategy-studio-base"' in refresh_block
+    assert '"docker/install_strategy_studio_base_dependencies.py"' in refresh_block
+    assert '"scripts/build_strategy_studio_base.sh"' in refresh_block
+    assert "shared-sdk-revision=" in refresh_block
     assert 'sdk_image_revision="$(tr -d \'[:space:]\'' in main
     assert 'if [[ "$sdk_image_revision" != "$sdk_after" ]]' in main
     assert "sdk_changed=1" in main
     assert "changed=1" in main
-    assert 'deploy_cloud "$sdk_changed" "$sdk_after"' in main
-    assert 'if [[ "$sdk_changed" -eq 1 ]]' in deploy_block
-    assert 'refresh_strategy_studio_sdk_images "$sdk_revision"' in deploy_block
+    assert 'strategy_studio_dependency_fingerprint "$sdk_after"' in main
+    assert 'if [[ "$strategy_studio_image_fingerprint" != "$strategy_studio_image_fingerprint_after" ]]' in main
+    assert "strategy_studio_image_changed=1" in main
+    assert 'deploy_cloud "$strategy_studio_image_changed" "$sdk_changed" "$sdk_after"' in main
+    assert 'if [[ "$strategy_studio_image_changed" -eq 1 ]]' in deploy_block
+    assert "refresh_strategy_studio_dependency_images" in deploy_block
     assert "dependency base image rebuild skipped" in deploy_block
     assert '"$ROOT_DIR/scripts/deploy/build_and_push_base.sh" --tag "$image_tag"' in refresh_block
     assert '"$CLOUD_DIR/scripts/build_strategy_studio_base.sh" --push' in refresh_block
     assert '\n  printf \'%s\\n\' "$sdk_revision" >"$SDK_IMAGE_REVISION_FILE"' in refresh_block
-    assert refresh_block.index("build_and_push_base.sh") < refresh_block.index(
+    assert '\n  printf \'%s\\n\' "$dependency_fingerprint" >"$STRATEGY_STUDIO_IMAGE_FINGERPRINT_FILE"' in refresh_block
+    assert image_refresh_block.index("build_and_push_base.sh") < image_refresh_block.index(
         "build_strategy_studio_base.sh"
-    )
-    assert refresh_block.index("build_strategy_studio_base.sh") < refresh_block.index(
-        '>"$SDK_IMAGE_REVISION_FILE"'
     )
     assert deploy_block.index('verify_production_frontend "BroYu Studio official website"') < deploy_block.index(
         'record_strategy_studio_sdk_image_revision "$sdk_revision"'
+    )
+    assert deploy_block.index('verify_production_frontend "BroYu Studio official website"') < deploy_block.index(
+        'record_strategy_studio_image_fingerprint "$strategy_studio_image_fingerprint"'
     )
 
 
