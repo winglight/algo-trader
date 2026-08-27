@@ -104,6 +104,7 @@ from .notification_settings import (
     NotificationSettingsManager,
     NotificationSettingsRepository,
 )
+from .cloud_runtime_config import CloudRuntimeConfigRepository
 from src.indicator_library.service import IndicatorLibraryService
 from .screener_notifications import ScreenerNotificationBridge
 from .market_data import MarketDataCatalog, MarketDataServiceClient
@@ -1279,6 +1280,7 @@ def create_app(
         session_factory = None
         notification_repository = None
         notification_settings_repository = None
+        cloud_runtime_config_repository = None
         redis_forward_task = None
         redis_forward_stop: asyncio.Event | None = None
         redis_forward_status: RedisForwarderStatus | None = None
@@ -1545,6 +1547,8 @@ def create_app(
                 notification_settings_repository = NotificationSettingsRepository(session_factory)
                 app.state.notification_settings_repository = notification_settings_repository
                 await notification_settings_manager.configure_repository(notification_settings_repository)
+                cloud_runtime_config_repository = CloudRuntimeConfigRepository(session_factory)
+                app.state.cloud_runtime_config_repository = cloud_runtime_config_repository
                 app.state.indicator_library_service = IndicatorLibraryService(
                     session_factory,
                     encryption_secret=settings.jwt_secret,
@@ -2126,6 +2130,9 @@ def create_app(
                 await notification_settings_manager.configure_repository(None)
                 app.state.notification_settings_repository = None
                 notification_settings_repository = None
+            if cloud_runtime_config_repository is not None:
+                app.state.cloud_runtime_config_repository = None
+                cloud_runtime_config_repository = None
             app.state.indicator_library_service = None
             if resources.redis_manager is not None:
                 await resources.redis_manager.close()
@@ -2281,6 +2288,7 @@ def create_app(
     app.state.ai_model_ops_event_store = resources.ai_model_ops_event_store
     app.state.notification_repository = None
     app.state.notification_settings_repository = None
+    app.state.cloud_runtime_config_repository = None
     app.state.indicator_library_service = None
 
     service_registry = resources.service_registry or ServiceRegistry()
