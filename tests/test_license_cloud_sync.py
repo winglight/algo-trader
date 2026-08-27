@@ -665,6 +665,7 @@ def test_license_cloud_sync_route_binds_environment_and_fetches_lease(
         *,
         base_url: str,
         session_token: str,
+        runtime_access_token: str | None = None,
         json_payload: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         assert base_url == "https://ati-gateway.broyustudio.com"
@@ -696,7 +697,24 @@ def test_license_cloud_sync_route_binds_environment_and_fetches_lease(
         if path == "/cloud/license/runtime-lease/lease_route/access-token":
             return {
                 "runtimeToken": "runtime-route-token",
-                "runtimeTokenExpiresAt": "2026-06-08T00:00:00+00:00",
+                "runtimeTokenExpiresAt": (
+                    datetime.now(timezone.utc) + timedelta(days=7)
+                ).isoformat(),
+            }
+        if path == "/cloud/auth/me":
+            assert runtime_access_token == "runtime-route-token"
+            return {"user": {"id": "user_route", "email": "route@example.com"}}
+        if path == "/cloud/me/credits":
+            assert runtime_access_token == "runtime-route-token"
+            return {"balance": 1000, "purchased": 0, "spent": 0}
+        if path == "/cloud/local-runtime/ai/credit-estimates/pnl-review":
+            assert runtime_access_token == "runtime-route-token"
+            return {
+                "estimate": {
+                    "credits": 10,
+                    "minCredits": 8,
+                    "maxCredits": 15,
+                }
             }
         raise AssertionError(path)
 
@@ -713,6 +731,15 @@ def test_license_cloud_sync_route_binds_environment_and_fetches_lease(
     app = FastAPI()
     manager = LocalLicenseManager.default()
     app.state.license_manager = manager
+
+    class ConfigRepository:
+        saved: object = "unset"
+
+        async def save_pnl_review_credit_estimate(self, value: object) -> None:
+            self.saved = value
+
+    config_repository = ConfigRepository()
+    app.state.cloud_runtime_config_repository = config_repository
     app.include_router(license_routes.router)
 
     def user() -> AuthenticatedUser:
@@ -748,6 +775,8 @@ def test_license_cloud_sync_route_binds_environment_and_fetches_lease(
     assert len(scheduled_recoveries) == 1
     assert scheduled_recoveries[0]["operation_id"] == "recovery_route_test"
     assert scheduled_recoveries[0]["snapshot"]["environment_id"] == "env_route"
+    assert isinstance(config_repository.saved, dict)
+    assert config_repository.saved["credits"] == 10
 
 
 def test_cloud_bind_request_is_created_by_local_backend(tmp_path: Path, monkeypatch) -> None:
@@ -1084,10 +1113,11 @@ def test_local_license_fetches_bound_cloud_account_summary(
         *,
         base_url: str,
         session_token: str,
+        runtime_access_token: str | None = None,
         json_payload: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         assert base_url == "https://ati-gateway.broyustudio.com"
-        assert session_token == "stored-session-token"
+        assert runtime_access_token == "stored-runtime-token"
         assert json_payload is None
         if path == "/cloud/auth/me":
             return {
@@ -1102,6 +1132,14 @@ def test_local_license_fetches_bound_cloud_account_summary(
                 "balance": 1234,
                 "purchased": 2000,
                 "spent": 766,
+            }
+        if path == "/cloud/local-runtime/ai/credit-estimates/pnl-review":
+            return {
+                "estimate": {
+                    "credits": 10,
+                    "minCredits": 8,
+                    "maxCredits": 15,
+                }
             }
         raise AssertionError(path)
 
@@ -1127,7 +1165,10 @@ def test_local_license_fetches_bound_cloud_account_summary(
                 "gateway_url": "https://ati-gateway.broyustudio.com",
                 "environment_id": "env_cloud",
                 "runtime_lease_id": "lease_cloud",
-                "session_token": "stored-session-token",
+                "runtime_access_token": "stored-runtime-token",
+                "runtime_access_token_expires_at": (
+                    now + timedelta(days=7)
+                ).isoformat(),
             },
         }
     )
@@ -1136,6 +1177,7 @@ def test_local_license_fetches_bound_cloud_account_summary(
     assert summary["user"]["display_name"] == "Cloud User"
     assert summary["credits"]["balance"] == 1234
     assert summary["gateway_url"] == "https://ati-gateway.broyustudio.com"
+    assert summary["credit_estimates"]["pnl_review"]["credits"] == 10
 
 
 def test_cloud_account_summary_failure_does_not_revoke_active_runtime_lease(

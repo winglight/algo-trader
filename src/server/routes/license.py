@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
 from src.server.license import get_license_manager, screeners_admin_preview_allowed
+from src.server.cloud_runtime_config import normalize_pnl_review_credit_estimate
 from src.server.security import AuthenticatedUser, get_current_user
 
 router = APIRouter(tags=["license"])
@@ -129,6 +130,19 @@ async def publish_license_snapshot(
     if broadcast and hub is not None:
         await hub.broadcast("license.snapshot", payload)
     return payload
+
+
+async def _persist_cloud_credit_estimates(request: Request, summary: dict[str, Any]) -> None:
+    repository = getattr(request.app.state, "cloud_runtime_config_repository", None)
+    if repository is None:
+        return
+    estimates = summary.get("credit_estimates")
+    raw_estimate = estimates.get("pnl_review") if isinstance(estimates, dict) else None
+    estimate = normalize_pnl_review_credit_estimate(raw_estimate)
+    try:
+        await repository.save_pnl_review_credit_estimate(estimate)
+    except Exception:
+        LOGGER.warning("Failed to persist cloud credit estimates", exc_info=True)
 
 
 LOCAL_RUNTIME_SERVICE_RECOVERY_ORDER: tuple[tuple[str, str], ...] = (
@@ -699,6 +713,11 @@ async def sync_cloud_license(
         runtime_access_token=payload.cloud_runtime_token,
         runtime_access_token_expires_at=payload.cloud_runtime_token_expires_at,
     )
+    try:
+        cloud_summary = await asyncio.to_thread(manager.fetch_cloud_account_summary)
+    except Exception:
+        cloud_summary = {"credit_estimates": {"pnl_review": None}}
+    await _persist_cloud_credit_estimates(request, cloud_summary)
     snapshot = await publish_license_snapshot(request, broadcast=False)
     operation_id = payload.recovery_operation_id or f"recovery_{uuid4().hex}"
     snapshot["runtime_recovery"] = {
@@ -787,7 +806,8 @@ async def get_cloud_account_summary(
         # Refresh the runtime lease first so changed roles/entitlements are
         # visible immediately and publish_license_snapshot refreshes Redis TTL.
         manager.refresh_cloud_runtime_lease_for_account_summary()
-        summary = manager.fetch_cloud_account_summary()
+        summary = await asyncio.to_thread(manager.fetch_cloud_account_summary)
+        await _persist_cloud_credit_estimates(request, summary)
         summary["license_snapshot"] = await publish_license_snapshot(request)
         return summary
     except PermissionError as exc:
@@ -863,6 +883,10 @@ async def unbind_license(
 ) -> dict[str, Any]:
     manager = get_license_manager(request)
     manager.revoke()
+    await _persist_cloud_credit_estimates(
+        request,
+        {"credit_estimates": {"pnl_review": None}},
+    )
     return await publish_license_snapshot(request)
 
 

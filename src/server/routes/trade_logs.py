@@ -10,7 +10,6 @@ from typing import Any, Mapping
 import csv
 import hashlib
 import json
-import time
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -35,8 +34,6 @@ compat_router = APIRouter(prefix="/api", tags=["trade_logs"], include_in_schema=
 LOGGER = logging.getLogger(__name__)
 _AI_GENERATION_GUARD = asyncio.Lock()
 _AI_GENERATION_INFLIGHT_KEYS: set[str] = set()
-_AI_CREDIT_ESTIMATE_CACHE_TTL_SECONDS = 300.0
-_AI_CREDIT_ESTIMATE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 
 _SUPPORTED_PERIODS = {"daily", "weekly", "monthly", "yearly"}
 _MARKET_TZ = ZoneInfo("America/New_York")
@@ -147,63 +144,15 @@ def _get_strategy_client(request: Request) -> StrategyServiceClient | None:
     return client if isinstance(client, StrategyServiceClient) else None
 
 
-def _coerce_int(value: Any, fallback: int) -> int:
+async def _fetch_pnl_review_credit_estimate(request: Request) -> dict[str, Any] | None:
+    repository = getattr(request.app.state, "cloud_runtime_config_repository", None)
+    if repository is None:
+        return None
     try:
-        return int(value)
-    except (TypeError, ValueError):
-        return fallback
-
-
-def _normalize_credit_estimate_item(value: Any) -> dict[str, Any]:
-    if not isinstance(value, Mapping):
-        raise ValueError("pnl_review_credit_estimate_missing")
-    item = value
-    credits = _coerce_int(item.get("credits"), 0)
-    min_credits = _coerce_int(item.get("minCredits"), credits)
-    max_credits = _coerce_int(item.get("maxCredits"), credits)
-    if credits <= 0 or min_credits < 0 or max_credits < 0 or min_credits > max_credits:
-        raise ValueError("invalid_pnl_review_credit_estimate")
-    return {
-        "code": "pnl_review",
-        "label": str(item.get("label") or "PnL review AI generation"),
-        "credits": credits,
-        "minCredits": min_credits,
-        "maxCredits": max_credits,
-        "description": str(item.get("description") or ""),
-        "source": "cloud_platform",
-    }
-
-
-async def _fetch_pnl_review_credit_estimate(request: Request) -> dict[str, Any]:
-    gateway_url = cloud_gateway_service_url_from_request(request).rstrip("/")
-    cache_key = gateway_url or "default"
-    cached = _AI_CREDIT_ESTIMATE_CACHE.get(cache_key)
-    now = time.monotonic()
-    if cached is not None and cached[0] > now:
-        return dict(cached[1])
-
-    headers = {"Accept": "application/json", **cloud_session_headers_from_request(request)}
-    try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            response = await client.get(f"{gateway_url}/cloud/studio/config", headers=headers)
-        response.raise_for_status()
-        payload = response.json()
-        credit_estimates = payload.get("creditEstimates") if isinstance(payload, Mapping) else {}
-        items = credit_estimates.get("items") if isinstance(credit_estimates, Mapping) else {}
-        estimate = _normalize_credit_estimate_item(items.get("pnl_review") if isinstance(items, Mapping) else None)
-    except httpx.HTTPStatusError as exc:
-        raise HTTPException(
-            status_code=exc.response.status_code,
-            detail=exc.response.text.strip() or "Failed to load cloud credit estimate",
-        ) from exc
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc) or "Failed to load cloud credit estimate",
-        ) from exc
-
-    _AI_CREDIT_ESTIMATE_CACHE[cache_key] = (now + _AI_CREDIT_ESTIMATE_CACHE_TTL_SECONDS, dict(estimate))
-    return estimate
+        return await repository.load_pnl_review_credit_estimate()
+    except Exception:
+        LOGGER.warning("Failed to load the local PnL review credit estimate", exc_info=True)
+        return None
 
 
 async def _run_trade_log_llm(
@@ -625,12 +574,9 @@ async def delete_trade_log(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-compat_router.include_router(router)
-
-
 @router.get(
     "/trade_logs/ai/credit-estimate",
-    summary="Retrieve cached cloud credit estimate for trade log AI generation",
+    summary="Retrieve locally persisted credit estimate for trade log AI generation",
 )
 async def get_trade_log_ai_credit_estimate(
     request: Request,
@@ -866,3 +812,8 @@ async def generate_trade_log_by_ai(
                 _AI_GENERATION_INFLIGHT_KEYS.discard(inflight_key)
 
     return StreamingResponse(_iterator(), media_type="application/x-ndjson")
+
+
+# APIRouter copies routes at include time, so this must remain after all route
+# declarations to keep the /api compatibility surface complete.
+compat_router.include_router(router)
