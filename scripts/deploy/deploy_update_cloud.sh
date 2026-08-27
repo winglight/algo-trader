@@ -335,6 +335,40 @@ verify_waffo_payment_adapter() {
   die "Waffo payment adapter did not expose complete checkout product mappings after deployment"
 }
 
+verify_strategy_studio_service() {
+  local attempt
+
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    log "Strategy Studio backend health and runtime contract would be verified"
+    return 0
+  fi
+
+  for attempt in {1..30}; do
+    if docker exec cloud-strategy-studio-service python -c '
+import json
+from urllib.request import urlopen
+
+with urlopen("http://127.0.0.1:8112/healthz", timeout=5) as response:
+    payload = json.load(response)
+    ready = (
+        response.status == 200
+        and payload.get("status") == "ok"
+        and bool(payload.get("workflowContractVersion"))
+        and bool(payload.get("workerRuntimeVersion"))
+    )
+raise SystemExit(0 if ready else 1)
+'; then
+      log "Strategy Studio backend health and runtime contract verified"
+      return 0
+    fi
+    sleep 2
+  done
+
+  log "Strategy Studio backend failed its post-deployment health gate; recent container logs follow"
+  docker logs --tail 100 cloud-strategy-studio-service >&2 || true
+  die "Strategy Studio backend did not become healthy after deployment"
+}
+
 verify_frontend_build_definitions() {
   local compose_file="$CLOUD_DIR/docker/docker-compose.cloud-platform.yml"
   local frontend_dockerfile="$CLOUD_DIR/docker/Dockerfile.frontend"
@@ -526,6 +560,7 @@ deploy_cloud() {
     cloud-official-site \
     cloud-service-watchdog
   run docker compose -f "$CLOUD_DIR/docker/docker-compose.caddy.yml" up -d --force-recreate
+  verify_strategy_studio_service
   verify_waffo_payment_adapter
   verify_production_frontend "Cloud Platform frontend" "http://127.0.0.1:5273/"
   verify_production_frontend "Strategy Studio frontend" "http://127.0.0.1:5274/"

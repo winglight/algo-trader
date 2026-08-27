@@ -46,6 +46,28 @@ def test_cloud_deploy_script_recreates_and_verifies_waffo_payment_adapter() -> N
     assert "credits_6000" in source
 
 
+def test_cloud_deploy_script_requires_strategy_studio_backend_health() -> None:
+    source = SCRIPT.read_text(encoding="utf-8")
+    deploy_block = source[source.index("deploy_cloud()") : source.index("main()")]
+    health_block = source[
+        source.index("verify_strategy_studio_service()") : source.index(
+            "verify_frontend_build_definitions()"
+        )
+    ]
+
+    assert 'docker exec cloud-strategy-studio-service python -c' in health_block
+    assert 'urlopen("http://127.0.0.1:8112/healthz", timeout=5)' in health_block
+    assert 'payload.get("workflowContractVersion")' in health_block
+    assert 'payload.get("workerRuntimeVersion")' in health_block
+    assert "docker logs --tail 100 cloud-strategy-studio-service" in health_block
+    assert deploy_block.index("verify_strategy_studio_service") < deploy_block.index(
+        "verify_waffo_payment_adapter"
+    )
+    assert deploy_block.index("verify_strategy_studio_service") < deploy_block.index(
+        "record_strategy_studio_sdk_image_revision"
+    )
+
+
 def test_cloud_deploy_script_migrates_service_envs_before_recreate() -> None:
     source = SCRIPT.read_text(encoding="utf-8")
     deploy_block = source[source.index("deploy_cloud()") : source.index("main()")]
