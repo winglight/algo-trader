@@ -135,7 +135,7 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
             supports_shorting=True,
             supports_replace=True,
             supports_partial_fills=True,
-            supports_scanner=False,
+            supports_screener=False,
             supports_options=False,
             supports_futures=True,
             default_asset_class="FUT",

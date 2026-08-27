@@ -111,7 +111,8 @@ def test_public_installer_uses_the_published_broker_runner_image() -> None:
     assert "docker run --rm --pull=never" in setup
     assert "validate_public_image_reference \"$broker_runner_image\" broker-runner-service" in setup
     assert "validate_public_image_reference \"$frontend_image\" frontend" in setup
-    assert "pull_application_images\n(cd \"$ROOT_DIR\" && docker compose -f docker-compose.yml up -d)" in setup
+    assert 'if [ "$UPDATE_MODE" = "1" ]; then' in setup
+    assert "docker compose -f docker-compose.yml up -d --force-recreate" in setup
 
 
 def test_public_installer_shows_non_password_credential_input() -> None:

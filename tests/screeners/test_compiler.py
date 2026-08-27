@@ -27,7 +27,6 @@ def _profile():
             "environment": "PAPER",
             "capabilities": {
                 "supports_screener": True,
-                "supports_scanner": True,
                 "native": {
                     "screener": {"provider": "ib"},
                     "scanner": {
@@ -322,7 +321,6 @@ def test_future_rest_adapter_compiles_interval_task_but_v1_start_is_blocked() ->
         "environment": "PAPER",
         "capabilities": {
             "supports_screener": True,
-            "supports_scanner": False,
             "native": {
                 "screener": {
                     "provider": "alpaca",

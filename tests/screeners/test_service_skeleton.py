@@ -253,7 +253,6 @@ def test_active_adapter_capability_endpoint_uses_unified_projection() -> None:
         "environment": "PAPER",
         "capabilities": {
             "supports_screener": True,
-            "supports_scanner": True,
             "native": {
                 "screener": {"provider": "ib"},
                 "scanner": {

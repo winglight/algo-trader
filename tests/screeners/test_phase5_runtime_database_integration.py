@@ -47,7 +47,6 @@ async def test_phase5_runtime_state_candidate_and_event_persistence() -> None:
                 "environment": "PAPER",
                 "capabilities": {
                     "supports_screener": True,
-                    "supports_scanner": True,
                     "native": {
                         "screener": {"provider": "ib"},
                         "scanner": {

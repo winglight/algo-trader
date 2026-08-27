@@ -81,14 +81,9 @@ def test_capabilities_default_fail_closed() -> None:
     assert boolean_values and not any(boolean_values)
 
 
-def test_screener_capabilities_fail_closed_independently_from_native_scanner() -> None:
-    native_only = BrokerCapabilities(
-        adapter_name="test",
-        environment="PAPER",
-        supports_scanner=True,
-    )
-    assert native_only.supports_scanner is True
-    assert native_only.supports_screener is False
+def test_screener_capability_fails_closed() -> None:
+    capabilities = BrokerCapabilities(adapter_name="test", environment="PAPER")
+    assert capabilities.supports_screener is False
 
 
 def test_screener_request_and_snapshot_are_strongly_validated() -> None:

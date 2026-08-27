@@ -48,7 +48,6 @@
       "supports_options": false,
       "supports_partial_fills": true,
       "supports_replace": false,
-      "supports_scanner": true,
       "supports_screener": true,
       "supports_shorting": true,
       "symbol_examples": {
@@ -128,7 +127,6 @@
       "supports_options": false,
       "supports_partial_fills": false,
       "supports_replace": false,
-      "supports_scanner": false,
       "supports_screener": false,
       "supports_shorting": true,
       "symbol_examples": {

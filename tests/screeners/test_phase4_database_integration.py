@@ -59,7 +59,6 @@ async def test_phase4_definition_catalog_and_preview_persistence() -> None:
                 "environment": "PAPER",
                 "capabilities": {
                     "supports_screener": True,
-                    "supports_scanner": True,
                     "native": {
                         "screener": {"provider": "ib"},
                         "scanner": {
