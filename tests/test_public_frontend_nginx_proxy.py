@@ -42,6 +42,8 @@ def test_public_frontend_build_aligns_auth_and_enables_selector() -> None:
 
     assert "ARG VITE_ALLOW_ANONYMOUS_ACCESS=false" in dockerfile
     assert "ENV VITE_ALLOW_ANONYMOUS_ACCESS=${VITE_ALLOW_ANONYMOUS_ACCESS}" in dockerfile
+    assert "ENV VITE_APP_VERSION=${APP_VERSION}" in dockerfile
+    assert '--build-arg "APP_VERSION=${TAG}"' in build_script
     assert '--build-arg "VITE_ALLOW_ANONYMOUS_ACCESS=false"' in build_script
     assert '--build-arg "VITE_BROKER_ADAPTER_SWITCH_UI_ENABLED=true"' in build_script
 
