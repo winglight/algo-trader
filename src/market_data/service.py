@@ -8479,6 +8479,7 @@ class MarketDataService:
                 for subscription_id, payload in self._latest_price.items()
             }
 
+        latest_price_restart_started = False
         for handle in handles:
             subscription_id = handle.config.subscription_id
             owners = owner_snapshot.get(subscription_id)
@@ -8552,6 +8553,12 @@ class MarketDataService:
                         stale = True
                 if stale:
                     if stream == "latest_price":
+                        if latest_price_restart_started or self._stream_restart_is_deferred(
+                            handle,
+                            stream,
+                        ):
+                            continue
+                        latest_price_restart_started = True
                         now_for_details = datetime.now(UTC)
                         effective_staleness_seconds = _latest_price_effective_staleness_seconds(
                             latest_price_payload,
@@ -8615,7 +8622,7 @@ class MarketDataService:
                         # A snapshot can temporarily refresh consumers, but it
                         # does not repair the stalled streaming transport.
                         await self._recover_stale_latest_price_from_snapshot(handle)
-                        await self._restart_stream(handle, stream, force=True)
+                        await self._restart_stream(handle, stream)
                         continue
                     escalated = await self._escalate_persistent_stale_stream(
                         handle,
@@ -10079,6 +10086,25 @@ class MarketDataService:
             LOGGER.exception(
                 "Failed to restart %s stream for %s", stream, subscription_id
             )
+
+    def _stream_restart_is_deferred(
+        self,
+        handle: _SubscriptionHandle,
+        stream: str,
+    ) -> bool:
+        subscription_id = handle.config.subscription_id
+        last_restart_at = self._stream_restart_marks.get(subscription_id, {}).get(stream)
+        if last_restart_at is None:
+            return False
+        attempts = self._stream_resubscribe_attempts.get(subscription_id, {})
+        attempt_number = attempts.get(stream, 0) + 1
+        cooldown_seconds = self._stream_resubscribe_cooldown_seconds(
+            handle,
+            stream,
+            attempt_number,
+        )
+        elapsed = max(0.0, (datetime.now(UTC) - last_restart_at).total_seconds())
+        return elapsed < cooldown_seconds
 
     def _stream_resubscribe_cooldown_seconds(
         self,

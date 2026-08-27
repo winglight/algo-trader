@@ -6532,6 +6532,11 @@ class StrategySpecService:
                     if isinstance(signal.get("referenceLevels"), Mapping)
                     else None
                 ),
+                "metadata": (
+                    dict(signal.get("metadata"))
+                    if isinstance(signal.get("metadata"), Mapping)
+                    else None
+                ),
                 "atr": risk_workflow_atr,
                 "contractIdentity": contract_identity,
             }
@@ -6827,6 +6832,11 @@ class StrategySpecService:
                         referenceLevels=(
                             dict(signal.get("referenceLevels"))
                             if isinstance(signal.get("referenceLevels"), Mapping)
+                            else None
+                        ),
+                        metadata=(
+                            dict(signal.get("metadata"))
+                            if isinstance(signal.get("metadata"), Mapping)
                             else None
                         ),
                         atr=risk_workflow_atr,

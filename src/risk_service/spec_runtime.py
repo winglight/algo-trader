@@ -538,6 +538,7 @@ def evaluate_order_v2(
     stop_price: float | None = None,
     risk_distance: float | None = None,
     reference_levels: Mapping[str, Any] | None = None,
+    metadata: Mapping[str, Any] | None = None,
     atr: float | None = None,
     account_equity: float | None = None,
     positions_by_symbol: Mapping[str, float] | None = None,
@@ -586,6 +587,7 @@ def evaluate_order_v2(
         stop_price=stop_price,
         risk_distance=risk_distance,
         reference_levels=reference_levels,
+        metadata=metadata,
         atr=atr,
         timestamp=timestamp,
     )
@@ -892,6 +894,7 @@ def _order_runtime_signal(
     stop_price: float | None,
     risk_distance: float | None,
     reference_levels: Mapping[str, Any] | None,
+    metadata: Mapping[str, Any] | None,
     atr: float | None,
     timestamp: str | datetime | None,
 ) -> dict[str, Any]:
@@ -917,6 +920,8 @@ def _order_runtime_signal(
         signal["riskDistance"] = float(risk_distance)
     if reference_levels:
         signal["referenceLevels"] = dict(reference_levels)
+    if metadata:
+        signal["metadata"] = dict(metadata)
     if atr is not None:
         signal["atr"] = float(atr)
     return signal

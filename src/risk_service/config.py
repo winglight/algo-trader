@@ -102,7 +102,7 @@ class RiskServiceSettings:
     spec_take_profit_order_min_interval_seconds: float = 15.0
     spec_take_profit_order_min_delta: float = 0.25
     alert_dedup_seconds: float = 180.0
-    price_ticker_stale_seconds: float | None = 60.0
+    price_ticker_stale_seconds: float | None = 5.0
     price_account_stale_seconds: float | None = 60.0
     position_snapshot_stale_seconds: float | None = 120.0
     position_snapshot_recovery_cooldown_seconds: float = 15.0

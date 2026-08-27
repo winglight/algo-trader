@@ -1,3 +1,5 @@
+import json
+
 import pytest
 import httpx
 
@@ -12,14 +14,16 @@ from src.server.risk import (
 @pytest.mark.asyncio
 async def test_risk_client_retries_order_evaluation_on_request_error() -> None:
     attempts = 0
+    received_payload = None
 
     async def _handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/healthz":
             return httpx.Response(200, json={"status": "ok"})
-        nonlocal attempts
+        nonlocal attempts, received_payload
         attempts += 1
         if attempts < 3:
             raise httpx.ConnectError("connect failed", request=request)
+        received_payload = json.loads(request.content)
         return httpx.Response(
             200,
             json={"permitted": True, "reason": None, "events": []},
@@ -32,12 +36,18 @@ async def test_risk_client_retries_order_evaluation_on_request_error() -> None:
         retry_backoff=0.0,
         retry_max_backoff=0.0,
     )
-    payload = OrderEvaluationRequest(symbol="MES", side="BUY", quantity=1.0)
+    payload = OrderEvaluationRequest(
+        symbol="MES",
+        side="BUY",
+        quantity=1.0,
+        metadata={"setupState": "ENTRY_READY"},
+    )
 
     result = await client.evaluate_order(payload)
 
     assert result.permitted is True
     assert attempts == 3
+    assert received_payload["metadata"] == {"setupState": "ENTRY_READY"}
     await client.aclose()
 
 

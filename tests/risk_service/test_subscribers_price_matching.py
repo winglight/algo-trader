@@ -90,8 +90,8 @@ def test_risk_monitor_default_freshness_matches_latest_price_cadence():
         contract_id=756733,
     )
 
-    assert settings.price_ticker_stale_seconds == 60.0
-    assert monitor._resolve_market_price(price) == 752.42
+    assert settings.price_ticker_stale_seconds == 5.0
+    assert monitor._resolve_market_price(price) is None
 
 
 @pytest.mark.asyncio

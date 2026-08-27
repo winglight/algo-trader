@@ -973,7 +973,53 @@ async def test_stream_watchdog_restarts_latest_price_only_streams(monkeypatch) -
 
     restart_stream.assert_awaited_once()
     assert restart_stream.await_args.args[1] == "latest_price"
-    assert restart_stream.await_args.kwargs["force"] is True
+    assert "force" not in restart_stream.await_args.kwargs
+
+
+@pytest.mark.asyncio
+async def test_stream_watchdog_staggers_stale_latest_price_restarts() -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(latest_price_max_delay_seconds=5.0)
+    )
+    service._ib_client = SimpleNamespace(
+        connection_state_snapshot=lambda: {"connected": True}
+    )
+    for symbol in ("MNQ", "MES"):
+        service._subscription_owners[symbol] = {
+            "risk-service": SimpleNamespace(
+                dom=0,
+                ticker=0,
+                latest_price=1,
+                bars=0,
+            )
+        }
+        service._subscriptions[symbol] = SimpleNamespace(
+            config=SimpleNamespace(
+                subscription_id=symbol,
+                symbol=symbol,
+                exchange="CME",
+                sec_type="FUT",
+                enable_dom=False,
+                enable_ticker=False,
+                enable_latest_price=True,
+                enable_bars=False,
+            ),
+            stream_started_at=lambda _stream: monotonic() - 30.0,
+        )
+    service._restart_stream = AsyncMock()
+    service._recover_stale_latest_price_from_snapshot = AsyncMock(return_value=False)
+    service._emit_system_notification = AsyncMock()
+    service._live_market_data_paused = Mock(return_value=(False, None))
+
+    await service._check_stream_activity(timeout_seconds=30.0)
+
+    service._restart_stream.assert_awaited_once_with(
+        service._subscriptions["MNQ"],
+        "latest_price",
+    )
+    service._recover_stale_latest_price_from_snapshot.assert_awaited_once_with(
+        service._subscriptions["MNQ"]
+    )
 
 
 def test_latest_price_watchdog_uses_source_aware_slo() -> None:
@@ -1066,7 +1112,6 @@ async def test_stream_watchdog_allows_normal_five_second_bar_jitter() -> None:
     restart_stream.assert_awaited_once_with(
         service._subscriptions["MNQ"],
         "latest_price",
-        force=True,
     )
 
 

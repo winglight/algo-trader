@@ -2706,6 +2706,11 @@ async def test_runtime_order_propagates_future_contract_identity() -> None:
                         "secType": "FUT",
                         "exchange": "CME",
                         "currency": "USD",
+                        "metadata": {
+                            "setupSequence": 88,
+                            "setupState": "ENTRY_READY",
+                            "transitionId": "fair_value_gap_ready",
+                        },
                     }
                 ]
             },
@@ -2738,6 +2743,13 @@ async def test_runtime_order_propagates_future_contract_identity() -> None:
     assert len(risk_client.requests) == 1
     assert risk_client.requests[0].local_symbol == "MNQU6"
     assert risk_client.requests[0].contract_id == 793356225
+    assert risk_client.requests[0].metadata == {
+        "setupSequence": 88,
+        "setupState": "ENTRY_READY",
+        "transitionId": "fair_value_gap_ready",
+    }
+    risk_event = next(event for event in repository.events if event["event_name"] == "risk.checked")
+    assert risk_event["payload"]["metadata"]["setupState"] == "ENTRY_READY"
     assert len(orders_client.intents) == 1
     intent = orders_client.intents[0]
     assert intent["localSymbol"] == "MNQU6"

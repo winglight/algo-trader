@@ -425,6 +425,7 @@ class OrderEvaluationPayload(BaseModel):
     stop_price: float | None = Field(default=None, alias="stopPrice")
     risk_distance: float | None = Field(default=None, alias="riskDistance")
     reference_levels: Mapping[str, Any] | None = Field(default=None, alias="referenceLevels")
+    metadata: Mapping[str, Any] | None = None
     atr: float | None = None
     local_symbol: str | None = Field(default=None, alias="localSymbol")
     contract_id: int | None = Field(default=None, alias="contractId")
