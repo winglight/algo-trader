@@ -4958,7 +4958,17 @@ class StrategySpecService:
                 configured_lookback = int(config.get("lookbackBars") or 720)
             except (TypeError, ValueError):
                 configured_lookback = 720
-            lookback_bars = max(configured_lookback, 50)
+            required_lookback = 0
+            with contextlib.suppress(AttributeError, TypeError, ValueError):
+                required_lookback = max(
+                    int(self._workflow_engine._required_lookback_for_node(workflow, node.node_id)),
+                    0,
+                )
+            lookback_bars = max(configured_lookback, required_lookback, 50)
+            if lookback_bars > 1000:
+                raise ValueError(
+                    f"Workflow source `{node.node_id}` requires {lookback_bars} bars, exceeding the runtime limit of 1000."
+                )
             interval = self._timeframe_interval_delta(timeframe)
             if interval is None:
                 continue
