@@ -1741,6 +1741,34 @@ async def test_build_workflow_runtime_inputs_skips_stale_cached_bars() -> None:
 
 
 @pytest.mark.asyncio
+async def test_build_workflow_runtime_inputs_rejects_compiler_history_above_runtime_limit() -> None:
+    service = StrategySpecService(  # type: ignore[arg-type]
+        repository=_FakeRepository(),
+        redis_manager=_FakeRedisManager({}),
+    )
+    service._workflow_engine = SimpleNamespace(  # type: ignore[assignment]
+        _required_lookback_for_node=lambda _workflow, node_id: 1001 if node_id == "mnq_5m_bars" else 0
+    )
+    workflow = SimpleNamespace(
+        execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
+        nodes=[
+            SimpleNamespace(
+                node_id="mnq_5m_bars",
+                type="source.market_bars",
+                config={"symbol": "MNQ", "timeframe": "5m", "lookbackBars": 300},
+            )
+        ],
+    )
+
+    with pytest.raises(ValueError, match="requires 1001 bars, exceeding the runtime limit of 1000"):
+        await service._build_workflow_runtime_inputs(
+            workflow=workflow,  # type: ignore[arg-type]
+            deployment={"deployment_id": 17},
+            end_at=datetime(2026, 7, 30, 15, 0, tzinfo=timezone.utc),
+        )
+
+
+@pytest.mark.asyncio
 async def test_build_workflow_runtime_inputs_keeps_last_closed_higher_timeframe_bar() -> None:
     now = datetime(2026, 7, 13, 0, 25, tzinfo=timezone.utc)
     cache_key = history_cache_bar_key("MNQ", "bar_1h")
