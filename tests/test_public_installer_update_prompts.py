@@ -120,15 +120,18 @@ def test_public_installer_shows_non_password_credential_input() -> None:
 
     assert 'prompt_masked_value "IBKR Paper username" "$CURRENT_IB_USER"' in setup
     assert 'prompt_masked_value "Alpaca Paper API key ID" "$CURRENT_ALPACA_KEY"' in setup
+    assert 'prompt_masked_value "OKX Demo API key" "$CURRENT_OKX_KEY"' in setup
     assert 'env_set_quoted "$MIDDLE_CANDIDATE" TWS_USERID "$IB_USER"' in setup
     assert 'env_set_quoted "$ROOT_CANDIDATE" BROKER_RUNNER_ALPACA_API_KEY_ID "$ALPACA_KEY"' in setup
     assert 'env_set "$ROOT_CANDIDATE" BROKER_RUNNER_PROFILE_REGISTRY_ENABLED true' in setup
-    assert "sim,ccxt_crypto" in setup
-    assert 'ccxt_crypto) echo "  ${index}) OKX Demo Spot (CCXT)"' in setup
+    assert "--enabled-adapters sim[,ibkr_paper][,alpaca_paper][,ccxt_crypto]" in setup
+    assert 'ccxt_crypto) echo "  ${index}) OKX Demo Spot + USDT Perpetual (CCXT)"' in setup
     assert 'BROKER_RUNNER_CCXT_CRYPTO_PUBLIC_DATA_ENABLED' not in setup
     assert 'env_set_quoted "$ROOT_CANDIDATE" BROKER_RUNNER_PROFILE_REGISTRY_ENABLED' not in setup
     assert 'resolve_secret "$CURRENT_IB_PASSWORD"' in setup
     assert 'resolve_secret "$CURRENT_ALPACA_SECRET"' in setup
+    assert 'resolve_secret "$CURRENT_OKX_SECRET"' in setup
+    assert 'resolve_secret "$CURRENT_OKX_PASSPHRASE"' in setup
 
 
 def test_installer_masks_existing_username_and_key_defaults_without_losing_values() -> None:
@@ -294,6 +297,12 @@ def test_public_runner_receives_okx_profile_settings_from_the_root_env() -> None
     assert "BROKER_RUNNER_CCXT_CRYPTO_EXCHANGE_ID:" in compose
     assert "BROKER_RUNNER_CCXT_CRYPTO_API_KEY:" in compose
     assert "BROKER_RUNNER_CCXT_CRYPTO_REQUEST_TIMEOUT_MS:" in compose
+    assert "BROKER_RUNNER_CCXT_CRYPTO_PERPETUAL_ALLOWED_SYMBOLS:" in compose
+    assert "BROKER_RUNNER_CCXT_CRYPTO_PERPETUAL_EXECUTION_TARGET_ID:" in compose
+    assert "BROKER_RUNNER_CCXT_CRYPTO_PERPETUAL_MARKET_DATA_TARGET_ID:" in compose
+    assert "BROKER_RUNNER_CCXT_CRYPTO_PERPETUAL_POSITION_MODE:" in compose
+    assert "BROKER_RUNNER_CCXT_CRYPTO_PERPETUAL_MARGIN_MODE:" in compose
+    assert "BROKER_RUNNER_CCXT_CRYPTO_PERPETUAL_FIXED_LEVERAGE:" in compose
     assert "BROKER_RUNNER_CCXT_CRYPTO_PUBLIC_DATA_ENABLED:" not in compose
     assert "BROKER_RUNNER_CCXT_CRYPTO_PRIVATE_READ_ENABLED:" not in compose
     assert "BROKER_RUNNER_CCXT_CRYPTO_TRADING_ENABLED:" not in compose
@@ -377,5 +386,5 @@ def test_public_infrastructure_images_have_an_explicit_third_party_allowlist() -
     assert image_lines == {
         "redis:7-alpine",
         "mariadb:11.4",
-        "ghcr.io/gnzsnz/ib-gateway:stable",
+        "${ATI_IB_GATEWAY_IMAGE:-ghcr.io/gnzsnz/ib-gateway:10.42.1a}",
     }
