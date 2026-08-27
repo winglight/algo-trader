@@ -418,6 +418,7 @@ async def evaluate_order(payload: OrderEvaluationPayload, request: Request) -> O
             stop_price=payload.stop_price,
             risk_distance=payload.risk_distance,
             reference_levels=payload.reference_levels,
+            metadata=payload.metadata,
             atr=payload.atr,
             account_equity=account_equity,
             positions_by_symbol=positions_by_symbol,

@@ -325,7 +325,7 @@ async def test_evaluate_order_v2_sizes_from_entry_stop_and_mnq_point_value() -> 
 
 
 @pytest.mark.asyncio
-async def test_evaluate_order_v2_sizes_from_smc_structure_reference() -> None:
+async def test_evaluate_order_v2_preserves_smc_metadata_and_structure_reference() -> None:
     risk_service = _RiskServiceV2Stub()
     request = SimpleNamespace(
         app=SimpleNamespace(
@@ -339,16 +339,43 @@ async def test_evaluate_order_v2_sizes_from_smc_structure_reference() -> None:
         symbol="MNQ",
         side=OrderSide.BUY,
         quantity=1.0,
-        entryPrice=29_382.75,
-        referenceLevels={"structureExtreme": 29_367.0},
+        entryPrice=29_535.25,
+        referenceLevels={"structureExtreme": 29_499.25},
+        metadata={
+            "setupSequence": 88,
+            "setupState": "ENTRY_READY",
+            "transitionId": "fair_value_gap_ready",
+        },
         workflowId="wf-3a49aa0608",
         strategyId="wf-3a49aa0608-v3",
-        specHash="28c85a338063280cd04d99f6e89a413448fbf8d0886aa0e1db841c22990bd177",
+        specHash="a06173cf73f0109e054c89b97ab916e6761c988aee9d67c243b1944a461db45a",
         riskManagementSpec={
             "schemaVersion": "risk.v2",
             "riskSpecId": "risk.smc",
             "enabled": True,
             "rules": {
+                "preEntry": [
+                    {
+                        "ruleId": "smc.structure.ready",
+                        "type": "feature_predicate_gate",
+                        "enabled": True,
+                        "params": {
+                            "path": "signal.metadata.setupState",
+                            "operator": "eq",
+                            "value": "ENTRY_READY",
+                        },
+                    },
+                    {
+                        "ruleId": "smc.stop.distance",
+                        "type": "reference_stop_distance_band",
+                        "enabled": True,
+                        "params": {
+                            "reference": "structureExtreme",
+                            "minPoints": 1,
+                            "maxPoints": 80,
+                        },
+                    },
+                ],
                 "order": [
                     {
                         "ruleId": "smc.risk.budget",
@@ -370,6 +397,52 @@ async def test_evaluate_order_v2_sizes_from_smc_structure_reference() -> None:
 
     assert response.permitted is True
     assert response.events == []
+
+
+@pytest.mark.asyncio
+async def test_evaluate_order_v2_blocks_smc_predicate_when_metadata_is_missing() -> None:
+    risk_service = _RiskServiceV2Stub()
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                risk_service=risk_service,
+                spec_runtime_registry=_SpecRuntimeRegistryStub(),
+            )
+        )
+    )
+    payload = OrderEvaluationPayload(
+        symbol="MNQ",
+        side=OrderSide.BUY,
+        quantity=1.0,
+        workflowId="wf-3a49aa0608",
+        strategyId="wf-3a49aa0608-v3",
+        specHash="hash-smc-missing-metadata",
+        riskManagementSpec={
+            "schemaVersion": "risk.v2",
+            "riskSpecId": "risk.smc.missing-metadata",
+            "enabled": True,
+            "rules": {
+                "preEntry": [
+                    {
+                        "ruleId": "smc.structure.ready",
+                        "type": "feature_predicate_gate",
+                        "enabled": True,
+                        "params": {
+                            "path": "signal.metadata.setupState",
+                            "operator": "eq",
+                            "value": "ENTRY_READY",
+                        },
+                    }
+                ]
+            },
+        },
+    )
+
+    response = await evaluate_order(payload, request)
+
+    assert response.permitted is False
+    assert response.reason == "feature predicate blocked entry"
+    assert response.events[0].metrics["left"] is None
 
 
 @pytest.mark.asyncio

@@ -4444,6 +4444,14 @@ class RiskService:
 
     def _collect_rule_subscription_targets(self) -> dict[tuple[str, str | None], set[str]]:
         targets: dict[tuple[str, str | None], set[str]] = {}
+        for configured_symbol, configured_timeframe in (
+            self.settings.market_data_rest_instruments or ()
+        ):
+            symbol = self._normalize_symbol(configured_symbol)
+            if not symbol or self.is_symbol_disabled(symbol):
+                continue
+            timeframe = self._normalize_timeframe(configured_timeframe)
+            targets.setdefault((symbol, timeframe), set()).add("configured")
         for rule in self.engine.list_rules():
             if not rule.enabled:
                 continue
@@ -4643,6 +4651,93 @@ class RiskService:
         status_timeframe = self._normalize_timeframe(str(raw_timeframe) if raw_timeframe is not None else None)
         return status_timeframe == timeframe
 
+    def _subscription_key_from_status(
+        self,
+        status: object,
+    ) -> tuple[str, str | None] | None:
+        symbol = self._normalize_symbol(getattr(status, "symbol", None))
+        if not symbol:
+            return None
+        raw_timeframe = getattr(status, "timeframe", None)
+        timeframe = self._normalize_timeframe(
+            str(raw_timeframe) if raw_timeframe is not None else None
+        )
+        return (symbol, timeframe)
+
+    async def _release_undesired_downstream_subscriptions(
+        self,
+        helper: MarketDataSubscriptionBootstrapper,
+        owner_id: str,
+        *,
+        statuses: Sequence[object],
+        desired_keys: set[tuple[str, str | None]],
+    ) -> set[tuple[str, str | None]]:
+        """Release Risk-owned streams that are no longer backed by a target.
+
+        The local cache is intentionally not authoritative here: after a Risk
+        service restart, Market Data can still retain an owner for a position
+        that has since become flat.
+        """
+
+        released: set[tuple[str, str | None]] = set()
+        for status in statuses:
+            if not self._subscription_status_has_owner(status, owner_id):
+                continue
+            key = self._subscription_key_from_status(status)
+            if key is None or key in desired_keys or key in released:
+                continue
+            symbol, timeframe = key
+            market_open, _next_open = self._market_data_subscription_open(symbol)
+            if not market_open:
+                # Closed-market cleanup owns this path and already applies a
+                # per-market-window dedupe guard.
+                continue
+            try:
+                result = await helper.release_subscription(
+                    owner_id,
+                    symbol,
+                    timeframe,
+                    source=owner_id,
+                    streams=frozenset(),
+                )
+            except Exception:
+                self.record_subscription_failure()
+                LOGGER.exception(
+                    "Failed to release stale Risk market data subscription for %s (%s)",
+                    symbol,
+                    timeframe,
+                    extra={
+                        "event": "risk.market_data.subscription_failure",
+                        "reason": "undesired_downstream_release_failed",
+                        "symbol": symbol,
+                        "timeframe": timeframe or "",
+                    },
+                )
+                continue
+            if result.success:
+                released.add(key)
+                self._active_rule_subscriptions.pop(key, None)
+                LOGGER.info(
+                    "Released Risk market data subscription without an active target | symbol=%s timeframe=%s",
+                    symbol,
+                    timeframe or "latest_price",
+                    extra={
+                        "event": "risk.market_data.subscription_released",
+                        "reason": "no_active_position_or_rule",
+                        "symbol": symbol,
+                        "timeframe": timeframe or "",
+                    },
+                )
+            else:
+                self.record_subscription_failure()
+                LOGGER.warning(
+                    "Failed to release stale Risk market data subscription for %s (%s): %s",
+                    symbol,
+                    timeframe,
+                    result.error,
+                )
+        return released
+
     def _downstream_subscription_has_owner(
         self,
         statuses: Sequence[object],
@@ -4807,11 +4902,17 @@ class RiskService:
                     },
                 )
             if downstream_statuses is not None:
-                await self._release_closed_downstream_subscriptions(
+                released_closed = await self._release_closed_downstream_subscriptions(
                     helper,
                     owner_id,
                     now=now,
                     statuses=downstream_statuses,
+                )
+                await self._release_undesired_downstream_subscriptions(
+                    helper,
+                    owner_id,
+                    statuses=downstream_statuses,
+                    desired_keys=set(open_desired) | released_closed,
                 )
         throttles_cache: dict[tuple[str, str | None], Mapping[str, float | None]] = {}
 
@@ -4917,6 +5018,11 @@ class RiskService:
                         # key amplified one health check into several control-
                         # plane requests without adding evidence.
                         continue
+                    # The downstream registry is authoritative across Risk
+                    # service restarts. Hydrate the local cache instead of
+                    # re-subscribing every open position at once.
+                    self._update_subscription_cache(key, rule_ids=rule_ids)
+                    continue
             source_token = None
             bar_duration = None
             if timeframe is not None:
