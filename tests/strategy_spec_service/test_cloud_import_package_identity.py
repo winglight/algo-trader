@@ -479,6 +479,107 @@ def test_runtime_workflow_reconstruction_preserves_spec_runtime_configuration() 
     assert bundle.manifest.simulation_spec["enabled"] is True
 
 
+def test_runtime_workflow_reconstruction_preserves_multi_input_aliases() -> None:
+    service = StrategySpecService()
+    spec = StrategySpecDocument.model_validate(
+        {
+            "metadata": {"workflowId": "workflow-aliases", "name": "Workflow Aliases"},
+            "exitEngineSpec": {
+                "schemaVersion": "ee.v2",
+                "mode": "strategy_first",
+                "strategyEESpec": {
+                    "runtime": {"timeframe": "5m"},
+                    "layers": {
+                        "risk": [
+                            {
+                                "ruleId": "hard-stop",
+                                "layer": "risk",
+                                "type": "hardStop",
+                                "params": {
+                                    "mode": "fixed_points",
+                                    "unit": "points",
+                                    "value": 4,
+                                },
+                            }
+                        ]
+                    },
+                },
+            },
+            "stageGraphSpec": {
+                "nodes": [
+                    {
+                        "nodeId": "entry-features",
+                        "type": "feature.indicator_pack",
+                        "title": "Entry Features",
+                        "outputObjectType": "feature_set",
+                    },
+                    {
+                        "nodeId": "regime-features",
+                        "type": "feature.market_regime_classifier",
+                        "title": "Regime Features",
+                        "outputObjectType": "feature_set",
+                    },
+                    {
+                        "nodeId": "decision",
+                        "type": "decision.signal_rule_engine",
+                        "title": "Decision",
+                        "outputObjectType": "decision_result",
+                        "config": {
+                            "version": "signal_rule_engine.dsl.v3",
+                            "anchorInput": "entry",
+                            "featureSets": [
+                                {"inputAlias": "entry", "entryRules": []},
+                                {"inputAlias": "regime", "entryRules": []},
+                            ],
+                        },
+                    },
+                ],
+                "edges": [
+                    {
+                        "fromNodeId": "entry-features",
+                        "toNodeId": "decision",
+                        "toInputKey": "features",
+                        "toInputAlias": "entry",
+                        "fromPath": "$",
+                    },
+                    {
+                        "fromNodeId": "regime-features",
+                        "toNodeId": "decision",
+                        "toInputKey": "features",
+                        "toInputAlias": "regime",
+                        "fromPath": "$",
+                    },
+                ],
+                "outputNodeId": "decision",
+            },
+        }
+    )
+    bundle = service._build_bundle_from_spec(
+        StrategySpecCreateFromSpecRequest(
+            packageKey="workflow-aliases",
+            versionLabel="v1",
+            name="Workflow Aliases",
+            normalizedSpec=spec,
+        )
+    )
+
+    workflow = service._build_workflow_definition(bundle, {"symbol_override": "MNQ"})
+
+    assert [edge.to_input_alias for edge in workflow.edges] == ["entry", "regime"]
+
+    graph = bundle.normalized_spec.stage_graph_spec
+    invalid_graph = graph.model_copy(
+        update={"edges": [edge.model_copy(update={"to_input_alias": None}) for edge in graph.edges]}
+    )
+    invalid_spec = bundle.normalized_spec.model_copy(update={"stage_graph_spec": invalid_graph})
+    invalid_bundle = bundle.model_copy(update={"normalized_spec": invalid_spec})
+    with pytest.raises(ValueError, match="workflow_input_alias_required"):
+        service._validate_deployment_workflow(
+            invalid_bundle,
+            {"symbol_override": "MNQ", "runtime_override": {}},
+        )
+
+
 def test_strategy_spec_accepts_null_strategy_ee_template_id() -> None:
     spec = StrategySpecDocument.model_validate(
         {

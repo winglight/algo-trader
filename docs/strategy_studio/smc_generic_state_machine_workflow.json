@@ -134,7 +134,7 @@
           {"id": "liquidity_sweep", "from": ["IDLE"], "to": "SWEPT", "priority": 100, "when": "swingLow != None and low == swingLow and close > low", "set": {"structureExtreme": "low", "reclaimLevel": "priorLow"}, "storeOps": [{"store": "liquidityLevels", "op": "insert", "value": "low"}]},
           {"id": "reclaim", "from": ["SWEPT"], "to": "RECLAIMED", "priority": 100, "when": "reclaimLevel != None and close > reclaimLevel", "set": {}},
           {"id": "market_structure_shift", "from": ["RECLAIMED"], "to": "MSS_CONFIRMED", "priority": 100, "when": "priorHigh != None and close > priorHigh", "set": {"entryLevel": "priorHigh"}},
-          {"id": "fair_value_gap_ready", "from": ["MSS_CONFIRMED"], "to": "ENTRY_READY", "priority": 100, "when": "priorHigh != None and priorLow != None and close > priorHigh and low > priorLow", "set": {"entryLevel": "priorHigh"}},
+          {"id": "fair_value_gap_ready", "from": ["MSS_CONFIRMED"], "to": "ENTRY_READY", "priority": 100, "when": "priorHigh != None and priorLow != None and structureExtreme != None and priorHigh > structureExtreme and close > priorHigh and low > priorLow", "set": {"entryLevel": "priorHigh"}},
           {"id": "setup_timeout", "from": ["SWEPT", "RECLAIMED", "MSS_CONFIRMED"], "to": "IDLE", "priority": 20, "when": "machine.longSetup.stateAgeBars >= parameters.maxSetupAgeBars", "set": {"structureExtreme": "None", "reclaimLevel": "None", "entryLevel": "None"}},
           {"id": "emit_once_reset", "from": ["ENTRY_READY"], "to": "IDLE", "priority": 100, "when": "True", "set": {"structureExtreme": "None", "reclaimLevel": "None", "entryLevel": "None"}}
         ]
