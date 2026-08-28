@@ -5379,6 +5379,7 @@ class StrategySpecService:
                     fromNodeId=edge.from_node_id,
                     toNodeId=edge.to_node_id,
                     toInputKey=edge.to_input_key,
+                    toInputAlias=edge.to_input_alias,
                     fromPath=edge.from_path,
                 )
                 for edge in normalized_spec.stage_graph_spec.edges
@@ -5386,6 +5387,43 @@ class StrategySpecService:
             outputNodeId=normalized_spec.stage_graph_spec.output_node_id,
             metadata={"specHash": normalized_spec.spec_hash or bundle.release_metadata.spec_hash},
         )
+
+    def _validate_deployment_workflow(
+        self,
+        bundle: StrategyPackageBundle,
+        deployment: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        effective_spec = (
+            self._effective_spec_for_deployment(bundle, deployment)
+            if self._has_strategy_spec_document(bundle)
+            else None
+        )
+        effective_bundle = (
+            bundle.model_copy(update={"normalized_spec": effective_spec})
+            if effective_spec is not None and hasattr(bundle, "model_copy")
+            else bundle
+        )
+        workflow = self._build_workflow_definition(effective_bundle, dict(deployment))
+        issues = StrategyStudioWorkflowEngine().validate(workflow)
+        errors = [issue for issue in issues if issue.severity == "error"]
+        if errors:
+            details = "; ".join(
+                " ".join(
+                    part
+                    for part in (
+                        f"[{issue.code}]" if issue.code else "",
+                        f"{issue.path}:" if issue.path else "",
+                        issue.message,
+                    )
+                    if part
+                )
+                for issue in errors
+            )
+            raise ValueError(f"deployment_workflow_invalid: {details}")
+        return {
+            "ok": True,
+            "issues": [issue.model_dump(by_alias=True, mode="json") for issue in issues],
+        }
 
     @staticmethod
     def _runtime_trigger_payload(trigger: Mapping[str, Any] | None) -> dict[str, Any] | None:
@@ -8126,6 +8164,13 @@ class StrategySpecService:
                 raise ValueError("one_shot_live_environment_blocked")
         bundle = await self._get_version_bundle_or_raise(request.version_id)
         runtime_override = self._normalize_runtime_override(request.runtime_override)
+        workflow_validation = self._validate_deployment_workflow(
+            bundle,
+            {
+                "symbol_override": request.symbol_override,
+                "runtime_override": runtime_override,
+            },
+        )
         run_id = f"spec-deployment-{uuid.uuid4().hex[:12]}"
         subscription_bindings = (
             []
@@ -8161,7 +8206,7 @@ class StrategySpecService:
                 "compatible": True,
             },
             deployment_validation={
-                "ok": True,
+                **workflow_validation,
                 "symbolOverride": request.symbol_override,
                 "runtimeOverride": runtime_override,
                 "subscriptionBindings": subscription_bindings,
@@ -8535,6 +8580,14 @@ class StrategySpecService:
             runtime_override = dict(runtime_override)
             runtime_override.pop("riskEeOverlay", None)
         bundle = await self._get_version_bundle_or_raise(version_id)
+        workflow_validation = self._validate_deployment_workflow(
+            bundle,
+            {
+                **dict(current),
+                "symbol_override": symbol_override,
+                "runtime_override": runtime_override,
+            },
+        )
         subscription_bindings = self._build_subscription_bindings(
             bundle,
             current,
@@ -8566,7 +8619,7 @@ class StrategySpecService:
                 "compatible": True,
             },
             deployment_validation={
-                "ok": True,
+                **workflow_validation,
                 "versionId": version_id,
                 "symbolOverride": symbol_override,
                 "runtimeOverride": runtime_override,
