@@ -4301,7 +4301,7 @@ async def test_runtime_loop_fails_closed_when_market_bar_cache_has_no_closed_bar
 
     service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
     service._get_version_bundle_or_raise = _get_bundle  # type: ignore[method-assign]
-    service._queue_market_data_subscription_recovery = lambda deployment_id: queued_recoveries.append(deployment_id) or True  # type: ignore[method-assign]
+    service._queue_market_data_subscription_recovery = lambda deployment_id, **_kwargs: queued_recoveries.append(deployment_id) or True  # type: ignore[method-assign]
     StrategyStudioWorkflowEngine.run = _workflow_run  # type: ignore[method-assign]
     service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
         workflow_id="wf-1",
@@ -5143,7 +5143,7 @@ async def test_runtime_log_groups_skips_history_probe_when_live_push_is_present(
         market_data_client=market_data_client,
     )
     queued_recoveries: list[int] = []
-    service._queue_market_data_subscription_recovery = lambda deployment_id: queued_recoveries.append(deployment_id) or True  # type: ignore[method-assign]
+    service._queue_market_data_subscription_recovery = lambda deployment_id, **_kwargs: queued_recoveries.append(deployment_id) or True  # type: ignore[method-assign]
 
     response = await service.get_runtime_log_groups(34, limit=4)
 
@@ -5267,7 +5267,7 @@ async def test_runtime_log_groups_preserves_all_live_subscription_rows_when_hist
         repository=repository,
         market_data_client=market_data_client,
     )
-    service._queue_market_data_subscription_recovery = lambda _deployment: False  # type: ignore[method-assign]
+    service._queue_market_data_subscription_recovery = lambda _deployment, **_kwargs: False  # type: ignore[method-assign]
 
     response = await service.get_runtime_log_groups(48, limit=4, load_history_snapshots=False)
 
@@ -5356,7 +5356,7 @@ async def test_runtime_log_groups_uses_cached_history_when_live_push_is_missing(
         ),  # type: ignore[arg-type]
     )
     queued_recoveries: list[int] = []
-    service._queue_market_data_subscription_recovery = lambda deployment_id: queued_recoveries.append(deployment_id) or True  # type: ignore[method-assign]
+    service._queue_market_data_subscription_recovery = lambda deployment_id, **_kwargs: queued_recoveries.append(deployment_id) or True  # type: ignore[method-assign]
 
     response = await service.get_runtime_log_groups(35, limit=4)
 
@@ -5406,7 +5406,7 @@ async def test_runtime_log_groups_recovers_when_subscription_snapshot_times_out(
     )
     queued_recoveries: list[int] = []
 
-    def _queue_recovery(current: dict) -> bool:
+    def _queue_recovery(current: dict, **_kwargs) -> bool:
         queued_recoveries.append(int(current["deployment_id"]))
         return True
 
@@ -5481,7 +5481,7 @@ async def test_runtime_log_groups_treats_downstream_bar_snapshot_as_active(_open
     )
     queued_recoveries: list[int] = []
 
-    def _queue_recovery(current: dict) -> bool:
+    def _queue_recovery(current: dict, **_kwargs) -> bool:
         queued_recoveries.append(int(current["deployment_id"]))
         return True
 
@@ -5539,7 +5539,7 @@ async def test_runtime_log_groups_suppresses_missing_when_binding_was_recently_p
     )
     queued_recoveries: list[int] = []
 
-    def _queue_recovery(current: dict) -> bool:
+    def _queue_recovery(current: dict, **_kwargs) -> bool:
         queued_recoveries.append(int(current["deployment_id"]))
         return True
 
