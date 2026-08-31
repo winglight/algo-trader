@@ -253,7 +253,13 @@ def test_missing_subscription_trigger_honors_cooldown_without_forcing_existing()
     }
     calls: list[tuple[bool, bool]] = []
 
-    def _queue(_deployment: dict, *, bypass_cooldown: bool = False, force_existing: bool = True):
+    def _queue(
+        _deployment: dict,
+        *,
+        bypass_cooldown: bool = False,
+        force_existing: bool = True,
+        **_kwargs,
+    ):
         calls.append((bypass_cooldown, force_existing))
         return "queued"
 
@@ -964,7 +970,13 @@ def test_empty_push_with_expired_daily_history_forces_restart_and_bypasses_coold
 
     assert result == "queued"
     assert recoverable == deployment["subscription_bindings"]
-    assert queued == [{"bypass_cooldown": True, "force_existing": True}]
+    assert queued == [
+        {
+            "bypass_cooldown": True,
+            "force_existing": True,
+            "subscription_ids": ["MNQ|bar_1d"],
+        }
+    ]
 
 
 def test_open_newer_hour_bar_does_not_make_processed_subscription_stale(
@@ -1358,7 +1370,7 @@ async def test_background_subscription_sync_wakes_unprocessed_live_push(
     async def _sync_history_cache_targets(_current: dict):
         calls.append(("sync_history", int(_current["deployment_id"])))
 
-    def _queue_market_data_subscription_recovery(_current: dict):
+    def _queue_market_data_subscription_recovery(_current: dict, **_kwargs):
         calls.append(("queue_recovery", int(_current["deployment_id"])))
         return "queued"
 
@@ -1707,6 +1719,9 @@ async def test_missing_subscription_recovery_does_not_restart_existing_stale_str
     service._load_cached_history_snapshots = (  # type: ignore[method-assign]
         lambda *_args, **_kwargs: asyncio.sleep(0, result={})
     )
+    service._wait_and_wake_deployment_runtime_for_pending_cached_bars = (  # type: ignore[method-assign]
+        lambda *_args, **_kwargs: asyncio.sleep(0, result=False)
+    )
     service._subscription_recovery_force_existing[8] = False
 
     await service._recover_missing_market_data_subscriptions(8)
@@ -1717,3 +1732,82 @@ async def test_missing_subscription_recovery_does_not_restart_existing_stale_str
     recovery = repository.runtime_state["subscriptionRecovery"]
     assert recovery["status"] == "in_progress"
     assert recovery["reason"] == "missing_subscription_attach_requested_waiting_for_data"
+
+
+@pytest.mark.asyncio
+async def test_forced_recovery_without_snapshots_only_restarts_requested_timeframe() -> None:
+    deployment = {
+        "deployment_id": 8,
+        "package_id": 7,
+        "version_id": 14,
+        "run_id": "spec-deployment-test",
+        "status": "running",
+        "runtime_state": {},
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+            },
+            {
+                "subscriptionId": "MNQ|bar_1d",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "1d",
+            },
+        ],
+    }
+    client = _RecoveryMarketDataClient()
+    repository = _RecoveryRepository()
+    service = StrategySpecService(
+        repository=repository,  # type: ignore[arg-type]
+        market_data_client=client,  # type: ignore[arg-type]
+    )
+    service._get_version_bundle_or_raise = (  # type: ignore[method-assign]
+        lambda _version_id: asyncio.sleep(0, result={})
+    )
+    service._load_market_data_subscription_snapshots_for_bindings = (  # type: ignore[method-assign]
+        lambda *_args, **_kwargs: asyncio.sleep(0, result=None)
+    )
+
+    await service._ensure_market_data_subscriptions(
+        deployment,
+        raise_on_failure=True,
+        collect_history_snapshot=False,
+        force=True,
+        target_subscription_ids=["MNQ|bar_1d"],
+    )
+
+    assert [request.subscription_id for request in client.requests] == ["MNQ|bar_1d"]
+
+
+@pytest.mark.asyncio
+async def test_history_warm_recheck_wakes_when_cached_bar_arrives(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repository = _RecoveryRepository()
+    deployment = {
+        "deployment_id": 8,
+        "version_id": 14,
+        "status": "running",
+    }
+    repository.deployments = [deployment]
+    service = StrategySpecService(repository=repository)  # type: ignore[arg-type]
+    attempts: list[int] = []
+
+    async def _wake(_deployment, **_kwargs):
+        attempts.append(1)
+        return len(attempts) >= 3
+
+    service._wake_deployment_runtime_for_pending_cached_bars = _wake  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        "src.strategy_spec_service.service._MARKET_DATA_HISTORY_WARM_WAKE_POLL_SECONDS",
+        0.0,
+    )
+
+    assert await service._wait_and_wake_deployment_runtime_for_pending_cached_bars(
+        deployment,
+        subscription_ids=["MNQ|bar_5m"],
+    )
+    assert len(attempts) == 3

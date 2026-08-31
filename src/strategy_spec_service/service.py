@@ -165,6 +165,8 @@ _RUNTIME_LOG_GROUP_FETCH_LIMIT = 50
 _RUNTIME_UPDATE_CHANNEL = "strategy_spec.runtime"
 _NOTIFICATIONS_CHANNEL = "notifications"
 _MARKET_DATA_HISTORY_CACHE_TIMEOUT_SECONDS = 2.0
+_MARKET_DATA_HISTORY_WARM_WAKE_TIMEOUT_SECONDS = 10.0
+_MARKET_DATA_HISTORY_WARM_WAKE_POLL_SECONDS = 0.5
 _RUNTIME_CONTRACT_IDENTITY_TTL_SECONDS = 2 * 60 * 60.0
 _WORKFLOW_NODE_HISTORY_CACHE_TIMEOUT_SECONDS = 8.0
 _MARKET_DATA_SUBSCRIPTION_SNAPSHOT_TIMEOUT_SECONDS = 3.0
@@ -288,6 +290,7 @@ class StrategySpecService:
         self._subscription_recovery_tasks: dict[int, asyncio.Task[None]] = {}
         self._subscription_recovery_queued_at: dict[int, datetime] = {}
         self._subscription_recovery_force_existing: dict[int, bool] = {}
+        self._subscription_recovery_subscription_ids: dict[int, set[str]] = {}
         self._subscription_recovery_states: dict[int, dict[str, Any]] = {}
         self._runtime_update_publish_signatures: dict[int, str] = {}
         self._package_list_cache: StrategySpecPackageListResponse | None = None
@@ -2247,13 +2250,15 @@ class StrategySpecService:
     async def _wake_deployment_runtime_for_pending_cached_bars(
         self,
         deployment: Mapping[str, Any],
-    ) -> None:
+        *,
+        subscription_ids: Iterable[str] | None = None,
+    ) -> bool:
         deployment_id = int(deployment.get("deployment_id") or 0)
         version_id = self._coerce_int(deployment.get("version_id"))
         if deployment_id <= 0 or version_id is None:
-            return
+            return False
         if str(deployment.get("status") or "").strip().lower() != "running":
-            return
+            return False
         try:
             bundle = await self._get_version_bundle_or_raise(version_id)
             pending = await self._resolve_pending_bar_triggers(
@@ -2265,9 +2270,22 @@ class StrategySpecService:
                 "Failed to inspect pending cached bars after subscription recovery for deployment %s",
                 deployment_id,
             )
-            return
+            return False
         if not pending:
-            return
+            return False
+        target_ids = {
+            str(subscription_id).strip()
+            for subscription_id in (subscription_ids or [])
+            if str(subscription_id).strip()
+        }
+        if target_ids:
+            pending = [
+                item
+                for item in pending
+                if str(item.get("subscriptionId") or "").strip() in target_ids
+            ]
+        if not pending:
+            return False
         await self._ensure_runtime_task(deployment_id)
         self._wake_deployment_runtime(deployment_id)
         LOGGER.info(
@@ -2282,6 +2300,38 @@ class StrategySpecService:
                 ],
             },
         )
+        return True
+
+    async def _wait_and_wake_deployment_runtime_for_pending_cached_bars(
+        self,
+        deployment: Mapping[str, Any],
+        *,
+        subscription_ids: Iterable[str],
+    ) -> bool:
+        target_ids = {
+            str(subscription_id).strip()
+            for subscription_id in subscription_ids
+            if str(subscription_id).strip()
+        }
+        deadline = (
+            asyncio.get_running_loop().time()
+            + _MARKET_DATA_HISTORY_WARM_WAKE_TIMEOUT_SECONDS
+        )
+        while True:
+            latest = (
+                await self.repository.get_deployment(
+                    int(deployment.get("deployment_id") or 0)
+                )
+                or deployment
+            )
+            if await self._wake_deployment_runtime_for_pending_cached_bars(
+                latest,
+                subscription_ids=target_ids,
+            ):
+                return True
+            if asyncio.get_running_loop().time() >= deadline:
+                return False
+            await asyncio.sleep(_MARKET_DATA_HISTORY_WARM_WAKE_POLL_SECONDS)
 
     def _bar_trigger_already_processed(
         self,
@@ -4712,6 +4762,7 @@ class StrategySpecService:
         collect_history_snapshot: bool = True,
         force: bool = False,
         wait_for_history_warm: bool = False,
+        target_subscription_ids: Iterable[str] | None = None,
     ) -> dict[str, Any]:
         bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
         deployment_id = int(deployment.get("deployment_id") or 0)
@@ -4719,6 +4770,20 @@ class StrategySpecService:
         had_subscription_bindings = bool(subscription_bindings)
         if not subscription_bindings:
             subscription_bindings = self._build_subscription_bindings(bundle, deployment)
+        target_ids = {
+            str(subscription_id).strip()
+            for subscription_id in (target_subscription_ids or [])
+            if str(subscription_id).strip()
+        }
+        target_bindings = [
+            binding
+            for binding in subscription_bindings
+            if not target_ids
+            or bool(
+                target_ids
+                & set(self._candidate_market_data_subscription_ids(binding))
+            )
+        ]
         runtime_state = dict(deployment.get("runtime_state") or {})
         last_ensured_at = self._parse_datetime(runtime_state.get("subscriptionsEnsuredAt"))
         if (
@@ -4743,7 +4808,7 @@ class StrategySpecService:
                 return await self._start_market_data_subscriptions(
                     deployment=deployment,
                     subscription_bindings=subscription_bindings,
-                    bindings_to_start=subscription_bindings,
+                    bindings_to_start=target_bindings,
                     raise_on_failure=raise_on_failure,
                     collect_history_snapshot=collect_history_snapshot,
                     force_restart=True,
@@ -4778,14 +4843,14 @@ class StrategySpecService:
         bindings_to_start = (
             self._recoverable_market_data_subscription_bindings(
                 deployment,
-                subscription_bindings=subscription_bindings,
+                subscription_bindings=target_bindings,
                 snapshots=snapshots,
                 history_snapshots=history_snapshots,
             )
             if force
             else self._missing_market_data_subscription_bindings(
                 deployment,
-                subscription_bindings=subscription_bindings,
+                subscription_bindings=target_bindings,
                 snapshots=snapshots,
             )
         )
@@ -6352,7 +6417,14 @@ class StrategySpecService:
             trigger_timeframe=trigger_timeframe or None,
         )
         if input_issues:
-            self._queue_market_data_subscription_recovery(deployment)
+            self._queue_market_data_subscription_recovery(
+                deployment,
+                subscription_ids=[
+                    str(issue.get("subscriptionId") or "").strip()
+                    for issue in input_issues
+                    if str(issue.get("subscriptionId") or "").strip()
+                ],
+            )
             await self.repository.record_event(
                 package_id=int(deployment["package_id"]),
                 version_id=int(deployment["version_id"]),
@@ -11192,6 +11264,18 @@ class StrategySpecService:
             deployment,
             bypass_cooldown=False,
             force_existing=False,
+            subscription_ids=[
+                subscription_id
+                for binding in self._missing_market_data_subscription_bindings(
+                    deployment,
+                    subscription_bindings=[dict(binding) for binding in bindings],
+                    snapshots=snapshots,
+                )
+                for subscription_id in [
+                    self._canonical_market_data_subscription_id(binding)
+                ]
+                if subscription_id
+            ],
         )
 
     def _trigger_missing_historical_bars_recovery(
@@ -11242,6 +11326,7 @@ class StrategySpecService:
                     deployment,
                     bypass_cooldown=True,
                     force_existing=True,
+                    subscription_ids=[subscription_id],
                 )
             if not self._bar_binding_update_due(
                 binding,
@@ -11260,7 +11345,10 @@ class StrategySpecService:
                 )
             ):
                 continue
-            return self._queue_market_data_subscription_recovery(deployment)
+            return self._queue_market_data_subscription_recovery(
+                deployment,
+                subscription_ids=[subscription_id],
+            )
         return _SUBSCRIPTION_RECOVERY_NONE
 
     def _queue_market_data_subscription_recovery(
@@ -11269,6 +11357,7 @@ class StrategySpecService:
         *,
         bypass_cooldown: bool = False,
         force_existing: bool = True,
+        subscription_ids: Iterable[str] | None = None,
     ) -> str:
         runtime_state = deployment.get("runtime_state")
         if isinstance(runtime_state, Mapping):
@@ -11284,20 +11373,54 @@ class StrategySpecService:
         deployment_id = int(deployment.get("deployment_id") or 0)
         if deployment_id <= 0:
             return _SUBSCRIPTION_RECOVERY_NONE
-        subscription_ids: list[str] = []
+        all_subscription_ids: list[str] = []
         for binding in list(deployment.get("subscription_bindings") or []):
             if isinstance(binding, Mapping):
                 subscription_id = self._canonical_market_data_subscription_id(binding)
-                if subscription_id and subscription_id not in subscription_ids:
-                    subscription_ids.append(subscription_id)
+                if subscription_id and subscription_id not in all_subscription_ids:
+                    all_subscription_ids.append(subscription_id)
+        requested_subscription_ids = {
+            str(subscription_id).strip()
+            for subscription_id in (subscription_ids or [])
+            if str(subscription_id).strip()
+        }
+        effective_subscription_ids = []
+        for binding in list(deployment.get("subscription_bindings") or []):
+            if not isinstance(binding, Mapping):
+                continue
+            canonical_id = self._canonical_market_data_subscription_id(binding)
+            if not canonical_id:
+                continue
+            if requested_subscription_ids and not (
+                requested_subscription_ids
+                & set(self._candidate_market_data_subscription_ids(binding))
+            ):
+                continue
+            if canonical_id not in effective_subscription_ids:
+                effective_subscription_ids.append(canonical_id)
+        if requested_subscription_ids and all_subscription_ids and not effective_subscription_ids:
+            LOGGER.warning(
+                "Skipping Strategy Spec subscription recovery because requested subscriptions do not match deployment bindings",
+                extra={
+                    "deployment_id": deployment_id,
+                    "requested_subscription_ids": sorted(requested_subscription_ids),
+                },
+            )
+            return _SUBSCRIPTION_RECOVERY_NONE
         existing = self._subscription_recovery_tasks.get(deployment_id)
         if existing is not None and not existing.done():
             if force_existing:
                 self._subscription_recovery_force_existing[deployment_id] = True
+            self._subscription_recovery_subscription_ids.setdefault(
+                deployment_id,
+                set(),
+            ).update(effective_subscription_ids)
             state = self._subscription_recovery_payload(
                 status=_SUBSCRIPTION_RECOVERY_IN_PROGRESS,
                 reason="recovery_task_already_running",
-                subscription_ids=subscription_ids,
+                subscription_ids=sorted(
+                    self._subscription_recovery_subscription_ids[deployment_id]
+                ),
             )
             self._set_subscription_recovery_state_memory(deployment_id, state)
             return _SUBSCRIPTION_RECOVERY_IN_PROGRESS
@@ -11313,7 +11436,7 @@ class StrategySpecService:
                 state = self._subscription_recovery_payload(
                     status=_SUBSCRIPTION_RECOVERY_SKIPPED_BY_COOLDOWN,
                     reason="recovery_cooldown_active",
-                    subscription_ids=subscription_ids,
+                    subscription_ids=effective_subscription_ids,
                     cooldown_seconds=cooldown_seconds,
                     next_allowed_at=next_allowed_at,
                 )
@@ -11321,10 +11444,13 @@ class StrategySpecService:
                 return _SUBSCRIPTION_RECOVERY_SKIPPED_BY_COOLDOWN
         self._subscription_recovery_queued_at[deployment_id] = now
         self._subscription_recovery_force_existing[deployment_id] = bool(force_existing)
+        self._subscription_recovery_subscription_ids[deployment_id] = set(
+            effective_subscription_ids
+        )
         state = self._subscription_recovery_payload(
             status=_SUBSCRIPTION_RECOVERY_QUEUED,
             reason="missing_or_stale_subscription",
-            subscription_ids=subscription_ids,
+            subscription_ids=effective_subscription_ids,
             cooldown_seconds=cooldown_seconds,
         )
         self._set_subscription_recovery_state_memory(deployment_id, state)
@@ -11405,12 +11531,26 @@ class StrategySpecService:
                 deployment_id,
                 True,
             )
+            requested_subscription_ids = self._subscription_recovery_subscription_ids.pop(
+                deployment_id,
+                set(),
+            )
             deployment = await self.repository.get_deployment(deployment_id)
             if deployment is None:
                 return
             if str(deployment.get("status") or "").strip().lower() != "running":
                 return
-            subscription_bindings = list(deployment.get("subscription_bindings") or [])
+            all_subscription_bindings = list(deployment.get("subscription_bindings") or [])
+            subscription_bindings = [
+                binding
+                for binding in all_subscription_bindings
+                if isinstance(binding, Mapping)
+                and (
+                    not requested_subscription_ids
+                    or self._canonical_market_data_subscription_id(binding)
+                    in requested_subscription_ids
+                )
+            ]
             subscription_ids = [
                 subscription_id
                 for binding in subscription_bindings
@@ -11442,6 +11582,7 @@ class StrategySpecService:
                     collect_history_snapshot=True,
                     force=True,
                     wait_for_history_warm=True,
+                    target_subscription_ids=subscription_ids,
                 )
                 latest = await self.repository.get_deployment(deployment_id) or deployment
                 await self._persist_subscription_recovery_state(
@@ -11452,21 +11593,30 @@ class StrategySpecService:
                         subscription_ids=subscription_ids,
                     ),
                 )
-                await self._wake_deployment_runtime_for_pending_cached_bars(latest)
+                await self._wait_and_wake_deployment_runtime_for_pending_cached_bars(
+                    latest,
+                    subscription_ids=subscription_ids,
+                )
                 return
             history_snapshots = await self._load_cached_history_snapshots(
                 deployment,
                 snapshots=snapshots,
             )
+            targeted_deployment = {
+                **deployment,
+                "subscription_bindings": subscription_bindings,
+            }
             if self._deployment_market_data_subscriptions_current(
-                deployment,
+                targeted_deployment,
                 snapshots=snapshots,
                 history_snapshots=history_snapshots,
             ):
                 deployment = await self._mark_market_data_subscriptions_ensured(
                     deployment,
                     subscription_bindings=[
-                        dict(item) for item in subscription_bindings if isinstance(item, Mapping)
+                        dict(item)
+                        for item in all_subscription_bindings
+                        if isinstance(item, Mapping)
                     ],
                 )
                 await self._persist_subscription_recovery_state(
@@ -11484,6 +11634,8 @@ class StrategySpecService:
                 raise_on_failure=True,
                 collect_history_snapshot=False,
                 force=force_existing,
+                wait_for_history_warm=True,
+                target_subscription_ids=subscription_ids,
             )
             await self._persist_subscription_recovery_state(
                 deployment,
@@ -11497,7 +11649,10 @@ class StrategySpecService:
                     subscription_ids=subscription_ids,
                 ),
             )
-            await self._wake_deployment_runtime_for_pending_cached_bars(deployment)
+            await self._wait_and_wake_deployment_runtime_for_pending_cached_bars(
+                deployment,
+                subscription_ids=subscription_ids,
+            )
         except asyncio.CancelledError:
             raise
         except Exception as exc:
