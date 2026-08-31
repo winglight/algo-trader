@@ -30,7 +30,7 @@ def test_weekly_release_script_has_image_and_runtime_health_gates() -> None:
     assert 'validate_running_version "$tag"' in source
     assert "http://127.0.0.1:8000/system/info" in source
     assert "set_runtime_env_value APP_VERSION" in source
-    assert "set -Eeuo pipefail" in source
+    assert "set -euo pipefail" in source
     assert "trap stop_on_error ERR" in source
     assert "print_error" in source
     assert "Public release stopped during" in source
@@ -71,6 +71,12 @@ def test_public_backend_image_embeds_the_release_version() -> None:
     assert 'args+=(--build-arg "APP_VERSION=${TAG}")' in build_source
     assert 'ARG APP_VERSION="0.1.0"' in dockerfile_source
     assert "APP_VERSION=${APP_VERSION}" in dockerfile_source
+
+
+def test_broker_runner_image_exposes_app_as_an_import_root() -> None:
+    dockerfile = (ROOT / "docker/Dockerfile.broker_runner").read_text(encoding="utf-8")
+
+    assert "ENV PYTHONPATH=/app:/app/packages/ati-shared-sdk/src:/app/src" in dockerfile
 
 
 def test_public_schema_uses_writable_singleton_guard_for_mariadb_11() -> None:

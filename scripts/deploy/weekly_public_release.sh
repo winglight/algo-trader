@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -Eeuo pipefail
+set -euo pipefail
 IFS=$'\n\t'
 
 RED=$'\033[31m'
