@@ -79,6 +79,42 @@ def _missing_adapter_plugins(
     ]
 
 
+async def _ensure_deployment_binding(
+    *,
+    repository: BrokerAccountRepository,
+    factory: DatabaseProfileAdapterFactory,
+    cipher: BrokerCredentialCipher,
+    profile: BrokerProfile,
+) -> None:
+    """Finish an interrupted deployment-managed bootstrap without duplicating accounts."""
+
+    if profile.current_broker_account_id:
+        return
+    snapshot = await factory.probe(profile.adapter_type, profile.profile_id, profile.config, {})
+    account_id = str(uuid4())
+    bound = await repository.bind_broker_account(
+        account_id=account_id,
+        profile=profile,
+        encrypted_ref=cipher.encrypt_account_ref(
+            profile.profile_id, snapshot.broker_account_ref
+        ),
+        account_hash=cipher.account_ref_hash(
+            profile.adapter_type, snapshot.broker_account_ref
+        ),
+        masked=mask_broker_account_ref(snapshot.broker_account_ref),
+        currency=snapshot.currency,
+        updated_by="installer-legacy-import",
+    )
+    if not bound:
+        current = await repository.get_profile(profile.profile_id)
+        if current is None or not current.current_broker_account_id:
+            raise RuntimeError(
+                f"Profile changed while deployment binding was created: {profile.profile_id}"
+            )
+        return
+    await repository.record_fund_snapshot(account_id, snapshot)
+
+
 async def _main() -> None:
     args = _arguments()
     enabled = parse_enabled_profiles(args.enabled_adapters)
@@ -122,6 +158,22 @@ async def _main() -> None:
         for adapter_id in enabled:
             existing = await repository.get_profile(adapter_id)
             if existing is not None:
+                if existing.management_mode is ManagementMode.DEPLOYMENT_SINGLETON:
+                    await _ensure_deployment_binding(
+                        repository=repository,
+                        factory=factory,
+                        cipher=cipher,
+                        profile=existing,
+                    )
+                elif (
+                    not existing.current_broker_account_id
+                    or existing.lifecycle_status != ProfileLifecycle.READY
+                    or existing.configuration_status != "valid"
+                ):
+                    await service.validate_profile(
+                        existing.profile_id,
+                        actor="installer-legacy-import",
+                    )
                 imported.append(adapter_id)
                 continue
             settings = profile_settings(adapter_id, os.environ)
@@ -183,18 +235,12 @@ async def _main() -> None:
             if catalog.management_mode is ManagementMode.API_MULTI_ACCOUNT:
                 await service.validate_profile(profile.profile_id, actor="installer-legacy-import")
             else:
-                snapshot = await factory.probe(adapter_id, profile.profile_id, {}, {})
-                account_id = str(uuid4())
-                await repository.bind_broker_account(
-                    account_id=account_id,
+                await _ensure_deployment_binding(
+                    repository=repository,
+                    factory=factory,
+                    cipher=cipher,
                     profile=profile,
-                    encrypted_ref=cipher.encrypt_account_ref(profile.profile_id, snapshot.broker_account_ref),
-                    account_hash=cipher.account_ref_hash(adapter_id, snapshot.broker_account_ref),
-                    masked=mask_broker_account_ref(snapshot.broker_account_ref),
-                    currency=snapshot.currency,
-                    updated_by="installer-legacy-import",
                 )
-                await repository.record_fund_snapshot(account_id, snapshot)
             imported.append(adapter_id)
         await repository.execute(
             """
