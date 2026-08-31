@@ -65,7 +65,7 @@ COPY docker/replace_localhost.sh ./replace_localhost.sh
 RUN chmod +x ./replace_localhost.sh ./scripts/run/backend.sh
 RUN ./replace_localhost.sh /app
 
-ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app/src \
+ENV PYTHONPATH=/app:/app/packages/ati-shared-sdk/src:/app/src \
     LOG_DIR=/app/logs \
     DATA_DIR=/app/data
 
