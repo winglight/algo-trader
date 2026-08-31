@@ -38,6 +38,7 @@ ACTIVE_ORDER_STATUSES = (
 RUNNING_STATES = {"starting", "running", "stopping"}
 PHASE5_EXECUTION_TARGET = "okx-perpetual-demo-paper-1"
 PHASE5_MARKET_DATA_TARGET = "okx-perpetual-demo-market-1"
+BROKER_PROFILE_FUND_FRESH_SECONDS = 300.0
 
 
 def _utc_timestamp(value: Any) -> datetime:
@@ -299,7 +300,10 @@ class HttpBrokerSwitchControl:
         blockers: list[BrokerSwitchBlocker] = []
         try:
             manifest = await self._get(f"{self.broker_runner_url}/broker/manifest")
-            if str(manifest.get("adapter_id") or "") != expected_adapter:
+            runtime_identity = str(
+                manifest.get("profile_id") or manifest.get("adapter_id") or ""
+            )
+            if runtime_identity != expected_adapter:
                 blockers.append(_blocker("broker_switch_manifest_mismatch", "broker-runner", "Current broker manifest does not match selection"))
         except Exception:
             blockers.append(_blocker("broker_switch_preflight_unavailable", "broker-runner", "Current broker manifest is unavailable"))
@@ -430,7 +434,10 @@ class HttpBrokerSwitchControl:
             try:
                 ready = await self._get(f"{self.broker_runner_url}/readyz")
                 manifest = await self._get(f"{self.broker_runner_url}/broker/manifest")
-                if ready.get("status") == "ready" and str(manifest.get("adapter_id") or "") == expected:
+                runtime_identity = str(
+                    manifest.get("profile_id") or manifest.get("adapter_id") or ""
+                )
+                if ready.get("status") == "ready" and runtime_identity == expected:
                     return
             except Exception:
                 pass
@@ -461,7 +468,8 @@ class HttpBrokerSwitchControl:
                 manifest = await self._get(f"{self.broker_runner_url}/broker/manifest")
                 if (
                     ready.get("status") == "ready"
-                    and str(manifest.get("adapter_id") or "") == expected_profile
+                    and str(manifest.get("profile_id") or manifest.get("adapter_id") or "")
+                    == expected_profile
                     and _manifest_execution_mode(manifest) == expected_mode
                 ):
                     return
@@ -514,7 +522,11 @@ class BrokerAdapterSwitchOrchestrator:
         profiles = await self.control.profiles()
         profile_rows = profiles.get("profiles")
         active_profile = str(profiles.get("active_profile_id") or "")
-        if active_profile == "ccxt_crypto" and isinstance(profile_rows, list):
+        active_state = _profile_state(profiles, active_profile)
+        active_adapter_type = str(
+            (active_state or {}).get("adapter_type") or active_profile
+        )
+        if active_adapter_type == "ccxt_crypto" and isinstance(profile_rows, list):
             summary_method = getattr(self.control, "perpetual_safety_summary", None)
             summary: dict[str, Any]
             if callable(summary_method):
@@ -533,7 +545,7 @@ class BrokerAdapterSwitchOrchestrator:
                     "reconciliationReady": False,
                 }
             for row in profile_rows:
-                if isinstance(row, dict) and row.get("profile_id") == "ccxt_crypto":
+                if isinstance(row, dict) and row.get("profile_id") == active_profile:
                     row["perpetual_safety_summary"] = summary
         current = await self.store.get_current_operation()
         profiles["switch"] = current.to_dict() if current else None
@@ -562,11 +574,6 @@ class BrokerAdapterSwitchOrchestrator:
         allow_provider_api: bool = False,
         provider_activation_confirmation: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        if profile_id != "projectx_topstep":
-            raise BrokerSwitchConflict(
-                "broker_execution_mode_profile_unsupported",
-                "Execution-mode settings are supported only for projectx_topstep",
-            )
         safe_targets = {"dry_run", "read_only"}
         if allow_provider_api:
             safe_targets.add("provider_api")
@@ -606,6 +613,12 @@ class BrokerAdapterSwitchOrchestrator:
                 raise BrokerSwitchConflict(
                     "broker_execution_mode_profile_not_active",
                     "Active projectx_topstep profile state is unavailable",
+                )
+            adapter_type = str(state.get("adapter_type") or profile_id)
+            if adapter_type != "projectx_topstep":
+                raise BrokerSwitchConflict(
+                    "broker_execution_mode_profile_unsupported",
+                    "Execution-mode settings are supported only for ProjectX profiles",
                 )
             previous_mode = str(state.get("execution_mode") or "").strip()
             if previous_mode not in {"dry_run", "read_only", "provider_api"}:
@@ -1079,7 +1092,13 @@ class BrokerAdapterSwitchOrchestrator:
             # cleared before changing the selected adapter. Otherwise the first
             # snapshot from a differently funded account can look like a real
             # drawdown and trip the global trading halt.
-            await self.control.reset_account_risk_state(operation.target_adapter_id)
+            target_state = _profile_state(profiles, operation.target_adapter_id) or {}
+            # Existing Risk/Orders contracts continue to receive the Adapter
+            # Type.  The switch control plane alone uses the profile instance.
+            target_adapter_type = str(
+                target_state.get("adapter_type") or operation.target_adapter_id
+            )
+            await self.control.reset_account_risk_state(target_adapter_type)
             await self._transition(operation, BrokerSwitchStatus.STAGING, "broker.adapter.switch.restarting")
             if not await self.store.compare_and_set_selection(operation.previous_adapter_id, operation.target_adapter_id):
                 raise BrokerSwitchConflict("broker_switch_selection_changed", "Active adapter selection changed before staging")
@@ -1187,6 +1206,26 @@ def _profile_blockers(state: Mapping[str, Any] | None, target: str) -> list[Brok
         return [_blocker("broker_switch_target_not_available", "profile", f"Target adapter {target} is unavailable")]
     if not state.get("configured"):
         return [_blocker("broker_switch_target_not_configured", "profile", f"Target adapter {target} is not configured")]
+    if "lifecycle_status" in state and state.get("lifecycle_status") != "ready":
+        return [_blocker("broker_switch_target_not_ready", "profile", f"Target profile {target} has not completed account verification")]
+    if "current_broker_account_id" in state and not state.get("current_broker_account_id"):
+        return [_blocker("broker_switch_account_unverified", "profile", f"Target profile {target} has no verified Broker account binding")]
+    fund_state = state.get("fund_state")
+    if "fund_state" in state and (
+        not isinstance(fund_state, Mapping)
+        or str(fund_state.get("quality") or "") not in {"good", "degraded"}
+    ):
+        return [_blocker("broker_switch_fund_state_stale", "profile", f"Target profile {target} has no fresh Broker fund snapshot")]
+    if isinstance(fund_state, Mapping):
+        try:
+            observed_at = _utc_timestamp(fund_state.get("broker_observed_at"))
+            age_seconds = (
+                datetime.now(timezone.utc) - observed_at.astimezone(timezone.utc)
+            ).total_seconds()
+        except (TypeError, ValueError):
+            age_seconds = BROKER_PROFILE_FUND_FRESH_SECONDS + 1
+        if age_seconds < -60 or age_seconds > BROKER_PROFILE_FUND_FRESH_SECONDS:
+            return [_blocker("broker_switch_fund_state_stale", "profile", f"Target profile {target} has no fresh Broker fund snapshot")]
     return []
 
 

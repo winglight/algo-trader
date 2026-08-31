@@ -1,0 +1,366 @@
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import datetime, timezone
+from decimal import Decimal
+
+import pytest
+
+from src.broker_runner.account_models import (
+    AdapterType,
+    EquitySource,
+    FundSnapshot,
+    ManagementMode,
+    ReleaseTier,
+    SnapshotQuality,
+)
+from src.broker_runner.account_security import BrokerCredentialCipher, mask_broker_account_ref
+from src.broker_runner.account_service import (
+    BrokerAccountManagementError,
+    BrokerAccountProfileService,
+)
+from src.broker_runner.database_registry import DatabaseProfileAdapterFactory
+from src.broker_runner.catalog_manifest import reviewed_adapter_types
+from src.broker_runner.profile_models import AdapterProfileError
+from src.broker_runner.settings import BrokerRunnerSettings
+from src.broker_runner.equity_ledger import apply_snapshot, first_daily_equity, trading_date_ny
+
+
+def _snapshot(
+    observed_at: str,
+    equity: str,
+    revision: int,
+    *,
+    cash_flow: str | None = "0",
+) -> FundSnapshot:
+    return FundSnapshot(
+        broker_account_ref="ACC-12345678",
+        equity=Decimal(equity),
+        currency="USD",
+        broker_observed_at=datetime.fromisoformat(observed_at),
+        equity_source=EquitySource.BROKER,
+        source_revision=revision,
+        net_cash_flow=Decimal(cash_flow) if cash_flow is not None else None,
+        quality=SnapshotQuality.GOOD,
+    )
+
+
+def test_profile_secrets_use_profile_scoped_aead_and_account_hmac() -> None:
+    cipher = BrokerCredentialCipher(b"k" * 32)
+    encrypted = cipher.encrypt("alpaca_main", {"api_key": "key", "secret": "secret"})
+
+    assert b"secret" not in encrypted.ciphertext
+    assert cipher.decrypt("alpaca_main", encrypted) == {
+        "api_key": "key",
+        "secret": "secret",
+    }
+    with pytest.raises(Exception):
+        cipher.decrypt("alpaca_other", encrypted)
+    assert cipher.account_ref_hash("alpaca_paper", "ACC-1") == cipher.account_ref_hash(
+        "alpaca_paper", "ACC-1"
+    )
+    assert cipher.account_ref_hash("alpaca_paper", "ACC-1") != cipher.account_ref_hash(
+        "alpaca_paper", "ACC-2"
+    )
+    assert mask_broker_account_ref("ACC-12345678").endswith("5678")
+
+
+def test_new_york_day_uses_timezone_database_at_dst_boundaries() -> None:
+    assert str(trading_date_ny(datetime.fromisoformat("2026-03-08T04:59:59+00:00"))) == "2026-03-07"
+    assert str(trading_date_ny(datetime.fromisoformat("2026-03-08T05:00:00+00:00"))) == "2026-03-08"
+    assert str(trading_date_ny(datetime.fromisoformat("2026-11-01T03:59:59+00:00"))) == "2026-10-31"
+    assert str(trading_date_ny(datetime.fromisoformat("2026-11-01T04:00:00+00:00"))) == "2026-11-01"
+
+
+def test_daily_equity_adjusts_cash_flow_and_does_not_regress_on_late_sample() -> None:
+    opening = _snapshot("2026-08-31T13:00:00+00:00", "1000", 1)
+    daily = first_daily_equity("account-1", opening)
+    daily = apply_snapshot(
+        daily,
+        _snapshot("2026-08-31T20:00:00+00:00", "950", 3, cash_flow="-20"),
+    )
+    assert daily.adjusted_equity_change == Decimal("-30")
+    assert daily.actual_daily_loss == Decimal("30")
+
+    late = apply_snapshot(
+        daily,
+        _snapshot("2026-08-31T15:00:00+00:00", "1200", 2, cash_flow="-20"),
+    )
+    assert late.latest_equity == Decimal("950")
+    assert late.peak_equity == Decimal("1200")
+    assert late.last_observed_at == daily.last_observed_at
+
+
+def test_daily_equity_without_cash_flow_is_degraded_not_order_pnl_fallback() -> None:
+    daily = first_daily_equity(
+        "account-1", _snapshot("2026-08-31T13:00:00+00:00", "1000", 1, cash_flow=None)
+    )
+    daily = apply_snapshot(
+        daily, _snapshot("2026-08-31T14:00:00+00:00", "900", 2, cash_flow=None)
+    )
+    assert daily.metric_quality == "degraded"
+    assert daily.adjusted_equity_change is None
+    assert daily.actual_daily_loss is None
+
+
+class _Repository:
+    def __init__(self, adapter_type: AdapterType):
+        self.adapter_type = adapter_type
+        self.profiles = {}
+        self.secrets = {}
+
+    async def get_adapter_type(self, adapter_type):
+        return self.adapter_type if adapter_type == self.adapter_type.adapter_type else None
+
+    async def insert_profile(self, profile):
+        if profile.profile_id in self.profiles:
+            raise RuntimeError("duplicate")
+        self.profiles[profile.profile_id] = profile
+
+    async def get_profile(self, profile_id):
+        return self.profiles.get(profile_id)
+
+    async def list_profiles(self):
+        return list(self.profiles.values())
+
+    async def put_encrypted_secrets(self, profile_uuid, encrypted, *, updated_by):
+        self.secrets[profile_uuid] = encrypted
+
+    async def get_encrypted_secrets(self, profile_uuid):
+        return self.secrets.get(profile_uuid)
+
+    async def clear_encrypted_secrets(self, profile_uuid):
+        self.secrets.pop(profile_uuid, None)
+
+    async def update_profile(self, profile_id, *, expected_revision, **changes):
+        profile = self.profiles[profile_id]
+        if profile.revision != expected_revision:
+            return False
+        self.profiles[profile_id] = replace(
+            profile,
+            display_name=changes["display_name"],
+            enabled=changes["enabled"],
+            lifecycle_status=changes["lifecycle_status"],
+            configuration_status=changes["configuration_status"],
+            diagnostic_codes=tuple(changes["diagnostic_codes"]),
+            config=dict(changes["config"]),
+            config_fingerprint=changes["config_fingerprint"],
+            revision=profile.revision + 1,
+            updated_by=changes["updated_by"],
+        )
+        return True
+
+    async def account_view(self, account_id):
+        return None
+
+
+def _catalog(mode=ManagementMode.API_MULTI_ACCOUNT, available=True):
+    return AdapterType(
+        adapter_type="alpaca_paper",
+        display_name="Alpaca Paper",
+        installed_version="1.0.0",
+        protocol_version="1.0",
+        management_mode=mode,
+        release_tier=ReleaseTier.PUBLIC,
+        config_schema_version="v1",
+        config_schema={
+            "properties": {
+                "data_feed": {"type": "string"},
+                "api_key": {"type": "string", "writeOnly": True},
+                "secret": {"type": "string", "writeOnly": True},
+            },
+            "required": ["data_feed", "api_key", "secret"],
+        },
+        available=available,
+    )
+
+
+@pytest.mark.asyncio
+async def test_create_rejects_uninstalled_and_deployment_managed_types() -> None:
+    unavailable = BrokerAccountProfileService(
+        _Repository(_catalog(available=False)), BrokerCredentialCipher(b"k" * 32)
+    )
+    with pytest.raises(BrokerAccountManagementError) as error:
+        await unavailable.create_profile(
+            {"profile_id": "alpaca_main", "adapter_type": "alpaca_paper"},
+            actor="admin",
+        )
+    assert error.value.code == "ADAPTER_NOT_INSTALLED"
+
+    singleton = BrokerAccountProfileService(
+        _Repository(_catalog(mode=ManagementMode.DEPLOYMENT_SINGLETON)),
+        BrokerCredentialCipher(b"k" * 32),
+    )
+    with pytest.raises(BrokerAccountManagementError) as error:
+        await singleton.create_profile(
+            {"profile_id": "alpaca_main", "adapter_type": "alpaca_paper"},
+            actor="admin",
+        )
+    assert error.value.code == "DEPLOYMENT_MANAGED_ADAPTER"
+
+
+@pytest.mark.asyncio
+async def test_create_separates_secrets_and_rejects_install_injection() -> None:
+    repository = _Repository(_catalog())
+    service = BrokerAccountProfileService(repository, BrokerCredentialCipher(b"k" * 32))
+    with pytest.raises(BrokerAccountManagementError) as error:
+        await service.create_profile(
+            {
+                "profile_id": "alpaca_main",
+                "adapter_type": "alpaca_paper",
+                "config": {"data_feed": "iex", "image": "evil/latest"},
+                "secrets": {"api_key": "a", "secret": "b"},
+            },
+            actor="admin",
+            validate=False,
+        )
+    assert error.value.code == "BROKER_PROFILE_CONFIG_INVALID"
+
+    created = await service.create_profile(
+        {
+            "profile_id": "alpaca_main",
+            "adapter_type": "alpaca_paper",
+            "display_name": "Main",
+            "config": {"data_feed": "iex"},
+            "secrets": {"api_key": "a", "secret": "b"},
+        },
+        actor="admin",
+        validate=False,
+    )
+    assert created["credentials"] == {"configured": True}
+    assert created["config"] == {"data_feed": "iex"}
+    assert "secrets" not in created
+    encrypted = next(iter(repository.secrets.values()))
+    assert encrypted.ciphertext != b'{"api_key":"a","secret":"b"}'
+
+
+@pytest.mark.asyncio
+async def test_required_credentials_reject_empty_values() -> None:
+    service = BrokerAccountProfileService(
+        _Repository(_catalog()), BrokerCredentialCipher(b"k" * 32)
+    )
+
+    with pytest.raises(BrokerAccountManagementError) as error:
+        await service.create_profile(
+            {
+                "profile_id": "alpaca_main",
+                "adapter_type": "alpaca_paper",
+                "config": {"data_feed": "iex"},
+                "secrets": {"api_key": "", "secret": "b"},
+            },
+            actor="admin",
+            validate=False,
+        )
+
+    assert error.value.code == "BROKER_PROFILE_SECRET_INVALID"
+
+
+@pytest.mark.asyncio
+async def test_stale_update_cannot_replace_profile_credentials() -> None:
+    repository = _Repository(_catalog())
+    cipher = BrokerCredentialCipher(b"k" * 32)
+    service = BrokerAccountProfileService(repository, cipher)
+    created = await service.create_profile(
+        {
+            "profile_id": "alpaca_main",
+            "adapter_type": "alpaca_paper",
+            "config": {"data_feed": "iex"},
+            "secrets": {"api_key": "original", "secret": "original-secret"},
+        },
+        actor="admin",
+        validate=False,
+    )
+
+    with pytest.raises(BrokerAccountManagementError) as error:
+        await service.update_profile(
+            "alpaca_main",
+            {
+                "secret_action": "replace",
+                "secrets": {"api_key": "stale", "secret": "stale-secret"},
+            },
+            expected_revision=created["revision"] + 1,
+            actor="admin",
+        )
+
+    assert error.value.code == "BROKER_PROFILE_REVISION_CONFLICT"
+    profile = repository.profiles["alpaca_main"]
+    assert cipher.decrypt("alpaca_main", repository.secrets[profile.id])["api_key"] == "original"
+
+
+def test_database_factory_normalizes_projectx_root_list_per_profile() -> None:
+    factory = DatabaseProfileAdapterFactory(projectx_state_root="state")
+
+    settings = factory.settings(
+        "projectx_topstep",
+        "evaluation_a",
+        {"allowed_roots": "mnq, MES"},
+        {},
+    )
+
+    assert settings["allowed_roots"] == ("MNQ", "MES")
+    assert settings["dry_run_state_path"] == "state/evaluation_a/dry-run-state.json"
+
+
+def test_database_registry_requires_a_service_authentication_token() -> None:
+    with pytest.raises(AdapterProfileError) as error:
+        BrokerRunnerSettings.from_env(
+            {
+                "BROKER_RUNNER_DATABASE_PROFILE_REGISTRY_ENABLED": "true",
+                "MARIADB_URL": "mariadb://user:pass@db/algo_trader",
+                "BROKER_RUNNER_CREDENTIAL_KEK": "a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s=",
+            }
+        )
+
+    assert error.value.code == "broker_profile_admin_token_missing"
+
+
+@pytest.mark.asyncio
+async def test_projectx_account_identity_is_never_returned_in_profile_config() -> None:
+    catalog = reviewed_adapter_types()["projectx_topstep"]
+    repository = _Repository(catalog)
+    service = BrokerAccountProfileService(
+        repository, BrokerCredentialCipher(b"k" * 32), allow_controlled=True
+    )
+    created = await service.create_profile(
+        {
+            "profile_id": "projectx_eval_a",
+            "adapter_type": "projectx_topstep",
+            "environment": "PROP_FIRM",
+            "config": {"execution_mode": "read_only", "market_data_mode": "provider_read_only"},
+            "secrets": {
+                "username": "user",
+                "api_key": "key",
+                "account": "TOPSTEP-SECRET-123",
+            },
+        },
+        actor="admin",
+        validate=False,
+    )
+    profile = repository.profiles["projectx_eval_a"]
+    repository.profiles["projectx_eval_a"] = replace(
+        profile,
+        config={**profile.config, "account": "LEGACY-ACCOUNT", "confirmed_account": "LEGACY"},
+    )
+
+    viewed = await service.get_profile("projectx_eval_a")
+
+    assert "account" not in created["config"]
+    assert "account" not in viewed["config"]
+    assert "confirmed_account" not in viewed["config"]
+    assert "TOPSTEP-SECRET-123" not in str(viewed)
+
+
+def test_schema_contains_all_broker_account_tables() -> None:
+    schema = open("data/algo_trader.sql", encoding="utf-8").read()
+    for table in (
+        "broker_adapter_types",
+        "broker_adapter_profiles",
+        "broker_adapter_profile_secrets",
+        "broker_accounts",
+        "broker_account_fund_state",
+        "broker_account_equity_snapshots",
+        "broker_account_equity_daily",
+        "broker_profile_operations",
+    ):
+        assert f"CREATE TABLE IF NOT EXISTS {table}" in schema
+    assert "singleton_adapter_type" in schema

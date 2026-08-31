@@ -2198,6 +2198,7 @@ def create_app(
                 "broker.adapter.switch.completed",
                 "broker.adapter.switch.failed",
                 "broker.adapter.changed",
+                "broker.profile.operation",
             }
         )
         hub.set_allowed_topics(allowed_topics or None)

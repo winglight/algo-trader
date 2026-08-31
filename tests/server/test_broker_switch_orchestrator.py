@@ -17,6 +17,7 @@ from src.server.broker_switch import (
     BrokerAdapterSwitchOrchestrator,
     BrokerSwitchConflict,
     HttpBrokerSwitchControl,
+    _profile_blockers,
     _target_probe_blockers,
     build_perpetual_safety_summary,
 )
@@ -411,6 +412,40 @@ def test_target_probe_does_not_block_non_zero_asset_holdings() -> None:
     assert blockers == []
 
 
+def test_database_profile_requires_verified_binding_and_fresh_funds() -> None:
+    base = {
+        "profile_id": "alpaca_a",
+        "enabled": True,
+        "installed": True,
+        "configured": True,
+        "lifecycle_status": "ready",
+        "current_broker_account_id": "account-a",
+    }
+    assert _profile_blockers({**base, "current_broker_account_id": None}, "alpaca_a")[0].code == (
+        "broker_switch_account_unverified"
+    )
+    assert _profile_blockers(
+        {
+            **base,
+            "fund_state": {
+                "quality": "stale",
+                "broker_observed_at": datetime.now(UTC).isoformat(),
+            },
+        },
+        "alpaca_a",
+    )[0].code == "broker_switch_fund_state_stale"
+    assert _profile_blockers(
+        {
+            **base,
+            "fund_state": {
+                "quality": "good",
+                "broker_observed_at": datetime.now(UTC).isoformat(),
+            },
+        },
+        "alpaca_a",
+    ) == []
+
+
 @pytest.mark.asyncio
 async def test_switch_success_is_serialized_and_releases_gate() -> None:
     store, control, events = _Store(), _Control(), []
@@ -485,6 +520,73 @@ async def test_projectx_execution_mode_change_is_gated_persisted_and_verified() 
     assert control.verified_modes == [("projectx_topstep", "read_only")]
     assert control.restarts == ["broker-runner"]
     assert events[-1][0] == "broker.execution_mode.changed"
+
+
+@pytest.mark.asyncio
+async def test_database_projectx_profile_instance_can_change_execution_mode() -> None:
+    class _DatabaseModeControl(_ModeControl):
+        async def profiles(self):
+            return {
+                "active_profile_id": "projectx_eval_a",
+                "profiles": [
+                    {
+                        "profile_id": "projectx_eval_a",
+                        "adapter_type": "projectx_topstep",
+                        "enabled": True,
+                        "installed": True,
+                        "configured": True,
+                        "execution_mode": self.mode,
+                    }
+                ],
+            }
+
+    store, control = _Store(), _DatabaseModeControl()
+    store.selection = "projectx_eval_a"
+    orchestrator = BrokerAdapterSwitchOrchestrator(store=store, control=control)
+
+    result = await orchestrator.change_execution_mode(
+        profile_id="projectx_eval_a",
+        target_mode="read_only",
+        actor="tester",
+        correlation_id="corr-db-mode",
+    )
+
+    assert result["status"] == "completed"
+    assert store.execution_modes == {"projectx_eval_a": "read_only"}
+    assert control.validated_modes == [("projectx_eval_a", "read_only")]
+
+
+@pytest.mark.asyncio
+async def test_non_projectx_profile_cannot_change_execution_mode() -> None:
+    class _AlpacaControl(_ModeControl):
+        async def profiles(self):
+            return {
+                "active_profile_id": "alpaca_a",
+                "profiles": [
+                    {
+                        "profile_id": "alpaca_a",
+                        "adapter_type": "alpaca_paper",
+                        "enabled": True,
+                        "installed": True,
+                        "configured": True,
+                        "execution_mode": self.mode,
+                    }
+                ],
+            }
+
+    store, control = _Store(), _AlpacaControl()
+    store.selection = "alpaca_a"
+    orchestrator = BrokerAdapterSwitchOrchestrator(store=store, control=control)
+
+    with pytest.raises(BrokerSwitchConflict) as exc_info:
+        await orchestrator.change_execution_mode(
+            profile_id="alpaca_a",
+            target_mode="read_only",
+            actor="tester",
+            correlation_id="corr-alpaca-mode",
+        )
+
+    assert exc_info.value.code == "broker_execution_mode_profile_unsupported"
 
 
 @pytest.mark.asyncio
