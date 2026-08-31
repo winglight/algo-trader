@@ -251,6 +251,7 @@ class NotificationSettingsManager:
         "stop_loss": "Stop Loss Triggered",
         "strategy_started": "Strategy Started",
         "strategy_stopped": "Strategy Stopped",
+        "strategy_runtime_error": "Strategy Runtime Error",
         "screeners": "Screeners",
         "queue_status": "Queue Status",
     }

@@ -23,6 +23,14 @@ class Hub:
         self.events.append((event, payload))
 
 
+@pytest.mark.asyncio
+async def test_strategy_runtime_error_delivery_method_is_configurable() -> None:
+    manager = NotificationSettingsManager(settings_path=None)
+
+    assert manager.definitions["strategy_runtime_error"] == "Strategy Runtime Error"
+    assert "strategy_runtime_error" in (await manager.get_settings()).modules
+
+
 async def settings_manager(*, browser=True, telegram=False, configured=False):
     manager = NotificationSettingsManager(settings_path=None)
     current = NotificationSettings(

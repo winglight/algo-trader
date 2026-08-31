@@ -71,6 +71,30 @@ def test_hydrate_deployment_row_uses_deployment_version_not_id() -> None:
     assert row["version_no"] == 3
 
 
+def test_hydrate_deployment_summary_includes_runtime_blocking_error() -> None:
+    repository = _build_repository()
+    row = repository._hydrate_deployment_summary_row(  # type: ignore[attr-defined]
+        {
+            "id": 42,
+            "package_id": 7,
+            "version_id": 11,
+            "deployment_version": 2,
+            "package_key": "alpha",
+            "package_name": "Alpha Strategy",
+            "version_no": 3,
+            "version_label": "release-2026-05",
+            "runtime_profile_key": "strategy-spec-service-default",
+            "status": "running",
+            "runtime_override_json": "{}",
+            "runtime_state_json": '{"runtimeBlockingError":{"code":"workflow_validation_failed"}}',
+            "subscription_bindings_json": "[]",
+            "deployment_validation_json": "{}",
+        }
+    )
+
+    assert row["runtime_state"]["runtimeBlockingError"]["code"] == "workflow_validation_failed"
+
+
 def test_strategy_spec_ignores_unknown_persisted_risk_and_ee_fields() -> None:
     spec = StrategySpecDocument.model_validate(
         {
