@@ -521,7 +521,20 @@ def test_runtime_rule_payload_compiles_strategy_v3_projection_for_local_runner()
             },
             "specLayeringMode": "strategy_v3",
             "strategyV3Projection": {
-                "riskOverlay": {"schemaVersion": "strategy-risk-overlay.v3", "rules": []},
+                "riskOverlay": {
+                    "schemaVersion": "strategy-risk-overlay.v3",
+                    "rules": [
+                        {
+                            "ruleId": "max-symbol-position",
+                            "ruleType": "max_symbol_position",
+                            "subjectScope": "order_intent",
+                            "phase": "continuous",
+                            "action": "block",
+                            "hardConstraint": True,
+                            "params": {"maxSymbolPosition": 2},
+                        }
+                    ],
+                },
                 "exitLifecycle": {
                     "schemaVersion": "strategy-exit-lifecycle.v3",
                     "rules": [
@@ -561,6 +574,16 @@ def test_runtime_rule_payload_compiles_strategy_v3_projection_for_local_runner()
     normalized = StrategySpecService._spec_with_runtime_rule_payload(spec, payload)
 
     assert payload.exit_engine_spec is not None
+    assert payload.risk_management_spec["rules"]["position"] == [
+        {
+            "ruleId": "max-symbol-position",
+            "type": "max_symbol_position",
+            "enabled": True,
+            "action": "block",
+            "hardConstraint": True,
+            "params": {"maxSymbolPosition": 2},
+        }
+    ]
     assert payload.exit_engine_spec["strategyEESpec"]["runtime"]["timeframe"] == "5m"
     assert [
         rule["ruleId"]
