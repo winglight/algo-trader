@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from ati_shared_sdk.common.schemas import StrategyPackageBundle, StrategySpecDocument
+from ati_shared_sdk.common.spec_compatibility import SpecUpgradeGuidance
 
 
 class StrategySpecImportIssue(BaseModel):
@@ -122,6 +123,7 @@ class StrategySpecUpdateCheckItem(BaseModel):
     download_url: str | None = Field(default=None, alias="downloadUrl")
     release_notes: str | None = Field(default=None, alias="releaseNotes")
     error: str | None = None
+    upgrade_guidance: SpecUpgradeGuidance | None = Field(default=None, alias="upgradeGuidance")
 
 
 class StrategySpecUpdateCheckRequest(BaseModel):

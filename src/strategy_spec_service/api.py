@@ -10,6 +10,7 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from ati_shared_sdk.common.broker.errors import BrokerCapabilityError, BrokerConnectionError
 from ati_shared_sdk.common.broker_switch import BrokerSwitchGateError
+from ati_shared_sdk.common.spec_compatibility import SpecUpgradeRequiredError
 
 from .schemas import (
     StrategySpecBundleSaveResponse,
@@ -479,6 +480,11 @@ async def install_update(
         )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Package not found") from exc
+    except SpecUpgradeRequiredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=exc.guidance.model_dump(by_alias=True, mode="json"),
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except RuntimeError as exc:
@@ -714,6 +720,11 @@ async def get_risk_ee_summary(
         return await _get_service(request).get_effective_risk_ee(deployment_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found") from exc
+    except SpecUpgradeRequiredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=exc.guidance.model_dump(by_alias=True, mode="json"),
+        ) from exc
 
 
 @router.get(
@@ -728,6 +739,11 @@ async def get_effective_risk_ee(
         return await _get_service(request).get_effective_risk_ee(deployment_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found") from exc
+    except SpecUpgradeRequiredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=exc.guidance.model_dump(by_alias=True, mode="json"),
+        ) from exc
 
 
 @router.post(

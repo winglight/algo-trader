@@ -9,6 +9,10 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from ati_shared_sdk.common.schemas import StrategySpecDocument, StrategySpecMetadata
+from ati_shared_sdk.common.spec_compatibility import (
+    SpecUpgradeRequiredError,
+    cloud_workflow_upgrade_guidance,
+)
 from src.strategy_spec_service.api import router as strategy_spec_router
 from src.strategy_spec_service.schemas import (
     StrategySpecCreateFromSpecRequest,
@@ -632,6 +636,77 @@ async def test_check_updates_uses_remote_workflow_change_note_as_release_notes()
 
     assert len(response.items) == 1
     assert response.items[0].release_notes == "Adjusted TrendTracker thresholds"
+
+
+@pytest.mark.asyncio
+async def test_check_updates_preserves_actionable_cloud_upgrade_guidance() -> None:
+    service = StrategySpecService(
+        repository=_UpdateCheckRepository(),  # type: ignore[arg-type]
+        cloud_base_url="http://cloud.test",
+    )
+
+    async def _resolve_remote_workflow_identity(**kwargs):  # type: ignore[no-untyped-def]
+        return ("workflow-a", "cloud-workflow-a")
+
+    async def _fetch_remote_workflow_active_version(**kwargs):  # type: ignore[no-untyped-def]
+        return {
+            "version": 8,
+            "updatedAt": "2026-06-10T01:02:03+00:00",
+            "isActiveVersion": True,
+            "isLatestVersion": True,
+            "changeNote": None,
+        }
+
+    async def _fetch_remote_workflow_version_spec(**kwargs):  # type: ignore[no-untyped-def]
+        return cloud_workflow_upgrade_guidance(
+            workflow_id="workflow-a",
+            workflow_version=8,
+            technical_reason="unsupported historical risk contract",
+        )
+
+    service._resolve_remote_workflow_identity = _resolve_remote_workflow_identity  # type: ignore[method-assign]
+    service._fetch_remote_workflow_active_version = _fetch_remote_workflow_active_version  # type: ignore[method-assign]
+    service._fetch_remote_workflow_version_spec = _fetch_remote_workflow_version_spec  # type: ignore[method-assign]
+
+    response = await service.check_updates(
+        StrategySpecUpdateCheckRequest(packageIds=[1]),
+        cloud_request_headers={"x-ati-cloud-session-token": "test-session"},
+    )
+
+    item = response.items[0]
+    assert item.has_update is False
+    assert item.error is not None
+    assert item.upgrade_guidance is not None
+    assert item.upgrade_guidance.code == "spec_upgrade_required"
+    assert item.upgrade_guidance.steps[-1].step_id == "install_update"
+
+
+@pytest.mark.asyncio
+async def test_cloud_409_upgrade_guidance_survives_http_boundary() -> None:
+    service = StrategySpecService(repository=SimpleNamespace(), cloud_base_url="http://cloud.test")
+    guidance = cloud_workflow_upgrade_guidance(
+        workflow_id="workflow-a",
+        workflow_version=8,
+        technical_reason="unsupported historical risk contract",
+    )
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            409,
+            json={"detail": guidance.model_dump(by_alias=True, mode="json")},
+            request=request,
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
+        with pytest.raises(SpecUpgradeRequiredError) as caught:
+            await service._fetch_json(
+                client,
+                "http://cloud.test/strategy-studio/spec",
+                error_prefix="cloud workflow version spec request failed",
+            )
+
+    assert caught.value.guidance.workflow_id == "workflow-a"
+    assert caught.value.guidance.steps[1].step_id == "review_and_save"
 
 
 @pytest.mark.asyncio
