@@ -60,6 +60,7 @@ COPY docker/cleanup_source.py ./cleanup_source.py
 RUN python ./cleanup_source.py
 
 COPY scripts/run/backend.sh ./scripts/run/backend.sh
+COPY scripts/maintenance/bootstrap_broker_profiles.py ./scripts/maintenance/bootstrap_broker_profiles.py
 COPY docker/replace_localhost.sh ./replace_localhost.sh
 RUN chmod +x ./replace_localhost.sh ./scripts/run/backend.sh
 RUN ./replace_localhost.sh /app

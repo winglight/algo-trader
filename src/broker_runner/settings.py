@@ -36,6 +36,14 @@ class BrokerRunnerSettings:
     event_channel_prefix: str = "broker_runner"
     adapter_entrypoint: str = DEFAULT_ADAPTER_ENTRYPOINT
     profile_registry_enabled: bool = False
+    database_profile_registry_enabled: bool = False
+    credential_kek_base64: str | None = None
+    credential_kek_version: str = "v1"
+    admin_api_token: str | None = None
+    account_hmac_key_base64: str | None = None
+    controlled_profiles_enabled: bool = False
+    profile_state_root: str = "data/broker-profile-state"
+    inactive_profile_poll_seconds: float = 60.0
     enabled_adapter_ids: tuple[str, ...] = ()
     default_adapter_id: str | None = None
     active_adapter_redis_key: str = "broker_runner:active_adapter_id"
@@ -62,9 +70,31 @@ class BrokerRunnerSettings:
             name="BROKER_RUNNER_PROFILE_REGISTRY_ENABLED",
             default=False,
         )
+        database_registry_enabled = parse_strict_bool(
+            source.get("BROKER_RUNNER_DATABASE_PROFILE_REGISTRY_ENABLED"),
+            name="BROKER_RUNNER_DATABASE_PROFILE_REGISTRY_ENABLED",
+            default=False,
+        )
+        if database_registry_enabled and not source.get("MARIADB_URL"):
+            raise AdapterProfileError(
+                "broker_profile_database_unavailable",
+                "MARIADB_URL is required for the database profile registry",
+            )
+        if database_registry_enabled and not source.get("BROKER_RUNNER_CREDENTIAL_KEK"):
+            raise AdapterProfileError(
+                "broker_profile_credential_key_missing",
+                "BROKER_RUNNER_CREDENTIAL_KEK is required for the database profile registry",
+            )
+        if database_registry_enabled and not source.get("BROKER_RUNNER_ADMIN_TOKEN"):
+            raise AdapterProfileError(
+                "broker_profile_admin_token_missing",
+                "BROKER_RUNNER_ADMIN_TOKEN is required for the database profile registry",
+            )
+        if database_registry_enabled:
+            registry_enabled = True
         enabled_adapter_ids: tuple[str, ...] = ()
         default_adapter_id: str | None = None
-        if registry_enabled:
+        if registry_enabled and not database_registry_enabled:
             enabled_adapter_ids = parse_enabled_profiles(
                 source.get("BROKER_RUNNER_ENABLED_ADAPTERS")
             )
@@ -93,6 +123,26 @@ class BrokerRunnerSettings:
                 "BROKER_RUNNER_ADAPTER_ENTRYPOINT", DEFAULT_ADAPTER_ENTRYPOINT
             ),
             profile_registry_enabled=registry_enabled,
+            database_profile_registry_enabled=database_registry_enabled,
+            credential_kek_base64=_optional(source.get("BROKER_RUNNER_CREDENTIAL_KEK")),
+            credential_kek_version=(
+                str(source.get("BROKER_RUNNER_CREDENTIAL_KEK_VERSION") or "v1").strip()
+                or "v1"
+            ),
+            admin_api_token=_optional(source.get("BROKER_RUNNER_ADMIN_TOKEN")),
+            account_hmac_key_base64=_optional(
+                source.get("BROKER_RUNNER_ACCOUNT_HMAC_KEY")
+            ),
+            controlled_profiles_enabled=_bool(
+                source.get("BROKER_RUNNER_CONTROLLED_PROFILES_ENABLED"), False
+            ),
+            profile_state_root=(
+                str(source.get("BROKER_RUNNER_PROFILE_STATE_ROOT") or "data/broker-profile-state").strip()
+                or "data/broker-profile-state"
+            ),
+            inactive_profile_poll_seconds=_float(
+                source.get("BROKER_RUNNER_INACTIVE_PROFILE_POLL_SECONDS"), 60.0
+            ),
             enabled_adapter_ids=enabled_adapter_ids,
             default_adapter_id=default_adapter_id,
             active_adapter_redis_key=(

@@ -62,3 +62,25 @@ def test_registry_profile_api_keeps_single_active_adapter(monkeypatch) -> None:
     assert validation.json()["profile_id"] == "sim"
     assert validation.json()["open_orders"] == []
     assert validation.json()["positions"] == []
+
+
+def test_broker_admin_api_requires_internal_service_authentication() -> None:
+    settings = BrokerRunnerSettings(
+        service_registry_enabled=False,
+        redis_url=None,
+        admin_api_token="internal-secret",
+    )
+
+    with TestClient(create_app(settings)) as client:
+        missing = client.get("/broker/admin/profiles")
+        wrong = client.get(
+            "/broker/admin/profiles", headers={"X-Broker-Admin-Token": "wrong"}
+        )
+        authenticated = client.get(
+            "/broker/admin/profiles",
+            headers={"X-Broker-Admin-Token": "internal-secret"},
+        )
+
+    assert missing.status_code == 401
+    assert wrong.status_code == 401
+    assert authenticated.status_code == 503

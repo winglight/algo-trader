@@ -23,6 +23,16 @@ from src.broker_runner.profile_registry import AdapterProfileRegistry
 from src.broker_runner.settings import BrokerRunnerSettings
 from src.broker_runner.stream_manager import BrokerStreamManager
 from src.broker_runner.reconciliation_store import RedisBrokerReconciliationStore
+from src.broker_runner.account_repository import BrokerAccountRepository
+from src.broker_runner.account_security import BrokerCredentialCipher
+from src.broker_runner.account_service import (
+    BrokerAccountManagementError,
+    BrokerAccountProfileService,
+)
+from src.broker_runner.database_registry import DatabaseProfileAdapterFactory
+from src.broker_runner.fund_collector import InactiveProfileFundCollector
+from src.broker_runner.account_routes import router as broker_account_admin_router
+from ati_shared_sdk.database import DatabaseSettings, create_async_engine, create_session_factory
 from ati_shared_sdk.common.broker.dto import (
     AccountSummaryItem,
     BrokerHistoricalNewsRequest,
@@ -185,6 +195,11 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     publisher: PubSubChannel | None = None
     stream_manager: BrokerStreamManager | None = None
     reconciliation_store: RedisBrokerReconciliationStore | None = None
+    database_engine: Any | None = None
+    broker_account_profile_service: BrokerAccountProfileService | None = None
+    database_adapter_factory: DatabaseProfileAdapterFactory | None = None
+    fund_collector: InactiveProfileFundCollector | None = None
+    fund_collector_task: asyncio.Task[Any] | None = None
 
     def _active_adapter() -> Any:
         if adapter is None:
@@ -365,6 +380,19 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         return normalized
 
     async def _handle_account_summary(summary: list[Any]) -> None:
+        if broker_account_profile_service is not None:
+            try:
+                await broker_account_profile_service.record_active_account_summary(
+                    str(getattr(app.state, "active_profile_id", "")), summary
+                )
+            except Exception as exc:  # noqa: BLE001 - publishing remains compatible
+                LOGGER.warning(
+                    "Failed to persist active broker account fund snapshot",
+                    extra={
+                        "event": "broker.account.snapshot_persist_failed",
+                        "broker.error_code": getattr(exc, "code", "broker_account_snapshot_failed"),
+                    },
+                )
         accounts = {
             str(item.account or "").strip()
             for item in summary
@@ -440,9 +468,84 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         app.state.logger = logger_handle
         registrar: ServiceRegistrar | None = None
         nonlocal adapter, stream_manager, profile_registry
+        nonlocal database_engine, broker_account_profile_service, database_adapter_factory
+        nonlocal fund_collector, fund_collector_task
         if redis_manager is not None:
             await redis_manager.init_pool()
-        if not settings.profile_registry_enabled:
+        if settings.database_profile_registry_enabled:
+            if redis_manager is None:
+                raise AdapterProfileError(
+                    "broker_active_selection_unavailable",
+                    "Redis is required for database-backed active profile selection",
+                )
+            database_engine = create_async_engine(DatabaseSettings.from_env(env=env_map))
+            repository = BrokerAccountRepository(create_session_factory(database_engine))
+            cipher = BrokerCredentialCipher.from_base64(
+                str(settings.credential_kek_base64 or ""),
+                kek_version=settings.credential_kek_version,
+                hmac_key_base64=settings.account_hmac_key_base64,
+            )
+            database_adapter_factory = DatabaseProfileAdapterFactory(
+                projectx_state_root=settings.profile_state_root,
+                deployment_settings={
+                    "ibkr_paper": settings.profile_settings("ibkr_paper", env_map)
+                },
+            )
+            broker_account_profile_service = BrokerAccountProfileService(
+                repository,
+                cipher,
+                adapter_factory=database_adapter_factory,
+                allow_controlled=settings.controlled_profiles_enabled,
+            )
+            store = RedisActiveAdapterSelectionStore(
+                redis_manager, settings.active_adapter_redis_key
+            )
+            selected = await store.read_active_profile_id()
+            if selected is None:
+                raise AdapterProfileError(
+                    "broker_active_selection_unavailable",
+                    "Database profile registry has no explicit active profile selection",
+                )
+            active_profile = await repository.get_profile(selected)
+            if active_profile is None or not active_profile.enabled:
+                raise AdapterProfileError(
+                    "broker_active_selection_invalid",
+                    f"Active broker profile is unavailable: {selected}",
+                )
+            if (
+                active_profile.lifecycle_status.value != "ready"
+                or not active_profile.current_broker_account_id
+            ):
+                raise AdapterProfileError(
+                    "broker_active_profile_not_ready",
+                    f"Active broker profile has no verified account binding: {selected}",
+                )
+            catalog = await repository.get_adapter_type(active_profile.adapter_type)
+            if catalog is None or not catalog.available:
+                raise AdapterProfileError(
+                    "broker_profile_plugin_unavailable",
+                    f"Adapter type is not installed: {active_profile.adapter_type}",
+                )
+            encrypted = await repository.get_encrypted_secrets(active_profile.id)
+            secrets = cipher.decrypt(active_profile.profile_id, encrypted) if encrypted else {}
+            active_config = dict(active_profile.config)
+            mode_store = BrokerSwitchStore(redis_manager)
+            persisted_mode = await mode_store.read_execution_mode(active_profile.profile_id)
+            if persisted_mode is not None:
+                if active_profile.adapter_type != "projectx_topstep":
+                    raise AdapterProfileError(
+                        "broker_execution_mode_profile_unsupported",
+                        f"Persisted execution mode is not supported for {active_profile.profile_id}",
+                    )
+                active_config["execution_mode"] = persisted_mode
+            adapter = database_adapter_factory.load(
+                active_profile.adapter_type,
+                active_profile.profile_id,
+                active_config,
+                secrets,
+            )
+            active_profile_id = active_profile.profile_id
+        elif not settings.profile_registry_enabled:
             adapter = load_adapter(
                 settings.adapter_entrypoint,
                 settings.adapter_settings(env_map),
@@ -549,6 +652,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         )
         app.state.adapter = active_adapter
         app.state.profile_registry = profile_registry
+        app.state.broker_account_profile_service = broker_account_profile_service
         app.state.stream_manager = stream_manager
         # A broker gateway can be temporarily unavailable at process start.
         # Keep the HTTP service alive so health checks and callers can receive
@@ -570,9 +674,25 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 )
 
         adapter_start_task.add_done_callback(_log_adapter_start_failure)
+        if broker_account_profile_service is not None:
+            fund_collector = InactiveProfileFundCollector(
+                broker_account_profile_service,
+                active_profile_id=active_profile_id,
+                interval_seconds=settings.inactive_profile_poll_seconds,
+            )
+            fund_collector_task = asyncio.create_task(
+                fund_collector.run(), name="broker-runner.inactive-fund-collector"
+            )
         try:
             yield
         finally:
+            if fund_collector is not None:
+                fund_collector.stop()
+            if fund_collector_task is not None:
+                fund_collector_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await fund_collector_task
+                fund_collector_task = None
             if stream_manager is not None:
                 await stream_manager.stop_all()
             active_adapter.remove_connection_listener(_handle_connection)
@@ -592,6 +712,9 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 await registrar.stop()
             if redis_manager is not None:
                 await redis_manager.close()
+            if database_engine is not None:
+                await database_engine.dispose()
+                database_engine = None
 
     app = FastAPI(
         title=settings.app_name,
@@ -602,6 +725,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         openapi_url=settings.openapi_url,
         lifespan=lifespan,
     )
+    app.state.broker_admin_api_token = settings.admin_api_token
     configure_redoc_docs(
         app,
         docs_url=settings.redoc_url,
@@ -609,6 +733,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         title=settings.app_name,
     )
     app.add_middleware(RequestIdMiddleware)
+    app.include_router(broker_account_admin_router)
 
     @app.exception_handler(BrokerError)
     async def _broker_error_handler(_request: Request, exc: BrokerError):
@@ -675,14 +800,32 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
 
     @app.get("/broker/manifest")
     async def manifest() -> dict[str, Any]:
-        return dataclass_to_payload(_active_adapter().manifest())
+        payload = dataclass_to_payload(_active_adapter().manifest())
+        payload["profile_id"] = str(
+            getattr(app.state, "active_profile_id", payload.get("adapter_id") or "")
+        )
+        return payload
 
     @app.get("/broker/profiles")
     async def profiles() -> dict[str, Any]:
         active = _active_adapter()
         manifest_payload = dataclass_to_payload(active.manifest())
         active_profile_id = str(getattr(app.state, "active_profile_id", active.adapter_id))
-        if profile_registry is None:
+        if broker_account_profile_service is not None:
+            profile_views = await broker_account_profile_service.list_profiles(
+                active_profile_id=active_profile_id
+            )
+            for view in profile_views:
+                if view.get("active"):
+                    view.update(
+                        adapter_version=manifest_payload.get("adapter_version"),
+                        protocol_version=manifest_payload.get("protocol_version"),
+                        capabilities=_public_capabilities(
+                            manifest_payload.get("capabilities")
+                        ),
+                        execution_mode=_execution_mode_from_manifest(manifest_payload),
+                    )
+        elif profile_registry is None:
             profile_views = [
                 {
                     "profile_id": active_profile_id,
@@ -709,6 +852,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             profile_views = profile_registry.views(active_profile_id, manifest_payload)
         return {
             "registry_mode": settings.profile_registry_enabled,
+            "database_registry_mode": settings.database_profile_registry_enabled,
             "active_profile_id": active_profile_id,
             "profiles": profile_views,
         }
@@ -736,6 +880,61 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     async def validate_profile(profile_id: str) -> dict[str, Any]:
         """Run a bounded read-only probe without changing the active adapter."""
 
+        if broker_account_profile_service is not None:
+            try:
+                result = await broker_account_profile_service.validate_profile(
+                    profile_id, actor="broker-switch"
+                )
+            except BrokerAccountManagementError as exc:
+                raise HTTPException(
+                    status_code=exc.status_code,
+                    detail={"code": exc.code, "message": str(exc)},
+                ) from exc
+            candidate_profile = await broker_account_profile_service.repository.get_profile(
+                profile_id
+            )
+            if candidate_profile is None:
+                raise HTTPException(status_code=404, detail="Broker profile not found")
+            encrypted = await broker_account_profile_service.repository.get_encrypted_secrets(
+                candidate_profile.id
+            )
+            candidate = (
+                _active_adapter()
+                if profile_id == str(getattr(app.state, "active_profile_id", ""))
+                else database_adapter_factory.load(
+                    candidate_profile.adapter_type,
+                    candidate_profile.profile_id,
+                    candidate_profile.config,
+                    broker_account_profile_service.cipher.decrypt(
+                        candidate_profile.profile_id, encrypted
+                    )
+                    if encrypted
+                    else {},
+                )
+            )
+            owns_candidate = candidate is not _active_adapter()
+            try:
+                if owns_candidate:
+                    await candidate.start()
+                manifest_payload = dataclass_to_payload(candidate.manifest())
+                connection_payload = dataclass_to_payload(candidate.connection_state_snapshot())
+                return {
+                    "profile_id": profile_id,
+                    "valid": result.get("lifecycle_status") == "ready",
+                    "private_state_verified": True,
+                    "manifest": {
+                        "adapter_id": manifest_payload.get("adapter_id"),
+                        "profile_id": profile_id,
+                        "protocol_version": manifest_payload.get("protocol_version"),
+                        "environment": manifest_payload.get("environment"),
+                    },
+                    "connection": connection_payload,
+                    "open_orders": dataclass_to_payload(await candidate.request_open_orders()),
+                    "positions": dataclass_to_payload(await candidate.get_positions()),
+                }
+            finally:
+                if owns_candidate:
+                    await candidate.close()
         if profile_registry is None:
             raise HTTPException(status_code=409, detail="Broker profile registry is disabled")
         active_profile_id = str(getattr(app.state, "active_profile_id", ""))
@@ -797,7 +996,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         """Validate a safe execution-mode target without persisting it."""
 
-        if profile_registry is None:
+        if profile_registry is None and broker_account_profile_service is None:
             raise HTTPException(
                 status_code=409,
                 detail={
@@ -806,7 +1005,15 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 },
             )
         active_profile_id = str(getattr(app.state, "active_profile_id", ""))
-        if profile_id != "projectx_topstep" or active_profile_id != profile_id:
+        adapter_type = profile_id
+        database_profile = None
+        if broker_account_profile_service is not None:
+            database_profile = await broker_account_profile_service.repository.get_profile(
+                profile_id
+            )
+            if database_profile is not None:
+                adapter_type = database_profile.adapter_type
+        if adapter_type != "projectx_topstep" or active_profile_id != profile_id:
             raise HTTPException(
                 status_code=409,
                 detail={
@@ -855,14 +1062,32 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 },
             )
 
-        candidate_env = dict(env_map)
-        candidate_env["BROKER_RUNNER_PROJECTX_EXECUTION_MODE"] = target_mode
-        candidate_registry = AdapterProfileRegistry(
-            settings.enabled_adapter_ids, candidate_env
-        )
         candidate: Any | None = None
         try:
-            candidate = candidate_registry.load(profile_id)
+            if database_profile is not None:
+                encrypted = await broker_account_profile_service.repository.get_encrypted_secrets(
+                    database_profile.id
+                )
+                secrets = (
+                    broker_account_profile_service.cipher.decrypt(profile_id, encrypted)
+                    if encrypted
+                    else {}
+                )
+                candidate_config = dict(database_profile.config)
+                candidate_config["execution_mode"] = target_mode
+                candidate = database_adapter_factory.load(
+                    database_profile.adapter_type,
+                    database_profile.profile_id,
+                    candidate_config,
+                    secrets,
+                )
+            else:
+                candidate_env = dict(env_map)
+                candidate_env["BROKER_RUNNER_PROJECTX_EXECUTION_MODE"] = target_mode
+                candidate_registry = AdapterProfileRegistry(
+                    settings.enabled_adapter_ids, candidate_env
+                )
+                candidate = candidate_registry.load(profile_id)
             await candidate.start()
             candidate_manifest = dataclass_to_payload(candidate.manifest())
             candidate_mode = _execution_mode_from_manifest(candidate_manifest)

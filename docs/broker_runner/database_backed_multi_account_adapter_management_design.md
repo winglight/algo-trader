@@ -1,5 +1,7 @@
 # Broker Runner 数据库化多账户 Adapter 管理设计
 
+Phase A–F 的部署、迁移、IBKR 单例换号、备份恢复与故障处置见 [数据库化 Broker Profile 运维手册](database_backed_broker_profile_operations.md)。
+
 > 状态：`AWAITING_HUMAN_APPROVAL`
 >
 > 初始方案日期：2026-08-25
