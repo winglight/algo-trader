@@ -3404,27 +3404,33 @@ async def test_runtime_loop_does_not_advance_processed_bar_when_workflow_fails(
             ]
         }
     )
+    publisher = _FakeEventPublisher()
     service = StrategySpecService(
         repository=repository,
         redis_manager=redis_manager,  # type: ignore[arg-type]
+        event_publisher=publisher,
     )
 
     async def _ensure_runtime_projection(current: dict):
         return current
 
+    workflow_should_fail = True
+
     async def _workflow_run(*_args, **_kwargs):
-        return SimpleNamespace(
-            status="failed",
-            error="workflow validation failed",
-            output=None,
-            validation_issues=[
-                {
-                    "severity": "error",
-                    "path": "nodes[0].config.version",
-                    "message": "missing version",
-                }
-            ],
-        )
+        if workflow_should_fail:
+            return SimpleNamespace(
+                status="failed",
+                error="workflow validation failed",
+                output=None,
+                validation_issues=[
+                    {
+                        "severity": "error",
+                        "path": "nodes[0].config.version",
+                        "message": "missing version",
+                    }
+                ],
+            )
+        return SimpleNamespace(status="completed", error=None, output={"signals": []})
 
     async def _get_bundle(*_args, **_kwargs):
         return SimpleNamespace()
@@ -3441,6 +3447,11 @@ async def test_runtime_loop_does_not_advance_processed_bar_when_workflow_fails(
         execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
     )
 
+    async def _publish_runtime_update(*_args, **_kwargs):
+        return None
+
+    service._publish_runtime_update = _publish_runtime_update  # type: ignore[method-assign]
+
     await service._run_deployment_once(47)
     await service._run_deployment_once(47)
 
@@ -3452,6 +3463,41 @@ async def test_runtime_loop_does_not_advance_processed_bar_when_workflow_fails(
         and event.get("severity") == "error"
     ]
     assert len(failed_evaluations) == 2
+    blocking_error = repository.deployment["runtime_state"]["runtimeBlockingError"]
+    assert blocking_error["code"] == "workflow_validation_failed"
+    assert "nodes[0].config.version" in blocking_error["detail"]
+    alerts = [
+        payload
+        for channel, payload in publisher.messages
+        if channel == "notifications"
+        and payload.get("metadata", {}).get("event") == "strategy_runtime_error"
+    ]
+    assert len(alerts) == 1
+
+    workflow_should_fail = False
+    await service._run_deployment_once(47)
+    assert "runtimeBlockingError" not in repository.deployment["runtime_state"]
+
+
+def test_subscription_recovery_is_not_queued_for_runtime_blocking_error() -> None:
+    service = StrategySpecService(
+        repository=_FakeRepository(),
+        market_data_client=SimpleNamespace(),  # type: ignore[arg-type]
+    )
+    deployment = {
+        "deployment_id": 47,
+        "runtime_state": {
+            "runtimeBlockingError": {
+                "code": "workflow_validation_failed",
+                "versionId": 17,
+            },
+        },
+        "version_id": 17,
+        "subscription_bindings": [{"subscriptionId": "MNQ|bar_5m"}],
+    }
+
+    assert service._queue_market_data_subscription_recovery(deployment) == "none"
+    assert service._subscription_recovery_tasks == {}
 
 
 @pytest.mark.asyncio

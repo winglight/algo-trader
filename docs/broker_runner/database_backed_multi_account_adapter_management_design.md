@@ -1,316 +1,347 @@
-# Broker Runner 数据库化多账户 Adapter 管理完整设计方案
+# Broker Runner 数据库化多账户 Adapter 管理设计
 
 > 状态：`AWAITING_HUMAN_APPROVAL`
 >
-> 方案日期：2026-08-25
+> 初始方案日期：2026-08-25
+>
+> 修订日期：2026-08-31
 >
 > 适用仓库：`algo-trader`、`algo-trader/frontend`、`algo-trader-ib`（主项目中的 `public/` 软链接）
 >
 > 开发门禁：本文件仅为设计与实施计划。未经人工审核并明确批准，不得开始生产代码、数据库迁移、安装脚本、容器或发布流程的修改。
 
-## 1. 目标与结论摘要
+## 1. 目标与最终结论
 
-本方案把当前“由环境变量定义 Adapter Profile”的模式升级为“数据库持久化的 Broker Account Profile”，并保留现有受控切换、交易门禁和失败回滚机制。
+本方案把 Broker Runner 当前“由环境变量定义一个 Adapter Profile”的模式升级为“已安装 Adapter Type + 数据库化 Broker Account Profile”，但不把 Adapter 软件安装、Docker 编排或 IB Gateway 凭据管理开放给网页。
 
-目标模型如下：
-
-```text
-Adapter Type（受审核的软件能力）
-  └── Broker Profile（用户创建的 Adapter/账户实例）
-        ├── Connection Configuration
-        ├── Exactly One Selected Broker Account
-        ├── Optional Dependency Container(s)
-        ├── Account Risk Settings
-        └── Daily Account Equity Ledger
-```
-
-例如，同一个 `ibkr_paper` Adapter Type 可以创建：
+目标模型：
 
 ```text
-ibkr_paper_main       -> IB 账户 U****001 -> IB Gateway 容器 A
-ibkr_paper_secondary  -> IB 账户 U****002 -> IB Gateway 容器 B
+Installed Adapter Type（安装/更新流程部署的软件能力）
+  ├── API-managed Profile（Alpaca、CCXT、ProjectX/Topstep 等，可创建多个账户）
+  │     └── Broker Account + Credential + Fund State + Equity History
+  └── Deployment-managed Singleton Profile（IBKR）
+        └── 单个 IB Gateway + 单个 Broker Account
 ```
 
-顶部切换器看到的是两个独立 Profile，而不是一个 `ibkr_paper` 类型。订单、账户快照、持仓、风控状态和审计事件中的 `adapter_id` 从此表示 Profile 实例 ID；Adapter 软件类型使用新的 `adapter_type` 字段表达。
+核心决定：
 
-本方案的核心决定：
+1. Adapter 软件只能在一键安装脚本中由用户选择并安装，或在后续 `--update` 操作中追加安装；网页不能安装、下载或启用未安装 Adapter。
+2. 页面中的“新增账户”只实例化已安装的 Adapter Type，不执行 `pip`、镜像拉取、Compose 修改或容器创建。
+3. Alpaca、CCXT、ProjectX/Topstep 等不依赖本地 Broker Gateway 的 Adapter 支持同类型多个账户 Profile，并可通过 Broker Runner 安全切换。
+4. IBKR 依赖本地单例 `ib-gateway` 容器。本期明确不支持 IB 多账户，也不采用“每个 IB 账户一个 Gateway 容器”的方案。
+5. 更换 IB 账户属于部署维护：用户运行受控脚本修改 IB Gateway 环境配置并重建相关容器，网页只显示说明和当前绑定状态。
+6. 每个 Broker Account 独立维护最新资金状态、原始权益快照和按纽约自然日聚合的权益台账。
+7. 资金数据必须由 Adapter 调用 Broker account API 获得；禁止用订单累计 PnL 推导账户权益或填补权益曲线。
+8. 本期多账户改造对 Broker Runner 之外的模块保持透明，仍维持任一时刻只有一个活动交易 Profile。
+9. PnL Calendar 的账户分享/权益曲线，以及 Risk Service 的多账户全局风控，列为后续独立阶段，不作为本期“透明改造”暗中夹带上线。
+10. 多账户管理入口放在顶部 Adapter 下拉框中，打开独立的 Broker Accounts 配置弹窗；不得并入或复用系统 Configuration 弹窗。
 
-1. Adapter Type 与 Profile 实例分离，同一种 Adapter 可以创建多个账户实例；
-2. Profile、账户绑定、非敏感配置、加密凭据元数据、容器状态、账户风控和每日权益记录均持久化到 MariaDB；
-3. Redis 只保存活动选择、切换门禁、短期缓存和实时状态，不再作为 Adapter 配置的唯一来源；
-4. Public 安装脚本仍可交互录入 Adapter，但通过一次性 bootstrap 命令写入数据库，不再把 Adapter 配置写入 `.env`；
-5. 浏览器只调用主 API，Broker Runner 提供内部 CRUD 和验证能力，Service Watchdog 是唯一允许操作 Docker 的组件；
-6. UI 只能创建“已安装、已审核、在 Catalog 白名单内”的 Adapter Type 实例，不能输入任意镜像、Python entrypoint 或容器命令；
-7. Account Risk 从通用 Configuration 弹窗迁出，与 Profile/账户维护合并到同一个 Broker Accounts 页面；
-8. 删除采用停用加软删除，历史订单、账户、权益和审计数据不得级联删除；
-9. 所有会影响活动账户连接的更新必须复用现有 switch gate、preflight、重启、验证和回滚状态机；
-10. 第一阶段继续保持任一时刻仅一个活动交易 Profile，不在本方案中引入多账户同时交易。
-
-## 2. 范围、非目标与安全边界
+## 2. 范围与非目标
 
 ### 2.1 本期范围
 
-- Broker Runner 增加数据库化 Profile 的增删改查、配置校验和只读探测；
-- 主 API 增加浏览器使用的 Profile 管理聚合接口；
-- 主程序前端增加 Broker Accounts 管理页面；
-- 同一种 Adapter Type 支持多个 Profile/账户；
-- Profile 创建和更新可触发对应依赖容器的创建、更新、启动、停止或删除；
-- Public 交互安装和非交互安装将 Adapter 配置写入数据库；
-- 账户记录、账户风控和每日权益台账绑定到 Profile 下的账户记录；
-- 对现有环境变量 Profile、Redis 风控设置和活动选择提供一次性迁移；
-- 保留现有 Adapter 安全切换状态机和 Orders 执行门禁。
+- 建立 Installed Adapter Catalog，区分“软件已安装”和“账户已配置”；
+- Broker Runner 增加数据库化 Profile CRUD、凭据管理、连接验证和活动 Profile 切换；
+- API 型 Adapter 支持同类型多个账户；
+- IBKR 只保留一个 deployment-managed Profile；
+- 为每个账户采集 Broker 资金状态、持久化权益快照和纽约日台账；
+- 主 API 提供只面向已安装 Adapter 的账户管理聚合接口；
+- 顶部 Adapter 下拉框新增“管理账户”入口，并提供独立 Broker Accounts 配置弹窗；不新增 Settings 路由，也不复用系统 Configuration 弹窗；
+- Public 新安装和 `--update` 流程负责 Adapter artifact/plugin/image 的实际安装；
+- 提供旧环境变量账户配置的一次性迁移方案；
+- 保留现有 Adapter switch gate、preflight、验证和失败回滚。
 
 ### 2.2 明确不做
 
-- 不允许用户通过 UI 安装任意 Adapter wheel、镜像或执行命令；
+- 不允许网页安装任意 wheel、package、镜像、entrypoint 或容器模板；
+- 不允许网页修改 Compose、宿主机路径、Docker command、volume 或 container env；
+- 不支持两个 IB 账户并存或在网页中切换 IB 登录；
+- 不为每个 IB Profile 创建独立 IB Gateway；
 - 不支持多个 Profile 同时接受新订单；
 - 不在浏览器返回已保存的明文 credential；
-- 不通过编辑 Docker Compose 文件来动态增加账户实例；
-- 不删除或重写历史订单中的 Adapter 身份；
-- 不因删除 Profile 而删除历史账户权益、成交或审计记录；
-- 不在本阶段改变 Broker SDK 的下单、行情或持仓业务语义；
-- 不自动平仓、撤单或强制停止策略来完成编辑/删除/切换；
-- 不在未审核前修改任何代码或执行真实容器变更。
+- 不使用订单、成交或策略 PnL 重建 Broker account equity；
+- 不在本期改造 Orders、Account、Risk、Strategy、PnL Calendar 的业务合同；
+- 不自动平仓、撤单或停止策略来强行完成账户切换；
+- 不因删除 Profile 而删除历史权益、审计或未来关联的订单历史。
 
-### 2.3 “新 Adapter”的两种含义
+## 3. 当前实现基线与问题
 
-必须在产品和 API 中区分：
+### 3.1 Adapter 安装和 Registry
 
-1. 新 Profile 实例：例如为第二个 IB 账户创建 `ibkr_paper_secondary`。用户可以在 UI 中完成；
-2. 新 Adapter Type：例如增加一个当前软件从未支持的券商插件。这需要代码审查、镜像构建、协议测试和发布，不能由 UI 动态安装。
+当前 Public 安装器已经具备 Adapter 多选和 `--update` 模式：
 
-这是必要的安全边界。允许页面接受任意 entrypoint、image、command 或 volume，实质上等于向本地系统开放远程代码执行与宿主机 Docker 控制权。
+- `setup_and_run.sh` 交互选择 `sim`、`ibkr_paper`、`alpaca_paper`、`ccxt_crypto`；
+- `BROKER_RUNNER_ENABLED_ADAPTERS` 表示已启用类型；
+- update 会备份 MariaDB、拉取镜像、安装所选插件并重建容器；
+- 每种 Adapter 目前只有一套固定环境变量 namespace。
 
-## 3. 当前实现基线与缺口
+`projectx_topstep` 并未被删除：它是 Broker Runner 的 built-in Profile，已有 `dry_run`、`read_only` 和受控 `provider_api` 三种 execution mode、专项配置、验证脚本和测试。当前 Public README 明确把 ProjectX/Topstep 排除在公开安装器选项之外，因此“代码已内置”目前不等于“用户已通过安装器安装/启用”。本设计必须显式保留这个 Adapter，并解决安装状态与发行等级的区分。
 
-### 3.1 当前 Profile Registry
+问题是“插件是否已安装”和“某个 Broker 账户是否已配置”仍被同一组环境变量表达，导致同类型 API Adapter 无法创建多个账户。
 
-当前实现位于：
+### 3.2 IB Gateway
 
-- `src/broker_runner/profile_models.py`
-- `src/broker_runner/profile_registry.py`
-- `src/broker_runner/profile_settings.py`
-- `src/broker_runner/settings.py`
-- `src/broker_runner/active_selection.py`
-- `src/broker_runner/application.py`
+Public 部署只有一个固定 `ib-gateway` service，Broker Runner 通过固定 network alias 和端口连接。IB 登录信息保存在部署环境配置中，修改后必须 recreate Gateway 才会生效。
 
-现状：
+因此 IB 与 Alpaca/CCXT/ProjectX 的账户管理能力不能被抽象成完全相同的网页 CRUD。前者是本地有状态依赖服务，后者可以由进程按 Profile 创建隔离 client；其中 ProjectX 还必须隔离 dry-run、provider risk 和 pending-intent 持久化状态。
 
-- `profile_id` 同时承担“Adapter 类型”和“Adapter 实例”两种身份；
-- Registry 由 `BROKER_RUNNER_ENABLED_ADAPTERS` 构造；
-- 每种类型只有一套固定 settings namespace，例如 `BROKER_RUNNER_IB_*`；
-- `profile_settings(profile_id, env)` 从环境变量加载配置；
-- Adapter manifest 被要求 `manifest.adapter_id == profile_id`；
-- Broker Runner 只运行当前活动 Profile；
-- 活动 Profile 保存在 Redis `broker_runner:active_adapter_id`；
-- 主 API 已有安全切换 orchestrator、全局 gate、preflight、Watchdog restart 和 rollback。
+### 3.3 资金状态、PnL Calendar 与全局风控
 
-因此，当前模型无法表达两个 `ibkr_paper` 实例，也无法为每个实例保存不同账户、凭据、Gateway 地址和风险配置。
+当前系统已有账户快照和 Redis 日内权益 ledger，但仍存在以下缺口：
 
-### 3.2 当前容器模型
+- 日权益主要是 runtime cache，不是可长期查询的账户级数据库历史；
+- Risk runtime 以单一 active scope 工作，不能同时维护和汇总多个账户；
+- PnL Calendar 的 cumulative PnL 和 drawdown 由 Orders 的 `realized_pnl` 按日累计；
+- 订单累计 PnL 无法反映入出金、手续费调整、利息、融资、未实现盈亏和 Broker 修正，不能代表真实账户权益；
+- 多账户切换后，订单型累计曲线还可能错误地把不同账户串成一条曲线。
 
-- Broker Runner 是一个固定 Compose service；
-- Public 的 IB Gateway 是一个固定 `ib-gateway` service；
-- Alpaca、CCXT 等远程 API Adapter 没有本地依赖容器；
-- Service Watchdog 已是容器 restart 的授权边界；
-- 浏览器和 Broker Runner 不应直接获得 Docker socket。
+## 4. 领域模型与能力分类
 
-单个固定 `ib-gateway` 无法服务两个独立 IB 登录实例。动态 Profile 也不应通过不断改写 Compose 文件实现。
+### 4.1 Installed Adapter Type
 
-### 3.3 当前 Public 安装配置
+Adapter Type 是随发行包安装并经过审核的软件能力，例如 `sim`、`ibkr_paper`、`alpaca_paper`、`ccxt_crypto`、`projectx_topstep`。
 
-`public/setup_and_run.sh` 当前把下列配置写入 `.env`：
+Catalog 至少声明：
 
-- enabled/default Adapter；
-- IB Gateway 与 IB client 配置；
-- Alpaca key/secret；
-- CCXT credential 与目标配置；
-- Adapter provider 和 plugin path。
+| 字段 | 含义 |
+| --- | --- |
+| `adapter_type` | 稳定的软件类型 ID |
+| `installed_version` | 本机实际安装版本 |
+| `protocol_version` | Broker SDK 合同版本 |
+| `management_mode` | `api_multi_account` 或 `deployment_singleton` |
+| `release_tier` | `public` 或 `controlled`；不能用“代码 built-in”代替发行批准 |
+| `config_schema_version` | 账户配置 schema 版本 |
+| `secret_fields` | 需要加密保存的账户 secret |
+| `capabilities` | orders/account/positions/stream 等能力 |
+| `available` | artifact、依赖和协议校验是否通过 |
 
-这与“Adapter 配置保存到数据库”的目标冲突，也无法自然表达重复类型实例。
-
-### 3.4 当前账户风控
-
-账户风控正在向 Adapter 维度隔离，但当前 Adapter ID 仍是静态类型 ID。目标模型必须进一步升级为：
-
-```text
-Profile instance -> selected broker account -> account risk settings/runtime
-```
-
-风险设置和每日权益数据最终以内部 `broker_account_id` 为主键，而不是以 Adapter Type 或可修改的显示名称为主键。
-
-## 4. 领域模型与身份合同
-
-### 4.1 Adapter Type
-
-Adapter Type 表示随软件发布的受审核能力，例如：
-
-```text
-sim
-ibkr_paper
-alpaca_paper
-ccxt_crypto
-projectx_topstep
-```
-
-Adapter Type 定义：
-
-- plugin entrypoint；
-- SDK protocol compatibility；
-- 配置 JSON Schema 和 UI hints；
-- secret 字段；
-- 是否需要依赖容器；
-- 容器模板与允许的镜像；
-- 配置字段变更影响范围；
-- capabilities 与 paper/live 限制。
-
-这些可由数据库保存展示快照，但 executable entrypoint、镜像和容器模板必须以代码白名单为最终权威，不能由普通 CRUD 修改。
+Catalog 只允许安装/更新流程写入或 seed。普通账户 CRUD 无权把 `available=false` 改为 true。
 
 ### 4.2 Broker Profile
 
-Broker Profile 是用户可管理的 Adapter/账户实例。
+Broker Profile 是 Broker Runner 内部可切换的账户连接实例。
 
-建议身份字段：
-
-| 字段 | 用途 |
+| 字段 | 含义 |
 | --- | --- |
-| `id` | 数据库内部 UUID，不对用户展示 |
-| `profile_id` | 不可变、全局唯一、可读的实例 ID，例如 `ibkr_paper_main` |
-| `adapter_type` | Adapter 软件类型，例如 `ibkr_paper` |
-| `display_name` | 用户可修改名称，例如“IB 主账户” |
+| `id` | 数据库 UUID |
+| `profile_id` | 不可变实例 ID，例如 `alpaca_paper_main` |
+| `adapter_type` | 已安装的软件类型 |
+| `display_name` | 用户可修改名称 |
 | `environment` | `SIMULATED/PAPER/LIVE/PROP_FIRM` |
-| `enabled` | 是否可被验证和选择 |
-| `lifecycle_status` | draft/provisioning/ready/degraded/disabled/error/deleted |
+| `management_mode` | 从 Catalog 固化的能力快照 |
+| `enabled` | 是否可验证和切换 |
+| `lifecycle_status` | draft/validating/ready/degraded/disabled/error/deleted |
 | `revision` | 乐观锁版本 |
 
 约束：
 
-- `profile_id` 创建后不可修改；
-- ID 格式继续使用当前小写字母、数字和下划线规则；
-- 一个 `adapter_type` 可以对应任意多个 Profile；
-- 每个 Profile 必须且只能绑定一个“被选中的交易账户”；
-- 如果 Broker 返回多个账户，Profile 必须进入 `account_selection_required`，用户选择后才能 ready；
-- 若用户需要使用同一登录下的另一个账户，应创建另一个 Profile；
-- display name、账户掩码和 Adapter Type 共同显示，避免两个 IB 实例无法区分。
+- `api_multi_account` 类型允许多个 Profile；
+- `deployment_singleton` 类型最多一条未删除 Profile；
+- 每个 Profile 绑定且只绑定一个 Broker Account；
+- Profile 创建本身不改变活动交易账户；
+- 同一时刻仍只有一个 active Profile；
+- 创建 Profile 前必须验证 `adapter_type` 已安装且可用，否则返回 `ADAPTER_NOT_INSTALLED`，并提示运行安装器 update。
 
-### 4.3 下游 `adapter_id` 语义
+### 4.3 下游身份合同
 
-为了最小化 Orders、Account、Risk、Strategy 和 Audit 的 schema 变化：
+本期不重定义现有跨服务 `adapter_id`：
 
-- 对外和事件中的 `adapter_id` 改为 Profile 实例的 `profile_id`；
-- 新增 `adapter_type` 表示插件类型；
-- 新增 `broker_account_id` 表示数据库账户 UUID；
-- 历史 `adapter_id=ibkr_paper` 被视为迁移后 legacy Profile `ibkr_paper`，不重写历史记录；
-- Broker SDK Adapter 返回的静态类型身份由 Runner identity wrapper 转换为 Profile 身份；
-- SDK manifest 增加 `adapter_type` 与 `profile_id`，并在兼容期保留 `adapter_id=profile_id`。
+- 下游事件和 API 中的 `adapter_id` 继续表示 Adapter Type；
+- `profile_id` 和数据库 `broker_account_id` 先作为 Broker Runner 内部身份；
+- Broker 已有的 `account`/masked account 字段继续按现有合同发布；
+- 不要求 Orders、Risk、Strategy 和 Account Service 在本期理解多 Profile；
+- 需要历史账户归属或多账户并发语义的合同升级，放入后续跨模块阶段。
 
-示例：
+这样可以保证本期多账户能力只改变 Broker Runner 的配置、连接和切换实现，不把未经计划的 schema 变化扩散到整个系统。
 
-```json
-{
-  "adapter_id": "ibkr_paper_secondary",
-  "profile_id": "ibkr_paper_secondary",
-  "adapter_type": "ibkr_paper",
-  "broker_account_id": "4bd6...",
-  "broker_account_masked": "U****002"
-}
-```
-
-禁止继续使用 `adapter_id == adapter_type` 的隐含判断。所有 `if adapter_id == "ccxt_crypto"` 一类分支需要迁移为读取 `adapter_type` 或 capability。
-
-## 5. 目标架构
+## 5. 目标架构与权限边界
 
 ```mermaid
 flowchart LR
-    UI[Main Frontend<br/>Broker Accounts Page] --> API[Main API<br/>Profile Management Orchestrator]
-    API --> BR[Broker Runner Internal Admin API]
-    BR --> DB[(MariaDB<br/>Profiles / Accounts / Config)]
-    API --> RISK[Risk Service]
-    RISK --> DB
-    RISK --> REDIS[(Redis runtime cache)]
-    API --> SWITCH[Existing Switch Orchestrator]
-    API --> WD[Service Watchdog<br/>Container Reconciler]
-    WD --> DOCKER[Docker Engine]
-    BR --> ACTIVE[Active Adapter Runtime]
-    ACTIVE --> SIDECAR[Profile Dependency Container<br/>e.g. IB Gateway]
-    ACTIVE --> ACCOUNT[Account snapshots]
-    ACCOUNT --> DB
-    ACCOUNT --> RISK
+    INSTALL[One-click Installer / Update] --> ARTIFACT[Adapter Plugins & Images]
+    INSTALL --> CATALOG[(Installed Adapter Catalog)]
+    UI[Adapter Dropdown<br/>Broker Accounts Modal] --> API[Main API]
+    API --> BR[Broker Runner Admin API]
+    BR --> CATALOG
+    BR --> DB[(Profiles / Accounts / Fund State / Equity)]
+    BR --> REMOTE[Alpaca / CCXT / ProjectX Broker APIs]
+    BR --> IB[Single IB Gateway]
+    IBSCRIPT[IB Reconfiguration Script] --> IBENV[Deployment Env]
+    IBENV --> IB
+    BR --> ACTIVE[Single Active Trading Runtime]
+    DB -. future .-> PNL[PnL Calendar Equity Curve]
+    DB -. future .-> RISK[Multi-account Global Risk]
 ```
 
-### 5.1 组件职责
+- Installer/update：安装 Adapter artifact、拉取镜像、写部署配置、管理固定 Compose 服务；
+- Broker Runner：管理数据库 Profile、API credential、Broker client 和账户资金采集；
+- Main API/UI：只做已安装类型的账户 CRUD 和安全切换；
+- IB reconfiguration script：修改 IB 部署凭据并重建固定 Gateway；
+- 网页与 Broker Runner 均不获得 Docker socket，也不写 Compose/env。
 
-#### Broker Runner
+## 6. Adapter 安装与更新设计
 
-- Adapter Type Catalog 查询；
-- Profile CRUD 的领域校验和数据库持久化；
-- 配置 schema 校验；
-- credential 加解密；
-- Profile 只读连接探测；
-- 账户发现、选择和绑定；
-- 从数据库加载活动 Profile；
-- 输出 secret-free desired container spec；
-- 发布带 Profile 和 Account 身份的事件。
+### 6.1 新安装
 
-#### Main API
+一键安装脚本中的顺序必须是：
 
-- 浏览器认证、授权和审计；
-- 对 Broker Runner、Risk Service 和 Watchdog 做聚合；
-- 管理 create/update/delete/reconcile 的长事务状态；
-- 活动 Profile 变更继续使用现有安全切换 orchestrator；
-- 通过 WebSocket 推送 Profile operation 和 container status。
+1. 用户选择需要安装的 Adapter Type；
+2. 脚本解析所选类型需要的 plugin、image 和固定依赖服务；
+3. 下载并校验签名、版本、SDK protocol 和 image allowlist；
+4. 将 plugin 安装到持久化插件目录；
+5. seed/update Installed Adapter Catalog；
+6. 对需要部署配置的单例类型收集配置，例如 IB Gateway credential；
+7. 启动基础设施和应用服务；
+8. bootstrap 初始 Profile；
+9. 验证 Catalog、Profile、Broker 账户和资金快照。
 
-#### Service Watchdog
+用户没有选择的 Adapter 不安装。其类型可以出现在“可通过 update 安装”的静态发行清单中，但不能出现在网页可创建账户的列表中。
 
-- 唯一持有 Docker socket 的组件；
-- 按受审核 container template reconcile 依赖容器；
-- 创建、更新、启动、停止和删除 Profile 容器；
-- 校验 image digest、network、mount、healthcheck 和 labels；
-- 不接收任意 image、command、volume 或 privileged 参数；
-- 不持久化或回传明文 credential。
+### 6.2 后续 update 安装
 
-#### Risk Service
+用户需要新增 Adapter Type 时运行 Public update 操作：
 
-- 持久化账户风控设置；
-- 维护 Redis 中的实时执行状态；
-- 按账户记录每日权益聚合；
-- 向 Orders 提供活动账户风控 gate；
-- 账户数据过期、绑定缺失或风险状态不可用时 fail closed，reduce-only/close 仍允许。
+```text
+installer --update
+  -> 显示当前已安装类型
+  -> 允许勾选新增类型
+  -> 备份数据库与现有配置
+  -> 安装缺失 plugin/image
+  -> 更新 Catalog
+  -> 重建需要加载新 plugin 的 Broker Runner
+  -> 健康检查与失败回滚
+```
 
-#### Account Service
+update 默认保留已安装 Adapter。取消勾选不能静默卸载，因为数据库中可能仍有 Profile、credential 和历史数据；卸载必须作为未来独立、带引用检查的维护操作设计。
 
-- 消费活动 Profile 的账户、持仓和 PnL；
-- 使用 `profile_id + broker_account_ref` 解析数据库 `broker_account_id`；
-- 发布含 `profile_id`、`adapter_type`、`broker_account_id` 的账户和持仓事件；
-- 不根据最后收到的任意事件猜测活动账户。
+### 6.3 ProjectX/Topstep 安装等级
 
-## 6. 数据库设计
+`projectx_topstep` 当前虽然内置在 Broker Runner 镜像中，但 Public 安装器有意不提供选择入口。目标设计按以下规则处理：
 
-本节为逻辑 schema，开发时应使用项目现有 `ati_shared_sdk.database`、MariaDB migration lock 和 repository 模式实现，不在服务启动代码中散落临时 DDL。
+- built-in 只表示 artifact 随镜像存在，不自动产生 `installed=true` Catalog row；
+- 在完成发行审核前，Catalog manifest 标为 `release_tier=controlled`，普通安装菜单和网页都不可见；
+- 获得人工发行批准后，只能通过一键安装或 `--update` 菜单选择“TopstepX / ProjectX (controlled)”来启用并 seed Catalog；
+- `dry_run` 可以不配置 Provider credential；`read_only` 通过权限受控的 secret file/bootstrap 输入配置 ProjectX username、API key 和账户；
+- `provider_api` 不能因安装成功而自动 armed。初始必须保持 kill switch，继续要求本地设备 attestation、当前模板 hash、equity floor、精确账户/合约、read-only soak 和 provider canary；
+- 如果决定继续维持“不进入 Public 安装器”的发行政策，它仍必须出现在本设计的 Adapter 能力矩阵中，但只能由受控本地部署流程启用，网页不能绕过该政策。
 
-### 6.1 `broker_adapter_types`
+### 6.4 网页行为
 
-记录受审核 Catalog 的可展示快照。
+网页只能查询：
+
+```text
+GET /runtime/broker-adapter-types?installed=true&available=true
+```
+
+页面不提供 Install 按钮。若深链接或过期前端提交未安装类型，服务端返回：
+
+```json
+{
+  "code": "ADAPTER_NOT_INSTALLED",
+  "message": "Run the one-click installer in update mode to install this adapter."
+}
+```
+
+不得把该错误转换成后台安装 operation。
+
+## 7. 多账户支持矩阵
+
+| Adapter | 连接方式 | 同类型多账户 | 页面创建/切换 | 备注 |
+| --- | --- | --- | --- | --- |
+| Sim | 进程内 | 可按测试需要 | 是 | 无外部 credential |
+| Alpaca | 远程 API | 支持 | 是 | 每个 Profile 独立 key/secret/client |
+| CCXT | 远程 API | 支持 | 是 | 每个 Profile 独立 exchange credential 与 target |
+| ProjectX/Topstep | 远程 API + 本地 dry-run | 支持（目标设计） | 安装/受控启用后支持 | 每个 Profile 独立 execution mode、credential、账户和状态文件；provider API 默认 disarmed |
+| IBKR | 本地 IB Gateway | 不支持 | 否 | 单例 Gateway；换号必须运行维护脚本 |
+
+API 型 Adapter 创建和切换多个账户时：
+
+1. 创建数据库 draft；
+2. 解密该 Profile credential 并创建短生命周期只读 client；
+3. 调 Broker account API 验证身份和账户能力；
+4. 绑定唯一 Broker Account；
+5. 取得首个有效资金快照后进入 ready；
+6. 用户显式 activate 后，现有 switch orchestrator 重启/重载活动 Adapter runtime；
+7. credential 和 client pool 必须按 Profile 隔离，禁止复用另一个账户的 session、stream handler 或缓存。
+
+ProjectX Profile 还必须把 `dry_run_state_path`、`provider_risk_state_path` 和 `provider_pending_state_path` 解析为 Profile 专属持久化路径，并在恢复时验证 profile/account/mode/template identity。任何路径复用或 identity mismatch 都必须 fail closed。
+
+## 8. IBKR 单例方案评估与结论
+
+### 8.1 为什么不采用每账户一个 Gateway
+
+“每个 IB Profile 一个 IB Gateway 容器”的方案不采用，原因包括：
+
+- 每个 Gateway 都是高资源、长生命周期的 GUI/Java 进程，多实例会明显增加内存和 CPU 压力；
+- host port、VNC port、container name、network alias、client ID 和持久化 settings 都需要动态分配，容易冲突；
+- 登录会话、双重验证、自动重启和 IB 并发登录限制会产生额外不确定性；
+- Public 当前 Compose、Watchdog、market-data 和 Broker Runner 都围绕单一 `ib-gateway` 构建；
+- 为网页动态创建 Gateway 必须授予 Docker 和宿主机 secret 管理能力，扩大攻击面；
+- 账户切换会中断 Broker 和行情连接，不能被包装成普通的无感 CRUD。
+
+### 8.2 为什么不适合在网页中更换 IB 登录
+
+网页操作若要真正生效，必须修改 `middle/.env` 或等价 secret source，并 recreate `ib-gateway`、Broker Runner 及相关长连接消费者。该操作还需要终端级确认、交易安全 preflight、配置备份和失败回滚。把它放在网页会使主 API 间接拥有部署写权限，与现有本地安全边界不符。
+
+结论：
+
+- 本期每个安装实例最多配置一个 IB Profile 和一个 IB Broker Account；
+- Broker Accounts 页面把 IB 显示为“由部署管理”，隐藏新增、credential 编辑和账户切换；
+- 页面可以查看 masked account、资金状态、最近同步时间和健康状态；
+- 用户更换 IB 账户时必须运行维护脚本；
+- 更换完成后旧账户历史仍保留，但旧账户绑定 disabled，当前唯一 IB Profile 绑定新账户；
+- 不宣称支持 IB 多账户。
+
+### 8.3 IB 账户重配脚本要求
+
+在现有维护脚本基础上新增或扩展专用命令，例如：
+
+```text
+./scripts/maintenance/reconfigure_ib_account.sh [--paper|--live] [--dry-run]
+```
+
+脚本必须：
+
+1. 检查无运行中/启动中/停止中的策略；
+2. 检查无活动订单、partial fill、未知待对账订单和非零持仓；
+3. 备份 root/middle env 和当前 Profile 绑定；
+4. 交互读取 IB credential，不把 secret 放入 argv 或日志；
+5. 原子更新 Gateway env/secret source；
+6. recreate 单一 `ib-gateway` 并等待健康；
+7. 依赖顺序 recreate Broker Runner、Account、Market Data 等长连接消费者；
+8. 只读验证实际 IB account 与预期一致；
+9. 更新唯一 IB Profile 与 Broker Account 绑定，同时保留旧账户历史；
+10. 获取首个有效资金快照后再解除 gate；
+11. 任一步失败时恢复旧配置并重建旧连接；回滚也失败则保持 gate 并要求人工介入。
+
+网页只链接到运维文档，不远程触发该脚本。
+
+## 9. 数据库设计
+
+开发时应使用项目统一 MariaDB migration owner、`ati_shared_sdk.database` 和 repository 模式，不在服务启动路径散落临时 DDL。
+
+### 9.1 `broker_adapter_types`
 
 ```text
 adapter_type                varchar(64) PK
 display_name                varchar(191)
-plugin_name                 varchar(191)
-source_kind                 builtin|package
-environment_options_json    json
+installed_version           varchar(64)
+protocol_version            varchar(64)
+management_mode             api_multi_account|deployment_singleton
+release_tier                public|controlled
 config_schema_version       varchar(64)
 config_schema_json          json
 ui_schema_json              json
-container_template_version  varchar(64) nullable
-installed_version           varchar(64) nullable
-protocol_version            varchar(64) nullable
+capabilities_json           json
 available                   boolean
-created_at / updated_at     datetime(6)
+installed_at                datetime(6)
+updated_at                  datetime(6)
 ```
 
-说明：Catalog 表只用于查询、版本对比和 UI schema。实际 entrypoint、image allowlist 和 container command 仍由代码定义。
+Catalog 是已安装状态快照；entrypoint 和 package/image allowlist 仍由发行代码与安装 manifest 决定。
 
-### 6.2 `broker_adapter_profiles`
+### 9.2 `broker_adapter_profiles`
 
 ```text
 id                          char(36) PK
@@ -318,23 +349,24 @@ profile_id                  varchar(64) UNIQUE
 adapter_type                varchar(64) FK
 display_name                varchar(191)
 environment                 varchar(32)
+management_mode             varchar(32)
 enabled                     boolean
 lifecycle_status            varchar(32)
-desired_runtime_state       running|stopped
 configuration_status        valid|invalid|unavailable|unverified
 diagnostic_codes_json       json
 config_schema_version       varchar(64)
 config_json                 json
 config_fingerprint          char(64)
+current_broker_account_id   char(36) nullable FK
 revision                    bigint
 created_by / updated_by     varchar(191)
 created_at / updated_at     datetime(6)
 deleted_at                  datetime(6) nullable
 ```
 
-`config_json` 只保存非 secret 配置。服务器必须丢弃 schema 未声明的字段。
+普通 CRUD 只能引用 `available=true` 的 Catalog row；`deployment_singleton` 使用数据库约束或事务锁保证同类型最多一条未删除记录；`current_broker_account_id` 明确指向当前绑定，不允许根据最近更新时间猜测；`config_json` 只保存 schema 声明的非 secret 字段。
 
-### 6.3 `broker_adapter_profile_secrets`
+### 9.3 `broker_adapter_profile_secrets`
 
 ```text
 profile_id                  char(36) PK/FK
@@ -343,114 +375,111 @@ nonce                       varbinary
 wrapped_data_key            blob
 kek_version                 varchar(64)
 secret_fields_json          json
-secret_fingerprint          char(64)
 updated_by                  varchar(191)
 updated_at                  datetime(6)
 ```
 
-要求：
+要求：每个 Profile 独立 data key，使用 AEAD envelope encryption；API 只返回 `configured`，更新使用 `keep/replace/clear`。IB Gateway 的部署 credential 不迁入这张表，仍由受控部署 secret source 管理。
 
-- envelope encryption；
-- 每个 Profile 独立 data key；
-- AES-256-GCM 或等价 AEAD；
-- associated data 至少包含 profile UUID、adapter type 和 schema version；
-- API 只返回 `configured: true/false`，永不返回 ciphertext、长度、前后缀或 hash；
-- 更新语义为 `keep/replace/clear`，不能用空字符串意外覆盖；
-- 日志、错误、审计、OpenAPI 示例、Docker labels 中不能包含 secret。
-
-### 6.4 `broker_accounts`
-
-每个 Profile 在创建时同时创建一条账户记录；连接验证前可以是 unverified。
+### 9.4 `broker_accounts`
 
 ```text
 id                          char(36) PK
-profile_id                  char(36) UNIQUE FK
+profile_id                  char(36) FK
 broker_account_ref_enc      blob nullable
 broker_account_ref_hash     char(64) nullable
 broker_account_masked       varchar(64) nullable
 display_name                varchar(191) nullable
 base_currency               varchar(16) nullable
-status                      unverified|selection_required|verified|mismatch|disabled
+status                      unverified|verified|mismatch|disabled
 first_verified_at           datetime(6) nullable
 last_verified_at            datetime(6) nullable
 last_snapshot_at            datetime(6) nullable
 created_at / updated_at     datetime(6)
 deleted_at                  datetime(6) nullable
+UNIQUE (profile_id, broker_account_ref_hash)
 ```
 
-账户号按敏感信息处理：保存加密值、不可逆 HMAC 和掩码。业务比较使用 HMAC，前端仅显示掩码。
+API Profile 通常只有一个 active binding；IB 换号时同一 Profile 可以保留多条历史账户记录，但只允许一条 `status=verified`。账户号按敏感信息处理：保存加密值、HMAC 和掩码；业务比较用 HMAC，前端只显示掩码。
 
-### 6.5 `broker_account_risk_settings`
+### 9.5 `broker_account_fund_state`
+
+保存每个账户的最新资金状态，供列表、健康检查和后续风控快速读取：
 
 ```text
-broker_account_id                    char(36) PK/FK
-max_intraday_drawdown_ratio          decimal(12,8)
-max_loss_streak_trades               int
-consecutive_loss_days_threshold      int
-halt_duration_days                   int
-single_trade_max_loss                decimal(28,8) nullable
-daily_max_loss                       decimal(28,8) nullable
-weekend_force_close                  boolean
-timezone                             varchar(64)
-trading_day_boundary                 time
-revision                             bigint
-updated_by                           varchar(191)
-created_at / updated_at              datetime(6)
+broker_account_id           char(36) PK/FK
+equity                      decimal(28,8)
+cash_balance                decimal(28,8) nullable
+buying_power                decimal(28,8) nullable
+available_funds             decimal(28,8) nullable
+maintenance_margin          decimal(28,8) nullable
+initial_margin              decimal(28,8) nullable
+unrealized_pnl              decimal(28,8) nullable
+broker_daily_pnl            decimal(28,8) nullable
+currency                    varchar(16)
+equity_source               broker|simulated
+broker_observed_at          datetime(6)
+received_at                 datetime(6)
+source_revision             bigint
+quality                     good|degraded|stale|invalid
+raw_schema_version          varchar(64)
+updated_at                  datetime(6)
 ```
 
-所有值必须有服务端范围校验。货币金额的币种来自账户 base currency；若币种未知，金额型 gate 不得静默执行。
+### 9.6 `broker_account_equity_snapshots`
 
-### 6.6 `broker_account_equity_daily`
+权益曲线的权威时序数据：
 
 ```text
 id                          bigint PK
 broker_account_id           char(36) FK
-trading_date                date
-timezone                    varchar(64)
+equity                      decimal(28,8)
+cash_balance                decimal(28,8) nullable
+buying_power                decimal(28,8) nullable
+unrealized_pnl              decimal(28,8) nullable
+broker_daily_pnl            decimal(28,8) nullable
+currency                    varchar(16)
+equity_source               broker|simulated
+broker_observed_at          datetime(6)
+received_at                 datetime(6)
+source_revision             bigint
+quality                     good|degraded
+created_at                  datetime(6)
+UNIQUE (broker_account_id, source_revision)
+```
+
+如果 Broker 没有稳定 revision，使用 `(broker_account_id, broker_observed_at, payload_fingerprint)` 幂等去重。按保留策略对旧高频样本降采样，但不得用订单 PnL 生成缺失样本。
+
+### 9.7 `broker_account_equity_daily`
+
+```text
+id                          bigint PK
+broker_account_id           char(36) FK
+trading_date_ny             date
+timezone                    varchar(64)  # 固定 America/New_York
 opening_equity              decimal(28,8)
 peak_equity                 decimal(28,8)
 low_equity                  decimal(28,8)
 latest_equity               decimal(28,8)
 closing_equity              decimal(28,8) nullable
-net_equity_change           decimal(28,8)
+net_cash_flow               decimal(28,8) nullable
+adjusted_equity_change      decimal(28,8) nullable
+actual_daily_loss           decimal(28,8) nullable
 broker_daily_pnl            decimal(28,8) nullable
-external_cash_flow          decimal(28,8) nullable
-risk_adjusted_daily_pnl     decimal(28,8) nullable
 currency                    varchar(16)
+equity_source               broker|simulated
+metric_quality              good|degraded|stale|unknown
 first_observed_at           datetime(6)
 last_observed_at            datetime(6)
 sample_count                int
 source_revision             bigint
 created_at / updated_at     datetime(6)
-UNIQUE (broker_account_id, trading_date)
+UNIQUE (broker_account_id, trading_date_ny)
 ```
 
-每日只持久化聚合，不把每次心跳都作为一行写入。更新使用原子 upsert，并拒绝覆盖较新的 `source_revision/observed_at`。
+### 9.8 `broker_profile_operations`
 
-### 6.7 `broker_profile_containers`
-
-```text
-id                          char(36) PK
-profile_id                  char(36) FK
-role                        varchar(64)   # ib_gateway 等
-container_name              varchar(191) UNIQUE
-image_reference             varchar(512)
-image_digest                varchar(191)
-template_version            varchar(64)
-desired_spec_hash           char(64)
-observed_spec_hash          char(64) nullable
-desired_state               running|stopped|absent
-observed_state              pending|creating|running|unhealthy|stopped|error|absent
-container_id                varchar(191) nullable
-health_message              varchar(512) nullable
-last_reconciled_at          datetime(6) nullable
-created_at / updated_at     datetime(6)
-UNIQUE (profile_id, role)
-```
-
-### 6.8 `broker_profile_operations`
-
-保存 create/update/delete/reconcile/validate 的可恢复状态：
+保存 create/update/delete/validate/activate 的可恢复状态：
 
 ```text
 operation_id, operation_type, profile_id, status,
@@ -460,964 +489,478 @@ secret_free_error_message, recovery_json,
 created_at, updated_at, completed_at
 ```
 
-操作事件同时写 outbox，再由 WebSocket/Audit publisher 发送，避免数据库已提交但 UI 永远收不到状态。
+本表不用于从页面安装插件或动态管理 IB Gateway。
 
-## 7. 配置 Schema 与 Adapter Catalog
+## 10. 资金状态与权益算法
 
-每个 Adapter Type 提供版本化 schema，例如：
+### 10.1 数据源合同
 
-```json
-{
-  "field": "gateway_host",
-  "type": "string",
-  "secret": false,
-  "required": true,
-  "impact": "sidecar_recreate",
-  "ui": { "group": "connection", "order": 20 }
-}
-```
+每个 Adapter 必须提供规范化的只读 account snapshot 能力，至少包含 `broker_account_ref`、`equity/net_liquidation`、`currency`、`broker_observed_at` 和 `equity_source`。可选包含 cash、buying power、margin、unrealized PnL、Broker Daily PnL 和 cash-flow events。
 
-`impact` 只能取：
+强制规则：
 
-- `metadata_only`：显示名称等，不重启；
-- `risk_reload`：只刷新风险缓存；
-- `adapter_restart`：重启 Broker Runner active runtime；
-- `sidecar_recreate`：重建依赖容器；
-- `immutable`：不允许更新，必须新建 Profile。
+- `equity` 只能来自 Broker/Adapter account 数据；
+- Orders realized PnL 只能用于交易分析、连续亏损交易等订单语义；
+- 禁止用 `previous_equity + order_pnl`、累计成交 PnL 或策略 PnL 伪造权益；
+- Broker 暂时不可用时保留最后有效值并标记 stale，曲线显示缺口，不做插值回填；
+- Broker 修正历史值时保留审计和 source revision，不能静默覆盖更晚样本。
+- ProjectX `read_only/provider_api` 的实际账户权益使用 `equity_source=broker`；`dry_run` 账户只能标为 `simulated`，可绘制模拟 Equity Curve，但不得计入真实账户全局亏损。
 
-服务端使用 Catalog schema 进行：
+### 10.2 采集策略
 
-- 必填、类型、范围、枚举和互斥校验；
-- paper/live 安全限制；
-- secret 分离；
-- 影响分析；
-- UI form schema 输出；
-- desired container spec 计算。
+- active Profile 随现有账户事件持续写入；
+- inactive `api_multi_account` Profile 由 Broker Runner 使用隔离的只读 client 定期轮询；
+- 轮询并发、速率和退避按 Adapter 的 rate limit 配置；
+- inactive Profile 的轮询不得注册下单 handler，也不得发布会被下游误认为 active account 的现有实时频道；
+- IB 只有一个 deployment-managed Profile，资金采集随单一 Gateway 连接进行；
+- 每次有效快照先原子更新 `fund_state`，再追加 `equity_snapshots` 并 upsert 日聚合；
+- 数据新鲜度阈值由 Adapter 定义，超时后 `quality=stale`。
 
-前端 schema-driven form 只负责展示，服务端仍是最终验证者。
+### 10.3 纽约日边界
 
-## 8. Broker Runner 后端修改
+全局风控所需的“每日实际亏损”统一按 IANA 时区 `America/New_York` 的自然日 `[00:00, 24:00)` 计算：
 
-### 8.1 Registry Repository 化
+- 所有原始时间戳以 UTC 保存；
+- `trading_date_ny = broker_observed_at.astimezone(America/New_York).date()`；
+- 必须使用 timezone database 处理夏令时，禁止固定写成 UTC-5；
+- 日切基线优先采用纽约午夜前最后一个有效权益；若没有，则使用当日第一条有效快照并把质量标记为 degraded；
+- 日切任务和快照写入必须幂等，服务重启不能重置 opening equity；
+- 乱序样本不能把 latest/closing 回退到更早 revision。
 
-将当前：
+### 10.4 每日实际亏损
 
-```python
-AdapterProfileRegistry(enabled_profile_ids, env)
-profile_settings(profile_id, env)
-```
-
-替换为概念上的：
-
-```python
-DatabaseAdapterProfileRegistry(repository, catalog, credential_store)
-registry.load_profile(profile_id)
-```
-
-加载步骤：
-
-1. 从数据库读取未删除、enabled 的 Profile；
-2. 根据 `adapter_type` 查代码 Catalog；
-3. 验证 schema version 和插件安装状态；
-4. 解密该 Profile 的 credential；
-5. 生成插件 typed settings；
-6. 加载插件；
-7. 用 identity wrapper 把插件类型身份映射成 Profile 实例身份；
-8. 校验 capabilities、environment 和选定账户。
-
-Broker Runner 启动不再依赖 `BROKER_RUNNER_ENABLED_ADAPTERS` 或各 Adapter credential env。MariaDB 不可用时不能使用旧 env 静默启动交易；迁移兼容必须由显式 feature flag 控制。
-
-### 8.2 内部管理 API
-
-Broker Runner 暴露仅供主 API/本地 bootstrap 使用的内部接口：
+若 Broker 能提供已确认的净入出金：
 
 ```text
-GET    /broker/admin/adapter-types
+adjusted_equity_change = latest_equity - opening_equity - net_cash_flow
+actual_daily_loss = max(0, -adjusted_equity_change)
+```
+
+`net_cash_flow` 中入金为正、出金为负。这样入金不会伪装成盈利，出金不会伪装成交易亏损。
+
+若无法可靠取得 cash flow：
+
+- 仍记录 raw equity change；
+- `metric_quality=degraded`；
+- 后续全局风控按已审核策略决定使用保守 raw loss 还是 fail closed；
+- 不能退回使用订单累计 PnL 作为“实际亏损”。
+
+Broker Daily PnL 单独保存用于诊断和对账，不作为权益曲线的纵轴，也不能在日切时覆盖 opening/closing equity。
+
+### 10.5 Equity Curve
+
+Equity Curve 直接读取 `broker_account_equity_snapshots.equity`，按 `broker_observed_at` 排序：
+
+```text
+x = broker_observed_at
+y = broker reported account equity / net liquidation
+```
+
+长时间范围可以按时间桶选择最后值、最高值和最低值降采样，但不能把订单 PnL 累加后称为 equity。跨币种账户默认分别展示；没有可靠 FX snapshot 时禁止汇总成一条总权益曲线。
+
+## 11. Broker Runner 后端与 API
+
+### 11.1 Database Registry
+
+Broker Runner 启动流程：
+
+1. 从 Installed Catalog 读取本机可用类型；
+2. 从数据库读取未删除、enabled Profile；
+3. 验证 Profile 指向已安装且协议兼容的 Adapter；
+4. 对 API Profile 解密 credential 并生成 typed settings；
+5. 对 IB Profile 读取部署提供的固定 Gateway endpoint，不从网页配置容器；
+6. 读取 active Profile ID；
+7. 只让 active Profile 进入交易 runtime；
+8. 为 inactive API Profile 启动受限只读资金采集任务。
+
+数据库不可用时不能使用旧 env 静默开始交易。兼容期只能通过显式 feature flag 进入 legacy 模式。
+
+### 11.2 内部 API
+
+```text
+GET    /broker/admin/adapter-types?installed=true
 GET    /broker/admin/profiles
 POST   /broker/admin/profiles
 GET    /broker/admin/profiles/{profile_id}
 PATCH  /broker/admin/profiles/{profile_id}
 DELETE /broker/admin/profiles/{profile_id}
 POST   /broker/admin/profiles/{profile_id}/validate
-POST   /broker/admin/profiles/{profile_id}/select-account
-GET    /broker/admin/profiles/{profile_id}/desired-containers
+POST   /broker/admin/profiles/{profile_id}/activate
+GET    /broker/admin/profiles/{profile_id}/fund-state
+GET    /broker/admin/profiles/{profile_id}/equity
 POST   /broker/admin/bootstrap/import
 ```
 
-要求：
+要求：仅内部网络和 service authentication；mutation 支持 `Idempotency-Key`；update/delete 要求 `If-Match`；response 永不包含 secret；validation 不产生订单副作用；IB Profile create/credential update 返回 `DEPLOYMENT_MANAGED_ADAPTER`；危险 activate 复用现有 gate、preflight、验证和回滚。
 
-- 仅内部网络；
-- 使用 service-to-service token 或 mTLS；
-- mutation 支持 `Idempotency-Key`；
-- update/delete 要求 `If-Match` revision；
-- API response 永不包含 secret；
-- validation 默认只读，不注册长期 stream handler，不允许 order side effect；
-- create 默认进入 `draft/provisioning`，不能立即成为 active；
-- delete 是 soft delete，且必须通过安全 blocker 检查。
-
-### 8.3 现有 `/broker/profiles` 兼容
-
-保留现有只读接口，但返回数据库实例：
-
-```json
-{
-  "profile_id": "ibkr_paper_secondary",
-  "adapter_type": "ibkr_paper",
-  "display_name": "IB 次账户",
-  "account_id": "...",
-  "account_masked": "U****002",
-  "container_status": "running",
-  "active": false
-}
-```
-
-现有顶部栏和切换 orchestrator 继续消费该接口，只需去除静态 ID 假设。
-
-## 9. 主 API 设计
-
-浏览器使用的 API 保持在现有 `/runtime` 控制面：
+### 11.3 主 API
 
 ```text
-GET    /runtime/broker-adapter-types
-GET    /runtime/broker-adapters
-POST   /runtime/broker-adapters
-GET    /runtime/broker-adapters/{profile_id}
-PATCH  /runtime/broker-adapters/{profile_id}
-DELETE /runtime/broker-adapters/{profile_id}
-
-POST   /runtime/broker-adapters/{profile_id}/validate
-POST   /runtime/broker-adapters/{profile_id}/reconcile
-POST   /runtime/broker-adapters/{profile_id}/activate
-POST   /runtime/broker-adapters/{profile_id}/select-account
-
-GET    /runtime/broker-adapters/{profile_id}/account-risk
-PUT    /runtime/broker-adapters/{profile_id}/account-risk
-GET    /runtime/broker-adapters/{profile_id}/equity-daily
+GET    /runtime/broker-adapter-types?installed=true
+GET    /runtime/broker-accounts
+POST   /runtime/broker-accounts
+GET    /runtime/broker-accounts/{profile_id}
+PATCH  /runtime/broker-accounts/{profile_id}
+DELETE /runtime/broker-accounts/{profile_id}
+POST   /runtime/broker-accounts/{profile_id}/validate
+POST   /runtime/broker-accounts/{profile_id}/activate
+GET    /runtime/broker-accounts/{profile_id}/fund-state
+GET    /runtime/broker-accounts/{profile_id}/equity
 GET    /runtime/broker-profile-operations/{operation_id}
 ```
 
-### 9.1 Create 请求
+Profile create 只接受 `management_mode=api_multi_account` 的已安装类型。ProjectX 还必须通过 release-tier/feature gate；IB 详情为只读。
 
-```json
-{
-  "profile_id": "ibkr_paper_secondary",
-  "adapter_type": "ibkr_paper",
-  "display_name": "IB 次账户",
-  "environment": "PAPER",
-  "config": {
-    "client_id": 41,
-    "read_only": false
-  },
-  "secrets": {
-    "username": { "action": "replace", "value": "..." },
-    "password": { "action": "replace", "value": "..." }
-  },
-  "account_risk": {
-    "max_intraday_drawdown_ratio": 0.05,
-    "daily_max_loss": 1000
-  }
-}
-```
+## 12. Profile 生命周期
 
-返回 `202 Accepted` 和 operation，不把长时间容器创建/连接验证放在 HTTP 请求生命周期中。
-
-### 9.2 Update 请求
-
-- 必须携带 `If-Match: <revision>`；
-- secret 使用 `keep/replace/clear`；
-- 服务端返回 impact plan；
-- metadata/risk-only 更新可同步完成；
-- active Profile 的连接或容器更新转异步 maintenance operation；
-- revision 冲突返回 409；
-- 同一 Profile 同时只允许一个 mutation operation。
-
-### 9.3 Delete 规则
-
-以下情况拒绝删除：
-
-- Profile 当前 active；
-- 有未完成 switch/profile operation；
-- Broker 或 Orders DB 有挂单、partial fill、未知待对账状态；
-- 有非零持仓；
-- 有 running/starting/stopping 的策略或 Strategy Spec deployment；
-- 依赖服务不可达；
-- 账户身份未能可靠确定。
-
-允许删除时：
-
-1. `enabled=false`；
-2. desired container state 设为 absent；
-3. Watchdog 停止并删除运行容器；
-4. Profile 和账户软删除；
-5. 历史 Orders、Risk Equity、Audit 保留；
-6. credential ciphertext 可按 retention policy 做 cryptographic erase；
-7. profile ID 默认永久保留，避免历史身份被新账户复用。
-
-## 10. Profile 生命周期和事务
-
-### 10.1 Create Saga
+### 12.1 Create
 
 ```mermaid
 stateDiagram-v2
     [*] --> validating_input
     validating_input --> persisting_draft
-    persisting_draft --> provisioning_containers
-    provisioning_containers --> probing_connection
-    probing_connection --> selecting_account
-    selecting_account --> installing_risk_defaults
-    installing_risk_defaults --> ready
-    provisioning_containers --> rollback: failed
-    probing_connection --> rollback: failed
-    selecting_account --> awaiting_account_selection: multiple accounts
-    rollback --> error
+    persisting_draft --> probing_account
+    probing_account --> recording_first_fund_state
+    recording_first_fund_state --> ready
+    probing_account --> error
+    recording_first_fund_state --> degraded: snapshot unavailable
 ```
 
-顺序：
+顺序：校验已安装状态、management mode、ID、schema 和 credential；事务写 Profile/secret/account/operation/outbox；只读验证并绑定账户；取得第一条 Broker fund state；进入 ready；由用户之后显式 activate。
 
-1. schema、Catalog、profile ID 和 credential 校验；
-2. 事务写 profile、secret envelope、unverified account、operation 和 outbox；
-3. 生成 desired container rows；
-4. Watchdog reconcile；
-5. Broker Runner 只读连接探测；
-6. 验证/选择实际账户；
-7. Risk Service 写入该 account ID 的默认或用户提交设置；
-8. Profile 进入 ready；
-9. 用户之后显式 activate，创建本身不切换账户。
+### 12.2 Update、Activate 与 Delete
 
-失败时停止新容器并恢复到 draft/error；不自动把失败 Profile 设为 active。
+- metadata 可同步更新；inactive API Profile credential 更新后重新验证；
+- active API Profile 的连接更新必须先取得 gate 并完成 preflight；
+- 发现账户 HMAC 变化时不得静默改绑，用户应新建 Profile 或走明确的 replace-account 维护流程；
+- activate 要求 ready、installed、account verified、资金快照新鲜、revision 未变化，并验证切换后的账户 HMAC；
+- active、存在进行中 operation、活动订单、非零持仓或运行中策略时拒绝删除；
+- 删除采用 disable + soft delete，历史资金、权益和审计保留，Profile ID 默认不复用。
 
-### 10.2 Update Saga
+## 13. 前端设计
 
-先计算 impact：
+多账户管理采用独立弹窗，不新增 `Settings / Broker Accounts` 页面或 `/settings/broker-accounts` route。
 
-- metadata/risk-only：数据库事务 + cache reload；
-- inactive Profile connection：reconcile + validate，失败恢复旧 revision/container spec；
-- active Profile connection：先获取全局 gate，再做 Orders/positions/strategies preflight，reconcile、restart Broker Runner、verify；
-- 任何活动 Profile 更新失败，回滚旧 config、secret version 和 container spec；
-- 回滚也失败时保持 gate，进入 `failed_manual_intervention`。
+### 13.1 Adapter 下拉框入口
 
-### 10.3 Activate
-
-复用现有 Phase 5 状态机，但 target 从静态 Registry ID 改为数据库 Profile ID。新增检查：
-
-- Profile revision 在操作期间未变化；
-- Profile ready 且账户 verified；
-- dependency containers healthy 且 observed spec hash 等于 desired；
-- risk settings 存在且已加载；
--账户权益快照新鲜；
-- target 与 current 都通过挂单、持仓和策略检查。
-
-## 11. 容器生命周期设计
-
-### 11.1 总原则
-
-- 固定的 Broker Runner service 继续由 Compose 管理；
-- Profile 所需的依赖容器由 Watchdog 动态管理；
-- 并非每个 Profile 都必须有 sidecar；
-- IBKR Profile 需要独立 IB Gateway；
-- Alpaca/CCXT 等纯远程 API Profile 通常不需要额外容器；
-- “创建新 Profile”不等于允许用户提供任意容器配置。
-
-### 11.2 IB 多账户容器
-
-每个 IB Profile：
-
-- 独立容器名：`ati-broker-<profile-short-id>-ib-gateway`；
-- 独立 settings volume；
-- 独立 credential secret mount；
-- 独立 Docker network alias；
-- 容器内部均可使用 4004，不发布到宿主机；
-- Broker Runner 使用该 Profile 的 network alias 连接；
-- client ID 由配置明确指定并校验冲突；
-- labels 至少包含 profile UUID、profile ID、adapter type、template version 和 managed-by；
-- 两个 IB Gateway 可以同时运行，但只有活动 Profile 的 Runner 允许下单；目标验证连接必须是只读探测。
-
-### 11.3 Secret 注入
-
-Adapter 配置不再写入 `.env`。容器 secret 推荐流程：
-
-1. Broker Runner/credential service 解密短期 credential；
-2. Watchdog 在受控 tmpfs 或 Docker secret mount 中生成一次性 secret file；
-3. 容器 wrapper 通过 `*_FILE` 读取；
-4. Docker container spec 只包含 secret path，不包含明文；
-5. reconcile 完成后清理宿主临时材料；
-6. 禁止把 secret 写入 labels、health message、command line 或 operation payload。
-
-如果上游 IB Gateway image 不支持 file secret，开发前必须先验证并提供审核后的 wrapper image。不得退回把 credential 写回 Public `.env`。
-
-### 11.4 Reconcile API
-
-Main API 只把 `profile_id + desired_revision` 交给 Watchdog。Watchdog从 Broker Runner 的内部、签名接口获取已渲染且 secret-free 的模板，并通过单独 secret channel 取得短期 secret material。
-
-Watchdog只接受 Catalog 已知的 template ID，不接受任意 Docker 参数。
-
-Reconcile 保证幂等：
-
-- desired hash 等于 observed hash且 healthy：no-op；
-- image/template/config 改变：创建 replacement，健康后切换，再删除旧容器；
-- credential 改变：强制重建，即使非 secret spec hash 未改变；
-- desired stopped：停止但保留可恢复资源；
-- desired absent：删除容器和 Profile 专属 runtime volume，长期账户/权益数据不删除。
-
-## 12. 账户绑定与每日资金记录
-
-### 12.1 账户绑定
-
-Profile 创建时生成一条 unverified `broker_accounts` 记录。首次成功 probe：
-
-- Broker 返回单一账户：验证可选账户条件后自动绑定；
-- 返回多个账户：进入 selection_required，前端要求选择；
-- 配置指定账户但实际不匹配：进入 mismatch，禁止 ready；
-- 以后每次连接验证账户 HMAC，出现变化立即 degraded 并阻断开仓。
-
-所有账户、持仓和成交事件携带：
+顶部 `BrokerAdapterSelector` 下拉框结构调整为：
 
 ```text
-profile_id
-adapter_type
-broker_account_id
-broker_account_masked
-observed_at
-source_revision
+Adapter Dropdown
+  ├── 当前已安装/已配置的 Profile（点击执行现有安全切换）
+  ├── divider
+  └── Manage broker accounts…（管理账户）
 ```
 
-### 12.2 每日权益算法
+行为合同：
 
-以账户配置 timezone 和 trading day boundary 确定交易日，而不是假定 UTC 自然日。
+- “管理账户”固定放在 Profile 列表之后，不伪装成可切换的 Adapter 项；
+- 点击后只关闭下拉框并打开 Broker Accounts 弹窗，不改变 active Profile，不触发 switch/preflight；
+- 支持键盘导航、Enter/Space 打开及清晰的 `aria-label`；
+- 没有管理权限时隐藏或 disabled，并给出权限说明；读取权限仍可允许打开只读模式；
+- Profile 列表为空、加载失败或只有 Sim 时，管理入口仍可独立使用；
+- 弹窗不能渲染在下拉框 DOM 内，避免 dropdown clipping、焦点丢失和点击外部事件误关闭。
 
-每日聚合：
+### 13.2 独立 Broker Accounts 配置弹窗
 
-- 第一条有效快照建立 opening equity；
-- peak/low 只做单向 max/min 更新；
-- latest equity 接受比当前更新的 source revision；
-- net equity change = latest - opening；
-- 若 Broker 可提供 Daily PnL，单独保存；
-- 若可识别入金、出金和费用，保存 external cash flow；
-- risk-adjusted PnL = net equity change - external cash flow；
-- 服务重启后从数据库恢复，不因 Broker Daily PnL 为正而移动 opening baseline；
-- 跨日时先封存旧日、计算连续亏损日，再创建新日；
-- 重复和乱序快照必须幂等。
-
-Daily Max Loss 的指标来源要写入 runtime diagnostics：
-
-1. 优先使用可靠的 Broker session PnL；
-2. 若不可用，使用 risk-adjusted equity change；
-3. 若 cash flow 不可识别，使用 raw equity change并标记 `metric_quality=degraded`；
-4. 账户快照超时或金额币种未知时，禁止开仓并允许 reduce-only。
-
-### 12.3 风控执行键
-
-SQL 是设置和每日历史的权威源，Redis 是执行缓存：
+新增独立组件和状态边界，例如：
 
 ```text
-risk:account:{broker_account_uuid}:settings:{revision}
-risk:account:{broker_account_uuid}:runtime
-risk:account:{broker_account_uuid}:halt
-risk:profile:{profile_id}:account_id
+frontend/src/components/brokerAccounts/BrokerAccountsModal.tsx
+frontend/src/components/brokerAccounts/BrokerAccountList.tsx
+frontend/src/components/brokerAccounts/BrokerAccountForm.tsx
+frontend/src/components/brokerAccounts/BrokerAccountDetails.tsx
+frontend/src/services/brokerProfilesApi.ts
+frontend/src/store/slices/brokerProfilesSlice.ts
 ```
 
-Orders gate 的解析顺序：
+弹窗由 `AppShell` 或等价顶层容器挂载，与 `ConfigurationModal` 是并列 sibling，分别维护 `brokerAccountsOpen` 和 `configurationOpen`。两者不得：
+
+- 互相嵌套；
+- 共用 open/close state；
+- 把 Broker Accounts 做成 `ConfigurationModal` 的 tab、section 或条件分支；
+- 复用系统配置表单的 draft、validation、save action 或 error state；
+- 因关闭其中一个弹窗而清空、提交或回滚另一个弹窗的数据。
+
+可以复用无业务状态的基础 UI primitive（Modal shell、Button、Input、FocusTrap），但不能复用 `ConfigurationModal` 业务组件或 reducer。两个弹窗必须有独立的 lazy chunk、错误边界、loading/dirty/confirm-close 逻辑和 API service。
+
+系统 Configuration 弹窗不再展示 Broker Profile、账户 credential、多账户 CRUD 或“管理账户”的第二入口，保证唯一入口位于 Adapter 下拉框。
+
+### 13.3 弹窗信息架构与新建向导
+
+桌面端使用大尺寸 modal，内容区包含账户列表和选中账户详情；窄屏可切换为列表/详情两级视图，但仍属于同一独立弹窗。
+
+列表显示 display name、Adapter Type、masked account、management mode、active/enabled/health、equity、currency、buying power、最近 Broker observed time 和 freshness。同类型 API Profile 分行显示。
+
+新建向导只列出 installed、available、`api_multi_account` 类型；按 Catalog schema 录入连接配置和 credential；动作名称为“验证 Broker 账户”，不能显示“安装 Adapter”；首次资金快照完成后才进入 ready；用户另行决定是否 activate。
+
+在弹窗中点击“设为活动账户”仍调用现有 activate API 和安全切换状态机。成功后同时刷新弹窗列表及顶部 Adapter 下拉框；失败只在弹窗显示 operation 错误，不应关闭弹窗或改变当前选择。
+
+### 13.4 IB 展示
+
+IB 卡片显示：
 
 ```text
-active profile_id
-  -> verified broker_account_id
-  -> risk settings revision + runtime halt
-  -> allow/block
+Management: Deployment-managed
+Multiple accounts: Not supported
+To replace the IB account, run the documented maintenance script on the host.
 ```
 
-映射缺失、账户不一致、缓存 revision 落后或数据过期时 fail closed。close/reduce-only 请求继续允许。
+IB 卡片没有 Add another account、Edit credential 或 Rebuild Gateway 按钮。
+
+### 13.5 安全与 UX
 
-## 13. 前端页面设计
+- secret 只显示已配置/未配置，keep/replace/clear 明确区分；
+- 弹窗不可接受 image、entrypoint、package URL、Docker 参数或 host path；
+- operation 通过 WebSocket 更新；revision conflict 要求刷新；
+- fund state stale 必须明显展示，不能继续显示成实时值；
+- `ADAPTER_NOT_INSTALLED` 只展示 update 命令说明，不自动安装。
+- 打开系统 Configuration 弹窗时若 Broker Accounts 弹窗已打开，UI 应阻止第二个业务弹窗叠加，或先经过 dirty-state 检查关闭当前弹窗；不得静默丢弃编辑内容。
+
+## 14. 本期跨模块透明边界
+
+本期只改变 Broker Runner 的 Profile 存储、API client 构造、账户切换与资金采集：
+
+- Orders 仍只向 active Adapter 下单；
+- Account Service 仍消费 active account 频道；
+- Risk Service 仍只对 active scope 执行现有规则；
+- Strategy 不感知 Profile 集合；
+- PnL Calendar 仍保留现有订单统计，直到后续阶段显式迁移；
+- 顶部 selector 可以显示 Broker Runner 提供的 Profile display data，并承载唯一的“管理账户”弹窗入口，但不能暗示并行交易。
 
-### 13.1 页面位置
-
-新增主程序页面：
+透明不等于忽略未来需求。Broker Runner 本期必须先保存稳定的 `profile_id`、`broker_account_id`、资金快照和时间戳，为后续合同升级提供权威来源。
 
-```text
-Settings / Broker Accounts
-route: /settings/broker-accounts
-```
-
-账户风控从当前 Configuration modal 和独立 Global Risk modal 中移除，统一进入此页面。顶部 Broker selector 保留用于快速切换，不承担 CRUD。
-
-### 13.2 列表页
-
-列表字段：
-
-- Display name；
-- Adapter Type；
-- Profile ID；
-- Environment；
-- Account masked ID；
-- Active/Enabled；
-- Configuration status；
-- Container/runtime health；
-- Risk status；
-- Latest equity timestamp；
-- 操作：查看、编辑、验证、切换、停用、删除。
-
-同类型实例必须显示为两行，不能按 Adapter Type 合并。
-
-### 13.3 创建向导
-
-步骤：
+## 15. 后续开发计划
 
-1. 选择已安装 Adapter Type；
-2. 设置不可变 Profile ID、显示名称和环境；
-3. 按 Catalog schema 填连接配置与 credential；
-4. 配置账户风控；
-5. 显示影响摘要：将创建哪些容器、网络和 volume；
-6. 提交后显示 provisioning operation；
-7. 若发现多个账户，进入账户选择步骤；
-8. ready 后提示用户可单独执行“切换为活动账户”。
-
-### 13.4 详情/编辑页
-
-建议四个 Tab：
-
-1. Overview：身份、账户、活动状态、健康、最近验证；
-2. Connection：非 secret 配置、secret configured 状态和替换操作；
-3. Account Risk：全部账户级规则、当前 halt、每日权益历史；
-4. Runtime & Audit：容器、spec revision、operation、diagnostics、审计。
-
-风险区展示：
-
-- 日内权益最大回撤；
-- 单笔最大亏损；
-- 当日最大亏损；
-- 连续亏损交易；
-- 连续亏损日；
-- halt 时长；
-- 周末强制平仓；
-- 最近 30/90 天 opening/closing/net change/PnL；
-- 当前指标来源与数据新鲜度。
-
-### 13.5 UX 与安全要求
-
-- secret 字段只显示“已配置/未配置”；
-- 保存时明确区分 keep、replace、clear；
-- active Profile 的连接更新必须显示会进入交易 gate；
-- 删除按钮必须展示 blocker，不提供 force delete；
-- operation 通过 WebSocket 更新，不依赖快速轮询；
-- revision conflict 提示用户刷新，不自动覆盖；
-- Profile error 必须显示 secret-free diagnostic code；
-- 页面不可接受 image、entrypoint、Docker command、volume 或 host path。
-
-## 14. Public 安装脚本修改
-
-### 14.1 新安装顺序
-
-当前“一次写完 `.env` 后启动全部服务”的流程改为：
-
-1. 收集基础设施配置：Redis、MariaDB、管理员、镜像版本和网络；
-2. 交互收集一个或多个 Broker Profile 候选；
-3. 只把基础设施配置写入候选 `.env`；
-4. 启动 Redis、MariaDB 和必要 bootstrap service；
-5. 执行数据库 migrations 与 Catalog seed；
-6. 通过 stdin 调用一次性 `broker-profile-bootstrap` CLI；
-7. CLI 在数据库事务中加密并写入 Profile、账户和风险设置；
-8. 启动 Watchdog，reconcile Profile 依赖容器；
-9. 启动完整应用；
-10. 验证 Profile list、容器健康、默认/活动选择和前端页面；
-11. 失败则停止本次新建容器并回滚数据库 bootstrap transaction/operation。
-
-### 14.2 交互示例
-
-```text
-Configure broker accounts:
-
-  1) Add IBKR Paper account
-  2) Add Alpaca Paper account
-  3) Add OKX Demo account
-  4) Continue
-
-Adapter type: IBKR Paper
-Profile ID [ibkr_paper_1]: ibkr_paper_main
-Display name [IBKR Paper 1]: IB 主账户
-IBKR username: ********
-IBKR password: ********
-Create another IBKR Paper account? [y/N]: y
-
-Profile ID [ibkr_paper_2]: ibkr_paper_secondary
-Display name [IBKR Paper 2]: IB 次账户
-IBKR username: ********
-IBKR password: ********
-
-Choose initial profile:
-  1) Sim
-  2) IB 主账户 (ibkr_paper_main)
-  3) IB 次账户 (ibkr_paper_secondary)
-```
-
-### 14.3 非交互输入
-
-替换 `--enabled-adapters` 和单套 credential 参数，新增：
-
-```text
---broker-profiles-file PATH
---initial-profile PROFILE_ID
-```
-
-Profile 文件权限必须是 0400/0600、普通文件、非 symlink。格式使用版本化 JSON：
-
-```json
-{
-  "schemaVersion": "broker-profile-bootstrap.v1",
-  "profiles": [
-    {
-      "profileId": "ibkr_paper_main",
-      "adapterType": "ibkr_paper",
-      "displayName": "IB 主账户",
-      "environment": "PAPER",
-      "config": { "clientId": 40 },
-      "secrets": { "username": "...", "password": "..." },
-      "risk": { "maxIntradayDrawdownRatio": 0.05 }
-    },
-    {
-      "profileId": "ibkr_paper_secondary",
-      "adapterType": "ibkr_paper",
-      "displayName": "IB 次账户",
-      "environment": "PAPER",
-      "config": { "clientId": 41 },
-      "secrets": { "username": "...", "password": "..." },
-      "risk": { "maxIntradayDrawdownRatio": 0.04 }
-    }
-  ]
-}
-```
-
-文件内容通过 stdin 传入 bootstrap 容器，不能作为命令行参数或写入日志。安装成功后脚本不复制该文件，用户自行保管或删除源文件。
-
-### 14.4 `.env` 保留与移除
-
-允许保留的只是基础设施/服务启动配置：
-
-- `MARIADB_URL`；
-- `REDIS_URL`；
-- image tag、network、ports；
-- feature gates；
-- Broker config KEK 的 secret file path；
-- service-to-service endpoint/token；
-- plugin artifact path（如果仍是部署层能力）。
-
-迁移后从 `.env` 和 `middle/.env` 移除：
-
-- `BROKER_RUNNER_ENABLED_ADAPTERS`；
-- `BROKER_RUNNER_DEFAULT_ADAPTER_ID`；
-- `BROKER_RUNNER_IB_*` 账户连接配置；
-- `BROKER_RUNNER_ALPACA_*` 账户配置与 credential；
-- `BROKER_RUNNER_CCXT_CRYPTO_*` 账户配置与 credential；
-- `TWS_USERID/TWS_PASSWORD/VNC_SERVER_PASSWORD` 等 Profile credential；
-- 其他属于具体 Adapter Profile 的值。
-
-`BROKER_RUNNER_PROFILE_REGISTRY_ENABLED` 最终可以删除或固定为数据库模式。兼容期用显式 `BROKER_PROFILE_SOURCE=database|legacy_env`，不能在数据库异常时自动 fallback。
-
-### 14.5 加密根密钥
-
-Adapter credential 不在 `.env`，但数据库 ciphertext 需要本机 KEK。建议：
-
-- 安装生成 `data/secrets/broker-config-kek-v1`；
-- 权限 0400，属主为运行服务用户；
-- 通过 Docker secret/read-only mount 暴露；
-- `.env` 最多保存不敏感的 secret path 或 Docker secret name；
-- 支持 key version 和在线轮换；
-- 丢失 KEK 时 credential 不可恢复，只能用户重新录入；
-- KEK 不进入镜像、数据库、日志、备份示例或 Git。
-
-## 15. 旧安装迁移
-
-### 15.1 一次性 Legacy Import
-
-升级安装时：
-
-1. 检测 migration marker；
-2. 读取旧 `.env` 和 `middle/.env`；
-3. 将每个旧类型映射为同名 legacy Profile：`sim`、`ibkr_paper`、`alpaca_paper`、`ccxt_crypto`；
-4. 写入加密数据库配置；
-5. 为每个 Profile 创建 unverified account；
-6. 将 Redis active selection 映射到同名 Profile；
-7. reconcile 必要容器并验证；
-8. 只有数据库读取、容器和 Profile 验证全部成功后才删除旧 Adapter env keys；
-9. 写入不可重复的 migration marker 和 secret-free audit；
-10. 导入失败保持 legacy 模式，不产生半迁移运行状态。
-
-Migration 必须幂等。同一 Profile 已存在时比较 fingerprint；相同则 no-op，不同则停止并要求人工选择，不能静默覆盖页面中更新过的配置。
-
-### 15.2 风控迁移
-
-现有 Adapter 维度设置：
-
-```text
-risk:account:settings:{legacy_adapter_id}
-```
-
-在该 Profile 首次绑定账户后迁移到 `broker_account_risk_settings`：
-
-- Profile 只有一个 verified account 才能自动迁移；
-- 已有 SQL 设置时不覆盖；
-- 记录 source、timestamp 和旧 key；
-- 成功后旧 Redis key保留只读一个版本窗口，再删除；
-- 当前交易日的 Redis equity ledger 可导入当天聚合；
-- 无历史数据时不伪造历史日记录。
-
-### 15.3 历史订单兼容
-
-- legacy Profile 继续使用原 ID，因此历史 `adapter_id` 无需更新；
-- 新建第二个同类型账户必须使用新的 Profile ID；
-- Orders 查询和连续亏损统计按 Profile ID 或 broker_account_id 过滤；
-- 禁止按 Adapter Type 合并两个账户的 PnL 或 loss streak。
-
-## 16. 并发、幂等、权限与审计
-
-### 16.1 并发控制
-
-- Profile row revision 做 optimistic locking；
-- 每个 Profile 一个 mutation lock；
-- active Profile connection mutation 与 adapter switch 共用全局交易 gate；
-- create 使用 Idempotency-Key；
-- container reconcile 用 desired revision/spec hash 幂等；
-- account equity upsert 使用 source revision/observed time 防乱序；
-- migration 使用数据库 advisory/migration lock。
-
-### 16.2 权限
-
-建议权限：
-
-- viewer：查看 masked Profile、风险和权益；
-- trader：执行安全切换；
-- admin：创建、更新、停用和删除 Profile；
-- secret_manager：替换/清除 credential，可由 admin 兼任但需再次确认。
-
-本地单管理员安装也应保留后端授权检查，不能只靠前端隐藏按钮。
-
-### 16.3 审计事件
-
-至少包括：
-
-```text
-broker.profile.created
-broker.profile.updated
-broker.profile.disabled
-broker.profile.deleted
-broker.profile.validation.started/completed/failed
-broker.profile.container.reconciled/failed
-broker.profile.account.selected/mismatch
-broker.profile.secret.replaced/cleared
-broker.account.risk.updated
-broker.adapter.switch.*
-```
-
-审计包含 actor、profile ID、adapter type、revision、字段名、operation/correlation ID；不包含 secret value、账户全号或 secret fingerprint。
-
-## 17. 预计代码修改范围
-
-### 17.1 `algo-trader`
-
-新增建议：
-
-```text
-src/broker_runner/catalog.py
-src/broker_runner/profile_repository.py
-src/broker_runner/profile_service.py
-src/broker_runner/credential_store.py
-src/broker_runner/container_specs.py
-src/broker_runner/migrations/*.sql
-src/server/broker_profile_management.py
-src/server/routes/broker_profiles.py
-src/risk_service/account_risk_repository.py
-src/risk_service/account_equity_repository.py
-tools/bootstrap_broker_profiles.py
-```
-
-重点修改：
-
-```text
-src/broker_runner/profile_models.py
-src/broker_runner/profile_registry.py
-src/broker_runner/profile_settings.py
-src/broker_runner/settings.py
-src/broker_runner/application.py
-src/server/routes/broker_runtime.py
-src/server/broker_switch.py
-src/account/service.py
-src/orders/service.py
-src/risk_service/global_state.py
-src/risk_service/routes/global_settings.py
-tools/service_watchdog.py
-docker/docker-compose*.yml
-config/broker_runner_service.env.example
-```
-
-Migration 文件最终位置应服从项目统一数据库 migration owner。不能由 Broker Runner、Risk 和 Main API 各自竞争创建同一组表。
-
-### 17.2 `algo-trader/frontend`
-
-新增建议：
-
-```text
-src/pages/BrokerAccountsPage.tsx
-src/components/brokerAccounts/*
-src/services/brokerProfilesApi.ts
-src/store/slices/brokerProfilesSlice.ts
-src/store/thunks/brokerProfiles.ts
-```
-
-重点修改：
-
-```text
-src/router/*
-src/components/layout/BrokerAdapterSelector.tsx
-src/components/modals/ConfigurationModal.tsx
-src/components/modals/GlobalRiskSettingsModal.tsx
-src/services/brokerRuntimeApi.ts
-src/services/riskApi.ts
-```
-
-### 17.3 `algo-trader-ib` / `public`
-
-```text
-setup_and_run.sh
-scripts/installer_lib.sh
-docker-compose.yml
-middle/docker-compose.yml
-.env.example
-config/*
-installer tests and deployment runbook
-```
-
-静态 `middle/docker-compose.yml` 中的单一 `ib-gateway` service 最终由动态 Catalog template 取代。
-
-## 18. 实施阶段与门禁
-
-### Phase A：身份合同与数据库基础
-
-- 确认 Profile ID/Adapter Type/Account ID 合同；
-- 增加表、repository、credential encryption；
-- Catalog schema；
-- 只读迁移检测和 shadow import 测试；
-- 不开启 UI 写入，不创建真实容器。
-
-门禁：schema、加密、备份恢复和 legacy identity 测试通过。
-
-### Phase B：Broker Runner 数据库 Registry
-
-- 数据库读取 Profile；
-- identity wrapper；
-- 内部 CRUD/validate；
-- shadow mode 比较 env Registry 和 DB Registry；
-- feature flag 默认 legacy。
-
-门禁：同类型两个 fake/Sim Profile 可以独立加载和验证，所有下游身份正确。
-
-### Phase C：动态容器 Reconciler
-
-- Watchdog allowlisted template API；
-- IB 多 Gateway 容器；
-- secret file injection；
-- create/update/delete rollback；
-- inactive Profile 验证。
-
-门禁：两个 fake IB Gateway 容器可独立创建、更新和清理，不能越权创建任意容器。
-
-### Phase D：账户与风控绑定
-
-- broker_accounts；
-- account discovery/selection；
-- SQL risk settings；
-- daily equity ledger；
-- Orders fail-closed gate；
-- Redis cache revision。
-
-门禁：两个同类型账户的风险、权益、loss streak 和 halt 完全隔离。
-
-### Phase E：主 API 与前端页面
-
-- 聚合 API；
-- Broker Accounts 页面和创建向导；
-- 风控合并；
-- WebSocket operation；
-- Configuration modal 清理。
-
-门禁：浏览器 E2E 覆盖 CRUD、credential keep/replace、多个账户、blocked delete 和 safe switch。
-
-### Phase F：Public Installer 与迁移
-
-- 多 Profile prompt；
-- bootstrap CLI；
-- env key 移除；
-- legacy import；
-- Public compose 动态 sidecar 适配；
-- 离线/失败回滚演练。
-
-门禁：全新安装、旧 Sim、旧 IB、旧 Alpaca、双 IB、非交互安装全部验收。
-
-### Phase G：切换默认源并清理 Legacy
-
-- 默认 `BROKER_PROFILE_SOURCE=database`；
-- 观察一个版本窗口；
-- 删除 env runtime fallback；
-- 更新部署和灾难恢复文档。
-
-任何阶段都需要单独审核后才能进入下一阶段。方案批准不等同于真实 credential、真实账户、远程 push、镜像发布或生产部署授权。
-
-## 19. 测试与验收矩阵
-
-### 19.1 单元测试
-
-- Profile ID、重复类型和 schema 校验；
-- secret keep/replace/clear；
-- envelope encryption、AAD mismatch、key rotation；
-- Catalog impact calculation；
-- repository revision conflict；
-- account HMAC match/mismatch；
-- daily equity first/peak/low/latest/cross-day/out-of-order；
-- risk cache revision 与 fail closed；
-- desired container spec deterministic hash；
-- legacy env import idempotency。
-
-### 19.2 集成测试
-
-- MariaDB migration、rollback 和并发 migrator；
-- 同一 Adapter Type 创建两个 Profile；
-- 两套配置不会交叉加载；
-- create/update/delete saga failure injection；
-- Watchdog 只接受 allowlisted template；
-- IB sidecar credential 不出现在 API、log、labels、audit；
-- inactive Profile update 不影响 active Profile；
-- active update正确 gate/rollback；
-- target account mismatch 阻断 ready；
-- Risk/Orders 使用 broker_account_id；
-- Redis 不可达、MariaDB 不可达和 stale account snapshot fail closed。
-
-### 19.3 前端 E2E
-
-- 列表显示两个 IB Profile；
-- 创建向导 schema 和 validation；
-- secret 已配置但不可读取；
-- replace/keep/clear 请求准确；
-- 多账户选择；
-- 风控与权益历史位于同一详情页；
-- active Profile 编辑风险不触发容器重建；
-- active Profile 编辑连接显示 gate；
-- active/有持仓/有订单时删除 blocked；
-- revision conflict；
-- operation WebSocket 恢复；
-- 顶部 selector 显示 Profile display name 和账户掩码。
-
-### 19.4 Public 安装验收
-
-至少覆盖：
+### 15.1 Phase H：PnL Calendar 多账户分享与 Equity Curve
+
+目标：PnL Calendar 可选择并分享指定 Broker Account，原“累计 PnL 变化图”改为真实 Equity Curve。
+
+后端计划：
+
+- calendar/share query 显式接收 `broker_account_id`，禁止依赖当前 active account；
+- 权益 series API 读取 `broker_account_equity_snapshots`，日/周/月按纽约时区处理；
+- share snapshot 固化账户掩码、币种、时间范围、数据截止时间、质量和 equity source；
+- Orders 增加稳定的 account attribution 后才允许按账户过滤；
+- 历史订单缺少归属时标为 legacy/unattributed，不能猜测归入当前账户；
+- 不同币种账户没有可靠 FX 数据时不合并曲线。
+
+前端计划：
+
+- 增加 Broker Account selector；
+- cumulative PnL chart 替换为 equity value chart，drawdown 从 equity series 计算；
+- 日交易 PnL、胜率、品种和时段等订单分析可保留，但标为 trade analytics；
+- share 页面显示账户范围、币种、纽约时区和 stale/degraded 提示；
+- 空档期显示缺口，不用订单 PnL 补线。
+
+验收：两个账户得到两条独立、由 Broker 快照产生的曲线；分享链接重放同一账户和数据截止版本，不受后来 active account 切换影响。
+
+### 15.2 Phase I：Risk Service 多账户全局风控
+
+目标：Risk Service 从单一 `_scope` 升级为同时维护每账户状态，并提供跨账户全局 gate。
+
+- Redis/SQL runtime key 以 `broker_account_id` 为主键，不再由单个进程级 active scope 覆盖；
+- 每账户维护 opening/peak/latest equity、actual daily loss、freshness、halt 和阈值；
+- Broker Runner 为所有可监控账户提供资金快照流或数据库 outbox；
+- 同时计算 `portfolio_adjusted_equity_change = Σ FX(adjusted_equity_change)`、净组合亏损 `max(0, -portfolio_adjusted_equity_change)` 和保守毛亏损 `Σ FX(actual_daily_loss)`；具体 gate 使用哪一个必须成为显式、可审计的 risk policy，不能含糊地称为“总 PnL”；
+- 多币种先按带时间戳的可靠 FX snapshot 转为配置的 risk base currency；FX 缺失或 stale 时 fail closed，不直接相加；
+- 区分 account halt 与 portfolio/global halt；全局 halt 阻止所有账户开仓，但允许 reduce-only/close；
+- 资金 stale、身份 mismatch、日切未完成或 currency 未知时明确 fail closed；
+- API、状态页、通知和审计展示账户级贡献与全局合计；
+- 并发切换、延迟快照和乱序事件按 account/revision 幂等处理。
+
+迁移期间不能让旧 active-scope 风控和新全局风控重复触发强平。需要 shadow calculation、差异指标和单一 enforcement owner 切换门禁。
+
+### 15.3 其他提前规划的影响
+
+| 模块 | 影响 | 计划 |
+| --- | --- | --- |
+| Orders/Trade Ledger | 订单未必有稳定 `broker_account_id` | 后续 additive schema；提交时固化 Profile/Account，历史未知值不猜测回填 |
+| Account 页面 | 当前主要展示 active account | 后续增加只读多账户总览；交易动作仍只针对 active account |
+| Strategy lifecycle | 切换账户会改变资金、持仓和执行目标 | activate/IB 重配继续阻断运行中策略；未来可显式绑定策略到账户 |
+| Position/Order reconcile | 不同账户的 broker order ID 可能重复 | 后续幂等键加入 broker account scope |
+| Notifications/Audit | 只写 Adapter 名称会混淆 | 增加 masked account/profile display name，永不记录账户全号 |
+| Reporting/Export | CSV/API 可能混合账户 | 增加 account filter、currency、timezone、source quality |
+| Backup/Retention | 高频 equity snapshots 增长较快 | 定义热数据保留、降采样、归档和恢复一致性检查 |
+| Monitoring | 只监控 active Adapter 不够 | 增加每账户 snapshot age、poll errors、rate-limit、identity mismatch |
+| FX/Portfolio aggregation | 跨币种权益不能直接求和 | 引入版本化 FX snapshot 和 risk base currency；无可靠 FX 时禁止聚合 |
+| Entitlement/Sharing | 分享链接可能泄露账户信息 | 只显示 masked ID，share token 固化权限、账户和数据截止版本 |
+
+## 16. 安装、迁移与回滚
+
+### 16.1 新安装 bootstrap
+
+- 安装脚本先完成 Adapter 选择和 artifact 安装；
+- Catalog seed 成功后才能创建 Profile；
+- API Adapter 初始账户可以由安装脚本通过 stdin 调 bootstrap CLI 创建；
+- IB credential 仍进入权限受控的 deployment env/secret source；
+- bootstrap 输入不得出现在 argv、日志或 Docker labels；
+- 安装失败回滚 Catalog revision、插件目录和新建 Profile，不影响原有安装。
+
+### 16.2 旧配置迁移
+
+1. 读取旧 `BROKER_RUNNER_ENABLED_ADAPTERS`，映射为 Installed Catalog；
+2. 校验插件实际存在，不能仅因 env 有名称就标 installed；
+3. Sim/Alpaca/CCXT/ProjectX 旧单套配置迁为同名 legacy Profile；ProjectX 同时迁移 execution mode 和状态文件 identity，但不因迁移自动 arm provider API；
+4. API credential 加密写入 Profile secret 表；
+5. IB 创建唯一 deployment-managed Profile，Gateway credential 保留在部署 secret source；
+6. 只读验证 Broker account 并写入首个资金快照；
+7. 映射原 active selection；
+8. 所有验证成功后才写 migration marker；
+9. 迁移幂等，fingerprint 不同不得静默覆盖页面更新过的配置。
+
+### 16.3 回滚
+
+- migration 采用 additive change；
+- API Profile 更新保留 previous revision/credential version；
+- active switch 失败恢复原 Profile；
+- IB 重配脚本恢复备份 env 并 recreate 原单例 Gateway；
+- 不删除历史 fund state/equity/audit；
+- DB 故障不能自动 fallback 到过期 env 账户开始交易；
+- 无法验证真实 Broker account 时保持交易 gate。
+
+## 17. 实施阶段与门禁
+
+### Phase A：Catalog、身份和数据库基础
+
+增加 Catalog、Profile/Account/Fund State/Equity schema、credential encryption、API multi-account 与 deployment singleton 约束。
+
+门禁：未安装类型无法创建；同一 deployment singleton 无法创建第二条记录。
+
+### Phase B：Broker Runner API 多账户
+
+实现 Database Registry、Alpaca/CCXT/ProjectX CRUD、credential/client/cache 隔离、ProjectX 持久化状态路径隔离、只读验证和 safe activate，下游合同保持兼容。
+
+门禁：两个同类型 fake/API 账户可创建和切换，任何时刻只有一个 active trading runtime。
+
+### Phase C：账户资金与 Equity Ledger
+
+实现 Adapter snapshot contract、active stream + inactive API polling、fund state、raw snapshots、纽约日聚合、freshness、quality 和乱序处理。
+
+门禁：权益全部可追溯到 Adapter snapshot；禁用 Orders PnL fallback；DST 日切测试通过。
+
+### Phase D：IB 单例与运维脚本
+
+实现 deployment-managed UI、singleton guard、reconfigure 脚本和回滚，移除动态多 Gateway 设计。
+
+门禁：网页无法创建第二个 IB；脚本失败时恢复旧连接或保持 gate。
+
+### Phase E：Public Installer/Update 与迁移
+
+新安装先选 Adapter 再安装；update 可追加 Adapter；完成 Catalog seed、legacy import、离线和回滚验收。
+
+门禁：网页永远不能使未安装 Adapter 变为 installed；update 成功后页面才出现该类型。
+
+### Phase F：Adapter 下拉入口、Broker Accounts 弹窗与本期验收
+
+完成 Adapter 下拉框管理入口、独立 Broker Accounts 弹窗、API Profile CRUD、fund state/equity preview、IB 只读提示、WebSocket operation 和审计。移除系统 Configuration 弹窗中的任何 Broker Account 管理入口或状态耦合。
+
+### Phase H（后续）：PnL Calendar/Share Equity Curve
+
+按 15.1 单独设计、审核、实施和发布。
+
+### Phase I（后续）：Multi-account Global Risk
+
+按 15.2 单独设计、shadow 验证并切换 enforcement owner。
+
+## 18. 测试与验收矩阵
+
+### 18.1 单元与集成测试
+
+- installed/available Catalog 校验；
+- API multi-account 和 IB singleton 约束；
+- Profile revision 和 secret keep/replace/clear；
+- envelope encryption、account HMAC、client/cache 隔离；
+- fund state 原子更新和 snapshot 幂等/乱序/Broker correction；
+- New York 日切、夏令时开始/结束的 23/25 小时日；
+- actual daily loss 与 cash-flow adjustment；
+- 严禁 Orders PnL fallback；
+- inactive polling 不发布 active-account 业务事件；
+- ProjectX 三种 execution mode 正确 dispatch，多个 Profile 的 dry-run/provider risk/pending state 不交叉；
+- ProjectX controlled release gate 不可被网页绕过，provider API 安装后仍保持 disarmed；
+- safe activate、stale snapshot、account mismatch 和 rollback；
+- API mutation 不能触发 Docker/plugin install；
+- 高频 snapshot 降采样不改变日 opening/closing。
+
+### 18.2 前端交互测试
+
+- Adapter 下拉框在 Profile 列表末尾、divider 之后显示“管理账户”；
+- 点击管理入口不触发 Adapter activate/switch 请求；
+- 弹窗打开后 focus trap、Escape、返回焦点和键盘导航正确；
+- Broker Accounts 弹窗与系统 `ConfigurationModal` 是两个独立组件、独立 lazy chunk 和独立 open state；
+- 系统 Configuration 弹窗没有 Broker Accounts tab、表单或第二入口；
+- 两个业务弹窗不会叠加，dirty 表单关闭前需要确认；
+- 账户 create/edit/validate/activate 的 loading、error 和 revision conflict 不污染系统配置状态；
+- activate 成功后弹窗与 Adapter 下拉框同步刷新，失败时 active Profile 不变且弹窗保持打开；
+- viewer 进入只读弹窗，admin 才能看到 mutation 操作；
+- IB 在弹窗中保持 deployment-managed 只读状态。
+
+### 18.3 Public 安装与 update
 
 | 场景 | 预期 |
 | --- | --- |
-| 全新 Sim | DB 自动 seed Sim，不写 Adapter env |
-| 全新单 IB | 一条 Profile、一个账户、一个 Gateway |
-| 全新双 IB | 两条同类型 Profile、两个独立 Gateway，可安全切换 |
-| IB + Alpaca | IB 有 sidecar，Alpaca 无 sidecar，配置均在 DB |
-| 非交互 JSON | 权限校验、stdin bootstrap、日志无 secret |
-| 旧 Sim 升级 | 导入同名 legacy Profile，历史 identity 不变 |
-| 旧 IB 升级 | credential 加密导入，Gateway 重建成功后移除 env key |
-| 导入失败 | 保持 legacy 模式，不出现半配置数据库模式 |
-| 容器创建失败 | Profile error，活动 Profile 不变，新增容器回滚 |
-| 重跑安装器 | fingerprint 相同 no-op，不重复 Profile/账户 |
+| 新装仅 Sim | 只安装/seed Sim |
+| 新装 Alpaca + CCXT | 对应 plugin 安装后才允许页面建账户 |
+| 未安装 Alpaca 后从页面提交 | `ADAPTER_NOT_INSTALLED`，无下载或容器操作 |
+| update 新增 Alpaca | 保留原类型，安装成功后 Catalog 可见 |
+| 未批准的 ProjectX controlled release | 普通安装菜单和网页不可见，即使代码已 built-in |
+| 受控安装/update 启用 ProjectX | Catalog 可见；dry-run/read-only 可配置；provider API 仍 disarmed |
+| update 失败 | 恢复 plugin/Catalog/配置，不影响原 active Adapter |
+| 新装单 IB | 一个 Gateway、一个 deployment-managed Profile |
+| 尝试第二个 IB | UI 无入口，API 返回 `DEPLOYMENT_MANAGED_ADAPTER` |
+| IB 脚本换号成功 | 单例 Gateway 重建，账户验证和首个资金快照成功 |
+| IB 脚本换号失败 | 恢复旧配置或保持 gate |
 
-### 19.5 安全测试
+### 18.4 安全测试
 
-- 任意 image/command/volume/path 注入被拒绝；
-- path traversal 和 profile ID 注入；
-- credential 不出现在 Docker inspect 的 labels/command、HTTP response、trace、audit 和 exception；
-- service token scope；
-- 非管理员 CRUD 拒绝；
-- CSRF/认证和 rate limit；
-- ciphertext 被复制到另一 Profile 后无法解密；
-- KEK 缺失时拒绝加载，不降级明文；
-- soft-deleted Profile ID 不可复用。
+- 任意 package/image/entrypoint/command/volume/path 注入被拒绝；
+- 网页服务没有 Docker socket 和 env 写权限；
+- credential 不出现在 response、log、trace、audit、argv、labels；
+- 非管理员 CRUD、path traversal 和 ID 注入被拒绝；
+- ciphertext 跨 Profile 复制无法解密；
+- soft-deleted Profile ID 不复用；
+- share/列表永远只显示 masked account。
 
-## 20. 发布、观察与回滚
+## 19. 本期完成标准
 
-### 20.1 Feature Flags
+1. Adapter 只能经一键安装选择或后续 update 安装；
+2. 页面只列出已安装且 available 的 Adapter，不能触发安装；
+3. Adapter 下拉框提供唯一的“管理账户”入口，点击不触发 Adapter switch；
+4. Broker Accounts 使用独立弹窗，未并入、嵌套或复用系统 Configuration 弹窗的业务状态；
+5. Alpaca/CCXT/ProjectX 等 API-managed Adapter 可以创建至少两个隔离 Profile 并安全切换；
+6. ProjectX 的 `dry_run`、`read_only`、`provider_api` 能力保留；controlled release gate、Profile 专属状态和 provider 默认 disarmed 均有验收；
+7. 任一时刻只有一个 active trading Profile；
+8. IB 只允许一个 deployment-managed Profile，不支持网页创建第二账户；
+9. IB 换号通过有 preflight、备份、重建、验证和回滚的宿主机脚本完成；
+10. 不存在“每个 IB 账户一个 Gateway 容器”的实现或验收要求；
+11. 每个账户有独立最新资金状态、原始权益快照和纽约日 ledger；
+12. 真实 Equity 和每日实际亏损的原始数据来自 Adapter/Broker account API；ProjectX dry-run 明确标为 simulated；
+13. 代码中不存在以 Orders 累计 PnL 回填 equity 的 fallback；
+14. Broker 数据缺失时标记 stale/degraded 并保留曲线缺口；
+15. 本期对 Orders、Risk、Strategy、Account 和 PnL Calendar 的现有合同保持兼容；
+16. PnL Calendar equity curve/share 与 multi-account global risk 已形成明确的后续阶段和门禁；
+17. Profile CRUD、切换、资金采集、迁移、审计和安全测试通过；
+18. 部署、IB 重配、备份恢复和故障处置文档完成；
+19. 人工审核批准后才可开始生产实现或真实账户验证。
 
-建议：
+## 20. 需要人工确认的设计决策
 
-```text
-BROKER_PROFILE_SOURCE=legacy_env|database|shadow
-BROKER_PROFILE_CRUD_ENABLED=false
-BROKER_PROFILE_CONTAINER_RECONCILE_ENABLED=false
-BROKER_ACCOUNT_RISK_SQL_ENABLED=false
-VITE_BROKER_ACCOUNT_MANAGEMENT_ENABLED=false
-```
-
-Public 最终只需要 database 模式；普通开发环境可分阶段启用。
-
-### 20.2 观察指标
-
-- Profile CRUD/validate/reconcile 成功率和延迟；
-- profile revision conflict；
-- desired/observed container hash drift；
-- account identity mismatch；
-- account snapshot age；
-- risk settings/cache revision lag；
-- daily equity upsert failure/out-of-order count；
-- switch rollback/manual intervention；
-- secret decrypt failure和 KEK version；
-- legacy fallback 使用次数，目标最终为零。
-
-### 20.3 回滚
-
-代码回滚不等于数据库删除：
-
-- migration 只做向前兼容 additive change；
-- 回滚版本可切回显式 legacy_env，但只在旧 env 尚未清理的迁移窗口使用；
-- Public 清理旧 env 后，不允许因 DB 故障自动使用过期 env；
-- Profile container reconcile 可以恢复 previous desired revision；
-- active update失败沿用现有 switch rollback；
-- SQL risk 设置保留，Redis cache 可重建；
-- 不回滚/删除历史 account equity；
-- credential schema 不兼容时停止加载并要求升级或重新录入，不导出明文。
-
-## 21. 完成标准
-
-只有同时满足以下条件，才算需求完成：
-
-1. 页面可为同一种 Adapter Type 创建至少两个独立 Profile；
-2. 两个 IB Profile 具有不同 Profile ID、账户绑定、配置、Gateway 容器和风险状态；
-3. 顶部 selector 可以区分并安全切换这两个 Profile；
-4. Profile CRUD、验证、容器 reconcile 和审计完整；
-5. 活动 Profile 的危险更新复用 gate/preflight/rollback；
-6. Public 安装不再把任何 Profile 配置或 broker credential 保存到 `.env`；
-7. 新安装和旧安装迁移均可重复、失败可恢复；
-8. 账户风险设置与 Profile 下的账户记录绑定并在同一页面维护；
-9. 每个账户具有独立每日权益聚合和风险执行状态；
-10. Orders 在账户绑定、风险状态或快照不可用时 fail closed；
-11. 删除 Profile 不删除历史交易、账户权益和审计；
-12. secret 不出现在 API、日志、审计、Docker labels/command 或 Git；
-13. 所有单元、集成、E2E、安装和安全测试矩阵通过；
-14. 部署、迁移、回滚和 KEK 恢复文档完成；
-15. 人工完成双 IB 隔离环境验收后，才能考虑真实账户验证。
-
-## 22. 需要人工审核确认的设计决策
-
-以下结论需要在开发前逐条确认：
-
-1. 第一阶段仍维持单活动交易 Profile，不做多账户并发交易；
-2. `profile_id` 是下游 `adapter_id`，`adapter_type` 单独表达插件类型；
-3. 每个 Profile 只绑定一个被选中的 Broker Account；
-4. 同一登录下使用第二个账户时也创建第二个 Profile；
-5. UI 只能实例化 Catalog 中已安装的类型，不能安装任意插件/镜像；
-6. 固定 Broker Runner + 动态依赖 sidecar，而不是每个 Profile 一个完整 Runner；
-7. 每个 IB Profile 对应独立 IB Gateway 容器与 volume；
-8. Watchdog 继续作为唯一 Docker 权限边界；
-9. Adapter credential 使用数据库 envelope encryption，本机 KEK 使用只读 secret file；
-10. 浏览器永远不能读取已保存 credential；
-11. active Profile 连接更新必须 gate、preflight 和 rollback；
-12. 删除采用 soft delete且禁止 Profile ID 复用；
-13. SQL 保存风险设置和每日历史，Redis 只做执行缓存；
-14. risk 主键使用 `broker_account_id`，不再使用 Adapter Type；
-15. 账户数据过期、绑定缺失或风险不可用时禁止开仓、允许 reduce-only；
-16. Public installer 使用 stdin bootstrap 写 DB，不把 Profile 配置写 `.env`；
-17. 旧 env 只做一次性显式迁移，数据库故障时不自动 fallback；
-18. 非交互安装使用权限受控的版本化 Profile JSON 文件；
-19. 旧订单 Adapter ID 不重写，legacy Profile 保留原 ID；
-20. 按 Phase A-G 分阶段开发和审核，方案批准不自动授权发布或真实账户操作。
-
-在以上 20 项得到明确审核结论前，状态保持 `AWAITING_HUMAN_APPROVAL`。
+1. 本期只支持单 active Profile，不支持多账户并发交易；
+2. Adapter 安装只归安装器和 update，网页永远不安装 Adapter；
+3. 多账户管理的唯一入口位于顶部 Adapter 下拉框；
+4. Broker Accounts 弹窗独立于系统 Configuration 弹窗，不作为其 tab/section，也不共用业务 state；
+5. API 型 Adapter（包括 ProjectX/Topstep）支持同类型多账户；
+6. ProjectX 当前 `release_tier=controlled`；是否将其加入普通 Public 安装菜单需要单独发行批准；
+7. ProjectX provider API 即使安装也默认 disarmed，继续执行既有 attestation/soak/canary 门禁；
+8. IBKR 是 deployment-managed singleton，不支持多账户；
+9. 更换 IB 账户必须运行脚本并重建单一 Gateway；
+10. 不采用每个 IB 账户一个 Gateway 容器；
+11. 本期不改变跨服务 `adapter_id` 语义；
+12. 每个账户独立保存 Broker fund state 和 equity snapshots；
+13. 每日实际亏损固定按 `America/New_York` 自然日计算；
+14. Equity Curve 只允许使用 Broker account equity，不允许累计订单 PnL；模拟账户曲线必须显式标为 simulated；
+15. cash flow 不可靠时标记 degraded，不能以订单 PnL 替代；
+16. PnL Calendar/share 迁移为后续 Phase H；
+17. Risk Service 多账户全局风控迁移为后续 Phase I；
+18. 跨币种全局汇总必须有可靠 FX snapshot，否则 fail closed/禁止聚合；
+19. 历史订单缺少账户归属时保持 unattributed，不做猜测式回填。

@@ -1321,6 +1321,7 @@ class StrategySpecRepository(BaseRepository):
                 d.run_id,
                 d.symbol_override,
                 d.runtime_override_json,
+                d.runtime_state_json,
                 d.subscription_bindings_json,
                 d.deployment_validation_json,
                 d.created_at,
@@ -1691,6 +1692,7 @@ class StrategySpecRepository(BaseRepository):
 
     def _hydrate_deployment_summary_row(self, row: dict[str, Any]) -> dict[str, Any]:
         runtime_override = self._load_json(row.get("runtime_override_json"))
+        runtime_state = self._load_json(row.get("runtime_state_json"))
         deployment_validation = self._load_json(row.get("deployment_validation_json"))
         subscription_bindings = self._load_json_list(row.get("subscription_bindings_json"))
         symbol = row.get("assigned_symbol") or self._resolve_deployment_summary_symbol(
@@ -1713,6 +1715,7 @@ class StrategySpecRepository(BaseRepository):
             "run_id": row.get("run_id"),
             "symbol_override": row.get("symbol_override"),
             "symbol": symbol,
+            "runtime_state": runtime_state,
             "created_at": self._stringify_datetime(row.get("created_at")),
             "updated_at": self._stringify_datetime(row.get("updated_at")),
             "started_at": self._stringify_datetime(row.get("started_at")),

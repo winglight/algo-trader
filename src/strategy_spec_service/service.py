@@ -169,6 +169,8 @@ _MARKET_DATA_SUBSCRIPTION_RECOVERY_INTERVAL_FACTOR = 0.6
 _UNPROCESSED_LIVE_PUSH_RUNTIME_RECOVERY_COOLDOWN_SECONDS = 30.0
 _LIVE_PUSH_PROCESSING_GRACE_SECONDS = 30.0
 _SUBSCRIPTION_RECOVERY_STATE_KEY = "subscriptionRecovery"
+_RUNTIME_BLOCKING_ERROR_STATE_KEY = "runtimeBlockingError"
+_WORKFLOW_VALIDATION_ERROR_CODE = "workflow_validation_failed"
 _SUBSCRIPTION_RECOVERY_NONE = "none"
 _SUBSCRIPTION_RECOVERY_QUEUED = "queued"
 _SUBSCRIPTION_RECOVERY_SKIPPED_BY_COOLDOWN = "skipped_by_cooldown"
@@ -1710,6 +1712,177 @@ class StrategySpecService:
         if deployment is None:
             return
         await self._publish_runtime_update(deployment, reason=reason)
+
+    @staticmethod
+    def _runtime_blocking_error_fingerprint(
+        *,
+        code: str,
+        detail: str,
+        issues: Sequence[Mapping[str, Any]],
+        version_id: int,
+        workflow_id: str,
+    ) -> str:
+        canonical = json.dumps(
+            {
+                "code": code,
+                "detail": detail,
+                "issues": [dict(item) for item in issues],
+                "versionId": version_id,
+                "workflowId": workflow_id,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    async def _set_runtime_blocking_error(
+        self,
+        deployment: Mapping[str, Any],
+        *,
+        code: str,
+        detail: str,
+        issues: Sequence[Mapping[str, Any]],
+        workflow_id: str,
+    ) -> tuple[dict[str, Any], bool]:
+        runtime_state = dict(deployment.get("runtime_state") or {})
+        previous = runtime_state.get(_RUNTIME_BLOCKING_ERROR_STATE_KEY)
+        previous_error = dict(previous) if isinstance(previous, Mapping) else {}
+        fingerprint = self._runtime_blocking_error_fingerprint(
+            code=code,
+            detail=detail,
+            issues=issues,
+            version_id=int(deployment.get("version_id") or 0),
+            workflow_id=workflow_id,
+        )
+        if previous_error.get("fingerprint") == fingerprint:
+            return dict(deployment), not bool(previous_error.get("alertDispatchedAt"))
+
+        runtime_state[_RUNTIME_BLOCKING_ERROR_STATE_KEY] = {
+            "code": code,
+            "message": "Workflow validation failed and this deployment cannot process closed bars.",
+            "messageZh": "工作流校验失败，此 deployment 无法处理已收盘 K 线。",
+            "detail": detail,
+            "guidance": "Fix and publish the workflow configuration, then update this deployment. Market-data recovery cannot resolve this error.",
+            "guidanceZh": "请修复并发布工作流配置，然后更新此 deployment；行情重订阅无法解决该错误。",
+            "severity": "error",
+            "recoverable": False,
+            "occurredAt": datetime.now(timezone.utc).isoformat(),
+            "fingerprint": fingerprint,
+            "versionId": int(deployment.get("version_id") or 0),
+            "workflowId": workflow_id,
+            "issues": [dict(item) for item in issues],
+        }
+        updated = await self.repository.update_deployment_runtime(
+            int(deployment.get("deployment_id") or 0),
+            runtime_state=runtime_state,
+        )
+        return (
+            dict(updated)
+            if updated is not None
+            else {**dict(deployment), "runtime_state": runtime_state},
+            True,
+        )
+
+    async def _mark_runtime_blocking_error_alerted(
+        self,
+        deployment: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        runtime_state = dict(deployment.get("runtime_state") or {})
+        current = runtime_state.get(_RUNTIME_BLOCKING_ERROR_STATE_KEY)
+        if not isinstance(current, Mapping):
+            return dict(deployment)
+        runtime_state[_RUNTIME_BLOCKING_ERROR_STATE_KEY] = {
+            **dict(current),
+            "alertDispatchedAt": datetime.now(timezone.utc).isoformat(),
+        }
+        updated = await self.repository.update_deployment_runtime(
+            int(deployment.get("deployment_id") or 0),
+            runtime_state=runtime_state,
+        )
+        return (
+            dict(updated)
+            if updated is not None
+            else {**dict(deployment), "runtime_state": runtime_state}
+        )
+
+    async def _clear_runtime_blocking_error(
+        self,
+        deployment: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        runtime_state = dict(deployment.get("runtime_state") or {})
+        if _RUNTIME_BLOCKING_ERROR_STATE_KEY not in runtime_state:
+            return dict(deployment)
+        runtime_state.pop(_RUNTIME_BLOCKING_ERROR_STATE_KEY, None)
+        updated = await self.repository.update_deployment_runtime(
+            int(deployment.get("deployment_id") or 0),
+            runtime_state=runtime_state,
+        )
+        return (
+            dict(updated)
+            if updated is not None
+            else {**dict(deployment), "runtime_state": runtime_state}
+        )
+
+    async def _publish_runtime_blocking_error_alert(
+        self,
+        *,
+        deployment: Mapping[str, Any],
+        error: Mapping[str, Any],
+    ) -> bool:
+        if self._event_publisher is None:
+            return False
+        deployment_id = int(deployment.get("deployment_id") or 0)
+        strategy_name = str(
+            deployment.get("package_name")
+            or deployment.get("package_key")
+            or "Strategy Spec"
+        ).strip()
+        detail = str(error.get("detail") or error.get("message") or "Workflow validation failed.")
+        fingerprint = str(error.get("fingerprint") or "unknown")
+        english_title = "Strategy deployment runtime blocked"
+        chinese_title = "策略 Deployment 运行已阻塞"
+        english_message = (
+            f"{strategy_name} deployment #{deployment_id} cannot process closed bars: {detail} "
+            "Market-data recovery cannot resolve this workflow configuration error."
+        )
+        chinese_message = (
+            f"{strategy_name} 的 deployment #{deployment_id} 无法处理已收盘 K 线：{detail}。"
+            "这是工作流配置错误，行情重订阅无法修复。"
+        )
+        notification_payload = {
+            "id": f"strategy-runtime-error:{deployment_id}:{fingerprint[:16]}",
+            "title": chinese_title,
+            "message": chinese_message,
+            "level": "error",
+            "category": "strategy",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "read": False,
+            "metadata": {
+                "event": "strategy_runtime_error",
+                "deploymentId": deployment_id,
+                "packageId": int(deployment.get("package_id") or 0),
+                "versionId": int(deployment.get("version_id") or 0),
+                "strategyId": str(deployment.get("package_key") or ""),
+                "strategyName": strategy_name,
+                "errorCode": str(error.get("code") or "runtime_blocked"),
+                "detail": detail,
+                "recoverable": False,
+                "localized_content": {
+                    "en": {"title": english_title, "message": english_message},
+                    "zh": {"title": chinese_title, "message": chinese_message},
+                },
+            },
+        }
+        try:
+            await self._event_publisher.publish(_NOTIFICATIONS_CHANNEL, notification_payload)
+            return True
+        except Exception:
+            LOGGER.exception(
+                "Failed to publish runtime blocking alert for strategy deployment %s",
+                deployment_id,
+            )
+            return False
 
     def _publish_signature(self, payload: Any) -> str:
         try:
@@ -6222,6 +6395,8 @@ class StrategySpecService:
         validation_issues = getattr(workflow_run, "validation_issues", None)
         if validation_issues is None:
             validation_issues = getattr(workflow_run, "validationIssues", None)
+        normalized_validation_issues: list[dict[str, Any]] = []
+        validation_details = ""
         if validation_issues:
             normalized_validation_issues = [
                 (
@@ -6256,6 +6431,34 @@ class StrategySpecService:
                         "validation_issues": normalized_validation_issues,
                     },
                 )
+        blocking_validation_issues = [
+            item
+            for item in normalized_validation_issues
+            if str(item.get("severity") or "error").strip().lower() == "error"
+        ]
+        if blocking_validation_issues and workflow_run.status != "completed":
+            blocking_validation_details = "; ".join(
+                f"{str(item.get('path') or 'workflow')}: {str(item.get('message') or 'validation error')}"
+                for item in blocking_validation_issues
+            )
+            deployment, should_alert = await self._set_runtime_blocking_error(
+                deployment,
+                code=_WORKFLOW_VALIDATION_ERROR_CODE,
+                detail=blocking_validation_details or validation_details or "Workflow validation failed.",
+                issues=blocking_validation_issues,
+                workflow_id=str(workflow.workflow_id),
+            )
+            blocking_error = dict(
+                (deployment.get("runtime_state") or {}).get(_RUNTIME_BLOCKING_ERROR_STATE_KEY)
+                or {}
+            )
+            if should_alert and await self._publish_runtime_blocking_error_alert(
+                deployment=deployment,
+                error=blocking_error,
+            ):
+                deployment = await self._mark_runtime_blocking_error_alerted(deployment)
+        else:
+            deployment = await self._clear_runtime_blocking_error(deployment)
         await self.repository.record_event(
             package_id=int(deployment["package_id"]),
             version_id=int(deployment["version_id"]),
@@ -11019,6 +11222,15 @@ class StrategySpecService:
         bypass_cooldown: bool = False,
         force_existing: bool = True,
     ) -> str:
+        runtime_state = deployment.get("runtime_state")
+        if isinstance(runtime_state, Mapping):
+            blocking_error = runtime_state.get(_RUNTIME_BLOCKING_ERROR_STATE_KEY)
+            if (
+                isinstance(blocking_error, Mapping)
+                and int(blocking_error.get("versionId") or 0)
+                == int(deployment.get("version_id") or 0)
+            ):
+                return _SUBSCRIPTION_RECOVERY_NONE
         if self._market_data_client is None:
             return _SUBSCRIPTION_RECOVERY_NONE
         deployment_id = int(deployment.get("deployment_id") or 0)

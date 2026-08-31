@@ -427,6 +427,7 @@ class StrategySpecDeploymentListItem(BaseModel):
     run_id: str | None = Field(default=None, alias="runId")
     symbol_override: str | None = Field(default=None, alias="symbolOverride")
     symbol: str | None = None
+    runtime_state: dict[str, object] = Field(default_factory=dict, alias="runtimeState")
     created_at: str | None = Field(default=None, alias="createdAt")
     updated_at: str | None = Field(default=None, alias="updatedAt")
     started_at: str | None = Field(default=None, alias="startedAt")
