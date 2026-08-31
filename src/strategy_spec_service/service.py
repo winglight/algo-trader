@@ -66,6 +66,7 @@ from ati_shared_sdk.common.strategy_v3_runtime import (
     compile_strategy_v3_exit,
     compile_strategy_v3_order,
     compile_strategy_v3_risk,
+    normalize_persisted_strategy_v3_risk_overlay,
 )
 from ati_shared_sdk.common.strategy_runtime_simulation import (
     RuntimeSimulationDecision,
@@ -8914,7 +8915,14 @@ class StrategySpecService:
                     "to compile exitLifecycle."
                 )
             risk_payload = compile_strategy_v3_risk(
-                StrategySpecService._mapping_or_attr(projection, "riskOverlay", "risk_overlay") or {}
+                normalize_persisted_strategy_v3_risk_overlay(
+                    StrategySpecService._mapping_or_attr(
+                        projection,
+                        "riskOverlay",
+                        "risk_overlay",
+                    )
+                    or {}
+                )
             )
             risk_payload["riskSpecId"] = build_strategy_spec_identity(
                 spec.metadata.workflow_id,
