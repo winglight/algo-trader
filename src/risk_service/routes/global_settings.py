@@ -102,18 +102,27 @@ def _resolve_execution_mode(enabled: bool, dry_run: bool) -> str:
 
 
 @router.get("/risk/global-settings", summary="Get global risk settings")
-async def get_global_settings(request: Request, adapter_id: str) -> dict[str, Any]:
+async def get_global_settings(
+    request: Request,
+    broker_account_id: str | None = None,
+    adapter_id: str | None = None,
+) -> dict[str, Any]:
     cache = _get_cache(request)
-    settings = await cache.load_settings(adapter_id)
+    settings = await cache.load_settings(adapter_id, broker_account_id=broker_account_id)
     if settings is None:
         settings = _default_global_settings()
-    return {"adapter_id": adapter_id, "settings": asdict(settings)}
+    return {"broker_account_id": broker_account_id, "adapter_id": adapter_id, "settings": asdict(settings)}
 
 
 @router.post("/risk/global-settings", summary="Update global risk settings")
-async def update_global_settings(request: Request, payload: dict[str, Any], adapter_id: str) -> dict[str, Any]:
+async def update_global_settings(
+    request: Request,
+    payload: dict[str, Any],
+    broker_account_id: str | None = None,
+    adapter_id: str | None = None,
+) -> dict[str, Any]:
     cache = _get_cache(request)
-    current = await cache.load_settings(adapter_id)
+    current = await cache.load_settings(adapter_id, broker_account_id=broker_account_id)
     if current is None:
         current = _default_global_settings()
     try:
@@ -146,16 +155,24 @@ async def update_global_settings(request: Request, payload: dict[str, Any], adap
         )
     except Exception:
         settings = current
-    await cache.save_settings(settings, adapter_id)
-    return {"adapter_id": adapter_id, "settings": asdict(settings)}
+    await cache.save_settings(settings, adapter_id, broker_account_id=broker_account_id)
+    return {"broker_account_id": broker_account_id, "adapter_id": adapter_id, "settings": asdict(settings)}
 
 
 @router.get("/risk/global-status", summary="Get global risk runtime status")
-async def get_global_status(request: Request, adapter_id: str) -> dict[str, Any]:
+async def get_global_status(
+    request: Request,
+    broker_account_id: str | None = None,
+    adapter_id: str | None = None,
+) -> dict[str, Any]:
     cache = _get_cache(request)
-    await cache.bind_adapter(adapter_id)
+    if broker_account_id:
+        await cache.bind_broker_account(broker_account_id)
+    elif adapter_id:
+        await cache.bind_adapter(adapter_id)
     daily_equity = await cache.load_daily_equity_ledger()
     return {
+        "broker_account_id": broker_account_id,
         "adapter_id": adapter_id,
         "daily_halt": await cache.is_daily_halt(),
         "halt_until": await cache.get_halt_until(),
@@ -169,14 +186,23 @@ async def get_global_status(request: Request, adapter_id: str) -> dict[str, Any]
 
 
 @router.post("/risk/global-halt/clear", summary="Clear global halt state")
-async def clear_global_halt(request: Request, adapter_id: str) -> dict[str, Any]:
+async def clear_global_halt(
+    request: Request,
+    broker_account_id: str | None = None,
+    adapter_id: str | None = None,
+) -> dict[str, Any]:
     cache = _get_cache(request)
-    if await cache.bind_adapter(adapter_id) is None:
-        return {"adapter_id": adapter_id, "cleared": False}
+    bound = (
+        await cache.bind_broker_account(broker_account_id)
+        if broker_account_id
+        else await cache.bind_adapter(str(adapter_id or ""))
+    )
+    if bound is None:
+        return {"broker_account_id": broker_account_id, "adapter_id": adapter_id, "cleared": False}
     await cache.set_halt_until(None)
     await cache.set_daily_halt(False)
     await cache.clear_halt_snapshot()
-    return {"adapter_id": adapter_id, "cleared": True}
+    return {"broker_account_id": broker_account_id, "adapter_id": adapter_id, "cleared": True}
 
 
 @router.post(
@@ -197,19 +223,29 @@ async def reset_account_risk_state(
 
 
 @router.get("/risk/global-halt/diagnostics", summary="Get global halt diagnostics")
-async def get_global_halt_diagnostics(request: Request, adapter_id: str) -> dict[str, Any]:
+async def get_global_halt_diagnostics(
+    request: Request,
+    broker_account_id: str | None = None,
+    adapter_id: str | None = None,
+) -> dict[str, Any]:
     runtime = getattr(request.app.state, "global_runtime", None)
     if runtime is not None:
+        if broker_account_id:
+            await runtime._cache.bind_broker_account(broker_account_id)
         return await runtime.describe_halt_status(adapter_id)
     cache = _get_cache(request)
-    await cache.bind_adapter(adapter_id)
-    settings = await cache.load_settings(adapter_id)
+    if broker_account_id:
+        await cache.bind_broker_account(broker_account_id)
+    elif adapter_id:
+        await cache.bind_adapter(adapter_id)
+    settings = await cache.load_settings(adapter_id, broker_account_id=broker_account_id)
     if settings is None:
         settings = _default_global_settings()
     drawdown_ratio = await cache.get_drawdown_ratio()
     loss_streak_trades = await cache.get_loss_streak_trades()
     loss_streak_days = await cache.get_loss_streak_days()
     return {
+        "broker_account_id": broker_account_id,
         "adapter_id": adapter_id,
         "daily_halt": await cache.is_daily_halt(),
         "halt_until": await cache.get_halt_until(),

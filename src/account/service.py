@@ -1756,6 +1756,22 @@ class AccountDataService:
         )
         if adapter_id:
             payload["adapter_id"] = adapter_id
+        profile_field = account.fields.get("BrokerProfileId")
+        broker_profile_id = (
+            str(profile_field.get("value") or "").strip()
+            if isinstance(profile_field, Mapping)
+            else ""
+        )
+        account_id_field = account.fields.get("BrokerAccountId")
+        broker_account_id = (
+            str(account_id_field.get("value") or "").strip()
+            if isinstance(account_id_field, Mapping)
+            else ""
+        )
+        if broker_profile_id:
+            payload["broker_profile_id"] = broker_profile_id
+        if broker_account_id:
+            payload["broker_account_id"] = broker_account_id
         account_signature_payload = {key: value for key, value in payload.items() if key != "updated_at"}
         if not self._account_update_publish_pending:
             await self._publish_if_changed(
@@ -1775,6 +1791,8 @@ class AccountDataService:
         positions_payload = {
             "account": account.account,
             "adapter_id": adapter_id or None,
+            "broker_profile_id": broker_profile_id or None,
+            "broker_account_id": broker_account_id or None,
             "updated_at": positions_updated_at.isoformat(),
             "account_updated_at": account.updated_at.isoformat(),
             "positions": [position.to_dict() for position in positions],

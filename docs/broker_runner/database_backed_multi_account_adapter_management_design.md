@@ -2,7 +2,7 @@
 
 Phase A–F 的部署、迁移、IBKR 单例换号、备份恢复与故障处置见 [数据库化 Broker Profile 运维手册](database_backed_broker_profile_operations.md)。
 
-> 状态：`AWAITING_HUMAN_APPROVAL`
+> 状态：`LOCAL_IMPLEMENTATION_VALIDATED_PENDING_RELEASE`
 >
 > 初始方案日期：2026-08-25
 >
@@ -10,7 +10,7 @@ Phase A–F 的部署、迁移、IBKR 单例换号、备份恢复与故障处置
 >
 > 适用仓库：`algo-trader`、`algo-trader/frontend`、`algo-trader-ib`（主项目中的 `public/` 软链接）
 >
-> 开发门禁：本文件仅为设计与实施计划。未经人工审核并明确批准，不得开始生产代码、数据库迁移、安装脚本、容器或发布流程的修改。
+> 实施补记：2026-08-31 已按人工指令完成 Phase H，以及 Phase I 的“当前账户设置/状态隔离”子集，并使用 Sim Adapter 完成本地验证；组合级跨账户 FX 汇总、portfolio gate 和 enforcement owner 切换仍未发布。
 
 ## 1. 目标与最终结论
 
@@ -36,7 +36,7 @@ Installed Adapter Type（安装/更新流程部署的软件能力）
 6. 每个 Broker Account 独立维护最新资金状态、原始权益快照和按纽约自然日聚合的权益台账。
 7. 资金数据必须由 Adapter 调用 Broker account API 获得；禁止用订单累计 PnL 推导账户权益或填补权益曲线。
 8. 本期多账户改造对 Broker Runner 之外的模块保持透明，仍维持任一时刻只有一个活动交易 Profile。
-9. PnL Calendar 的账户分享/权益曲线，以及 Risk Service 的多账户全局风控，列为后续独立阶段，不作为本期“透明改造”暗中夹带上线。
+9. PnL Calendar 的账户分享/权益曲线作为 Phase H 独立实施；Risk Service 先完成当前账户的设置与状态隔离，完整跨账户 portfolio/global gate 继续留在 Phase I 后续子阶段。
 10. 多账户管理入口放在顶部 Adapter 下拉框中，打开独立的 Broker Accounts 配置弹窗；不得并入或复用系统 Configuration 弹窗。
 
 ## 2. 范围与非目标
@@ -719,9 +719,9 @@ IB 卡片没有 Add another account、Edit credential 或 Rebuild Gateway 按钮
 - `ADAPTER_NOT_INSTALLED` 只展示 update 命令说明，不自动安装。
 - 打开系统 Configuration 弹窗时若 Broker Accounts 弹窗已打开，UI 应阻止第二个业务弹窗叠加，或先经过 dirty-state 检查关闭当前弹窗；不得静默丢弃编辑内容。
 
-## 14. 本期跨模块透明边界
+## 14. Phase A–F 跨模块透明边界
 
-本期只改变 Broker Runner 的 Profile 存储、API client 构造、账户切换与资金采集：
+Phase A–F 只改变 Broker Runner 的 Profile 存储、API client 构造、账户切换与资金采集：
 
 - Orders 仍只向 active Adapter 下单；
 - Account Service 仍消费 active account 频道；
@@ -732,11 +732,13 @@ IB 卡片没有 Add another account、Edit credential 或 Rebuild Gateway 按钮
 
 透明不等于忽略未来需求。Broker Runner 本期必须先保存稳定的 `profile_id`、`broker_account_id`、资金快照和时间戳，为后续合同升级提供权威来源。
 
-## 15. 后续开发计划
+## 15. Phase H/I 实施状态与后续计划
 
 ### 15.1 Phase H：PnL Calendar 多账户分享与 Equity Curve
 
 目标：PnL Calendar 可选择并分享指定 Broker Account，原“累计 PnL 变化图”改为真实 Equity Curve。
+
+状态：已本地实施并使用 Sim Adapter 验证。Calendar 与分享显式绑定 `broker_account_id`，曲线读取 `broker_account_equity_daily`，分享修订固化 masked account、币种、时间范围、data cutoff、quality 和 equity source；发布时若 cutoff 已变化则拒绝旧快照。Orders 指标仅保留为 trade analytics，不再作为 Equity Curve fallback。
 
 后端计划：
 
@@ -760,6 +762,8 @@ IB 卡片没有 Add another account、Edit credential 或 Rebuild Gateway 按钮
 ### 15.2 Phase I：Risk Service 多账户全局风控
 
 目标：Risk Service 从单一 `_scope` 升级为同时维护每账户状态，并提供跨账户全局 gate。
+
+状态：账户隔离子集已本地实施并使用两个同为 Sim Adapter 的账户验证。全局风控设置、runtime state、halt/status 和 Redis key 均以 `broker_account_id` 隔离；主系统设置入口只允许读写当前 active Broker Account，避免同一 Adapter 下的账户共享阈值。下列 portfolio/global 汇总、FX snapshot、跨账户 gate 和 enforcement owner 切换仍是后续工作，不能把当前账户级实现表述为完整 Phase I。
 
 - Redis/SQL runtime key 以 `broker_account_id` 为主键，不再由单个进程级 active scope 覆盖；
 - 每账户维护 opening/peak/latest equity、actual daily loss、freshness、halt 和阈值；
@@ -857,13 +861,13 @@ IB 卡片没有 Add another account、Edit credential 或 Rebuild Gateway 按钮
 
 完成 Adapter 下拉框管理入口、独立 Broker Accounts 弹窗、API Profile CRUD、fund state/equity preview、IB 只读提示、WebSocket operation 和审计。移除系统 Configuration 弹窗中的任何 Broker Account 管理入口或状态耦合。
 
-### Phase H（后续）：PnL Calendar/Share Equity Curve
+### Phase H（本地已验证）：PnL Calendar/Share Equity Curve
 
-按 15.1 单独设计、审核、实施和发布。
+已按 15.1 实施并通过 Sim Adapter 本地验证；发布仍需独立审核。
 
-### Phase I（后续）：Multi-account Global Risk
+### Phase I（部分本地已验证）：Multi-account Global Risk
 
-按 15.2 单独设计、shadow 验证并切换 enforcement owner。
+当前账户设置/状态隔离已完成；完整 portfolio/global gate 继续按 15.2 做 shadow 验证并切换 enforcement owner。
 
 ## 18. 测试与验收矩阵
 
@@ -939,8 +943,8 @@ IB 卡片没有 Add another account、Edit credential 或 Rebuild Gateway 按钮
 12. 真实 Equity 和每日实际亏损的原始数据来自 Adapter/Broker account API；ProjectX dry-run 明确标为 simulated；
 13. 代码中不存在以 Orders 累计 PnL 回填 equity 的 fallback；
 14. Broker 数据缺失时标记 stale/degraded 并保留曲线缺口；
-15. 本期对 Orders、Risk、Strategy、Account 和 PnL Calendar 的现有合同保持兼容；
-16. PnL Calendar equity curve/share 与 multi-account global risk 已形成明确的后续阶段和门禁；
+15. Phase A–F 对 Orders、Risk、Strategy、Account 和 PnL Calendar 的原有合同保持兼容，Phase H/I 通过 additive account identity 合同升级；
+16. PnL Calendar equity curve/share 已完成本地验证；multi-account global risk 的账户隔离子集已验证，portfolio/global gate 仍有明确后续门禁；
 17. Profile CRUD、切换、资金采集、迁移、审计和安全测试通过；
 18. 部署、IB 重配、备份恢复和故障处置文档完成；
 19. 人工审核批准后才可开始生产实现或真实账户验证。
@@ -962,7 +966,7 @@ IB 卡片没有 Add another account、Edit credential 或 Rebuild Gateway 按钮
 13. 每日实际亏损固定按 `America/New_York` 自然日计算；
 14. Equity Curve 只允许使用 Broker account equity，不允许累计订单 PnL；模拟账户曲线必须显式标为 simulated；
 15. cash flow 不可靠时标记 degraded，不能以订单 PnL 替代；
-16. PnL Calendar/share 迁移为后续 Phase H；
-17. Risk Service 多账户全局风控迁移为后续 Phase I；
+16. PnL Calendar/share 已按 Phase H 迁移为账户 Equity Curve，发布前仍需审核；
+17. Risk Service 已完成 Phase I 的当前账户设置/状态隔离，完整 portfolio/global gate 仍在后续 Phase I；
 18. 跨币种全局汇总必须有可靠 FX snapshot，否则 fail closed/禁止聚合；
 19. 历史订单缺少账户归属时保持 unattributed，不做猜测式回填。

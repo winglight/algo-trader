@@ -201,6 +201,41 @@ async def test_account_risk_settings_are_isolated_by_adapter() -> None:
 
 
 @pytest.mark.asyncio
+async def test_global_risk_settings_are_isolated_by_broker_account_uuid() -> None:
+    client = _FakeRedisClient()
+    cache = GlobalRiskCache(_FakeRedisManager(client))
+    first = GlobalRiskSettings(0.03, 2, 1, 1, daily_max_loss=250.0)
+    second = GlobalRiskSettings(0.12, 6, 4, 3, daily_max_loss=3_000.0)
+
+    await cache.save_settings(first, "sim", broker_account_id="account-uuid-a")
+    await cache.save_settings(second, "sim", broker_account_id="account-uuid-b")
+
+    assert await cache.load_settings("sim", broker_account_id="account-uuid-a") == first
+    assert await cache.load_settings("sim", broker_account_id="account-uuid-b") == second
+    assert client.store["risk:broker_account:settings:account-uuid-a"] != client.store[
+        "risk:broker_account:settings:account-uuid-b"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_runtime_state_is_isolated_for_two_accounts_on_same_adapter() -> None:
+    client = _FakeRedisClient()
+    cache = GlobalRiskCache(_FakeRedisManager(client))
+    first_scope = await cache.bind_scope(
+        adapter_id="sim", account="SIM-001", broker_account_id="account-uuid-a"
+    )
+    await cache.set_day_peak_equity(100_000.0)
+    second_scope = await cache.bind_scope(
+        adapter_id="sim", account="SIM-001", broker_account_id="account-uuid-b"
+    )
+    await cache.set_day_peak_equity(25_000.0)
+
+    await cache.bind_broker_account("account-uuid-a")
+    assert await cache.get_day_peak_equity() == 100_000.0
+    assert first_scope != second_scope
+
+
+@pytest.mark.asyncio
 async def test_reading_an_adapter_scope_does_not_change_the_runtime_active_scope() -> None:
     client = _FakeRedisClient()
     runtime_cache = GlobalRiskCache(_FakeRedisManager(client))

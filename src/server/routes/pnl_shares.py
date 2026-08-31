@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
-from calendar import monthrange
+import hashlib
 from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -14,9 +14,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
 from src.server.license import require_runtime_entitlement
-from src.server.orders import OrderServiceResponseError, OrderServiceUnavailable
 from src.server.routes.cloud_gateway import cloud_gateway_service_url_from_request, cloud_session_headers_from_request
-from src.server.routes.orders import _get_orders_client
+from src.server.routes.broker_accounts import _proxy as _broker_proxy
 from src.server.security import AuthenticatedUser, get_current_user
 
 router = APIRouter(prefix="/orders/pnl-calendar/share", tags=["pnl-calendar-share"])
@@ -33,6 +32,8 @@ class ShareImage(BaseModel):
 
 
 class PublishShareRequest(BaseModel):
+    brokerAccountId: str = Field(..., min_length=1, max_length=64)
+    dataCutoff: str = Field(..., min_length=1, max_length=64)
     includedMonths: list[str] = Field(..., min_length=1, max_length=3)
     images: list[ShareImage] = Field(..., min_length=2, max_length=4)
     templateVersion: str = Field(default="pnl-share-v1", min_length=1, max_length=64)
@@ -57,6 +58,76 @@ def _cloud_headers(request: Request) -> dict[str, str]:
     return {**headers, "Accept": "application/json"}
 
 
+async def _account_equity(
+    request: Request,
+    broker_account_id: str,
+    *,
+    start_date: date | None = None,
+    end_date: date | None = None,
+) -> dict[str, Any]:
+    params: list[str] = []
+    if start_date:
+        params.append(f"start_date={start_date.isoformat()}")
+    if end_date:
+        params.append(f"end_date={end_date.isoformat()}")
+    suffix = f"?{'&'.join(params)}" if params else ""
+    _, payload, _ = await _broker_proxy(
+        request,
+        "GET",
+        f"/broker/admin/accounts/{broker_account_id}/equity{suffix}",
+    )
+    return dict(payload or {})
+
+
+def _monthly_equity(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    rows = [item for item in payload.get("items") or [] if isinstance(item, dict)]
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        day = str(row.get("trading_date_ny") or "")
+        if len(day) >= 7:
+            grouped.setdefault(day[:7], []).append(row)
+    months: list[dict[str, Any]] = []
+    for month in sorted(grouped)[-3:][::-1]:
+        month_rows = grouped[month]
+        labels = [str(row.get("trading_date_ny")) for row in month_rows]
+        values = [float(row.get("latest_equity") or 0) for row in month_rows]
+        opening = float(month_rows[0].get("opening_equity") or values[0])
+        closing = values[-1]
+        days = []
+        for row in month_rows:
+            change = row.get("adjusted_equity_change")
+            days.append(
+                {
+                    "date": str(row.get("trading_date_ny")),
+                    "netPnl": float(change) if change is not None else 0.0,
+                    "tradeCount": 0,
+                    "symbolCount": 0,
+                    "winRate": None,
+                    "roi": None,
+                }
+            )
+        months.append(
+            {
+                "month": month,
+                "overview": {
+                    "days": days,
+                    "month_summary": {
+                        "netPnl": closing - opening,
+                        "tradeCount": 0,
+                        "symbolCount": 0,
+                        "winRate": None,
+                        "roi": (closing - opening) / opening if opening else None,
+                    },
+                    "charts": {
+                        "dailyCumulative": {"labels": labels, "data": values},
+                        "equity": {"labels": labels, "data": values},
+                    },
+                },
+            }
+        )
+    return months
+
+
 async def _cloud(request: Request, method: str, path: str, **kwargs: Any) -> httpx.Response:
     try:
         async with httpx.AsyncClient(base_url=cloud_gateway_service_url_from_request(request), timeout=45.0) as client:
@@ -73,32 +144,53 @@ async def _cloud(request: Request, method: str, path: str, **kwargs: Any) -> htt
 
 
 @router.get("/source")
-async def share_source(request: Request, user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, Any]:
+async def share_source(
+    request: Request,
+    broker_account_id: str,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
     del user
     require_runtime_entitlement(request, "local_trading.pnl_calendar.enabled", label="pnl_calendar")
     # This authenticated Cloud call validates the binding, account state and current membership.
     cloud_state = (await _cloud(request, "GET", "/cloud/pnl-calendar/share")).json()
-    client = _get_orders_client(request)
-    months: list[dict[str, Any]] = []
-    for anchor in _previous_months(datetime.now(_MARKET_TZ).date()):
-        end = date(anchor.year, anchor.month, monthrange(anchor.year, anchor.month)[1])
-        params = {"start": anchor.isoformat(), "end": end.isoformat(), "month_anchor": anchor.isoformat()}
-        try:
-            overview = await client.get_pnl_calendar_overview(params)
-        except OrderServiceUnavailable as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
-        except OrderServiceResponseError as exc:
-            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-        summary = overview.get("month_summary") if isinstance(overview, dict) else None
-        days = overview.get("days") if isinstance(overview, dict) else None
-        trade_count = int((summary or {}).get("tradeCount") or 0) if isinstance(summary, dict) else 0
-        if trade_count <= 0 and isinstance(days, list):
-            trade_count = sum(int(item.get("tradeCount") or 0) for item in days if isinstance(item, dict))
-        if trade_count > 0:
-            months.append({"month": anchor.strftime("%Y-%m"), "overview": overview})
+    anchor = datetime.now(_MARKET_TZ).date()
+    earliest = _previous_months(anchor)[-1]
+    equity = await _account_equity(
+        request, broker_account_id, start_date=earliest, end_date=anchor
+    )
+    months = _monthly_equity(equity)
     if not months:
-        raise HTTPException(status_code=422, detail="pnl_share_has_no_recent_data")
-    return {"months": months, "existingShare": cloud_state.get("share"), "generatedAt": datetime.now(_MARKET_TZ).isoformat(), "timezone": str(_MARKET_TZ), "branding": {"name": "Algo Trader Intelligence", "website": "ati.broyustudio.com"}}
+        raise HTTPException(status_code=422, detail="pnl_share_has_no_equity_data")
+    return {
+        "months": months,
+        "equity": equity,
+        "accountScope": {
+            "brokerAccountId": broker_account_id,
+            "maskedAccount": equity.get("masked_account"),
+            "currency": equity.get("currency"),
+            "profileId": equity.get("profile_id"),
+        },
+        "dataCutoff": equity.get("data_cutoff"),
+        "existingShare": cloud_state.get("share"),
+        "generatedAt": datetime.now(_MARKET_TZ).isoformat(),
+        "timezone": str(_MARKET_TZ),
+        "branding": {"name": "Algo Trader Intelligence", "website": "ati.broyustudio.com"},
+    }
+
+
+@router.get("/equity")
+async def account_equity(
+    request: Request,
+    broker_account_id: str,
+    start: date | None = None,
+    end: date | None = None,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    del user
+    require_runtime_entitlement(request, "local_trading.pnl_calendar.enabled", label="pnl_calendar")
+    return await _account_equity(
+        request, broker_account_id, start_date=start, end_date=end
+    )
 
 
 @router.get("")
@@ -112,6 +204,9 @@ async def share_state(request: Request, user: AuthenticatedUser = Depends(get_cu
 async def publish_share(payload: PublishShareRequest, request: Request, user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, Any]:
     del user
     require_runtime_entitlement(request, "local_trading.pnl_calendar.enabled", label="pnl_calendar")
+    equity = await _account_equity(request, payload.brokerAccountId)
+    if str(equity.get("data_cutoff") or "") != payload.dataCutoff:
+        raise HTTPException(status_code=409, detail="pnl_share_source_stale")
     decoded: list[tuple[ShareImage, bytes]] = []
     for image in payload.images:
         try:
@@ -138,7 +233,24 @@ async def publish_share(payload: PublishShareRequest, request: Request, user: Au
             if response.status_code >= 400:
                 raise HTTPException(status_code=502, detail="cloud_image_upload_failed")
     images = [{"role": image.role, "month": image.month, "url": by_role[image.role]["publicUrl"], "width": image.width, "height": image.height} for image, _ in decoded]
-    return (await _cloud(request, "PUT", "/cloud/pnl-calendar/share", json={"uploadId": prepared["uploadId"], "includedMonths": payload.includedMonths, "images": images, "templateVersion": payload.templateVersion})).json()
+    included_rows = [
+        item
+        for item in equity.get("items") or []
+        if str(item.get("trading_date_ny") or "")[:7] in payload.includedMonths
+    ]
+    scope_snapshot = {
+        "accountScopeHash": hashlib.sha256(payload.brokerAccountId.encode("utf-8")).hexdigest(),
+        "maskedAccount": equity.get("masked_account"),
+        "currency": equity.get("currency"),
+        "timezone": equity.get("timezone"),
+        "rangeStart": (included_rows[0].get("trading_date_ny") if included_rows else None),
+        "rangeEnd": (included_rows[-1].get("trading_date_ny") if included_rows else None),
+        "dataCutoff": equity.get("data_cutoff"),
+        "sourceRevision": equity.get("source_revision"),
+        "quality": equity.get("quality"),
+        "equitySource": equity.get("source"),
+    }
+    return (await _cloud(request, "PUT", "/cloud/pnl-calendar/share", json={"uploadId": prepared["uploadId"], "includedMonths": payload.includedMonths, "images": images, "templateVersion": payload.templateVersion, "scopeSnapshot": scope_snapshot})).json()
 
 
 @router.delete("")

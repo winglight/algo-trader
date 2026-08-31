@@ -17,7 +17,8 @@ from .config import RiskServiceSettings
 
 
 _KEY_LEGACY_SETTINGS = "risk:global:settings"
-_KEY_SETTINGS_PREFIX = "risk:account:settings:"
+_KEY_LEGACY_ADAPTER_SETTINGS_PREFIX = "risk:account:settings:"
+_KEY_BROKER_ACCOUNT_SETTINGS_PREFIX = "risk:broker_account:settings:"
 _KEY_INITIAL = "risk:global:today:initial_equity"
 _KEY_PEAK = "risk:global:today:peak_equity"
 _KEY_DRAW_RATIO = "risk:global:today:drawdown_ratio"
@@ -34,6 +35,7 @@ _KEY_DAY_BROKER_PNL = "risk:account:today:broker_pnl"
 _KEY_DAILY_EQUITY_LEDGER = "risk:account:daily_equity"
 _KEY_ACTIVE_SCOPE = "risk:global:active_scope"
 _KEY_ADAPTER_SCOPE_PREFIX = "risk:global:adapter_scope:"
+_KEY_BROKER_ACCOUNT_SCOPE_PREFIX = "risk:global:broker_account_scope:"
 
 
 @dataclass(slots=True)
@@ -55,7 +57,13 @@ class GlobalRiskCache:
     async def _client(self):
         return await self._manager.get_client()
 
-    async def bind_scope(self, *, adapter_id: str, account: str) -> str:
+    async def bind_scope(
+        self,
+        *,
+        adapter_id: str,
+        account: str,
+        broker_account_id: str | None = None,
+    ) -> str:
         normalized_adapter = str(adapter_id or "").strip().lower()
         normalized_account = str(account or "").strip()
         if not normalized_adapter or not normalized_account:
@@ -63,11 +71,35 @@ class GlobalRiskCache:
         account_fingerprint = hashlib.sha256(
             normalized_account.encode("utf-8")
         ).hexdigest()[:16]
-        scope = f"{normalized_adapter}:{account_fingerprint}"
+        normalized_broker_account_id = str(broker_account_id or "").strip()
+        scope = (
+            f"account:{normalized_broker_account_id}"
+            if normalized_broker_account_id
+            else f"{normalized_adapter}:{account_fingerprint}"
+        )
         client = await self._client()
         await client.set(_KEY_ACTIVE_SCOPE, scope)
         await client.set(f"{_KEY_ADAPTER_SCOPE_PREFIX}{normalized_adapter}", scope)
+        if normalized_broker_account_id:
+            await client.set(
+                f"{_KEY_BROKER_ACCOUNT_SCOPE_PREFIX}{normalized_broker_account_id}", scope
+            )
         self._scope = scope
+        return scope
+
+    async def bind_broker_account(self, broker_account_id: str) -> str | None:
+        normalized = str(broker_account_id or "").strip()
+        if not normalized:
+            return None
+        client = await self._client()
+        raw_scope = await client.get(f"{_KEY_BROKER_ACCOUNT_SCOPE_PREFIX}{normalized}")
+        if isinstance(raw_scope, bytes):
+            raw_scope = raw_scope.decode("utf-8", errors="ignore")
+        scope = str(raw_scope or "").strip()
+        if not scope:
+            scope = f"account:{normalized}"
+        self._scope = scope
+        await client.set(_KEY_ACTIVE_SCOPE, scope)
         return scope
 
     async def bind_adapter(self, adapter_id: str) -> str | None:
@@ -100,13 +132,31 @@ class GlobalRiskCache:
         scope = await self.active_scope()
         return f"{base}:{scope or 'unbound'}"
 
-    async def load_settings(self, adapter_id: str | None = None) -> GlobalRiskSettings | None:
+    async def load_settings(
+        self,
+        adapter_id: str | None = None,
+        *,
+        broker_account_id: str | None = None,
+    ) -> GlobalRiskSettings | None:
         client = await self._client()
+        normalized_account_id = str(broker_account_id or "").strip()
         normalized_adapter = str(adapter_id or "").strip().lower()
-        if not normalized_adapter:
+        if not normalized_account_id and not normalized_adapter:
             scope = await self.active_scope()
-            normalized_adapter = str(scope or "").split(":", 1)[0]
-        raw = await client.get(f"{_KEY_SETTINGS_PREFIX}{normalized_adapter}") if normalized_adapter else None
+            scope_text = str(scope or "")
+            if scope_text.startswith("account:"):
+                normalized_account_id = scope_text.split(":", 1)[1]
+            else:
+                normalized_adapter = scope_text.split(":", 1)[0]
+        raw = (
+            await client.get(f"{_KEY_BROKER_ACCOUNT_SETTINGS_PREFIX}{normalized_account_id}")
+            if normalized_account_id
+            else None
+        )
+        if not raw and normalized_adapter:
+            raw = await client.get(
+                f"{_KEY_LEGACY_ADAPTER_SETTINGS_PREFIX}{normalized_adapter}"
+            )
         if not raw:
             raw = await client.get(_KEY_LEGACY_SETTINGS)
         if not raw:
@@ -125,14 +175,25 @@ class GlobalRiskCache:
         except Exception:
             return None
 
-    async def save_settings(self, settings: GlobalRiskSettings, adapter_id: str | None = None) -> None:
+    async def save_settings(
+        self,
+        settings: GlobalRiskSettings,
+        adapter_id: str | None = None,
+        *,
+        broker_account_id: str | None = None,
+    ) -> None:
         client = await self._client()
+        normalized_account_id = str(broker_account_id or "").strip()
         normalized_adapter = str(adapter_id or "").strip().lower()
-        if not normalized_adapter:
+        if not normalized_account_id and not normalized_adapter:
             scope = await self.active_scope()
-            normalized_adapter = str(scope or "").split(":", 1)[0]
-        if not normalized_adapter:
-            raise ValueError("adapter_id is required for account risk settings")
+            scope_text = str(scope or "")
+            if scope_text.startswith("account:"):
+                normalized_account_id = scope_text.split(":", 1)[1]
+            else:
+                normalized_adapter = scope_text.split(":", 1)[0]
+        if not normalized_account_id and not normalized_adapter:
+            raise ValueError("broker_account_id is required for account risk settings")
         payload = {
             "max_drawdown_ratio": settings.max_drawdown_ratio,
             "max_loss_streak_trades": settings.max_loss_streak_trades,
@@ -142,7 +203,12 @@ class GlobalRiskCache:
             "daily_max_loss": settings.daily_max_loss,
             "weekend_force_close": settings.weekend_force_close,
         }
-        await client.set(f"{_KEY_SETTINGS_PREFIX}{normalized_adapter}", json.dumps(payload))
+        key = (
+            f"{_KEY_BROKER_ACCOUNT_SETTINGS_PREFIX}{normalized_account_id}"
+            if normalized_account_id
+            else f"{_KEY_LEGACY_ADAPTER_SETTINGS_PREFIX}{normalized_adapter}"
+        )
+        await client.set(key, json.dumps(payload))
 
     async def record_daily_equity(
         self,
@@ -742,7 +808,17 @@ class GlobalRiskRuntime:
         account = self._field_text(payload, fields, "account", "Account")
         if not adapter_id or not account:
             return
-        await self._cache.bind_scope(adapter_id=adapter_id, account=account)
+        broker_account_id = self._field_text(
+            payload, fields, "broker_account_id", "BrokerAccountId"
+        )
+        if broker_account_id:
+            await self._cache.bind_scope(
+                adapter_id=adapter_id,
+                account=account,
+                broker_account_id=broker_account_id,
+            )
+        else:
+            await self._cache.bind_scope(adapter_id=adapter_id, account=account)
 
         equity = self._metric_float(
             metrics,
@@ -889,7 +965,15 @@ class GlobalRiskRuntime:
                 account = str(payload.get("account") or "").strip()
                 if not adapter_id or not account:
                     continue
-                await self._cache.bind_scope(adapter_id=adapter_id, account=account)
+                broker_account_id = str(payload.get("broker_account_id") or "").strip()
+                if broker_account_id:
+                    await self._cache.bind_scope(
+                        adapter_id=adapter_id,
+                        account=account,
+                        broker_account_id=broker_account_id,
+                    )
+                else:
+                    await self._cache.bind_scope(adapter_id=adapter_id, account=account)
                 positions = payload.get("positions")
                 if not isinstance(positions, list):
                     continue
@@ -902,7 +986,13 @@ class GlobalRiskRuntime:
                         latest[symbol.strip().upper()] = pos
                 self._latest_positions = latest
                 
-                settings = await self._cache.load_settings(adapter_id)
+                settings = (
+                    await self._cache.load_settings(
+                        adapter_id, broker_account_id=broker_account_id
+                    )
+                    if broker_account_id
+                    else await self._cache.load_settings(adapter_id)
+                )
                 if not settings or settings.single_trade_max_loss is None:
                     continue
                 
