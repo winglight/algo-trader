@@ -8,6 +8,7 @@ SCRIPT = ROOT / "scripts/deploy/weekly_public_release.sh"
 BUILD_SCRIPT = ROOT / "scripts/deploy/build_and_push_public_images.sh"
 BACKEND_DOCKERFILE = ROOT / "docker/Dockerfile"
 PUBLIC_SETUP_SCRIPT = ROOT / "public/setup_and_run.sh"
+PUBLIC_SCHEMA = ROOT / "public/algo_trader.sql"
 
 
 def test_weekly_release_script_has_image_and_runtime_health_gates() -> None:
@@ -29,12 +30,23 @@ def test_weekly_release_script_has_image_and_runtime_health_gates() -> None:
     assert 'validate_running_version "$tag"' in source
     assert "http://127.0.0.1:8000/system/info" in source
     assert "set_runtime_env_value APP_VERSION" in source
-    assert "rollback_application_services" in source
-    assert "Rolling back every application service" in source
+    assert "set -Eeuo pipefail" in source
+    assert "trap stop_on_error ERR" in source
+    assert "print_error" in source
+    assert "Public release stopped during" in source
+    assert "rollback_application_services" not in source
+    assert "run_public_installer_with_retry" not in source
+    assert "start_and_validate_release_with_retry" not in source
+    assert source.count('bash "${PUBLIC_SOURCE_DIR}/scripts/install.sh" --non-interactive --update') == 1
+    assert "release_stage" in source
+    assert "release_reason" in source
+    assert "log_file=" in source
+    assert "retry_command=" in source
+    assert "bash -o pipefail -c" in source
     assert "normalize_log_directory_permissions" in source
     assert 'find "$log_dir" -xdev -type d ! -writable' in source
     assert 'sudo -n find "$log_dir" -xdev -type d -exec chown' in source
-    assert "release remains healthy" in source
+    assert "release remains healthy" not in source
     assert '"$BUILD_SCRIPT" --owner "$OWNER" --version "$next_version"' in source
     assert "load_app_settings().version == '${next_version}'" in source
     assert source.index('validate_all_services "$next_version"') < source.index(
@@ -61,6 +73,17 @@ def test_public_backend_image_embeds_the_release_version() -> None:
     assert "APP_VERSION=${APP_VERSION}" in dockerfile_source
 
 
+def test_public_schema_uses_writable_singleton_guard_for_mariadb_11() -> None:
+    source = PUBLIC_SCHEMA.read_text(encoding="utf-8")
+    profile_table = source.split("CREATE TABLE IF NOT EXISTS broker_adapter_profiles", 1)[1].split(
+        "CREATE TABLE IF NOT EXISTS broker_adapter_profile_secrets",
+        1,
+    )[0]
+
+    assert "singleton_adapter_type VARCHAR(64) NULL" in profile_table
+    assert "GENERATED ALWAYS" not in profile_table
+
+
 def test_weekly_release_show_next_version(tmp_path: Path) -> None:
     version_file = tmp_path / "version"
     version_file.write_text("0.1.99\n", encoding="utf-8")
@@ -76,3 +99,21 @@ def test_weekly_release_show_next_version(tmp_path: Path) -> None:
 
     assert result.returncode == 0, result.stderr
     assert result.stdout == "0.2.0\n"
+
+
+def test_weekly_release_prints_preflight_errors_in_red(tmp_path: Path) -> None:
+    version_file = tmp_path / "version"
+    version_file.write_text("not-a-version\n", encoding="utf-8")
+
+    result = subprocess.run(
+        ["bash", str(SCRIPT), "--show-next-version"],
+        cwd=ROOT,
+        env={**os.environ, "ATI_PUBLIC_VERSION_FILE": str(version_file)},
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode != 0
+    assert "\x1b[31mERROR:" in result.stderr
+    assert "Invalid version" in result.stderr

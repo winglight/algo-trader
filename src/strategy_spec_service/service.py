@@ -29,6 +29,11 @@ from ati_shared_sdk.common.runtime_parity import (
     canonicalize_runtime_risk_decision_trace,
     canonicalize_runtime_signal_trace,
 )
+from ati_shared_sdk.common.spec_compatibility import (
+    SpecUpgradeGuidance,
+    SpecUpgradeRequiredError,
+    local_runtime_upgrade_guidance,
+)
 from ati_shared_sdk.common.strategy_bundle_signing import (
     sign_release_metadata,
     verify_release_metadata_signature,
@@ -8133,6 +8138,26 @@ class StrategySpecService:
                         workflow_id=workflow_id,
                         version=remote_version_number,
                     )
+                    if isinstance(remote_version_spec, SpecUpgradeGuidance):
+                        items.append(
+                            StrategySpecUpdateCheckItem(
+                                packageId=package_id,
+                                packageKey=package_key,
+                                localVersionLabel=local_version_label,
+                                currentVersionLabel=current_version_label,
+                                currentWorkflowVersion=current_workflow_version,
+                                remoteVersionLabel=remote_version_label,
+                                remoteWorkflowVersion=remote_version_number,
+                                remoteSpecHash=None,
+                                remotePublishedAt=self._string_or_none(latest_remote.get("updatedAt")),
+                                hasUpdate=False,
+                                downloadUrl=None,
+                                releaseNotes=self._string_or_none(latest_remote.get("changeNote")),
+                                error=remote_version_spec.message,
+                                upgradeGuidance=remote_version_spec,
+                            )
+                        )
+                        continue
                     if isinstance(remote_version_spec, str):
                         items.append(
                             StrategySpecUpdateCheckItem(
@@ -8275,14 +8300,17 @@ class StrategySpecService:
             if target_version_number is None or target_version_number < 1:
                 raise ValueError("target workflow version is invalid")
             remote_version_label = self._workflow_version_label(target_version_number)
-            remote_workflow, normalized_spec = await self._fetch_remote_workflow_version_spec(
+            remote_version_spec = await self._fetch_remote_workflow_version_spec(
                 client=client,
                 cloud_base_url=self._resolve_cloud_base_url(request.cloud_base_url),
                 workflow_id=workflow_id,
                 version=target_version_number,
             )
-            if isinstance(remote_workflow, str):
-                raise ValueError(remote_workflow)
+            if isinstance(remote_version_spec, SpecUpgradeGuidance):
+                raise SpecUpgradeRequiredError(remote_version_spec)
+            if isinstance(remote_version_spec, str):
+                raise ValueError(remote_version_spec)
+            remote_workflow, normalized_spec = remote_version_spec
             runtime_baseline = await self._fetch_remote_workflow_runtime_baseline(
                 client=client,
                 cloud_base_url=self._resolve_cloud_base_url(request.cloud_base_url),
@@ -9749,7 +9777,19 @@ class StrategySpecService:
         if deployment is None:
             raise KeyError("deployment not found")
         bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
-        return self._build_effective_risk_ee_summary(deployment, bundle)
+        try:
+            return self._build_effective_risk_ee_summary(deployment, bundle)
+        except SpecUpgradeRequiredError:
+            raise
+        except ValueError as exc:
+            raise SpecUpgradeRequiredError(
+                local_runtime_upgrade_guidance(
+                    package_id=int(deployment["package_id"]),
+                    deployment_id=deployment_id,
+                    workflow_id=self._string_or_none(bundle.normalized_spec.metadata.workflow_id),
+                    technical_reason=str(exc),
+                )
+            ) from exc
 
     def _build_effective_risk_ee_summary(
         self,
@@ -13179,7 +13219,7 @@ class StrategySpecService:
         cloud_base_url: str,
         workflow_id: str,
         version: int,
-    ) -> tuple[StrategySpecCloudWorkflowSummary, StrategySpecDocument] | str:
+    ) -> tuple[StrategySpecCloudWorkflowSummary, StrategySpecDocument] | SpecUpgradeGuidance | str:
         base = cloud_base_url.rstrip("/")
         try:
             detail_payload = await self._fetch_json(
@@ -13194,6 +13234,8 @@ class StrategySpecService:
             )
         except (CloudAuthorizationRequiredError, CloudAuthorizationForbiddenError):
             raise
+        except SpecUpgradeRequiredError as exc:
+            return exc.guidance
         except RuntimeError as exc:
             return str(exc)
         workflow_payload = detail_payload.get("workflow")
@@ -13291,6 +13333,18 @@ class StrategySpecService:
                 raise CloudAuthorizationRequiredError("cloud_auth_required") from exc
             if status_code == 403:
                 raise CloudAuthorizationForbiddenError("cloud_auth_forbidden") from exc
+            if status_code == 409:
+                try:
+                    error_payload = exc.response.json()
+                    detail = error_payload.get("detail") if isinstance(error_payload, dict) else None
+                    if isinstance(detail, dict) and detail.get("code") == "spec_upgrade_required":
+                        raise SpecUpgradeRequiredError(
+                            SpecUpgradeGuidance.model_validate(detail)
+                        ) from exc
+                except SpecUpgradeRequiredError:
+                    raise
+                except (TypeError, ValueError):
+                    pass
             raise RuntimeError(f"{error_prefix}: {exc}") from exc
         except httpx.HTTPError as exc:
             raise RuntimeError(f"{error_prefix}: {exc}") from exc

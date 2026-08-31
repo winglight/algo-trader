@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
 IFS=$'\n\t'
+
+RED=$'\033[31m'
+RESET=$'\033[0m'
+
+print_error() {
+  printf '%sERROR: %s%s\n' "$RED" "$*" "$RESET" >&2
+}
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
@@ -14,6 +21,8 @@ STATUS_FILE="${ATI_PUBLIC_RELEASE_STATUS_FILE:-${WORKSPACE_DIR}/.weekly-public-r
 PUBLIC_INSTALL_DIR="${ATI_PUBLIC_INSTALL_DIR:-${HOME}/ati-local-runtime}"
 LOCK_FILE="${ATI_PUBLIC_RELEASE_LOCK_FILE:-${WORKSPACE_DIR}/.weekly-public-release.lock}"
 OWNER="${ATI_PUBLIC_IMAGE_OWNER:-winglight}"
+RELEASE_LOG_DIR="${ATI_PUBLIC_RELEASE_LOG_DIR:-${WORKSPACE_DIR}/logs/public-releases}"
+RELEASE_LOG_FILE="${RELEASE_LOG_DIR}/weekly-public-release-$(date -u +%Y%m%dT%H%M%SZ).log"
 
 # cron commonly supplies a very small PATH.
 export PATH="${ATI_CRON_PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin}:${PATH:-}"
@@ -28,14 +37,14 @@ Usage:
 The release job updates the Algo Trader and ATI Shared SDK main branches with
 ff-only pulls, publishes the next public image version, validates application
 imports, updates every VPS application container to the immutable release tag,
-and requires full image and health checks before pruning rollback images.
+and requires full image and health checks before cleanup.
 EOF
 }
 
 bump_version() {
   local version="$1" major minor patch
   if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    echo "Invalid version in ${VERSION_FILE}: ${version}" >&2
+    print_error "Invalid version in ${VERSION_FILE}: ${version}"
     return 1
   fi
   IFS='.' read -r major minor patch <<<"$version"
@@ -46,7 +55,7 @@ bump_version() {
 
 read_current_version() {
   local version
-  [ -f "$VERSION_FILE" ] || { echo "Version file not found: ${VERSION_FILE}" >&2; return 1; }
+  [ -f "$VERSION_FILE" ] || { print_error "Version file not found: ${VERSION_FILE}"; return 1; }
   version="$(tr -d '[:space:]' <"$VERSION_FILE")"
   bump_version "$version" >/dev/null
   printf '%s\n' "$version"
@@ -54,8 +63,8 @@ read_current_version() {
 
 install_cron() {
   local marker="# ati-weekly-public-release" cron_line current_crontab
-  command -v crontab >/dev/null 2>&1 || { echo "crontab is required." >&2; return 1; }
-  cron_line="0 6 * * 6 cd ${WORKSPACE_DIR} && ${SCRIPT_DIR}/weekly_public_release.sh 2>&1 | logger -t ati-weekly-public-release ${marker}"
+  command -v crontab >/dev/null 2>&1 || { print_error "crontab is required."; return 1; }
+  cron_line="0 6 * * 6 cd ${WORKSPACE_DIR} && bash -o pipefail -c '${SCRIPT_DIR}/weekly_public_release.sh 2>&1 | logger -t ati-weekly-public-release' ${marker}"
   current_crontab="$(crontab -l 2>/dev/null || true)"
   {
     printf '%s\n' "$current_crontab" | awk -v marker="$marker" 'index($0, marker) == 0'
@@ -69,16 +78,16 @@ case "${1:-}" in
   --install-cron) install_cron; exit 0 ;;
   --show-next-version) bump_version "$(read_current_version)"; exit 0 ;;
   --help|-h) usage; exit 0 ;;
-  *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
+  *) print_error "Unknown option: $1"; usage >&2; exit 2 ;;
 esac
 
-for command_name in bash docker flock git; do
-  command -v "$command_name" >/dev/null 2>&1 || { echo "Required command not found: ${command_name}" >&2; exit 1; }
+for command_name in bash docker flock git tee; do
+  command -v "$command_name" >/dev/null 2>&1 || { print_error "Required command not found: ${command_name}"; exit 1; }
 done
-[ -x "$BUILD_SCRIPT" ] || { echo "Build script is missing: ${BUILD_SCRIPT}" >&2; exit 1; }
-[ -x "${PUBLIC_SOURCE_DIR}/scripts/install.sh" ] || { echo "Public installer source not found: ${PUBLIC_SOURCE_DIR}" >&2; exit 1; }
-[ -d "${PUBLIC_INSTALL_DIR}" ] || { echo "Public installation not found: ${PUBLIC_INSTALL_DIR}" >&2; exit 1; }
-[ -d "${SDK_DIR}/.git" ] || { echo "ATI Shared SDK repository not found: ${SDK_DIR}" >&2; exit 1; }
+[ -x "$BUILD_SCRIPT" ] || { print_error "Build script is missing: ${BUILD_SCRIPT}"; exit 1; }
+[ -x "${PUBLIC_SOURCE_DIR}/scripts/install.sh" ] || { print_error "Public installer source not found: ${PUBLIC_SOURCE_DIR}"; exit 1; }
+[ -d "${PUBLIC_INSTALL_DIR}" ] || { print_error "Public installation not found: ${PUBLIC_INSTALL_DIR}"; exit 1; }
+[ -d "${SDK_DIR}/.git" ] || { print_error "ATI Shared SDK repository not found: ${SDK_DIR}"; exit 1; }
 
 exec 9>"$LOCK_FILE"
 if ! flock -n 9; then
@@ -88,23 +97,51 @@ fi
 
 release_result="failed"
 release_version="unknown"
+release_stage="initializing"
+release_reason="release command exited before completion"
+release_exit_code=1
+mkdir -p "$RELEASE_LOG_DIR"
+exec > >(tee -a "$RELEASE_LOG_FILE") 2>&1
+
 write_status() {
-  local rc=$? status_tmp
+  local rc=$? status_tmp safe_reason
   set +e
-  [ "$rc" -eq 0 ] && release_result="success"
+  release_exit_code="$rc"
+  if [ "$rc" -eq 0 ] && [ "$release_stage" = "completed" ]; then
+    release_result="success"
+  else
+    release_result="failed"
+  fi
+  safe_reason="${release_reason//$'\n'/ }"
   status_tmp="$(mktemp "${STATUS_FILE}.tmp.XXXXXX")"
-  printf 'status=%s\nversion=%s\nfinished_at=%s\n' \
-    "$release_result" "$release_version" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$status_tmp"
+  printf 'status=%s\nversion=%s\nstage=%s\nreason=%s\nexit_code=%s\nlog_file=%s\nretry_command=%s\nfinished_at=%s\n' \
+    "$release_result" "$release_version" "$release_stage" "$safe_reason" \
+    "$release_exit_code" "$RELEASE_LOG_FILE" \
+    "${SCRIPT_DIR}/weekly_public_release.sh" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$status_tmp"
   mv "$status_tmp" "$STATUS_FILE"
 }
+
+stop_on_error() {
+  local rc=$? failed_command="${BASH_COMMAND:-unknown}" failed_line="${BASH_LINENO[0]:-unknown}"
+  trap - ERR
+  release_result="failed"
+  release_exit_code="$rc"
+  release_reason="command failed at line ${failed_line} with exit code ${rc}: ${failed_command}"
+  print_error "Public release stopped during ${release_stage}."
+  print_error "Exit code ${rc} at line ${failed_line}: ${failed_command}"
+  print_error "Full release log: ${RELEASE_LOG_FILE}"
+  exit "$rc"
+}
+
 trap write_status EXIT
+trap stop_on_error ERR
 
 sync_repository() {
   local repo="$1" label="$2" branch
   branch="$(git -C "$repo" branch --show-current)"
-  [ "$branch" = "main" ] || { echo "${label} must be on main, found: ${branch}" >&2; return 1; }
-  git -C "$repo" diff --quiet --ignore-submodules=dirty || { echo "${label} has tracked changes; refusing release." >&2; return 1; }
-  git -C "$repo" diff --cached --quiet --ignore-submodules=dirty || { echo "${label} has staged changes; refusing release." >&2; return 1; }
+  [ "$branch" = "main" ] || { print_error "${label} must be on main, found: ${branch}"; return 1; }
+  git -C "$repo" diff --quiet --ignore-submodules=dirty || { print_error "${label} has tracked changes; refusing release."; return 1; }
+  git -C "$repo" diff --cached --quiet --ignore-submodules=dirty || { print_error "${label} has staged changes; refusing release."; return 1; }
   git -C "$repo" pull --ff-only origin main
   echo "${label} source: $(git -C "$repo" rev-parse HEAD)"
 }
@@ -114,12 +151,12 @@ sync_project_submodules() {
   # be built from a commit other than the one pinned by the main repository.
   git -C "$PROJECT_ROOT" submodule foreach --quiet --recursive \
     'git diff --quiet && git diff --cached --quiet' || {
-      echo "A project submodule has tracked changes; refusing release." >&2
+      print_error "A project submodule has tracked changes; refusing release."
       return 1
     }
   git -C "$PROJECT_ROOT" submodule update --init --recursive --checkout
   if git -C "$PROJECT_ROOT" submodule status --recursive | grep -Eq '^[-+U]'; then
-    echo "A project submodule is not at its pinned commit; refusing release." >&2
+    print_error "A project submodule is not at its pinned commit; refusing release."
     return 1
   fi
   git -C "$PROJECT_ROOT" submodule status --recursive
@@ -144,7 +181,7 @@ wait_for_service() {
     sleep 2
     attempts=$((attempts - 1))
   done
-  echo "Health check failed: ${container} (${state:-missing})" >&2
+  print_error "Health check failed: ${container} (${state:-missing})"
   docker logs --tail 120 "$container" >&2 || true
   return 1
 }
@@ -214,12 +251,9 @@ declare -A SERVICE_PORTS=(
 declare -A SERVICE_HEALTH_PATHS=(
   [service-watchdog]=/watchdog/collect/healthz
 )
-declare -A previous_image_ids=()
-previous_app_version="0.1.0"
-
 set_runtime_env_value() {
   local key="$1" value="$2" env_file="${PUBLIC_INSTALL_DIR}/.env" tmp
-  [ -f "$env_file" ] || { echo "Runtime environment not found: ${env_file}" >&2; return 1; }
+  [ -f "$env_file" ] || { print_error "Runtime environment not found: ${env_file}"; return 1; }
   tmp="$(mktemp "${env_file}.tmp.XXXXXX")"
   awk -v key="$key" -v value="$value" '
     BEGIN { replaced = 0 }
@@ -243,20 +277,6 @@ pin_runtime_release() {
   set_runtime_env_value APP_VERSION "$app_version"
 }
 
-capture_running_images() {
-  local service container detected_version
-  for service in "${APPLICATION_SERVICES[@]}"; do
-    container="${SERVICE_CONTAINERS[$service]}"
-    previous_image_ids[$service]="$(docker inspect --format '{{.Image}}' "$container" 2>/dev/null || true)"
-  done
-  detected_version="$(docker exec algo-trader-backend python -c \
-    "import json, urllib.request; print(json.load(urllib.request.urlopen('http://127.0.0.1:8000/system/info', timeout=5)).get('version', ''))" \
-    2>/dev/null || true)"
-  if [ -n "$detected_version" ]; then
-    previous_app_version="$detected_version"
-  fi
-}
-
 expected_service_image() {
   local service="$1" tag="$2"
   printf 'ghcr.io/%s/algo-trader/%s:%s\n' "$OWNER" "${SERVICE_PACKAGES[$service]}" "$tag"
@@ -269,7 +289,7 @@ validate_running_images() {
     expected="$(expected_service_image "$service" "$tag")"
     actual="$(docker inspect --format '{{.Config.Image}}' "$container" 2>/dev/null || true)"
     if [ "$actual" != "$expected" ]; then
-      echo "Image mismatch: ${container}; expected ${expected}, got ${actual:-missing}" >&2
+      print_error "Image mismatch: ${container}; expected ${expected}, got ${actual:-missing}"
       failed=1
     else
       echo "Running image: ${container} -> ${expected}"
@@ -290,7 +310,7 @@ wait_for_frontend() {
     sleep 2
     attempts=$((attempts - 1))
   done
-  echo "Health check failed: algo-trader-frontend (${state:-missing})" >&2
+  print_error "Health check failed: algo-trader-frontend (${state:-missing})"
   docker logs --tail 120 algo-trader-frontend >&2 || true
   return 1
 }
@@ -318,10 +338,10 @@ normalize_log_directory_permissions() {
   # so normalize directories only; do not rewrite or chown log files.
   case "$log_dir" in
     "${WORKSPACE_DIR}"/*/logs|"${SDK_DIR}"/src/logs) ;;
-    *) echo "Refusing privileged permission repair outside workspace log directories: ${log_dir}" >&2; return 1 ;;
+    *) print_error "Refusing privileged permission repair outside workspace log directories: ${log_dir}"; return 1 ;;
   esac
   command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null || {
-    echo "Cannot repair log directory permissions without passwordless sudo: ${blocked_dir}" >&2
+    print_error "Cannot repair log directory permissions without passwordless sudo: ${blocked_dir}"
     return 1
   }
   owner_id="$(id -u)"
@@ -331,22 +351,8 @@ normalize_log_directory_permissions() {
   sudo -n find "$log_dir" -xdev -type d -exec chmod u+rwx {} +
 }
 
-rollback_application_services() {
-  local rollback_tag="rollback-${release_version//./-}-$(date +%s)" service image_id package
-  echo "Rolling back every application service to its pre-update image..." >&2
-  for service in "${APPLICATION_SERVICES[@]}"; do
-    image_id="${previous_image_ids[$service]:-}"
-    package="${SERVICE_PACKAGES[$service]}"
-    [ -n "$image_id" ] || continue
-    docker tag "$image_id" "ghcr.io/${OWNER}/algo-trader/${package}:${rollback_tag}"
-  done
-  pin_runtime_release "$rollback_tag" "$previous_app_version"
-  docker compose -f "${PUBLIC_INSTALL_DIR}/docker-compose.yml" up -d \
-    --force-recreate --pull never "${APPLICATION_SERVICES[@]}"
-  validate_running_images "$rollback_tag" || true
-}
-
 echo "Synchronizing release source repositories..."
+release_stage="sync_sources"
 sync_repository "$PROJECT_ROOT" "Algo Trader"
 sync_project_submodules
 sync_repository "$SDK_DIR" "ATI Shared SDK"
@@ -356,8 +362,7 @@ current_version="$(read_current_version)"
 next_version="$(bump_version "$current_version")"
 release_version="$next_version"
 echo "Publishing public images: ${current_version} -> ${next_version}"
-capture_running_images
-
+release_stage="build_images"
 "$BUILD_SCRIPT" --owner "$OWNER" --version "$next_version"
 
 # Import the exact immutable tag before it is allowed to replace the runtime.
@@ -370,27 +375,25 @@ validate_image_import \
   "from src.strategy_spec_service.application import create_app; assert callable(create_app)"
 
 echo "Updating the existing public installation non-interactively..."
-if ! ATI_ALLOW_UPDATE=1 ATI_UPDATE_IMAGE_TAG="$next_version" \
+release_stage="installer"
+ATI_ALLOW_UPDATE=1 ATI_UPDATE_IMAGE_TAG="$next_version" \
   ATI_INSTALL_DIR="$PUBLIC_INSTALL_DIR" \
-  bash "${PUBLIC_SOURCE_DIR}/scripts/install.sh" --non-interactive --update; then
-  rollback_application_services
-  exit 1
-fi
+  bash "${PUBLIC_SOURCE_DIR}/scripts/install.sh" --non-interactive --update
 
+release_stage="runtime_start"
 pin_runtime_release "$next_version"
 docker compose -f "${PUBLIC_INSTALL_DIR}/docker-compose.yml" pull "${APPLICATION_SERVICES[@]}"
 docker compose -f "${PUBLIC_INSTALL_DIR}/docker-compose.yml" up -d \
   --force-recreate --pull never "${APPLICATION_SERVICES[@]}"
 
-if ! validate_all_services "$next_version"; then
-  rollback_application_services
-  exit 1
-fi
+release_stage="runtime_validation"
+validate_all_services "$next_version"
 
 version_tmp="$(mktemp "${VERSION_FILE}.tmp.XXXXXX")"
 printf '%s\n' "$next_version" >"$version_tmp"
 mv "$version_tmp" "$VERSION_FILE"
 echo "Recorded validated running version: ${next_version}"
+release_stage="cleanup"
 
 echo "Removing Docker images and build cache not used by containers..."
 docker image prune --all --force
@@ -405,12 +408,11 @@ log_dirs=(
 )
 for log_dir in "${log_dirs[@]}"; do
   if [ -d "$log_dir" ]; then
-    if ! normalize_log_directory_permissions "$log_dir"; then
-      echo "WARNING: could not normalize permissions for ${log_dir}; release remains healthy." >&2
-    elif ! bash "$LOG_CLEANUP_SCRIPT" "$log_dir"; then
-      echo "WARNING: could not remove one or more rotated logs from ${log_dir}; release remains healthy." >&2
-    fi
+    normalize_log_directory_permissions "$log_dir"
+    bash "$LOG_CLEANUP_SCRIPT" "$log_dir"
   fi
 done
 
 echo "Weekly public release completed: ${next_version}"
+release_stage="completed"
+release_reason="release completed successfully"
