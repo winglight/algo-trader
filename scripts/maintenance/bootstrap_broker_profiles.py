@@ -113,6 +113,7 @@ async def _main() -> None:
             deployment_settings={
                 "ibkr_paper": profile_settings("ibkr_paper", os.environ)
             },
+            provider_env=os.environ,
         )
         service = BrokerAccountProfileService(
             repository, cipher, adapter_factory=factory, allow_controlled=True
