@@ -515,6 +515,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 deployment_settings={
                     "ibkr_paper": settings.profile_settings("ibkr_paper", env_map)
                 },
+                provider_env=env_map,
             )
             broker_account_profile_service = BrokerAccountProfileService(
                 repository,

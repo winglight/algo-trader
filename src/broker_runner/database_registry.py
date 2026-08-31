@@ -9,8 +9,8 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .account_models import EquitySource, FundSnapshot, SnapshotQuality
-from .profile_models import AdapterProfileError
-from .profile_registry import BUILTIN_PROFILES, EXTERNAL_PROFILES
+from .profile_models import AdapterProfileError, AdapterProfileState
+from .profile_registry import AdapterProfileRegistry, BUILTIN_PROFILES, EXTERNAL_PROFILES
 from .plugin_loader import load_adapter
 
 
@@ -36,8 +36,19 @@ class DatabaseProfileAdapterFactory:
         *,
         projectx_state_root: str | Path = "data/broker-profile-state",
         deployment_settings: Mapping[str, Mapping[str, Any]] | None = None,
+        provider_env: Mapping[str, str] | None = None,
+        discovered_entrypoints: Mapping[str, str] | None = None,
     ) -> None:
-        self._definitions = {**BUILTIN_PROFILES, **EXTERNAL_PROFILES}
+        supported_adapter_types = tuple(BUILTIN_PROFILES) + tuple(EXTERNAL_PROFILES)
+        registry = AdapterProfileRegistry(
+            supported_adapter_types,
+            provider_env or {},
+            discovered=discovered_entrypoints,
+        )
+        self._states: dict[str, AdapterProfileState] = {
+            adapter_type: registry.state(adapter_type)
+            for adapter_type in supported_adapter_types
+        }
         self._state_root = Path(projectx_state_root)
         self._deployment_settings = {
             str(key): dict(value) for key, value in (deployment_settings or {}).items()
@@ -83,13 +94,18 @@ class DatabaseProfileAdapterFactory:
         config: Mapping[str, Any],
         secrets: Mapping[str, Any],
     ) -> Any:
-        definition = self._definitions.get(adapter_type)
-        if definition is None:
+        state = self._states.get(adapter_type)
+        if state is None:
             raise AdapterProfileError(
                 "broker_profile_unknown", f"Unknown broker adapter type: {adapter_type}"
             )
+        if not state.installed:
+            raise AdapterProfileError(
+                "broker_profile_plugin_unavailable",
+                f"Broker adapter type {adapter_type} is not installed",
+            )
         return load_adapter(
-            definition.entrypoint,
+            state.definition.entrypoint,
             self.settings(adapter_type, profile_id, config, secrets),
         )
 
