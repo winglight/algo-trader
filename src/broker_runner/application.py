@@ -354,10 +354,11 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         summary: list[Any], *, requested_account: str | None = None
     ) -> list[Any]:
         active = _active_adapter()
+        identity_tags = {"brokeradapterid", "brokerprofileid", "brokeraccountid"}
         normalized = [
             item
             for item in summary
-            if str(item.tag or "").strip().lower() != "brokeradapterid"
+            if str(item.tag or "").strip().lower() not in identity_tags
         ]
         account_ids = sorted(
             {
@@ -377,6 +378,29 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             )
             for account_id in account_ids
         )
+        profile_id = str(getattr(app.state, "active_profile_id", "") or "")
+        broker_account_id = str(
+            getattr(app.state, "active_broker_account_id", "") or ""
+        )
+        for account_id in account_ids:
+            if profile_id:
+                normalized.append(
+                    AccountSummaryItem(
+                        account=account_id,
+                        tag="BrokerProfileId",
+                        value=profile_id,
+                        currency="",
+                    )
+                )
+            if broker_account_id:
+                normalized.append(
+                    AccountSummaryItem(
+                        account=account_id,
+                        tag="BrokerAccountId",
+                        value=broker_account_id,
+                        currency="",
+                    )
+                )
         return normalized
 
     async def _handle_account_summary(summary: list[Any]) -> None:
@@ -470,6 +494,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         nonlocal adapter, stream_manager, profile_registry
         nonlocal database_engine, broker_account_profile_service, database_adapter_factory
         nonlocal fund_collector, fund_collector_task
+        active_broker_account_id = ""
         if redis_manager is not None:
             await redis_manager.init_pool()
         if settings.database_profile_registry_enabled:
@@ -545,6 +570,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 secrets,
             )
             active_profile_id = active_profile.profile_id
+            active_broker_account_id = active_profile.current_broker_account_id
         elif not settings.profile_registry_enabled:
             adapter = load_adapter(
                 settings.adapter_entrypoint,
@@ -609,6 +635,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                     extra={"event": "broker.profile.legacy_entrypoint_ignored"},
                 )
         app.state.active_profile_id = active_profile_id
+        app.state.active_broker_account_id = active_broker_account_id
         active_adapter = _active_adapter()
         if redis_manager is not None and settings.service_registry_enabled:
             registration = ServiceRegistrationConfig(

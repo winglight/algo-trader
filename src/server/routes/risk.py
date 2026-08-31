@@ -54,6 +54,33 @@ compat_router = APIRouter(prefix="/api", tags=["risk"], include_in_schema=False)
 LOGGER = logging.getLogger(__name__)
 
 
+async def _require_active_broker_account(
+    request: Request, broker_account_id: str
+) -> str:
+    from src.server.routes.broker_runtime import _orchestrator
+
+    runtime = await _orchestrator(request).profiles()
+    active_profile_id = str(runtime.get("active_profile_id") or "")
+    profiles = runtime.get("profiles")
+    active_profile = next(
+        (
+            item
+            for item in profiles or []
+            if isinstance(item, Mapping)
+            and str(item.get("profile_id") or "") == active_profile_id
+        ),
+        None,
+    )
+    current_account_id = str(
+        (active_profile or {}).get("current_broker_account_id") or ""
+    )
+    if not current_account_id:
+        raise HTTPException(status_code=409, detail="active_broker_account_unavailable")
+    if broker_account_id != current_account_id:
+        raise HTTPException(status_code=409, detail="risk_settings_current_account_only")
+    return current_account_id
+
+
 def _get_risk_client(request: Request) -> RiskServiceClient:
     require_service_license(request, "risk", label="risk")
     client = getattr(request.app.state, "risk_client", None)
@@ -843,12 +870,14 @@ async def delete_exit_template(
 )
 async def get_global_settings(
     request: Request,
-    adapter_id: str,
+    broker_account_id: str,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> GlobalRiskSettingsResponse:
     client = _get_risk_client(request)
     try:
-        return await client.get_global_settings(adapter_id)
+        return await client.get_global_settings(
+            await _require_active_broker_account(request, broker_account_id)
+        )
     except RiskServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -866,12 +895,14 @@ async def get_global_settings(
 async def update_global_settings(
     payload: GlobalRiskSettingsPayload,
     request: Request,
-    adapter_id: str,
+    broker_account_id: str,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> GlobalRiskSettingsResponse:
     client = _get_risk_client(request)
     try:
-        return await client.update_global_settings(adapter_id, payload)
+        return await client.update_global_settings(
+            await _require_active_broker_account(request, broker_account_id), payload
+        )
     except RiskServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -931,12 +962,14 @@ async def update_sim_settings(
 )
 async def get_global_status(
     request: Request,
-    adapter_id: str,
+    broker_account_id: str,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> GlobalRiskStatusResponse:
     client = _get_risk_client(request)
     try:
-        return await client.get_global_status(adapter_id)
+        return await client.get_global_status(
+            await _require_active_broker_account(request, broker_account_id)
+        )
     except RiskServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -953,12 +986,14 @@ async def get_global_status(
 )
 async def clear_global_halt(
     request: Request,
-    adapter_id: str,
+    broker_account_id: str,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> GlobalRiskHaltClearResponse:
     client = _get_risk_client(request)
     try:
-        return await client.clear_global_halt(adapter_id)
+        return await client.clear_global_halt(
+            await _require_active_broker_account(request, broker_account_id)
+        )
     except RiskServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -975,12 +1010,14 @@ async def clear_global_halt(
 )
 async def get_global_halt_diagnostics(
     request: Request,
-    adapter_id: str,
+    broker_account_id: str,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> GlobalRiskHaltDiagnosticsResponse:
     client = _get_risk_client(request)
     try:
-        return await client.get_global_halt_diagnostics(adapter_id)
+        return await client.get_global_halt_diagnostics(
+            await _require_active_broker_account(request, broker_account_id)
+        )
     except RiskServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

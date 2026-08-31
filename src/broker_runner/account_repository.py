@@ -226,7 +226,7 @@ class BrokerAccountRepository(BaseRepository):
 
     async def insert_profile(self, profile: BrokerProfile) -> None:
         async with self.session_factory() as session:
-            # A transaction lock plus the generated singleton guard column in
+            # A transaction lock plus the singleton guard column in
             # the schema protects deployment-managed adapter types.
             await session.execute(
                 "SELECT adapter_type FROM broker_adapter_types WHERE adapter_type = ? FOR UPDATE",
@@ -239,8 +239,9 @@ class BrokerAccountRepository(BaseRepository):
                     management_mode, enabled, lifecycle_status, configuration_status,
                     diagnostic_codes_json, config_schema_version, config_json,
                     config_fingerprint, current_broker_account_id, revision,
-                    created_by, updated_by, created_at, updated_at, deleted_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    created_by, updated_by, created_at, updated_at, deleted_at,
+                    singleton_adapter_type
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     profile.id,
@@ -263,6 +264,12 @@ class BrokerAccountRepository(BaseRepository):
                     _db_time(profile.created_at),
                     _db_time(profile.updated_at),
                     _db_time(profile.deleted_at) if profile.deleted_at else None,
+                    (
+                        profile.adapter_type
+                        if profile.management_mode is ManagementMode.DEPLOYMENT_SINGLETON
+                        and profile.deleted_at is None
+                        else None
+                    ),
                 ),
             )
             await session.commit()
@@ -312,7 +319,7 @@ class BrokerAccountRepository(BaseRepository):
             """
             UPDATE broker_adapter_profiles SET enabled = 0, lifecycle_status = 'deleted',
                 deleted_at = UTC_TIMESTAMP(6), updated_at = UTC_TIMESTAMP(6),
-                updated_by = ?, revision = revision + 1
+                singleton_adapter_type = NULL, updated_by = ?, revision = revision + 1
             WHERE profile_id = ? AND revision = ? AND deleted_at IS NULL
             """,
             (updated_by, profile_id, expected_revision),
@@ -495,6 +502,17 @@ class BrokerAccountRepository(BaseRepository):
             "SELECT * FROM broker_accounts WHERE id = ? AND deleted_at IS NULL", (account_id,)
         )
 
+    async def account_with_profile(self, account_id: str) -> Mapping[str, Any] | None:
+        return await self.fetch_one(
+            """
+            SELECT a.*, p.profile_id, p.adapter_type, p.display_name AS profile_display_name
+            FROM broker_accounts a
+            JOIN broker_adapter_profiles p ON p.id = a.profile_id
+            WHERE a.id = ? AND a.deleted_at IS NULL AND p.deleted_at IS NULL
+            """,
+            (account_id,),
+        )
+
     async def fund_state(self, account_id: str) -> Mapping[str, Any] | None:
         return await self.fetch_one(
             "SELECT * FROM broker_account_fund_state WHERE broker_account_id = ?", (account_id,)
@@ -524,6 +542,28 @@ class BrokerAccountRepository(BaseRepository):
             "SELECT * FROM broker_account_equity_snapshots WHERE "
             + " AND ".join(clauses)
             + " ORDER BY broker_observed_at, source_revision",
+            params,
+        )
+
+    async def list_daily_equity(
+        self,
+        account_id: str,
+        *,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> list[Mapping[str, Any]]:
+        clauses = ["broker_account_id = ?"]
+        params: list[Any] = [account_id]
+        if start_date is not None:
+            clauses.append("trading_date_ny >= ?")
+            params.append(start_date)
+        if end_date is not None:
+            clauses.append("trading_date_ny <= ?")
+            params.append(end_date)
+        return await self.fetch_all(
+            "SELECT * FROM broker_account_equity_daily WHERE "
+            + " AND ".join(clauses)
+            + " ORDER BY trading_date_ny",
             params,
         )
 

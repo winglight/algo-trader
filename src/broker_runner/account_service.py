@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Mapping
 from uuid import uuid4
 
@@ -623,6 +623,50 @@ class BrokerAccountProfileService:
             "profile_id": profile_id,
             "broker_account_id": profile.current_broker_account_id,
             "items": [self._json_safe(row) for row in rows],
+        }
+
+    async def daily_equity_for_account(
+        self,
+        broker_account_id: str,
+        *,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> dict[str, Any]:
+        account = await self.repository.account_with_profile(broker_account_id)
+        if account is None:
+            raise BrokerAccountManagementError(
+                "BROKER_ACCOUNT_NOT_FOUND", "Broker account was not found."
+            )
+        rows = await self.repository.list_daily_equity(
+            broker_account_id, start_date=start_date, end_date=end_date
+        )
+        items = [self._json_safe(row) for row in rows]
+        latest = items[-1] if items else None
+        quality_values = {
+            str(item.get("metric_quality") or "unknown") for item in items
+        }
+        quality = (
+            "unavailable"
+            if not quality_values
+            else "degraded"
+            if "degraded" in quality_values
+            else next(iter(quality_values))
+            if len(quality_values) == 1
+            else "mixed"
+        )
+        return {
+            "broker_account_id": broker_account_id,
+            "profile_id": str(account.get("profile_id") or ""),
+            "adapter_type": str(account.get("adapter_type") or ""),
+            "profile_display_name": str(account.get("profile_display_name") or ""),
+            "masked_account": str(account.get("broker_account_masked") or ""),
+            "currency": str((latest or {}).get("currency") or account.get("base_currency") or ""),
+            "timezone": "America/New_York",
+            "source": "broker_account_equity_daily",
+            "source_revision": (latest or {}).get("source_revision"),
+            "data_cutoff": (latest or {}).get("last_observed_at"),
+            "quality": quality,
+            "items": items,
         }
 
     async def record_active_account_summary(

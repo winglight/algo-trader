@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hmac
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Mapping
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
@@ -247,6 +247,20 @@ async def get_equity(
 ) -> Mapping[str, Any]:
     return await _domain(
         _service(request).equity(profile_id, start_at=start_at, end_at=end_at)
+    )
+
+
+@router.get("/accounts/{broker_account_id}/equity")
+async def get_account_daily_equity(
+    broker_account_id: str,
+    request: Request,
+    start_date: date | None = None,
+    end_date: date | None = None,
+) -> Mapping[str, Any]:
+    return await _domain(
+        _service(request).daily_equity_for_account(
+            broker_account_id, start_date=start_date, end_date=end_date
+        )
     )
 
 
