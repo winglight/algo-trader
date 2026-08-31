@@ -12,6 +12,7 @@ import asyncio
 import importlib.util
 import os
 from datetime import datetime, timezone
+from typing import Mapping
 from uuid import uuid4
 
 from dotenv import load_dotenv
@@ -27,7 +28,7 @@ from src.broker_runner.account_service import BrokerAccountProfileService
 from src.broker_runner.catalog_manifest import reviewed_adapter_types
 from src.broker_runner.database_registry import DatabaseProfileAdapterFactory
 from src.broker_runner.profile_settings import parse_enabled_profiles, profile_settings
-from src.broker_runner.profile_registry import BUILTIN_PROFILES, EXTERNAL_PROFILES
+from src.broker_runner.profile_registry import AdapterProfileRegistry
 
 
 SECRET_KEYS = {
@@ -59,6 +60,25 @@ def _arguments() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def _missing_adapter_plugins(
+    enabled: tuple[str, ...],
+    *,
+    env: Mapping[str, str] = os.environ,
+    discovered: dict[str, str] | None = None,
+) -> list[str]:
+    """Resolve the effective provider before checking its import target."""
+
+    registry = AdapterProfileRegistry(enabled, env, discovered=discovered)
+    return [
+        adapter_id
+        for adapter_id in enabled
+        if not registry.state(adapter_id).installed
+        or not _module_installed(
+            registry.state(adapter_id).definition.entrypoint.partition(":")[0]
+        )
+    ]
+
+
 async def _main() -> None:
     args = _arguments()
     enabled = parse_enabled_profiles(args.enabled_adapters)
@@ -66,12 +86,7 @@ async def _main() -> None:
     unknown = sorted(set(enabled).difference(manifests))
     if unknown:
         raise SystemExit(f"Unknown reviewed Adapter Types: {unknown}")
-    definitions = {**BUILTIN_PROFILES, **EXTERNAL_PROFILES}
-    missing_plugins = [
-        adapter_id
-        for adapter_id in enabled
-        if not _module_installed(definitions[adapter_id].entrypoint.partition(":")[0])
-    ]
+    missing_plugins = _missing_adapter_plugins(enabled)
     if missing_plugins:
         raise SystemExit(
             f"Selected Adapter plugins are not installed in this release: {missing_plugins}"
