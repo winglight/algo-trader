@@ -38,6 +38,7 @@ Installed Adapter Type（安装/更新流程部署的软件能力）
 8. 本期多账户改造对 Broker Runner 之外的模块保持透明，仍维持任一时刻只有一个活动交易 Profile。
 9. PnL Calendar 的账户分享/权益曲线作为 Phase H 独立实施；Risk Service 先完成当前账户的设置与状态隔离，完整跨账户 portfolio/global gate 继续留在 Phase I 后续子阶段。
 10. 多账户管理入口放在顶部 Adapter 下拉框中，打开独立的 Broker Accounts 配置弹窗；不得并入或复用系统 Configuration 弹窗。
+11. Broker Accounts 弹窗业务状态独立，但视觉必须复用系统现有 Modal、设计 token、按钮层级、状态标签、表单和卡片规范；不得形成独立视觉语言。
 
 ## 2. 范围与非目标
 
@@ -50,6 +51,7 @@ Installed Adapter Type（安装/更新流程部署的软件能力）
 - 为每个账户采集 Broker 资金状态、持久化权益快照和纽约日台账；
 - 主 API 提供只面向已安装 Adapter 的账户管理聚合接口；
 - 顶部 Adapter 下拉框新增“管理账户”入口，并提供独立 Broker Accounts 配置弹窗；不新增 Settings 路由，也不复用系统 Configuration 弹窗；
+- 弹窗的布局密度、颜色、字体、按钮、表单、卡片、状态反馈和响应式行为与现有主程序保持一致；
 - Public 新安装和 `--update` 流程负责 Adapter artifact/plugin/image 的实际安装；
 - 提供旧环境变量账户配置的一次性迁移方案；
 - 保留现有 Adapter switch gate、preflight、验证和失败回滚。
@@ -684,7 +686,7 @@ frontend/src/store/slices/brokerProfilesSlice.ts
 - 复用系统配置表单的 draft、validation、save action 或 error state；
 - 因关闭其中一个弹窗而清空、提交或回滚另一个弹窗的数据。
 
-可以复用无业务状态的基础 UI primitive（Modal shell、Button、Input、FocusTrap），但不能复用 `ConfigurationModal` 业务组件或 reducer。两个弹窗必须有独立的 lazy chunk、错误边界、loading/dirty/confirm-close 逻辑和 API service。
+必须复用无业务状态的基础 UI primitive（Modal shell、Button、Input、Card、Badge、FocusTrap）和全局设计 token，但不能复用 `ConfigurationModal` 业务组件或 reducer。两个弹窗必须有独立的 lazy chunk、错误边界、loading/dirty/confirm-close 逻辑和 API service。
 
 系统 Configuration 弹窗不再展示 Broker Profile、账户 credential、多账户 CRUD 或“管理账户”的第二入口，保证唯一入口位于 Adapter 下拉框。
 
@@ -718,6 +720,40 @@ IB 卡片没有 Add another account、Edit credential 或 Rebuild Gateway 按钮
 - fund state stale 必须明显展示，不能继续显示成实时值；
 - `ADAPTER_NOT_INSTALLED` 只展示 update 命令说明，不自动安装。
 - 打开系统 Configuration 弹窗时若 Broker Accounts 弹窗已打开，UI 应阻止第二个业务弹窗叠加，或先经过 dirty-state 检查关闭当前弹窗；不得静默丢弃编辑内容。
+
+### 13.6 与现有页面一致的视觉规范
+
+附图只作为信息结构参考，不是最终视觉规范。图中“大面积空白 + 超大信息卡片 + 蓝色选中边框 + 所有操作均为灰色描边按钮”的表现不得直接实现。Broker Accounts 弹窗必须以当前主程序设计体系为权威：
+
+- 使用现有 `components/modals/Modal.tsx` 的 header、close、backdrop、content、footer、尺寸和阴影行为，不自建全屏白色容器；
+- 使用 `styles/global.css` 已定义的主题 token，包括 `--color-primary`、`--color-primary-soft`、surface、border、text、spacing 和 radius；业务 CSS 禁止复制一套硬编码蓝色/灰色 palette；
+- 字体继承全局 font stack，标题、正文、辅助文字和字段 label 沿用其他弹窗的层级与行高，不放大成独立营销页面风格；
+- 卡片使用现有 surface、subtle border、radius 和紧凑 padding；账户详情优先使用两至三列 description grid 或紧凑 row，不为单个 `Adapter`、`Management`、`Buying power` 分别创建占满整行的超大卡片；
+- 账户列表选中态使用 `--color-primary-soft`、primary border/indicator 和系统 focus ring；active、selected、ready 是三个不同语义，不得只靠同一种蓝色背景表达；
+- 状态 Badge 复用统一 semantic variant，并同时显示文字或图标：`ready/healthy` 为 success，`degraded/stale` 为 warning，`error/mismatch` 为 danger，`disabled` 为 neutral；不能只靠颜色传达状态；
+- 表单输入、select、secret 状态、validation error、empty/loading/skeleton/toast 均复用现有组件或样式约定；
+- Recent Broker Equity 使用现有图表、表格或 description-list 视觉规范，至少展示时间和值/币种/质量；不得像附图一样只罗列时间戳而没有 equity value。
+
+按钮必须有明确层级，不能全部使用相同的粗灰色描边：
+
+| 操作 | 视觉层级 | 要求 |
+| --- | --- | --- |
+| Add account | Primary | 使用系统绿色 primary；可带现有加号图标；每个视图最多一个主要 CTA |
+| Set active | Primary | 仅在选中非 active 且满足切换条件时为 primary；执行中显示 loading 并禁用重复提交 |
+| Edit | Secondary | 白色/透明 surface + subtle border，使用标准 secondary button |
+| Validate | Secondary | 与 Edit 同级，不抢占主要 CTA；执行中显示进度 |
+| Delete | Danger | 使用系统 danger 文字、边框或 soft background，与普通操作留出间距，并二次确认 |
+| Close/Cancel | Secondary/Ghost | 放在标准 footer 位置，行为与其他弹窗一致 |
+
+实现约束：
+
+- 视觉 primitive 可以且应该共享；“独立于 Configuration 弹窗”只指业务组件、状态和 API 独立，不代表重新设计 Modal/Button/Card/Badge；
+- 如果当前项目缺少统一 `Button`/`Badge` primitive，应先提取最小共享组件或统一 variant class，再用于 Broker Accounts，禁止在 `BrokerAccountsModal.module.css` 内复制五套临时按钮；
+- hover、active、focus-visible、disabled、loading 和 destructive confirmation 状态都必须覆盖；
+- 操作栏在桌面端按 primary/secondary/danger 分组，在窄屏按系统响应式规则换行或堆叠，不能溢出弹窗；
+- 支持中英文长度变化，按钮不得依赖固定文本宽度；
+- light/dark 或未来主题只能通过 token 切换，不能依赖截图中的纯白背景和固定颜色；
+- 实现前选取现有 Modal、Orders、Strategy/Spec 等稳定页面作为视觉基线，设计评审时并排比较，而不是只审查当前弹窗自身。
 
 ## 14. Phase A–F 跨模块透明边界
 
@@ -859,7 +895,7 @@ Phase A–F 只改变 Broker Runner 的 Profile 存储、API client 构造、账
 
 ### Phase F：Adapter 下拉入口、Broker Accounts 弹窗与本期验收
 
-完成 Adapter 下拉框管理入口、独立 Broker Accounts 弹窗、API Profile CRUD、fund state/equity preview、IB 只读提示、WebSocket operation 和审计。移除系统 Configuration 弹窗中的任何 Broker Account 管理入口或状态耦合。
+完成 Adapter 下拉框管理入口、独立 Broker Accounts 弹窗、API Profile CRUD、fund state/equity preview、IB 只读提示、WebSocket operation 和审计。移除系统 Configuration 弹窗中的任何 Broker Account 管理入口或状态耦合。视觉实现必须通过与现有 Modal/Orders/Strategy 页面并排评审及响应式 visual regression，附图中的临时蓝色选中态和统一灰色描边按钮不能作为验收结果。
 
 ### Phase H（本地已验证）：PnL Calendar/Share Equity Curve
 
@@ -899,7 +935,14 @@ Phase A–F 只改变 Broker Runner 的 Profile 存储、API client 构造、账
 - 账户 create/edit/validate/activate 的 loading、error 和 revision conflict 不污染系统配置状态；
 - activate 成功后弹窗与 Adapter 下拉框同步刷新，失败时 active Profile 不变且弹窗保持打开；
 - viewer 进入只读弹窗，admin 才能看到 mutation 操作；
-- IB 在弹窗中保持 deployment-managed 只读状态。
+- IB 在弹窗中保持 deployment-managed 只读状态；
+- 弹窗复用现有 `Modal` shell 和全局 theme token，不出现独立硬编码 palette、radius、shadow 或 font stack；
+- Add account/Set active 使用 primary variant，Edit/Validate 使用 secondary，Delete 使用 danger，Close/Cancel 使用 secondary/ghost；
+- active、selected、ready、stale、error 等状态具有不同且可访问的语义表达，不仅依赖颜色；
+- Recent Broker Equity 同时显示 equity value、currency、observed time 和 quality，不只显示时间戳；
+- 对 default/hover/focus/disabled/loading/error/confirm-delete 状态做组件或 visual regression 覆盖；
+- 至少在桌面、窄屏、中英文和长账户名称场景保存截图，并与现有系统弹窗/页面并排评审；
+- 静态检查或 code review 拒绝在 Broker Accounts 样式中复制临时按钮 palette；如无共享 Button/Badge，应先提取 variant primitive。
 
 ### 18.3 Public 安装与 update
 
@@ -932,7 +975,7 @@ Phase A–F 只改变 Broker Runner 的 Profile 存储、API client 构造、账
 1. Adapter 只能经一键安装选择或后续 update 安装；
 2. 页面只列出已安装且 available 的 Adapter，不能触发安装；
 3. Adapter 下拉框提供唯一的“管理账户”入口，点击不触发 Adapter switch；
-4. Broker Accounts 使用独立弹窗，未并入、嵌套或复用系统 Configuration 弹窗的业务状态；
+4. Broker Accounts 使用独立弹窗，未并入、嵌套或复用系统 Configuration 弹窗的业务状态，同时严格复用系统 Modal、设计 token 和语义化按钮/状态样式；
 5. Alpaca/CCXT/ProjectX 等 API-managed Adapter 可以创建至少两个隔离 Profile 并安全切换；
 6. ProjectX 的 `dry_run`、`read_only`、`provider_api` 能力保留；controlled release gate、Profile 专属状态和 provider 默认 disarmed 均有验收；
 7. 任一时刻只有一个 active trading Profile；
@@ -945,7 +988,7 @@ Phase A–F 只改变 Broker Runner 的 Profile 存储、API client 构造、账
 14. Broker 数据缺失时标记 stale/degraded 并保留曲线缺口；
 15. Phase A–F 对 Orders、Risk、Strategy、Account 和 PnL Calendar 的原有合同保持兼容，Phase H/I 通过 additive account identity 合同升级；
 16. PnL Calendar equity curve/share 已完成本地验证；multi-account global risk 的账户隔离子集已验证，portfolio/global gate 仍有明确后续门禁；
-17. Profile CRUD、切换、资金采集、迁移、审计和安全测试通过；
+17. Profile CRUD、切换、资金采集、迁移、审计、安全、交互和视觉回归测试通过；
 18. 部署、IB 重配、备份恢复和故障处置文档完成；
 19. 人工审核批准后才可开始生产实现或真实账户验证。
 
@@ -954,7 +997,7 @@ Phase A–F 只改变 Broker Runner 的 Profile 存储、API client 构造、账
 1. 本期只支持单 active Profile，不支持多账户并发交易；
 2. Adapter 安装只归安装器和 update，网页永远不安装 Adapter；
 3. 多账户管理的唯一入口位于顶部 Adapter 下拉框；
-4. Broker Accounts 弹窗独立于系统 Configuration 弹窗，不作为其 tab/section，也不共用业务 state；
+4. Broker Accounts 弹窗独立于系统 Configuration 弹窗，不作为其 tab/section，也不共用业务 state；视觉层必须复用系统 Modal、theme token、Button/Card/Badge variant；
 5. API 型 Adapter（包括 ProjectX/Topstep）支持同类型多账户；
 6. ProjectX 当前 `release_tier=controlled`；是否将其加入普通 Public 安装菜单需要单独发行批准；
 7. ProjectX provider API 即使安装也默认 disarmed，继续执行既有 attestation/soak/canary 门禁；

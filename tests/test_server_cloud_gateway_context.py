@@ -27,6 +27,23 @@ def test_cloud_context_forwards_runtime_authorization(monkeypatch) -> None:
     assert headers == {"x-ati-cloud-authorization": "Bearer runtime-token"}
 
 
+def test_cloud_session_headers_include_trusted_runtime_user_agent(monkeypatch) -> None:
+    manager = _LicenseManager(
+        {
+            "headers": {"Authorization": "Bearer runtime-token"},
+            "session_token": "",
+        }
+    )
+    monkeypatch.setattr(cloud_gateway, "get_license_manager", lambda request: manager)
+
+    headers = cloud_gateway.cloud_session_headers_from_request(SimpleNamespace())
+
+    assert headers == {
+        "Authorization": "Bearer runtime-token",
+        "User-Agent": "ATI-Local-Trading/1.0",
+    }
+
+
 def test_cloud_context_falls_back_to_session_token(monkeypatch) -> None:
     manager = _LicenseManager(
         {

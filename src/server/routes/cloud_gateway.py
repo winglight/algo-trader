@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import Request
 
 from ati_shared_sdk.common.license_state import (
+    ATI_LOCAL_RUNTIME_USER_AGENT,
     default_cloud_gateway_url,
     default_cloud_session_cookie_name,
     default_cloud_session_token,
@@ -30,7 +31,12 @@ def cloud_session_headers_from_request(request: Request) -> dict[str, str]:
     manager = get_license_manager(request)
     context = manager.cloud_authorization_context()
     headers = context.get("headers")
-    return dict(headers) if isinstance(headers, dict) else {}
+    resolved = dict(headers) if isinstance(headers, dict) else {}
+    # Cloudflare allows authenticated Local Runtime traffic by this stable SDK
+    # identity. Raw httpx defaults can otherwise be classified as bot traffic
+    # and receive an HTML challenge before the request reaches Cloud Gateway.
+    resolved.setdefault("User-Agent", ATI_LOCAL_RUNTIME_USER_AGENT)
+    return resolved
 
 
 def cloud_context_headers_from_request(request: Request) -> dict[str, str]:
