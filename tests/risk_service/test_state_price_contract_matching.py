@@ -1,3 +1,5 @@
+from datetime import datetime
+
 import pytest
 
 from src.risk_service.state import RiskStateStore
@@ -356,3 +358,31 @@ async def test_update_price_recognizes_latest_price_bar_payload_extremes():
     assert price.is_bar_close is True
     assert price.bar_timestamp is not None
     assert price.bar_timestamp.isoformat() == "2026-07-17T11:59:59+00:00"
+
+
+@pytest.mark.asyncio
+async def test_replayed_bar_close_keeps_source_timestamp_for_freshness():
+    store = RiskStateStore()
+
+    price = await store.update_price(
+        {
+            "symbol": "MNQ",
+            "price": 29506.75,
+            "price_source": "bar_close_5s",
+            "last": 29506.75,
+            "metadata": {"timeframe": "5s"},
+            "timestamp": "2026-08-31T19:55:00+00:00",
+            # Subscription recovery republishes cached data now.  This is a
+            # transport timestamp, not evidence that the price is current.
+            "observed_at": "2026-08-31T20:00:03+00:00",
+        }
+    )
+
+    assert price is not None
+    assert price.timestamp is not None
+    assert price.timestamp.isoformat() == "2026-08-31T19:55:00+00:00"
+    assert price.best_live_price(
+        now=datetime.fromisoformat("2026-08-31T20:00:03+00:00"),
+        ticker_stale_seconds=3.0,
+        account_stale_seconds=15.0,
+    ) is None

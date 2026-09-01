@@ -372,6 +372,23 @@ class RiskStateStore:
         raw_low = _normalize_price(payload.get("low"), normalization)
         has_bar_extremes = is_bar_close
         payload_timestamp = _parse_datetime(payload.get("timestamp"))
+        # ``observed_at`` is the time the market-data service published the
+        # envelope.  For ticker messages that is the best freshness signal,
+        # but historical/bar-close snapshots can be replayed during a
+        # subscription recovery with a brand-new ``observed_at``.  Treating
+        # that transport timestamp as the quote timestamp makes an old bar
+        # look live and can immediately stop a newly opened position.  Bar
+        # payloads already carry their market timestamp, so preserve it for
+        # all freshness checks.
+        freshness_timestamp = (
+            payload_timestamp
+            if is_bar_close and payload_timestamp is not None
+            else _parse_datetime(
+                payload.get("observed_at")
+                or payload.get("updated_at")
+                or payload.get("timestamp")
+            )
+        )
         price = PriceState(
             symbol=symbol,
             bid=_normalize_price(payload.get("bid"), normalization),
@@ -387,11 +404,7 @@ class RiskStateStore:
             mid_price=_normalize_price(payload.get("mid_price"), normalization),
             spread=_normalize_price(payload.get("spread"), normalization),
             volume=_coerce_float(payload.get("volume")),
-            timestamp=_parse_datetime(
-                payload.get("observed_at")
-                or payload.get("updated_at")
-                or payload.get("timestamp")
-            ),
+            timestamp=freshness_timestamp,
             bar_timestamp=payload_timestamp if has_bar_extremes else None,
             latest_price=_normalize_price(
                 payload.get("price")
