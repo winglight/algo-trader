@@ -117,7 +117,12 @@ class StrategySpecUpdateCheckItem(BaseModel):
     current_workflow_version: int | None = Field(default=None, alias="currentWorkflowVersion")
     remote_version_label: str | None = Field(default=None, alias="remoteVersionLabel")
     remote_workflow_version: int | None = Field(default=None, alias="remoteWorkflowVersion")
+    local_spec_hash: str | None = Field(default=None, alias="localSpecHash")
     remote_spec_hash: str | None = Field(default=None, alias="remoteSpecHash")
+    update_reason: Literal["remote_version_newer", "spec_content_changed"] | None = Field(
+        default=None,
+        alias="updateReason",
+    )
     remote_published_at: str | None = Field(default=None, alias="remotePublishedAt")
     has_update: bool = Field(alias="hasUpdate")
     download_url: str | None = Field(default=None, alias="downloadUrl")

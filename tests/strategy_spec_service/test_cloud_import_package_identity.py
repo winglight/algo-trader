@@ -29,6 +29,40 @@ from src.strategy_spec_service.service import (
 )
 
 
+def _strategy_spec_with_input_alias(alias: str | None) -> StrategySpecDocument:
+    return StrategySpecDocument.model_validate(
+        {
+            "metadata": {"workflowId": "workflow-a", "name": "Workflow A"},
+            "stageGraphSpec": {
+                "nodes": [
+                    {
+                        "nodeId": "features",
+                        "type": "feature.indicator_pack",
+                        "title": "Features",
+                        "outputObjectType": "feature_set",
+                    },
+                    {
+                        "nodeId": "decision",
+                        "type": "decision.signal_rule_engine",
+                        "title": "Decision",
+                        "outputObjectType": "decision_result",
+                    },
+                ],
+                "edges": [
+                    {
+                        "fromNodeId": "features",
+                        "toNodeId": "decision",
+                        "toInputKey": "features",
+                        "toInputAlias": alias,
+                        "fromPath": "$",
+                    }
+                ],
+                "outputNodeId": "decision",
+            },
+        }
+    )
+
+
 class _PackageKeyRepository:
     def __init__(self, existing_keys: set[str]) -> None:
         self._existing_keys = existing_keys
@@ -53,6 +87,11 @@ class _UpdateCheckRepository:
 
 
 class _UpdateCheckRemoteVersionRepository:
+    def __init__(self, local_spec: StrategySpecDocument | None = None) -> None:
+        self.local_spec = local_spec or StrategySpecDocument(
+            metadata=StrategySpecMetadata(workflowId="workflow-a", name="Workflow A")
+        )
+
     async def list_packages(self) -> list[dict[str, object]]:
         return [{"id": 1, "package_key": "cloud-workflow-a", "latest_version_id": 18, "latest_version_label": "v18"}]
 
@@ -61,8 +100,10 @@ class _UpdateCheckRemoteVersionRepository:
             return None
         return {"id": 18, "spec_hash": "same-spec-hash", "remote_version_label": "v38"}
 
-    async def get_version_bundle(self, version_id: int) -> None:
-        return None
+    async def get_version_bundle(self, version_id: int) -> SimpleNamespace | None:
+        if version_id != 18:
+            return None
+        return SimpleNamespace(normalized_spec=self.local_spec)
 
 
 class _InstallUpdateRepository:
@@ -100,6 +141,35 @@ class _InstallUpdateRepository:
             "state": "active",
             "schema_version": "spec.v2",
             "spec_hash": "remote-spec-hash",
+            "import_source": "cloud_release",
+            "import_bundle_hash": "bundle-hash",
+        }
+
+
+class _SameVersionInstallUpdateRepository(_InstallUpdateRepository):
+    def __init__(self, local_spec: StrategySpecDocument) -> None:
+        self.local_spec = local_spec
+
+    async def get_version_bundle(self, version_id: int) -> SimpleNamespace | None:
+        if version_id != 15:
+            return None
+        return SimpleNamespace(normalized_spec=self.local_spec)
+
+    async def get_version_by_label(
+        self, package_id: int, version_label: str
+    ) -> dict[str, object] | None:
+        if package_id != 7 or version_label != "v15":
+            return None
+        return {
+            "id": 15,
+            "package_id": package_id,
+            "package_key": "local-workflow-a",
+            "package_name": "Workflow A",
+            "version_no": 15,
+            "version_label": "v15",
+            "state": "active",
+            "schema_version": "spec.v2",
+            "spec_hash": "refreshed-spec-hash",
             "import_source": "cloud_release",
             "import_bundle_hash": "bundle-hash",
         }
@@ -715,6 +785,7 @@ async def test_check_updates_uses_installed_remote_workflow_version_as_current_v
         repository=_UpdateCheckRemoteVersionRepository(),  # type: ignore[arg-type]
         cloud_base_url="http://cloud.test",
     )
+    service._cloud_authorization_headers_for_request = lambda headers: {}  # type: ignore[method-assign]
 
     async def _resolve_remote_workflow_identity(**kwargs):  # type: ignore[no-untyped-def]
         return ("workflow-a", "cloud-workflow-a")
@@ -737,7 +808,6 @@ async def test_check_updates_uses_installed_remote_workflow_version_as_current_v
     service._resolve_remote_workflow_identity = _resolve_remote_workflow_identity  # type: ignore[method-assign]
     service._fetch_remote_workflow_active_version = _fetch_remote_workflow_active_version  # type: ignore[method-assign]
     service._fetch_remote_workflow_version_spec = _fetch_remote_workflow_version_spec  # type: ignore[method-assign]
-    service._stable_strategy_spec_hash = lambda spec: "different-spec-hash"  # type: ignore[method-assign]
 
     response = await service.check_updates(StrategySpecUpdateCheckRequest(packageIds=[1]))
 
@@ -749,6 +819,48 @@ async def test_check_updates_uses_installed_remote_workflow_version_as_current_v
     assert item.remote_version_label == "v38"
     assert item.remote_workflow_version == 38
     assert item.has_update is False
+    assert item.update_reason is None
+
+
+@pytest.mark.asyncio
+async def test_check_updates_detects_corrected_spec_content_at_same_workflow_version() -> None:
+    local_spec = _strategy_spec_with_input_alias(None)
+    remote_spec = _strategy_spec_with_input_alias("entry")
+    service = StrategySpecService(
+        repository=_UpdateCheckRemoteVersionRepository(local_spec),  # type: ignore[arg-type]
+        cloud_base_url="http://cloud.test",
+    )
+    service._cloud_authorization_headers_for_request = lambda headers: {}  # type: ignore[method-assign]
+
+    async def _resolve_remote_workflow_identity(**kwargs):  # type: ignore[no-untyped-def]
+        return ("workflow-a", "cloud-workflow-a")
+
+    async def _fetch_remote_workflow_active_version(**kwargs):  # type: ignore[no-untyped-def]
+        return {
+            "version": 38,
+            "updatedAt": "2026-07-02T14:35:03+00:00",
+            "isActiveVersion": True,
+            "isLatestVersion": True,
+            "changeNote": "Correct generated input aliases.",
+        }
+
+    async def _fetch_remote_workflow_version_spec(**kwargs):  # type: ignore[no-untyped-def]
+        return (object(), remote_spec)
+
+    service._resolve_remote_workflow_identity = _resolve_remote_workflow_identity  # type: ignore[method-assign]
+    service._fetch_remote_workflow_active_version = _fetch_remote_workflow_active_version  # type: ignore[method-assign]
+    service._fetch_remote_workflow_version_spec = _fetch_remote_workflow_version_spec  # type: ignore[method-assign]
+
+    response = await service.check_updates(StrategySpecUpdateCheckRequest(packageIds=[1]))
+
+    item = response.items[0]
+    assert item.current_version_label == "v38"
+    assert item.remote_version_label == "v38"
+    assert item.has_update is True
+    assert item.update_reason == "spec_content_changed"
+    assert item.local_spec_hash is not None
+    assert item.remote_spec_hash is not None
+    assert item.local_spec_hash != item.remote_spec_hash
 
 
 @pytest.mark.asyncio
@@ -941,3 +1053,82 @@ async def test_install_update_uses_active_remote_version_without_listing_all_ver
     assert captured_runtime_baselines == [
         {"sourceType": "backtest", "sourceId": "bt-16", "baseline": {"tradeCount": 12}}
     ]
+
+
+@pytest.mark.asyncio
+async def test_install_update_overwrites_corrected_content_at_same_workflow_version() -> None:
+    local_spec = _strategy_spec_with_input_alias(None)
+    remote_spec = _strategy_spec_with_input_alias("entry")
+    service = StrategySpecService(
+        repository=_SameVersionInstallUpdateRepository(local_spec),  # type: ignore[arg-type]
+        cloud_base_url="http://cloud.test",
+    )
+    service._cloud_authorization_headers_for_request = lambda headers: {}  # type: ignore[method-assign]
+    captured_overwrite: list[bool] = []
+
+    async def _resolve_remote_workflow_identity(**kwargs):  # type: ignore[no-untyped-def]
+        return ("workflow-a", "cloud-workflow-a")
+
+    async def _fetch_remote_workflow_active_version(**kwargs):  # type: ignore[no-untyped-def]
+        return {
+            "version": 15,
+            "isActiveVersion": True,
+            "isLatestVersion": True,
+            "changeNote": "Correct generated input aliases.",
+        }
+
+    async def _fetch_remote_workflow_version_spec(**kwargs):  # type: ignore[no-untyped-def]
+        return (
+            SimpleNamespace(name="Workflow A", description=None, tags=[]),
+            remote_spec,
+        )
+
+    async def _fetch_remote_workflow_runtime_baseline(**kwargs):  # type: ignore[no-untyped-def]
+        return None
+
+    async def _import_bundle(request, **kwargs):  # type: ignore[no-untyped-def]
+        captured_overwrite.append(request.overwrite_existing)
+        return StrategySpecImportResponse(
+            ok=True,
+            accepted=True,
+            summary=StrategySpecImportSummary(
+                packageKey="local-workflow-a",
+                versionLabel="v15",
+                schemaVersion="spec.v2",
+                specHash="refreshed-spec-hash",
+                compatibilityReportCount=0,
+            ),
+        )
+
+    async def _get_package(package_id: int):  # type: ignore[no-untyped-def]
+        return StrategySpecPackageDetailResponse.model_validate(
+            {
+                "package": {
+                    "id": package_id,
+                    "packageKey": "local-workflow-a",
+                    "name": "Workflow A",
+                    "schemaVersion": "spec.v2",
+                    "packageType": "STRATEGY_DEFINITION_PACKAGE",
+                    "lifecycleStatus": "active",
+                    "sourceType": "cloud_release",
+                    "latestVersionId": 15,
+                    "latestVersionNo": 15,
+                    "latestVersionLabel": "v15",
+                }
+            }
+        )
+
+    service._resolve_remote_workflow_identity = _resolve_remote_workflow_identity  # type: ignore[method-assign]
+    service._fetch_remote_workflow_active_version = _fetch_remote_workflow_active_version  # type: ignore[method-assign]
+    service._fetch_remote_workflow_version_spec = _fetch_remote_workflow_version_spec  # type: ignore[method-assign]
+    service._fetch_remote_workflow_runtime_baseline = _fetch_remote_workflow_runtime_baseline  # type: ignore[method-assign]
+    service.import_bundle = _import_bundle  # type: ignore[method-assign]
+    service.get_package = _get_package  # type: ignore[method-assign]
+
+    response = await service.install_update(
+        7,
+        StrategySpecInstallUpdateRequest(channel="stable", overwriteExisting=False),
+    )
+
+    assert response.ok is True
+    assert captured_overwrite == [True]

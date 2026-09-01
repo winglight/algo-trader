@@ -53,7 +53,11 @@ def _previous_months(anchor: date, count: int = 3) -> list[date]:
 
 def _cloud_headers(request: Request) -> dict[str, str]:
     headers = cloud_session_headers_from_request(request)
-    if not headers:
+    auth_header_names = ("Authorization", "authorization", "cookie", "Cookie")
+    if not any(
+        str(headers.get(name) or "").strip()
+        for name in auth_header_names
+    ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="cloud_account_binding_required")
     return {**headers, "Accept": "application/json"}
 
@@ -135,6 +139,12 @@ async def _cloud(request: Request, method: str, path: str, **kwargs: Any) -> htt
     except httpx.RequestError as exc:
         raise HTTPException(status_code=503, detail="cloud_platform_unavailable") from exc
     if response.status_code >= 400:
+        content_type = str(response.headers.get("content-type") or "").lower()
+        if "text/html" in content_type and (
+            str(response.headers.get("server") or "").lower() == "cloudflare"
+            or "just a moment" in response.text.lower()
+        ):
+            raise HTTPException(status_code=502, detail="cloud_gateway_edge_challenge")
         try:
             detail = response.json().get("detail")
         except (ValueError, AttributeError):

@@ -8131,9 +8131,25 @@ class StrategySpecService:
                 package_id = int(package["id"])
                 package_key = str(package["package_key"])
                 latest_version = None
+                local_spec_hash = None
                 latest_version_id = package.get("latest_version_id")
                 if latest_version_id is not None:
                     latest_version = await self.repository.get_version(int(latest_version_id))
+                    try:
+                        local_bundle = await self.repository.get_version_bundle(
+                            int(latest_version_id)
+                        )
+                    except Exception:
+                        LOGGER.exception(
+                            "Failed to load installed Strategy Spec bundle while checking updates "
+                            "for package %s",
+                            package_id,
+                        )
+                    else:
+                        if local_bundle is not None:
+                            local_spec_hash = self._stable_strategy_spec_hash(
+                                local_bundle.normalized_spec
+                            )
                 workflow_identity = await self._resolve_remote_workflow_identity(
                     package=package,
                     latest_version=latest_version,
@@ -8251,12 +8267,27 @@ class StrategySpecService:
                         continue
                     _, remote_spec = remote_version_spec
                     remote_spec_hash = self._stable_strategy_spec_hash(remote_spec)
-                has_update = bool(
+                remote_version_newer = bool(
                     remote_version_number is not None
                     and (
                         current_workflow_version is None
                         or remote_version_number > current_workflow_version
                     )
+                )
+                same_version_content_changed = bool(
+                    remote_version_number is not None
+                    and current_workflow_version == remote_version_number
+                    and local_spec_hash is not None
+                    and remote_spec_hash is not None
+                    and local_spec_hash != remote_spec_hash
+                )
+                has_update = remote_version_newer or same_version_content_changed
+                update_reason = (
+                    "remote_version_newer"
+                    if remote_version_newer
+                    else "spec_content_changed"
+                    if same_version_content_changed
+                    else None
                 )
                 items.append(
                     StrategySpecUpdateCheckItem(
@@ -8267,7 +8298,9 @@ class StrategySpecService:
                         currentWorkflowVersion=current_workflow_version,
                         remoteVersionLabel=remote_version_label,
                         remoteWorkflowVersion=remote_version_number,
+                        localSpecHash=local_spec_hash,
                         remoteSpecHash=remote_spec_hash,
+                        updateReason=update_reason,
                         remotePublishedAt=self._string_or_none(latest_remote.get("updatedAt")),
                         hasUpdate=has_update,
                         downloadUrl=None,
@@ -8389,6 +8422,19 @@ class StrategySpecService:
                 workflow_id=workflow_id,
                 version=target_version_number,
             )
+        same_version_content_refresh = False
+        installed_version_label = self._string_or_none(
+            (latest_version or {}).get("remote_version_label")
+            or (latest_version or {}).get("version_label")
+        )
+        if latest_version_id is not None and installed_version_label == remote_version_label:
+            installed_bundle = await self.repository.get_version_bundle(int(latest_version_id))
+            if installed_bundle is not None:
+                same_version_content_refresh = (
+                    self._stable_strategy_spec_hash(installed_bundle.normalized_spec)
+                    != self._stable_strategy_spec_hash(normalized_spec)
+                )
+        overwrite_existing = request.overwrite_existing or same_version_content_refresh
         create_request = StrategySpecCreateFromSpecRequest(
             packageKey=package_key,
             versionLabel=remote_version_label,
@@ -8398,7 +8444,7 @@ class StrategySpecService:
             releaseNotes=self._string_or_none(selected_remote.get("changeNote")),
             normalizedSpec=normalized_spec,
             runtimeBaseline=runtime_baseline,
-            overwriteExisting=request.overwrite_existing,
+            overwriteExisting=overwrite_existing,
         )
         bundle = self._build_bundle_from_spec(create_request)
         bundle = self._retarget_bundle_package_key(bundle, package_key)
@@ -8409,7 +8455,7 @@ class StrategySpecService:
         import_request = StrategySpecImportRequest(
             bundle=bundle,
             source="cloud_release",
-            overwriteExisting=request.overwrite_existing,
+            overwriteExisting=overwrite_existing,
         )
         import_result = await self.import_bundle(
             import_request,
