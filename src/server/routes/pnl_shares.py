@@ -14,8 +14,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
 from src.server.license import require_runtime_entitlement
+from src.server.orders import OrderServiceResponseError, OrderServiceUnavailable
 from src.server.routes.cloud_gateway import cloud_gateway_service_url_from_request, cloud_session_headers_from_request
 from src.server.routes.broker_accounts import _proxy as _broker_proxy
+from src.server.routes.orders import _get_orders_client
 from src.server.security import AuthenticatedUser, get_current_user
 
 router = APIRouter(prefix="/orders/pnl-calendar/share", tags=["pnl-calendar-share"])
@@ -83,53 +85,27 @@ async def _account_equity(
     return dict(payload or {})
 
 
-def _monthly_equity(payload: dict[str, Any]) -> list[dict[str, Any]]:
-    rows = [item for item in payload.get("items") or [] if isinstance(item, dict)]
-    grouped: dict[str, list[dict[str, Any]]] = {}
-    for row in rows:
-        day = str(row.get("trading_date_ny") or "")
-        if len(day) >= 7:
-            grouped.setdefault(day[:7], []).append(row)
-    months: list[dict[str, Any]] = []
-    for month in sorted(grouped)[-3:][::-1]:
-        month_rows = grouped[month]
-        labels = [str(row.get("trading_date_ny")) for row in month_rows]
-        values = [float(row.get("latest_equity") or 0) for row in month_rows]
-        opening = float(month_rows[0].get("opening_equity") or values[0])
-        closing = values[-1]
-        days = []
-        for row in month_rows:
-            change = row.get("adjusted_equity_change")
-            days.append(
-                {
-                    "date": str(row.get("trading_date_ny")),
-                    "netPnl": float(change) if change is not None else 0.0,
-                    "tradeCount": 0,
-                    "symbolCount": 0,
-                    "winRate": None,
-                    "roi": None,
-                }
-            )
-        months.append(
-            {
-                "month": month,
-                "overview": {
-                    "days": days,
-                    "month_summary": {
-                        "netPnl": closing - opening,
-                        "tradeCount": 0,
-                        "symbolCount": 0,
-                        "winRate": None,
-                        "roi": (closing - opening) / opening if opening else None,
-                    },
-                    "charts": {
-                        "dailyCumulative": {"labels": labels, "data": values},
-                        "equity": {"labels": labels, "data": values},
-                    },
-                },
-            }
-        )
-    return months
+def _monthly_pnl(payload: dict[str, Any], anchors: list[date]) -> list[dict[str, Any]]:
+    """Split PnL Calendar day aggregates into non-empty recent months."""
+
+    allowed = [anchor.strftime("%Y-%m") for anchor in anchors]
+    grouped: dict[str, list[dict[str, Any]]] = {month: [] for month in allowed}
+    for item in payload.get("days") or []:
+        if not isinstance(item, dict):
+            continue
+        month = str(item.get("date") or "")[:7]
+        if month in grouped:
+            grouped[month].append(item)
+    return [
+        {
+            "month": month,
+            "overview": {
+                "days": sorted(grouped[month], key=lambda item: str(item.get("date") or "")),
+            },
+        }
+        for month in allowed
+        if grouped[month]
+    ]
 
 
 async def _cloud(request: Request, method: str, path: str, **kwargs: Any) -> httpx.Response:
@@ -164,16 +140,34 @@ async def share_source(
     # This authenticated Cloud call validates the binding, account state and current membership.
     cloud_state = (await _cloud(request, "GET", "/cloud/pnl-calendar/share")).json()
     anchor = datetime.now(_MARKET_TZ).date()
-    earliest = _previous_months(anchor)[-1]
+    recent_months = _previous_months(anchor)
+    earliest = recent_months[-1]
     equity = await _account_equity(
         request, broker_account_id, start_date=earliest, end_date=anchor
     )
-    months = _monthly_equity(equity)
+    try:
+        period_overview = await _get_orders_client(request).get_pnl_calendar_overview(
+            {
+                "start": earliest.isoformat(),
+                "end": anchor.isoformat(),
+                "month_anchor": anchor.replace(day=1).isoformat(),
+            }
+        )
+    except OrderServiceUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except OrderServiceResponseError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    months = _monthly_pnl(period_overview, recent_months)
     if not months:
-        raise HTTPException(status_code=422, detail="pnl_share_has_no_equity_data")
+        raise HTTPException(status_code=422, detail="pnl_share_has_no_pnl_data")
     return {
         "months": months,
         "equity": equity,
+        "periodOverview": period_overview,
+        "period": {
+            "start": earliest.isoformat(),
+            "end": anchor.isoformat(),
+        },
         "accountScope": {
             "brokerAccountId": broker_account_id,
             "maskedAccount": equity.get("masked_account"),

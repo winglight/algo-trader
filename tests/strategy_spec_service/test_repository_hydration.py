@@ -93,6 +93,57 @@ def test_hydrate_deployment_summary_includes_runtime_blocking_error() -> None:
     )
 
     assert row["runtime_state"]["runtimeBlockingError"]["code"] == "workflow_validation_failed"
+    assert row["requires_deployment_update"] is True
+
+
+def _same_version_deployment_row(*, applied_spec_hash: str) -> dict[str, object]:
+    return {
+        "id": 42,
+        "package_id": 7,
+        "version_id": 11,
+        "deployment_version": 2,
+        "package_key": "alpha",
+        "package_name": "Alpha Strategy",
+        "version_no": 3,
+        "version_label": "v5",
+        "latest_published_version_id": 11,
+        "latest_spec_hash": "corrected-hash",
+        "runtime_profile_key": "strategy-spec-service-default",
+        "status": "running",
+        "run_id": None,
+        "symbol_override": None,
+        "runtime_override_json": "{}",
+        "runtime_state_json": f'{{"specHash":"{applied_spec_hash}"}}',
+        "subscription_bindings_json": "[]",
+        "compatibility_snapshot_json": "{}",
+        "deployment_validation_json": f'{{"ok":true,"specHash":"{applied_spec_hash}"}}',
+        "created_at": None,
+        "updated_at": None,
+        "started_at": None,
+        "stopped_at": None,
+        "last_heartbeat_at": None,
+    }
+
+
+def test_hydrate_deployment_detects_same_version_spec_content_refresh() -> None:
+    repository = _build_repository()
+
+    row = repository._hydrate_deployment_row(  # type: ignore[attr-defined]
+        _same_version_deployment_row(applied_spec_hash="stale-hash")
+    )
+
+    assert row["version_id"] == 11
+    assert row["requires_deployment_update"] is True
+
+
+def test_hydrate_deployment_marks_revalidated_same_version_content_current() -> None:
+    repository = _build_repository()
+
+    row = repository._hydrate_deployment_row(  # type: ignore[attr-defined]
+        _same_version_deployment_row(applied_spec_hash="corrected-hash")
+    )
+
+    assert row["requires_deployment_update"] is False
 
 
 def test_strategy_spec_ignores_unknown_persisted_risk_and_ee_fields() -> None:

@@ -1571,6 +1571,7 @@ class StrategySpecService:
             "runId": run_id,
             "status": status,
             "runtimeProfileKey": runtime_profile_key,
+            "specHash": bundle.release_metadata.spec_hash,
             "symbol": symbol,
             "stageNodeCount": len(nodes),
             "signalNodeIds": signal_nodes,
@@ -8557,6 +8558,7 @@ class StrategySpecService:
             },
             deployment_validation={
                 **workflow_validation,
+                "specHash": bundle.release_metadata.spec_hash,
                 "symbolOverride": request.symbol_override,
                 "runtimeOverride": runtime_override,
                 "subscriptionBindings": subscription_bindings,
@@ -8955,6 +8957,7 @@ class StrategySpecService:
             last_heartbeat_at=current.get("last_heartbeat_at"),
             existing_state=current.get("runtime_state"),
         )
+        runtime_state.pop(_RUNTIME_BLOCKING_ERROR_STATE_KEY, None)
         row = await self.repository.update_deployment(
             deployment_id,
             version_id=version_id,
@@ -8971,6 +8974,7 @@ class StrategySpecService:
             deployment_validation={
                 **workflow_validation,
                 "versionId": version_id,
+                "specHash": bundle.release_metadata.spec_hash,
                 "symbolOverride": symbol_override,
                 "runtimeOverride": runtime_override,
                 "subscriptionBindings": subscription_bindings,
