@@ -1277,6 +1277,8 @@ class StrategySpecRepository(BaseRepository):
                 p.name AS package_name,
                 v.version_no,
                 v.version_label,
+                p.latest_published_version_id,
+                latest_v.spec_hash AS latest_spec_hash,
                 d.runtime_profile_key,
                 d.status,
                 d.run_id,
@@ -1299,6 +1301,7 @@ class StrategySpecRepository(BaseRepository):
             FROM strategy_deployments d
             INNER JOIN strategy_packages p ON p.id = d.package_id
             INNER JOIN strategy_package_versions v ON v.id = d.version_id
+            LEFT JOIN strategy_package_versions latest_v ON latest_v.id = p.latest_published_version_id
             ORDER BY d.updated_at DESC, d.id DESC
             """
         )
@@ -1316,6 +1319,8 @@ class StrategySpecRepository(BaseRepository):
                 p.name AS package_name,
                 v.version_no,
                 v.version_label,
+                p.latest_published_version_id,
+                latest_v.spec_hash AS latest_spec_hash,
                 d.runtime_profile_key,
                 d.status,
                 d.run_id,
@@ -1334,6 +1339,7 @@ class StrategySpecRepository(BaseRepository):
             FROM strategy_deployments d
             INNER JOIN strategy_packages p ON p.id = d.package_id
             INNER JOIN strategy_package_versions v ON v.id = d.version_id
+            LEFT JOIN strategy_package_versions latest_v ON latest_v.id = p.latest_published_version_id
             ORDER BY d.updated_at DESC, d.id DESC
             """
         )
@@ -1351,6 +1357,8 @@ class StrategySpecRepository(BaseRepository):
                 p.name AS package_name,
                 v.version_no,
                 v.version_label,
+                p.latest_published_version_id,
+                latest_v.spec_hash AS latest_spec_hash,
                 d.runtime_profile_key,
                 d.status,
                 d.run_id,
@@ -1373,6 +1381,7 @@ class StrategySpecRepository(BaseRepository):
             FROM strategy_deployments d
             INNER JOIN strategy_packages p ON p.id = d.package_id
             INNER JOIN strategy_package_versions v ON v.id = d.version_id
+            LEFT JOIN strategy_package_versions latest_v ON latest_v.id = p.latest_published_version_id
             WHERE d.id = ?
             """,
             (deployment_id,),
@@ -1650,6 +1659,8 @@ class StrategySpecRepository(BaseRepository):
         return [self._hydrate_runtime_event_row(row) for row in rows]
 
     def _hydrate_deployment_row(self, row: dict[str, Any]) -> dict[str, Any]:
+        runtime_state = self._load_json(row.get("runtime_state_json"))
+        deployment_validation = self._load_json(row.get("deployment_validation_json"))
         return {
             "deployment_id": int(row["id"]),
             "package_id": int(row["package_id"]),
@@ -1664,10 +1675,15 @@ class StrategySpecRepository(BaseRepository):
             "run_id": row.get("run_id"),
             "symbol_override": row.get("symbol_override"),
             "runtime_override": self._load_json(row.get("runtime_override_json")),
-            "runtime_state": self._load_json(row.get("runtime_state_json")),
+            "runtime_state": runtime_state,
             "subscription_bindings": self._load_json_list(row.get("subscription_bindings_json")),
             "compatibility_snapshot": self._load_json(row.get("compatibility_snapshot_json")),
-            "deployment_validation": self._load_json(row.get("deployment_validation_json")),
+            "deployment_validation": deployment_validation,
+            "requires_deployment_update": self._deployment_requires_update(
+                row,
+                runtime_state=runtime_state,
+                deployment_validation=deployment_validation,
+            ),
             "created_at": self._stringify_datetime(row.get("created_at")),
             "updated_at": self._stringify_datetime(row.get("updated_at")),
             "started_at": self._stringify_datetime(row.get("started_at")),
@@ -1716,6 +1732,11 @@ class StrategySpecRepository(BaseRepository):
             "symbol_override": row.get("symbol_override"),
             "symbol": symbol,
             "runtime_state": runtime_state,
+            "requires_deployment_update": self._deployment_requires_update(
+                row,
+                runtime_state=runtime_state,
+                deployment_validation=deployment_validation,
+            ),
             "created_at": self._stringify_datetime(row.get("created_at")),
             "updated_at": self._stringify_datetime(row.get("updated_at")),
             "started_at": self._stringify_datetime(row.get("started_at")),
@@ -1726,6 +1747,32 @@ class StrategySpecRepository(BaseRepository):
             "screener_id": row.get("screener_id"),
             "assigned_symbol": row.get("assigned_symbol"),
         }
+
+    @staticmethod
+    def _deployment_requires_update(
+        row: Mapping[str, Any],
+        *,
+        runtime_state: Mapping[str, Any],
+        deployment_validation: Mapping[str, Any],
+    ) -> bool:
+        version_id = int(row.get("version_id") or 0)
+        latest_version_id = int(row.get("latest_published_version_id") or 0)
+        if latest_version_id and version_id != latest_version_id:
+            return True
+        latest_spec_hash = str(row.get("latest_spec_hash") or "").strip()
+        applied_spec_hash = str(
+            runtime_state.get("specHash")
+            or deployment_validation.get("specHash")
+            or ""
+        ).strip()
+        if latest_spec_hash and applied_spec_hash:
+            return latest_spec_hash != applied_spec_hash
+        blocking_error = runtime_state.get("runtimeBlockingError")
+        return bool(
+            isinstance(blocking_error, Mapping)
+            and str(blocking_error.get("code") or "").strip()
+            == "workflow_validation_failed"
+        )
 
     @staticmethod
     def _resolve_deployment_summary_symbol(

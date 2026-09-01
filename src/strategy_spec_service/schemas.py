@@ -396,6 +396,10 @@ class StrategySpecDeploymentSummary(BaseModel):
     )
     compatibility_snapshot: dict[str, object] = Field(default_factory=dict, alias="compatibilitySnapshot")
     deployment_validation: dict[str, object] = Field(default_factory=dict, alias="deploymentValidation")
+    requires_deployment_update: bool = Field(
+        default=False,
+        alias="requiresDeploymentUpdate",
+    )
     created_at: str | None = Field(default=None, alias="createdAt")
     updated_at: str | None = Field(default=None, alias="updatedAt")
     started_at: str | None = Field(default=None, alias="startedAt")
@@ -435,6 +439,10 @@ class StrategySpecDeploymentListItem(BaseModel):
     symbol_override: str | None = Field(default=None, alias="symbolOverride")
     symbol: str | None = None
     runtime_state: dict[str, object] = Field(default_factory=dict, alias="runtimeState")
+    requires_deployment_update: bool = Field(
+        default=False,
+        alias="requiresDeploymentUpdate",
+    )
     created_at: str | None = Field(default=None, alias="createdAt")
     updated_at: str | None = Field(default=None, alias="updatedAt")
     started_at: str | None = Field(default=None, alias="startedAt")
