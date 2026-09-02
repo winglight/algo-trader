@@ -106,6 +106,14 @@ class ScreenersBrokerRunnerClient:
     ) -> list[dict[str, Any]]:
         return await self._client.request_contract_details(contract)
 
+    async def fundamental_report(
+        self, contract: Mapping[str, Any], *, report_type: str = "ReportSnapshot"
+    ) -> str:
+        report = await self._client.request_fundamental_report(
+            contract, report_type=report_type
+        )
+        return report.content
+
     async def historical_bars(
         self,
         contract: Mapping[str, Any],

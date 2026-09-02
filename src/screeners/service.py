@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import suppress
 from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Protocol
@@ -343,14 +344,12 @@ class ScreenersService:
         if self.repository is None:
             raise RuntimeError("screeners_database_unavailable")
         catalog_status = await self.catalog_status()
-        if catalog_status["status"] != "ACTIVE":
-            raise RuntimeError(
-                "screener_catalog_stale"
-                if catalog_status["status"] == "STALE"
-                else "screener_catalog_unavailable"
-            )
+        # Creating this preset needs a Catalog version to record as authoring
+        # provenance, but a stale last-known-good snapshot remains usable.
+        if catalog_status["status"] == "NOT_SYNCED":
+            raise RuntimeError("screener_catalog_unavailable")
         capability = await self.adapter_capability()
-        active_version, items = await self.repository.active_catalog_items(
+        active_version, _items = await self.repository.active_catalog_items(
             capability.adapter.provider
         )
         definition = build_small_cap_hod_preset(
@@ -364,8 +363,6 @@ class ScreenersService:
         plan = self.compiler.compile(
             definition,
             capability=capability,
-            catalog_items=items,
-            active_catalog_version=active_version,
             for_start=False,
         )
         await self.repository.create_definition(definition, actor=actor)
@@ -422,23 +419,12 @@ class ScreenersService:
     ) -> CompiledScreenerPlan:
         if self.repository is None:
             raise RuntimeError("screeners_database_unavailable")
-        if callable(getattr(self.repository, "active_catalog", None)):
-            catalog_status = await self.catalog_status()
-            if catalog_status["status"] == "STALE":
-                raise RuntimeError("screener_catalog_stale")
-            if catalog_status["status"] == "NOT_SYNCED":
-                raise RuntimeError("screener_catalog_unavailable")
         record = await self.repository.get_definition(screener_id)
         definition = _stored_definition(record)
         capability = await self.adapter_capability()
-        active_version, items = await self.repository.active_catalog_items(
-            definition.adapterBinding.provider
-        )
         plan = self.compiler.compile(
             definition,
             capability=capability,
-            catalog_items=items,
-            active_catalog_version=active_version,
             for_start=for_start,
         )
         await self.repository.save_compiled_plan(
@@ -465,14 +451,9 @@ class ScreenersService:
             raise RuntimeError("screener_preview_unavailable")
         definition = request.definition
         capability = await self.adapter_capability()
-        active_version, items = await self.repository.active_catalog_items(
-            definition.adapterBinding.provider
-        )
         plan = self.compiler.compile(
             definition,
             capability=capability,
-            catalog_items=items,
-            active_catalog_version=active_version,
             for_start=False,
         )
         transient = TransientPreviewRepository()
@@ -516,9 +497,16 @@ class ScreenersService:
         cleanup_task.add_done_callback(self._draft_preview_cleanup_tasks.discard)
         return accepted
 
-    async def preview(self, run_id: str) -> dict[str, Any]:
+    async def preview(
+        self, run_id: str, *, wait_seconds: float = 0
+    ) -> dict[str, Any]:
         transient = self._draft_preview_repositories.get(run_id)
         if transient is not None:
+            if wait_seconds > 0:
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(
+                        transient.finished.wait(), timeout=wait_seconds
+                    )
             return await transient.get_preview_run(run_id)
         if self.repository is None:
             raise RuntimeError("screeners_database_unavailable")

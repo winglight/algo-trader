@@ -47,6 +47,10 @@ def build_small_cap_hod_preset(
         {"key": "sessionCumVolume"},
         {"key": "high_of_day"},
     ]
+    if request.floatSharesBelow is not None:
+        # The native condition is only a discovery predicate. Fetch and expose
+        # the asset's actual float as a separate supplemental result field.
+        fields.append({"key": "float_shares"})
     filters: list[dict[str, object]] = [
         {
             "fieldKey": "relative_volume",

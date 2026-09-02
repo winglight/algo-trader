@@ -27,6 +27,11 @@ from ati_shared_sdk.common.workflow_runtime import (
 
 from .broker_runner_client import ScreenersBrokerRunnerClient
 from .compiler import CompiledScreenerPlan, ScreenerDefinition
+from .enrichment_fields import (
+    build_formula_rows,
+    float_shares_from_fundamental_report,
+    float_shares_from_snapshot,
+)
 from .repository import ScreenersRepository
 from .runtime import (
     CandidateMembership,
@@ -583,7 +588,12 @@ class _Worker:
             try:
                 bars, snapshot, has_news = await self._enrich(candidate)
                 candidate.fields = _normalize_fields(snapshot, bars, has_news=has_news)
-                formula_rows = _formula_rows(candidate.symbol, bars)
+                formula_rows = build_formula_rows(
+                    candidate.symbol,
+                    bars,
+                    current_fields=candidate.fields,
+                    evaluation_at=self.now(),
+                )
                 candidate.fields.update(
                     _evaluate_custom_fields(self.definition, formula_rows, candidate.fields)
                 )
@@ -819,12 +829,16 @@ class _Worker:
                 ) from exc
 
         bars_task = history_factory()
+        wants_float = any(field.key == "float_shares" for field in self.definition.fields) or any(
+            any(key.startswith("floatShares") for key in source.parameters)
+            for source in self.definition.discoverySources
+        )
 
         async def market_snapshot() -> dict[str, Any]:
             try:
                 return await self.broker.market_snapshot(
                     candidate.contract,
-                    generic_tick_list="233",
+                    generic_tick_list="233,258" if wants_float else "233",
                     snapshot_timeout=self.settings.preview_stage_timeout_seconds,
                 )
             except Exception as exc:
@@ -836,6 +850,24 @@ class _Worker:
 
         snapshot_task = market_snapshot()
         bars, snapshot = await asyncio.gather(bars_task, snapshot_task)
+        if wants_float and float_shares_from_snapshot(snapshot) is None:
+            try:
+                report = await self.broker.fundamental_report(
+                    candidate.contract, report_type="ReportSnapshot"
+                )
+                float_shares = float_shares_from_fundamental_report(report)
+                if float_shares is not None:
+                    snapshot = {**snapshot, "float_shares": float_shares}
+            except Exception:
+                # Float is supplemental. Preserve the other candidate fields
+                # when the current IB account lacks Reuters fundamentals.
+                LOGGER.info(
+                    "IB float-shares enrichment unavailable",
+                    extra={
+                        "screener_id": self.definition.id,
+                        "symbol_key": candidate.symbol_key,
+                    },
+                )
         wants_news = any(field.key == "has_news" for field in self.definition.fields)
         has_news = False
         contract_id = candidate.contract.get("conId")
@@ -1593,30 +1625,6 @@ def _contract_id(contract: Mapping[str, Any]) -> int | None:
         return None
 
 
-def _formula_rows(symbol: str, bars: Sequence[HistoricalBar]) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    cumulative: dict[str, float] = {}
-    for bar in sorted(bars, key=lambda item: item.time):
-        timestamp = _as_utc(bar.time)
-        session_id = timestamp.date().isoformat()
-        cumulative[session_id] = cumulative.get(session_id, 0.0) + float(bar.volume)
-        rows.append(
-            {
-                "symbol": symbol,
-                "timestamp": timestamp.isoformat(),
-                "open": bar.open,
-                "high": bar.high,
-                "low": bar.low,
-                "close": bar.close,
-                "volume": bar.volume,
-                "sessionCumVolume": cumulative[session_id],
-                "sessionId": session_id,
-                "sessionBucket": timestamp.strftime("%H:%M"),
-            }
-        )
-    return rows
-
-
 def _normalize_fields(
     snapshot: Mapping[str, Any],
     bars: Sequence[HistoricalBar],
@@ -1643,6 +1651,7 @@ def _normalize_fields(
     today = bars[-1].time.date() if bars else datetime.now(timezone.utc).date()
     current_bars = [bar for bar in bars if bar.time.date() == today]
     session_volume = sum(float(bar.volume) for bar in current_bars)
+    reported_volume = numeric("volume")
     high = numeric("high")
     if high is None and current_bars:
         high = max(float(bar.high) for bar in current_bars)
@@ -1652,9 +1661,10 @@ def _normalize_fields(
         "price": price,
         "close": previous_close,
         "change_pct": change_pct,
-        "volume": numeric("volume") or session_volume,
-        "sessionCumVolume": session_volume,
+        "volume": reported_volume or session_volume,
+        "sessionCumVolume": reported_volume or session_volume,
         "high_of_day": high,
+        "float_shares": float_shares_from_snapshot(snapshot),
         "has_news": has_news,
     }
 

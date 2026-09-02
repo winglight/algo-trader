@@ -79,9 +79,13 @@ async def create_preview(
 
 
 @router.get("/screeners/previews/{run_id}")
-async def get_preview(run_id: str, request: Request) -> dict[str, object]:
+async def get_preview(
+    run_id: str,
+    request: Request,
+    wait_seconds: float = Query(default=0, ge=0, le=35),
+) -> dict[str, object]:
     try:
-        return await _service(request).preview(run_id)
+        return await _service(request).preview(run_id, wait_seconds=wait_seconds)
     except Exception as exc:  # noqa: BLE001 - stable domain error envelope
         _raise_domain_error(exc)
 

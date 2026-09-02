@@ -29,6 +29,11 @@ from ati_shared_sdk.common.workflow_runtime import (
 from .broker_runner_client import ScreenersBrokerRunnerClient
 from .classification import normalize_ib_classification
 from .compiler import CompiledScreenerPlan, ScreenerDefinition
+from .enrichment_fields import (
+    build_formula_rows,
+    float_shares_from_fundamental_report,
+    float_shares_from_snapshot,
+)
 from .repository import ScreenersRepository
 
 
@@ -185,6 +190,10 @@ class PreviewBroker(Protocol):
     async def contract_details(
         self, contract: Mapping[str, Any]
     ) -> list[dict[str, Any]]: ...
+
+    async def fundamental_report(
+        self, contract: Mapping[str, Any], *, report_type: str = "ReportSnapshot"
+    ) -> str: ...
 
     async def historical_bars(
         self, contract: Mapping[str, Any], **kwargs: Any
@@ -547,6 +556,10 @@ class PreviewCoordinator:
     ) -> None:
         timeout = self.field_timeout_seconds
         wants_news = any(field.key == "has_news" for field in definition.fields)
+        wants_float = any(field.key == "float_shares" for field in definition.fields) or any(
+            any(key.startswith("floatShares") for key in source.parameters)
+            for source in definition.discoverySources
+        )
         provider_codes: tuple[str, ...] = ()
         errors: dict[str, dict[str, Any]] = {}
         snapshot: Mapping[str, Any] = {}
@@ -639,7 +652,7 @@ class PreviewCoordinator:
                     nonlocal snapshot
                     snapshot = await self.broker_runner.market_snapshot(
                         candidate.contract,
-                        generic_tick_list="233",
+                        generic_tick_list="233,258" if wants_float else "233",
                         snapshot_timeout=timeout,
                     )
                     return snapshot
@@ -649,6 +662,21 @@ class PreviewCoordinator:
                     load_snapshot,
                     lambda value: _normalize_fields(value, (), has_news=None),
                 )
+                if wants_float and candidate.fields.get("float_shares") is None:
+
+                    def normalize_fundamentals(content: str) -> dict[str, Any]:
+                        value = float_shares_from_fundamental_report(content)
+                        if value is None:
+                            raise RuntimeError("screener_float_shares_unavailable")
+                        return {"float_shares": value}
+
+                    await run_stage(
+                        "FUNDAMENTALS",
+                        lambda: self.broker_runner.fundamental_report(
+                            candidate.contract, report_type="ReportSnapshot"
+                        ),
+                        normalize_fundamentals,
+                    )
                 await run_stage(
                     "CONTRACT_DETAILS",
                     lambda: self.broker_runner.contract_details(candidate.contract),
@@ -668,12 +696,20 @@ class PreviewCoordinator:
                         what_to_show="TRADES",
                         use_rth=False,
                     )
-                    candidate.formula_rows = _formula_rows(candidate.symbol, bars)
                     return bars
 
                 def history_fields(bars: Sequence[HistoricalBar]) -> dict[str, Any]:
                     fields = _normalize_fields(snapshot, bars, has_news=None)
-                    staged = {**candidate.fields, **fields}
+                    staged = {
+                        **candidate.fields,
+                        **{key: value for key, value in fields.items() if value is not None},
+                    }
+                    candidate.formula_rows = build_formula_rows(
+                        candidate.symbol,
+                        bars,
+                        current_fields=staged,
+                        evaluation_at=datetime.now(timezone.utc),
+                    )
                     fields.update(
                         _evaluate_custom_fields(
                             definition, candidate.formula_rows, staged
@@ -1015,33 +1051,6 @@ def _exception_code(exc: Exception) -> str:
     return str(getattr(exc, "code", None) or str(exc) or "screeners_request_failed")
 
 
-def _formula_rows(symbol: str, bars: Sequence[HistoricalBar]) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    cumulative: dict[str, float] = {}
-    for bar in sorted(bars, key=lambda item: item.time):
-        timestamp = bar.time
-        if timestamp.tzinfo is None:
-            timestamp = timestamp.replace(tzinfo=timezone.utc)
-        market_timestamp = timestamp.astimezone(_US_MARKET_TIMEZONE)
-        session_id = market_timestamp.date().isoformat()
-        cumulative[session_id] = cumulative.get(session_id, 0.0) + float(bar.volume)
-        rows.append(
-            {
-                "symbol": symbol,
-                "timestamp": timestamp.isoformat(),
-                "open": bar.open,
-                "high": bar.high,
-                "low": bar.low,
-                "close": bar.close,
-                "volume": bar.volume,
-                "sessionCumVolume": cumulative[session_id],
-                "sessionId": session_id,
-                "sessionBucket": market_timestamp.strftime("%H:%M"),
-            }
-        )
-    return rows
-
-
 def _normalize_fields(
     snapshot: Mapping[str, Any],
     bars: Sequence[HistoricalBar],
@@ -1090,6 +1099,7 @@ def _normalize_fields(
     session_volume = (
         sum(float(bar.volume) for bar in current_bars) if bars else None
     )
+    reported_volume = numeric("volume")
     high = numeric("high")
     if high is None and current_bars:
         high = max(float(bar.high) for bar in current_bars)
@@ -1099,9 +1109,10 @@ def _normalize_fields(
         "price": price,
         "close": previous_close,
         "change_pct": change_pct,
-        "volume": numeric("volume") or session_volume,
-        "sessionCumVolume": session_volume,
+        "volume": reported_volume or session_volume,
+        "sessionCumVolume": reported_volume or session_volume,
         "high_of_day": high,
+        "float_shares": float_shares_from_snapshot(snapshot),
     }
     if has_news is not None:
         fields["has_news"] = has_news

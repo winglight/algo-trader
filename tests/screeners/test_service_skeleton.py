@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import ast
 from dataclasses import replace
 from datetime import datetime
@@ -174,6 +175,37 @@ async def test_completed_draft_preview_cancel_is_idempotent() -> None:
         "enrichmentTasksCancelled": 0,
         "alreadyTerminal": True,
     }
+
+
+@pytest.mark.asyncio
+async def test_draft_preview_status_wait_recovers_a_missed_terminal_event() -> None:
+    service = ScreenersService(
+        settings=_settings(),
+        repository=None,
+        redis_client=None,
+        broker_runner_resolver=_resolver("broker-runner", None),
+        strategy_spec_resolver=_resolver("strategy-spec", None),
+    )
+    transient = TransientPreviewRepository()
+    record = await transient.create_preview_run(
+        "draft", revision=1, through_stage="FILTERS"
+    )
+    run_id = str(record["run_id"])
+    service._draft_preview_repositories[run_id] = transient
+
+    async def complete() -> None:
+        await asyncio.sleep(0)
+        await transient.begin_preview_run(run_id)
+        await transient.finish_preview_run(
+            run_id, status="COMPLETED", counts={"stagesCompleted": 1}
+        )
+
+    task = asyncio.create_task(complete())
+    result = await service.preview(run_id, wait_seconds=1)
+    await task
+
+    assert result["status"] == "COMPLETED"
+    assert result["counts"] == {"stagesCompleted": 1}
 
 
 def test_readiness_and_capabilities_are_stable_contracts() -> None:

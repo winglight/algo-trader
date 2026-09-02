@@ -38,6 +38,7 @@ def test_small_cap_hod_preset_is_unified_ib_definition_and_compiles() -> None:
         "priceBelow": "LTE",
         "floatSharesBelow": "LTE",
     }
+    assert "float_shares" in {field.key for field in definition.fields}
     assert {item.fieldKey for item in definition.filters} == {
         "relative_volume",
         "has_news",
