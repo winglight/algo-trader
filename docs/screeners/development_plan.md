@@ -319,13 +319,13 @@ tests/screeners/
 - key/name/description/type/operator/enum/compatibility normalizer/override；
 - unchanged 只更新 `lastCheckedAt`，changed 才生成版本；
 - 空目录/重复 key/关系缺失/数量异常下降拒绝激活；
-- 失败重试、last-known-good、48h stale gate；
+- 失败重试、last-known-good、48h stale 告警与后台静默刷新；Catalog 状态不得阻断已保存 Definition 的 Preview/Start/Runtime；
 - 管理员 `POST /catalog/refresh` + Idempotency-Key + WS 状态；
 - 管理员 override CRUD、不可变 key、tombstone/audit、unverified runtime validation；
 - search index/API；
 - 3-char/limit server validation；
 - kind/compatibility filters；
-- stale/unavailable item validation。
+- stale/unavailable item 仅用于 authoring 诊断；运行时使用 Definition 固化值并由 Broker Adapter 返回真实 validation error。
 
 IB Scan Code 在共享 Catalog 中归一为 `kind=discovery_source + nativeKind=ib_scan_code`；前端不得查询 provider-specific `scan_code` kind。
 

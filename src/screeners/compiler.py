@@ -230,8 +230,8 @@ class ScreenersCompiler:
         definition: ScreenerDefinition | Mapping[str, Any],
         *,
         capability: ScreenerCapabilityProfile,
-        catalog_items: Mapping[tuple[str, str], Mapping[str, Any]],
-        active_catalog_version: str,
+        catalog_items: Mapping[tuple[str, str], Mapping[str, Any]] | None = None,
+        active_catalog_version: str | None = None,
         for_start: bool = False,
     ) -> CompiledScreenerPlan:
         logical = (
@@ -268,50 +268,12 @@ class ScreenersCompiler:
                 "The bound adapter exposes no normalized discovery execution mode",
                 path="discoverySources",
             )
+        # Catalog snapshots are authoring metadata. A saved definition already
+        # contains the normalized scanner keys/operators required at runtime;
+        # the Broker Adapter is the authority for whether IB currently accepts
+        # them. Catalog refreshes must therefore never invalidate execution.
+        del catalog_items, active_catalog_version
         for index, source in enumerate(logical.discoverySources, start=1):
-            source_item = self._require_catalog_item(
-                catalog_items,
-                kind="discovery_source",
-                key=source.catalogKey,
-                selected_version=source.catalogVersion,
-                active_version=active_catalog_version,
-                path=f"discoverySources.{index - 1}",
-            )
-            self._reject_unverified_override(
-                source_item,
-                for_start=for_start,
-                path=f"discoverySources.{index - 1}",
-            )
-            for parameter_key in source.parameters:
-                parameter_item = self._require_catalog_item(
-                    catalog_items,
-                    kind="native_field",
-                    key=parameter_key,
-                    selected_version=source.catalogVersion,
-                    active_version=active_catalog_version,
-                    path=f"discoverySources.{index - 1}.parameters.{parameter_key}",
-                )
-                self._reject_unverified_override(
-                    parameter_item,
-                    for_start=for_start,
-                    path=(f"discoverySources.{index - 1}.parameters.{parameter_key}"),
-                )
-                supported_operators = {
-                    str(value).upper() for value in parameter_item.get("operators", [])
-                }
-                selected_operator = source.parameterOperators.get(parameter_key)
-                if (
-                    selected_operator
-                    and supported_operators
-                    and selected_operator not in supported_operators
-                ):
-                    raise ScreenerCompileError(
-                        "screener_native_filter_operator_not_supported",
-                        "The selected operator does not match the native scanner field",
-                        path=(
-                            f"discoverySources.{index - 1}." f"parameterOperators.{parameter_key}"
-                        ),
-                    )
             tasks.append(
                 ScreenerPhysicalTask(
                     task_type=(
@@ -489,31 +451,6 @@ class ScreenersCompiler:
             )
 
     @staticmethod
-    def _require_catalog_item(
-        catalog_items: Mapping[tuple[str, str], Mapping[str, Any]],
-        *,
-        kind: str,
-        key: str,
-        selected_version: str,
-        active_version: str,
-        path: str,
-    ) -> Mapping[str, Any]:
-        if selected_version != active_version:
-            raise ScreenerCompileError(
-                "screener_catalog_item_stale",
-                "Definition references a non-active Catalog version",
-                path=path,
-            )
-        item = catalog_items.get((kind, key))
-        if item is None:
-            raise ScreenerCompileError(
-                "screener_catalog_item_unavailable",
-                f"Catalog item is unavailable: {kind}:{key}",
-                path=path,
-            )
-        return item
-
-    @staticmethod
     def _task(
         definition: ScreenerDefinition,
         *,
@@ -533,22 +470,6 @@ class ScreenersCompiler:
             semantic_profile={"provider": definition.adapterBinding.provider},
             output_contract=output,
         )
-
-    @staticmethod
-    def _reject_unverified_override(item: Mapping[str, Any], *, for_start: bool, path: str) -> None:
-        compatibility = item.get("compatibility")
-        if (
-            for_start
-            and isinstance(compatibility, Mapping)
-            and compatibility.get("override") is True
-            and compatibility.get("unverified") is not False
-        ):
-            raise ScreenerCompileError(
-                "screener_catalog_override_unverified",
-                "An unverified Catalog override cannot be used to start a Screener",
-                path=path,
-            )
-
 
 __all__ = [
     "CompiledScreenerPlan",

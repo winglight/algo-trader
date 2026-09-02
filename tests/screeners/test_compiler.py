@@ -220,17 +220,16 @@ def test_legacy_stored_definition_keeps_only_the_primary_scan_code() -> None:
     ]
 
 
-def test_compiler_rejects_operator_that_conflicts_with_native_scanner_field() -> None:
+def test_compiler_preserves_saved_operator_when_catalog_metadata_conflicts() -> None:
     definition = _definition()
     definition["discoverySources"][0]["parameterOperators"]["priceAbove"] = "LTE"
-    with pytest.raises(ScreenerCompileError) as error:
-        ScreenersCompiler().compile(
-            definition,
-            capability=_profile(),
-            catalog_items=_catalog(),
-            active_catalog_version=CATALOG_VERSION,
-        )
-    assert error.value.code == "screener_native_filter_operator_not_supported"
+    plan = ScreenersCompiler().compile(
+        definition,
+        capability=_profile(),
+        catalog_items=_catalog(),
+        active_catalog_version=CATALOG_VERSION,
+    )
+    assert plan.tasks[0]["input"]["parameterOperators"]["priceAbove"] == "LTE"
 
 
 def test_definition_schema_rejects_union_or_filter_or() -> None:
@@ -245,16 +244,14 @@ def test_definition_schema_rejects_union_or_filter_or() -> None:
         ScreenerDefinition.model_validate(definition)
 
 
-def test_compiler_rejects_stale_catalog_and_cross_adapter_binding() -> None:
+def test_compiler_ignores_catalog_version_and_rejects_cross_adapter_binding() -> None:
     compiler = ScreenersCompiler()
-    with pytest.raises(ScreenerCompileError) as stale:
-        compiler.compile(
-            _definition(),
-            capability=_profile(),
-            catalog_items=_catalog(),
-            active_catalog_version="ib:catalog:2",
-        )
-    assert stale.value.code == "screener_catalog_item_stale"
+    compiler.compile(
+        _definition(),
+        capability=_profile(),
+        catalog_items={},
+        active_catalog_version="ib:catalog:2",
+    )
 
     definition = _definition()
     definition["adapterBinding"]["adapterId"] = "future_rest"
@@ -287,7 +284,7 @@ def test_compiler_uses_shared_formula_cycle_validation() -> None:
     assert error.value.code == "derived_feature_dependency_cycle"
 
 
-def test_unverified_catalog_override_can_preview_but_cannot_start() -> None:
+def test_unverified_catalog_override_does_not_block_runtime() -> None:
     catalog = _catalog()
     catalog[("native_field", "priceAbove")] = {
         "compatibility": {"override": True, "unverified": True}
@@ -301,16 +298,13 @@ def test_unverified_catalog_override_can_preview_but_cannot_start() -> None:
         active_catalog_version=CATALOG_VERSION,
         for_start=False,
     )
-    with pytest.raises(ScreenerCompileError) as error:
-        compiler.compile(
-            _definition(),
-            capability=_profile(),
-            catalog_items=catalog,
-            active_catalog_version=CATALOG_VERSION,
-            for_start=True,
-        )
-
-    assert error.value.code == "screener_catalog_override_unverified"
+    compiler.compile(
+        _definition(),
+        capability=_profile(),
+        catalog_items=catalog,
+        active_catalog_version=CATALOG_VERSION,
+        for_start=True,
+    )
 
 
 def test_future_rest_adapter_compiles_interval_task_but_v1_start_is_blocked() -> None:

@@ -69,6 +69,12 @@ class MemoryRepository:
     def __init__(self) -> None:
         self.records: dict[str, dict[str, Any]] = {}
         self.previews: dict[str, dict[str, Any]] = {}
+        self.active_catalog_version = CATALOG_VERSION
+        self.catalog_items = {
+            ("discovery_source", "TOP_PERC_GAIN"): {},
+            ("native_field", "priceAbove"): {},
+            ("native_field", "priceBelow"): {},
+        }
 
     async def ping(self) -> bool:
         return True
@@ -121,11 +127,7 @@ class MemoryRepository:
         self, provider: str
     ) -> tuple[str, dict[tuple[str, str], dict[str, object]]]:
         assert provider == "ib"
-        return CATALOG_VERSION, {
-            ("discovery_source", "TOP_PERC_GAIN"): {},
-            ("native_field", "priceAbove"): {},
-            ("native_field", "priceBelow"): {},
-        }
+        return self.active_catalog_version, copy.deepcopy(self.catalog_items)
 
     async def save_compiled_plan(
         self,
@@ -265,6 +267,40 @@ def test_definition_revision_compile_and_immutable_binding_routes() -> None:
     assert immutable.status_code == 409
     assert immutable.json()["detail"]["code"] == "screener_adapter_binding_immutable"
     assert broker.closed is True
+
+
+def test_compile_uses_saved_definition_without_loading_catalog_metadata() -> None:
+    class UnavailableCatalogRepository(MemoryRepository):
+        async def active_catalog_items(
+            self, provider: str
+        ) -> tuple[str, dict[tuple[str, str], dict[str, object]]]:
+            raise RuntimeError(f"{provider}_catalog_unavailable")
+
+    repository = UnavailableCatalogRepository()
+    broker = FakeBroker()
+    definition = _definition()
+    definition["discoverySources"][0]["catalogVersion"] = "ib:catalog:retired"
+    definition["discoverySources"][0]["parameterOperators"] = {
+        "priceAbove": "GTE",
+        "priceBelow": "LTE",
+    }
+
+    with TestClient(_app(repository, broker)) as client:
+        created = client.post(
+            "/screeners/definitions",
+            json=definition,
+            headers={"X-Actor-ID": "platform-admin"},
+        )
+        compiled = client.post(
+            f"/screeners/definitions/{definition['id']}/compile"
+        )
+
+    assert created.status_code == 201
+    assert compiled.status_code == 200
+    assert compiled.json()["tasks"][0]["input"]["parameterOperators"] == {
+        "priceAbove": "GTE",
+        "priceBelow": "LTE",
+    }
 
 
 def test_update_normalizes_legacy_multi_scan_revision() -> None:

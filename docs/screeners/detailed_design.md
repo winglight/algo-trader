@@ -323,7 +323,7 @@ screener_catalog_unavailable
 screener_feature_registry_incompatible
 ```
 
-Catalog 已有旧快照但刷新失败时服务仍可 ready，不过 `catalog.status=stale`；运行 Definition 引用了已从当前 adapter 消失的 item 时编译失败。
+Catalog 已有旧快照但刷新失败时服务仍可 ready，并报告 `catalog.status=stale`。Catalog 是新建/编辑时的 authoring metadata；已保存 Definition 的 Preview、Start 和 Runtime 使用其中固化的 normalized key/operator，不因 Catalog 版本变化、缺项或同步失败而编译失败。当前 Broker 是否接受这些参数，以 Adapter 的真实调用结果为准。
 
 ### 4.3 服务注册元数据
 
@@ -756,7 +756,7 @@ Catalog Override 可以补充缺失 name/description/keywords，但不能更改 
 
 ```text
 service start
-  -> no successful IB catalog: block definition run and refresh immediately
+  -> no successful IB catalog: block catalog-dependent authoring and refresh immediately; saved definitions continue to run
   -> successful catalog older than 24h: serve old version and refresh in background
   -> otherwise use local active version and wait for next daily schedule
 ```
@@ -793,7 +793,7 @@ IB 原始描述为空时，item 仍保留 exact native key；name 先使用可�
 
 安全与可用性约束：XML 最大字节数、禁止 DTD/外部实体、解析超时；空目录、重复 key、必需关系缺失或 item 数较上一版本异常下降超过配置阈值时拒绝激活。原始 XML 压缩保存为受限版本证据，不写普通日志、不经前端返回。
 
-自动同步失败按短退避最多重试 3 次；仍失败则保留上一成功版本、写 `catalog_sync_run` 完整错误 Trace，并发布 `screeners.catalog.refresh_failed`。自 `lastSuccessAt` 起超过 48 小时标记 `STALE`，仍可编辑已有 Definition，但新建/修改和启动运行由 Preflight 阻断。没有任何成功版本时 Catalog API 返回 `503 catalog_unavailable`。
+自动同步失败按短退避最多重试 3 次；仍失败则保留上一成功版本、写 `catalog_sync_run` 完整错误 Trace，并发布 `screeners.catalog.refresh_failed`。自 `lastSuccessAt` 起超过 48 小时标记 `STALE`，后台继续静默刷新并在 Admin UI 告警，但不得阻断已保存 Definition 的 Preview、Start 或 Runtime。没有任何成功版本时 Catalog API 返回 `503 catalog_unavailable`，只影响依赖 Catalog 的新建/编辑，不影响已有 Definition。
 
 同步状态字段至少包括 `lastCheckedAt`、`lastChangedAt`、`lastSuccessAt`、`nextScheduledAt`、`activeVersion`、`sourceSha256`、`itemCountsByKind`、`stale`、`lastErrorCode`。服务内部 status API 和 Admin UI 展示这些字段，但不包含原始 XML。
 
@@ -826,7 +826,7 @@ override 必须指定 `kind/key/name/description`、适用 instrument/location�
 - `key/name/keywords` 大小写不敏感 contains/prefix 综合排序；
 - 默认最多 30 个，API 最大 50；
 - 列表显示 name + key；Hint/FieldHelp 显示 description、source、updatedAt、兼容范围；
-- 已选失效 item 仍显示，但带 `Unavailable in active catalog`，保存/运行被阻断。
+- 已选失效 item 仍显示，并带 `Unavailable in active catalog` 供编辑者诊断；已保存 Definition 的运行不被阻断，Broker Adapter 返回的真实 validation error 才会使本次 Preview/Start 失败。
 
 ```http
 GET /screeners/catalog/items?kind=discovery_source&q=perc&instrument=STK&location=STK.US.MAJOR&limit=30
@@ -1116,7 +1116,7 @@ actions:
     paperOnly: true
 ```
 
-保存 preset 时绑定 `catalogVersion`、`capabilityProfileId`、`featureRegistryVersion`、`definitionSchemaVersion`。运行前重新解析兼容性；不能仅靠旧 key 假定仍受支持。该 Preset 只属于 IB，不提供 Alpaca 转换或 suggested replacement；V2 必须提供自己的 Alpaca-native preset。
+保存 preset 时记录 `catalogVersion`、`capabilityProfileId`、`featureRegistryVersion`、`definitionSchemaVersion` 作为 authoring provenance。运行时直接提交 Definition 固化的 normalized key/operator，由 Broker Adapter 验证当前支持情况；Catalog 变化只触发后台刷新和编辑界面诊断，不作为运行门禁。该 Preset 只属于 IB，不提供 Alpaca 转换或 suggested replacement；V2 必须提供自己的 Alpaca-native preset。
 
 ## 9. 数据模型
 
