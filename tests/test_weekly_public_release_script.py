@@ -73,6 +73,21 @@ def test_public_backend_image_embeds_the_release_version() -> None:
     assert "APP_VERSION=${APP_VERSION}" in dockerfile_source
 
 
+def test_public_release_builds_and_validates_audit_and_screeners() -> None:
+    release_source = SCRIPT.read_text(encoding="utf-8")
+    build_source = BUILD_SCRIPT.read_text(encoding="utf-8")
+    audit_dockerfile = (ROOT / "docker/Dockerfile.audit-service").read_text(
+        encoding="utf-8"
+    )
+
+    assert '"audit-service|docker/Dockerfile.audit-service"' in build_source
+    assert '"screeners-service|docker/Dockerfile.screeners"' in build_source
+    assert "  audit-service\n" in release_source
+    assert "  screeners-service\n" in release_source
+    assert "COPY docker/start_managed_service.sh" in audit_dockerfile
+    assert "ARG BASE_IMAGE=" in audit_dockerfile
+
+
 def test_broker_runner_image_exposes_app_as_an_import_root() -> None:
     dockerfile = (ROOT / "docker/Dockerfile.broker_runner").read_text(encoding="utf-8")
 

@@ -203,6 +203,7 @@ APPLICATION_SERVICES=(
   simulation-service
   strategy-spec-service
   strategy-service
+  audit-service
   screeners-service
   service-watchdog
   frontend
@@ -217,6 +218,7 @@ declare -A SERVICE_CONTAINERS=(
   [simulation-service]=algo-trader-sim
   [strategy-spec-service]=algo-trader-strategy-spec
   [strategy-service]=algo-trader-strategy
+  [audit-service]=algo-trader-audit
   [screeners-service]=algo-trader-screeners
   [service-watchdog]=algo-trader-service-watchdog
   [frontend]=algo-trader-frontend
@@ -231,6 +233,7 @@ declare -A SERVICE_PACKAGES=(
   [simulation-service]=sim-service
   [strategy-spec-service]=strategy-spec-service
   [strategy-service]=strategy-service
+  [audit-service]=audit-service
   [screeners-service]=screeners-service
   [service-watchdog]=backend
   [frontend]=frontend
@@ -245,6 +248,7 @@ declare -A SERVICE_PORTS=(
   [simulation-service]=8111
   [strategy-spec-service]=8114
   [strategy-service]=8104
+  [audit-service]=8109
   [screeners-service]=8116
   [service-watchdog]=8110
 )

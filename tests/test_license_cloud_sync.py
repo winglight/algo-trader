@@ -302,6 +302,7 @@ def test_local_license_syncs_environment_and_runtime_lease_from_cloud(
     assert state["runtime_lease"]["cloud_lease_id"] == "lease_cloud"
     assert "api" in state["allowed_services"]
     assert "agents" in state["allowed_services"]
+    assert "screeners" in state["allowed_services"]
     assert state["cloud_authorization"]["gateway_url"] == "https://ati-gateway.broyustudio.com"
     assert state["cloud_authorization"]["session_token"] is None
     assert state["cloud_authorization"]["session_token_present"] is True
@@ -954,6 +955,7 @@ def test_cloud_sync_recovery_delegates_local_runtime_restart_to_watchdog(monkeyp
                     "account",
                     "orders",
                     "risk",
+                    "screeners",
                     "simulation",
                     "audit",
                     "strategy_spec",
@@ -977,6 +979,7 @@ def test_cloud_sync_recovery_delegates_local_runtime_restart_to_watchdog(monkeyp
         "account",
         "orders",
         "risk",
+        "screeners",
         "audit",
         "simulation",
         "strategy-spec",
@@ -994,6 +997,7 @@ def test_cloud_sync_recovery_delegates_local_runtime_restart_to_watchdog(monkeyp
         "account",
         "orders",
         "risk",
+        "screeners",
         "audit",
         "simulation",
         "strategy-spec",
