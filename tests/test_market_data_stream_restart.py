@@ -1245,7 +1245,7 @@ async def test_stream_watchdog_restarts_bar_stream_after_interval_grace() -> Non
 
 
 @pytest.mark.asyncio
-async def test_stream_watchdog_forces_bar_restart_during_persistent_stale_cooldown() -> None:
+async def test_stream_watchdog_respects_bar_restart_backoff_during_persistent_stale_cooldown() -> None:
     service = MarketDataService(
         MarketDataServiceSettings(
             stream_watchdog_stale_restart_after_seconds=600.0,
@@ -1277,15 +1277,17 @@ async def test_stream_watchdog_forces_bar_restart_during_persistent_stale_cooldo
     service._stream_stale_escalation_marks["MNQ|bar_1h"] = {
         "bars": datetime.now(timezone.utc) - timedelta(minutes=5)
     }
+    service._stream_restart_marks["MNQ|bar_1h"] = {
+        "bars": datetime.now(timezone.utc)
+    }
+    service._stream_resubscribe_attempts["MNQ|bar_1h"] = {"bars": 4}
     service._live_market_data_paused = Mock(return_value=(False, None))
     restart_stream = AsyncMock()
     service._restart_stream = restart_stream
 
     await service._check_stream_activity(timeout_seconds=30.0)
 
-    restart_stream.assert_awaited_once()
-    assert restart_stream.await_args.args[1] == "bars"
-    assert restart_stream.await_args.kwargs["force"] is True
+    restart_stream.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1771,6 +1773,45 @@ async def test_force_restart_escalates_to_ib_after_recent_service_restart(
     handle_ib_health_alert.assert_awaited_once()
     stop.assert_not_awaited()
     await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_external_bar_restart_falls_back_to_stream_when_ib_has_reconnected(
+    monkeypatch,
+) -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(stream_watchdog_restart_threshold=1)
+    )
+    service._ib_client = SimpleNamespace(
+        connection_state_snapshot=lambda: {"connected": True}
+    )
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="CME",
+        enable_bars=True,
+        enable_dom=False,
+        enable_ticker=False,
+        bar_timeframe="bar_5m",
+    )
+    handle = SimpleNamespace(config=config)
+    monkeypatch.setattr(service, "_request_service_restart", AsyncMock(return_value=False))
+    monkeypatch.setattr(
+        service,
+        "_has_recent_service_restart_attempt",
+        AsyncMock(return_value=True),
+    )
+    health_alert = AsyncMock()
+    monkeypatch.setattr(service, "_handle_ib_health_alert", health_alert)
+
+    escalated = await service._record_external_stream_restart_attempts(
+        handle,
+        ["bars"],
+        reason="subscription_force_restart",
+    )
+
+    assert escalated is False
+    health_alert.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -3476,6 +3517,45 @@ async def test_restart_stream_escalates_to_ib_restart_after_recent_service_resta
     handle_ib_health_alert.assert_awaited_once()
     stop_dom.assert_not_awaited()
     start_dom.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_restart_stream_rebuilds_bar_when_ib_has_reconnected_after_service_restart(
+    monkeypatch,
+) -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(stream_watchdog_restart_threshold=1)
+    )
+    service._ib_client = SimpleNamespace(
+        connection_state_snapshot=lambda: {"connected": True}
+    )
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="CME",
+        enable_bars=True,
+        enable_dom=False,
+        enable_ticker=False,
+        bar_timeframe="bar_5m",
+    )
+    stop_bars = AsyncMock(return_value=True)
+    handle = SimpleNamespace(config=config, stop_bar_stream=stop_bars)
+    ensure_bootstrap = Mock()
+    monkeypatch.setattr(service, "_ensure_bootstrap_task", ensure_bootstrap)
+    monkeypatch.setattr(service, "_request_service_restart", AsyncMock(return_value=False))
+    monkeypatch.setattr(
+        service,
+        "_has_recent_service_restart_attempt",
+        AsyncMock(return_value=True),
+    )
+    health_alert = AsyncMock()
+    monkeypatch.setattr(service, "_handle_ib_health_alert", health_alert)
+
+    await service._restart_stream(handle, "bars")
+
+    health_alert.assert_awaited_once()
+    stop_bars.assert_awaited_once()
+    ensure_bootstrap.assert_called_once_with(handle, reason="stream_restart")
 
 
 @pytest.mark.asyncio

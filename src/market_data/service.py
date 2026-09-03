@@ -8631,6 +8631,15 @@ class MarketDataService:
                     )
                     if escalated:
                         continue
+                    # A missed bar warrants a forceful restart, but the
+                    # one-second watchdog must still honor per-stream backoff.
+                    # Otherwise it increments attempts every second while the
+                    # service-level recovery is in its long cooldown.
+                    if stream == "bars" and self._stream_restart_is_deferred(
+                        handle,
+                        stream,
+                    ):
+                        continue
                     force_restart = (
                         stream == "bars"
                         and staleness_seconds is not None
@@ -8929,7 +8938,12 @@ class MarketDataService:
                         f"(subscription_id={subscription_id}, stream={stream}, attempts={attempt_number})"
                     )
                 )
-                return True
+                # The earlier service restart may have happened while the
+                # Broker Runner was disconnected. Once that dependency is
+                # connected again, allow this individual stream to be rebuilt
+                # instead of remaining trapped behind the long service-level
+                # restart cooldown.
+                return not await self._watchdog_can_restart_streams()
         return False
 
     async def _probe_ib_health(self) -> None:
@@ -10009,7 +10023,11 @@ class MarketDataService:
                             f"(subscription_id={subscription_id}, stream={stream}, attempts={attempt_number})"
                         )
                     )
-                    return
+                    # If IB/Broker Runner has recovered, fall through and
+                    # rebuild the stale stream locally. The service restart
+                    # cooldown must not keep a healthy dependency idle.
+                    if not await self._watchdog_can_restart_streams():
+                        return
             else:
                 competing_session = self._competing_live_session_snapshot()
                 if competing_session is not None:
@@ -10057,7 +10075,11 @@ class MarketDataService:
                             f"(subscription_id={subscription_id}, stream={stream}, attempts={attempt_number})"
                         )
                     )
-                    return
+                    # If IB/Broker Runner has recovered, fall through and
+                    # rebuild the stale stream locally. The service restart
+                    # cooldown must not keep a healthy dependency idle.
+                    if not await self._watchdog_can_restart_streams():
+                        return
         try:
             if stream == "bars":
                 stopped = await handle.stop_bar_stream()
