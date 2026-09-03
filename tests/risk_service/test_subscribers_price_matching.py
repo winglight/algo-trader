@@ -2,15 +2,107 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import asyncio
 import logging
+from typing import Sequence
 
 import pytest
 
+import src.risk_service.subscribers as subscribers_module
 from src.risk_service.config import RiskServiceSettings
 from src.risk_service.application import _resolve_market_data_redis_channel
 from src.risk_service.service import RiskService
 from src.risk_service.state import PositionState, PriceState, RiskStateStore
 from src.risk_service.subscribers import RiskDataMonitor, _price_matches_position
 from src.risk.models import PositionLimit, RiskRule
+
+
+@pytest.mark.asyncio
+async def test_fill_event_hydrates_and_evaluates_position_immediately() -> None:
+    settings = RiskServiceSettings()
+    store = RiskStateStore(position_epsilon=1e-6)
+    service = RiskService(settings, state_store=store)
+    monitor = RiskDataMonitor(settings, service, pubsub=None, state_store=store)  # type: ignore[arg-type]
+    position = PositionState(symbol="MNQ", quantity=1.0, avg_cost=29185.0)
+    refresh_reasons: list[str] = []
+    evaluated: list[tuple[PositionState, ...]] = []
+
+    async def _refresh(*, reason: str) -> tuple[PositionState, ...]:
+        refresh_reasons.append(reason)
+        return (position,)
+
+    async def _evaluate(positions: Sequence[PositionState]) -> None:
+        evaluated.append(tuple(positions))
+
+    async def _publish() -> None:
+        return None
+
+    service.refresh_positions_from_account = _refresh  # type: ignore[method-assign]
+    service.publish_exit_summary_snapshot = _publish  # type: ignore[method-assign]
+    monitor._evaluate_positions = _evaluate  # type: ignore[method-assign]
+
+    await monitor._recover_positions_after_fill(
+        {
+            "symbol": "MNQ",
+            "fill_delta": 1,
+            "reduce_only": False,
+            "position_effect": "OPEN",
+        }
+    )
+
+    assert refresh_reasons == ["orders_fill"]
+    assert evaluated == [(position,)]
+
+
+@pytest.mark.asyncio
+async def test_fill_event_alerts_when_entry_position_never_converges(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(subscribers_module, "_FILL_POSITION_REFRESH_DELAY_SECONDS", 0.0)
+    settings = RiskServiceSettings()
+    store = RiskStateStore(position_epsilon=1e-6)
+    service = RiskService(settings, state_store=store)
+    monitor = RiskDataMonitor(settings, service, pubsub=None, state_store=store)  # type: ignore[arg-type]
+    alerts: list[tuple[str, str, int]] = []
+
+    async def _refresh(*, reason: str) -> tuple[PositionState, ...]:
+        return tuple()
+
+    async def _alert(*, symbol: str, reason: str, attempts: int) -> None:
+        alerts.append((symbol, reason, attempts))
+
+    service.refresh_positions_from_account = _refresh  # type: ignore[method-assign]
+    service.publish_position_sync_alert = _alert  # type: ignore[method-assign]
+
+    await monitor._recover_positions_after_fill(
+        {
+            "symbol": "MNQ",
+            "fill_delta": 1,
+            "reduce_only": False,
+            "position_effect": "OPEN",
+        }
+    )
+
+    assert alerts == [("MNQ", "position_missing_after_entry_fill", 3)]
+
+
+@pytest.mark.asyncio
+async def test_subscription_supervisor_restarts_completed_consumer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(subscribers_module, "_SUBSCRIPTION_RESTART_DELAY_SECONDS", 0.0)
+    settings = RiskServiceSettings()
+    store = RiskStateStore(position_epsilon=1e-6)
+    service = RiskService(settings, state_store=store)
+    monitor = RiskDataMonitor(settings, service, pubsub=None, state_store=store)  # type: ignore[arg-type]
+    calls: list[str] = []
+
+    async def _consumer(channel: str) -> None:
+        calls.append(channel)
+        if len(calls) == 2:
+            monitor._shutdown.set()
+
+    await monitor._supervise_subscription("position", _consumer, "account.positions")
+
+    assert calls == ["account.positions", "account.positions"]
 
 
 def test_price_matches_position_by_contract_id():

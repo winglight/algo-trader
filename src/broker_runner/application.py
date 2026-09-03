@@ -77,6 +77,16 @@ from src.server.middleware import RequestIdMiddleware
 LOGGER = logging.getLogger(__name__)
 
 
+def _contains_authoritative_equity(summary: list[Any]) -> bool:
+    """Return whether an account callback can form a valid fund snapshot."""
+
+    return any(
+        str(getattr(item, "tag", "") or "").strip().lower()
+        in {"netliquidation", "equity"}
+        for item in summary
+    )
+
+
 async def _start_adapter_with_recovery(
     adapter: Any,
     *,
@@ -404,19 +414,6 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         return normalized
 
     async def _handle_account_summary(summary: list[Any]) -> None:
-        if broker_account_profile_service is not None:
-            try:
-                await broker_account_profile_service.record_active_account_summary(
-                    str(getattr(app.state, "active_profile_id", "")), summary
-                )
-            except Exception as exc:  # noqa: BLE001 - publishing remains compatible
-                LOGGER.warning(
-                    "Failed to persist active broker account fund snapshot",
-                    extra={
-                        "event": "broker.account.snapshot_persist_failed",
-                        "broker.error_code": getattr(exc, "code", "broker_account_snapshot_failed"),
-                    },
-                )
         accounts = {
             str(item.account or "").strip()
             for item in summary
@@ -429,6 +426,9 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             if accounts == {"okx-demo"}
             else None
         )
+        # Account-value callbacks arrive one field at a time.  Forward them to
+        # trading consumers before doing auxiliary database work; a slow or
+        # unavailable profile database must never delay position/risk state.
         await _publish(
             "account_summaries",
             {
@@ -438,6 +438,25 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 **({"executionTargetId": target} if target else {}),
             },
         )
+
+        # A single-field callback cannot be normalised into a fund snapshot
+        # unless it carries the authoritative equity value.  Previously every
+        # IB account field attempted a write, producing hundreds of guaranteed
+        # broker_account_snapshot_invalid failures per refresh and starving
+        # latency-sensitive position callbacks.
+        if broker_account_profile_service is not None and _contains_authoritative_equity(summary):
+            try:
+                await broker_account_profile_service.record_active_account_summary(
+                    str(getattr(app.state, "active_profile_id", "")), summary
+                )
+            except Exception as exc:  # noqa: BLE001 - publishing remains compatible
+                LOGGER.warning(
+                    "Failed to persist active broker account fund snapshot",
+                    extra={
+                        "event": "broker.account.snapshot_persist_failed",
+                        "broker.error_code": getattr(exc, "code", "broker_account_snapshot_failed"),
+                    },
+                )
 
     async def _handle_reconciliation(
         snapshot: Mapping[str, Any], generation: int

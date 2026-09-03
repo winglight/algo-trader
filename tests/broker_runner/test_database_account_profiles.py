@@ -6,6 +6,7 @@ from decimal import Decimal
 
 import pytest
 
+from ati_shared_sdk.common.broker.dto import AccountSummaryItem
 from src.broker_runner.account_models import (
     AdapterType,
     EquitySource,
@@ -20,6 +21,7 @@ from src.broker_runner.account_service import (
     BrokerAccountProfileService,
 )
 from src.broker_runner.database_registry import DatabaseProfileAdapterFactory
+from src.broker_runner.application import _contains_authoritative_equity
 from src.broker_runner.catalog_manifest import reviewed_adapter_types
 from src.broker_runner.profile_models import AdapterProfileError
 from src.broker_runner.settings import BrokerRunnerSettings
@@ -42,6 +44,15 @@ def _snapshot(
         source_revision=revision,
         net_cash_flow=Decimal(cash_flow) if cash_flow is not None else None,
         quality=SnapshotQuality.GOOD,
+    )
+
+
+def test_live_account_callback_only_persists_authoritative_equity() -> None:
+    assert _contains_authoritative_equity(
+        [AccountSummaryItem(account="DU1", tag="NetLiquidation", value="100000", currency="USD")]
+    )
+    assert not _contains_authoritative_equity(
+        [AccountSummaryItem(account="DU1", tag="BuyingPower", value="400000", currency="USD")]
     )
 
 
