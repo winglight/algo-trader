@@ -463,6 +463,9 @@ class StrategySpecService:
                         force=True,
                     )
                     await self._ensure_runtime_task(deployment_id)
+                    await self._wake_deployment_runtime_for_pending_cached_bars(
+                        deployment
+                    )
                     continue
                 # Target sync is also the command that asks Market Data to
                 # query a missing history range and populate Redis.  A live
@@ -478,12 +481,16 @@ class StrategySpecService:
                     )
                 ):
                     await self._ensure_runtime_task(deployment_id)
+                    await self._wake_deployment_runtime_for_pending_cached_bars(
+                        deployment
+                    )
                     continue
                 await self._ensure_market_data_subscriptions(
                     deployment,
                     collect_history_snapshot=False,
                 )
                 await self._ensure_runtime_task(deployment_id)
+                await self._wake_deployment_runtime_for_pending_cached_bars(deployment)
             except asyncio.CancelledError:
                 raise
             except Exception:
