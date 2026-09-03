@@ -546,6 +546,10 @@ async def test_subscription_recovery_has_a_finite_retry_budget() -> None:
 
     assert await service.recover_market_data_subscriptions(reason="test") is False
     assert helper.ensure_calls == 5
+    events = await service.list_recent_events()
+    assert len(events) == 1
+    assert events[0].rule_id == "system:market-data-subscription"
+    assert events[0].level.value == "critical"
 
 
 @pytest.mark.asyncio

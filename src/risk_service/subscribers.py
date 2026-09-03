@@ -6,7 +6,7 @@ import asyncio
 from datetime import datetime, timezone
 import logging
 import math
-from typing import Iterable, Mapping, Sequence
+from typing import Awaitable, Callable, Iterable, Mapping, Sequence
 
 from ati_shared_sdk.common.market_hours import is_market_open, next_market_open
 from ati_shared_sdk.redis_client.pubsub import PubSubChannel
@@ -19,6 +19,10 @@ from .state import PositionState, PriceState, RiskStateStore, compute_unrealized
 __all__ = ["RiskDataMonitor"]
 
 LOGGER = logging.getLogger(__name__)
+
+_SUBSCRIPTION_RESTART_DELAY_SECONDS = 1.0
+_FILL_POSITION_REFRESH_ATTEMPTS = 3
+_FILL_POSITION_REFRESH_DELAY_SECONDS = 0.5
 
 
 class RiskDataMonitor:
@@ -79,29 +83,70 @@ class RiskDataMonitor:
         if latest_price_channel:
             self._tasks.append(
                 asyncio.create_task(
-                    self._consume_prices(latest_price_channel), name="risk-price-subscriber"
+                    self._supervise_subscription(
+                        "price", self._consume_prices, latest_price_channel
+                    ),
+                    name="risk-price-subscriber",
                 )
             )
         if bar_channel:
             self._tasks.append(
                 asyncio.create_task(
-                    self._consume_bars(bar_channel), name="risk-bar-subscriber"
+                    self._supervise_subscription(
+                        "bar", self._consume_bars, bar_channel
+                    ),
+                    name="risk-bar-subscriber",
                 )
             )
         if positions_channel:
             self._tasks.append(
                 asyncio.create_task(
-                    self._consume_positions(positions_channel),
+                    self._supervise_subscription(
+                        "position", self._consume_positions, positions_channel
+                    ),
                     name="risk-positions-subscriber",
                 )
             )
         if orders_fill_channel:
             self._tasks.append(
                 asyncio.create_task(
-                    self._consume_order_fills(orders_fill_channel),
+                    self._supervise_subscription(
+                        "order-fill", self._consume_order_fills, orders_fill_channel
+                    ),
                     name="risk-order-fills-subscriber",
                 )
             )
+
+    async def _supervise_subscription(
+        self,
+        name: str,
+        consumer: Callable[[str], Awaitable[None]],
+        channel: str,
+    ) -> None:
+        """Restart a Redis consumer whenever its iterator exits or raises."""
+
+        while not self._shutdown.is_set():
+            try:
+                await consumer(channel)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # pragma: no cover - consumers are defensive
+                LOGGER.exception(
+                    "Risk %s subscription supervisor caught an unexpected failure",
+                    name,
+                )
+            if self._shutdown.is_set():
+                return
+            LOGGER.warning(
+                "Risk %s subscription stopped; reconnecting",
+                name,
+                extra={
+                    "event": "risk.subscription.reconnecting",
+                    "subscription": name,
+                    "channel": channel,
+                },
+            )
+            await asyncio.sleep(_SUBSCRIPTION_RESTART_DELAY_SECONDS)
 
     async def stop(self) -> None:
         if not self._tasks:
@@ -248,10 +293,54 @@ class RiskDataMonitor:
                     continue
                 if recorded:
                     await self._service.publish_exit_summary_snapshot()
+                await self._recover_positions_after_fill(payload)
         except asyncio.CancelledError:
             raise
         except Exception:  # pragma: no cover - unexpected runtime failure
             LOGGER.exception("Order fill subscription task failed for channel %s", channel)
+
+    async def _recover_positions_after_fill(self, payload: Mapping[str, object]) -> None:
+        fill_delta = _coerce_float(payload.get("fill_delta"))
+        if fill_delta is None or fill_delta <= 0:
+            fill_delta = _coerce_float(payload.get("last_fill_quantity"))
+        if fill_delta is None or fill_delta <= 0:
+            return
+
+        symbol = str(payload.get("symbol") or "").strip().upper()
+        effect = str(payload.get("position_effect") or "").strip().upper()
+        reduce_only = _coerce_bool(payload.get("reduce_only"))
+        expects_open_position = (
+            effect in {"OPEN", "REVERSE"}
+            if effect
+            else reduce_only is False
+        )
+        last_result: tuple[PositionState, ...] | None = None
+        for attempt in range(1, _FILL_POSITION_REFRESH_ATTEMPTS + 1):
+            last_result = await self._service.refresh_positions_from_account(
+                reason="orders_fill",
+            )
+            if last_result is not None:
+                matching = [
+                    position
+                    for position in last_result
+                    if not symbol or position.symbol.strip().upper() == symbol
+                ]
+                if matching or not expects_open_position:
+                    await self._evaluate_positions(last_result)
+                    await self._service.publish_exit_summary_snapshot()
+                    return
+            if attempt < _FILL_POSITION_REFRESH_ATTEMPTS:
+                await asyncio.sleep(_FILL_POSITION_REFRESH_DELAY_SECONDS * attempt)
+
+        await self._service.publish_position_sync_alert(
+            symbol=symbol or "UNKNOWN",
+            reason=(
+                "position_missing_after_entry_fill"
+                if last_result is not None and expects_open_position
+                else "account_position_refresh_failed_after_fill"
+            ),
+            attempts=_FILL_POSITION_REFRESH_ATTEMPTS,
+        )
 
     async def _evaluate_price(self, price: PriceState) -> None:
         if self._service.is_symbol_disabled(price.symbol):
@@ -768,6 +857,28 @@ def _normalize_interval_token(value: object) -> str | None:
     if token == "1mo":
         return "1mo"
     return token
+
+
+def _coerce_float(value: object) -> float | None:
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _coerce_bool(value: object) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        token = value.strip().lower()
+        if token in {"1", "true", "yes", "on"}:
+            return True
+        if token in {"0", "false", "no", "off"}:
+            return False
+    return None
 
 
 def _price_matches_position(price: PriceState, position: PositionState) -> bool:

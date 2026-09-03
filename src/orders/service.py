@@ -10688,6 +10688,13 @@ class OrderExecutionService:
             "id": record.id,
             "adapter_order_id": record.adapter_order_id,
             "symbol": record.symbol,
+            "side": record.side.value if record.side is not None else record.action,
+            "reduce_only": bool(record.reduce_only),
+            "position_effect": (
+                record.position_effect.value
+                if record.position_effect is not None
+                else "CLOSE" if record.reduce_only else "OPEN"
+            ),
             "fill_delta": fill_delta,
             "filled_quantity": record.filled_quantity,
             "avg_fill_price": record.avg_fill_price,

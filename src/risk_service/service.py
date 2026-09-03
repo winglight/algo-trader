@@ -5245,6 +5245,40 @@ class RiskService:
             reason,
             _MAX_MARKET_DATA_RECOVERY_ATTEMPTS,
         )
+        targets = self._collect_rule_subscription_targets()
+        position_targets = await self._collect_position_latest_price_subscription_targets()
+        for key, owners in position_targets.items():
+            targets.setdefault(key, set()).update(owners)
+        events = []
+        for (symbol, timeframe), owners in sorted(
+            targets.items(), key=lambda item: (item[0][0], item[0][1] or "")
+        ):
+            market_open, _next_open = self._market_data_subscription_open(symbol)
+            if not market_open:
+                continue
+            events.append(
+                RiskEvent(
+                    rule_id="system:market-data-subscription",
+                    symbol=symbol,
+                    message="Risk protection has no healthy market-data subscription",
+                    level=RiskEventLevel.CRITICAL,
+                    created_at=datetime.now(timezone.utc),
+                    metrics={
+                        "reason": reason,
+                        "timeframe": timeframe or "latest_price",
+                        "attempts": _MAX_MARKET_DATA_RECOVERY_ATTEMPTS,
+                        "owners": ",".join(sorted(owners)),
+                    },
+                    actions=(
+                        RiskAction(
+                            action=RiskActionType.ALERT,
+                            symbol=symbol,
+                            description="risk_market_data_subscription_unavailable",
+                        ),
+                    ),
+                )
+            )
+        await self._handle_events(events)
         return False
 
     def request_market_data_refresh(self) -> None:
@@ -8150,6 +8184,80 @@ class RiskService:
                 reason=f"{reason}:snapshot_still_stale",
             )
             return refreshed
+
+    async def refresh_positions_from_account(
+        self,
+        *,
+        reason: str,
+    ) -> tuple[PositionState, ...] | None:
+        """Hydrate positions directly after a fill, independent of Redis pushes."""
+
+        store = self._state_store
+        client = self._account_client
+        if store is None or client is None:
+            LOGGER.error(
+                "Cannot refresh positions from account service | reason=%s",
+                reason,
+                extra={
+                    "event": "risk.positions.refresh_failed",
+                    "reason": reason,
+                    "state_store_available": store is not None,
+                    "account_client_available": client is not None,
+                },
+            )
+            return None
+        try:
+            snapshot = await client.fetch_positions(refresh=True)
+            if isinstance(snapshot, Mapping):
+                payload: Mapping[str, object] = snapshot
+            elif hasattr(snapshot, "model_dump"):
+                payload = snapshot.model_dump(mode="python")
+            else:
+                payload = dict(snapshot)  # type: ignore[arg-type]
+            await store.update_account_prices(payload)
+            positions = await store.update_positions(payload)
+            self.request_market_data_refresh_for_positions(positions)
+            return positions
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            LOGGER.warning(
+                "Failed to refresh positions from account service | reason=%s",
+                reason,
+                exc_info=True,
+                extra={
+                    "event": "risk.positions.refresh_failed",
+                    "reason": reason,
+                    "error": str(exc),
+                },
+            )
+            return None
+
+    async def publish_position_sync_alert(
+        self,
+        *,
+        symbol: str,
+        reason: str,
+        attempts: int,
+    ) -> None:
+        """Publish a user-visible critical alert when fill state cannot converge."""
+
+        event = RiskEvent(
+            rule_id="system:position-sync",
+            symbol=self._normalize_symbol(symbol) or "UNKNOWN",
+            message="Broker fill was received but the protected position state did not refresh",
+            level=RiskEventLevel.CRITICAL,
+            created_at=datetime.now(timezone.utc),
+            metrics={"reason": reason, "attempts": attempts},
+            actions=(
+                RiskAction(
+                    action=RiskActionType.ALERT,
+                    symbol=self._normalize_symbol(symbol) or "UNKNOWN",
+                    description="position_state_unavailable_after_fill",
+                ),
+            ),
+        )
+        await self._handle_events((event,))
 
     async def recover_missing_live_market_price(
         self,

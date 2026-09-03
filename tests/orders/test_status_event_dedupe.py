@@ -97,3 +97,27 @@ async def test_meaningful_status_payload_change_is_still_published() -> None:
     channel, payload = publisher.messages[0]
     assert channel == "orders.status"
     assert payload["commission"] == -1.25
+
+
+@pytest.mark.asyncio
+async def test_fill_event_includes_position_effect_for_recovery_consumers() -> None:
+    publisher = _Publisher()
+    service = OrderExecutionService(
+        repository=object(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+    record = _build_record()
+
+    await service._maybe_publish_fill(  # noqa: SLF001
+        record,
+        datetime.now(timezone.utc),
+        1.0,
+        None,
+    )
+
+    channel, payload = publisher.messages[0]
+    assert channel == "orders.fill"
+    assert payload["side"] == "BUY"
+    assert payload["reduce_only"] is False
+    assert payload["position_effect"] == "OPEN"

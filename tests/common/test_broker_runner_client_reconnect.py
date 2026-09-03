@@ -64,3 +64,37 @@ async def test_resubscription_registration_starts_connection_state_listener() ->
 
     resubscribe.assert_awaited_once_with()
     await client.close()
+
+
+@pytest.mark.asyncio
+async def test_completed_event_listener_is_recreated() -> None:
+    client = BrokerRunnerClient(
+        SimpleNamespace(),
+        explicit_channels={
+            "trade_updates": "broker_runner.trade_updates",
+            "account_summaries": "broker_runner.account_summaries",
+            "position_snapshots": "broker_runner.position_snapshots",
+            "connection_state": "broker_runner.connection_state",
+        },
+    )
+    pubsub = _FakePubSub()
+    client._pubsub = pubsub  # noqa: SLF001
+    client._ensure_event_tasks()  # noqa: SLF001
+    original = {
+        task.get_name(): task
+        for task in client._event_tasks  # noqa: SLF001
+    }
+    position_task = original["broker-runner-position-snapshots"]
+    position_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await position_task
+
+    client._ensure_event_tasks()  # noqa: SLF001
+    replacement = {
+        task.get_name(): task
+        for task in client._event_tasks  # noqa: SLF001
+    }
+
+    assert replacement["broker-runner-position-snapshots"] is not position_task
+    assert replacement["broker-runner-trade-updates"] is original["broker-runner-trade-updates"]
+    await client.close()

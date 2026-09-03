@@ -41,6 +41,8 @@ LOGGER = logging.getLogger(__name__)
 
 _REDIS_PUBLISH_TIMEOUT = 1.0
 _ACCOUNT_UPDATE_PUBLISH_DEBOUNCE_SECONDS = 0.25
+_FILL_REFRESH_ATTEMPTS = 3
+_FILL_REFRESH_RETRY_DELAY_SECONDS = 0.5
 
 if redis_exceptions is not None:  # pragma: no branch - small tuple creation
     _REDIS_FAILURE_EXCEPTIONS: tuple[type[BaseException], ...] = (
@@ -952,6 +954,9 @@ class AccountDataService:
     async def startup(self) -> None:
         self._start_autonomous_watchdog()
         await self._ensure_autonomous_runtime(reason="startup")
+        # Let the non-blocking broker warmup task enter its first attempt so
+        # startup health accurately reflects that recovery has begun.
+        await asyncio.sleep(0)
         supervisor = self._ib_supervisor
         if supervisor is not None:
             if not self._resubscription_registered:
@@ -2067,20 +2072,59 @@ class AccountDataService:
             self._refresh_after_fill_event(symbol=symbol),
             name=f"account-fill-refresh-{symbol or 'all'}",
         )
+        self._orders_fill_refresh_task.add_done_callback(
+            self._on_orders_fill_refresh_done
+        )
+
+    def _on_orders_fill_refresh_done(self, task: asyncio.Task[None]) -> None:
+        if self._orders_fill_refresh_task is task:
+            self._orders_fill_refresh_task = None
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            LOGGER.error(
+                "Orders fill-triggered account refresh crashed",
+                exc_info=(type(exc), exc, exc.__traceback__),
+                extra={"event": "account.positions.fill_refresh_crashed"},
+            )
 
     async def _refresh_after_fill_event(self, *, symbol: str | None) -> None:
         delay = max(0.0, float(self._settings.fill_event_refresh_debounce_seconds))
         if delay > 0:
             await asyncio.sleep(delay)
-        snapshot = await self._refresh_with_timeout()
-        if snapshot is None:
-            LOGGER.warning(
-                "Orders fill-triggered account refresh did not complete for %s",
-                symbol or "*",
-            )
-            return
-        account, positions = snapshot
-        await self._publish(account, positions)
+        for attempt in range(1, _FILL_REFRESH_ATTEMPTS + 1):
+            try:
+                snapshot = await self._refresh_with_timeout()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                snapshot = None
+                LOGGER.warning(
+                    "Orders fill-triggered account refresh attempt failed for %s",
+                    symbol or "*",
+                    exc_info=True,
+                    extra={
+                        "event": "account.positions.fill_refresh_failed",
+                        "symbol": symbol or "",
+                        "attempt": attempt,
+                    },
+                )
+            if snapshot is not None:
+                account, positions = snapshot
+                await self._publish(account, positions, force=True)
+                return
+            if attempt < _FILL_REFRESH_ATTEMPTS:
+                await asyncio.sleep(_FILL_REFRESH_RETRY_DELAY_SECONDS * attempt)
+        LOGGER.error(
+            "Orders fill-triggered account refresh exhausted for %s",
+            symbol or "*",
+            extra={
+                "event": "account.positions.fill_refresh_exhausted",
+                "symbol": symbol or "",
+                "attempts": _FILL_REFRESH_ATTEMPTS,
+            },
+        )
 
     async def _sync_market_data_subscriptions(
         self,
@@ -2926,6 +2970,12 @@ class AccountDataService:
 
         self._start_orders_fill_listener()
         self._start_market_data_resync_loop()
+
+        # Re-registering the handlers also gives BrokerRunnerClient a periodic
+        # opportunity to replace any Redis event consumer that exited after a
+        # transient disconnect.
+        if self._ib_client is not None:
+            self._configure_ib_streams(self._ib_client)
 
         supervisor = self._ib_supervisor
         if supervisor is not None:
