@@ -4539,14 +4539,19 @@ async def test_resume_running_deployments_skips_market_data_start_when_snapshot_
     async def _ensure_runtime_task(_deployment_id: int):
         calls.append("runtime")
 
+    async def _wake_pending(_deployment: dict, **_kwargs):
+        calls.append("wake")
+        return True
+
     service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
     service._ensure_market_data_subscriptions = _ensure_market_data_subscriptions  # type: ignore[method-assign]
     service._sync_history_cache_targets = _sync_history_cache_targets  # type: ignore[method-assign]
     service._ensure_runtime_task = _ensure_runtime_task  # type: ignore[method-assign]
+    service._wake_deployment_runtime_for_pending_cached_bars = _wake_pending  # type: ignore[method-assign]
 
     await service.resume_running_deployments()
 
-    assert calls == ["project", "history", "runtime"]
+    assert calls == ["project", "history", "runtime", "wake"]
     assert subscription_client.include_historical is False
 
 
