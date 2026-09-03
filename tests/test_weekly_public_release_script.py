@@ -19,6 +19,7 @@ def test_weekly_release_script_has_image_and_runtime_health_gates() -> None:
     assert "submodule status --recursive | grep -Eq '^[-+U]'" in source
     assert "from src.server.application import create_app" in source
     assert "from src.strategy_spec_service.application import create_app" in source
+    assert "from src.audit_service.application import create_app" in source
     assert 'ATI_UPDATE_IMAGE_TAG="$next_version"' in source
     assert 'sync_repository "$PUBLIC_SOURCE_DIR" "Algo Trader public installer"' in source
     assert 'bash "${PUBLIC_SOURCE_DIR}/scripts/install.sh" --non-interactive --update' in source
@@ -85,6 +86,7 @@ def test_public_release_builds_and_validates_audit_and_screeners() -> None:
     assert "  audit-service\n" in release_source
     assert "  screeners-service\n" in release_source
     assert "COPY docker/start_managed_service.sh" in audit_dockerfile
+    assert "COPY src/server ./src/server" in audit_dockerfile
     assert "ARG BASE_IMAGE=" in audit_dockerfile
 
 

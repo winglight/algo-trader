@@ -377,6 +377,9 @@ validate_image_import \
 validate_image_import \
   "ghcr.io/${OWNER}/algo-trader/strategy-spec-service:${next_version}" \
   "from src.strategy_spec_service.application import create_app; assert callable(create_app)"
+validate_image_import \
+  "ghcr.io/${OWNER}/algo-trader/audit-service:${next_version}" \
+  "from src.audit_service.application import create_app; assert callable(create_app)"
 
 echo "Updating the existing public installation non-interactively..."
 release_stage="installer"
