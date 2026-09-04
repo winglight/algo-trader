@@ -888,11 +888,15 @@ def test_latest_price_route_uses_latest_price_lookup_instead_of_ticker_lookup() 
         async def get_latest_price_by_symbol(self, symbol: str, *args, **kwargs):  # type: ignore[no-untyped-def]
             assert kwargs.get("ensure_snapshot") is True
             assert kwargs.get("snapshot") is True
+            assert kwargs.get("force_refresh") is False
             return {
                 "status": "ok",
                 "subscription_id": symbol,
                 "symbol": symbol,
                 "price": 29812.0,
+                "price_source": "bar_close_5s",
+                "timestamp": "2026-09-04T10:05:00+00:00",
+                "observed_at": "2026-09-04T10:05:01+00:00",
                 "last": 29812.0,
                 "metadata": {"subscriptions": [{"subscription_id": symbol}]},
                 "subscriptions": [{"subscription_id": symbol}],
@@ -907,7 +911,9 @@ def test_latest_price_route_uses_latest_price_lookup_instead_of_ticker_lookup() 
     assert response.status_code == 200
     payload = response.json()
     assert payload["price"] == 29812.0
-    assert set(payload) == {"price"}
+    assert payload["price_source"] == "bar_close_5s"
+    assert payload["timestamp"] == "2026-09-04T10:05:00+00:00"
+    assert payload["observed_at"] == "2026-09-04T10:05:01+00:00"
 
 
 def test_latest_price_route_checks_subscription_cache_before_snapshot() -> None:
@@ -950,6 +956,24 @@ def test_latest_price_route_checks_subscription_cache_before_snapshot() -> None:
     ]
 
 
+def test_latest_price_symbol_route_forwards_force_refresh() -> None:
+    class _LatestPriceService(_FakeSubscriptionService):
+        async def get_latest_price_by_symbol(self, symbol: str, *args, **kwargs):  # type: ignore[no-untyped-def]
+            assert symbol == "MNQ"
+            assert kwargs.get("force_refresh") is True
+            return {"price": 29814.0}
+
+    app = _build_subscription_app(_LatestPriceService())
+
+    with TestClient(app) as client:
+        response = client.get(
+            "/market/price/latest?symbol=MNQ&force_refresh=true"
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {"price": 29814.0}
+
+
 @pytest.mark.asyncio
 async def test_latest_price_symbol_lookup_returns_cached_subscription_price() -> None:
     service = MarketDataService(MarketDataServiceSettings())
@@ -978,6 +1002,74 @@ async def test_latest_price_symbol_lookup_returns_cached_subscription_price() ->
 
     assert latest is not None
     assert latest["price"] == 29812.0
+
+
+@pytest.mark.asyncio
+async def test_latest_price_symbol_force_refresh_bypasses_cached_subscription_price() -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        enable_latest_price=True,
+    )
+    calls: list[bool] = []
+
+    async def _resolve_subscription(*args, **kwargs):  # type: ignore[no-untyped-def]
+        return config, True
+
+    async def _get_latest_price(  # type: ignore[no-untyped-def]
+        subscription_id: str,
+        *,
+        force_refresh: bool = False,
+        snapshot: bool | None = None,
+    ):
+        calls.append(force_refresh)
+        return {"price": 29814.0}
+
+    service._resolve_subscription = _resolve_subscription  # type: ignore[method-assign]
+    service.get_latest_price = _get_latest_price  # type: ignore[method-assign]
+
+    latest = await service.get_latest_price_by_symbol(
+        "MNQ", ensure_snapshot=True, force_refresh=True
+    )
+
+    assert latest == {"price": 29814.0}
+    assert calls == [True]
+
+
+@pytest.mark.asyncio
+async def test_force_refresh_rejects_recently_replayed_stale_bar_price() -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        enable_latest_price=True,
+    )
+    replayed_at = datetime.now(timezone.utc)
+    service._latest_price[config.subscription_id] = {
+        "subscription_id": config.subscription_id,
+        "symbol": "MNQ",
+        "price": 29632.0,
+        "price_source": "bar_close_5s",
+        "timestamp": (replayed_at - timedelta(minutes=51)).isoformat(),
+        "observed_at": replayed_at.isoformat(),
+    }
+
+    async def _get_subscription_config(*args, **kwargs):  # type: ignore[no-untyped-def]
+        return config, True
+
+    async def _fetch_latest_price_snapshot(*args, **kwargs):  # type: ignore[no-untyped-def]
+        return {"price": 29662.5, "price_source": "bar_close_5s"}
+
+    service._get_subscription_config = _get_subscription_config  # type: ignore[method-assign]
+    service._fetch_latest_price_snapshot = _fetch_latest_price_snapshot  # type: ignore[method-assign]
+
+    latest = await service.get_latest_price(
+        config.subscription_id,
+        force_refresh=True,
+    )
+
+    assert latest == {"price": 29662.5, "price_source": "bar_close_5s"}
 
 
 @pytest.mark.asyncio

@@ -1103,6 +1103,7 @@ async def test_stream_watchdog_allows_normal_five_second_bar_jitter() -> None:
     service._latest_price["MNQ"] = {
         **service._latest_price["MNQ"],
         "observed_at": missed_two_bars_at.isoformat(),
+        "timestamp": (missed_two_bars_at - timedelta(seconds=2)).isoformat(),
     }
     service._recover_stale_latest_price_from_snapshot = AsyncMock(return_value=True)
     service._emit_system_notification = AsyncMock()

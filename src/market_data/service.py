@@ -901,6 +901,13 @@ def _latest_price_effective_staleness_seconds(
         return None
     observed_at = _parse_iso_timestamp(payload.get("observed_at"))
     source_timestamp = _parse_iso_timestamp(payload.get("timestamp"))
+    price_source = _normalise_string(payload.get("price_source"))
+    if price_source is not None and price_source.lower().startswith("bar_close"):
+        # A historical bar can be replayed with a new transport observation
+        # time after a stream restart.  Its market timestamp is the only safe
+        # freshness signal for watchdog and force-refresh decisions.
+        if source_timestamp is not None:
+            return max(0.0, (now - source_timestamp).total_seconds())
     if observed_at is not None:
         return max(0.0, (now - observed_at).total_seconds())
     if source_timestamp is not None:
@@ -3942,13 +3949,13 @@ class MarketDataService:
         if not force_refresh:
             return cached_payload
         if cached_payload is not None:
-            observed_at = _parse_iso_timestamp(
-                cached_payload.get("observed_at")
-                or cached_payload.get("timestamp")
+            effective_staleness_seconds = _latest_price_effective_staleness_seconds(
+                cached_payload,
+                now=datetime.now(UTC),
             )
             if (
-                observed_at is not None
-                and (datetime.now(UTC) - observed_at).total_seconds() <= 10.0
+                effective_staleness_seconds is not None
+                and effective_staleness_seconds <= 10.0
             ):
                 return cached_payload
 
@@ -4424,6 +4431,7 @@ class MarketDataService:
         local_symbol: str | None = None,
         ensure_snapshot: bool = True,
         snapshot: bool = True,
+        force_refresh: bool = False,
     ) -> Mapping[str, Any] | None:
         config: MarketDataSubscription | None = None
         try:
@@ -4447,7 +4455,7 @@ class MarketDataService:
         if config is not None:
             latest = await self.get_latest_price(
                 config.subscription_id,
-                force_refresh=False,
+                force_refresh=force_refresh,
                 snapshot=snapshot,
             )
             if latest is not None or not ensure_snapshot:

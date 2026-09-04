@@ -1013,6 +1013,57 @@ def test_price_update_uses_observed_at_and_matches_contract_identity() -> None:
     asyncio.run(_run())
 
 
+def test_replayed_bar_price_keeps_source_timestamp() -> None:
+    async def _run() -> None:
+        service = AccountDataService(
+            AccountServiceSettings(market_data_ticker_throttle_seconds=0.0),
+            ib_client_factory=None,
+        )
+        account = AccountSnapshot(
+            account="DU123456",
+            currency="USD",
+            fields={},
+            metrics={"UnrealizedPnL": 0.0},
+            updated_at=datetime.now(timezone.utc),
+        )
+        position = PositionSnapshot(
+            account="DU123456",
+            contract_id=793356225,
+            symbol="MNQ",
+            sec_type="FUT",
+            exchange="CME",
+            currency="USD",
+            position=1.0,
+            avg_cost=29661.5,
+            price_scale=1.0,
+            price_scale_source="test",
+            local_symbol="MNQU6",
+        )
+        await service._cache.update(account, (position,))
+        async with service._price_state_lock:
+            service._positions_by_symbol = {"MNQ": (position,)}
+
+        source_timestamp = datetime(2026, 9, 4, 9, 13, 47, tzinfo=timezone.utc)
+        replayed_at = datetime(2026, 9, 4, 10, 5, 5, tzinfo=timezone.utc)
+        await service._apply_price_update(
+            "MNQ",
+            {
+                "symbol": "MNQ",
+                "contract_id": 793356225,
+                "local_symbol": "MNQU6",
+                "price": 29632.0,
+                "price_source": "bar_close_5s",
+                "timestamp": source_timestamp.isoformat(),
+                "observed_at": replayed_at.isoformat(),
+            },
+        )
+
+        assert position.market_price == 29632.0
+        assert position.market_price_updated_at == source_timestamp
+
+    asyncio.run(_run())
+
+
 def test_orders_fill_event_triggers_immediate_refresh() -> None:
     async def _run() -> None:
         service = AccountDataService(
