@@ -523,6 +523,12 @@ def create_app(
             require_ml_bundle_signature=settings.require_ml_bundle_signature,
             ml_inference_runtime_url=settings.ml_inference_runtime_url,
             ml_inference_runtime_timeout=settings.ml_inference_runtime_timeout,
+            ml_observation_signing_key_id=(
+                settings.ml_observation_signing_key_id
+            ),
+            ml_observation_signing_secret=(
+                settings.ml_observation_signing_secret
+            ),
             broker_capability_provider=broker_capability_provider,
             broker_contract_qualifier=_broker_contract_qualifier,
             broker_switch_gate_reader=BrokerSwitchGateReader(

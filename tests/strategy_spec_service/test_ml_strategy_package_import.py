@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from ati_shared_sdk.common.ml_strategy_package import (
@@ -10,6 +12,7 @@ from ati_shared_sdk.common.ml_strategy_package import (
     MlStrategyRuntimeSpec,
     compute_ml_strategy_package_hash,
     sign_ml_release_manifest,
+    verify_ml_observation_report,
 )
 from ati_shared_sdk.common.schemas import (
     StrategyPackageBundle,
@@ -19,7 +22,14 @@ from ati_shared_sdk.common.schemas import (
     compute_strategy_spec_hash,
 )
 from ati_shared_sdk.common.strategy_bundle_signing import sign_release_metadata
-from src.strategy_spec_service.schemas import StrategySpecImportRequest
+from src.strategy_spec_service.schemas import (
+    MlStrategyRollbackRequest,
+    StrategySpecDeploymentUpdateRequest,
+    StrategySpecImportRequest,
+)
+from src.ml_inference_runtime.application import create_app as create_ml_runtime_app
+import src.ml_inference_runtime.application as ml_runtime_module
+import src.strategy_spec_service.service as strategy_spec_service_module
 from src.strategy_spec_service.service import StrategySpecService
 
 
@@ -35,7 +45,12 @@ class _Repository:
 class _DeploymentRepository:
     def __init__(self, bundle: StrategyPackageBundle) -> None:
         self.bundle = bundle
+        runtime = MlStrategyRuntimeSpec.model_validate(
+            bundle.manifest.runtime_specs["mlStrategy"]
+        )
         self.status_updates: list[str] = []
+        self.events: list[dict] = []
+        self.runtime_rows: list[dict] = []
         self.row = {
             "deployment_id": 41,
             "package_id": 7,
@@ -53,19 +68,62 @@ class _DeploymentRepository:
             "runtime_state": {},
             "subscription_bindings": [],
             "compatibility_snapshot": {},
-            "deployment_validation": {},
+            "deployment_validation": {
+                "mlRuntimeVerified": True,
+                "mlQuarantineStatus": "VERIFIED",
+                "mlStrategyPackageHash": runtime.release_manifest.strategy_package_hash,
+            },
+            "started_at": None,
+            "stopped_at": None,
         }
 
     async def get_deployment(self, deployment_id: int):  # type: ignore[no-untyped-def]
         return dict(self.row) if deployment_id == 41 else None
 
     async def get_version_bundle(self, version_id: int):  # type: ignore[no-untyped-def]
-        return self.bundle if version_id == 11 else None
+        return self.bundle if version_id in {11, 12} else None
+
+    async def get_version(self, version_id: int):  # type: ignore[no-untyped-def]
+        return {"id": version_id, "package_id": 7} if version_id in {11, 12} else None
+
+    async def update_deployment(self, deployment_id: int, **kwargs):  # type: ignore[no-untyped-def]
+        if deployment_id != 41:
+            return None
+        expected = kwargs.pop("expected_deployment_version", None)
+        if expected is not None and expected != self.row["deployment_version"]:
+            return None
+        self.row.update(
+            {
+                "version_id": kwargs["version_id"],
+                "version_no": 2 if kwargs["version_id"] == 12 else 1,
+                "version_label": "v2" if kwargs["version_id"] == 12 else "v1",
+                "runtime_profile_key": kwargs["runtime_profile_key"],
+                "symbol_override": kwargs["symbol_override"],
+                "runtime_override": kwargs["runtime_override"],
+                "runtime_state": kwargs["runtime_state"],
+                "subscription_bindings": kwargs["subscription_bindings"],
+                "compatibility_snapshot": kwargs["compatibility_snapshot"],
+                "deployment_validation": kwargs["deployment_validation"],
+                "deployment_version": self.row["deployment_version"] + 1,
+            }
+        )
+        return dict(self.row)
 
     async def update_deployment_status(self, deployment_id: int, *, status: str):  # type: ignore[no-untyped-def]
         self.status_updates.append(status)
         self.row["status"] = status
         return dict(self.row)
+
+    async def runtime_event_exists(self, **kwargs):  # type: ignore[no-untyped-def]
+        return False
+
+    async def list_runtime_events(self, **kwargs):  # type: ignore[no-untyped-def]
+        del kwargs
+        return list(self.runtime_rows)
+
+    async def record_event(self, **kwargs):  # type: ignore[no-untyped-def]
+        self.events.append(kwargs)
+        return {"id": len(self.events), **kwargs}
 
 
 def _artifact(artifact_type: str, schema_version: str, payload: dict) -> dict:
@@ -80,68 +138,165 @@ def _artifact(artifact_type: str, schema_version: str, payload: dict) -> dict:
     }
 
 
-def _bundle(*, tamper_model: bool = False) -> StrategyPackageBundle:
+def _bundle(
+    *,
+    tamper_model: bool = False,
+    shadow_candidate: bool = False,
+    decision_contract: str = "CANDIDATE_FILTER",
+) -> StrategyPackageBundle:
+    is_signal_score = decision_contract == "SIGNAL_SCORE"
     spec = StrategySpecDocument.model_validate(
         {
-            "metadata": {"workflowId": "strategy_1", "name": "ML candidate filter"},
-            "stageGraphSpec": {"nodes": [], "edges": []},
+            "metadata": {
+                "workflowId": "strategy_1",
+                "name": "ML direct signal score" if is_signal_score else "ML candidate filter",
+            },
+            "stageGraphSpec": {
+                "nodes": (
+                    [
+                        {
+                            "nodeId": "bars",
+                            "type": "source.market_bars",
+                            "title": "Bars",
+                            "config": {
+                                "symbol": "MNQ",
+                                "timeframe": "5m",
+                                "lookbackBars": 1,
+                            },
+                        },
+                        {
+                            "nodeId": "model-decision",
+                            "type": "decision.ml_signal_score",
+                            "title": "ML Signal Score",
+                            "config": {
+                                "version": "ml_signal_score.v1",
+                                "decisionContract": "SIGNAL_SCORE",
+                            },
+                        },
+                        {
+                            "nodeId": "signals",
+                            "type": "execution.trade_signal_batch",
+                            "title": "Signals",
+                            "config": {},
+                        },
+                    ]
+                    if is_signal_score
+                    else []
+                ),
+                "edges": (
+                    [
+                        {
+                            "fromNodeId": "bars",
+                            "toNodeId": "model-decision",
+                            "toInputKey": "bars",
+                            "fromPath": "$.data.bars",
+                        },
+                        {
+                            "fromNodeId": "model-decision",
+                            "toNodeId": "signals",
+                            "toInputKey": "decision",
+                            "fromPath": "$",
+                        },
+                    ]
+                    if is_signal_score
+                    else []
+                ),
+            },
         }
     )
     spec.spec_hash = compute_strategy_spec_hash(spec)
     runtime_payload = {
         "schemaVersion": "ml-strategy-runtime.v1",
+        "packageStage": "SHADOW_CANDIDATE" if shadow_candidate else "RELEASED",
         "modelStrategyId": "mls_1",
         "researchRunId": "mlrun_1",
-        "decisionContract": "CANDIDATE_FILTER",
+        "decisionContract": decision_contract,
         "researchTrack": "SUPERVISED_TABULAR",
-        "upstreamStrategySpecRef": {
-            "strategyId": "strategy_1",
-            "version": 3,
-            "specHash": spec.spec_hash,
-        },
         "featureGraph": _artifact(
             "FeatureSetManifest.v1",
             "ml-feature-set-manifest.v1",
-            {"schemaVersion": "ml-feature-set-manifest.v1", "members": ["x"]},
+            {
+                "schemaVersion": "ml-feature-set-manifest.v1",
+                "members": ["session_progress"],
+            },
         ),
         "decisionPolicy": _artifact(
             "DecisionPolicy.v1",
             "ml-decision-policy.v1",
             {
                 "schemaVersion": "ml-decision-policy.v1",
-                "decisionContract": "CANDIDATE_FILTER",
-                "mapping": {"acceptWhen": {"gte": 0.6}},
+                "decisionContract": decision_contract,
+                "mapping": (
+                    {
+                        "longWhen": {"gte": 0.6},
+                        "shortWhen": {"lte": 0.4},
+                        "otherwise": "NO_SCORE",
+                        "missingInputAction": "NO_SCORE",
+                        "modelLoadFailureAction": "NO_SCORE",
+                    }
+                    if is_signal_score
+                    else {
+                        "acceptWhen": {"gte": 0.6},
+                        "vetoWhen": {"lt": 0.4},
+                        "uncertainAction": "VETO",
+                    }
+                ),
             },
         ),
         "modelBundle": _artifact(
             "ModelBundle.v1",
             "ml-model-bundle.v1",
-            {"schemaVersion": "ml-model-bundle.v1", "model": {"algorithm": "LOGISTIC"}},
+            {
+                "schemaVersion": "ml-model-bundle.v1",
+                "model": {
+                    "schemaVersion": "ati-logistic-model.v1",
+                    "algorithm": "LOGISTIC_REGRESSION_GRADIENT_DESCENT",
+                    "featureNames": ["session_progress"],
+                    "weights": [3.0],
+                    "intercept": -0.5,
+                    "normalization": {"mean": [0.0], "scale": [1.0]},
+                },
+            },
         ),
         "parityReport": _artifact(
             "FeatureParityReport.v1",
             "ml-feature-parity-report.v1",
             {"schemaVersion": "ml-feature-parity-report.v1", "gatePassed": True},
         ),
-        "observationReport": _artifact(
-            "ObservationReport.v1",
-            "ml-observation-report.v1",
-            {"schemaVersion": "ml-observation-report.v1", "gatePassed": True},
-        ),
         "runtimeManifest": {
             "schemaVersion": "ml-inference-runtime.v1",
             "runtimeId": "ati-ml-inference-runtime",
             "contractVersion": "ml-decision.v1",
             "imageDigest": "sha256:" + "b" * 64,
-            "supportedContracts": ["CANDIDATE_FILTER"],
+            "supportedContracts": [decision_contract],
             "sourceRevision": "git:1234567",
         },
+        "observationThresholds": {
+            "minimumSessions": 2,
+            "minimumDecisions": 2,
+            "maximumMissingRate": 0,
+            "maximumErrorRate": 0,
+            "maximumP95LatencyMs": 5,
+            "requireZeroOrders": True,
+        },
     }
+    if not is_signal_score:
+        runtime_payload["upstreamStrategySpecRef"] = {
+            "strategyId": "strategy_1",
+            "version": 3,
+            "specHash": spec.spec_hash,
+        }
+    if not shadow_candidate:
+        runtime_payload["observationReport"] = _artifact(
+            "ObservationReport.v1",
+            "ml-observation-report.v1",
+            {"schemaVersion": "ml-observation-report.v1", "gatePassed": True},
+        )
     parsed = MlStrategyRuntimeSpec.model_validate(runtime_payload)
     ml_manifest = MlStrategyReleaseManifest(
         modelStrategyId="mls_1",
         researchRunId="mlrun_1",
-        decisionContract="CANDIDATE_FILTER",
+        decisionContract=decision_contract,
         researchTrack="SUPERVISED_TABULAR",
         strategyPackageHash=compute_ml_strategy_package_hash(parsed),
         releasedBy="admin-1",
@@ -241,6 +396,14 @@ async def test_rule_package_cannot_smuggle_ml_runtime_spec() -> None:
 @pytest.mark.asyncio
 async def test_ml_deployment_overview_is_hash_only_and_marks_container_isolation() -> None:
     repository = _DeploymentRepository(_bundle())
+    runtime = MlStrategyRuntimeSpec.model_validate(
+        repository.bundle.manifest.runtime_specs["mlStrategy"]
+    )
+    repository.row["deployment_validation"] = {
+        "mlRuntimeVerified": True,
+        "mlQuarantineStatus": "VERIFIED",
+        "mlStrategyPackageHash": runtime.release_manifest.strategy_package_hash,
+    }
     service = StrategySpecService(
         repository=repository,  # type: ignore[arg-type]
         bundle_signature_secret="spec-secret",
@@ -253,7 +416,9 @@ async def test_ml_deployment_overview_is_hash_only_and_marks_container_isolation
     assert payload["deployment"]["packageType"] == "ML_STRATEGY_PACKAGE"
     assert payload["decisionContract"] == "CANDIDATE_FILTER"
     assert payload["runtime"]["isolation"] == "container"
-    assert payload["runtime"]["health"] == "NOT_CONNECTED"
+    assert payload["runtime"]["health"] == "UNAVAILABLE"
+    assert payload["runtime"]["attestation"] is None
+    assert payload["quarantineStatus"] == "VERIFIED"
     assert {item["role"] for item in payload["artifacts"]} == {
         "featureGraph",
         "decisionPolicy",
@@ -277,3 +442,575 @@ async def test_ml_deployment_cannot_fall_through_to_rule_runtime() -> None:
         await service.start_deployment(41)
 
     assert repository.status_updates == []
+
+
+@pytest.mark.asyncio
+async def test_ml_deployment_without_matching_verification_projection_cannot_start(
+    monkeypatch,
+) -> None:
+    repository = _DeploymentRepository(_bundle())
+    repository.row["deployment_validation"] = {}
+    service = StrategySpecService(
+        repository=repository,  # type: ignore[arg-type]
+        bundle_signature_secret="spec-secret",
+        ml_bundle_signature_secret="ml-secret",
+        ml_inference_runtime_url="http://ml-inference-runtime:8120",
+    )
+
+    async def healthy(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        raise AssertionError("blocked package must not probe or start the runtime")
+
+    monkeypatch.setattr(service, "_require_compatible_ml_inference_runtime", healthy)
+    with pytest.raises(ValueError, match="ml_strategy_deployment_not_verified"):
+        await service.start_deployment(41)
+
+    assert repository.status_updates == []
+
+
+@pytest.mark.asyncio
+async def test_stopped_ml_version_switch_is_cas_and_preserves_rollback_pointer() -> None:
+    repository = _DeploymentRepository(_bundle())
+    service = StrategySpecService(
+        repository=repository,  # type: ignore[arg-type]
+        bundle_signature_secret="spec-secret",
+        ml_bundle_signature_secret="ml-secret",
+    )
+    service._validate_deployment_workflow = lambda *_args, **_kwargs: {  # type: ignore[method-assign]
+        "valid": True,
+        "issues": [],
+    }
+
+    switched = await service.update_deployment(
+        41,
+        StrategySpecDeploymentUpdateRequest(
+            versionId=12,
+            expectedDeploymentVersion=1,
+        ),
+    )
+    activation = switched.deployment_validation["mlActivation"]
+    assert switched.version_id == 12
+    assert switched.deployment_version == 2
+    assert activation["activeVersionId"] == 12
+    assert activation["rollbackVersionId"] == 11
+
+    with pytest.raises(ValueError, match="ml_strategy_deployment_revision_conflict"):
+        await service.update_deployment(
+            41,
+            StrategySpecDeploymentUpdateRequest(
+                versionId=11,
+                expectedDeploymentVersion=1,
+            ),
+        )
+
+    rolled_back = await service.rollback_ml_deployment(
+        41,
+        MlStrategyRollbackRequest(expectedDeploymentVersion=2),
+    )
+    assert rolled_back.version_id == 11
+    assert rolled_back.deployment_version == 3
+    assert rolled_back.deployment_validation["mlActivation"]["rollbackVersionId"] == 12
+    assert repository.events[-1]["event_name"] == "ml.deployment.rollback.completed"
+
+
+@pytest.mark.asyncio
+async def test_running_ml_deployment_rejects_version_switch_and_rollback() -> None:
+    repository = _DeploymentRepository(_bundle())
+    repository.row["status"] = "running"
+    repository.row["deployment_validation"]["mlActivation"] = {
+        "activeVersionId": 12,
+        "rollbackVersionId": 11,
+    }
+    service = StrategySpecService(
+        repository=repository,  # type: ignore[arg-type]
+        bundle_signature_secret="spec-secret",
+        ml_bundle_signature_secret="ml-secret",
+    )
+
+    with pytest.raises(
+        ValueError, match="ml_strategy_version_change_requires_stopped_deployment"
+    ):
+        await service.update_deployment(
+            41,
+            StrategySpecDeploymentUpdateRequest(
+                versionId=12,
+                expectedDeploymentVersion=1,
+            ),
+        )
+    with pytest.raises(
+        ValueError, match="ml_strategy_rollback_requires_stopped_deployment"
+    ):
+        await service.rollback_ml_deployment(
+            41,
+            MlStrategyRollbackRequest(expectedDeploymentVersion=1),
+        )
+
+
+@pytest.mark.asyncio
+async def test_strategy_spec_calls_container_runtime_and_validates_response(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(ml_runtime_module, "_running_in_container", lambda: True)
+    monkeypatch.setenv("STRATEGY_SPEC_ML_BUNDLE_SIGNATURE_SECRET", "ml-secret")
+    monkeypatch.setenv("ML_INFERENCE_RUNTIME_IMAGE_DIGEST", "sha256:" + "b" * 64)
+    monkeypatch.setenv("ML_INFERENCE_RUNTIME_SOURCE_REVISION", "git:1234567")
+    runtime_app = create_ml_runtime_app()
+    original_client = httpx.AsyncClient
+
+    def asgi_client(**kwargs):  # type: ignore[no-untyped-def]
+        return original_client(
+            transport=httpx.ASGITransport(app=runtime_app),
+            base_url="http://ml-inference-runtime",
+            timeout=kwargs.get("timeout", 5.0),
+        )
+
+    monkeypatch.setattr(strategy_spec_service_module.httpx, "AsyncClient", asgi_client)
+    bundle = _bundle()
+    service = StrategySpecService(
+        repository=_DeploymentRepository(bundle),  # type: ignore[arg-type]
+        bundle_signature_secret="spec-secret",
+        ml_bundle_signature_secret="ml-secret",
+        ml_inference_runtime_url="http://ml-inference-runtime:8120",
+    )
+    ml_runtime = service._require_verified_ml_runtime_spec(bundle)
+    health = await service._require_compatible_ml_inference_runtime(ml_runtime)
+    overview = await service.get_ml_deployment_overview(41)
+    decision = await service._evaluate_ml_shadow_decision(
+        ml_runtime=ml_runtime,
+        workflow=SimpleNamespace(
+            execution_profile=SimpleNamespace(timeframe="5m"),
+            nodes=[SimpleNamespace(node_id="bars", config={"timeframe": "5m"})],
+        ),
+        workflow_inputs={
+            "bars": [
+                {
+                    "timestamp": "2026-09-04T12:00:00Z",
+                    "open": 100,
+                    "high": 102,
+                    "low": 99,
+                    "close": 101,
+                    "volume": 1000,
+                }
+            ]
+        },
+        trigger={"timeframe": "5m", "timestamp": "2026-09-04T12:05:00Z"},
+        signal={"symbol": "MNQ", "action": "buy"},
+    )
+
+    assert health["executionEnvironment"] == "container"
+    assert overview.runtime["health"] == "HEALTHY"
+    assert overview.runtime["attestation"]["imageDigest"] == "sha256:" + "b" * 64
+    assert decision["decisionContract"] == "CANDIDATE_FILTER"
+    assert decision["executionMode"] == "SHADOW"
+
+
+@pytest.mark.asyncio
+async def test_strategy_spec_accepts_signal_score_container_decision(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(ml_runtime_module, "_running_in_container", lambda: True)
+    monkeypatch.setenv("STRATEGY_SPEC_ML_BUNDLE_SIGNATURE_SECRET", "ml-secret")
+    monkeypatch.setenv("ML_INFERENCE_RUNTIME_IMAGE_DIGEST", "sha256:" + "b" * 64)
+    monkeypatch.setenv("ML_INFERENCE_RUNTIME_SOURCE_REVISION", "git:1234567")
+    runtime_app = create_ml_runtime_app()
+    original_client = httpx.AsyncClient
+
+    def asgi_client(**kwargs):  # type: ignore[no-untyped-def]
+        return original_client(
+            transport=httpx.ASGITransport(app=runtime_app),
+            base_url="http://ml-inference-runtime",
+            timeout=kwargs.get("timeout", 5.0),
+        )
+
+    monkeypatch.setattr(strategy_spec_service_module.httpx, "AsyncClient", asgi_client)
+    bundle = _bundle(decision_contract="SIGNAL_SCORE")
+    service = StrategySpecService(
+        repository=_DeploymentRepository(bundle),  # type: ignore[arg-type]
+        bundle_signature_secret="spec-secret",
+        ml_bundle_signature_secret="ml-secret",
+        ml_inference_runtime_url="http://ml-inference-runtime:8120",
+    )
+    ml_runtime = service._require_verified_ml_runtime_spec(bundle)
+
+    decision = await service._evaluate_ml_shadow_decision(
+        ml_runtime=ml_runtime,
+        workflow=SimpleNamespace(
+            execution_profile=SimpleNamespace(timeframe="5m"),
+            nodes=[SimpleNamespace(node_id="bars", config={"timeframe": "5m"})],
+        ),
+        workflow_inputs={
+            "bars": [
+                {
+                    "timestamp": "2026-09-04T12:00:00Z",
+                    "open": 100,
+                    "high": 102,
+                    "low": 99,
+                    "close": 101,
+                    "volume": 1000,
+                }
+            ]
+        },
+        trigger={"timeframe": "5m", "timestamp": "2026-09-04T12:05:00Z"},
+        signal=None,
+    )
+
+    assert decision["decisionContract"] == "SIGNAL_SCORE"
+    assert decision["decision"] in {"BUY", "SELL", "NO_SCORE"}
+
+
+@pytest.mark.asyncio
+async def test_signal_score_shadow_injects_container_receipt_and_never_trades(
+    monkeypatch,
+) -> None:
+    repository = _DeploymentRepository(_bundle(decision_contract="SIGNAL_SCORE"))
+    service = StrategySpecService(
+        repository=repository,  # type: ignore[arg-type]
+        bundle_signature_secret="spec-secret",
+        ml_bundle_signature_secret="ml-secret",
+    )
+    workflow = SimpleNamespace(
+        workflow_id="ml-signal-score-shadow",
+        execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
+        nodes=[
+            SimpleNamespace(
+                node_id="bars",
+                node_type="source.market_bars",
+                enabled=True,
+                config={"timeframe": "5m"},
+            ),
+            SimpleNamespace(
+                node_id="model-decision",
+                node_type="decision.ml_signal_score",
+                enabled=True,
+                config={"decisionContract": "SIGNAL_SCORE"},
+            ),
+        ],
+    )
+    captured_variables: dict = {}
+
+    async def workflow_run(*_args, **kwargs):  # type: ignore[no-untyped-def]
+        captured_variables.update(kwargs["variables"])
+        return SimpleNamespace(
+            status="completed",
+            error=None,
+            validation_issues=[],
+            node_runs=[],
+            output={
+                "runtimeSignals": [
+                    {
+                        "action": "BUY",
+                        "symbol": "MNQ",
+                        "timestamp": "2026-09-04T12:05:00Z",
+                        "reason": "verified_ml_signal_score",
+                    }
+                ]
+            },
+        )
+
+    async def runtime_inputs(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        return {
+            "bars": [
+                {
+                    "timestamp": "2026-09-04T12:00:00Z",
+                    "open": 100,
+                    "high": 102,
+                    "low": 99,
+                    "close": 101,
+                    "volume": 1000,
+                }
+            ]
+        }
+
+    async def no_state(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        return {}
+
+    async def no_events(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        return None
+
+    async def same_deployment(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        return repository.row
+
+    async def shadow_decision(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        return {
+            "schemaVersion": "ml-decision.v1",
+            "packageHash": "x" * 64,
+            "modelStrategyId": "mls_1",
+            "decisionContract": "SIGNAL_SCORE",
+            "executionMode": "SHADOW",
+            "score": 0.72,
+            "decision": "BUY",
+            "features": {"session_progress": 0.5},
+            "latencyMs": 1.2,
+        }
+
+    async def forbidden_position_group(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        raise AssertionError("Signal Score Shadow must not create a position group")
+
+    monkeypatch.setattr(
+        strategy_spec_service_module.StrategyStudioWorkflowEngine,
+        "run",
+        workflow_run,
+    )
+    service._has_strategy_spec_document = lambda *_args: False  # type: ignore[method-assign]
+    service._build_workflow_definition = lambda *_args, **_kwargs: workflow  # type: ignore[method-assign]
+    service._build_runtime_signal_state = no_state  # type: ignore[method-assign]
+    service._build_workflow_runtime_inputs = runtime_inputs  # type: ignore[method-assign]
+    service._workflow_market_input_issues = lambda **_kwargs: []  # type: ignore[method-assign]
+    service._record_workflow_runtime_events = no_events  # type: ignore[method-assign]
+    service._clear_runtime_blocking_error = same_deployment  # type: ignore[method-assign]
+    service._record_processed_workflow_bars = same_deployment  # type: ignore[method-assign]
+    service._resolve_strategy_runtime_contract_identity = no_state  # type: ignore[method-assign]
+    service._resolve_workflow_risk_atr = lambda *_args: None  # type: ignore[method-assign]
+    service._resolve_signal_node_id = lambda *_args: "model-decision"  # type: ignore[method-assign]
+    service._evaluate_ml_shadow_decision = shadow_decision  # type: ignore[method-assign]
+    service._ensure_position_group = forbidden_position_group  # type: ignore[method-assign]
+    service._record_paper_runtime_parity_cycle = no_events  # type: ignore[method-assign]
+
+    await service._emit_runtime_signal_flow(
+        deployment=repository.row,
+        bundle=repository.bundle,
+        trigger={"timeframe": "5m", "timestamp": "2026-09-04T12:05:00Z"},
+    )
+
+    assert captured_variables["__mlSignalScoreDecision__"]["decision"] == "BUY"
+    names = [event["event_name"] for event in repository.events]
+    assert "ml.shadow_decision.recorded" in names
+    assert "signal.generated" in names
+    assert not any(name.startswith("risk.") or name.startswith("order.") for name in names)
+
+
+def test_signal_score_package_requires_exactly_one_dedicated_workflow_node() -> None:
+    service = StrategySpecService(repository=_Repository())  # type: ignore[arg-type]
+
+    assert (
+        service._require_ml_signal_score_node_id(
+            SimpleNamespace(
+                nodes=[
+                    SimpleNamespace(
+                        node_id="model-decision",
+                        node_type="decision.ml_signal_score",
+                        enabled=True,
+                    )
+                ]
+            )
+        )
+        == "model-decision"
+    )
+    with pytest.raises(RuntimeError, match="ml_signal_score_workflow_node_required"):
+        service._require_ml_signal_score_node_id(SimpleNamespace(nodes=[]))
+    with pytest.raises(RuntimeError, match="ml_signal_score_workflow_node_required"):
+        service._require_ml_signal_score_node_id(
+            SimpleNamespace(
+                nodes=[
+                    SimpleNamespace(
+                        node_id="model-a",
+                        node_type="decision.ml_signal_score",
+                        enabled=True,
+                    ),
+                    SimpleNamespace(
+                        node_id="model-b",
+                        node_type="decision.ml_signal_score",
+                        enabled=True,
+                    ),
+                ]
+            )
+        )
+
+
+@pytest.mark.asyncio
+async def test_candidate_filter_shadow_records_decision_before_any_trade_authority(
+    monkeypatch,
+) -> None:
+    repository = _DeploymentRepository(_bundle())
+    service = StrategySpecService(
+        repository=repository,  # type: ignore[arg-type]
+        bundle_signature_secret="spec-secret",
+        ml_bundle_signature_secret="ml-secret",
+    )
+    workflow = SimpleNamespace(
+        workflow_id="ml-shadow-workflow",
+        execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
+        nodes=[SimpleNamespace(node_id="bars", config={"timeframe": "5m"})],
+    )
+
+    async def workflow_run(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        return SimpleNamespace(
+            status="completed",
+            error=None,
+            validation_issues=[],
+            node_runs=[],
+            output={
+                "runtimeSignals": [
+                    {
+                        "action": "buy",
+                        "symbol": "MNQ",
+                        "timestamp": "2026-09-04T12:05:00Z",
+                        "reason": "candidate",
+                    }
+                ]
+            },
+        )
+
+    async def no_state(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        return {}
+
+    async def no_events(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        return None
+
+    async def same_deployment(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        return repository.row
+
+    async def shadow_decision(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        return {
+            "packageHash": "x" * 64,
+            "modelStrategyId": "mls_1",
+            "decisionContract": "CANDIDATE_FILTER",
+            "executionMode": "SHADOW",
+            "score": 0.72,
+            "decision": "ACCEPT",
+            "features": {"session_progress": 0.5},
+            "latencyMs": 1.2,
+        }
+
+    async def forbidden_position_group(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        raise AssertionError("Shadow must stop before position-group creation")
+
+    monkeypatch.setattr(strategy_spec_service_module.StrategyStudioWorkflowEngine, "run", workflow_run)
+    service._has_strategy_spec_document = lambda *_args: False  # type: ignore[method-assign]
+    service._build_workflow_definition = lambda *_args, **_kwargs: workflow  # type: ignore[method-assign]
+    service._build_runtime_signal_state = no_state  # type: ignore[method-assign]
+    service._build_workflow_runtime_inputs = no_state  # type: ignore[method-assign]
+    service._workflow_market_input_issues = lambda **_kwargs: []  # type: ignore[method-assign]
+    service._record_workflow_runtime_events = no_events  # type: ignore[method-assign]
+    service._clear_runtime_blocking_error = same_deployment  # type: ignore[method-assign]
+    service._record_processed_workflow_bars = same_deployment  # type: ignore[method-assign]
+    service._resolve_strategy_runtime_contract_identity = no_state  # type: ignore[method-assign]
+    service._resolve_workflow_risk_atr = lambda *_args: None  # type: ignore[method-assign]
+    service._resolve_signal_node_id = lambda *_args: "signal-node"  # type: ignore[method-assign]
+    service._evaluate_ml_shadow_decision = shadow_decision  # type: ignore[method-assign]
+    service._ensure_position_group = forbidden_position_group  # type: ignore[method-assign]
+    service._record_paper_runtime_parity_cycle = no_events  # type: ignore[method-assign]
+
+    await service._emit_runtime_signal_flow(
+        deployment=repository.row,
+        bundle=repository.bundle,
+    )
+
+    names = [event["event_name"] for event in repository.events]
+    assert "ml.shadow_decision.recorded" in names
+    assert not any(name.startswith("risk.") or name.startswith("order.") for name in names)
+
+
+@pytest.mark.asyncio
+async def test_stopped_shadow_deployment_seals_signed_observation_report(
+    monkeypatch,
+) -> None:
+    repository = _DeploymentRepository(_bundle(shadow_candidate=True))
+    repository.row.update(
+        {
+            "status": "stopped",
+            "started_at": "2026-09-03T00:00:00+00:00",
+            "stopped_at": "2026-09-04T23:59:00+00:00",
+        }
+    )
+    repository.runtime_rows = [
+        {
+            "id": 11,
+            "event_type": "ml_decision",
+            "event_name": "ml.shadow_decision.recorded",
+            "severity": "info",
+            "payload": {
+                "decision": "ACCEPT",
+                "score": 0.72,
+                "latencyMs": 2.1,
+                "timestamp": "2026-09-03T12:00:00+00:00",
+                "orderSubmitted": False,
+            },
+            "occurred_at": "2026-09-03T12:00:01+00:00",
+        },
+        {
+            "id": 12,
+            "event_type": "ml_decision",
+            "event_name": "ml.shadow_decision.recorded",
+            "severity": "info",
+            "payload": {
+                "decision": "VETO",
+                "score": 0.31,
+                "latencyMs": 2.8,
+                "timestamp": "2026-09-04T12:00:00+00:00",
+                "orderSubmitted": False,
+            },
+            "occurred_at": "2026-09-04T12:00:01+00:00",
+        },
+    ]
+    service = StrategySpecService(
+        repository=repository,  # type: ignore[arg-type]
+        bundle_signature_secret="spec-secret",
+        ml_bundle_signature_secret="ml-secret",
+        ml_observation_signing_key_id="local-observation",
+        ml_observation_signing_secret="observation-secret",
+    )
+
+    async def healthy(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        return {
+            "runtimeId": "ati-ml-inference-runtime",
+            "contractVersion": "ml-decision.v1",
+            "imageDigest": "sha256:" + "b" * 64,
+            "sourceRevision": "git:1234567",
+            "supportedContracts": ["CANDIDATE_FILTER"],
+            "executionEnvironment": "container",
+        }
+
+    monkeypatch.setattr(service, "_require_compatible_ml_inference_runtime", healthy)
+    envelope = await service.seal_ml_observation_report(
+        41,
+        research_run_id="mlrun_1",
+    )
+    verified = verify_ml_observation_report(
+        envelope.model_dump(by_alias=True, mode="json"),
+        key_id="local-observation",
+        secret="observation-secret",
+    )
+
+    assert verified.gate_passed is True
+    assert verified.metrics.accepted == 1
+    assert verified.metrics.vetoed == 1
+    assert verified.metrics.orders_submitted == 0
+    assert repository.events[-1]["event_name"] == "ml.observation_report.sealed"
+
+
+@pytest.mark.asyncio
+async def test_signal_score_observation_report_fails_with_explicit_contract_error() -> None:
+    repository = _DeploymentRepository(
+        _bundle(shadow_candidate=True, decision_contract="SIGNAL_SCORE")
+    )
+    repository.row["status"] = "stopped"
+    service = StrategySpecService(
+        repository=repository,  # type: ignore[arg-type]
+        bundle_signature_secret="spec-secret",
+        ml_bundle_signature_secret="ml-secret",
+        ml_observation_signing_secret="observation-secret",
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="ml_observation_contract_not_supported:SIGNAL_SCORE",
+    ):
+        await service.seal_ml_observation_report(41, research_run_id="mlrun_1")
+
+
+@pytest.mark.asyncio
+async def test_running_deployment_cannot_seal_moving_observation_window() -> None:
+    repository = _DeploymentRepository(_bundle())
+    repository.row["status"] = "running"
+    service = StrategySpecService(
+        repository=repository,  # type: ignore[arg-type]
+        bundle_signature_secret="spec-secret",
+        ml_bundle_signature_secret="ml-secret",
+        ml_observation_signing_secret="observation-secret",
+    )
+
+    with pytest.raises(ValueError, match="requires_stopped_deployment"):
+        await service.seal_ml_observation_report(
+            41,
+            research_run_id="mlrun_1",
+        )

@@ -2,7 +2,7 @@
 
 This service deliberately owns no Broker, Order, Risk, Exit Engine, Redis, or
 database credentials.  It validates a signed portable package on every request
-and currently executes only the first-priority CPU Candidate Filter contract.
+and executes the CPU tabular Candidate Filter and direct Signal Score contracts.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import re
 import time
+from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, status
@@ -22,6 +23,7 @@ from ati_shared_sdk.common.ml_feature_streaming import (
 from ati_shared_sdk.common.ml_model_runtime import (
     MlModelRuntimeError,
     map_candidate_filter_decision,
+    map_signal_score_decision,
     score_logistic_model_scalar,
 )
 from ati_shared_sdk.common.ml_strategy_package import (
@@ -30,6 +32,12 @@ from ati_shared_sdk.common.ml_strategy_package import (
 )
 
 _IMAGE_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+
+def _running_in_container() -> bool:
+    """Reject accidental host-process startup instead of merely labelling it a container."""
+
+    return Path("/.dockerenv").is_file()
 
 
 class MlInferenceRequest(BaseModel):
@@ -51,10 +59,12 @@ class MlInferenceDecision(BaseModel):
     )
     package_hash: str = Field(alias="packageHash")
     model_strategy_id: str = Field(alias="modelStrategyId")
-    decision_contract: Literal["CANDIDATE_FILTER"] = Field(alias="decisionContract")
+    decision_contract: Literal["CANDIDATE_FILTER", "SIGNAL_SCORE"] = Field(
+        alias="decisionContract"
+    )
     execution_mode: Literal["SHADOW"] = Field(alias="executionMode")
     score: float
-    decision: Literal["ACCEPT", "VETO"]
+    decision: Literal["ACCEPT", "VETO", "BUY", "SELL", "NO_SCORE"]
     features: dict[str, float]
     latency_ms: float = Field(alias="latencyMs")
 
@@ -84,7 +94,10 @@ def create_app() -> FastAPI:
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:
         settings = _settings()
+        container_runtime = _running_in_container()
         ready = bool(
+            container_runtime
+            and
             settings["secret"]
             and settings["source_revision"]
             and _IMAGE_DIGEST_RE.fullmatch(settings["image_digest"])
@@ -95,14 +108,19 @@ def create_app() -> FastAPI:
             "contractVersion": "ml-decision.v1",
             "imageDigest": settings["image_digest"] or None,
             "sourceRevision": settings["source_revision"] or None,
-            "supportedContracts": ["CANDIDATE_FILTER"],
-            "executionEnvironment": "container",
+            "supportedContracts": ["CANDIDATE_FILTER", "SIGNAL_SCORE"],
+            "executionEnvironment": "container" if container_runtime else "host-forbidden",
         }
 
     @app.post("/v1/decisions/evaluate", response_model=MlInferenceDecision)
     async def evaluate(payload: MlInferenceRequest) -> MlInferenceDecision:
         started = time.perf_counter()
         settings = _settings()
+        if not _running_in_container():
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="ml_inference_host_execution_forbidden",
+            )
         if not settings["secret"]:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -118,7 +136,10 @@ def create_app() -> FastAPI:
             release = runtime_spec.release_manifest
             if release is None or release.strategy_package_hash != payload.package_hash.removeprefix("sha256:"):
                 raise MlStrategyPackageError("ml_inference_package_hash_mismatch")
-            if runtime_spec.decision_contract != "CANDIDATE_FILTER":
+            if runtime_spec.decision_contract not in {
+                "CANDIDATE_FILTER",
+                "SIGNAL_SCORE",
+            }:
                 raise MlStrategyPackageError("ml_inference_decision_contract_not_supported")
             if runtime_spec.runtime_manifest.image_digest != settings["image_digest"]:
                 raise MlStrategyPackageError("ml_inference_runtime_image_digest_mismatch")
@@ -147,8 +168,14 @@ def create_app() -> FastAPI:
                 [features[str(name)] for name in members],
                 feature_names=[str(name) for name in members],
             )
-            decision = map_candidate_filter_decision(
-                runtime_spec.decision_policy.payload or {}, score
+            decision = (
+                map_candidate_filter_decision(
+                    runtime_spec.decision_policy.payload or {}, score
+                )
+                if runtime_spec.decision_contract == "CANDIDATE_FILTER"
+                else map_signal_score_decision(
+                    runtime_spec.decision_policy.payload or {}, score
+                )
             )
         except (MlStrategyPackageError, MlFeatureStreamingError, MlModelRuntimeError) as exc:
             raise HTTPException(
@@ -158,7 +185,7 @@ def create_app() -> FastAPI:
         return MlInferenceDecision(
             packageHash=payload.package_hash.removeprefix("sha256:"),
             modelStrategyId=runtime_spec.model_strategy_id,
-            decisionContract="CANDIDATE_FILTER",
+            decisionContract=runtime_spec.decision_contract,
             executionMode="SHADOW",
             score=score,
             decision=decision,

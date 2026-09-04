@@ -1553,9 +1553,25 @@ class StrategySpecRepository(BaseRepository):
         subscription_bindings: list[dict[str, Any]],
         compatibility_snapshot: dict[str, Any],
         deployment_validation: dict[str, Any],
+        expected_deployment_version: int | None = None,
     ) -> dict[str, Any] | None:
-        await self.execute(
-            """
+        where = "WHERE id = ?"
+        parameters: list[Any] = [
+            version_id,
+            runtime_profile_key,
+            symbol_override,
+            self._dump_json(runtime_override),
+            self._dump_json(runtime_state),
+            self._dump_json(subscription_bindings),
+            self._dump_json(compatibility_snapshot),
+            self._dump_json(deployment_validation),
+            deployment_id,
+        ]
+        if expected_deployment_version is not None:
+            where += " AND deployment_version = ?"
+            parameters.append(expected_deployment_version)
+        affected = await self.execute(
+            f"""
             UPDATE strategy_deployments
             SET version_id = ?,
                 runtime_profile_key = ?,
@@ -1567,20 +1583,12 @@ class StrategySpecRepository(BaseRepository):
                 deployment_validation_json = ?,
                 deployment_version = COALESCE(deployment_version, 1) + 1,
                 updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?
+            {where}
             """,
-            (
-                version_id,
-                runtime_profile_key,
-                symbol_override,
-                self._dump_json(runtime_override),
-                self._dump_json(runtime_state),
-                self._dump_json(subscription_bindings),
-                self._dump_json(compatibility_snapshot),
-                self._dump_json(deployment_validation),
-                deployment_id,
-            ),
+            tuple(parameters),
         )
+        if int(getattr(affected, "rowcount", 0) or 0) != 1:
+            return None
         return await self.get_deployment(deployment_id)
 
     async def update_deployment_runtime(
