@@ -46,6 +46,7 @@ def test_hydrate_deployment_row_uses_deployment_version_not_id() -> None:
             "deployment_version": 2,
             "package_key": "alpha",
             "package_name": "Alpha Strategy",
+            "package_type": "ML_STRATEGY_PACKAGE",
             "version_no": 3,
             "version_label": "release-2026-05",
             "runtime_profile_key": "strategy-spec-service-default",
@@ -68,6 +69,7 @@ def test_hydrate_deployment_row_uses_deployment_version_not_id() -> None:
     assert row["deployment_id"] == 42
     assert row["deployment_version"] == 2
     assert row["package_name"] == "Alpha Strategy"
+    assert row["package_type"] == "ML_STRATEGY_PACKAGE"
     assert row["version_no"] == 3
 
 

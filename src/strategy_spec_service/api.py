@@ -10,9 +10,11 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from ati_shared_sdk.common.broker.errors import BrokerCapabilityError, BrokerConnectionError
 from ati_shared_sdk.common.broker_switch import BrokerSwitchGateError
+from ati_shared_sdk.common.ml_strategy_package import MlStrategyPackageError
 from ati_shared_sdk.common.spec_compatibility import SpecUpgradeRequiredError
 
 from .schemas import (
+    MlStrategyDeploymentOverviewResponse,
     StrategySpecBundleSaveResponse,
     StrategySpecCloudWorkflowImportRequest,
     StrategySpecCloudWorkflowListResponse,
@@ -602,6 +604,28 @@ async def get_deployment(
     return response
 
 
+@router.get(
+    "/spec/deployments/{deployment_id}/ml/overview",
+    response_model=MlStrategyDeploymentOverviewResponse,
+)
+async def get_ml_deployment_overview(
+    deployment_id: int,
+    request: Request,
+) -> MlStrategyDeploymentOverviewResponse:
+    try:
+        return await _get_service(request).get_ml_deployment_overview(deployment_id)
+    except KeyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Deployment not found",
+        ) from exc
+    except (ValueError, MlStrategyPackageError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+
+
 @router.delete(
     "/spec/deployments/{deployment_id}",
     status_code=status.HTTP_204_NO_CONTENT,
@@ -667,6 +691,11 @@ async def start_deployment(
         ) from exc
     except NotImplementedError as exc:
         raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
 
 
 @router.post(

@@ -247,6 +247,43 @@ services:
       default:
         ipv4_address: 172.21.0.30
 
+  # Local-only inference sidecar. Application source and shared contracts are
+  # read-only bind mounts, so source edits do not require rebuilding an image.
+  # No host port, Broker/Order/Risk credentials, Redis, or database access.
+  ml-inference-runtime:
+    image: ${ALGO_TRADER_ML_RUNTIME_IMAGE:-ghcr.io/winglight/algo-trader/algo-trader-base:latest}
+    container_name: algo-trader-ml-inference-runtime
+    working_dir: /workspace/algo-trader
+    volumes:
+      - ../:/workspace/algo-trader:ro
+      - ../../ati-shared-sdk:/workspace/ati-shared-sdk:ro
+    env_file:
+      - path: ../config/ml_inference_runtime.env.example
+      - path: ../config/ml_inference_runtime.env
+        required: false
+    environment:
+      PYTHONPATH: /workspace/ati-shared-sdk/src:/workspace/algo-trader/src
+    command: ["python", "-m", "uvicorn", "ml_inference_runtime.application:app", "--host", "0.0.0.0", "--port", "8120"]
+    expose:
+      - "8120"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json,urllib.request; p=json.load(urllib.request.urlopen('http://127.0.0.1:8120/healthz', timeout=3)); assert p['status']=='ready'"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+    restart: unless-stopped
+    networks:
+      default:
+        ipv4_address: 172.21.0.31
+
   # Local Screeners service. This service is intentionally absent from the
   # public/ghcr compose topology until its public release gate is approved.
   screeners-service:

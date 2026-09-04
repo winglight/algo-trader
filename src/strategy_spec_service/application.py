@@ -518,6 +518,11 @@ def create_app(
             bundle_signature_key_id=settings.bundle_signature_key_id,
             bundle_signature_secret=settings.bundle_signature_secret,
             require_bundle_signature=settings.require_bundle_signature,
+            ml_bundle_signature_key_id=settings.ml_bundle_signature_key_id,
+            ml_bundle_signature_secret=settings.ml_bundle_signature_secret,
+            require_ml_bundle_signature=settings.require_ml_bundle_signature,
+            ml_inference_runtime_url=settings.ml_inference_runtime_url,
+            ml_inference_runtime_timeout=settings.ml_inference_runtime_timeout,
             broker_capability_provider=broker_capability_provider,
             broker_contract_qualifier=_broker_contract_qualifier,
             broker_switch_gate_reader=BrokerSwitchGateReader(
