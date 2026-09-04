@@ -14,7 +14,10 @@ from ati_shared_sdk.common.ml_strategy_package import MlStrategyPackageError
 from ati_shared_sdk.common.spec_compatibility import SpecUpgradeRequiredError
 
 from .schemas import (
+    MlObservationReportSealRequest,
+    MlObservationReportSealResponse,
     MlStrategyDeploymentOverviewResponse,
+    MlStrategyRollbackRequest,
     StrategySpecBundleSaveResponse,
     StrategySpecCloudWorkflowImportRequest,
     StrategySpecCloudWorkflowListResponse,
@@ -626,6 +629,38 @@ async def get_ml_deployment_overview(
         ) from exc
 
 
+@router.post(
+    "/spec/deployments/{deployment_id}/ml/observation-report:seal",
+    response_model=MlObservationReportSealResponse,
+)
+async def seal_ml_observation_report(
+    deployment_id: int,
+    payload: MlObservationReportSealRequest,
+    request: Request,
+) -> MlObservationReportSealResponse:
+    try:
+        envelope = await _get_service(request).seal_ml_observation_report(
+            deployment_id,
+            research_run_id=payload.research_run_id,
+        )
+        return MlObservationReportSealResponse(envelope=envelope)
+    except KeyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Deployment not found",
+        ) from exc
+    except (ValueError, MlStrategyPackageError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+
+
 @router.delete(
     "/spec/deployments/{deployment_id}",
     status_code=status.HTTP_204_NO_CONTENT,
@@ -656,7 +691,38 @@ async def update_deployment(
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found") from exc
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        code = str(exc)
+        raise HTTPException(
+            status_code=(
+                status.HTTP_409_CONFLICT
+                if code
+                in {
+                    "ml_strategy_deployment_revision_conflict",
+                    "ml_strategy_version_change_requires_stopped_deployment",
+                }
+                else status.HTTP_400_BAD_REQUEST
+            ),
+            detail=code,
+        ) from exc
+
+
+@router.post(
+    "/spec/deployments/{deployment_id}/ml/rollback",
+    response_model=StrategySpecDeploymentSummary,
+)
+async def rollback_ml_deployment(
+    deployment_id: int,
+    payload: MlStrategyRollbackRequest,
+    request: Request,
+) -> StrategySpecDeploymentSummary:
+    try:
+        return await _get_service(request).rollback_ml_deployment(deployment_id, payload)
+    except KeyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found"
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
 @router.post(

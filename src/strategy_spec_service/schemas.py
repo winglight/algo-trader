@@ -7,6 +7,10 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
+from ati_shared_sdk.common.ml_strategy_package import (
+    MlObservationGateThresholds,
+    MlObservationReportEnvelope,
+)
 from ati_shared_sdk.common.schemas import StrategyPackageBundle, StrategySpecDocument
 from ati_shared_sdk.common.spec_compatibility import SpecUpgradeGuidance
 
@@ -204,14 +208,42 @@ class MlStrategyDeploymentOverviewResponse(BaseModel):
     research_track: Literal[
         "SUPERVISED_TABULAR", "SUPERVISED_SEQUENCE", "OFFLINE_RL"
     ] = Field(alias="researchTrack")
+    package_stage: Literal["SHADOW_CANDIDATE", "RELEASED"] = Field(
+        alias="packageStage"
+    )
     execution_mode: Literal["SHADOW"] = Field(default="SHADOW", alias="executionMode")
     package_hash: str = Field(alias="packageHash")
+    quarantine_status: Literal["VERIFIED", "BLOCKED"] = Field(
+        alias="quarantineStatus"
+    )
+    activation: dict[str, Any] = Field(default_factory=dict)
+    observation_thresholds: MlObservationGateThresholds = Field(
+        alias="observationThresholds"
+    )
     runtime: dict[str, Any]
     upstream_strategy: dict[str, Any] | None = Field(
         default=None, alias="upstreamStrategy"
     )
     artifacts: list[MlStrategyArtifactSummary]
     authority_boundaries: list[str] = Field(alias="authorityBoundaries")
+
+
+class MlObservationReportSealRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    research_run_id: str = Field(alias="researchRunId", min_length=1)
+
+
+class MlStrategyRollbackRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    expected_deployment_version: int = Field(alias="expectedDeploymentVersion", ge=1)
+
+
+class MlObservationReportSealResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    envelope: MlObservationReportEnvelope
 
 
 class StrategySpecBundleSaveResponse(BaseModel):
@@ -408,6 +440,9 @@ class StrategySpecDeploymentUpdateRequest(BaseModel):
     runtime_profile_key: str | None = Field(default=None, alias="runtimeProfileKey")
     symbol_override: str | None = Field(default=None, alias="symbolOverride")
     runtime_override: dict[str, object] | None = Field(default=None, alias="runtimeOverride")
+    expected_deployment_version: int | None = Field(
+        default=None, alias="expectedDeploymentVersion", ge=1
+    )
 
 
 class StrategySpecDeploymentSummary(BaseModel):

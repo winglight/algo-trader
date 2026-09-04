@@ -64,6 +64,8 @@ class StrategySpecServiceSettings:
     require_ml_bundle_signature: bool = True
     ml_inference_runtime_url: str | None = "http://ml-inference-runtime:8120"
     ml_inference_runtime_timeout: float = 5.0
+    ml_observation_signing_key_id: str = "local-spec-runtime-observation"
+    ml_observation_signing_secret: str = ""
     cloud_service_shared_secret: str | None = None
 
 
@@ -151,6 +153,12 @@ def load_strategy_spec_service_example_defaults() -> dict[str, str]:
         ),
         "ML_INFERENCE_RUNTIME_URL": defaults.ml_inference_runtime_url or "",
         "ML_INFERENCE_RUNTIME_TIMEOUT": str(defaults.ml_inference_runtime_timeout),
+        "STRATEGY_SPEC_ML_OBSERVATION_SIGNING_KEY_ID": (
+            defaults.ml_observation_signing_key_id
+        ),
+        "STRATEGY_SPEC_ML_OBSERVATION_SIGNING_SECRET": (
+            defaults.ml_observation_signing_secret
+        ),
         "STRATEGY_SPEC_CLOUD_SERVICE_SHARED_SECRET": defaults.cloud_service_shared_secret or "",
     }
 
@@ -340,6 +348,14 @@ def load_strategy_spec_service_settings(
                     str(defaults.ml_inference_runtime_timeout),
                 )
             ),
+        ),
+        ml_observation_signing_key_id=env_map.get(
+            "STRATEGY_SPEC_ML_OBSERVATION_SIGNING_KEY_ID",
+            defaults.ml_observation_signing_key_id,
+        ),
+        ml_observation_signing_secret=env_map.get(
+            "STRATEGY_SPEC_ML_OBSERVATION_SIGNING_SECRET",
+            defaults.ml_observation_signing_secret,
         ),
         cloud_service_shared_secret=(
             env_map.get("STRATEGY_SPEC_CLOUD_SERVICE_SHARED_SECRET")
