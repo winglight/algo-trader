@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timezone
 
 import pytest
 import httpx
@@ -747,14 +748,23 @@ async def test_server_market_data_client_fetch_latest_bar_forwards_timeframe_qua
 
 
 @pytest.mark.asyncio
-async def test_server_market_data_client_fetch_latest_price_defaults_to_snapshot_lookup() -> None:
+async def test_server_market_data_client_fetch_latest_price_forwards_refresh_and_provenance() -> None:
     async def _handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/healthz":
             return httpx.Response(200, json={"status": "ok"})
         if request.url.path == "/market/price/latest":
             assert request.url.params.get("symbol") == "MNQ"
             assert request.url.params.get("snapshot") == "true"
-            return httpx.Response(200, json={"price": 30624.25})
+            assert request.url.params.get("force_refresh") == "true"
+            return httpx.Response(
+                200,
+                json={
+                    "price": 30624.25,
+                    "price_source": "bar_close_5s",
+                    "timestamp": "2026-09-04T10:05:00Z",
+                    "observed_at": "2026-09-04T10:05:01Z",
+                },
+            )
         return httpx.Response(404, json={"detail": "not found"})
 
     client = ServerMarketDataServiceClient(
@@ -764,8 +774,11 @@ async def test_server_market_data_client_fetch_latest_price_defaults_to_snapshot
         readiness_max_wait=1.0,
     )
 
-    payload = await client.fetch_latest_price("MNQ")
+    payload = await client.fetch_latest_price("MNQ", force_refresh=True)
     assert payload.price == 30624.25
+    assert payload.price_source == "bar_close_5s"
+    assert payload.timestamp == datetime(2026, 9, 4, 10, 5, tzinfo=timezone.utc)
+    assert payload.observed_at == datetime(2026, 9, 4, 10, 5, 1, tzinfo=timezone.utc)
     await client.aclose()
 
 

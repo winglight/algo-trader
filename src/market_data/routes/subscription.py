@@ -48,9 +48,14 @@ def _get_service(request: Request) -> MarketDataService:
 
 def _latest_price_payload(latest: Mapping[str, Any]) -> dict[str, Any]:
     payload: dict[str, Any] = {}
-    price = latest.get("price")
-    if price is not None:
-        payload["price"] = price
+    # Keep the source-time provenance with the price.  Account service uses
+    # this endpoint during a fill-triggered refresh; returning only the number
+    # forces it to stamp a replayed/cached bar with the current wall clock and
+    # can make an old price look safe for real-time risk evaluation.
+    for key in ("price", "price_source", "timestamp", "observed_at"):
+        value = latest.get(key)
+        if value is not None:
+            payload[key] = value
     return payload
 
 
@@ -1553,6 +1558,7 @@ async def get_latest_price(
                 local_symbol=local_symbol_value,
                 ensure_snapshot=snapshot,
                 snapshot=snapshot,
+                force_refresh=force_refresh,
             )
     except SymbolSubscriptionAmbiguousError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
@@ -1567,6 +1573,7 @@ async def get_latest_price(
                     local_symbol=local_symbol_value,
                     ensure_snapshot=snapshot,
                     snapshot=snapshot,
+                    force_refresh=force_refresh,
                 )
             except RealTimeDataUnavailableError as fallback_exc:
                 _raise_realtime_unavailable_http(fallback_exc)

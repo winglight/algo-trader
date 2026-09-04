@@ -202,6 +202,37 @@ def _coerce_datetime(value: Any) -> datetime | None:
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
 
 
+def _market_price_source_timestamp(payload: Mapping[str, Any]) -> datetime | None:
+    """Return the timestamp that proves when this price existed in the market.
+
+    A latest-price bar can be replayed after a subscription restart.  Its
+    ``observed_at`` then describes the replay transport, while ``timestamp``
+    still describes the (possibly old) bar.  Preserve the latter so downstream
+    risk freshness checks cannot accept a replayed quote as live.
+    """
+
+    price_source = str(
+        payload.get("price_source")
+        or payload.get("priceSource")
+        or payload.get("latest_price_source")
+        or payload.get("latestPriceSource")
+        or ""
+    ).strip().lower()
+    is_bar_close = (
+        _coerce_bool(payload.get("is_bar_close") or payload.get("isBarClose"))
+        is True
+        or price_source.startswith("bar_close")
+    )
+    source_timestamp = _coerce_datetime(payload.get("timestamp"))
+    if is_bar_close and source_timestamp is not None:
+        return source_timestamp
+    return _coerce_datetime(
+        payload.get("observed_at")
+        or payload.get("updated_at")
+        or payload.get("timestamp")
+    )
+
+
 def _coerce_bool(value: Any) -> bool | None:
     if value is None:
         return None
@@ -2585,14 +2616,7 @@ class AccountDataService:
             self._latest_prices[price_key] = price
             self._latest_price_updated_at[price_key] = time.monotonic()
             self._market_data_stale_recovery_at.pop(symbol_key, None)
-            price_updated_at = (
-                _coerce_datetime(
-                    payload.get("observed_at")
-                    or payload.get("updated_at")
-                    or payload.get("timestamp")
-                )
-                or _now()
-            )
+            price_updated_at = _market_price_source_timestamp(payload) or _now()
             self._latest_price_wallclock_updated_at[price_key] = price_updated_at
             snapshots = self._positions_by_symbol.get(symbol_key)
             if not snapshots:
