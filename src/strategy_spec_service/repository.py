@@ -1275,6 +1275,7 @@ class StrategySpecRepository(BaseRepository):
                 d.deployment_version,
                 p.package_key,
                 p.name AS package_name,
+                p.package_type,
                 v.version_no,
                 v.version_label,
                 p.latest_published_version_id,
@@ -1317,6 +1318,7 @@ class StrategySpecRepository(BaseRepository):
                 d.deployment_version,
                 p.package_key,
                 p.name AS package_name,
+                p.package_type,
                 v.version_no,
                 v.version_label,
                 p.latest_published_version_id,
@@ -1355,6 +1357,7 @@ class StrategySpecRepository(BaseRepository):
                 d.deployment_version,
                 p.package_key,
                 p.name AS package_name,
+                p.package_type,
                 v.version_no,
                 v.version_label,
                 p.latest_published_version_id,
@@ -1668,6 +1671,9 @@ class StrategySpecRepository(BaseRepository):
             "deployment_version": int(row["deployment_version"]) if row.get("deployment_version") is not None else 1,
             "package_key": str(row["package_key"]),
             "package_name": str(row["package_name"]),
+            "package_type": str(
+                row.get("package_type") or "STRATEGY_DEFINITION_PACKAGE"
+            ),
             "version_no": int(row["version_no"]),
             "version_label": str(row["version_label"]),
             "runtime_profile_key": str(row["runtime_profile_key"]),
@@ -1724,6 +1730,9 @@ class StrategySpecRepository(BaseRepository):
             "deployment_version": int(row["deployment_version"]) if row.get("deployment_version") is not None else 1,
             "package_key": str(row["package_key"]),
             "package_name": str(row["package_name"]),
+            "package_type": str(
+                row.get("package_type") or "STRATEGY_DEFINITION_PACKAGE"
+            ),
             "version_no": int(row["version_no"]),
             "version_label": str(row["version_label"]),
             "runtime_profile_key": str(row["runtime_profile_key"]),

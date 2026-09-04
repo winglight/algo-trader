@@ -59,6 +59,11 @@ class StrategySpecServiceSettings:
     bundle_signature_key_id: str = "studio-default"
     bundle_signature_secret: str = "strategy-studio-dev-signing-secret"
     require_bundle_signature: bool = True
+    ml_bundle_signature_key_id: str = "ml-research-local"
+    ml_bundle_signature_secret: str = ""
+    require_ml_bundle_signature: bool = True
+    ml_inference_runtime_url: str | None = "http://ml-inference-runtime:8120"
+    ml_inference_runtime_timeout: float = 5.0
     cloud_service_shared_secret: str | None = None
 
 
@@ -139,6 +144,13 @@ def load_strategy_spec_service_example_defaults() -> dict[str, str]:
         "STRATEGY_SPEC_REQUIRE_BUNDLE_SIGNATURE": (
             "true" if defaults.require_bundle_signature else "false"
         ),
+        "STRATEGY_SPEC_ML_BUNDLE_SIGNATURE_KEY_ID": defaults.ml_bundle_signature_key_id,
+        "STRATEGY_SPEC_ML_BUNDLE_SIGNATURE_SECRET": defaults.ml_bundle_signature_secret,
+        "STRATEGY_SPEC_REQUIRE_ML_BUNDLE_SIGNATURE": (
+            "true" if defaults.require_ml_bundle_signature else "false"
+        ),
+        "ML_INFERENCE_RUNTIME_URL": defaults.ml_inference_runtime_url or "",
+        "ML_INFERENCE_RUNTIME_TIMEOUT": str(defaults.ml_inference_runtime_timeout),
         "STRATEGY_SPEC_CLOUD_SERVICE_SHARED_SECRET": defaults.cloud_service_shared_secret or "",
     }
 
@@ -300,6 +312,34 @@ def load_strategy_spec_service_settings(
         require_bundle_signature=_coerce_bool(
             env_map.get("STRATEGY_SPEC_REQUIRE_BUNDLE_SIGNATURE"),
             default=defaults.require_bundle_signature,
+        ),
+        ml_bundle_signature_key_id=env_map.get(
+            "STRATEGY_SPEC_ML_BUNDLE_SIGNATURE_KEY_ID",
+            defaults.ml_bundle_signature_key_id,
+        ),
+        ml_bundle_signature_secret=env_map.get(
+            "STRATEGY_SPEC_ML_BUNDLE_SIGNATURE_SECRET",
+            defaults.ml_bundle_signature_secret,
+        ),
+        require_ml_bundle_signature=_coerce_bool(
+            env_map.get("STRATEGY_SPEC_REQUIRE_ML_BUNDLE_SIGNATURE"),
+            default=defaults.require_ml_bundle_signature,
+        ),
+        ml_inference_runtime_url=(
+            env_map.get(
+                "ML_INFERENCE_RUNTIME_URL",
+                defaults.ml_inference_runtime_url or "",
+            ).strip()
+            or None
+        ),
+        ml_inference_runtime_timeout=max(
+            0.5,
+            float(
+                env_map.get(
+                    "ML_INFERENCE_RUNTIME_TIMEOUT",
+                    str(defaults.ml_inference_runtime_timeout),
+                )
+            ),
         ),
         cloud_service_shared_secret=(
             env_map.get("STRATEGY_SPEC_CLOUD_SERVICE_SHARED_SECRET")

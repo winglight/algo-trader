@@ -177,6 +177,43 @@ class StrategySpecDeploymentDetailBundle(BaseModel):
     compatibility_reports: list[dict[str, Any]] = Field(default_factory=list, alias="compatibilityReports")
 
 
+class MlStrategyArtifactSummary(BaseModel):
+    """Hash-only projection of a packaged ML artifact.
+
+    Executable payloads and model parameters deliberately never leave the
+    Strategy Spec service through the browser-facing overview endpoint.
+    """
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    role: str
+    artifact_type: str = Field(alias="artifactType")
+    schema_version: str = Field(alias="schemaVersion")
+    content_hash: str = Field(alias="contentHash")
+
+
+class MlStrategyDeploymentOverviewResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    deployment: "StrategySpecDeploymentSummary"
+    model_strategy_id: str = Field(alias="modelStrategyId")
+    research_run_id: str = Field(alias="researchRunId")
+    decision_contract: Literal[
+        "CANDIDATE_FILTER", "SIGNAL_SCORE", "TARGET_POSITION"
+    ] = Field(alias="decisionContract")
+    research_track: Literal[
+        "SUPERVISED_TABULAR", "SUPERVISED_SEQUENCE", "OFFLINE_RL"
+    ] = Field(alias="researchTrack")
+    execution_mode: Literal["SHADOW"] = Field(default="SHADOW", alias="executionMode")
+    package_hash: str = Field(alias="packageHash")
+    runtime: dict[str, Any]
+    upstream_strategy: dict[str, Any] | None = Field(
+        default=None, alias="upstreamStrategy"
+    )
+    artifacts: list[MlStrategyArtifactSummary]
+    authority_boundaries: list[str] = Field(alias="authorityBoundaries")
+
+
 class StrategySpecBundleSaveResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
@@ -381,6 +418,9 @@ class StrategySpecDeploymentSummary(BaseModel):
     version_id: int = Field(alias="versionId")
     package_key: str = Field(alias="packageKey")
     package_name: str = Field(alias="packageName")
+    package_type: str = Field(
+        default="STRATEGY_DEFINITION_PACKAGE", alias="packageType"
+    )
     deployment_version: int = Field(alias="deploymentVersion")
     version_no: int = Field(alias="versionNo")
     version_label: str = Field(alias="versionLabel")
@@ -430,6 +470,9 @@ class StrategySpecDeploymentListItem(BaseModel):
     version_id: int = Field(alias="versionId")
     package_key: str = Field(alias="packageKey")
     package_name: str = Field(alias="packageName")
+    package_type: str = Field(
+        default="STRATEGY_DEFINITION_PACKAGE", alias="packageType"
+    )
     deployment_version: int = Field(alias="deploymentVersion")
     version_no: int = Field(alias="versionNo")
     version_label: str = Field(alias="versionLabel")

@@ -24,6 +24,11 @@ from ati_shared_sdk.common.license_state import (
     LocalLicenseManager,
     default_cloud_gateway_url,
 )
+from ati_shared_sdk.common.ml_strategy_package import (
+    MlStrategyPackageError,
+    MlStrategyRuntimeSpec,
+    verify_ml_strategy_runtime_spec,
+)
 from ati_shared_sdk.common.runtime_parity import (
     canonicalize_runtime_feature_trace,
     canonicalize_runtime_risk_decision_trace,
@@ -103,6 +108,8 @@ from src.server.risk import OrderEvaluationRequest, RiskServiceClient
 from .repository import StrategySpecRepository
 from .runtime_evaluation_repository import StrategySpecRuntimeEvaluationRepository
 from .schemas import (
+    MlStrategyArtifactSummary,
+    MlStrategyDeploymentOverviewResponse,
     StrategySpecBundleSaveResponse,
     StrategySpecBrokerCompatibility,
     StrategySpecCloudWorkflowImportRequest,
@@ -237,6 +244,11 @@ class StrategySpecService:
         bundle_signature_key_id: str = "studio-default",
         bundle_signature_secret: str = "strategy-studio-dev-signing-secret",
         require_bundle_signature: bool = True,
+        ml_bundle_signature_key_id: str = "ml-research-local",
+        ml_bundle_signature_secret: str = "",
+        require_ml_bundle_signature: bool = True,
+        ml_inference_runtime_url: str | None = None,
+        ml_inference_runtime_timeout: float = 5.0,
         broker_capability_provider: Callable[[], Awaitable[tuple[str, Mapping[str, Any]]]]
         | None = None,
         broker_contract_qualifier: Callable[[Mapping[str, Any]], Awaitable[Mapping[str, Any]]]
@@ -273,6 +285,17 @@ class StrategySpecService:
             str(bundle_signature_secret or "").strip() or "strategy-studio-dev-signing-secret"
         )
         self._require_bundle_signature = bool(require_bundle_signature)
+        self._ml_bundle_signature_key_id = (
+            str(ml_bundle_signature_key_id or "").strip() or "ml-research-local"
+        )
+        self._ml_bundle_signature_secret = str(ml_bundle_signature_secret or "")
+        self._require_ml_bundle_signature = bool(require_ml_bundle_signature)
+        self._ml_inference_runtime_url = (
+            str(ml_inference_runtime_url or "").strip().rstrip("/") or None
+        )
+        self._ml_inference_runtime_timeout = max(
+            0.5, float(ml_inference_runtime_timeout)
+        )
         self._broker_capability_provider = broker_capability_provider
         self._broker_contract_qualifier = broker_contract_qualifier
         self._broker_switch_gate_reader = broker_switch_gate_reader
@@ -298,6 +321,127 @@ class StrategySpecService:
         self._package_list_cache_lock = asyncio.Lock()
         self._task_lock = asyncio.Lock()
         self._screener_deployment_lock = asyncio.Lock()
+
+    def _require_verified_ml_runtime_spec(
+        self,
+        bundle: StrategyPackageBundle,
+    ) -> MlStrategyRuntimeSpec:
+        if str(bundle.manifest.package_type or "").strip().upper() != "ML_STRATEGY_PACKAGE":
+            raise ValueError("deployment_is_not_ml_strategy_package")
+        raw = bundle.manifest.runtime_specs.get("mlStrategy")
+        if not isinstance(raw, Mapping):
+            raise MlStrategyPackageError("ml_strategy_runtime_spec_missing")
+        if self._require_ml_bundle_signature and not self._ml_bundle_signature_secret:
+            raise MlStrategyPackageError("ml_package_trust_secret_not_configured")
+        return verify_ml_strategy_runtime_spec(
+            raw,
+            key_id=self._ml_bundle_signature_key_id,
+            secret=self._ml_bundle_signature_secret,
+            require_signature=self._require_ml_bundle_signature,
+        )
+
+    async def _require_compatible_ml_inference_runtime(
+        self,
+        ml_runtime: MlStrategyRuntimeSpec,
+    ) -> dict[str, Any]:
+        if self._ml_inference_runtime_url is None:
+            raise RuntimeError("ml_inference_runtime_unavailable")
+        try:
+            async with httpx.AsyncClient(
+                base_url=self._ml_inference_runtime_url,
+                timeout=self._ml_inference_runtime_timeout,
+            ) as client:
+                response = await client.get("/healthz")
+                response.raise_for_status()
+                payload = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise RuntimeError("ml_inference_runtime_unavailable") from exc
+        if not isinstance(payload, Mapping) or str(payload.get("status")) != "ready":
+            raise RuntimeError("ml_inference_runtime_unavailable")
+        expected = ml_runtime.runtime_manifest
+        if (
+            payload.get("runtimeId") != expected.runtime_id
+            or payload.get("contractVersion") != expected.contract_version
+            or payload.get("imageDigest") != expected.image_digest
+            or payload.get("sourceRevision") != expected.source_revision
+            or ml_runtime.decision_contract
+            not in list(payload.get("supportedContracts") or [])
+            or payload.get("executionEnvironment") != "container"
+        ):
+            raise RuntimeError("ml_inference_runtime_identity_mismatch")
+        return dict(payload)
+
+    async def _evaluate_ml_shadow_decision(
+        self,
+        *,
+        ml_runtime: MlStrategyRuntimeSpec,
+        workflow: StrategyStudioWorkflowDefinition,
+        workflow_inputs: Mapping[str, Any],
+        trigger: Mapping[str, Any] | None,
+        signal: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        if self._ml_inference_runtime_url is None:
+            raise RuntimeError("ml_inference_runtime_unavailable")
+        trigger_timeframe = _normalize_runtime_timeframe(
+            trigger.get("timeframe") if trigger is not None else None
+        )
+        default_timeframe = _normalize_runtime_timeframe(
+            workflow.execution_profile.timeframe
+        )
+        timeframe = trigger_timeframe or default_timeframe
+        bars: list[dict[str, Any]] | None = None
+        for node in workflow.nodes:
+            value = workflow_inputs.get(node.node_id)
+            if not isinstance(value, list) or not value:
+                continue
+            config_timeframe = _normalize_runtime_timeframe(
+                dict(node.config or {}).get("timeframe")
+            )
+            if timeframe is not None and config_timeframe not in {None, timeframe}:
+                continue
+            if all(isinstance(item, Mapping) for item in value):
+                bars = [dict(item) for item in value[-1000:]]
+                break
+        if timeframe is None or not bars:
+            raise RuntimeError("ml_inference_market_bars_unavailable")
+        release = ml_runtime.release_manifest
+        if release is None:
+            raise RuntimeError("ml_strategy_release_manifest_missing")
+        try:
+            async with httpx.AsyncClient(
+                base_url=self._ml_inference_runtime_url,
+                timeout=self._ml_inference_runtime_timeout,
+            ) as client:
+                response = await client.post(
+                    "/v1/decisions/evaluate",
+                    json={
+                        "packageHash": release.strategy_package_hash,
+                        "runtimeSpec": ml_runtime.model_dump(
+                            by_alias=True, mode="json"
+                        ),
+                        "executionMode": "SHADOW",
+                        "timeframe": timeframe,
+                        "bars": bars,
+                        "context": {
+                            "signal": dict(signal),
+                            "trigger": self._runtime_trigger_payload(trigger),
+                        },
+                    },
+                )
+                response.raise_for_status()
+                payload = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise RuntimeError("ml_inference_evaluation_failed") from exc
+        if (
+            not isinstance(payload, Mapping)
+            or payload.get("packageHash") != release.strategy_package_hash
+            or payload.get("modelStrategyId") != ml_runtime.model_strategy_id
+            or payload.get("decisionContract") != ml_runtime.decision_contract
+            or payload.get("executionMode") != "SHADOW"
+            or payload.get("decision") not in {"ACCEPT", "VETO"}
+        ):
+            raise RuntimeError("ml_inference_response_contract_invalid")
+        return dict(payload)
 
     def start_one_shot_candidate_consumer(self) -> None:
         if self._redis_manager is None:
@@ -7990,6 +8134,58 @@ class StrategySpecService:
                 )
             )
 
+        package_type = str(bundle.manifest.package_type or "").strip().upper()
+        raw_ml_runtime = bundle.manifest.runtime_specs.get("mlStrategy")
+        if package_type == "ML_STRATEGY_PACKAGE":
+            if not isinstance(raw_ml_runtime, Mapping):
+                issues.append(
+                    StrategySpecImportIssue(
+                        severity="error",
+                        path="bundle.manifest.runtimeSpecs.mlStrategy",
+                        message="ML StrategyPackage requires a typed mlStrategy runtime spec",
+                    )
+                )
+            elif not self._ml_bundle_signature_secret and self._require_ml_bundle_signature:
+                issues.append(
+                    StrategySpecImportIssue(
+                        severity="error",
+                        path="bundle.manifest.runtimeSpecs.mlStrategy.signature",
+                        message="local ML package trust secret is not configured",
+                    )
+                )
+            else:
+                try:
+                    ml_runtime = verify_ml_strategy_runtime_spec(
+                        raw_ml_runtime,
+                        key_id=self._ml_bundle_signature_key_id,
+                        secret=self._ml_bundle_signature_secret,
+                        require_signature=self._require_ml_bundle_signature,
+                    )
+                    if (
+                        ml_runtime.decision_contract == "CANDIDATE_FILTER"
+                        and ml_runtime.upstream_strategy_spec_ref is not None
+                        and ml_runtime.upstream_strategy_spec_ref.spec_hash != computed_hash
+                    ):
+                        raise MlStrategyPackageError(
+                            "ml_candidate_filter_strategy_spec_hash_mismatch"
+                        )
+                except MlStrategyPackageError as exc:
+                    issues.append(
+                        StrategySpecImportIssue(
+                            severity="error",
+                            path="bundle.manifest.runtimeSpecs.mlStrategy",
+                            message=str(exc),
+                        )
+                    )
+        elif raw_ml_runtime is not None:
+            issues.append(
+                StrategySpecImportIssue(
+                    severity="error",
+                    path="bundle.manifest.runtimeSpecs.mlStrategy",
+                    message="mlStrategy runtime spec requires packageType ML_STRATEGY_PACKAGE",
+                )
+            )
+
         if bundle.release_metadata.signature is None:
             issues.append(
                 StrategySpecImportIssue(
@@ -8501,7 +8697,19 @@ class StrategySpecService:
         version = await self.repository.get_version(request.version_id)
         if version is None or int(version["package_id"]) != request.package_id:
             raise ValueError("version does not belong to package")
+        bundle = await self._get_version_bundle_or_raise(request.version_id)
+        is_ml_package = (
+            str(bundle.manifest.package_type or "").strip().upper()
+            == "ML_STRATEGY_PACKAGE"
+        )
         one_shot = request.deployment_type == "SCREENER_ONE_SHOT"
+        if is_ml_package and one_shot:
+            raise ValueError("ml_strategy_screener_one_shot_not_supported")
+        ml_runtime = None
+        if is_ml_package:
+            ml_runtime = self._require_verified_ml_runtime_spec(bundle)
+            if request.runtime_override:
+                raise ValueError("ml_strategy_runtime_override_forbidden")
         if one_shot:
             if request.symbol_override:
                 raise ValueError("one_shot_symbol_override_must_be_empty")
@@ -8520,8 +8728,19 @@ class StrategySpecService:
                 "SIMULATED",
             }:
                 raise ValueError("one_shot_live_environment_blocked")
-        bundle = await self._get_version_bundle_or_raise(request.version_id)
         runtime_override = self._normalize_runtime_override(request.runtime_override)
+        if ml_runtime is not None:
+            runtime_override["mlRuntime"] = {
+                "schemaVersion": "ml-local-deployment.v1",
+                "executionMode": "SHADOW",
+                "modelStrategyId": ml_runtime.model_strategy_id,
+                "researchRunId": ml_runtime.research_run_id,
+                "decisionContract": ml_runtime.decision_contract,
+                "researchTrack": ml_runtime.research_track,
+                "strategyPackageHash": ml_runtime.release_manifest.strategy_package_hash,
+                "runtimeId": ml_runtime.runtime_manifest.runtime_id,
+                "runtimeImageDigest": ml_runtime.runtime_manifest.image_digest,
+            }
         workflow_validation = self._validate_deployment_workflow(
             bundle,
             {
@@ -8566,6 +8785,16 @@ class StrategySpecService:
             deployment_validation={
                 **workflow_validation,
                 "specHash": bundle.release_metadata.spec_hash,
+                "packageType": bundle.manifest.package_type,
+                **(
+                    {
+                        "mlRuntimeVerified": True,
+                        "mlDecisionContract": ml_runtime.decision_contract,
+                        "mlResearchTrack": ml_runtime.research_track,
+                    }
+                    if ml_runtime is not None
+                    else {}
+                ),
                 "symbolOverride": request.symbol_override,
                 "runtimeOverride": runtime_override,
                 "subscriptionBindings": subscription_bindings,
@@ -10051,6 +10280,16 @@ class StrategySpecService:
         row = await self.repository.get_deployment(deployment_id)
         if row is None:
             raise KeyError("deployment not found")
+        if str(row.get("package_type") or "").strip().upper() == "ML_STRATEGY_PACKAGE":
+            bundle = await self._get_version_bundle_or_raise(int(row["version_id"]))
+            ml_runtime = self._require_verified_ml_runtime_spec(bundle)
+            if ml_runtime.decision_contract != "CANDIDATE_FILTER":
+                raise NotImplementedError(
+                    f"ml_local_runtime_not_implemented_for:{ml_runtime.decision_contract}"
+                )
+            # Never start until the isolated container proves its exact runtime
+            # identity, signed-package contract, and image digest.
+            await self._require_compatible_ml_inference_runtime(ml_runtime)
         if (
             row.get("deployment_type") == "SCREENER_ONE_SHOT"
             and row.get("one_shot_state") == "WAITING_FOR_SYMBOL"
@@ -10090,6 +10329,69 @@ class StrategySpecService:
             raise KeyError("deployment not found")
         await self._publish_runtime_update(row, reason="deployment_started")
         return StrategySpecDeploymentSummary.model_validate(row)
+
+    async def get_ml_deployment_overview(
+        self,
+        deployment_id: int,
+    ) -> MlStrategyDeploymentOverviewResponse:
+        row = await self.repository.get_deployment(deployment_id)
+        if row is None:
+            raise KeyError("deployment not found")
+        bundle = await self._get_version_bundle_or_raise(int(row["version_id"]))
+        ml_runtime = self._require_verified_ml_runtime_spec(bundle)
+        release_manifest = ml_runtime.release_manifest
+        if release_manifest is None:  # verified packages always have one
+            raise MlStrategyPackageError("ml_strategy_release_manifest_missing")
+
+        artifacts = [
+            MlStrategyArtifactSummary(
+                role=role,
+                artifactType=artifact.artifact_type,
+                schemaVersion=artifact.schema_version,
+                contentHash=artifact.content_hash,
+            )
+            for role, artifact in (
+                ("featureGraph", ml_runtime.feature_graph),
+                ("decisionPolicy", ml_runtime.decision_policy),
+                ("modelBundle", ml_runtime.model_bundle),
+                ("parityReport", ml_runtime.parity_report),
+                ("observationReport", ml_runtime.observation_report),
+            )
+        ]
+        upstream = (
+            None
+            if ml_runtime.upstream_strategy_spec_ref is None
+            else ml_runtime.upstream_strategy_spec_ref.model_dump(
+                by_alias=True, mode="json"
+            )
+        )
+        return MlStrategyDeploymentOverviewResponse(
+            deployment=StrategySpecDeploymentSummary.model_validate(row),
+            modelStrategyId=ml_runtime.model_strategy_id,
+            researchRunId=ml_runtime.research_run_id,
+            decisionContract=ml_runtime.decision_contract,
+            researchTrack=ml_runtime.research_track,
+            executionMode="SHADOW",
+            packageHash=release_manifest.strategy_package_hash,
+            runtime={
+                "runtimeId": ml_runtime.runtime_manifest.runtime_id,
+                "contractVersion": ml_runtime.runtime_manifest.contract_version,
+                "imageDigest": ml_runtime.runtime_manifest.image_digest,
+                "sourceRevision": ml_runtime.runtime_manifest.source_revision,
+                "supportedContracts": ml_runtime.runtime_manifest.supported_contracts,
+                "isolation": "container",
+                "networkExposure": "internal-only",
+                "health": "NOT_CONNECTED",
+            },
+            upstreamStrategy=upstream,
+            artifacts=artifacts,
+            authorityBoundaries=[
+                "ML inference cannot call Broker, Order, Risk, Exit Engine, or the database.",
+                "SHADOW decisions are recorded but cannot change the rule-strategy path.",
+                "Any future PAPER decision must still pass Risk, Exit Engine, and Order authority.",
+                "A missing, unhealthy, or mismatched inference runtime fails closed.",
+            ],
+        )
 
     @classmethod
     def _collect_declared_asset_classes(cls, value: Any) -> set[str]:
