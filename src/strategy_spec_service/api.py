@@ -16,6 +16,7 @@ from ati_shared_sdk.common.spec_compatibility import SpecUpgradeRequiredError
 from .schemas import (
     MlObservationReportSealRequest,
     MlObservationReportSealResponse,
+    MlPaperReportSealResponse,
     MlStrategyDeploymentOverviewResponse,
     MlStrategyRollbackRequest,
     StrategySpecBundleSaveResponse,
@@ -648,6 +649,38 @@ async def seal_ml_observation_report(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Deployment not found",
+        ) from exc
+
+
+@router.post(
+    "/spec/deployments/{deployment_id}/ml/paper-report:seal",
+    response_model=MlPaperReportSealResponse,
+)
+async def seal_ml_paper_report(
+    deployment_id: int,
+    payload: MlObservationReportSealRequest,
+    request: Request,
+) -> MlPaperReportSealResponse:
+    try:
+        envelope = await _get_service(request).seal_ml_paper_report(
+            deployment_id,
+            research_run_id=payload.research_run_id,
+        )
+        return MlPaperReportSealResponse(envelope=envelope)
+    except KeyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Deployment not found",
+        ) from exc
+    except (ValueError, MlStrategyPackageError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
         ) from exc
     except (ValueError, MlStrategyPackageError) as exc:
         raise HTTPException(

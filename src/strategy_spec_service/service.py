@@ -30,7 +30,12 @@ from ati_shared_sdk.common.ml_strategy_package import (
     MlObservationReportEnvelope,
     MlStrategyPackageError,
     MlStrategyRuntimeSpec,
+    MlPaperMetrics,
+    MlPaperReport,
+    MlPaperReportEnvelope,
+    compute_ml_paper_protocol_hash,
     compute_ml_observation_protocol_hash,
+    sign_ml_paper_report,
     sign_ml_observation_report,
     verify_ml_strategy_runtime_spec,
 )
@@ -356,6 +361,10 @@ class StrategySpecService:
         )
 
     @staticmethod
+    def _ml_execution_mode(ml_runtime: MlStrategyRuntimeSpec) -> str:
+        return "PAPER" if ml_runtime.package_stage == "PAPER_CANDIDATE" else "SHADOW"
+
+    @staticmethod
     def _ml_runtime_override(ml_runtime: MlStrategyRuntimeSpec) -> dict[str, Any]:
         release = ml_runtime.release_manifest
         if release is None:
@@ -363,7 +372,7 @@ class StrategySpecService:
         return {
             "mlRuntime": {
                 "schemaVersion": "ml-local-deployment.v1",
-                "executionMode": "SHADOW",
+                "executionMode": StrategySpecService._ml_execution_mode(ml_runtime),
                 "modelStrategyId": ml_runtime.model_strategy_id,
                 "researchRunId": ml_runtime.research_run_id,
                 "decisionContract": ml_runtime.decision_contract,
@@ -413,9 +422,11 @@ class StrategySpecService:
         workflow_inputs: Mapping[str, Any],
         trigger: Mapping[str, Any] | None,
         signal: Mapping[str, Any] | None,
+        deployment_id: int | None = None,
     ) -> dict[str, Any]:
         if self._ml_inference_runtime_url is None:
             raise RuntimeError("ml_inference_runtime_unavailable")
+        execution_mode = self._ml_execution_mode(ml_runtime)
         trigger_timeframe = _normalize_runtime_timeframe(
             trigger.get("timeframe") if trigger is not None else None
         )
@@ -446,6 +457,40 @@ class StrategySpecService:
         }
         if signal is not None:
             context["signal"] = dict(signal)
+        if ml_runtime.decision_contract == "TARGET_POSITION":
+            model_payload = ml_runtime.model_bundle.payload or {}
+            model = model_payload.get("model")
+            lookback = (
+                model.get("observationLookbackBars")
+                if isinstance(model, Mapping)
+                else None
+            )
+            if (
+                deployment_id is None
+                or not isinstance(lookback, int)
+                or isinstance(lookback, bool)
+                or lookback < 1
+            ):
+                raise RuntimeError("ml_target_position_context_unavailable")
+            prior_events = await self.repository.list_runtime_events(
+                deployment_id=deployment_id,
+                limit=max(100, lookback * 4),
+            )
+            positions = [
+                int(value)
+                for value in (
+                    dict(item.get("payload") or {}).get("targetPosition")
+                    for item in sorted(
+                        prior_events, key=lambda event: int(event.get("id") or 0)
+                    )
+                    if item.get("event_name") in {
+                        "ml.shadow_decision.recorded",
+                        "ml.paper_decision.recorded",
+                    }
+                )
+                if not isinstance(value, bool) and value in {-1, 0, 1}
+            ]
+            context["positionHistory"] = ([0] * lookback + positions)[-lookback:]
         try:
             async with httpx.AsyncClient(
                 base_url=self._ml_inference_runtime_url,
@@ -458,7 +503,7 @@ class StrategySpecService:
                         "runtimeSpec": ml_runtime.model_dump(
                             by_alias=True, mode="json"
                         ),
-                        "executionMode": "SHADOW",
+                        "executionMode": execution_mode,
                         "timeframe": timeframe,
                         "bars": bars,
                         "context": context,
@@ -473,20 +518,38 @@ class StrategySpecService:
             if ml_runtime.decision_contract == "CANDIDATE_FILTER"
             else {"BUY", "SELL", "NO_SCORE"}
             if ml_runtime.decision_contract == "SIGNAL_SCORE"
+            else {"SHORT", "FLAT", "LONG"}
+            if ml_runtime.decision_contract == "TARGET_POSITION"
             else set()
         )
         score = payload.get("score") if isinstance(payload, Mapping) else None
+        target_position = (
+            payload.get("targetPosition") if isinstance(payload, Mapping) else None
+        )
         if (
             not isinstance(payload, Mapping)
             or payload.get("schemaVersion") != "ml-decision.v1"
             or payload.get("packageHash") != release.strategy_package_hash
             or payload.get("modelStrategyId") != ml_runtime.model_strategy_id
             or payload.get("decisionContract") != ml_runtime.decision_contract
-            or payload.get("executionMode") != "SHADOW"
+            or payload.get("executionMode") != execution_mode
             or payload.get("decision") not in allowed_decisions
             or not isinstance(score, (int, float))
             or isinstance(score, bool)
             or not 0 <= float(score) <= 1
+            or (
+                ml_runtime.decision_contract == "TARGET_POSITION"
+                and (
+                    isinstance(target_position, bool)
+                    or target_position not in {-1, 0, 1}
+                    or payload.get("decision")
+                    != {-1: "SHORT", 0: "FLAT", 1: "LONG"}.get(target_position)
+                )
+            )
+            or (
+                ml_runtime.decision_contract != "TARGET_POSITION"
+                and target_position is not None
+            )
         ):
             raise RuntimeError("ml_inference_response_contract_invalid")
         return dict(payload)
@@ -504,6 +567,21 @@ class StrategySpecService:
         ]
         if len(node_ids) != 1 or not node_ids[0]:
             raise RuntimeError("ml_signal_score_workflow_node_required")
+        return node_ids[0]
+
+    @staticmethod
+    def _require_ml_target_position_node_id(
+        workflow: StrategyStudioWorkflowDefinition,
+    ) -> str:
+        node_ids = [
+            str(getattr(node, "node_id", "") or "").strip()
+            for node in workflow.nodes
+            if str(getattr(node, "node_type", "") or "").strip()
+            == "decision.ml_target_position"
+            and bool(getattr(node, "enabled", True))
+        ]
+        if len(node_ids) != 1 or not node_ids[0]:
+            raise RuntimeError("ml_target_position_workflow_node_required")
         return node_ids[0]
 
     def start_one_shot_candidate_consumer(self) -> None:
@@ -6674,6 +6752,9 @@ class StrategySpecService:
         ml_signal_score_decision: dict[str, Any] | None = None
         ml_signal_score_node_id: str | None = None
         ml_signal_score_trace_id: str | None = None
+        ml_target_position_decision: dict[str, Any] | None = None
+        ml_target_position_node_id: str | None = None
+        ml_target_position_trace_id: str | None = None
         if (
             ml_runtime_spec is not None
             and ml_runtime_spec.decision_contract == "SIGNAL_SCORE"
@@ -6685,6 +6766,7 @@ class StrategySpecService:
                 workflow_inputs=workflow_inputs,
                 trigger=trigger,
                 signal=None,
+                deployment_id=int(deployment["deployment_id"]),
             )
             release = ml_runtime_spec.release_manifest
             if release is None:
@@ -6707,6 +6789,45 @@ class StrategySpecService:
                 f"{ml_signal_score_node_id}-{decision_stamp}"
             )
             variables["__mlSignalScoreDecision__"] = ml_signal_score_decision
+        elif (
+            ml_runtime_spec is not None
+            and ml_runtime_spec.decision_contract == "TARGET_POSITION"
+        ):
+            ml_target_position_node_id = self._require_ml_target_position_node_id(
+                workflow
+            )
+            ml_target_position_decision = await self._evaluate_ml_shadow_decision(
+                ml_runtime=ml_runtime_spec,
+                workflow=workflow,
+                workflow_inputs=workflow_inputs,
+                trigger=trigger,
+                signal=None,
+                deployment_id=int(deployment["deployment_id"]),
+            )
+            release = ml_runtime_spec.release_manifest
+            if release is None:
+                raise RuntimeError("ml_strategy_release_manifest_missing")
+            decision_stamp = hashlib.sha1(
+                json.dumps(
+                    {
+                        "deploymentId": int(deployment["deployment_id"]),
+                        "nodeId": ml_target_position_node_id,
+                        "packageHash": release.strategy_package_hash,
+                        "trigger": self._runtime_trigger_payload(trigger),
+                        "targetPosition": ml_target_position_decision.get(
+                            "targetPosition"
+                        ),
+                    },
+                    sort_keys=True,
+                    ensure_ascii=False,
+                    default=str,
+                ).encode("utf-8")
+            ).hexdigest()[:12]
+            ml_target_position_trace_id = (
+                f"ml-target-{deployment['deployment_id']}-"
+                f"{ml_target_position_node_id}-{decision_stamp}"
+            )
+            variables["__mlTargetPositionDecision__"] = ml_target_position_decision
         workflow_run = await workflow_engine.run(
             workflow,
             inputs=workflow_inputs,
@@ -6836,6 +6957,65 @@ class StrategySpecService:
             else None
         )
         signals = self._extract_runtime_signal_list(workflow_run.output)
+        if (
+            ml_runtime_spec is not None
+            and ml_runtime_spec.decision_contract == "TARGET_POSITION"
+        ):
+            signals = []
+            if (
+                ml_runtime_spec.package_stage == "PAPER_CANDIDATE"
+                and ml_target_position_decision is not None
+                and ml_runtime_spec.paper_thresholds is not None
+            ):
+                target = int(ml_target_position_decision["targetPosition"])
+                groups = await self.repository.list_position_groups(
+                    deployment_id=int(deployment["deployment_id"]), limit=50
+                )
+                current = 0
+                current_quantity = 0.0
+                for group in groups:
+                    if str(group.get("status") or "").strip().lower() != "open":
+                        continue
+                    quantity = abs(self._coerce_float(group.get("net_quantity")) or 0.0)
+                    if quantity <= 1e-9:
+                        continue
+                    metadata = (
+                        dict(group.get("metadata") or {})
+                        if isinstance(group.get("metadata"), Mapping)
+                        else {}
+                    )
+                    current = -1 if str(metadata.get("entrySide") or "").lower() == "short" else 1
+                    current_quantity = quantity
+                    break
+                if current != target:
+                    is_exit = current != 0
+                    side = (
+                        "BUY" if current < 0 else "SELL"
+                        if is_exit
+                        else "BUY" if target > 0 else "SELL"
+                    )
+                    quantity = (
+                        current_quantity
+                        if is_exit
+                        else float(ml_runtime_spec.paper_thresholds.maximum_abs_position)
+                    )
+                    signals = [
+                        {
+                            "symbol": runtime_symbol,
+                            "action": side,
+                            "quantity": quantity,
+                            "timestamp": (
+                                ml_target_position_decision.get("evaluatedAt")
+                                or datetime.now(timezone.utc).isoformat()
+                            ),
+                            "reason": "ml_target_position_transition",
+                            "intentType": "EXIT" if is_exit else "ENTRY",
+                            "positionEffect": "CLOSE" if is_exit else "OPEN",
+                            "targetPosition": target,
+                            "currentPosition": current,
+                            "mlDecisionTraceId": ml_target_position_trace_id,
+                        }
+                    ]
         parity_signals = [dict(signal) for signal in signals]
         parity_risk_decisions: list[dict[str, Any]] = []
         mark_stage("extract_signals")
@@ -6867,6 +7047,51 @@ class StrategySpecService:
                     "signalId": ml_signal_score_trace_id,
                     "authority": "OBSERVE_ONLY",
                     "orderSubmitted": False,
+                },
+            )
+        if (
+            ml_target_position_decision is not None
+            and ml_target_position_node_id is not None
+            and ml_target_position_trace_id is not None
+            and not await self.repository.runtime_event_exists(
+                trace_type="ml_decision",
+                trace_id=f"ml-decision:{ml_target_position_trace_id}",
+                event_name=(
+                    "ml.paper_decision.recorded"
+                    if ml_runtime_spec is not None
+                    and ml_runtime_spec.package_stage == "PAPER_CANDIDATE"
+                    else "ml.shadow_decision.recorded"
+                ),
+            )
+        ):
+            await self.repository.record_event(
+                package_id=int(deployment["package_id"]),
+                version_id=int(deployment["version_id"]),
+                deployment_id=int(deployment["deployment_id"]),
+                run_id=run_id,
+                event_scope="runtime",
+                event_type="ml_decision",
+                event_name=(
+                    "ml.paper_decision.recorded"
+                    if ml_runtime_spec is not None
+                    and ml_runtime_spec.package_stage == "PAPER_CANDIDATE"
+                    else "ml.shadow_decision.recorded"
+                ),
+                trace_type="ml_decision",
+                trace_id=f"ml-decision:{ml_target_position_trace_id}",
+                node_id=ml_target_position_node_id,
+                correlation_id=ml_target_position_trace_id,
+                severity="info",
+                payload={
+                    **ml_target_position_decision,
+                    "proposalId": ml_target_position_trace_id,
+                    "authority": (
+                        "RISK_EXIT_ENGINE_ORDER"
+                        if ml_runtime_spec is not None
+                        and ml_runtime_spec.package_stage == "PAPER_CANDIDATE"
+                        else "OBSERVE_ONLY"
+                    ),
+                    "orderRequested": bool(signals),
                 },
             )
         if prepared_contract_identity is not None:
@@ -6926,7 +7151,7 @@ class StrategySpecService:
             workflow_run,
             effective_spec,
         )
-        signal_node_id = self._resolve_signal_node_id(effective_bundle)
+        signal_node_id = ml_target_position_node_id or self._resolve_signal_node_id(effective_bundle)
         risk_rule_id = (
             next(
                 (rule.rule_id for rule in effective_spec.risk_management_spec.strategy_rules),
@@ -6957,7 +7182,16 @@ class StrategySpecService:
                 workflow_summary=workflow_summary,
                 workflow_trace=workflow_trace,
             )
-            if ml_runtime_spec is not None:
+            # A signed PAPER_CANDIDATE with a TARGET_POSITION contract is the
+            # one ML contract that is allowed to continue through the normal
+            # Strategy Runtime authority path below. Other ML contracts remain
+            # observation-only and are handled inside this block.
+            ml_target_position_paper = (
+                ml_runtime_spec is not None
+                and ml_runtime_spec.decision_contract == "TARGET_POSITION"
+                and ml_runtime_spec.package_stage == "PAPER_CANDIDATE"
+            )
+            if ml_runtime_spec is not None and not ml_target_position_paper:
                 if ml_runtime_spec.decision_contract == "SIGNAL_SCORE":
                     if (
                         ml_signal_score_node_id is None
@@ -7100,6 +7334,12 @@ class StrategySpecService:
                 signal_node_id=signal_node_id,
                 contract_identity=contract_identity,
             )
+            signal_intent_type = str(signal.get("intentType") or "ENTRY").strip().upper()
+            signal_position_effect = str(
+                signal.get("positionEffect") or (
+                    "CLOSE" if signal_intent_type == "EXIT" else "OPEN"
+                )
+            ).strip().upper()
             sec_type = str(contract_identity.get("sec_type") or "").strip().upper()
             cooldown_block = (
                 self._resolve_entry_cooldown_block(
@@ -7108,7 +7348,7 @@ class StrategySpecService:
                     now=datetime.now(timezone.utc),
                     cooldown_seconds=cooldown_seconds,
                 )
-                if cooldown_seconds > 0
+                if cooldown_seconds > 0 and signal_intent_type != "EXIT"
                 else None
             )
             exit_cooldown_block = (
@@ -7118,7 +7358,7 @@ class StrategySpecService:
                     now=datetime.now(timezone.utc),
                     cooldown_seconds=cooldown_seconds,
                 )
-                if cooldown_seconds > 0
+                if cooldown_seconds > 0 and signal_intent_type != "EXIT"
                 else None
             )
             cooldown_detail: dict[str, Any] = {"reason": "cooldown_active"}
@@ -7312,11 +7552,19 @@ class StrategySpecService:
                     },
                 )
                 continue
-            configured_daily_trade_rule = self._resolve_daily_trade_limit_rule(effective_spec)
+            configured_daily_trade_rule = (
+                self._resolve_daily_trade_limit_rule(effective_spec)
+                if signal_intent_type != "EXIT"
+                else None
+            )
             try:
-                daily_trade_limit = await self._evaluate_daily_trade_limit(
-                    deployment=deployment,
-                    effective_spec=effective_spec,
+                daily_trade_limit = (
+                    await self._evaluate_daily_trade_limit(
+                        deployment=deployment,
+                        effective_spec=effective_spec,
+                    )
+                    if signal_intent_type != "EXIT"
+                    else None
                 )
             except Exception as exc:
                 daily_limit_error_payload = {
@@ -7775,9 +8023,9 @@ class StrategySpecService:
                     "routeKey": signal.get("routeKey"),
                     "routeEpisodeId": signal.get("routeEpisodeId"),
                     "producerNodeId": signal.get("producerNodeId"),
-                    "intentType": "ENTRY",
-                    "positionEffect": "OPEN",
-                    "ibOpenClose": "O",
+                    "intentType": signal_intent_type,
+                    "positionEffect": signal_position_effect,
+                    "ibOpenClose": "C" if signal_intent_type == "EXIT" else "O",
                     "eeRuleId": risk_rule_id,
                     "pricingPolicy": "strategy_runtime_simulation"
                     if simulation_decision.trace.get("enabled") is True
@@ -7909,12 +8157,13 @@ class StrategySpecService:
                 )
                 continue
             order = command.order
-            deployment = await self._record_entry_cooldown_state(
-                deployment,
-                symbol=symbol,
-                started_at=datetime.now(timezone.utc),
-                cooldown_seconds=cooldown_seconds,
-            )
+            if signal_intent_type != "EXIT":
+                deployment = await self._record_entry_cooldown_state(
+                    deployment,
+                    symbol=symbol,
+                    started_at=datetime.now(timezone.utc),
+                    cooldown_seconds=cooldown_seconds,
+                )
             filled_quantity = max(self._coerce_float(order.filled_quantity) or 0.0, 0.0)
             raw_order_status = getattr(order, "status", None)
             order_status = (
@@ -7926,19 +8175,30 @@ class StrategySpecService:
                 if isinstance(position_group.get("metadata"), Mapping)
                 else {}
             )
+            resulting_quantity = (
+                max((self._coerce_float(position_group.get("net_quantity")) or 0.0) - filled_quantity, 0.0)
+                if signal_intent_type == "EXIT"
+                else filled_quantity
+            )
             await self.repository.update_position_group_snapshot(
                 int(position_group["position_group_id"]),
                 status=(
-                    "open"
+                    "closed"
+                    if signal_intent_type == "EXIT" and resulting_quantity <= 1e-9
+                    else "open"
                     if fill_confirmed
                     else "closed"
                     if order_status in {"rejected", "cancelled", "apicancelled", "inactive"}
                     else "pending"
                 ),
-                net_quantity=filled_quantity,
+                net_quantity=resulting_quantity,
                 realized_pnl=float(order.realized_pnl or 0.0) if order.realized_pnl is not None else 0.0,
                 unrealized_pnl=float(order.unrealized_pnl or 0.0) if order.unrealized_pnl is not None else 0.0,
-                entry_order_id=int(order.id),
+                entry_order_id=(
+                    position_group.get("entry_order_id")
+                    if signal_intent_type == "EXIT"
+                    else int(order.id)
+                ),
                 metadata={
                     **existing_metadata,
                     "signalNodeId": signal_node_id,
@@ -7953,7 +8213,7 @@ class StrategySpecService:
                             "entryRouteEpisodeId": signal.get("routeEpisodeId"),
                             "entryProducerNodeId": signal.get("producerNodeId"),
                         }
-                        if fill_confirmed
+                        if fill_confirmed and signal_intent_type != "EXIT"
                         else {
                             "ownerRouteKey": existing_metadata.get("ownerRouteKey"),
                             "entryRouteEpisodeId": existing_metadata.get("entryRouteEpisodeId"),
@@ -10673,10 +10933,23 @@ class StrategySpecService:
                 != release.strategy_package_hash
             ):
                 raise ValueError("ml_strategy_deployment_not_verified")
-            if ml_runtime.decision_contract != "CANDIDATE_FILTER":
+            if ml_runtime.decision_contract not in {
+                "CANDIDATE_FILTER",
+                "SIGNAL_SCORE",
+                "TARGET_POSITION",
+            }:
                 raise NotImplementedError(
                     f"ml_local_runtime_not_implemented_for:{ml_runtime.decision_contract}"
                 )
+            if ml_runtime.package_stage == "PAPER_CANDIDATE":
+                if ml_runtime.decision_contract != "TARGET_POSITION":
+                    raise ValueError("ml_paper_candidate_target_position_required")
+                provider = self._broker_capability_provider
+                if provider is None:
+                    raise RuntimeError("ml_paper_broker_capability_unavailable")
+                _adapter_id, capabilities = await provider()
+                if str(capabilities.get("environment") or "").strip().upper() != "PAPER":
+                    raise ValueError("ml_paper_requires_paper_broker_environment")
             # Never start until the internal sidecar reports an identity that
             # exactly matches the signed package. Strong daemon/OCI attestation
             # remains a separate prerequisite before PAPER is introduced.
@@ -10782,7 +11055,7 @@ class StrategySpecService:
             decisionContract=ml_runtime.decision_contract,
             researchTrack=ml_runtime.research_track,
             packageStage=ml_runtime.package_stage,
-            executionMode="SHADOW",
+            executionMode=self._ml_execution_mode(ml_runtime),
             packageHash=release_manifest.strategy_package_hash,
             quarantineStatus=(
                 "VERIFIED"
@@ -10801,6 +11074,7 @@ class StrategySpecService:
                 or {}
             ),
             observationThresholds=ml_runtime.observation_thresholds,
+            paperThresholds=ml_runtime.paper_thresholds,
             runtime={
                 "runtimeId": ml_runtime.runtime_manifest.runtime_id,
                 "contractVersion": ml_runtime.runtime_manifest.contract_version,
@@ -10816,8 +11090,11 @@ class StrategySpecService:
             artifacts=artifacts,
             authorityBoundaries=[
                 "ML inference cannot call Broker, Order, Risk, Exit Engine, or the database.",
-                "SHADOW decisions are recorded but cannot change the rule-strategy path.",
-                "Any future PAPER decision must still pass Risk, Exit Engine, and Order authority.",
+                (
+                    "PAPER target changes must pass Risk, Exit Engine, and Order authority."
+                    if ml_runtime.package_stage == "PAPER_CANDIDATE"
+                    else "SHADOW decisions are recorded but cannot change the rule-strategy path."
+                ),
                 "A missing, unhealthy, or mismatched inference runtime fails closed.",
             ],
         )
@@ -10845,7 +11122,11 @@ class StrategySpecService:
             raise RuntimeError("ml_observation_signer_not_configured")
         bundle = await self._get_version_bundle_or_raise(int(row["version_id"]))
         ml_runtime = self._require_verified_ml_runtime_spec(bundle)
-        if ml_runtime.decision_contract not in {"CANDIDATE_FILTER", "SIGNAL_SCORE"}:
+        if ml_runtime.decision_contract not in {
+            "CANDIDATE_FILTER",
+            "SIGNAL_SCORE",
+            "TARGET_POSITION",
+        }:
             raise ValueError(
                 f"ml_observation_contract_not_supported:{ml_runtime.decision_contract}"
             )
@@ -10892,9 +11173,19 @@ class StrategySpecService:
             {"ACCEPT", "VETO"}
             if ml_runtime.decision_contract == "CANDIDATE_FILTER"
             else {"BUY", "SELL", "NO_SCORE"}
+            if ml_runtime.decision_contract == "SIGNAL_SCORE"
+            else {"SHORT", "FLAT", "LONG"}
         )
         if any(item not in allowed_decisions for item in decision_names):
             raise ValueError("ml_observation_decision_contract_invalid")
+        if ml_runtime.decision_contract == "TARGET_POSITION":
+            expected_positions = {"SHORT": -1, "FLAT": 0, "LONG": 1}
+            if any(
+                isinstance((position := dict(item.get("payload") or {}).get("targetPosition")), bool)
+                or position != expected_positions[decision]
+                for item, decision in zip(decisions, decision_names, strict=True)
+            ):
+                raise ValueError("ml_observation_target_position_invalid")
         latencies = sorted(
             float(value)
             for value in (
@@ -11013,6 +11304,9 @@ class StrategySpecService:
                 buys=decision_names.count("BUY"),
                 sells=decision_names.count("SELL"),
                 noScores=decision_names.count("NO_SCORE"),
+                shortPositions=decision_names.count("SHORT"),
+                flatPositions=decision_names.count("FLAT"),
+                longPositions=decision_names.count("LONG"),
                 missingInputs=missing_inputs,
                 runtimeErrors=runtime_errors,
                 p95LatencyMs=p95_latency,
@@ -11037,6 +11331,221 @@ class StrategySpecService:
             event_type="ml_observation",
             event_name="ml.observation_report.sealed",
             trace_type="ml_observation",
+            trace_id=report.report_id,
+            severity="info" if report.gate_passed else "warning",
+            payload={
+                "reportId": report.report_id,
+                "researchRunId": report.research_run_id,
+                "protocolHash": report.protocol_hash,
+                "evidenceHash": report.evidence_hash,
+                "gatePassed": report.gate_passed,
+            },
+            occurred_at=sealed_at,
+        )
+        return envelope
+
+    async def seal_ml_paper_report(
+        self,
+        deployment_id: int,
+        *,
+        research_run_id: str,
+    ) -> MlPaperReportEnvelope:
+        """Seal RL13 evidence from a stopped, bounded PAPER_CANDIDATE deployment."""
+
+        row = await self.repository.get_deployment(deployment_id)
+        if row is None:
+            raise KeyError("deployment not found")
+        if str(row.get("status") or "").strip().lower() != "stopped":
+            raise ValueError("ml_paper_requires_stopped_deployment")
+        if not self._ml_observation_signing_secret:
+            raise RuntimeError("ml_observation_signer_not_configured")
+        bundle = await self._get_version_bundle_or_raise(int(row["version_id"]))
+        ml_runtime = self._require_verified_ml_runtime_spec(bundle)
+        if (
+            ml_runtime.package_stage != "PAPER_CANDIDATE"
+            or ml_runtime.decision_contract != "TARGET_POSITION"
+            or ml_runtime.paper_thresholds is None
+            or ml_runtime.shadow_report_hash is None
+        ):
+            raise ValueError("ml_paper_candidate_package_required")
+        if research_run_id != ml_runtime.research_run_id:
+            raise ValueError("ml_paper_research_run_mismatch")
+        release = ml_runtime.release_manifest
+        if release is None:
+            raise MlStrategyPackageError("ml_strategy_release_manifest_missing")
+        runtime_attestation = await self._require_compatible_ml_inference_runtime(ml_runtime)
+        provider = self._broker_capability_provider
+        if provider is None:
+            raise RuntimeError("ml_paper_broker_capability_unavailable")
+        _adapter_id, capabilities = await provider()
+        if str(capabilities.get("environment") or "").strip().upper() != "PAPER":
+            raise ValueError("ml_paper_requires_paper_broker_environment")
+        runtime_attestation = {
+            **runtime_attestation,
+            "brokerEnvironment": "PAPER",
+        }
+        rows = await self.repository.list_runtime_events(
+            deployment_id=deployment_id, limit=5_000
+        )
+        started_at = self._parse_utc_datetime(row.get("started_at"))
+        selected = [
+            dict(item)
+            for item in rows
+            if started_at is None
+            or (
+                (occurred := self._parse_utc_datetime(item.get("occurred_at")))
+                is not None
+                and occurred >= started_at
+            )
+        ]
+        selected.sort(key=lambda item: int(item.get("id") or 0))
+        decisions = [
+            item for item in selected
+            if item.get("event_name") == "ml.paper_decision.recorded"
+        ]
+        if not decisions:
+            raise ValueError("ml_paper_decisions_missing")
+        orders = await self.repository.list_orders_for_spec(
+            package_id=int(row["package_id"]),
+            version_id=int(row["version_id"]),
+            deployment_id=deployment_id,
+            limit=5_000,
+        )
+        normalized_orders = [self._normalize_order_row(item) for item in orders]
+        submitted = len(normalized_orders)
+        rejected_statuses = {"rejected", "cancelled", "apicancelled", "inactive"}
+        rejected = sum(
+            1 for item in normalized_orders
+            if str(item.get("status") or "").strip().lower() in rejected_statuses
+            and float(item.get("filledQuantity") or 0) <= 0
+        )
+        accepted = submitted - rejected
+        position = 0.0
+        maximum_abs_position = 0.0
+        for item in sorted(
+            normalized_orders,
+            key=lambda value: str(value.get("createdAt") or value.get("updatedAt") or ""),
+        ):
+            filled = max(float(item.get("filledQuantity") or 0), 0.0)
+            side = str(item.get("side") or "").strip().upper()
+            position += filled if side == "BUY" else -filled if side == "SELL" else 0
+            maximum_abs_position = max(maximum_abs_position, abs(position))
+        groups = await self.repository.list_position_groups(
+            deployment_id=deployment_id, limit=200
+        )
+        rollback_verified = all(
+            str(item.get("status") or "").strip().lower() != "open"
+            or abs(float(item.get("net_quantity") or 0)) <= 1e-9
+            for item in groups
+        )
+        runtime_errors = sum(
+            1 for item in selected
+            if str(item.get("severity") or "").strip().lower() == "error"
+            and str(item.get("event_type") or "").strip().lower()
+            in {"runtime", "deployment"}
+        )
+        timestamps = [
+            value for value in (
+                self._parse_utc_datetime(
+                    dict(item.get("payload") or {}).get("timestamp")
+                    or item.get("occurred_at")
+                )
+                for item in decisions
+            )
+            if value is not None
+        ]
+        if not timestamps or not selected:
+            raise ValueError("ml_paper_event_timestamps_missing")
+        thresholds = ml_runtime.paper_thresholds
+        sessions = len({value.date().isoformat() for value in timestamps})
+        reject_rate = rejected / submitted if submitted else 0.0
+        gate_passed = (
+            sessions >= thresholds.minimum_sessions
+            and len(decisions) >= thresholds.minimum_decisions
+            and submitted >= thresholds.minimum_orders_submitted
+            and maximum_abs_position <= thresholds.maximum_abs_position
+            and reject_rate <= thresholds.maximum_order_reject_rate
+            and runtime_errors <= thresholds.maximum_runtime_errors
+            and rollback_verified
+        )
+        evidence_projection = [
+            {
+                "id": int(item["id"]),
+                "eventName": item.get("event_name"),
+                "eventType": item.get("event_type"),
+                "severity": item.get("severity"),
+                "payload": dict(item.get("payload") or {}),
+                "occurredAt": item.get("occurred_at"),
+            }
+            for item in selected
+        ]
+        evidence_hash = hashlib.sha256(
+            json.dumps(
+                evidence_projection,
+                ensure_ascii=True,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode("utf-8")
+        ).hexdigest()
+        protocol_hash = compute_ml_paper_protocol_hash(
+            candidate_package_hash=release.strategy_package_hash,
+            shadow_report_hash=ml_runtime.shadow_report_hash,
+            thresholds=thresholds,
+            runtime_attestation=runtime_attestation,
+        )
+        occurred_values = [
+            value for value in (
+                self._parse_utc_datetime(item.get("occurred_at")) for item in selected
+            ) if value is not None
+        ]
+        if not occurred_values:
+            raise ValueError("ml_paper_event_timestamps_missing")
+        sealed_at = datetime.now(timezone.utc)
+        report = MlPaperReport(
+            reportId=f"ml-paper-{deployment_id}-{selected[-1]['id']}-{evidence_hash[:12]}",
+            modelStrategyId=ml_runtime.model_strategy_id,
+            researchRunId=ml_runtime.research_run_id,
+            deploymentId=deployment_id,
+            candidatePackageHash=release.strategy_package_hash,
+            shadowReportHash=ml_runtime.shadow_report_hash,
+            protocolHash=protocol_hash,
+            windowStart=min(occurred_values).isoformat(),
+            windowEnd=max(occurred_values).isoformat(),
+            firstEventId=int(selected[0]["id"]),
+            lastEventId=int(selected[-1]["id"]),
+            evidenceHash=evidence_hash,
+            authorityPath=["RISK", "EXIT_ENGINE", "ORDER"],
+            thresholds=thresholds,
+            metrics=MlPaperMetrics(
+                sessions=sessions,
+                decisions=len(decisions),
+                ordersSubmitted=submitted,
+                ordersAccepted=accepted,
+                ordersRejected=rejected,
+                maximumAbsPosition=math.ceil(maximum_abs_position),
+                runtimeErrors=runtime_errors,
+            ),
+            runtimeAttestation=runtime_attestation,
+            rollbackVerified=rollback_verified,
+            gatePassed=gate_passed,
+            sealedAt=sealed_at.isoformat(),
+            sealedBy="local-spec-runtime",
+        )
+        envelope = sign_ml_paper_report(
+            report,
+            key_id=self._ml_observation_signing_key_id,
+            secret=self._ml_observation_signing_secret,
+        )
+        await self.repository.record_event(
+            package_id=int(row["package_id"]),
+            version_id=int(row["version_id"]),
+            deployment_id=deployment_id,
+            run_id=row.get("run_id"),
+            event_scope="runtime",
+            event_type="ml_paper",
+            event_name="ml.paper_report.sealed",
+            trace_type="ml_paper",
             trace_id=report.report_id,
             severity="info" if report.gate_passed else "warning",
             payload={

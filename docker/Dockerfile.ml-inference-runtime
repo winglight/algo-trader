@@ -1,0 +1,12 @@
+ARG BASE_IMAGE=ghcr.io/winglight/algo-trader/algo-trader-base:latest
+FROM ${BASE_IMAGE}
+
+# Dependency-only image. Application and shared-SDK source remain read-only
+# bind mounts in docker-compose.yml, so source edits never require a rebuild.
+ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
+ARG PIP_TRUSTED_HOST=mirrors.aliyun.com
+ARG PIP_DEFAULT_TIMEOUT=180
+
+RUN pip install --no-cache-dir --timeout "${PIP_DEFAULT_TIMEOUT}" --retries 5 \
+        -i "${PIP_INDEX_URL}" --trusted-host "${PIP_TRUSTED_HOST}" \
+        "onnxruntime==1.20.1"
