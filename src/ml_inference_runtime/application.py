@@ -2,17 +2,23 @@
 
 This service deliberately owns no Broker, Order, Risk, Exit Engine, Redis, or
 database credentials.  It validates a signed portable package on every request
-and executes the CPU tabular Candidate Filter and direct Signal Score contracts.
+and executes Candidate Filter, direct Signal Score, and discrete Target Position
+contracts.
 """
 
 from __future__ import annotations
 
+import base64
+import binascii
+import hashlib
+import math
 import os
 import re
 import time
 from pathlib import Path
 from typing import Any, Literal
 
+import numpy as np
 from fastapi import FastAPI, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -24,6 +30,8 @@ from ati_shared_sdk.common.ml_model_runtime import (
     MlModelRuntimeError,
     map_candidate_filter_decision,
     map_signal_score_decision,
+    map_target_position_decision,
+    score_discrete_target_position_policy,
     score_logistic_model_scalar,
 )
 from ati_shared_sdk.common.ml_strategy_package import (
@@ -45,7 +53,7 @@ class MlInferenceRequest(BaseModel):
 
     package_hash: str = Field(alias="packageHash", min_length=64, max_length=71)
     runtime_spec: dict[str, Any] = Field(alias="runtimeSpec")
-    execution_mode: Literal["SHADOW"] = Field(alias="executionMode")
+    execution_mode: Literal["SHADOW", "PAPER"] = Field(alias="executionMode")
     timeframe: str = Field(min_length=2, max_length=16)
     bars: list[dict[str, Any]] = Field(min_length=1, max_length=1000)
     context: dict[str, Any] = Field(default_factory=dict)
@@ -59,12 +67,20 @@ class MlInferenceDecision(BaseModel):
     )
     package_hash: str = Field(alias="packageHash")
     model_strategy_id: str = Field(alias="modelStrategyId")
-    decision_contract: Literal["CANDIDATE_FILTER", "SIGNAL_SCORE"] = Field(
-        alias="decisionContract"
-    )
-    execution_mode: Literal["SHADOW"] = Field(alias="executionMode")
+    decision_contract: Literal[
+        "CANDIDATE_FILTER", "SIGNAL_SCORE", "TARGET_POSITION"
+    ] = Field(alias="decisionContract")
+    execution_mode: Literal["SHADOW", "PAPER"] = Field(alias="executionMode")
     score: float
-    decision: Literal["ACCEPT", "VETO", "BUY", "SELL", "NO_SCORE"]
+    decision: Literal[
+        "ACCEPT", "VETO", "BUY", "SELL", "NO_SCORE", "SHORT", "FLAT", "LONG"
+    ]
+    target_position: Literal[-1, 0, 1] | None = Field(
+        default=None, alias="targetPosition"
+    )
+    action_probabilities: list[float] | None = Field(
+        default=None, alias="actionProbabilities"
+    )
     features: dict[str, float]
     latency_ms: float = Field(alias="latencyMs")
 
@@ -108,7 +124,11 @@ def create_app() -> FastAPI:
             "contractVersion": "ml-decision.v1",
             "imageDigest": settings["image_digest"] or None,
             "sourceRevision": settings["source_revision"] or None,
-            "supportedContracts": ["CANDIDATE_FILTER", "SIGNAL_SCORE"],
+            "supportedContracts": [
+                "CANDIDATE_FILTER",
+                "SIGNAL_SCORE",
+                "TARGET_POSITION",
+            ],
             "executionEnvironment": "container" if container_runtime else "host-forbidden",
         }
 
@@ -139,12 +159,18 @@ def create_app() -> FastAPI:
             if runtime_spec.decision_contract not in {
                 "CANDIDATE_FILTER",
                 "SIGNAL_SCORE",
+                "TARGET_POSITION",
             }:
                 raise MlStrategyPackageError("ml_inference_decision_contract_not_supported")
             if runtime_spec.runtime_manifest.image_digest != settings["image_digest"]:
                 raise MlStrategyPackageError("ml_inference_runtime_image_digest_mismatch")
             if runtime_spec.runtime_manifest.source_revision != settings["source_revision"]:
                 raise MlStrategyPackageError("ml_inference_runtime_source_revision_mismatch")
+            expected_mode = (
+                "PAPER" if runtime_spec.package_stage == "PAPER_CANDIDATE" else "SHADOW"
+            )
+            if payload.execution_mode != expected_mode:
+                raise MlStrategyPackageError("ml_inference_execution_mode_mismatch")
 
             graph = runtime_spec.feature_graph.payload or {}
             members = graph.get("members")
@@ -155,28 +181,153 @@ def create_app() -> FastAPI:
                 members=[str(item) for item in members],
                 timeframe=payload.timeframe,
             )
-            latest = rows[-1]
-            if any(latest.get(str(name)) is None for name in members):
-                raise MlFeatureStreamingError("ml_feature_warmup_incomplete")
-            features = {str(name): float(latest[str(name)]) for name in members}
             model_payload = runtime_spec.model_bundle.payload or {}
             model = model_payload.get("model")
             if not isinstance(model, dict):
                 raise MlModelRuntimeError("local_model_payload_missing")
-            score = score_logistic_model_scalar(
-                model,
-                [features[str(name)] for name in members],
-                feature_names=[str(name) for name in members],
-            )
-            decision = (
-                map_candidate_filter_decision(
-                    runtime_spec.decision_policy.payload or {}, score
+            if runtime_spec.research_track == "SUPERVISED_TABULAR":
+                latest = rows[-1]
+                if any(latest.get(str(name)) is None for name in members):
+                    raise MlFeatureStreamingError("ml_feature_warmup_incomplete")
+                features = {str(name): float(latest[str(name)]) for name in members}
+                score = score_logistic_model_scalar(
+                    model,
+                    [features[str(name)] for name in members],
+                    feature_names=[str(name) for name in members],
                 )
-                if runtime_spec.decision_contract == "CANDIDATE_FILTER"
-                else map_signal_score_decision(
-                    runtime_spec.decision_policy.payload or {}, score
+            elif runtime_spec.research_track == "SUPERVISED_SEQUENCE":
+                if model.get("format") != "ONNX" or model.get("pickleAllowed") is not False:
+                    raise MlModelRuntimeError("local_sequence_model_safe_format_required")
+                input_contract = model.get("inputContract")
+                if not isinstance(input_contract, dict):
+                    raise MlModelRuntimeError("local_sequence_input_contract_missing")
+                sequence_length = input_contract.get("sequenceLength")
+                if (
+                    not isinstance(sequence_length, int)
+                    or isinstance(sequence_length, bool)
+                    or sequence_length < 2
+                    or input_contract.get("tensorLayout") != "BATCH_TIME_FEATURE"
+                    or list(input_contract.get("featureNames") or []) != members
+                    or len(rows) < sequence_length
+                ):
+                    raise MlModelRuntimeError("local_sequence_input_contract_invalid")
+                window = rows[-sequence_length:]
+                if any(
+                    row.get(str(name)) is None for row in window for name in members
+                ):
+                    raise MlFeatureStreamingError("ml_sequence_feature_warmup_incomplete")
+                values = np.asarray(
+                    [[float(row[str(name)]) for name in members] for row in window],
+                    dtype=np.float32,
                 )
-            )
+                normalization = input_contract.get("normalization") or {}
+                mean = np.asarray(normalization.get("mean"), dtype=np.float32)
+                scale = np.asarray(normalization.get("scale"), dtype=np.float32)
+                if (
+                    mean.shape != (len(members),)
+                    or scale.shape != (len(members),)
+                    or not np.isfinite(mean).all()
+                    or not np.isfinite(scale).all()
+                    or np.any(scale <= 0)
+                ):
+                    raise MlModelRuntimeError("local_sequence_normalization_invalid")
+                try:
+                    import onnxruntime
+                except ImportError as exc:
+                    raise MlModelRuntimeError(
+                        "local_sequence_onnxruntime_dependency_missing"
+                    ) from exc
+                try:
+                    content = base64.b64decode(
+                        str(model.get("contentBase64") or ""), validate=True
+                    )
+                except (binascii.Error, ValueError) as exc:
+                    raise MlModelRuntimeError("local_sequence_model_content_invalid") from exc
+                if hashlib.sha256(content).hexdigest() != model.get("contentHash"):
+                    raise MlModelRuntimeError("local_sequence_model_content_hash_mismatch")
+                try:
+                    session = onnxruntime.InferenceSession(
+                        content, providers=["CPUExecutionProvider"]
+                    )
+                    output = session.run(
+                        ["score"], {"sequence": ((values - mean) / scale)[None, :, :]}
+                    )[0]
+                except Exception as exc:
+                    raise MlModelRuntimeError("local_sequence_onnx_inference_failed") from exc
+                logit = float(np.asarray(output).reshape(-1)[0])
+                if not math.isfinite(logit):
+                    raise MlModelRuntimeError("local_sequence_score_non_finite")
+                score = 1.0 / (1.0 + math.exp(-logit))
+                latest = window[-1]
+                features = {str(name): float(latest[str(name)]) for name in members}
+            elif runtime_spec.research_track == "OFFLINE_RL":
+                lookback = model.get("observationLookbackBars")
+                model_feature_names = model.get("featureNames")
+                position_history = payload.context.get("positionHistory")
+                if (
+                    not isinstance(lookback, int)
+                    or isinstance(lookback, bool)
+                    or lookback < 1
+                    or len(rows) < lookback
+                    or not isinstance(position_history, list)
+                    or len(position_history) != lookback
+                    or any(
+                        isinstance(item, bool) or item not in {-1, 0, 1}
+                        for item in position_history
+                    )
+                ):
+                    raise MlModelRuntimeError(
+                        "local_target_position_observation_context_invalid"
+                    )
+                window = rows[-lookback:]
+                if any(
+                    row.get(str(name)) is None for row in window for name in members
+                ):
+                    raise MlFeatureStreamingError(
+                        "ml_target_position_feature_warmup_incomplete"
+                    )
+                flattened: list[float] = []
+                flattened_names: list[str] = []
+                for window_index, (row, position) in enumerate(
+                    zip(window, position_history, strict=True)
+                ):
+                    lag = lookback - window_index - 1
+                    for name in members:
+                        flattened.append(float(row[str(name)]))
+                        flattened_names.append(f"{name}@t-{lag}")
+                    flattened.append(float(position))
+                    flattened_names.append(f"current_position@t-{lag}")
+                if list(model_feature_names or []) != flattened_names:
+                    raise MlModelRuntimeError(
+                        "local_target_position_feature_contract_invalid"
+                    )
+                target_position, score, action_probabilities = (
+                    score_discrete_target_position_policy(
+                        model,
+                        flattened,
+                        feature_names=flattened_names,
+                    )
+                )
+                target_position = map_target_position_decision(
+                    runtime_spec.decision_policy.payload or {}, target_position
+                )
+                decision = {-1: "SHORT", 0: "FLAT", 1: "LONG"}[target_position]
+                latest = window[-1]
+                features = {str(name): float(latest[str(name)]) for name in members}
+            else:
+                raise MlModelRuntimeError("local_research_track_not_supported")
+            if runtime_spec.decision_contract != "TARGET_POSITION":
+                target_position = None
+                action_probabilities = None
+                decision = (
+                    map_candidate_filter_decision(
+                        runtime_spec.decision_policy.payload or {}, score
+                    )
+                    if runtime_spec.decision_contract == "CANDIDATE_FILTER"
+                    else map_signal_score_decision(
+                        runtime_spec.decision_policy.payload or {}, score
+                    )
+                )
         except (MlStrategyPackageError, MlFeatureStreamingError, MlModelRuntimeError) as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -186,9 +337,11 @@ def create_app() -> FastAPI:
             packageHash=payload.package_hash.removeprefix("sha256:"),
             modelStrategyId=runtime_spec.model_strategy_id,
             decisionContract=runtime_spec.decision_contract,
-            executionMode="SHADOW",
+            executionMode=payload.execution_mode,
             score=score,
             decision=decision,
+            targetPosition=target_position,
+            actionProbabilities=action_probabilities,
             features=features,
             latencyMs=round((time.perf_counter() - started) * 1000.0, 3),
         )

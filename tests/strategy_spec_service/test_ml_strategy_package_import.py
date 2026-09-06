@@ -13,6 +13,7 @@ from ati_shared_sdk.common.ml_strategy_package import (
     compute_ml_strategy_package_hash,
     sign_ml_release_manifest,
     verify_ml_observation_report,
+    verify_ml_paper_report,
 )
 from ati_shared_sdk.common.schemas import (
     StrategyPackageBundle,
@@ -51,6 +52,8 @@ class _DeploymentRepository:
         self.status_updates: list[str] = []
         self.events: list[dict] = []
         self.runtime_rows: list[dict] = []
+        self.order_rows: list[dict] = []
+        self.position_groups: list[dict] = []
         self.row = {
             "deployment_id": 41,
             "package_id": 7,
@@ -125,6 +128,14 @@ class _DeploymentRepository:
         self.events.append(kwargs)
         return {"id": len(self.events), **kwargs}
 
+    async def list_orders_for_spec(self, **kwargs):  # type: ignore[no-untyped-def]
+        del kwargs
+        return list(self.order_rows)
+
+    async def list_position_groups(self, **kwargs):  # type: ignore[no-untyped-def]
+        del kwargs
+        return list(self.position_groups)
+
 
 def _artifact(artifact_type: str, schema_version: str, payload: dict) -> dict:
     digest = hashlib.sha256(
@@ -143,13 +154,21 @@ def _bundle(
     tamper_model: bool = False,
     shadow_candidate: bool = False,
     decision_contract: str = "CANDIDATE_FILTER",
+    package_stage: str | None = None,
 ) -> StrategyPackageBundle:
     is_signal_score = decision_contract == "SIGNAL_SCORE"
+    is_target_position = decision_contract == "TARGET_POSITION"
     spec = StrategySpecDocument.model_validate(
         {
             "metadata": {
                 "workflowId": "strategy_1",
-                "name": "ML direct signal score" if is_signal_score else "ML candidate filter",
+                "name": (
+                    "ML target position"
+                    if is_target_position
+                    else "ML direct signal score"
+                    if is_signal_score
+                    else "ML candidate filter"
+                ),
             },
             "stageGraphSpec": {
                 "nodes": (
@@ -181,6 +200,28 @@ def _bundle(
                         },
                     ]
                     if is_signal_score
+                    else [
+                        {
+                            "nodeId": "bars",
+                            "type": "source.market_bars",
+                            "title": "Bars",
+                            "config": {
+                                "symbol": "MNQ",
+                                "timeframe": "5m",
+                                "lookbackBars": 1,
+                            },
+                        },
+                        {
+                            "nodeId": "target-position",
+                            "type": "decision.ml_target_position",
+                            "title": "ML Target Position",
+                            "config": {
+                                "version": "ml_target_position.v1",
+                                "decisionContract": "TARGET_POSITION",
+                            },
+                        },
+                    ]
+                    if is_target_position
                     else []
                 ),
                 "edges": (
@@ -199,19 +240,38 @@ def _bundle(
                         },
                     ]
                     if is_signal_score
+                    else [
+                        {
+                            "fromNodeId": "bars",
+                            "toNodeId": "target-position",
+                            "toInputKey": "bars",
+                            "fromPath": "$.data.bars",
+                        }
+                    ]
+                    if is_target_position
                     else []
+                ),
+                "outputNodeId": (
+                    "target-position"
+                    if is_target_position
+                    else "signals"
+                    if is_signal_score
+                    else None
                 ),
             },
         }
     )
     spec.spec_hash = compute_strategy_spec_hash(spec)
+    resolved_package_stage = package_stage or (
+        "SHADOW_CANDIDATE" if shadow_candidate else "RELEASED"
+    )
     runtime_payload = {
         "schemaVersion": "ml-strategy-runtime.v1",
-        "packageStage": "SHADOW_CANDIDATE" if shadow_candidate else "RELEASED",
+        "packageStage": resolved_package_stage,
         "modelStrategyId": "mls_1",
         "researchRunId": "mlrun_1",
         "decisionContract": decision_contract,
-        "researchTrack": "SUPERVISED_TABULAR",
+        "researchTrack": "OFFLINE_RL" if is_target_position else "SUPERVISED_TABULAR",
         "featureGraph": _artifact(
             "FeatureSetManifest.v1",
             "ml-feature-set-manifest.v1",
@@ -236,6 +296,14 @@ def _bundle(
                     }
                     if is_signal_score
                     else {
+                        "allowedPositions": [-1, 0, 1],
+                        "invalidAction": "FLAT",
+                        "missingInputAction": "FLAT",
+                        "modelLoadFailureAction": "FLAT",
+                        "orderAuthority": "NONE",
+                    }
+                    if is_target_position
+                    else {
                         "acceptWhen": {"gte": 0.6},
                         "vetoWhen": {"lt": 0.4},
                         "uncertainAction": "VETO",
@@ -259,9 +327,16 @@ def _bundle(
             },
         ),
         "parityReport": _artifact(
-            "FeatureParityReport.v1",
-            "ml-feature-parity-report.v1",
-            {"schemaVersion": "ml-feature-parity-report.v1", "gatePassed": True},
+            "PolicyParityReport.v1" if is_target_position else "FeatureParityReport.v1",
+            "ml-policy-parity-report.v1" if is_target_position else "ml-feature-parity-report.v1",
+            {
+                "schemaVersion": (
+                    "ml-policy-parity-report.v1"
+                    if is_target_position
+                    else "ml-feature-parity-report.v1"
+                ),
+                "gatePassed": True,
+            },
         ),
         "runtimeManifest": {
             "schemaVersion": "ml-inference-runtime.v1",
@@ -280,24 +355,34 @@ def _bundle(
             "requireZeroOrders": True,
         },
     }
-    if not is_signal_score:
+    if decision_contract == "CANDIDATE_FILTER":
         runtime_payload["upstreamStrategySpecRef"] = {
             "strategyId": "strategy_1",
             "version": 3,
             "specHash": spec.spec_hash,
         }
-    if not shadow_candidate:
+    if resolved_package_stage != "SHADOW_CANDIDATE":
         runtime_payload["observationReport"] = _artifact(
             "ObservationReport.v1",
             "ml-observation-report.v1",
             {"schemaVersion": "ml-observation-report.v1", "gatePassed": True},
         )
+    if resolved_package_stage == "PAPER_CANDIDATE":
+        runtime_payload["paperThresholds"] = {
+            "minimumSessions": 1,
+            "minimumDecisions": 1,
+            "minimumOrdersSubmitted": 1,
+            "maximumAbsPosition": 1,
+            "maximumOrderRejectRate": 0.1,
+            "maximumRuntimeErrors": 0,
+        }
+        runtime_payload["shadowReportHash"] = "d" * 64
     parsed = MlStrategyRuntimeSpec.model_validate(runtime_payload)
     ml_manifest = MlStrategyReleaseManifest(
         modelStrategyId="mls_1",
         researchRunId="mlrun_1",
         decisionContract=decision_contract,
-        researchTrack="SUPERVISED_TABULAR",
+        researchTrack="OFFLINE_RL" if is_target_position else "SUPERVISED_TABULAR",
         strategyPackageHash=compute_ml_strategy_package_hash(parsed),
         releasedBy="admin-1",
         releasedAt="2026-09-04T12:00:00Z",
@@ -462,6 +547,32 @@ async def test_ml_deployment_without_matching_verification_projection_cannot_sta
 
     monkeypatch.setattr(service, "_require_compatible_ml_inference_runtime", healthy)
     with pytest.raises(ValueError, match="ml_strategy_deployment_not_verified"):
+        await service.start_deployment(41)
+
+    assert repository.status_updates == []
+
+
+@pytest.mark.asyncio
+async def test_paper_candidate_cannot_start_against_live_broker() -> None:
+    repository = _DeploymentRepository(
+        _bundle(
+            decision_contract="TARGET_POSITION",
+            package_stage="PAPER_CANDIDATE",
+        )
+    )
+
+    async def live_capability():
+        return "live-adapter", {"environment": "LIVE"}
+
+    service = StrategySpecService(
+        repository=repository,  # type: ignore[arg-type]
+        bundle_signature_secret="spec-secret",
+        ml_bundle_signature_secret="ml-secret",
+        ml_inference_runtime_url="http://ml-inference-runtime:8120",
+        broker_capability_provider=live_capability,
+    )
+
+    with pytest.raises(ValueError, match="ml_paper_requires_paper_broker_environment"):
         await service.start_deployment(41)
 
     assert repository.status_updates == []
@@ -901,6 +1012,104 @@ async def test_candidate_filter_shadow_records_decision_before_any_trade_authori
 
 
 @pytest.mark.asyncio
+async def test_paper_target_position_crosses_into_standard_risk_authority(
+    monkeypatch,
+) -> None:
+    repository = _DeploymentRepository(
+        _bundle(
+            decision_contract="TARGET_POSITION",
+            package_stage="PAPER_CANDIDATE",
+        )
+    )
+    service = StrategySpecService(
+        repository=repository,  # type: ignore[arg-type]
+        bundle_signature_secret="spec-secret",
+        ml_bundle_signature_secret="ml-secret",
+    )
+    workflow = SimpleNamespace(
+        workflow_id="ml-paper-target-position",
+        execution_profile=SimpleNamespace(symbol="AAPL", timeframe="5m"),
+        nodes=[
+            SimpleNamespace(
+                node_id="target-position",
+                node_type="decision.ml_target_position",
+                type="decision.ml_target_position",
+                enabled=True,
+                config={"decisionContract": "TARGET_POSITION"},
+            )
+        ],
+    )
+
+    async def workflow_run(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        return SimpleNamespace(
+            status="completed",
+            error=None,
+            validation_issues=[],
+            node_runs=[],
+            output={"decision": "LONG", "targetPosition": 1},
+        )
+
+    async def no_state(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        return {}
+
+    async def no_events(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        return None
+
+    async def same_deployment(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        return repository.row
+
+    async def paper_decision(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        return {
+            "schemaVersion": "ml-decision.v1",
+            "packageHash": "x" * 64,
+            "modelStrategyId": "mls_1",
+            "decisionContract": "TARGET_POSITION",
+            "executionMode": "PAPER",
+            "score": 0.8,
+            "decision": "LONG",
+            "targetPosition": 1,
+            "features": {"session_progress": 0.5},
+            "latencyMs": 1.2,
+        }
+
+    async def position_group(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        return {
+            "position_group_id": 9,
+            "status": "closed",
+            "net_quantity": 0,
+            "metadata": {},
+        }
+
+    monkeypatch.setattr(strategy_spec_service_module.StrategyStudioWorkflowEngine, "run", workflow_run)
+    service._has_strategy_spec_document = lambda *_args: False  # type: ignore[method-assign]
+    service._build_workflow_definition = lambda *_args, **_kwargs: workflow  # type: ignore[method-assign]
+    service._build_runtime_signal_state = no_state  # type: ignore[method-assign]
+    service._build_workflow_runtime_inputs = no_state  # type: ignore[method-assign]
+    service._workflow_market_input_issues = lambda **_kwargs: []  # type: ignore[method-assign]
+    service._record_workflow_runtime_events = no_events  # type: ignore[method-assign]
+    service._clear_runtime_blocking_error = same_deployment  # type: ignore[method-assign]
+    service._record_processed_workflow_bars = same_deployment  # type: ignore[method-assign]
+    service._resolve_strategy_runtime_contract_identity = no_state  # type: ignore[method-assign]
+    service._resolve_workflow_risk_atr = lambda *_args: None  # type: ignore[method-assign]
+    service._evaluate_ml_shadow_decision = paper_decision  # type: ignore[method-assign]
+    service._ensure_position_group = position_group  # type: ignore[method-assign]
+    service._evaluate_daily_trade_limit = no_events  # type: ignore[method-assign]
+    service._record_paper_runtime_parity_cycle = no_events  # type: ignore[method-assign]
+
+    await service._emit_runtime_signal_flow(
+        deployment=repository.row,
+        bundle=repository.bundle,
+        trigger={"timeframe": "5m", "timestamp": "2026-09-05T09:10:00Z"},
+    )
+
+    names = [event["event_name"] for event in repository.events]
+    assert "ml.paper_decision.recorded" in names
+    assert "signal.generated" in names
+    assert "risk.checked" in names
+    assert "order.submit_skipped" in names
+
+
+@pytest.mark.asyncio
 async def test_stopped_shadow_deployment_seals_signed_observation_report(
     monkeypatch,
 ) -> None:
@@ -979,11 +1188,41 @@ async def test_stopped_shadow_deployment_seals_signed_observation_report(
 
 
 @pytest.mark.asyncio
-async def test_signal_score_observation_report_fails_with_explicit_contract_error() -> None:
+async def test_stopped_target_position_shadow_seals_signed_observation_report(
+    monkeypatch,
+) -> None:
     repository = _DeploymentRepository(
-        _bundle(shadow_candidate=True, decision_contract="SIGNAL_SCORE")
+        _bundle(shadow_candidate=True, decision_contract="TARGET_POSITION")
     )
-    repository.row["status"] = "stopped"
+    repository.row.update(
+        {
+            "status": "stopped",
+            "started_at": "2026-09-03T00:00:00+00:00",
+            "stopped_at": "2026-09-04T23:59:00+00:00",
+        }
+    )
+    repository.runtime_rows = [
+        {
+            "id": event_id,
+            "event_type": "ml_decision",
+            "event_name": "ml.shadow_decision.recorded",
+            "severity": "info",
+            "payload": {
+                "decision": decision,
+                "targetPosition": target_position,
+                "score": 0.8,
+                "latencyMs": 2.0 + event_id / 100,
+                "timestamp": timestamp,
+                "orderSubmitted": False,
+            },
+            "occurred_at": timestamp,
+        }
+        for event_id, decision, target_position, timestamp in (
+            (11, "SHORT", -1, "2026-09-03T12:00:00+00:00"),
+            (12, "FLAT", 0, "2026-09-03T13:00:00+00:00"),
+            (13, "LONG", 1, "2026-09-04T12:00:00+00:00"),
+        )
+    ]
     service = StrategySpecService(
         repository=repository,  # type: ignore[arg-type]
         bundle_signature_secret="spec-secret",
@@ -991,11 +1230,33 @@ async def test_signal_score_observation_report_fails_with_explicit_contract_erro
         ml_observation_signing_secret="observation-secret",
     )
 
-    with pytest.raises(
-        ValueError,
-        match="ml_observation_contract_not_supported:SIGNAL_SCORE",
-    ):
-        await service.seal_ml_observation_report(41, research_run_id="mlrun_1")
+    async def healthy(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        return {
+            "runtimeId": "ati-ml-inference-runtime",
+            "contractVersion": "ml-decision.v1",
+            "imageDigest": "sha256:" + "b" * 64,
+            "sourceRevision": "git:1234567",
+            "supportedContracts": ["TARGET_POSITION"],
+            "executionEnvironment": "container",
+        }
+
+    monkeypatch.setattr(service, "_require_compatible_ml_inference_runtime", healthy)
+    envelope = await service.seal_ml_observation_report(
+        41,
+        research_run_id="mlrun_1",
+    )
+    verified = verify_ml_observation_report(
+        envelope.model_dump(by_alias=True, mode="json"),
+        key_id="local-spec-runtime-observation",
+        secret="observation-secret",
+    )
+
+    assert verified.decision_contract == "TARGET_POSITION"
+    assert verified.gate_passed is True
+    assert verified.metrics.short_positions == 1
+    assert verified.metrics.flat_positions == 1
+    assert verified.metrics.long_positions == 1
+    assert verified.metrics.orders_submitted == 0
 
 
 @pytest.mark.asyncio
@@ -1014,3 +1275,88 @@ async def test_running_deployment_cannot_seal_moving_observation_window() -> Non
             41,
             research_run_id="mlrun_1",
         )
+
+
+@pytest.mark.asyncio
+async def test_stopped_paper_candidate_seals_signed_rl13_report(monkeypatch) -> None:
+    repository = _DeploymentRepository(
+        _bundle(
+            decision_contract="TARGET_POSITION",
+            package_stage="PAPER_CANDIDATE",
+        )
+    )
+    repository.row.update(
+        {
+            "status": "stopped",
+            "started_at": "2026-09-05T09:00:00+00:00",
+            "stopped_at": "2026-09-05T10:00:00+00:00",
+        }
+    )
+    repository.runtime_rows = [
+        {
+            "id": 21,
+            "event_type": "ml_decision",
+            "event_name": "ml.paper_decision.recorded",
+            "severity": "info",
+            "payload": {
+                "decision": "LONG",
+                "targetPosition": 1,
+                "timestamp": "2026-09-05T09:10:00+00:00",
+            },
+            "occurred_at": "2026-09-05T09:10:00+00:00",
+        }
+    ]
+    repository.order_rows = [
+        {
+            "id": 1,
+            "side": "buy",
+            "quantity": 1,
+            "filled_quantity": 1,
+            "status": "filled",
+            "created_at": "2026-09-05T09:11:00+00:00",
+        },
+        {
+            "id": 2,
+            "side": "sell",
+            "quantity": 1,
+            "filled_quantity": 1,
+            "status": "filled",
+            "created_at": "2026-09-05T09:50:00+00:00",
+        },
+    ]
+    repository.position_groups = [
+        {"position_group_id": 1, "status": "closed", "net_quantity": 0}
+    ]
+    service = StrategySpecService(
+        repository=repository,  # type: ignore[arg-type]
+        bundle_signature_secret="spec-secret",
+        ml_bundle_signature_secret="ml-secret",
+        ml_observation_signing_secret="observation-secret",
+        broker_capability_provider=lambda: _paper_capability(),
+    )
+
+    async def healthy(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        return {
+            "runtimeId": "ati-ml-inference-runtime",
+            "contractVersion": "ml-decision.v1",
+            "imageDigest": "sha256:" + "b" * 64,
+            "sourceRevision": "git:1234567",
+            "supportedContracts": ["TARGET_POSITION"],
+            "executionEnvironment": "container",
+        }
+
+    async def _paper_capability():
+        return "ibkr-paper", {"environment": "PAPER"}
+
+    monkeypatch.setattr(service, "_require_compatible_ml_inference_runtime", healthy)
+    envelope = await service.seal_ml_paper_report(41, research_run_id="mlrun_1")
+    verified = verify_ml_paper_report(
+        envelope.model_dump(by_alias=True, mode="json"),
+        key_id="local-spec-runtime-observation",
+        secret="observation-secret",
+    )
+
+    assert verified.gate_passed is True
+    assert verified.metrics.orders_submitted == 2
+    assert verified.metrics.maximum_abs_position == 1
+    assert verified.rollback_verified is True

@@ -10,6 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 from ati_shared_sdk.common.ml_strategy_package import (
     MlObservationGateThresholds,
     MlObservationReportEnvelope,
+    MlPaperGateThresholds,
+    MlPaperReportEnvelope,
 )
 from ati_shared_sdk.common.schemas import StrategyPackageBundle, StrategySpecDocument
 from ati_shared_sdk.common.spec_compatibility import SpecUpgradeGuidance
@@ -208,10 +210,10 @@ class MlStrategyDeploymentOverviewResponse(BaseModel):
     research_track: Literal[
         "SUPERVISED_TABULAR", "SUPERVISED_SEQUENCE", "OFFLINE_RL"
     ] = Field(alias="researchTrack")
-    package_stage: Literal["SHADOW_CANDIDATE", "RELEASED"] = Field(
+    package_stage: Literal["SHADOW_CANDIDATE", "PAPER_CANDIDATE", "RELEASED"] = Field(
         alias="packageStage"
     )
-    execution_mode: Literal["SHADOW"] = Field(default="SHADOW", alias="executionMode")
+    execution_mode: Literal["SHADOW", "PAPER"] = Field(alias="executionMode")
     package_hash: str = Field(alias="packageHash")
     quarantine_status: Literal["VERIFIED", "BLOCKED"] = Field(
         alias="quarantineStatus"
@@ -219,6 +221,9 @@ class MlStrategyDeploymentOverviewResponse(BaseModel):
     activation: dict[str, Any] = Field(default_factory=dict)
     observation_thresholds: MlObservationGateThresholds = Field(
         alias="observationThresholds"
+    )
+    paper_thresholds: MlPaperGateThresholds | None = Field(
+        default=None, alias="paperThresholds"
     )
     runtime: dict[str, Any]
     upstream_strategy: dict[str, Any] | None = Field(
@@ -244,6 +249,12 @@ class MlObservationReportSealResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     envelope: MlObservationReportEnvelope
+
+
+class MlPaperReportSealResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    envelope: MlPaperReportEnvelope
 
 
 class StrategySpecBundleSaveResponse(BaseModel):
