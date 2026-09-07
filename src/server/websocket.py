@@ -26,8 +26,11 @@ from .market_subscriptions import MARKET_SYMBOL_TOPICS, parse_market_topic
 LOGGER = logging.getLogger(__name__)
 
 MARKET_DATA_BACKFILL_TOPIC_PREFIX = "market_data.backfill"
+STRATEGY_SPEC_RUNTIME_TOPIC_PREFIX = "strategy_spec.runtime"
 
-_DYNAMIC_TOPIC_BASE_PREFIXES = frozenset({MARKET_DATA_BACKFILL_TOPIC_PREFIX})
+_DYNAMIC_TOPIC_BASE_PREFIXES = frozenset(
+    {MARKET_DATA_BACKFILL_TOPIC_PREFIX, STRATEGY_SPEC_RUNTIME_TOPIC_PREFIX}
+)
 _FRONTEND_BROADCAST_MIN_INTERVAL_SECONDS: Mapping[str, float] = {
     "positions.pricing": 10.0,
     "risk.exit.summary": 10.0,

@@ -167,14 +167,31 @@ async def _push_exit_summary_snapshot(app: Any, hub: WebSocketHub, client_id: st
     )
 
 
-async def _load_strategy_spec_runtime_snapshot_payloads(app: Any) -> list[dict[str, Any]]:
+async def _load_strategy_spec_runtime_snapshot_payloads(
+    app: Any,
+    *,
+    deployment_ids: set[int] | None = None,
+) -> list[dict[str, Any]]:
     provider = getattr(app.state, "strategy_spec_runtime_snapshot_provider", None)
     if callable(provider):
         result = provider()
         if inspect.isawaitable(result):
             result = await result
         if isinstance(result, Sequence) and not isinstance(result, (str, bytes, bytearray)):
-            return [dict(item) for item in result if isinstance(item, Mapping)]
+            items = [dict(item) for item in result if isinstance(item, Mapping)]
+            if deployment_ids is None:
+                return items
+            selected: list[dict[str, Any]] = []
+            for item in items:
+                try:
+                    deployment_id = int(
+                        item.get("deploymentId") or item.get("deployment_id") or 0
+                    )
+                except (TypeError, ValueError):
+                    continue
+                if deployment_id in deployment_ids:
+                    selected.append(item)
+            return selected
         return []
 
     request = type("LightweightRequest", (), {"app": app})()
@@ -184,14 +201,25 @@ async def _load_strategy_spec_runtime_snapshot_payloads(app: Any) -> list[dict[s
         return []
 
     async with httpx.AsyncClient(base_url=base_url, timeout=timeout) as client:
-        deployments_response = await client.get("/spec/deployments")
-        deployments_response.raise_for_status()
-        deployments_payload = deployments_response.json()
-        deployments = (
-            deployments_payload.get("items")
-            if isinstance(deployments_payload, Mapping)
-            else []
-        )
+        if deployment_ids is None:
+            deployments_response = await client.get("/spec/deployments")
+            deployments_response.raise_for_status()
+            deployments_payload = deployments_response.json()
+            deployments = (
+                deployments_payload.get("items")
+                if isinstance(deployments_payload, Mapping)
+                else []
+            )
+        else:
+            deployments = []
+            for deployment_id in sorted(deployment_ids):
+                response = await client.get(f"/spec/deployments/{deployment_id}")
+                if response.status_code == status.HTTP_404_NOT_FOUND:
+                    continue
+                response.raise_for_status()
+                deployment = response.json()
+                if isinstance(deployment, Mapping):
+                    deployments.append(deployment)
         if not isinstance(deployments, Sequence) or isinstance(
             deployments, (str, bytes, bytearray)
         ):
@@ -232,9 +260,19 @@ async def _load_strategy_spec_runtime_snapshot_payloads(app: Any) -> list[dict[s
         return snapshots
 
 
-async def _push_strategy_spec_runtime_snapshot(app: Any, hub: WebSocketHub, client_id: str) -> None:
+async def _push_strategy_spec_runtime_snapshot(
+    app: Any,
+    hub: WebSocketHub,
+    client_id: str,
+    *,
+    event_topic: str = "strategy_spec.runtime",
+    deployment_ids: set[int] | None = None,
+) -> None:
     try:
-        snapshots = await _load_strategy_spec_runtime_snapshot_payloads(app)
+        snapshots = await _load_strategy_spec_runtime_snapshot_payloads(
+            app,
+            deployment_ids=deployment_ids,
+        )
     except Exception:
         LOGGER.exception(
             "Failed to push Strategy Spec runtime snapshot to WebSocket client %s",
@@ -247,7 +285,7 @@ async def _push_strategy_spec_runtime_snapshot(app: Any, hub: WebSocketHub, clie
             client_id,
             {
                 "type": "event",
-                "event": "strategy_spec.runtime",
+                "event": event_topic,
                 "payload": payload,
                 "timestamp": timestamp,
             },
@@ -591,6 +629,22 @@ async def websocket_events(websocket: WebSocket) -> None:
                     await _push_exit_summary_snapshot(app, hub, client_id)
                 if "strategy_spec.runtime" in topics:
                     await _push_strategy_spec_runtime_snapshot(app, hub, client_id)
+                for topic in topics:
+                    prefix = "strategy_spec.runtime.deployment."
+                    if not isinstance(topic, str) or not topic.startswith(prefix):
+                        continue
+                    try:
+                        deployment_id = int(topic[len(prefix):])
+                    except ValueError:
+                        continue
+                    if deployment_id > 0:
+                        await _push_strategy_spec_runtime_snapshot(
+                            app,
+                            hub,
+                            client_id,
+                            event_topic=topic,
+                            deployment_ids={deployment_id},
+                        )
                 if "screener.runtime.summary" in topics:
                     await _push_screeners_runtime_snapshot(app, hub, client_id)
                 if "services.status" in topics:
