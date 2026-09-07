@@ -55,6 +55,20 @@ def test_weekly_release_script_has_image_and_runtime_health_gates() -> None:
     )
 
 
+def test_weekly_release_normalizes_clean_submodule_drift_before_parent_pull() -> None:
+    source = SCRIPT.read_text(encoding="utf-8")
+    sync_sequence = source.split('echo "Synchronizing release source repositories..."', 1)[
+        1
+    ].split('current_version="$(read_current_version)"', 1)[0]
+
+    normalize = "sync_project_submodules"
+    pull_parent = 'sync_repository "$PROJECT_ROOT" "Algo Trader"'
+
+    assert sync_sequence.count(normalize) == 2
+    assert sync_sequence.index(normalize) < sync_sequence.index(pull_parent)
+    assert sync_sequence.rindex(normalize) > sync_sequence.index(pull_parent)
+
+
 def test_public_update_can_pin_an_immutable_release_tag() -> None:
     source = PUBLIC_SETUP_SCRIPT.read_text(encoding="utf-8")
 

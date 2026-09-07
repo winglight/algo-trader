@@ -357,7 +357,12 @@ normalize_log_directory_permissions() {
 
 echo "Synchronizing release source repositories..."
 release_stage="sync_sources"
+# A clean submodule checkout can still make the parent repository appear dirty
+# when another deployment checked out a commit other than the parent's pin.
+# Normalize that safe drift before applying the parent repository clean gate.
+sync_project_submodules
 sync_repository "$PROJECT_ROOT" "Algo Trader"
+# The parent pull may advance its pins, so synchronize once more afterwards.
 sync_project_submodules
 sync_repository "$SDK_DIR" "ATI Shared SDK"
 sync_repository "$PUBLIC_SOURCE_DIR" "Algo Trader public installer"
