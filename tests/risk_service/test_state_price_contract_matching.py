@@ -290,6 +290,8 @@ async def test_update_price_from_bar_preserves_bar_extremes_and_contract_identit
         "MNQ",
         {
             "timestamp": "2026-07-08T15:05:00+00:00",
+            "start": "2026-07-08T15:00:00+00:00",
+            "end": "2026-07-08T15:05:00+00:00",
             "high": 29226.0,
             "low": 29036.0,
             "close": 29183.0,
@@ -306,6 +308,10 @@ async def test_update_price_from_bar_preserves_bar_extremes_and_contract_identit
     assert matched.low == 29036.0
     assert matched.timeframe == "5m"
     assert matched.is_bar_close is True
+    assert matched.bar_start_timestamp is not None
+    assert matched.bar_start_timestamp.isoformat() == "2026-07-08T15:00:00+00:00"
+    assert matched.bar_end_timestamp is not None
+    assert matched.bar_end_timestamp.isoformat() == "2026-07-08T15:05:00+00:00"
     assert matched.local_symbol == "MNQM6"
     assert matched.contract_id == 3003
 
@@ -345,6 +351,8 @@ async def test_update_price_recognizes_latest_price_bar_payload_extremes():
             "low": 28738.5,
             "metadata": {"timeframe": "1s"},
             "timestamp": "2026-07-17T11:59:59+00:00",
+            "start": "2026-07-17T11:59:58+00:00",
+            "end": "2026-07-17T11:59:59+00:00",
             "observed_at": "2026-07-17T12:00:00+00:00",
         }
     )
@@ -358,6 +366,10 @@ async def test_update_price_recognizes_latest_price_bar_payload_extremes():
     assert price.is_bar_close is True
     assert price.bar_timestamp is not None
     assert price.bar_timestamp.isoformat() == "2026-07-17T11:59:59+00:00"
+    assert price.bar_start_timestamp is not None
+    assert price.bar_start_timestamp.isoformat() == "2026-07-17T11:59:58+00:00"
+    assert price.bar_end_timestamp is not None
+    assert price.bar_end_timestamp.isoformat() == "2026-07-17T11:59:59+00:00"
 
 
 @pytest.mark.asyncio

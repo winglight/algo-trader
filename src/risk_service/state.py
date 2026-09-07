@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import math
 import re
 from typing import Iterable, Mapping
@@ -68,6 +68,8 @@ class PriceState:
     volume: float | None = None
     timestamp: datetime | None = None
     bar_timestamp: datetime | None = None
+    bar_start_timestamp: datetime | None = None
+    bar_end_timestamp: datetime | None = None
     latest_price: float | None = None
     latest_price_source: str | None = None
     local_symbol: str | None = None
@@ -372,6 +374,28 @@ class RiskStateStore:
         raw_low = _normalize_price(payload.get("low"), normalization)
         has_bar_extremes = is_bar_close
         payload_timestamp = _parse_datetime(payload.get("timestamp"))
+        bar_start_timestamp = _parse_datetime(
+            payload.get("bar_start")
+            or payload.get("barStart")
+            or payload.get("start")
+            or metadata_mapping.get("bar_start")
+            or metadata_mapping.get("barStart")
+            or metadata_mapping.get("start")
+        )
+        bar_end_timestamp = _parse_datetime(
+            payload.get("bar_end")
+            or payload.get("barEnd")
+            or payload.get("end")
+            or metadata_mapping.get("bar_end")
+            or metadata_mapping.get("barEnd")
+            or metadata_mapping.get("end")
+        )
+        interval_seconds = _interval_seconds(timeframe) if timeframe else None
+        if interval_seconds is not None:
+            if bar_start_timestamp is None and bar_end_timestamp is not None:
+                bar_start_timestamp = bar_end_timestamp - timedelta(seconds=interval_seconds)
+            elif bar_end_timestamp is None and bar_start_timestamp is not None:
+                bar_end_timestamp = bar_start_timestamp + timedelta(seconds=interval_seconds)
         # ``observed_at`` is the time the market-data service published the
         # envelope.  For ticker messages that is the best freshness signal,
         # but historical/bar-close snapshots can be replayed during a
@@ -406,6 +430,8 @@ class RiskStateStore:
             volume=_coerce_float(payload.get("volume")),
             timestamp=freshness_timestamp,
             bar_timestamp=payload_timestamp if has_bar_extremes else None,
+            bar_start_timestamp=bar_start_timestamp if has_bar_extremes else None,
+            bar_end_timestamp=bar_end_timestamp if has_bar_extremes else None,
             latest_price=_normalize_price(
                 payload.get("price")
                 or payload.get("latest_price")
@@ -467,6 +493,18 @@ class RiskStateStore:
             or bar.get("datetime")
             or bar.get("time")
         )
+        bar_start_timestamp = _parse_datetime(
+            bar.get("start") or bar.get("bar_start") or bar.get("barStart")
+        )
+        bar_end_timestamp = _parse_datetime(
+            bar.get("end") or bar.get("bar_end") or bar.get("barEnd")
+        )
+        interval_seconds = _interval_seconds(interval)
+        if interval_seconds is not None:
+            if bar_start_timestamp is None and bar_end_timestamp is not None:
+                bar_start_timestamp = bar_end_timestamp - timedelta(seconds=interval_seconds)
+            elif bar_end_timestamp is None and bar_start_timestamp is not None:
+                bar_end_timestamp = bar_start_timestamp + timedelta(seconds=interval_seconds)
         price = PriceState(
             symbol=normalized_symbol,
             close=close,
@@ -475,6 +513,8 @@ class RiskStateStore:
             volume=_coerce_float(bar.get("volume")),
             timestamp=timestamp or datetime.now(timezone.utc),
             bar_timestamp=timestamp,
+            bar_start_timestamp=bar_start_timestamp,
+            bar_end_timestamp=bar_end_timestamp,
             latest_price=close,
             latest_price_source="bar_close",
             timeframe=interval,
@@ -558,6 +598,13 @@ class RiskStateStore:
                     spread=existing.spread,
                     volume=existing.volume,
                     timestamp=existing.timestamp,
+                    bar_timestamp=existing.bar_timestamp,
+                    bar_start_timestamp=existing.bar_start_timestamp,
+                    bar_end_timestamp=existing.bar_end_timestamp,
+                    high=existing.high,
+                    low=existing.low,
+                    session_high=existing.session_high,
+                    session_low=existing.session_low,
                     local_symbol=local_symbol or existing.local_symbol,
                     contract_id=contract_id or existing.contract_id,
                     account_price=account_price,
@@ -566,6 +613,10 @@ class RiskStateStore:
                     price_scale_source=existing.price_scale_source,
                     daily_atr=existing.daily_atr,
                     session_progress=existing.session_progress,
+                    timeframe=existing.timeframe,
+                    is_bar_close=existing.is_bar_close,
+                    latest_price=existing.latest_price,
+                    latest_price_source=existing.latest_price_source,
                 )
                 self._upsert_price_locked(merged)
                 updated.append(merged)

@@ -39,5 +39,7 @@ def test_build_latest_price_payload_from_bar_uses_bar_close() -> None:
     assert latest["last"] == 28855.0
     assert latest["close"] == 28855.0
     assert latest["timestamp"] == "2026-06-10T13:30:01+00:00"
+    assert latest["start"] == "2026-06-10T13:30:00+00:00"
+    assert latest["end"] == "2026-06-10T13:30:01+00:00"
     assert latest["metadata"]["timeframe"] == "bar_1s"
     assert latest["metadata"]["interval"] == "1s"

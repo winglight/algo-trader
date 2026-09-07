@@ -6228,6 +6228,40 @@ class RiskService:
             return None
         return cache_entry.opened_at
 
+    def _spec_market_bar_relation(
+        self,
+        context: PositionRiskContext,
+        opened_at: datetime | None,
+    ) -> str:
+        """Classify a completed market bar relative to the position entry."""
+
+        if opened_at is None:
+            return "unknown"
+        start = self._parse_datetime_value(getattr(context, "market_bar_start", None))
+        end = self._parse_datetime_value(getattr(context, "market_bar_end", None))
+        market_timestamp = self._parse_datetime_value(context.market_timestamp)
+        timeframe = normalize_interval_token(str(context.market_timeframe or ""))
+        interval_seconds = self._interval_seconds(timeframe) if timeframe else None
+        if start is None and end is not None and interval_seconds is not None:
+            start = end - timedelta(seconds=interval_seconds)
+        elif end is None and start is not None and interval_seconds is not None:
+            end = start + timedelta(seconds=interval_seconds)
+
+        if start is not None and end is not None:
+            if end <= opened_at:
+                return "pre_entry"
+            if start >= opened_at:
+                return "post_entry"
+            return "overlap"
+        # Compatibility with older callers that supplied only the bar
+        # timestamp.  Keep the previous pre-entry behavior when bounds are
+        # unavailable.
+        if market_timestamp is not None and market_timestamp <= opened_at:
+            return "pre_entry"
+        if not context.is_bar_close:
+            return "unknown"
+        return "post_entry" if market_timestamp is not None else "unknown"
+
     def _spec_ee_holding_metrics(
         self,
         *,
@@ -6749,25 +6783,37 @@ class RiskService:
         side = "long" if context.quantity > 0 else "short"
         decision_trace_id = f"spec-ee:{record.strategy_id}:{uuid4().hex[:12]}"
         opened_at = self._spec_position_opened_at(context)
-        if (
-            context.is_bar_close
-            and opened_at is not None
-            and context.market_timestamp is not None
-            and context.market_timestamp <= opened_at
-        ):
+        market_bar_relation = self._spec_market_bar_relation(context, opened_at)
+        if context.is_bar_close and market_bar_relation == "pre_entry":
             # A quote/bar captured before this position existed cannot prove
             # that a stop was crossed after entry. Subscription refreshes can
             # replay the most recent cached bar immediately after a fill.
             LOGGER.info(
                 "Skipping Strategy spec EE evaluation with pre-entry market snapshot | "
-                "symbol=%s market_timestamp=%s position_opened_at=%s",
+                "symbol=%s market_timestamp=%s bar_start=%s bar_end=%s position_opened_at=%s",
                 context.symbol,
-                context.market_timestamp.isoformat(),
+                context.market_timestamp.isoformat() if context.market_timestamp else None,
+                context.market_bar_start.isoformat() if context.market_bar_start else None,
+                context.market_bar_end.isoformat() if context.market_bar_end else None,
                 opened_at.isoformat(),
                 extra={
                     "event": "risk.spec_ee.pre_entry_market_snapshot",
                     "symbol": context.symbol,
-                    "market_timestamp": context.market_timestamp.isoformat(),
+                    "market_timestamp": (
+                        context.market_timestamp.isoformat()
+                        if context.market_timestamp
+                        else None
+                    ),
+                    "market_bar_start": (
+                        context.market_bar_start.isoformat()
+                        if context.market_bar_start
+                        else None
+                    ),
+                    "market_bar_end": (
+                        context.market_bar_end.isoformat()
+                        if context.market_bar_end
+                        else None
+                    ),
                     "position_opened_at": opened_at.isoformat(),
                 },
             )
@@ -6781,11 +6827,7 @@ class RiskService:
             return record, virtual_take_profit_breach, decision_trace_id
         market_high = context.market_high
         market_low = context.market_low
-        if (
-            opened_at is not None
-            and context.market_timestamp is not None
-            and context.market_timestamp <= opened_at
-        ):
+        if market_bar_relation in {"pre_entry", "overlap"}:
             # A completed bar that started before this position cannot prove
             # that its high/low was reached during the position lifetime.
             market_high = None
@@ -6876,6 +6918,38 @@ class RiskService:
         explanation = decision.get("explanation") if isinstance(decision.get("explanation"), Mapping) else {}
         rule_layer, rule_type, rule_params = self._find_spec_ee_rule(record, ee_rule_id)
         rule_semantic = resolve_ee_rule_semantic(rule_type, rule_params)
+        target_price = self._to_float(
+            action.get("targetPrice") or action.get("target_price")
+        )
+        if rule_semantic in {
+            "hard_stop.fixed_points",
+            "hard_stop.percent",
+            "hard_stop.atr_multiple",
+        } and target_price is not None:
+            # A hard stop is a loss-side threshold.  Never turn a malformed or
+            # contaminated stop target on the profit side into a close order.
+            inverted = (
+                context.quantity > 0 and target_price >= float(context.avg_cost)
+            ) or (
+                context.quantity < 0 and target_price <= float(context.avg_cost)
+            )
+            if inverted:
+                LOGGER.error(
+                    "Rejecting inverted Strategy EE hard-stop exit | symbol=%s rule=%s side=%s avg_cost=%s target_price=%s",
+                    context.symbol,
+                    ee_rule_id,
+                    side,
+                    context.avg_cost,
+                    target_price,
+                    extra={
+                        "event": "risk.spec_ee.inverted_hard_stop_rejected",
+                        "symbol": context.symbol,
+                        "rule_id": ee_rule_id,
+                        "avg_cost": context.avg_cost,
+                        "target_price": target_price,
+                    },
+                )
+                return None
         message, detail_metrics = self._format_spec_exit_message(
             ee_rule_id=ee_rule_id,
             action_type=action_type,

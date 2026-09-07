@@ -477,6 +477,42 @@ async def test_spec_trailing_ignores_bar_extremes_from_before_position_open() ->
 
 
 @pytest.mark.asyncio
+async def test_spec_trailing_ignores_extremes_when_entry_is_inside_completed_bar() -> None:
+    opened_at = datetime(2026, 7, 17, 9, 40, 2, tzinfo=timezone.utc)
+    service = RiskService(
+        RiskServiceSettings(),
+        spec_runtime_registry=_trailing_registry(),
+        spec_ee_state_store=SpecEEStateStore(),
+    )
+
+    _record, decision, _trace_id = await service._evaluate_spec_exit_decision(
+        PositionRiskContext(
+            symbol="MNQ",
+            quantity=1,
+            avg_cost=28706.805,
+            market_price=28706.5,
+            # These extremes happened in the 09:40:00-09:45:00 bar, before
+            # the 09:40:02 fill, and must not seed MFE/trailing state.
+            market_high=29220.0,
+            market_low=29186.75,
+            market_timestamp=datetime(2026, 7, 17, 9, 45, tzinfo=timezone.utc),
+            market_bar_start=datetime(2026, 7, 17, 9, 40, tzinfo=timezone.utc),
+            market_bar_end=datetime(2026, 7, 17, 9, 45, tzinfo=timezone.utc),
+            market_timeframe="5m",
+            is_bar_close=True,
+            confirmed_timeframes=("5m",),
+            atr_value=35.30357142857143,
+            position_opened_at=opened_at,
+        )
+    )
+
+    assert decision is not None
+    assert decision["action"]["type"] != "EXIT_POSITION"
+    assert decision["explanation"]["mfePoints"] == 0
+    assert decision["explanation"]["highWatermark"] == pytest.approx(28706.5)
+
+
+@pytest.mark.asyncio
 async def test_spec_hard_stop_ignores_market_snapshot_from_before_position_open() -> None:
     opened_at = datetime(2026, 7, 28, 5, 40, 11, tzinfo=timezone.utc)
     service = RiskService(

@@ -62,6 +62,11 @@ class PositionRiskContext:
     market_high: float | None = None
     market_low: float | None = None
     market_timestamp: datetime | None = None
+    # Boundaries of the completed bar that supplied ``market_high``/``market_low``.
+    # A bar can straddle the position entry, so its OHLC extremes are not
+    # necessarily reachable during the position lifetime.
+    market_bar_start: datetime | None = None
+    market_bar_end: datetime | None = None
     unrealized_pnl: float | None = None
     realized_pnl: float | None = None
     account_equity: float | None = None
@@ -917,7 +922,16 @@ class RiskEngine:
             if stop_from_offset is not None:
                 stop_candidates.append(stop_from_offset)
             if stop_loss_price is not None:
-                stop_candidates.append(stop_loss_price)
+                if stop_loss_price <= context.avg_cost + tolerance:
+                    stop_candidates.append(stop_loss_price)
+                else:
+                    logger.warning(
+                        "Ignoring inverted stop-loss price for long position | rule=%s symbol=%s avg_cost=%s stop_loss_price=%s",
+                        rule.id,
+                        context.symbol,
+                        context.avg_cost,
+                        stop_loss_price,
+                    )
             if stop_candidates:
                 threshold = max(stop_candidates)
                 triggered = price <= threshold + tolerance
@@ -1071,7 +1085,16 @@ class RiskEngine:
             if stop_from_offset is not None:
                 stop_candidates.append(stop_from_offset)
             if stop_loss_price is not None:
-                stop_candidates.append(stop_loss_price)
+                if stop_loss_price >= context.avg_cost - tolerance:
+                    stop_candidates.append(stop_loss_price)
+                else:
+                    logger.warning(
+                        "Ignoring inverted stop-loss price for short position | rule=%s symbol=%s avg_cost=%s stop_loss_price=%s",
+                        rule.id,
+                        context.symbol,
+                        context.avg_cost,
+                        stop_loss_price,
+                    )
             if stop_candidates:
                 threshold = min(stop_candidates)
                 triggered = price >= threshold - tolerance
