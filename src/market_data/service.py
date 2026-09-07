@@ -820,6 +820,7 @@ def _build_latest_price_payload_from_bar(
         metadata_dict.setdefault("timeframe", timeframe)
     if interval is not None:
         metadata_dict.setdefault("interval", interval)
+    source_interval = normalize_interval_token(str(interval or timeframe or "5s")) or "5s"
     result: dict[str, Any] = {
         "status": payload.get("status", "ok"),
         "reason": payload.get("reason"),
@@ -831,9 +832,15 @@ def _build_latest_price_payload_from_bar(
         "local_symbol": payload.get("local_symbol") or payload.get("localSymbol"),
         "contract_id": payload.get("contract_id") or payload.get("con_id"),
         "timestamp": bar.get("end") or bar.get("timestamp") or payload.get("timestamp"),
+        # Preserve the interval boundaries.  Risk evaluation must know
+        # whether a completed bar straddled the position entry; using only
+        # the bar close timestamp makes a 19:00:00-19:00:05 bar look entirely
+        # post-entry when the fill happened at 19:00:03.
+        "start": bar.get("start") or bar.get("timestamp"),
+        "end": bar.get("end"),
         "observed_at": (observed_at or datetime.now(UTC)).isoformat(),
         "price": price,
-        "price_source": "bar_close_5s" if price is not None else None,
+        "price_source": f"bar_close_{source_interval}" if price is not None else None,
         "bid": None,
         "ask": None,
         "last": price,

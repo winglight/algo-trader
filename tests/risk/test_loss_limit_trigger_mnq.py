@@ -47,3 +47,27 @@ def test_strategy_exit_ignores_inverted_take_profit_price_for_long() -> None:
     events = list(engine.evaluate_position(context))
 
     assert events == []
+
+
+def test_strategy_exit_ignores_inverted_stop_loss_price_for_long() -> None:
+    settings = RiskEngineSettings(match_by_root_symbol=True, support_wildcard=True)
+    engine = RiskEngine(settings=settings)
+    rule = RiskRule(
+        id="mnq-strategy-exit",
+        symbol="MNQ",
+        rule_type="strategy_exit",
+        stop_loss_price=101.0,
+        notes='exit_config: {"exit_mode":"fixed_price","stop_loss_mode":"fixed_price"}',
+    )
+    engine.upsert_rule(rule)
+    context = PositionRiskContext(
+        symbol="MNQ",
+        quantity=1.0,
+        avg_cost=100.0,
+        market_price=101.0,
+        unrealized_pnl=1.0,
+    )
+
+    events = list(engine.evaluate_position(context))
+
+    assert events == []

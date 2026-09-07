@@ -692,6 +692,14 @@ class PositionEvaluationPayload(BaseModel):
     market_price: float | None = None
     market_high: float | None = None
     market_low: float | None = None
+    market_timestamp: datetime | None = Field(default=None, alias="marketTimestamp")
+    market_bar_start: datetime | None = Field(default=None, alias="marketBarStart")
+    market_bar_end: datetime | None = Field(default=None, alias="marketBarEnd")
+    market_timeframe: str | None = Field(default=None, alias="marketTimeframe")
+    is_bar_close: bool = Field(default=False, alias="isBarClose")
+    confirmed_timeframes: tuple[str, ...] = Field(
+        default_factory=tuple, alias="confirmedTimeframes"
+    )
     unrealized_pnl: float | None = None
     realized_pnl: float | None = None
     account_equity: float | None = None
@@ -724,6 +732,12 @@ class PositionEvaluationPayload(BaseModel):
             market_price=market_price,
             market_high=self.market_high,
             market_low=self.market_low,
+            market_timestamp=self.market_timestamp,
+            market_bar_start=self.market_bar_start,
+            market_bar_end=self.market_bar_end,
+            market_timeframe=self.market_timeframe,
+            is_bar_close=self.is_bar_close,
+            confirmed_timeframes=self.confirmed_timeframes,
             unrealized_pnl=unrealized,
             realized_pnl=self.realized_pnl,
             account_equity=self.account_equity,
