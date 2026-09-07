@@ -112,6 +112,23 @@ class _DeploymentRepository:
         )
         return dict(self.row)
 
+    async def update_ml_deployment_with_event(  # type: ignore[no-untyped-def]
+        self, deployment_id: int, **kwargs
+    ):
+        event = {
+            "event_name": kwargs.pop("event_name"),
+            "event_type": kwargs.pop("event_type"),
+            "severity": kwargs.pop("event_severity"),
+            "payload": kwargs.pop("event_payload"),
+        }
+        kwargs.pop("package_id")
+        kwargs.pop("run_id")
+        updated = await self.update_deployment(deployment_id, **kwargs)
+        if updated is None:
+            return None
+        self.events.append(event)
+        return updated
+
     async def update_deployment_status(self, deployment_id: int, *, status: str):  # type: ignore[no-untyped-def]
         self.status_updates.append(status)
         self.row["status"] = status
@@ -603,6 +620,10 @@ async def test_stopped_ml_version_switch_is_cas_and_preserves_rollback_pointer()
     assert switched.deployment_version == 2
     assert activation["activeVersionId"] == 12
     assert activation["rollbackVersionId"] == 11
+    assert [event["event_name"] for event in repository.events] == [
+        "ml.deployment.version.switched"
+    ]
+    assert repository.events[0]["payload"]["deploymentVersion"] == 2
 
     with pytest.raises(ValueError, match="ml_strategy_deployment_revision_conflict"):
         await service.update_deployment(
@@ -620,7 +641,11 @@ async def test_stopped_ml_version_switch_is_cas_and_preserves_rollback_pointer()
     assert rolled_back.version_id == 11
     assert rolled_back.deployment_version == 3
     assert rolled_back.deployment_validation["mlActivation"]["rollbackVersionId"] == 12
-    assert repository.events[-1]["event_name"] == "ml.deployment.rollback.completed"
+    assert [event["event_name"] for event in repository.events] == [
+        "ml.deployment.version.switched",
+        "ml.deployment.rollback.completed",
+    ]
+    assert repository.events[-1]["payload"]["deploymentVersion"] == 3
 
 
 @pytest.mark.asyncio

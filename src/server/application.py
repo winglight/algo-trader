@@ -1649,6 +1649,17 @@ def create_app(
                         },
                         force=False,
                     )
+                if topic == "strategy_spec.runtime" and isinstance(payload, Mapping):
+                    deployment_id = payload.get("deploymentId") or payload.get("deployment_id")
+                    try:
+                        normalized_deployment_id = int(deployment_id)
+                    except (TypeError, ValueError):
+                        normalized_deployment_id = 0
+                    if normalized_deployment_id > 0:
+                        await app.state.websocket_hub.broadcast(
+                            f"strategy_spec.runtime.deployment.{normalized_deployment_id}",
+                            payload,
+                        )
                 await _persist_forwarded_notification(app, topic, payload)
 
             redis_forward_task = asyncio.create_task(

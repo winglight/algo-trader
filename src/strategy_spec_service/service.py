@@ -9658,6 +9658,9 @@ class StrategySpecService:
         self,
         deployment_id: int,
         request: StrategySpecDeploymentUpdateRequest,
+        *,
+        _ml_activation_event_name: str = "ml.deployment.version.switched",
+        _ml_activation_event_severity: str = "info",
     ) -> StrategySpecDeploymentSummary:
         current = await self.repository.get_deployment(deployment_id)
         if current is None:
@@ -9767,69 +9770,102 @@ class StrategySpecService:
             existing_state=current.get("runtime_state"),
         )
         runtime_state.pop(_RUNTIME_BLOCKING_ERROR_STATE_KEY, None)
-        row = await self.repository.update_deployment(
-            deployment_id,
-            version_id=version_id,
-            runtime_profile_key=runtime_profile_key,
-            symbol_override=symbol_override,
-            runtime_override=runtime_override,
-            runtime_state=runtime_state,
-            subscription_bindings=subscription_bindings,
-            compatibility_snapshot={
-                "runtimeProfileKey": runtime_profile_key,
-                "subscriptionBindingCount": len(subscription_bindings),
-                "compatible": True,
-            },
-            deployment_validation={
-                **workflow_validation,
-                "versionId": version_id,
-                "specHash": bundle.release_metadata.spec_hash,
-                "symbolOverride": symbol_override,
-                "runtimeOverride": runtime_override,
-                "subscriptionBindings": subscription_bindings,
-                **(
-                    {
-                        "mlRuntimeVerified": True,
-                        "mlQuarantineStatus": "VERIFIED",
-                        "mlStrategyPackageHash": (
-                            ml_runtime.release_manifest.strategy_package_hash
-                        ),
-                        "mlDecisionContract": ml_runtime.decision_contract,
-                        "mlResearchTrack": ml_runtime.research_track,
-                        "mlActivation": ml_activation,
-                    }
-                    if ml_runtime is not None
-                    else {}
-                ),
-            },
-            expected_deployment_version=(
-                request.expected_deployment_version
-                if is_ml_package and version_id != int(current["version_id"])
-                else None
+        compatibility_snapshot = {
+            "runtimeProfileKey": runtime_profile_key,
+            "subscriptionBindingCount": len(subscription_bindings),
+            "compatible": True,
+        }
+        deployment_validation = {
+            **workflow_validation,
+            "versionId": version_id,
+            "specHash": bundle.release_metadata.spec_hash,
+            "symbolOverride": symbol_override,
+            "runtimeOverride": runtime_override,
+            "subscriptionBindings": subscription_bindings,
+            **(
+                {
+                    "mlRuntimeVerified": True,
+                    "mlQuarantineStatus": "VERIFIED",
+                    "mlStrategyPackageHash": (
+                        ml_runtime.release_manifest.strategy_package_hash
+                    ),
+                    "mlDecisionContract": ml_runtime.decision_contract,
+                    "mlResearchTrack": ml_runtime.research_track,
+                    "mlActivation": ml_activation,
+                }
+                if ml_runtime is not None
+                else {}
             ),
-        )
+        }
+        ml_version_changed = is_ml_package and version_id != int(current["version_id"])
+        if ml_version_changed:
+            expected_deployment_version = request.expected_deployment_version
+            if expected_deployment_version is None:
+                raise ValueError("ml_strategy_deployment_revision_conflict")
+            atomic_update = getattr(
+                self.repository, "update_ml_deployment_with_event", None
+            )
+            if not callable(atomic_update):
+                raise RuntimeError("ml_deployment_atomic_activation_repository_required")
+            row = await atomic_update(
+                deployment_id,
+                package_id=int(current["package_id"]),
+                version_id=version_id,
+                run_id=current.get("run_id"),
+                runtime_profile_key=runtime_profile_key,
+                symbol_override=symbol_override,
+                runtime_override=runtime_override,
+                runtime_state=runtime_state,
+                subscription_bindings=subscription_bindings,
+                compatibility_snapshot=compatibility_snapshot,
+                deployment_validation=deployment_validation,
+                expected_deployment_version=expected_deployment_version,
+                event_name=_ml_activation_event_name,
+                event_type="ml_activation",
+                event_severity=_ml_activation_event_severity,
+                event_payload={
+                    "deploymentId": deployment_id,
+                    "previousVersionId": int(current["version_id"]),
+                    "activeVersionId": version_id,
+                    "rollbackVersionId": int(current["version_id"]),
+                    "deploymentVersion": expected_deployment_version + 1,
+                },
+            )
+        else:
+            row = await self.repository.update_deployment(
+                deployment_id,
+                version_id=version_id,
+                runtime_profile_key=runtime_profile_key,
+                symbol_override=symbol_override,
+                runtime_override=runtime_override,
+                runtime_state=runtime_state,
+                subscription_bindings=subscription_bindings,
+                compatibility_snapshot=compatibility_snapshot,
+                deployment_validation=deployment_validation,
+            )
         if row is None:
             if is_ml_package and version_id != int(current["version_id"]):
                 raise ValueError("ml_strategy_deployment_revision_conflict")
             raise KeyError("deployment not found")
         await self._save_deployment_runtime_baseline_from_bundle(row, bundle)
-        await self.repository.record_event(
-            package_id=int(row["package_id"]),
-            version_id=int(row["version_id"]),
-            deployment_id=deployment_id,
-            event_scope="deploy",
-            event_type="deployment",
-            event_name="strategy_spec.deployment.updated",
-            trace_type="deployment",
-            trace_id=f"deployment:{deployment_id}:updated",
-            severity="info",
-            payload={
-                "deploymentId": deployment_id,
-                "versionId": version_id,
-                "runtimeProfileKey": runtime_profile_key,
-                "symbolOverride": symbol_override,
-            },
-        )
+        if not ml_version_changed:
+            await self.repository.record_event(
+                package_id=int(row["package_id"]),
+                version_id=int(row["version_id"]),
+                deployment_id=deployment_id,
+                event_scope="deploy",
+                event_type="deployment",
+                event_name="strategy_spec.deployment.updated",
+                trace_type="deployment",
+                trace_id=f"deployment:{deployment_id}:updated",
+                severity="info",
+                payload={
+                    "deploymentId": deployment_id,
+                    "versionId": version_id,
+                    "runtimeProfileKey": runtime_profile_key,
+                    "symbolOverride": symbol_override,
+                },
+            )
         if str(row.get("status") or "") == "running":
             await self._sync_history_cache_targets(row, bundle)
             await self._register_risk_spec_runtime(deployment=row, bundle=bundle)
@@ -9863,24 +9899,8 @@ class StrategySpecService:
                 versionId=rollback_version_id,
                 expectedDeploymentVersion=request.expected_deployment_version,
             ),
-        )
-        await self.repository.record_event(
-            package_id=updated.package_id,
-            version_id=updated.version_id,
-            deployment_id=deployment_id,
-            run_id=updated.run_id,
-            event_scope="deploy",
-            event_type="ml_activation",
-            event_name="ml.deployment.rollback.completed",
-            trace_type="deployment",
-            trace_id=f"deployment:{deployment_id}:rollback:{updated.deployment_version}",
-            severity="warning",
-            payload={
-                "deploymentId": deployment_id,
-                "activeVersionId": updated.version_id,
-                "rollbackVersionId": activation.get("activeVersionId"),
-                "deploymentVersion": updated.deployment_version,
-            },
+            _ml_activation_event_name="ml.deployment.rollback.completed",
+            _ml_activation_event_severity="warning",
         )
         return updated
 

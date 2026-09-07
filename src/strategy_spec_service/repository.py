@@ -1591,6 +1591,93 @@ class StrategySpecRepository(BaseRepository):
             return None
         return await self.get_deployment(deployment_id)
 
+    async def update_ml_deployment_with_event(
+        self,
+        deployment_id: int,
+        *,
+        package_id: int,
+        version_id: int,
+        run_id: str | None,
+        runtime_profile_key: str,
+        symbol_override: str | None,
+        runtime_override: dict[str, Any],
+        runtime_state: dict[str, Any],
+        subscription_bindings: list[dict[str, Any]],
+        compatibility_snapshot: dict[str, Any],
+        deployment_validation: dict[str, Any],
+        expected_deployment_version: int,
+        event_name: str,
+        event_type: str,
+        event_severity: str,
+        event_payload: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """Atomically move an ML version pointer and persist its audit receipt."""
+
+        occurred_at = self._format_datetime(datetime.now(timezone.utc))
+        async with self.session_factory() as session:
+            affected = await session.execute(
+                """
+                UPDATE strategy_deployments
+                SET version_id = ?,
+                    runtime_profile_key = ?,
+                    symbol_override = ?,
+                    runtime_override_json = ?,
+                    runtime_state_json = ?,
+                    subscription_bindings_json = ?,
+                    compatibility_snapshot_json = ?,
+                    deployment_validation_json = ?,
+                    deployment_version = COALESCE(deployment_version, 1) + 1,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND deployment_version = ?
+                """,
+                (
+                    version_id,
+                    runtime_profile_key,
+                    symbol_override,
+                    self._dump_json(runtime_override),
+                    self._dump_json(runtime_state),
+                    self._dump_json(subscription_bindings),
+                    self._dump_json(compatibility_snapshot),
+                    self._dump_json(deployment_validation),
+                    deployment_id,
+                    expected_deployment_version,
+                ),
+            )
+            if int(getattr(affected, "rowcount", 0) or 0) != 1:
+                await session.rollback()
+                return None
+            await session.execute(
+                """
+                INSERT INTO spec_runtime_events (
+                    package_id, version_id, deployment_id, simulation_run_id, run_id,
+                    event_scope, event_type, event_name, trace_type, trace_id, node_id,
+                    order_id, position_group_id, correlation_id, severity, payload_json,
+                    occurred_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    package_id,
+                    version_id,
+                    deployment_id,
+                    None,
+                    run_id,
+                    "deploy",
+                    event_type,
+                    event_name,
+                    "deployment",
+                    f"deployment:{deployment_id}:activation:{expected_deployment_version + 1}",
+                    None,
+                    None,
+                    None,
+                    None,
+                    event_severity,
+                    self._dump_json(event_payload),
+                    occurred_at,
+                ),
+            )
+            await session.commit()
+        return await self.get_deployment(deployment_id)
+
     async def update_deployment_runtime(
         self,
         deployment_id: int,

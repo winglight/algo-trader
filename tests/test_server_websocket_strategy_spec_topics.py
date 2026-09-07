@@ -17,6 +17,7 @@ async def test_strategy_spec_dashboard_topics_are_subscribable() -> None:
             "action": "subscribe",
             "topics": [
                 "strategy_spec.runtime",
+                "strategy_spec.runtime.deployment.42",
                 "strategy_spec.subscription_status",
             ],
         },
@@ -27,6 +28,7 @@ async def test_strategy_spec_dashboard_topics_are_subscribable() -> None:
         "action": "subscribe",
         "topics": [
             "strategy_spec.runtime",
+            "strategy_spec.runtime.deployment.42",
             "strategy_spec.subscription_status",
         ],
     }
