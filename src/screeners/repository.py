@@ -1712,7 +1712,7 @@ class ScreenersRepository(BaseRepository):
     ) -> dict[str, Any]:
         if offset < 0 or limit < 1 or limit > 100:
             raise ValueError("screener_runtime_page_invalid")
-        del lifecycle  # Results are immutable per-cycle history, not current lifecycle.
+        lifecycle_clause = " AND result.status = ?" if lifecycle else ""
         selected_date = session_date
         if selected_date is None:
             latest = await self.fetch_one(
@@ -1790,7 +1790,7 @@ class ScreenersRepository(BaseRepository):
         selected_cycle = available_cycles[selected_index]
         selected_cycle_id = str(selected_cycle["cycle_id"])
         result_total = await self.fetch_one(
-            """
+            f"""
             SELECT COUNT(*) AS total
             FROM screeners_stage_symbol_results result
             INNER JOIN screeners_run_stages stage ON stage.id = result.stage_id
@@ -1806,17 +1806,19 @@ class ScreenersRepository(BaseRepository):
                     AND newest.symbol_key = result.symbol_key
                     AND JSON_UNQUOTE(JSON_EXTRACT(newest.input_json, '$.cycleId')) = ?
               )
+              {lifecycle_clause}
             """,
             (
                 screener_id,
                 selected_date_value,
                 selected_cycle_id,
                 selected_cycle_id,
+                *((lifecycle,) if lifecycle else ()),
             ),
         )
         rows: list[dict[str, Any]] = []
         rows = await self.fetch_all(
-            """
+            f"""
             SELECT result.id, stage.run_id, result.symbol_key, result.status,
                    result.input_json, result.output_json, result.reason_code,
                    result.error_json, result.created_at
@@ -1834,6 +1836,7 @@ class ScreenersRepository(BaseRepository):
                     AND latest.symbol_key = result.symbol_key
                     AND JSON_UNQUOTE(JSON_EXTRACT(latest.input_json, '$.cycleId')) = ?
               )
+              {lifecycle_clause}
             ORDER BY CAST(JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.rank')) AS UNSIGNED),
                      result.symbol_key
             LIMIT ? OFFSET ?
@@ -1843,6 +1846,7 @@ class ScreenersRepository(BaseRepository):
                 selected_date_value,
                 selected_cycle_id,
                 selected_cycle_id,
+                *((lifecycle,) if lifecycle else ()),
                 limit,
                 offset,
             ),
