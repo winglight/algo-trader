@@ -354,9 +354,9 @@ async def test_runtime_runs_full_pipeline_emits_hod_and_closes_streams() -> None
     assert repository.state == "RUNNING"
     assert repository.events[0]["event_type"] == "NEW_HIGH_OF_DAY"
     assert repository.candidates["conid:101"]["lifecycle"] == "WATCHING"
-    assert "sector" not in repository.candidates["conid:101"]["fields"]
-    assert broker.contract_details_requests == 0
-    assert "subIndustry" not in repository.events[0]["payload"]["fields"]
+    assert repository.candidates["conid:101"]["fields"]["sector"] == "Technology"
+    assert broker.contract_details_requests == 1
+    assert repository.events[0]["payload"]["fields"]["subIndustry"] == "Software"
     assert len(broker.discovery_requests) == 1
     assert broker.discovery_requests[0].source_key == "TOP_PERC_GAIN"
     assert broker.discovery_requests[0].parameters == {

@@ -26,6 +26,7 @@ from ati_shared_sdk.common.workflow_runtime import (
 )
 
 from .broker_runner_client import ScreenersBrokerRunnerClient
+from .classification import normalize_ib_classification
 from .compiler import CompiledScreenerPlan, ScreenerDefinition
 from .enrichment_fields import (
     build_formula_rows,
@@ -849,7 +850,29 @@ class _Worker:
                 ) from exc
 
         snapshot_task = market_snapshot()
-        bars, snapshot = await asyncio.gather(bars_task, snapshot_task)
+
+        async def classification_fields() -> dict[str, Any]:
+            try:
+                details = await self.broker.contract_details(candidate.contract)
+                return normalize_ib_classification(
+                    details, contract_id=_contract_id(candidate.contract)
+                )
+            except Exception:
+                # Classification is display metadata and must not prevent a
+                # candidate from being evaluated against its trading filters.
+                LOGGER.info(
+                    "IB candidate classification unavailable",
+                    extra={
+                        "screener_id": self.definition.id,
+                        "symbol_key": candidate.symbol_key,
+                    },
+                )
+                return {}
+
+        bars, snapshot, classification = await asyncio.gather(
+            bars_task, snapshot_task, classification_fields()
+        )
+        snapshot = {**snapshot, **classification}
         if wants_float and float_shares_from_snapshot(snapshot) is None:
             try:
                 report = await self.broker.fundamental_report(
@@ -1666,6 +1689,11 @@ def _normalize_fields(
         "high_of_day": high,
         "float_shares": float_shares_from_snapshot(snapshot),
         "has_news": has_news,
+        **{
+            key: snapshot[key]
+            for key in ("sector", "industry", "subIndustry")
+            if snapshot.get(key) not in {None, ""}
+        },
     }
 
 
