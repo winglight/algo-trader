@@ -111,6 +111,8 @@ class StrategySpecPackageDetailResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     package: StrategySpecPackageSummary
+    agent_strategy: bool = Field(default=False, alias="agentStrategy")
+    agent_provider_required: bool = Field(default=False, alias="agentProviderRequired")
 
 
 class StrategySpecUpdateCheckItem(BaseModel):

@@ -1,0 +1,416 @@
+"""Single-provider local LLM configuration and basic invocation.
+
+There is deliberately no provider rotation, request log, or conversation history.
+Credentials stay encrypted in the local database and never appear in API responses.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any, Callable
+from urllib.parse import urlsplit, urlunsplit
+
+import httpx
+from cryptography.fernet import Fernet, InvalidToken
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from ati_shared_sdk.common.llm_types import LlmRunResult
+from ati_shared_sdk.database import BaseRepository
+
+
+class LocalLlmProviderWrite(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    provider_type: str = Field(default="web_ai", alias="providerType")
+    name: str = "Web-to-AI"
+    base_url: str = Field(default="", alias="baseUrl")
+    model: str = "gpt-4o-mini"
+    api_key: str | None = Field(default=None, alias="apiKey")
+    enabled: bool = True
+    timeout_seconds: int = Field(default=120, ge=1, le=300, alias="timeoutSeconds")
+
+    @field_validator("provider_type")
+    @classmethod
+    def _provider_type(cls, value: str) -> str:
+        normalized = value.strip().lower().replace("-", "_")
+        if normalized not in {"web_ai", "openai", "openai_compatible"}:
+            raise ValueError("providerType must be web_ai, openai, or openai_compatible")
+        return normalized
+
+    @field_validator("name", "base_url", "model")
+    @classmethod
+    def _strip(cls, value: str) -> str:
+        return value.strip()
+
+
+class LocalLlmProviderStatus(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    provider_type: str = Field(alias="providerType")
+    name: str
+    base_url: str = Field(alias="baseUrl")
+    model: str
+    enabled: bool
+    timeout_seconds: int = Field(alias="timeoutSeconds")
+    api_key_configured: bool = Field(alias="apiKeyConfigured")
+    configured: bool
+
+
+class LocalLlmProviderTestResult(BaseModel):
+    ok: bool
+    model: str
+    duration_ms: float = Field(alias="durationMs")
+    error: str | None = None
+
+
+class LocalLlmRunRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    module: str
+    variables: dict[str, Any]
+    template_id: str | None = None
+    request_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class LocalLlmProviderConfig:
+    provider_type: str
+    name: str
+    base_url: str
+    model: str
+    api_key: str
+    enabled: bool
+    timeout_seconds: int
+
+    def public(self) -> dict[str, Any]:
+        return {
+            "providerType": self.provider_type,
+            "name": self.name,
+            "baseUrl": self.base_url,
+            "model": self.model,
+            "enabled": self.enabled,
+            "timeoutSeconds": self.timeout_seconds,
+            "apiKeyConfigured": bool(self.api_key),
+            "configured": bool(self.enabled and self.base_url and self.model),
+        }
+
+
+class LocalLlmProviderStore(BaseRepository):
+    CONFIG_KEY = "strategy_spec.local_llm_provider.v1"
+    DESCRIPTION = "Encrypted single-provider local LLM configuration"
+
+    def __init__(self, session_factory: Callable[[], Any], *, encryption_secret: str) -> None:
+        super().__init__(session_factory)
+        key = base64.urlsafe_b64encode(
+            hashlib.sha256(f"ati-strategy-spec-local-llm:{encryption_secret}".encode()).digest()
+        )
+        self._fernet = Fernet(key)
+
+    async def get(self) -> LocalLlmProviderConfig:
+        row = await self.fetch_one(
+            "SELECT config_value FROM config WHERE config_key = ?", (self.CONFIG_KEY,)
+        )
+        if row is None or not row.get("config_value"):
+            return LocalLlmProviderConfig("web_ai", "Web-to-AI", "", "gpt-4o-mini", "", True, 120)
+        raw = row["config_value"]
+        if isinstance(raw, (bytes, bytearray)):
+            raw = raw.decode("utf-8")
+        try:
+            decoded = self._fernet.decrypt(str(raw).encode("ascii"))
+            payload = json.loads(decoded)
+        except (InvalidToken, ValueError, TypeError, json.JSONDecodeError) as exc:
+            raise RuntimeError("local_llm_provider_config_unreadable") from exc
+        if not isinstance(payload, Mapping):
+            raise RuntimeError("local_llm_provider_config_invalid")
+        return self._config(payload)
+
+    async def save(self, value: LocalLlmProviderWrite) -> LocalLlmProviderConfig:
+        config = await self.resolve(value)
+        plaintext = json.dumps(
+            {
+                "schemaVersion": 1,
+                "providerType": config.provider_type,
+                "name": config.name,
+                "baseUrl": config.base_url,
+                "model": config.model,
+                "apiKey": config.api_key,
+                "enabled": config.enabled,
+                "timeoutSeconds": config.timeout_seconds,
+            },
+            separators=(",", ":"), ensure_ascii=False,
+        ).encode()
+        encrypted = self._fernet.encrypt(plaintext).decode("ascii")
+        result = await self.execute(
+            "UPDATE config SET config_value = ?, description = ? WHERE config_key = ?",
+            (encrypted, self.DESCRIPTION, self.CONFIG_KEY),
+        )
+        if getattr(result, "rowcount", 0) == 0:
+            await self.execute(
+                "INSERT INTO config (config_key, config_value, description) VALUES (?, ?, ?)",
+                (self.CONFIG_KEY, encrypted, self.DESCRIPTION),
+            )
+        return config
+
+    async def resolve(self, value: LocalLlmProviderWrite) -> LocalLlmProviderConfig:
+        current = await self.get()
+        api_key = current.api_key if value.api_key is None else value.api_key.strip()
+        return LocalLlmProviderConfig(
+            provider_type=value.provider_type,
+            name=value.name or ("Web-to-AI" if value.provider_type == "web_ai" else "OpenAI Compatible"),
+            base_url=value.base_url.rstrip("/"),
+            model=value.model,
+            api_key=api_key,
+            enabled=value.enabled,
+            timeout_seconds=value.timeout_seconds,
+        )
+
+    async def clear(self) -> None:
+        await self.execute("DELETE FROM config WHERE config_key = ?", (self.CONFIG_KEY,))
+
+    @staticmethod
+    def _config(payload: Mapping[str, Any]) -> LocalLlmProviderConfig:
+        if int(payload.get("schemaVersion") or 0) != 1:
+            raise RuntimeError("local_llm_provider_config_version_unsupported")
+        return LocalLlmProviderConfig(
+            provider_type=str(payload.get("providerType") or "web_ai"),
+            name=str(payload.get("name") or "Web-to-AI"),
+            base_url=str(payload.get("baseUrl") or "").rstrip("/"),
+            model=str(payload.get("model") or "gpt-4o-mini"),
+            api_key=str(payload.get("apiKey") or ""),
+            enabled=bool(payload.get("enabled", True)),
+            timeout_seconds=max(1, min(int(payload.get("timeoutSeconds") or 120), 300)),
+        )
+
+
+class LocalLlmService:
+    """Basic one-shot local provider client compatible with existing LLM callers."""
+
+    def __init__(self, store: LocalLlmProviderStore) -> None:
+        self._store = store
+
+    async def provider(self) -> dict[str, Any]:
+        return (await self._store.get()).public()
+
+    async def save_provider(self, value: LocalLlmProviderWrite) -> dict[str, Any]:
+        return (await self._store.save(value)).public()
+
+    async def clear_provider(self) -> dict[str, Any]:
+        await self._store.clear()
+        return (await self._store.get()).public()
+
+    async def test_provider(
+        self, value: LocalLlmProviderWrite | None = None
+    ) -> dict[str, Any]:
+        started = time.perf_counter()
+        config = await self._store.resolve(value) if value is not None else await self._store.get()
+        try:
+            content, model = await self._chat(
+                config,
+                messages=[
+                    {"role": "system", "content": "Reply with one JSON object only."},
+                    {"role": "user", "content": '{"request":"provider health check","response":{"status":"ok"}}'},
+                ],
+            )
+            payload = _parse_json_object(content)
+            return {
+                "ok": isinstance(payload, Mapping),
+                "model": model or config.model,
+                "durationMs": round((time.perf_counter() - started) * 1000, 2),
+                "error": None if isinstance(payload, Mapping) else "Provider did not return a JSON object",
+            }
+        except Exception as exc:  # noqa: BLE001 - secret-free health response
+            return {
+                "ok": False,
+                "model": config.model,
+                "durationMs": round((time.perf_counter() - started) * 1000, 2),
+                "error": str(exc) or type(exc).__name__,
+            }
+
+    async def run_agent_decision(
+        self, *, config: Mapping[str, Any], runtime: Mapping[str, Any]
+    ) -> Mapping[str, Any]:
+        provider = await self._store.get()
+        as_of = str(runtime.get("asOf") or "")
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "You are a standalone trading decision function. Use only the supplied point-in-time evidence. "
+                    "Never create orders or override Risk or Exit Engine. Return exactly one JSON object with only: "
+                    "action (OPEN_LONG|OPEN_SHORT|CLOSE|HOLD), confidence (0..1), reasonCodes (non-empty string array), "
+                    "evidenceRefs (IDs from supplied bars only), asOf, validUntil. asOf must equal the supplied asOf."
+                ),
+            },
+            {
+                "role": "user",
+                "content": json.dumps(
+                    {
+                        "strategyPrompt": config.get("prompt"),
+                        "contextFields": config.get("contextFields", []),
+                        "toolPolicy": config.get("toolPolicy", []),
+                        "asOf": as_of,
+                        "runtime": runtime,
+                    },
+                    ensure_ascii=False, separators=(",", ":"), default=str,
+                ),
+            },
+        ]
+        content, _ = await self._chat(provider, messages=messages)
+        parsed = _parse_json_object(content)
+        if not isinstance(parsed, Mapping):
+            raise RuntimeError("Local LLM response did not contain a JSON object")
+        return parsed
+
+    async def run(
+        self,
+        *,
+        module: str,
+        variables: Mapping[str, Any],
+        template_id: str | None = None,
+        request_id: str | None = None,
+        max_attempts: int | None = None,
+        timeout_seconds: int | None = None,
+    ) -> LlmRunResult:
+        del request_id, max_attempts
+        started = time.perf_counter()
+        provider = await self._store.get()
+        if timeout_seconds is not None:
+            provider = LocalLlmProviderConfig(
+                provider.provider_type, provider.name, provider.base_url, provider.model,
+                provider.api_key, provider.enabled, max(1, min(int(timeout_seconds), 300)),
+            )
+        system = (
+            "Analyze the supplied local Strategy SPEC runtime data. Return one JSON object only, "
+            "matching the output schema named in the input when present. Do not include Markdown."
+        )
+        rendered_prompt = variables.get("_renderedPrompt")
+        user = (
+            rendered_prompt.strip()
+            if isinstance(rendered_prompt, str) and rendered_prompt.strip()
+            else json.dumps(
+                {"module": module, "templateId": template_id, "variables": variables},
+                ensure_ascii=False, separators=(",", ":"), default=str,
+            )
+        )
+        try:
+            content, model = await self._chat(
+                provider,
+                messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+            )
+            parsed = _parse_json_object(content)
+            return LlmRunResult(
+                ok=True,
+                text=content,
+                json_payload=dict(parsed) if isinstance(parsed, Mapping) else None,
+                error=None,
+                duration_ms=(time.perf_counter() - started) * 1000,
+                model=model or provider.model,
+                log_id=None,
+                request_payload=None,
+                response_payload=None,
+                token_usage=None,
+            )
+        except Exception as exc:  # noqa: BLE001 - normalize provider errors without retaining payloads
+            return LlmRunResult(
+                ok=False, text=None, json_payload=None, error=str(exc) or type(exc).__name__,
+                duration_ms=(time.perf_counter() - started) * 1000, model=provider.model,
+                log_id=None, request_payload=None, response_payload=None, token_usage=None,
+            )
+
+    async def _chat(
+        self, config: LocalLlmProviderConfig, *, messages: list[dict[str, str]]
+    ) -> tuple[str, str | None]:
+        if not config.enabled:
+            raise RuntimeError("Local LLM provider is disabled")
+        if not config.base_url:
+            raise RuntimeError("Local LLM provider URL is not configured")
+        url = _chat_url(config.base_url, config.provider_type)
+        headers = {"Accept": "application/json", "Content-Type": "application/json"}
+        if config.api_key:
+            headers["Authorization"] = f"Bearer {config.api_key}"
+        payload = _chat_payload(config, messages)
+        async with httpx.AsyncClient(timeout=float(config.timeout_seconds)) as client:
+            response = await client.post(url, json=payload, headers=headers)
+        response.raise_for_status()
+        data = response.json()
+        if not isinstance(data, Mapping):
+            raise RuntimeError("Local LLM provider response is not a JSON object")
+        content = _response_content(data)
+        if not content:
+            raise RuntimeError("Local LLM provider returned no content")
+        return content, str(data.get("model") or "").strip() or None
+
+
+def _chat_url(base_url: str, provider_type: str) -> str:
+    parsed = urlsplit(base_url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise RuntimeError("Local LLM provider URL must use http or https")
+    path = parsed.path.rstrip("/")
+    if provider_type in {"openai", "openai_compatible"}:
+        if path.endswith("/chat/completions"):
+            resolved = path
+        elif not path:
+            resolved = "/v1/chat/completions"
+        else:
+            resolved = f"{path}/chat/completions"
+    else:
+        resolved = path if path and path != "/" else "/chat"
+    return urlunsplit((parsed.scheme, parsed.netloc, resolved, parsed.query, parsed.fragment))
+
+
+def _chat_payload(
+    config: LocalLlmProviderConfig, messages: list[dict[str, str]]
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {"model": config.model, "messages": messages, "stream": False}
+    if config.provider_type == "web_ai":
+        # Web-to-AI keeps browser chat state unless callers explicitly start a
+        # new session. Local inference is deliberately stateless, so every
+        # decision starts from a clean web conversation.
+        payload["is_new_session"] = True
+    return payload
+
+
+def _response_content(data: Mapping[str, Any]) -> str | None:
+    choices = data.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], Mapping):
+        message = choices[0].get("message")
+        if isinstance(message, Mapping) and isinstance(message.get("content"), str):
+            return message["content"].strip()
+        if isinstance(choices[0].get("text"), str):
+            return str(choices[0]["text"]).strip()
+    for key in ("content", "text", "response", "output"):
+        if isinstance(data.get(key), str):
+            return str(data[key]).strip()
+    return None
+
+
+def _parse_json_object(text: str) -> Mapping[str, Any] | None:
+    candidate = text.strip()
+    if candidate.startswith("```"):
+        candidate = candidate.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+    try:
+        value = json.loads(candidate)
+    except ValueError:
+        start, end = candidate.find("{"), candidate.rfind("}")
+        if start < 0 or end <= start:
+            return None
+        try:
+            value = json.loads(candidate[start : end + 1])
+        except ValueError:
+            return None
+    return value if isinstance(value, Mapping) else None
+
+
+__all__ = [
+    "LocalLlmProviderStatus",
+    "LocalLlmProviderStore",
+    "LocalLlmProviderTestResult",
+    "LocalLlmProviderWrite",
+    "LocalLlmRunRequest",
+    "LocalLlmService",
+]

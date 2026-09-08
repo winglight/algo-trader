@@ -17,7 +17,6 @@ from ati_shared_sdk.app_logging.setup import setup_logging
 from ati_shared_sdk.common.audit import build_audit_reporter_from_env
 from ati_shared_sdk.common.audit_middleware import install_audit_http_middleware
 from ati_shared_sdk.common.market_data.api import MarketDataServiceClient
-from ati_shared_sdk.common.llm_types import LlmRunResult
 from ati_shared_sdk.common.service_clients import (
     DiscoveredServiceClientBootstrap,
     DiscoveredServiceClientSpec,
@@ -30,7 +29,6 @@ from ati_shared_sdk.common.service_config import (
     build_service_metadata,
     resolve_service_base_url,
 )
-from ati_shared_sdk.common.stage_graph_runtime import StageGraphExecutionContext, StageGraphRuntime
 from ati_shared_sdk.common.broker import BrokerRunnerClient
 from ati_shared_sdk.common.workflow_storage_encryption import (
     CloudPlatformJsonStorageCodec,
@@ -54,6 +52,8 @@ from ati_shared_sdk.shared.service_config import ServiceConfigResolver
 from ati_shared_sdk.common.env_shared import parse_env_file
 
 from .api import router
+from .local_llm import LocalLlmProviderStore, LocalLlmService
+from .local_llm_api import router as local_llm_router
 from .config import (
     StrategySpecServiceSettings,
     load_strategy_spec_service_settings,
@@ -61,7 +61,6 @@ from .config import (
 from .repository import StrategySpecRepository
 from .runtime_evaluation_repository import StrategySpecRuntimeEvaluationRepository
 from .runtime_evaluation_service import StrategySpecRuntimeEvaluationService
-from .remote_agents_llm import RemoteAgentsLlmService
 from .service import StrategySpecService
 
 __all__ = ["app", "create_app"]
@@ -260,6 +259,7 @@ def create_app(
         app.state.strategy_spec_runtime_evaluation_service = None
         app.state.resume_pending_llm_evaluations_task = None
         app.state.llm_service = None
+        app.state.local_llm_service = None
         app.state.resume_running_deployments_task = None
         app.state.market_data_subscription_sync_task = None
         app.state.risk_spec_runtime_sync_task = None
@@ -271,6 +271,7 @@ def create_app(
         database_engine: AsyncEngine | None = None
         repository: StrategySpecRepository | None = None
         runtime_evaluation_repository: StrategySpecRuntimeEvaluationRepository | None = None
+        local_llm_service: LocalLlmService | None = None
         if _should_auto_configure_database(env_map):
             auto_factory = _build_database_factory_from_env(env_map)
             if auto_factory is not None:
@@ -295,6 +296,14 @@ def create_app(
                     database_engine.session_factory()
                 )
                 await runtime_evaluation_repository.ensure_schema()
+                local_llm_service = LocalLlmService(
+                    LocalLlmProviderStore(
+                        database_engine.session_factory(),
+                        encryption_secret=settings.bundle_signature_secret,
+                    )
+                )
+                app.state.local_llm_service = local_llm_service
+                app.state.llm_service = local_llm_service
 
         redis_manager: RedisClientManager | None = None
         redis_publisher: PubSubChannel | None = None
@@ -538,6 +547,16 @@ def create_app(
                 .lower()
                 in {"1", "true", "yes", "on"},
             ),
+            agent_decision_executor=(
+                local_llm_service.run_agent_decision
+                if local_llm_service is not None
+                else None
+            ),
+            agent_provider_status_provider=(
+                local_llm_service.provider
+                if local_llm_service is not None
+                else None
+            ),
         )
         await client_bootstrap.ensure_once()
         app.state.strategy_spec_discovery_client_bootstrap = client_bootstrap
@@ -556,13 +575,12 @@ def create_app(
                 )
 
         if runtime_evaluation_repository is not None:
-            evaluation_llm_service = RemoteAgentsLlmService(gateway_url=settings.cloud_base_url)
             app.state.strategy_spec_runtime_evaluation_service = (
                 StrategySpecRuntimeEvaluationService(
-                runtime_evaluation_repository,
-                spec_service=app.state.strategy_spec_service,
-                llm_service=evaluation_llm_service,
-            )
+                    runtime_evaluation_repository,
+                    spec_service=app.state.strategy_spec_service,
+                    llm_service=local_llm_service,
+                )
             )
             app.state.resume_pending_llm_evaluations_task = asyncio.create_task(
                 app.state.strategy_spec_runtime_evaluation_service.resume_pending_llm_evaluations(),
@@ -727,6 +745,7 @@ def create_app(
     )
     install_audit_http_middleware(app, service="strategy_spec", reporter=audit_reporter)
     app.include_router(router)
+    app.include_router(local_llm_router)
     return app
 
 

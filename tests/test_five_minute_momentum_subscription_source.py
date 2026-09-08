@@ -68,6 +68,17 @@ def test_five_minute_momentum_push_threshold_min_allows_zero() -> None:
     assert definitions["momentum_push_threshold"]["min"] == 0.0
 
 
+def test_five_minute_momentum_default_lookback_is_valid_runtime_input() -> None:
+    strategy = FiveMinuteMomentumStrategy()
+    definitions = strategy.get_parameter_definitions()
+    definition = definitions["ema_touch_lookback"]
+
+    assert definition["min"] <= strategy.ema_touch_lookback <= definition["max"]
+    assert strategy.apply_parameter_updates(
+        {"ema_touch_lookback": strategy.ema_touch_lookback}
+    )["ema_touch_lookback"] == strategy.ema_touch_lookback
+
+
 def test_five_minute_momentum_reuses_fixed_rr_levels_for_same_entry() -> None:
     strategy = FiveMinuteMomentumStrategy()
     strategy.exit_config = ExitConfig(mode=ExitMode.FIXED_RR, risk_amount=10.0, rr_ratio=2.0)

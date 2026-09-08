@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Iterable
 
 from ati_shared_sdk.redis_client.manager import RedisClientManager
 
 from ..dependencies import (
-    get_llm_provider_config_store,
     get_llm_prompt_template_store,
     get_llm_service,
     get_news_business_config_store,
@@ -103,7 +102,6 @@ class NewsLlmScheduler:
         repository = get_repository()
         llm_service = get_llm_service()
         llm_template_store = get_llm_prompt_template_store()
-        llm_config_store = get_llm_provider_config_store()
 
         while not self._stop_event.is_set():
             config = config_store.get_config()
@@ -124,10 +122,6 @@ class NewsLlmScheduler:
                 symbol_config = _find_symbol_config(config, symbol)
                 if symbol_config is None or not symbol_config.enabled:
                     continue
-
-            if not llm_config_store.get_config().url:
-                LOGGER.warning("LLM URL is not configured; skipping news LLM run for %s", symbol)
-                continue
 
             prompt_id = config.active_prompt_id
             prompt = None

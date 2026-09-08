@@ -222,7 +222,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 "type": "int",
                 "default": self.ema_touch_lookback,
                 "min": 1,
-                "max": 6,
+                "max": 60,
                 "label": "EMA Touch Lookback (bars)",
             },
             "ema_touch_tolerance": {

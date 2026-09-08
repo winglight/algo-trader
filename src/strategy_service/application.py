@@ -78,6 +78,7 @@ from src.risk.strategy_manager import StrategyRiskManager
 from .news_trade_execution_repository import NewsTradeExecutionRepository
 from .stream_supervisor import StrategyStreamSupervisor
 from .strategy_command_service import StrategyCommandService
+from src.strategy_spec_llm_gateway import StrategySpecLlmGateway
 
 try:
     from ati_shared_sdk.llm import (
@@ -1044,10 +1045,8 @@ def create_app(
                 await llm_config_store.initialize()
                 await llm_template_store.initialize()
                 llm_log_store = LlmLogStore(resolve_llm_log_path())
-                llm_service = LlmService(
-                    config_store=llm_config_store,
+                llm_service = StrategySpecLlmGateway(
                     template_store=llm_template_store,
-                    log_store=llm_log_store,
                 )
             except Exception:
                 LOGGER.exception("Failed to initialize unified LLM services")

@@ -927,6 +927,51 @@ def test_recoverable_subscription_ignores_stale_history_when_subscriber_is_curre
     assert recoverable == []
 
 
+def test_new_hour_subscription_with_stale_history_gets_one_interval_to_push(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = StrategySpecService(market_data_client=object())
+    now = datetime(2026, 7, 10, 15, 20, tzinfo=timezone.utc)
+    _freeze_service_datetime(monkeypatch, now)
+    deployment = {
+        "deployment_id": 8,
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_1h",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "1h",
+            }
+        ],
+    }
+    snapshots = {
+        "MNQ|bar_1h": {
+            "bar_subscribers": [
+                {
+                    "owner_id": "spec-deployment:8",
+                    "subscribed_at": (now - timedelta(minutes=5)).isoformat(),
+                    "pushed_at": None,
+                }
+            ],
+        }
+    }
+    history_snapshots = {
+        "MNQ|bar_1h": {
+            "count": 300,
+            "lastBarAt": (now - timedelta(hours=3)).isoformat(),
+        }
+    }
+
+    recoverable = service._recoverable_market_data_subscription_bindings(
+        deployment,
+        subscription_bindings=list(deployment["subscription_bindings"]),
+        snapshots=snapshots,
+        history_snapshots=history_snapshots,
+    )
+
+    assert recoverable == []
+
+
 def test_empty_push_with_expired_daily_history_forces_restart_and_bypasses_cooldown(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -950,7 +995,7 @@ def test_empty_push_with_expired_daily_history_forces_restart_and_bypasses_coold
             "bar_subscribers": [
                 {
                     "owner_id": "spec-deployment:8",
-                    "subscribed_at": (now - timedelta(hours=2)).isoformat(),
+                    "subscribed_at": (now - timedelta(days=2)).isoformat(),
                     "pushed_at": None,
                 }
             ],

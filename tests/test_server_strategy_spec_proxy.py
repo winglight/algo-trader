@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from starlette.requests import Request
 
 from src.server.config import load_app_settings
-from src.server.routes.strategy_spec import _request_timeout
+from src.server.routes.strategy_spec import _request_timeout, _requires_local_admin
 
 
 def _request(method: str, *, long_timeout: float = 60.0) -> Request:
@@ -54,3 +54,14 @@ def test_strategy_spec_long_timeout_can_be_configured_from_environment() -> None
 
     assert settings.strategy_spec_request_timeout == 12.0
     assert settings.strategy_spec_long_request_timeout == 90.0
+
+
+def test_local_admin_is_required_for_import_install_and_deployment_mutations() -> None:
+    assert _requires_local_admin("PUT", "spec/llm/provider") is True
+    assert _requires_local_admin("GET", "spec/llm/provider") is True
+    assert _requires_local_admin("POST", "spec/cloud/workflows/import") is True
+    assert _requires_local_admin("POST", "spec/packages/12/install-update") is True
+    assert _requires_local_admin("POST", "spec/deployments") is True
+    assert _requires_local_admin("POST", "spec/deployments/9/start") is True
+    assert _requires_local_admin("GET", "spec/deployments/9") is False
+    assert _requires_local_admin("POST", "spec/runtime/reports") is False

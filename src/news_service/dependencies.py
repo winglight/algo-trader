@@ -33,7 +33,6 @@ from ati_shared_sdk.llm import (
     LlmPromptTemplateStore,
     LlmProviderConfigRepository,
     LlmProviderConfigStore,
-    LlmService,
     resolve_llm_log_path,
     resolve_llm_prompt_templates_path,
     resolve_llm_provider_config_path,
@@ -46,6 +45,7 @@ from .schemas import ModelMetadata, NewsItem
 from .sources import NewsSourceRegistry
 from .trade_signal_repository import NewsTradeSignalRepository
 from .time_utils import NEWS_STORAGE_TIMEZONE, to_utc
+from src.strategy_spec_llm_gateway import StrategySpecLlmGateway
 
 LOGGER = logging.getLogger(__name__)
 _LLM_PROVIDER_CONFIG_REPOSITORY: LlmProviderConfigRepository | None = None
@@ -282,7 +282,7 @@ class _Container:
     llm_provider_config_store: LlmProviderConfigStore
     llm_prompt_template_store: LlmPromptTemplateStore
     llm_log_store: LlmLogStore
-    llm_service: LlmService
+    llm_service: StrategySpecLlmGateway
     source_registry: NewsSourceRegistry
     news_config_store: NewsBusinessConfigStore
 
@@ -477,10 +477,8 @@ def _create_container() -> _Container:
         repository=_LLM_PROMPT_TEMPLATE_REPOSITORY,
     )
     llm_log_store = LlmLogStore(resolve_llm_log_path())
-    llm_service = LlmService(
-        config_store=llm_provider_config_store,
+    llm_service = StrategySpecLlmGateway(
         template_store=llm_prompt_template_store,
-        log_store=llm_log_store,
     )
     return _Container(
         settings=settings,
@@ -601,7 +599,7 @@ def get_llm_log_store() -> LlmLogStore:
     return _create_container().llm_log_store
 
 
-def get_llm_service() -> LlmService:
+def get_llm_service() -> StrategySpecLlmGateway:
     return _create_container().llm_service
 
 
