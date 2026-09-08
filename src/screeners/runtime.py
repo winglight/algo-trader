@@ -95,6 +95,7 @@ class RuntimeCandidate:
     last_seen_at: datetime
     expires_at: datetime | None = None
     fields: dict[str, Any] = field(default_factory=dict)
+    result_status: str = "PENDING_FIELDS"
 
 
 @dataclass(slots=True, frozen=True)
