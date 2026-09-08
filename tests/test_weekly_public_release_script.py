@@ -154,3 +154,46 @@ def test_weekly_release_prints_preflight_errors_in_red(tmp_path: Path) -> None:
     assert result.returncode != 0
     assert "\x1b[31mERROR:" in result.stderr
     assert "Invalid version" in result.stderr
+
+
+def test_weekly_release_supports_ssh_safe_detached_execution() -> None:
+    source = SCRIPT.read_text(encoding="utf-8")
+
+    assert "--detach) start_detached" in source
+    assert "--status) show_status" in source
+    assert "--follow) follow_release" in source
+    assert "nohup setsid env" in source
+    assert "ATI_PUBLIC_RELEASE_LOG_FILE" in source
+    assert "PID_FILE=" in source
+    assert 'retry_command=%s' in source
+    assert '"${SCRIPT_PATH} --detach"' in source
+
+
+def test_weekly_release_status_does_not_start_a_release(tmp_path: Path) -> None:
+    status_file = tmp_path / "status"
+    pid_file = tmp_path / "pid"
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    status_file.write_text(
+        "status=success\nversion=1.2.3\nstage=completed\n",
+        encoding="utf-8",
+    )
+
+    result = subprocess.run(
+        ["bash", str(SCRIPT), "--status"],
+        cwd=ROOT,
+        env={
+            **os.environ,
+            "ATI_PUBLIC_RELEASE_STATUS_FILE": str(status_file),
+            "ATI_PUBLIC_RELEASE_PID_FILE": str(pid_file),
+            "ATI_PUBLIC_RELEASE_LOG_DIR": str(log_dir),
+        },
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "running=no" in result.stdout
+    assert "status=success" in result.stdout
+    assert "version=1.2.3" in result.stdout

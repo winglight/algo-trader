@@ -812,7 +812,25 @@ class ScreenersService:
         ) -> tuple[ScreenerDefinition, CompiledScreenerPlan]:
             record = await self.repository.get_definition(screener_id)
             definition = _stored_definition(record)
-            plan = await self.compile_definition(screener_id, for_start=True)
+            # A running definition was compiled and validated before
+            # prepare_runtime enabled it. Reuse that durable plan during
+            # process recovery so a transient Broker Runner startup race does
+            # not permanently turn an otherwise recoverable runtime into
+            # ERROR. The worker itself owns dependency reconnect/backoff.
+            stored_plan = record.get("compiledPlan")
+            if not isinstance(stored_plan, dict):
+                # Legacy active revisions may predate durable compiled plans.
+                plan = await self.compile_definition(screener_id, for_start=True)
+            else:
+                try:
+                    plan = CompiledScreenerPlan.model_validate(stored_plan)
+                except (TypeError, ValueError) as exc:
+                    raise RuntimeError("screener_compiled_plan_invalid") from exc
+                if (
+                    plan.definitionId != definition.id
+                    or plan.definitionRevision != definition.revision
+                ):
+                    raise RuntimeError("screener_compiled_plan_revision_mismatch")
             return definition, plan
 
         return await self.runtime_coordinator.recover(definition_loader=load)

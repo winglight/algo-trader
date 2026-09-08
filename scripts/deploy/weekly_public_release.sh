@@ -10,6 +10,7 @@ print_error() {
 }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_PATH="${SCRIPT_DIR}/$(basename "${BASH_SOURCE[0]}")"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 WORKSPACE_DIR="$(cd "${PROJECT_ROOT}/.." && pwd)"
 SDK_DIR="${ATI_SHARED_SDK_DIR:-${WORKSPACE_DIR}/ati-shared-sdk}"
@@ -20,9 +21,10 @@ VERSION_FILE="${ATI_PUBLIC_VERSION_FILE:-${WORKSPACE_DIR}/.public-image-current-
 STATUS_FILE="${ATI_PUBLIC_RELEASE_STATUS_FILE:-${WORKSPACE_DIR}/.weekly-public-release-status}"
 PUBLIC_INSTALL_DIR="${ATI_PUBLIC_INSTALL_DIR:-${HOME}/ati-local-runtime}"
 LOCK_FILE="${ATI_PUBLIC_RELEASE_LOCK_FILE:-${WORKSPACE_DIR}/.weekly-public-release.lock}"
+PID_FILE="${ATI_PUBLIC_RELEASE_PID_FILE:-${WORKSPACE_DIR}/.weekly-public-release.pid}"
 OWNER="${ATI_PUBLIC_IMAGE_OWNER:-winglight}"
 RELEASE_LOG_DIR="${ATI_PUBLIC_RELEASE_LOG_DIR:-${WORKSPACE_DIR}/logs/public-releases}"
-RELEASE_LOG_FILE="${RELEASE_LOG_DIR}/weekly-public-release-$(date -u +%Y%m%dT%H%M%SZ).log"
+RELEASE_LOG_FILE="${ATI_PUBLIC_RELEASE_LOG_FILE:-${RELEASE_LOG_DIR}/weekly-public-release-$(date -u +%Y%m%dT%H%M%SZ).log}"
 
 # cron commonly supplies a very small PATH.
 export PATH="${ATI_CRON_PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin}:${PATH:-}"
@@ -31,6 +33,9 @@ usage() {
   cat <<'EOF'
 Usage:
   scripts/deploy/weekly_public_release.sh
+  scripts/deploy/weekly_public_release.sh --detach
+  scripts/deploy/weekly_public_release.sh --status
+  scripts/deploy/weekly_public_release.sh --follow
   scripts/deploy/weekly_public_release.sh --install-cron
   scripts/deploy/weekly_public_release.sh --show-next-version
 
@@ -38,7 +43,89 @@ The release job updates the Algo Trader and ATI Shared SDK main branches with
 ff-only pulls, publishes the next public image version, validates application
 imports, updates every VPS application container to the immutable release tag,
 and requires full image and health checks before cleanup.
+
+Use --detach for an SSH-safe background release. Use --status to inspect its
+state, or --follow to stream its log; disconnecting from --follow is safe.
 EOF
+}
+
+active_release_pid() {
+  local pid
+  [ -f "$PID_FILE" ] || return 1
+  pid="$(tr -d '[:space:]' <"$PID_FILE")"
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  printf '%s\n' "$pid"
+}
+
+latest_release_log() {
+  local latest
+  latest="$(find "$RELEASE_LOG_DIR" -maxdepth 1 -type f -name 'weekly-public-release-*.log' -print 2>/dev/null | sort | tail -n 1)"
+  [ -n "$latest" ] || return 1
+  printf '%s\n' "$latest"
+}
+
+show_status() {
+  local pid latest
+  if pid="$(active_release_pid)"; then
+    echo "running=yes"
+    echo "pid=${pid}"
+  else
+    echo "running=no"
+  fi
+  if [ -f "$STATUS_FILE" ]; then
+    cat "$STATUS_FILE"
+  else
+    echo "status=not_started"
+  fi
+  if latest="$(latest_release_log)"; then
+    echo "latest_log=${latest}"
+  fi
+}
+
+start_detached() {
+  local pid existing_pid
+  if existing_pid="$(active_release_pid)"; then
+    echo "A public release is already running (PID ${existing_pid})."
+    echo "Check it with: ${SCRIPT_PATH} --status"
+    return 0
+  fi
+  command -v nohup >/dev/null 2>&1 || { print_error "Required command not found: nohup"; return 1; }
+  mkdir -p "$RELEASE_LOG_DIR"
+  if command -v setsid >/dev/null 2>&1; then
+    nohup setsid env \
+      ATI_PUBLIC_RELEASE_DETACHED=1 \
+      ATI_PUBLIC_RELEASE_LOG_FILE="$RELEASE_LOG_FILE" \
+      "$SCRIPT_PATH" </dev/null >/dev/null 2>&1 &
+  else
+    nohup env \
+      ATI_PUBLIC_RELEASE_DETACHED=1 \
+      ATI_PUBLIC_RELEASE_LOG_FILE="$RELEASE_LOG_FILE" \
+      "$SCRIPT_PATH" </dev/null >/dev/null 2>&1 &
+  fi
+  pid=$!
+  sleep 1
+  if ! kill -0 "$pid" 2>/dev/null && ! active_release_pid >/dev/null; then
+    print_error "Detached release failed to start. Check ${RELEASE_LOG_FILE}"
+    return 1
+  fi
+  echo "Detached public release started (PID ${pid})."
+  echo "Status: ${SCRIPT_PATH} --status"
+  echo "Follow: ${SCRIPT_PATH} --follow"
+  echo "Log: ${RELEASE_LOG_FILE}"
+}
+
+follow_release() {
+  local log_file=""
+  command -v tail >/dev/null 2>&1 || { print_error "Required command not found: tail"; return 1; }
+  if [ -f "$STATUS_FILE" ]; then
+    log_file="$(awk -F= '$1 == "log_file" { sub(/^[^=]*=/, ""); print; exit }' "$STATUS_FILE")"
+  fi
+  if [ -z "$log_file" ] || [ ! -f "$log_file" ]; then
+    log_file="$(latest_release_log)" || { print_error "No public release log found."; return 1; }
+  fi
+  echo "Following ${log_file} (Ctrl-C only stops following; it does not stop the release)."
+  tail -F "$log_file"
 }
 
 bump_version() {
@@ -75,6 +162,9 @@ install_cron() {
 
 case "${1:-}" in
   "") ;;
+  --detach) start_detached; exit $? ;;
+  --status) show_status; exit 0 ;;
+  --follow) follow_release; exit $? ;;
   --install-cron) install_cron; exit 0 ;;
   --show-next-version) bump_version "$(read_current_version)"; exit 0 ;;
   --help|-h) usage; exit 0 ;;
@@ -100,6 +190,7 @@ release_version="unknown"
 release_stage="initializing"
 release_reason="release command exited before completion"
 release_exit_code=1
+release_started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 mkdir -p "$RELEASE_LOG_DIR"
 exec > >(tee -a "$RELEASE_LOG_FILE") 2>&1
 
@@ -114,11 +205,28 @@ write_status() {
   fi
   safe_reason="${release_reason//$'\n'/ }"
   status_tmp="$(mktemp "${STATUS_FILE}.tmp.XXXXXX")"
-  printf 'status=%s\nversion=%s\nstage=%s\nreason=%s\nexit_code=%s\nlog_file=%s\nretry_command=%s\nfinished_at=%s\n' \
+  printf 'status=%s\nversion=%s\nstage=%s\nreason=%s\nexit_code=%s\npid=%s\nstarted_at=%s\nlog_file=%s\nretry_command=%s\nfinished_at=%s\n' \
     "$release_result" "$release_version" "$release_stage" "$safe_reason" \
-    "$release_exit_code" "$RELEASE_LOG_FILE" \
-    "${SCRIPT_DIR}/weekly_public_release.sh" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$status_tmp"
+    "$release_exit_code" "$$" "$release_started_at" "$RELEASE_LOG_FILE" \
+    "${SCRIPT_PATH} --detach" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$status_tmp"
   mv "$status_tmp" "$STATUS_FILE"
+  if [ -f "$PID_FILE" ] && [ "$(tr -d '[:space:]' <"$PID_FILE")" = "$$" ]; then
+    rm -f "$PID_FILE"
+  fi
+}
+
+write_running_status() {
+  local status_tmp
+  status_tmp="$(mktemp "${STATUS_FILE}.tmp.XXXXXX")"
+  printf 'status=running\nversion=%s\nstage=%s\nreason=%s\nexit_code=\npid=%s\nstarted_at=%s\nlog_file=%s\nretry_command=%s\n' \
+    "$release_version" "$release_stage" "release in progress" "$$" \
+    "$release_started_at" "$RELEASE_LOG_FILE" "${SCRIPT_PATH} --detach" >"$status_tmp"
+  mv "$status_tmp" "$STATUS_FILE"
+}
+
+set_release_stage() {
+  release_stage="$1"
+  write_running_status
 }
 
 stop_on_error() {
@@ -135,6 +243,8 @@ stop_on_error() {
 
 trap write_status EXIT
 trap stop_on_error ERR
+printf '%s\n' "$$" >"$PID_FILE"
+write_running_status
 
 sync_repository() {
   local repo="$1" label="$2" branch
@@ -356,7 +466,7 @@ normalize_log_directory_permissions() {
 }
 
 echo "Synchronizing release source repositories..."
-release_stage="sync_sources"
+set_release_stage "sync_sources"
 # A clean submodule checkout can still make the parent repository appear dirty
 # when another deployment checked out a commit other than the parent's pin.
 # Normalize that safe drift before applying the parent repository clean gate.
@@ -371,7 +481,7 @@ current_version="$(read_current_version)"
 next_version="$(bump_version "$current_version")"
 release_version="$next_version"
 echo "Publishing public images: ${current_version} -> ${next_version}"
-release_stage="build_images"
+set_release_stage "build_images"
 "$BUILD_SCRIPT" --owner "$OWNER" --version "$next_version"
 
 # Import the exact immutable tag before it is allowed to replace the runtime.
@@ -387,25 +497,25 @@ validate_image_import \
   "from src.audit_service.application import create_app; assert callable(create_app)"
 
 echo "Updating the existing public installation non-interactively..."
-release_stage="installer"
+set_release_stage "installer"
 ATI_ALLOW_UPDATE=1 ATI_UPDATE_IMAGE_TAG="$next_version" \
   ATI_INSTALL_DIR="$PUBLIC_INSTALL_DIR" \
   bash "${PUBLIC_SOURCE_DIR}/scripts/install.sh" --non-interactive --update
 
-release_stage="runtime_start"
+set_release_stage "runtime_start"
 pin_runtime_release "$next_version"
 docker compose -f "${PUBLIC_INSTALL_DIR}/docker-compose.yml" pull "${APPLICATION_SERVICES[@]}"
 docker compose -f "${PUBLIC_INSTALL_DIR}/docker-compose.yml" up -d \
   --force-recreate --pull never "${APPLICATION_SERVICES[@]}"
 
-release_stage="runtime_validation"
+set_release_stage "runtime_validation"
 validate_all_services "$next_version"
 
 version_tmp="$(mktemp "${VERSION_FILE}.tmp.XXXXXX")"
 printf '%s\n' "$next_version" >"$version_tmp"
 mv "$version_tmp" "$VERSION_FILE"
 echo "Recorded validated running version: ${next_version}"
-release_stage="cleanup"
+set_release_stage "cleanup"
 
 echo "Removing Docker images and build cache not used by containers..."
 docker image prune --all --force

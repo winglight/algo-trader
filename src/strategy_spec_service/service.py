@@ -101,7 +101,11 @@ from ati_shared_sdk.common.broker.asset_capability import (
     normalize_asset_class,
     require_broker_capability,
 )
-from ati_shared_sdk.common.market_hours import is_market_open, next_market_open
+from ati_shared_sdk.common.market_hours import (
+    is_market_open,
+    is_us_equity_holiday,
+    next_market_open,
+)
 from ati_shared_sdk.common.market_data.api import MarketDataServiceClient
 from ati_shared_sdk.common.market_data.api import MarketDataHistoryCacheSyncRequest
 from ati_shared_sdk.common.market_data.api import MarketDataHistoryCacheTarget
@@ -4440,7 +4444,10 @@ class StrategySpecService:
         )
         if current < candidate_close:
             candidate_day -= timedelta(days=1)
-        while candidate_day.weekday() >= 5:
+        # IB daily futures bars use US trading dates and omit both weekends
+        # and full US market holidays.  Recovery must not wait for or restart
+        # subscriptions to obtain a daily bar that will not be published.
+        while candidate_day.weekday() >= 5 or is_us_equity_holiday(candidate_day):
             candidate_day -= timedelta(days=1)
         return datetime.combine(
             candidate_day,
@@ -6660,6 +6667,7 @@ class StrategySpecService:
         )
         if trigger_timeframe:
             variables["timeframe"] = trigger_timeframe
+            variables["triggerTimeframe"] = trigger_timeframe
         elif workflow.execution_profile.timeframe:
             variables["timeframe"] = workflow.execution_profile.timeframe
         trigger_timestamp = (

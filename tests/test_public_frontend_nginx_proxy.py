@@ -46,6 +46,15 @@ def test_public_frontend_build_aligns_auth_and_enables_selector() -> None:
     assert '--build-arg "VITE_BROKER_ADAPTER_SWITCH_UI_ENABLED=true"' in build_script
 
 
+def test_public_frontend_build_runs_natively_with_progress_heartbeat() -> None:
+    dockerfile = Path("docker/Dockerfile.frontend").read_text(encoding="utf-8")
+
+    assert "FROM --platform=$BUILDPLATFORM node:20-alpine AS build" in dockerfile
+    assert "[frontend-build] still running" in dockerfile
+    assert "sleep 30" in dockerfile
+    assert 'exit "$build_rc"' in dockerfile
+
+
 def test_common_broker_contracts_do_not_import_src_ib() -> None:
     source = Path("src/common/broker/contracts.py").read_text(encoding="utf-8")
 

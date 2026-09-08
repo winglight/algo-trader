@@ -392,6 +392,20 @@ def test_cme_daily_update_is_not_due_during_sunday_evening_session() -> None:
     )
 
 
+def test_cme_daily_update_is_not_due_after_labor_day_without_a_daily_bar() -> None:
+    friday_daily_boundary = datetime(2026, 9, 5, 0, 0, tzinfo=timezone.utc)
+    tuesday_early_session = datetime(2026, 9, 8, 5, 45, tzinfo=timezone.utc)
+
+    assert (
+        StrategySpecService._bar_binding_update_due(
+            {"stream": "bars", "symbol": "MNQ", "timeframe": "1d"},
+            reference_at=friday_daily_boundary,
+            now=tuesday_early_session,
+        )
+        is False
+    )
+
+
 def test_cme_daily_update_is_due_after_next_session_close() -> None:
     friday_close = datetime(2026, 6, 26, 21, 0, tzinfo=timezone.utc)
     monday_after_close = datetime(2026, 6, 29, 22, 1, tzinfo=timezone.utc)

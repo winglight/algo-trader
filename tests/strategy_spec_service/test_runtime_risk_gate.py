@@ -1675,9 +1675,11 @@ async def test_emit_runtime_signal_flow_prefers_cached_workflow_node_inputs() ->
     )
     service = StrategySpecService(repository=repository, redis_manager=redis_manager)  # type: ignore[arg-type]
     captured_inputs: dict[str, object] = {}
+    captured_variables: dict[str, object] = {}
 
     async def _workflow_run(self, workflow, *, inputs=None, variables=None, run_id=None):
         captured_inputs.update(dict(inputs or {}))
+        captured_variables.update(dict(variables or {}))
         return SimpleNamespace(
             status="completed",
             error=None,
@@ -1709,7 +1711,16 @@ async def test_emit_runtime_signal_flow_prefers_cached_workflow_node_inputs() ->
             "symbol_override": "MNQ",
         }
 
-        await service._emit_runtime_signal_flow(deployment=deployment, bundle=_bundle_stub())
+        await service._emit_runtime_signal_flow(
+            deployment=deployment,
+            bundle=_bundle_stub(),
+            trigger={
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "timeframe": "5m",
+                "timestamp": now.isoformat(),
+            },
+        )
     finally:
         StrategyStudioWorkflowEngine.run = original_run  # type: ignore[method-assign]
 
@@ -1717,6 +1728,8 @@ async def test_emit_runtime_signal_flow_prefers_cached_workflow_node_inputs() ->
     assert isinstance(captured_inputs["mnq_5m_bars"], list)
     assert len(captured_inputs["mnq_5m_bars"]) == 2
     assert captured_inputs["mnq_5m_bars"][-1]["timestamp"] == (now - timedelta(minutes=5)).isoformat()
+    assert captured_variables["triggerTimeframe"] == "5m"
+    assert captured_variables["eventTimestamp"] == now.isoformat()
 
 
 @pytest.mark.asyncio

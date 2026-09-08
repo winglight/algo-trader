@@ -1930,39 +1930,77 @@ class ScreenersRepository(BaseRepository):
         offset: int,
         limit: int,
     ) -> dict[str, Any]:
-        """Return the per-symbol stage trace produced by Screener execution."""
+        """Return runtime state, run lifecycle, and per-symbol execution trace."""
         if offset < 0 or limit < 1 or limit > 100:
             raise ValueError("screener_runtime_page_invalid")
-        total = await self.fetch_one(
-            """
-            SELECT COUNT(*) AS total
+        entries_sql = """
+            SELECT CONCAT('state:', runtime.id) AS entry_id,
+                   JSON_UNQUOTE(JSON_EXTRACT(runtime.summary_json, '$.runId')) AS run_id,
+                   'RUNTIME_STATE' AS stage_key, 0 AS logical_order,
+                   'runtime' AS symbol_key, runtime.state AS status,
+                   JSON_OBJECT('sessionDate', runtime.session_date) AS input_json,
+                   COALESCE(runtime.summary_json, JSON_OBJECT()) AS output_json,
+                   JSON_UNQUOTE(JSON_EXTRACT(runtime.summary_json, '$.reason')) AS reason_code,
+                   COALESCE(
+                       JSON_EXTRACT(runtime.summary_json, '$.error'),
+                       JSON_EXTRACT(runtime.summary_json, '$.lastCycleResult.error')
+                   ) AS error_json,
+                   COALESCE(runtime.heartbeat_at, runtime.updated_at, runtime.created_at) AS created_at
+            FROM screeners_runtime_state runtime
+            INNER JOIN screeners_definitions definition
+                ON definition.id = runtime.definition_id
+            WHERE definition.screener_id = ? AND definition.deleted_at IS NULL
+
+            UNION ALL
+
+            SELECT CONCAT('run:', run.id) AS entry_id, run.run_id,
+                   'RUNTIME' AS stage_key, 0 AS logical_order,
+                   'runtime' AS symbol_key, run.status,
+                   JSON_OBJECT(
+                       'mode', run.mode,
+                       'sessionDate', CAST(run.session_date AS CHAR)
+                   ) AS input_json,
+                   COALESCE(run.counts_json, JSON_OBJECT()) AS output_json,
+                   CASE run.status
+                       WHEN 'FAILED' THEN 'screener_runtime_run_failed'
+                       WHEN 'COMPLETED' THEN 'screener_runtime_run_completed'
+                       WHEN 'CANCELLED' THEN 'screener_runtime_run_cancelled'
+                       ELSE 'screener_runtime_run_started'
+                   END AS reason_code,
+                   COALESCE(
+                       JSON_EXTRACT(run.counts_json, '$.error'),
+                       JSON_EXTRACT(run.counts_json, '$.lastCycleResult.error')
+                   ) AS error_json,
+                   COALESCE(run.finished_at, run.started_at, run.created_at) AS created_at
+            FROM screeners_runs run
+            INNER JOIN screeners_definitions definition
+                ON definition.id = run.definition_id
+            WHERE definition.screener_id = ? AND definition.deleted_at IS NULL
+
+            UNION ALL
+
+            SELECT CONCAT('trace:', result.id) AS entry_id, stage.run_id,
+                   stage.stage_key, stage.logical_order, result.symbol_key,
+                   result.status, result.input_json, result.output_json,
+                   result.reason_code, result.error_json, result.created_at
             FROM screeners_stage_symbol_results result
             INNER JOIN screeners_run_stages stage ON stage.id = result.stage_id
             INNER JOIN screeners_runs run ON run.run_id = stage.run_id
             INNER JOIN screeners_definitions definition ON definition.id = run.definition_id
-            WHERE definition.screener_id = ? AND run.mode = 'SESSION'
+            WHERE definition.screener_id = ? AND definition.deleted_at IS NULL
               AND stage.stage_key <> 'RESULTS'
-              AND (result.status = 'ERROR' OR result.error_json IS NOT NULL)
-            """,
-            (screener_id,),
+        """
+        total = await self.fetch_one(
+            f"SELECT COUNT(*) AS total FROM ({entries_sql}) entries",  # noqa: S608
+            (screener_id, screener_id, screener_id),
         )
         rows = await self.fetch_all(
-            """
-            SELECT result.id, stage.run_id, stage.stage_key, stage.logical_order,
-                   result.symbol_key, result.status, result.input_json,
-                   result.output_json, result.reason_code, result.error_json,
-                   result.created_at
-            FROM screeners_stage_symbol_results result
-            INNER JOIN screeners_run_stages stage ON stage.id = result.stage_id
-            INNER JOIN screeners_runs run ON run.run_id = stage.run_id
-            INNER JOIN screeners_definitions definition ON definition.id = run.definition_id
-            WHERE definition.screener_id = ? AND run.mode = 'SESSION'
-              AND stage.stage_key <> 'RESULTS'
-              AND (result.status = 'ERROR' OR result.error_json IS NOT NULL)
-            ORDER BY result.created_at DESC, result.id DESC
+            f"""
+            SELECT * FROM ({entries_sql}) entries
+            ORDER BY created_at DESC, entry_id DESC
             LIMIT ? OFFSET ?
-            """,
-            (screener_id, limit, offset),
+            """,  # noqa: S608
+            (screener_id, screener_id, screener_id, limit, offset),
         )
         return {
             "items": [_runtime_log_payload(row) for row in rows],
@@ -2178,6 +2216,8 @@ def _runtime_result_payload(row: Any) -> dict[str, Any]:
 
 def _runtime_log_payload(row: Any) -> dict[str, Any]:
     payload = dict(row)
+    if "entry_id" in payload:
+        payload["id"] = payload.pop("entry_id")
     payload["input"] = _json_value(payload.pop("input_json")) or {}
     payload["output"] = _json_value(payload.pop("output_json")) or {}
     payload["error"] = _json_value(payload.pop("error_json"))
