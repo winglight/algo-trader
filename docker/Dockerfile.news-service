@@ -11,6 +11,7 @@ ARG INSTALL_NEWS_CRAWLER_DEPS=0
 COPY src/__init__.py ./src/__init__.py
 COPY src/ib_log_filter.py ./src/ib_log_filter.py
 COPY src/config.py ./src/config.py
+COPY src/strategy_spec_llm_gateway.py ./src/strategy_spec_llm_gateway.py
 COPY src/news_service ./src/news_service
 
 # Copy only required configuration
