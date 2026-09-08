@@ -271,6 +271,16 @@ class StrategySpecService:
         broker_contract_qualifier: Callable[[Mapping[str, Any]], Awaitable[Mapping[str, Any]]]
         | None = None,
         broker_switch_gate_reader: BrokerSwitchGateReader | None = None,
+        agent_decision_executor: Callable[
+            ...,
+            Awaitable[Mapping[str, Any]],
+        ]
+        | None = None,
+        agent_provider_status_provider: Callable[
+            [],
+            Awaitable[Mapping[str, Any]],
+        ]
+        | None = None,
     ) -> None:
         self._repository = repository
         self._request_timeout = request_timeout
@@ -289,7 +299,11 @@ class StrategySpecService:
         self._history_bar_cache = RedisHistoryBarCache(redis_manager)
         self._event_publisher = event_publisher
         self._runtime_evaluation_repository = runtime_evaluation_repository
-        self._workflow_engine = StrategyStudioWorkflowEngine(market_data_client=market_data_client)
+        self._workflow_engine = StrategyStudioWorkflowEngine(
+            market_data_client=market_data_client,
+            agent_decision_executor=agent_decision_executor,
+        )
+        self._agent_provider_status_provider = agent_provider_status_provider
         self._contract_factory = IBContractFactory()
         self._runtime_heartbeat_interval_seconds = max(
             5.0,
@@ -1207,6 +1221,7 @@ class StrategySpecService:
             if (
                 pushed_at is None
                 and history_update_due
+                and source_update_due
             ) or (
                 pushed_at is not None
                 and source_update_due
@@ -5969,6 +5984,37 @@ class StrategySpecService:
             "issues": [issue.model_dump(by_alias=True, mode="json") for issue in issues],
         }
 
+    def _agent_signal_nodes(
+        self,
+        bundle: StrategyPackageBundle,
+        deployment: Mapping[str, Any] | None = None,
+    ) -> list[StrategyStudioWorkflowNode]:
+        workflow = self._build_workflow_definition(bundle, dict(deployment or {}))
+        return [node for node in workflow.nodes if node.type == "decision.agent_signal"]
+
+    async def _require_agent_provider_ready(
+        self,
+        bundle: StrategyPackageBundle,
+        deployment: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        nodes = self._agent_signal_nodes(bundle, deployment)
+        if not nodes:
+            return None
+        provider = self._agent_provider_status_provider
+        if provider is None:
+            raise RuntimeError("agent_llm_provider_unavailable")
+        status_payload = await provider()
+        status = dict(status_payload) if isinstance(status_payload, Mapping) else {}
+        if status.get("configured") is not True or status.get("enabled") is not True:
+            raise ValueError("agent_llm_provider_not_configured")
+        return {
+            "configured": True,
+            "providerType": status.get("providerType"),
+            "name": status.get("name"),
+            "model": status.get("model"),
+            "agentNodeCount": len(nodes),
+        }
+
     @staticmethod
     def _runtime_trigger_payload(trigger: Mapping[str, Any] | None) -> dict[str, Any] | None:
         if trigger is None:
@@ -8807,8 +8853,16 @@ class StrategySpecService:
         package = await self.repository.get_package(package_id)
         if package is None:
             return None
+        agent_strategy = False
+        latest_version_id = self._coerce_int(package.get("latest_version_id"))
+        if latest_version_id is not None:
+            bundle = await self.repository.get_version_bundle(latest_version_id)
+            if bundle is not None:
+                agent_strategy = bool(self._agent_signal_nodes(bundle))
         return StrategySpecPackageDetailResponse(
             package=StrategySpecPackageSummary.model_validate(package),
+            agentStrategy=agent_strategy,
+            agentProviderRequired=agent_strategy,
         )
 
     async def delete_package(self, package_id: int) -> None:
@@ -9257,6 +9311,13 @@ class StrategySpecService:
         runtime_override = self._normalize_runtime_override(request.runtime_override)
         if ml_runtime is not None:
             runtime_override = self._ml_runtime_override(ml_runtime)
+        agent_provider_validation = await self._require_agent_provider_ready(
+            bundle,
+            {
+                "symbol_override": request.symbol_override,
+                "runtime_override": runtime_override,
+            },
+        )
         workflow_validation = self._validate_deployment_workflow(
             bundle,
             {
@@ -9327,6 +9388,11 @@ class StrategySpecService:
                 "symbolOverride": request.symbol_override,
                 "runtimeOverride": runtime_override,
                 "subscriptionBindings": subscription_bindings,
+                **(
+                    {"agentStrategy": True, "agentProvider": agent_provider_validation}
+                    if agent_provider_validation is not None
+                    else {}
+                ),
             },
             deployment_type=request.deployment_type,
             screener_id=request.screener_binding.screener_id if request.screener_binding else None,
@@ -9721,6 +9787,14 @@ class StrategySpecService:
         ml_runtime = self._require_verified_ml_runtime_spec(bundle) if is_ml_package else None
         if ml_runtime is not None:
             runtime_override = self._ml_runtime_override(ml_runtime)
+        agent_provider_validation = await self._require_agent_provider_ready(
+            bundle,
+            {
+                **dict(current),
+                "symbol_override": symbol_override,
+                "runtime_override": runtime_override,
+            },
+        )
         ml_activation: dict[str, Any] = {}
         if ml_runtime is not None:
             current_validation = dict(current.get("deployment_validation") or {})
@@ -9790,6 +9864,11 @@ class StrategySpecService:
             "symbolOverride": symbol_override,
             "runtimeOverride": runtime_override,
             "subscriptionBindings": subscription_bindings,
+            **(
+                {"agentStrategy": True, "agentProvider": agent_provider_validation}
+                if agent_provider_validation is not None
+                else {}
+            ),
             **(
                 {
                     "mlRuntimeVerified": True,
@@ -10947,9 +11026,10 @@ class StrategySpecService:
         row = await self.repository.get_deployment(deployment_id)
         if row is None:
             raise KeyError("deployment not found")
+        bundle = await self._get_version_bundle_or_raise(int(row["version_id"]))
+        await self._require_agent_provider_ready(bundle, row)
         ml_runtime_attestation: dict[str, Any] | None = None
         if str(row.get("package_type") or "").strip().upper() == "ML_STRATEGY_PACKAGE":
-            bundle = await self._get_version_bundle_or_raise(int(row["version_id"]))
             ml_runtime = self._require_verified_ml_runtime_spec(bundle)
             release = ml_runtime.release_manifest
             validation = dict(row.get("deployment_validation") or {})

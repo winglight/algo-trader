@@ -1,81 +1,53 @@
-"""Proxy routes aggregating unified LLM operations through Agents Service."""
+"""Local compatibility routes for business LLM operations.
+
+Provider configuration lives in Strategy Spec Service. Business templates stay
+in Strategy Service, whose inference adapter calls the single local provider.
+"""
 
 from __future__ import annotations
 
 import json
 from typing import Any, Mapping
 
-import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from src.server.license import require_service_license
-from src.server.routes.cloud_gateway import (
-    cloud_gateway_service_url_from_request,
-    cloud_session_headers_from_request,
-)
 from src.server.security import AuthenticatedUser, get_current_user
 from src.server.strategy import StrategyServiceClient, StrategyServiceResponseError
-from ati_shared_sdk.common.user_preferences import get_user_preferences_repository
 
 router = APIRouter(prefix="/llm", tags=["llm"])
 
 
-async def _resolve_service_url(request: Request) -> tuple[str | None, float, str | None, bool]:
-    settings = getattr(request.app.state, "settings", None)
-    timeout = getattr(settings, "agents_request_timeout", 10.0)
-    return cloud_gateway_service_url_from_request(request), timeout, None, True
-
-
-def _filter_headers(headers: Mapping[str, str]) -> dict[str, str]:
-    allowed = {"content-type", "accept", "x-request-id"}
-    return {key: value for key, value in headers.items() if key.lower() in allowed}
-
-
-def _language_for_user(user: AuthenticatedUser) -> str:
-    return get_user_preferences_repository().get(user.username).language or "en"
-
-
 async def _proxy_request(request: Request, path: str, user: AuthenticatedUser) -> Response:
+    del user
     require_service_license(request, "agents", label="agents")
-    base_url, timeout, warning, via_cloud_gateway = await _resolve_service_url(request)
-    if not base_url:
+    client = _strategy_client(request)
+    if client is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=warning or "Agents service is unavailable",
+            detail="Strategy service is unavailable",
         )
 
     normalized = path.strip("/")
-    upstream_path = f"/agents/llm/{normalized}" if normalized else "/agents/llm"
-    payload = await request.body()
-    headers = _filter_headers(request.headers)
-    headers["X-Cloud-User-Language"] = _language_for_user(user)
-    if via_cloud_gateway:
-        headers.update(cloud_session_headers_from_request(request))
-
+    if normalized in {"config", "healthz", "providers"} or normalized.startswith("providers/"):
+        raise HTTPException(
+            status_code=status.HTTP_410_GONE,
+            detail="Configure the single AI Provider from Dashboard > SPEC Strategies",
+        )
     try:
-        async with httpx.AsyncClient(base_url=base_url, timeout=timeout) as client:
-            response = await client.request(
-                request.method,
-                upstream_path,
-                params=request.query_params,
-                content=payload,
-                headers=headers or None,
-            )
-    except httpx.RequestError as exc:
-        detail = str(exc).strip() or f"Agents LLM request failed via {base_url}{upstream_path}"
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail) from exc
-
-    content_type = response.headers.get("content-type")
-    if (
-        request.method.upper() == "GET"
-        and normalized.startswith("logs")
-        and response.status_code == status.HTTP_404_NOT_FOUND
-    ):
-        fallback = await _strategy_llm_logs_fallback(request, normalized)
-        if fallback is not None:
-            return fallback
-    response_headers = {"content-type": content_type} if content_type else None
-    return Response(content=response.content, status_code=response.status_code, headers=response_headers)
+        if normalized == "templates" and request.method.upper() == "GET":
+            return _json_response(await client.list_llm_templates())
+        if normalized == "templates" and request.method.upper() == "PUT":
+            return _json_response(await client.update_llm_templates(await request.json()))
+        if normalized == "run" and request.method.upper() == "POST":
+            return _json_response(await client.run_llm(await request.json()))
+        if normalized.startswith("logs") and request.method.upper() == "GET":
+            fallback = await _strategy_llm_logs_fallback(request, normalized)
+            if fallback is not None:
+                return fallback
+    except StrategyServiceResponseError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
 
 
 def _strategy_client(request: Request) -> StrategyServiceClient | None:

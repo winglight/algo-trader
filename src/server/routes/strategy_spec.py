@@ -127,9 +127,34 @@ def _request_timeout(request: Request, upstream_path: str, default_timeout: floa
     return max(default_timeout, float(long_timeout))
 
 
-async def _proxy_request(request: Request, path: str) -> Response:
+def _requires_local_admin(method: str, normalized_path: str) -> bool:
+    path = normalized_path.removeprefix("spec/")
+    if path.startswith("llm/provider"):
+        return True
+    if method.upper() not in {"POST", "PUT", "PATCH", "DELETE"}:
+        return False
+    return (
+        path.startswith("deployments")
+        or path == "cloud/workflows/import"
+        or (path.startswith("packages/") and path.endswith("/install-update"))
+    )
+
+
+async def _proxy_request(
+    request: Request,
+    path: str,
+    user: AuthenticatedUser,
+) -> Response:
     require_service_license(request, "strategy_spec", label="strategy spec")
     normalized_path = path.strip("/")
+    normalized_provider_path = normalized_path.removeprefix("spec/")
+    if normalized_provider_path == "llm/provider/run":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+    if _requires_local_admin(request.method, normalized_path) and "admin" not in user.roles:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="admin role required",
+        )
     if (
         normalized_path.startswith("runtime/reports")
         or normalized_path.startswith("runtime/evaluation/reports")
@@ -219,7 +244,7 @@ async def proxy_strategy_spec_singular(
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> Response:
-    return await _proxy_request(request, f"spec/{path}")
+    return await _proxy_request(request, f"spec/{path}", user)
 
 
 @router.api_route(
@@ -231,7 +256,7 @@ async def proxy_strategy_spec_root_singular(
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> Response:
-    return await _proxy_request(request, "spec/packages")
+    return await _proxy_request(request, "spec/packages", user)
 
 
 @router.api_route(
@@ -244,7 +269,7 @@ async def proxy_strategy_spec(
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> Response:
-    return await _proxy_request(request, path)
+    return await _proxy_request(request, path, user)
 
 
 @router.api_route(
@@ -256,7 +281,7 @@ async def proxy_strategy_spec_root(
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> Response:
-    return await _proxy_request(request, "spec/packages")
+    return await _proxy_request(request, "spec/packages", user)
 
 
 @compat_router.api_route(
@@ -269,7 +294,7 @@ async def proxy_strategy_spec_singular_compat(
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> Response:
-    return await _proxy_request(request, f"spec/{path}")
+    return await _proxy_request(request, f"spec/{path}", user)
 
 
 @compat_router.api_route(
@@ -281,7 +306,7 @@ async def proxy_strategy_spec_root_singular_compat(
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> Response:
-    return await _proxy_request(request, "spec/packages")
+    return await _proxy_request(request, "spec/packages", user)
 
 
 @compat_router.api_route(
@@ -294,7 +319,7 @@ async def proxy_strategy_spec_compat(
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> Response:
-    return await _proxy_request(request, path)
+    return await _proxy_request(request, path, user)
 
 
 @compat_router.api_route(
@@ -306,4 +331,4 @@ async def proxy_strategy_spec_root_compat(
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> Response:
-    return await _proxy_request(request, "spec/packages")
+    return await _proxy_request(request, "spec/packages", user)

@@ -21,8 +21,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from src.server.orders import OrderServiceClient, OrderServiceResponseError, OrderServiceUnavailable
-from src.server.routes.cloud_gateway import cloud_gateway_service_url_from_request, cloud_session_headers_from_request
-from src.server.routes.llm import _language_for_user, _resolve_service_url as _resolve_llm_service_url
+from src.server.routes.strategy_spec import _resolve_service_url as _resolve_strategy_spec_service_url
 from src.server.security import AuthenticatedUser, get_current_user
 from src.server.strategy import StrategyServiceClient
 
@@ -160,38 +159,38 @@ async def _run_trade_log_llm(
     user: AuthenticatedUser,
     body: Mapping[str, Any],
 ) -> dict[str, Any]:
-    base_url, timeout, warning, via_cloud_gateway = await _resolve_llm_service_url(request)
+    del user
+    base_url, timeout, warning = await _resolve_strategy_spec_service_url(request)
     if not base_url:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=warning or "Agents LLM service is unavailable",
+            detail=warning or "Local LLM provider is unavailable",
         )
-    if via_cloud_gateway:
-        base_url = cloud_gateway_service_url_from_request(request)
     headers = {
         "Accept": "application/json",
         "Content-Type": "application/json",
-        "X-Cloud-User-Language": _language_for_user(user),
     }
-    if via_cloud_gateway:
-        headers.update(cloud_session_headers_from_request(request))
     try:
-        async with httpx.AsyncClient(base_url=base_url, timeout=timeout) as client:
-            response = await client.post("/agents/llm/run", json=dict(body), headers=headers)
+        async with httpx.AsyncClient(base_url=base_url, timeout=max(timeout, 300.0)) as client:
+            response = await client.post(
+                "/spec/llm/provider/run",
+                json=dict(body),
+                headers=headers,
+            )
         response.raise_for_status()
         payload = response.json()
     except httpx.HTTPStatusError as exc:
-        detail = exc.response.text.strip() or "Cloud Agents LLM request failed"
+        detail = exc.response.text.strip() or "Local LLM request failed"
         raise HTTPException(status_code=exc.response.status_code, detail=detail) from exc
     except httpx.RequestError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc).strip() or "Cloud Agents LLM request failed",
+            detail=str(exc).strip() or "Local LLM request failed",
         ) from exc
     if not isinstance(payload, Mapping):
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Cloud Agents LLM returned an unexpected payload",
+            detail="Local LLM returned an unexpected payload",
         )
     return dict(payload)
 

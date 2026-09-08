@@ -8,7 +8,6 @@ from datetime import UTC, datetime
 from typing import Any
 
 from ..dependencies import (
-    get_llm_provider_config_store,
     get_llm_prompt_template_store,
     get_llm_service,
     get_news_business_config_store,
@@ -157,13 +156,9 @@ class NewsFetchScheduler:
         repository = get_repository()
         llm_service = get_llm_service()
         llm_template_store = get_llm_prompt_template_store()
-        llm_config_store = get_llm_provider_config_store()
         config = config_store.get_config()
         symbol_config = _find_symbol_config(config, symbol)
         if symbol_config is None or not symbol_config.enabled:
-            return
-        if not llm_config_store.get_config().url:
-            LOGGER.warning("LLM URL is not configured; skipping news LLM run for %s", symbol)
             return
         prompt_id = config.active_prompt_id
         prompt = _resolve_prompt_template(config=config, prompt_id=prompt_id, llm_template_store=llm_template_store)
