@@ -133,6 +133,8 @@ class _Worker:
     last_cycle_result: dict[str, Any] | None = None
     pending_result_cycles: dict[str, dict[str, tuple[int, datetime]]] = field(default_factory=dict)
     pending_sort_cycles: dict[str, _PendingSortCycle] = field(default_factory=dict)
+    active_result_cycle: dict[str, tuple[str, datetime, int]] = field(default_factory=dict)
+    projected_result_statuses: dict[tuple[str, str], str] = field(default_factory=dict)
     supplemental_error_count: int = 0
     latest_snapshots: dict[str, _DiscoveryMessage] = field(default_factory=dict)
 
@@ -473,6 +475,11 @@ class _Worker:
         delta = self.membership.replace_source(
             message.source_id, rows, received_at=message.snapshot.received_at
         )
+        self.active_result_cycle = {
+            str(row["symbolKey"]): (cycle_id, cycle_at, rank)
+            for rank, row in enumerate(rows, start=1)
+        }
+        self.projected_result_statuses = {}
         await self._trace(
             "DISCOVERY",
             logical_order=1,
@@ -504,7 +511,7 @@ class _Worker:
                 candidate = self.membership.candidates[symbol_key]
                 sort_value = _numeric(candidate.fields.get(secondary_sort.fieldKey))
                 if sort_value is not None:
-                    sort_cycle.resolved[symbol_key] = ("AVAILABLE", None)
+                    sort_cycle.resolved[symbol_key] = (candidate.result_status, None)
                 else:
                     self.pending_result_cycles.setdefault(symbol_key, {})[cycle_id] = (
                         rank,
@@ -517,23 +524,11 @@ class _Worker:
                 "status": "ENRICHING",
                 "secondarySort": secondary_sort.model_dump(mode="json"),
             }
-        for symbol_key in (*delta.entered, *delta.reentered, *delta.retained):
-            candidate = self.membership.candidates[symbol_key]
-            if symbol_key not in self.candidate_tasks:
-                await self._persist_candidate(candidate, lifecycle="ENRICHING")
-                task = asyncio.create_task(
-                    self._watch_candidate(candidate),
-                    name=f"screener-candidate:{self.definition.id}:{symbol_key}",
-                )
-                self.candidate_tasks[symbol_key] = task
-                task.add_done_callback(
-                    lambda _task, key=symbol_key: self.candidate_tasks.pop(key, None)
-                )
         cycle_symbols: list[dict[str, Any]] = []
         for rank, row in enumerate(rows, start=1):
             symbol_key = str(row["symbolKey"])
             candidate = self.membership.candidates[symbol_key]
-            status = "AVAILABLE" if candidate.fields else "PENDING_FIELDS"
+            status = candidate.result_status if candidate.fields else "PENDING_FIELDS"
             if secondary_sort is None and not candidate.fields:
                 self.pending_result_cycles.setdefault(symbol_key, {})[cycle_id] = (
                     rank,
@@ -560,6 +555,20 @@ class _Worker:
                         "status": status,
                         "fields": dict(candidate.fields),
                     }
+                )
+        # Register every cycle projection before enrichment tasks can complete. This
+        # prevents a fast async result from missing its pending cycle update.
+        for symbol_key in (*delta.entered, *delta.reentered, *delta.retained):
+            candidate = self.membership.candidates[symbol_key]
+            if symbol_key not in self.candidate_tasks:
+                await self._persist_candidate(candidate, lifecycle="ENRICHING")
+                task = asyncio.create_task(
+                    self._watch_candidate(candidate),
+                    name=f"screener-candidate:{self.definition.id}:{symbol_key}",
+                )
+                self.candidate_tasks[symbol_key] = task
+                task.add_done_callback(
+                    lambda _task, key=symbol_key: self.candidate_tasks.pop(key, None)
                 )
         if secondary_sort is None:
             self.last_cycle_result = {
@@ -639,6 +648,7 @@ class _Worker:
                         raise
                     except Exception as exc:
                         self.error_count += 1
+                        candidate.result_status = "ERROR"
                         await self._persist_candidate(candidate, lifecycle="ERROR")
                         await self._trace(
                             "WATCH",
@@ -650,6 +660,7 @@ class _Worker:
                             reason_code="screener_runtime_market_stream_error",
                             error_payload=_error_payload(exc),
                         )
+                        await self._project_active_result(candidate, status="ERROR")
                         await self._sleep_or_stop(self.settings.runtime_reconnect_initial_seconds)
                     finally:
                         await subscription.aclose()
@@ -657,8 +668,14 @@ class _Worker:
                 raise
             except Exception as exc:
                 self.supplemental_error_count += 1
+                candidate.result_status = "PARTIAL_DATA"
                 await self._persist_candidate(candidate, lifecycle="PARTIAL_DATA")
                 await self._complete_pending_results(
+                    candidate,
+                    status="PARTIAL_DATA",
+                    error=_error_payload(exc),
+                )
+                await self._project_active_result(
                     candidate,
                     status="PARTIAL_DATA",
                     error=_error_payload(exc),
@@ -706,6 +723,35 @@ class _Worker:
             },
             reason_code=("screener_result_supplemental_fields_unavailable" if error else None),
             error_payload=error,
+        )
+        self.projected_result_statuses[(cycle_id, candidate.symbol_key)] = status
+
+    async def _project_active_result(
+        self,
+        candidate: RuntimeCandidate,
+        *,
+        status: str,
+        error: dict[str, Any] | None = None,
+    ) -> None:
+        active = self.active_result_cycle.get(candidate.symbol_key)
+        if active is None:
+            return
+        cycle_id, cycle_at, rank = active
+        if cycle_id in self.pending_result_cycles.get(candidate.symbol_key, {}):
+            return
+        if cycle_id in self.pending_sort_cycles:
+            return
+        if self.projected_result_statuses.get((cycle_id, candidate.symbol_key)) == status:
+            return
+        await self._record_cycle_result(
+            candidate,
+            cycle_id=cycle_id,
+            cycle_at=cycle_at,
+            rank=rank,
+            primary_rank=rank,
+            status=status,
+            summary_visible=rank <= self.definition.runtime.resultLimit,
+            error=error,
         )
 
     async def _complete_pending_results(
@@ -773,6 +819,11 @@ class _Worker:
         symbols: list[dict[str, Any]] = []
         for rank, candidate in enumerate(ordered, start=1):
             status, error = cycle.resolved[candidate.symbol_key]
+            self.active_result_cycle[candidate.symbol_key] = (
+                cycle_id,
+                cycle.cycle_at,
+                rank,
+            )
             await self._record_cycle_result(
                 candidate,
                 cycle_id=cycle_id,
@@ -947,6 +998,7 @@ class _Worker:
             EvaluationStatus.PENDING: "PENDING",
             EvaluationStatus.ERROR: "ERROR",
         }[evaluation.status]
+        candidate.result_status = lifecycle
         await self._persist_candidate(candidate, lifecycle=lifecycle)
         await self._trace(
             "FILTERS",
@@ -957,6 +1009,7 @@ class _Worker:
             output_payload={"conditions": list(evaluation.conditions)},
             reason_code=evaluation.code,
         )
+        await self._project_active_result(candidate, status=lifecycle)
         if evaluation.status is not EvaluationStatus.PASS:
             return lifecycle
         await self._publish_qualified_candidate(candidate, occurred_at=occurred_at)
@@ -1160,6 +1213,8 @@ class _Worker:
         self.candidate_contracts.clear()
         self.pending_result_cycles.clear()
         self.pending_sort_cycles.clear()
+        self.active_result_cycle.clear()
+        self.projected_result_statuses.clear()
         self.last_cycle_at = None
         self.latest_snapshots.clear()
         self.coordinator.clear_discovery_queue(self.definition.id)

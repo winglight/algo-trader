@@ -469,6 +469,15 @@ async def test_runtime_repeats_unchanged_snapshot_on_configured_cycle() -> None:
 
     assert len(cycle_ids) == 2
     assert broker.discovery_calls["TOP_PERC_GAIN"] == 1
+    latest_cycle_id = max(str(cycle_id) for cycle_id in cycle_ids if cycle_id)
+    latest_results = [
+        trace
+        for trace in repository.traces
+        if trace["stage_key"] == "RESULTS"
+        and trace["input_payload"].get("cycleId") == latest_cycle_id
+    ]
+    assert latest_results
+    assert latest_results[-1]["status"] == "WATCHING"
     await coordinator.stop(definition.id)
     await coordinator.close()
 
