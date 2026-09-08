@@ -19,6 +19,7 @@ def test_weekly_release_script_has_image_and_runtime_health_gates() -> None:
     assert "submodule status --recursive | grep -Eq '^[-+U]'" in source
     assert "from src.server.application import create_app" in source
     assert "from src.strategy_spec_service.application import create_app" in source
+    assert "from src.strategy_service.application import create_app" in source
     assert "from src.audit_service.application import create_app" in source
     assert 'ATI_UPDATE_IMAGE_TAG="$next_version"' in source
     assert 'sync_repository "$PUBLIC_SOURCE_DIR" "Algo Trader public installer"' in source

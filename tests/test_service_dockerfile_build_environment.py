@@ -80,6 +80,26 @@ def test_backend_image_includes_indicator_library_imported_by_application() -> N
     assert "COPY src/indicator_library ./src/indicator_library" in dockerfile
 
 
+def test_images_importing_strategy_spec_llm_gateway_package_the_module() -> None:
+    importers = {
+        "Dockerfile.strategy": PROJECT_ROOT / "src/strategy_service/application.py",
+        "Dockerfile.news-service": PROJECT_ROOT / "src/news_service/dependencies.py",
+    }
+
+    for dockerfile_name, importer_path in importers.items():
+        assert (
+            "from src.strategy_spec_llm_gateway import StrategySpecLlmGateway"
+            in importer_path.read_text(encoding="utf-8")
+        ), importer_path
+        dockerfile = (PROJECT_ROOT / "docker" / dockerfile_name).read_text(
+            encoding="utf-8"
+        )
+        assert (
+            "COPY src/strategy_spec_llm_gateway.py ./src/strategy_spec_llm_gateway.py"
+            in dockerfile
+        ), dockerfile_name
+
+
 def test_shared_sdk_pythonpath_is_available_to_build_time_env_generators() -> None:
     generators = {
         "Dockerfile.account": "generate_account_env.py",
