@@ -1,5 +1,7 @@
+# The Vite output is architecture-independent. Build it once on the native
+# BuildKit host instead of running TypeScript under arm64 QEMU.
 # --- Build stage -----------------------------------------------------------
-FROM node:20-alpine AS build
+FROM --platform=$BUILDPLATFORM node:20-alpine AS build
 WORKDIR /app/frontend
 
 ARG VITE_API_BASE_URL=""
@@ -17,7 +19,16 @@ RUN npm ci --include=dev
 
 COPY frontend/ .
 RUN if [ -n "$APP_VERSION" ]; then mkdir -p public && echo "{\"version\": \"$APP_VERSION\"}" > public/version.json; fi
-RUN npm run build
+RUN set -eu; \
+    (while :; do sleep 30; echo "[frontend-build] still running at $(date -u +%Y-%m-%dT%H:%M:%SZ)"; done) & \
+    heartbeat_pid=$!; \
+    set +e; \
+    npm run build; \
+    build_rc=$?; \
+    set -e; \
+    kill "$heartbeat_pid" 2>/dev/null || true; \
+    wait "$heartbeat_pid" 2>/dev/null || true; \
+    exit "$build_rc"
 
 # --- Runtime stage ---------------------------------------------------------
 FROM nginx:1.25-alpine AS runtime

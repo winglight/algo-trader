@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from ati_shared_sdk.shared.service_config import ServiceConfigResolver
 from src.screeners.application import ScreenersResources, _redis_settings, create_app
+from src.screeners.compiler import CompiledScreenerPlan, ScreenerDefinition
 from src.screeners.repository import SCREENERS_SCHEMA_TABLES, ScreenersRepository
 from src.screeners.preview import TransientPreviewRepository
 from src.screeners.service import ScreenersService
@@ -19,6 +20,8 @@ from src.screeners.stream_consumer import (
     ScreenerStreamSequenceError,
     StreamSequenceTracker,
 )
+
+from .test_compiler import _definition
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -206,6 +209,68 @@ async def test_draft_preview_status_wait_recovers_a_missed_terminal_event() -> N
 
     assert result["status"] == "COMPLETED"
     assert result["counts"] == {"stagesCompleted": 1}
+
+
+@pytest.mark.asyncio
+async def test_runtime_recovery_reuses_validated_plan_without_live_broker_probe() -> None:
+    definition = ScreenerDefinition.model_validate(_definition())
+    plan = CompiledScreenerPlan(
+        definitionId=definition.id,
+        definitionRevision=definition.revision,
+        definitionHash="persisted-plan",
+        adapterBinding=definition.adapterBinding,
+        tasks=[],
+        featurePlan=[],
+        filters=[item.model_dump(mode="json") for item in definition.filters],
+        detector=(
+            definition.detector.model_dump(mode="json")
+            if definition.detector is not None
+            else None
+        ),
+        runtime=definition.runtime.model_dump(mode="json"),
+        actions=definition.actions.model_dump(mode="json"),
+        estimatedCost={},
+    )
+
+    class RecoveryRepository(FakeRepository):
+        async def get_definition(self, screener_id: str) -> dict[str, object]:
+            assert screener_id == definition.id
+            return {
+                "definition": definition.model_dump(mode="json"),
+                "compiledPlan": plan.model_dump(mode="json"),
+            }
+
+    class UnavailableBroker:
+        calls = 0
+
+        async def manifest(self) -> dict[str, object]:
+            self.calls += 1
+            raise RuntimeError("All connection attempts failed")
+
+    class RecoveryCoordinator:
+        loaded: tuple[ScreenerDefinition, CompiledScreenerPlan] | None = None
+
+        async def recover(self, *, definition_loader):
+            self.loaded = await definition_loader(definition.id)
+            return {"recovered": 1, "failed": 0}
+
+    broker = UnavailableBroker()
+    coordinator = RecoveryCoordinator()
+    service = ScreenersService(
+        settings=_settings(),
+        repository=RecoveryRepository(),  # type: ignore[arg-type]
+        redis_client=None,
+        broker_runner_resolver=_resolver("broker-runner", "http://broker-runner:8115"),
+        strategy_spec_resolver=_resolver("strategy-spec", None),
+        broker_runner_client=broker,  # type: ignore[arg-type]
+        runtime_coordinator=coordinator,  # type: ignore[arg-type]
+    )
+
+    result = await service.recover_runtimes()
+
+    assert result == {"recovered": 1, "failed": 0}
+    assert broker.calls == 0
+    assert coordinator.loaded == (definition, plan)
 
 
 def test_readiness_and_capabilities_are_stable_contracts() -> None:

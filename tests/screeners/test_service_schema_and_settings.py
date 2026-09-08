@@ -106,6 +106,15 @@ def test_private_runtime_wires_screeners_into_launcher_compose_and_watchdog() ->
     assert "screeners-service:" in compose
     assert "docker/Dockerfile.screeners" in compose
     assert "screeners|http://screeners-service:8116/healthz" in watchdog
+    screeners = compose.split("  screeners-service:\n", 1)[1].split(
+        "  frontend:\n", 1
+    )[0]
+    for service in (
+        "broker-runner-service",
+        "market-data-service",
+        "strategy-spec-service",
+    ):
+        assert f"      {service}:\n        condition: service_healthy" in screeners
     private_build = (
         ROOT / "scripts" / "deploy" / "build_and_push_services.sh"
     ).read_text(encoding="utf-8")
