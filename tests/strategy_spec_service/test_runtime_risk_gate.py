@@ -1918,6 +1918,61 @@ async def test_build_workflow_runtime_inputs_uses_latest_closed_daily_boundary()
     )
 
 
+@pytest.mark.asyncio
+async def test_build_workflow_runtime_inputs_keeps_closed_cme_daily_provider_bar() -> None:
+    now = datetime(2026, 9, 9, 4, 25, tzinfo=timezone.utc)
+    cache_key = history_cache_bar_key("MNQ", "bar_1d")
+    redis_manager = _FakeRedisManager(
+        {
+            cache_key: [
+                {
+                    "timestamp": "2026-09-08T04:00:00+00:00",
+                    "open": 29534.5,
+                    "high": 29683.75,
+                    "low": 29521.75,
+                    "close": 29638.75,
+                    "volume": 697662,
+                },
+                {
+                    "timestamp": "2026-09-09T04:00:00+00:00",
+                    "open": 29528.0,
+                    "high": 29608.5,
+                    "low": 29489.75,
+                    "close": 29593.75,
+                    "volume": 184588,
+                },
+            ]
+        }
+    )
+    service = StrategySpecService(
+        repository=_FakeRepository(),
+        redis_manager=redis_manager,
+    )  # type: ignore[arg-type]
+    workflow = SimpleNamespace(
+        execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
+        nodes=[
+            SimpleNamespace(
+                node_id="mnq_1d_bars",
+                type="source.market_bars",
+                config={"symbol": "MNQ", "timeframe": "1d", "lookbackBars": 300},
+            )
+        ],
+    )
+
+    inputs = await service._build_workflow_runtime_inputs(
+        workflow=workflow,  # type: ignore[arg-type]
+        deployment={"deployment_id": 6},
+        end_at=now,
+        trigger_timeframe="5m",
+    )
+
+    assert [bar["timestamp"] for bar in inputs["mnq_1d_bars"]] == [
+        "2026-09-08T04:00:00+00:00"
+    ]
+    assert inputs["mnq_1d_bars"][-1]["end"] == "2026-09-08T21:00:00+00:00"
+    assert inputs["mnq_1d_bars"][-1]["is_closed"] is True
+
+
 def test_cme_daily_provider_date_closes_at_session_close() -> None:
     service = StrategySpecService(repository=_FakeRepository())
     provider_date = {
