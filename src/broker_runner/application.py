@@ -1623,7 +1623,15 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     @app.post("/broker/streams/historical-bars")
     async def historical_bar_stream(payload: Mapping[str, Any]) -> dict[str, Any]:
         manager = _stream_manager(app)
-        market_kwargs = _market_kwargs(payload)
+        stream_payload = dict(payload)
+        owner_id = str(stream_payload.pop("owner_id", "") or "").strip() or None
+        raw_heartbeat_timeout = stream_payload.pop("heartbeat_timeout_seconds", None)
+        heartbeat_timeout = (
+            max(1.0, float(raw_heartbeat_timeout))
+            if owner_id is not None and raw_heartbeat_timeout is not None
+            else None
+        )
+        market_kwargs = _market_kwargs(stream_payload)
 
         async def stream_factory() -> Any:
             return await _active_adapter().stream_historical_bars(**market_kwargs)
@@ -1634,6 +1642,9 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             stream,
             req_id=getattr(stream, "req_id", None),
             retry_factory=stream_factory,
+            owner_id=owner_id,
+            heartbeat_timeout_seconds=heartbeat_timeout,
+            require_owner_activation=owner_id is not None,
         )
         return dataclass_to_payload(handle)
 
