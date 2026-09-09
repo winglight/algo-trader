@@ -4179,7 +4179,14 @@ class StrategySpecService:
                 (start_at is None or start_at == timestamp_at)
                 and (end_at is None or end_at == timestamp_at + resolved_interval)
             )
-            if session_close is not None and has_generic_boundary:
+            has_normalized_session_close = (
+                session_close is not None
+                and end_at == session_close
+                and bar.get("is_closed") is True
+            )
+            if session_close is not None and (
+                has_generic_boundary or has_normalized_session_close
+            ):
                 return session_close if session_close <= normalized_now else None
         if bar.get("is_closed") is False:
             return None
@@ -5649,20 +5656,25 @@ class StrategySpecService:
                 None,
             )
             config = dict(getattr(node, "config", None) or {}) if node is not None else {}
+            symbol = str(config.get("symbol") or default_symbol or "").strip().upper()
             timeframe = str(config.get("timeframe") or default_timeframe or "").strip()
             if timeframe:
                 closed_bars: list[dict[str, Any]] = []
                 for bar in bars:
                     if not isinstance(bar, Mapping):
                         continue
+                    bar_with_identity = {
+                        **dict(bar),
+                        "symbol": bar.get("symbol") or symbol,
+                    }
                     closed_at = self._closed_workflow_bar_end(
-                        bar,
+                        bar_with_identity,
                         timeframe=timeframe,
                         now=end,
                     )
                     if closed_at is None:
                         continue
-                    normalized_bar = dict(bar)
+                    normalized_bar = bar_with_identity
                     normalized_bar["end"] = closed_at.isoformat()
                     normalized_bar["is_closed"] = True
                     closed_bars.append(normalized_bar)
