@@ -1918,6 +1918,68 @@ async def test_build_workflow_runtime_inputs_uses_latest_closed_daily_boundary()
     )
 
 
+def test_cme_daily_provider_date_closes_at_session_close() -> None:
+    service = StrategySpecService(repository=_FakeRepository())
+    provider_date = {
+        "symbol": "MNQ",
+        "timestamp": "2026-09-08T04:00:00+00:00",
+        "start": "2026-09-08T04:00:00+00:00",
+        "end": "2026-09-09T04:00:00+00:00",
+        "is_closed": False,
+    }
+
+    assert service._closed_workflow_bar_end(
+        provider_date,
+        timeframe="1d",
+        now=datetime(2026, 9, 8, 22, 0, tzinfo=timezone.utc),
+    ) == datetime(2026, 9, 8, 21, 0, tzinfo=timezone.utc)
+
+
+@pytest.mark.asyncio
+async def test_pending_cme_daily_cache_uses_session_close_boundary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime(2026, 9, 8, 22, 0, tzinfo=timezone.utc)
+
+    class _FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):  # type: ignore[override]
+            return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr("src.strategy_spec_service.service.datetime", _FixedDateTime)
+    cache_key = history_cache_bar_key("MNQ", "bar_1d")
+    service = StrategySpecService(
+        repository=_FakeRepository(),
+        redis_manager=_FakeRedisManager(
+            {
+                cache_key: [
+                    {
+                        "symbol": "MNQ",
+                        "timestamp": "2026-09-08T04:00:00+00:00",
+                        "start": "2026-09-08T04:00:00+00:00",
+                        "end": "2026-09-09T04:00:00+00:00",
+                        "is_closed": False,
+                        "open": 1,
+                        "high": 2,
+                        "low": 1,
+                        "close": 2,
+                        "volume": 3,
+                    }
+                ]
+            }
+        ),
+    )
+
+    bars = await service._load_pending_closed_cached_bars(
+        symbol="MNQ",
+        timeframe="1d",
+        processed_at=datetime(2026, 9, 5, 4, 0, tzinfo=timezone.utc),
+    )
+
+    assert bars[0]["end"] == "2026-09-08T21:00:00+00:00"
+    assert bars[0]["is_closed"] is True
+
+
 @pytest.mark.asyncio
 async def test_emit_runtime_signal_flow_fails_closed_when_workflow_cache_is_empty() -> None:
     repository = _RuntimeTriggerRepository(
@@ -6234,6 +6296,48 @@ async def test_bar_payload_matches_running_deployment_subscription() -> None:
             "bar": {
                 "timestamp": "2026-06-22T01:34:00Z",
                 "end": "2026-06-22T01:35:00Z",
+            },
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_cme_daily_close_wakes_runtime_from_provider_date_payload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime(2026, 9, 8, 22, 0, tzinfo=timezone.utc)
+
+    class _FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):  # type: ignore[override]
+            return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr("src.strategy_spec_service.service.datetime", _FixedDateTime)
+    deployment = {
+        "deployment_id": 24,
+        "status": "running",
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_1d",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "1d",
+            }
+        ],
+    }
+    service = StrategySpecService(repository=_RuntimeTriggerRepository(deployment))
+
+    assert await service._bar_payload_matches_running_deployment(
+        24,
+        {
+            "symbol": "MNQ",
+            "timeframe": "bar_1d",
+            "is_closed": False,
+            "bar": {
+                "timestamp": "2026-09-08T04:00:00+00:00",
+                "start": "2026-09-08T04:00:00+00:00",
+                "end": "2026-09-09T04:00:00+00:00",
+                "is_closed": False,
             },
         },
     )

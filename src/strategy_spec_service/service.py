@@ -1078,7 +1078,12 @@ class StrategySpecService:
         # Ignore exactly one newer bar only while that bar is still open.  If
         # the gap is larger than one interval, at least one closed bar between
         # processed_at and latest_at is pending and the runtime must catch up.
-        return latest_at - processed_at <= interval and latest_at + interval > now
+        closes_at = latest_at + interval
+        if interval == timedelta(days=1):
+            cme_session_close = cls._cme_daily_provider_bar_close(binding, latest_at)
+            if cme_session_close is not None:
+                closes_at = cme_session_close
+        return latest_at - processed_at <= interval and closes_at > now
 
     @classmethod
     def _history_snapshot_update_due(
@@ -2734,10 +2739,14 @@ class StrategySpecService:
                 for candidate in snapshot_bars:
                     if not isinstance(candidate, Mapping):
                         continue
-                    if candidate.get("is_closed") is False:
+                    if not payload_symbol or payload_timeframe is None:
                         continue
-                    candidate_end = self._parse_utc_datetime(candidate.get("end"))
-                    if candidate_end is None or candidate_end > now:
+                    candidate_end = self._closed_workflow_bar_end(
+                        {**dict(candidate), "symbol": candidate.get("symbol") or payload_symbol},
+                        timeframe=payload_timeframe,
+                        now=now,
+                    )
+                    if candidate_end is None:
                         continue
                     if latest_closed_end is None or candidate_end > latest_closed_end:
                         latest_closed_bar = candidate
@@ -2747,7 +2756,7 @@ class StrategySpecService:
                     payload_timestamp = self._string_or_none(
                         latest_closed_bar.get("timestamp") or latest_closed_bar.get("time")
                     )
-                    payload_end = latest_closed_bar.get("end")
+                    payload_end = latest_closed_end.isoformat()
                     # Historical bootstrap records do not always carry an
                     # explicit is_closed marker; an end time at or before now
                     # establishes that this selected snapshot record is closed.
@@ -2767,26 +2776,32 @@ class StrategySpecService:
                 )
         if not payload_symbol or payload_timeframe is None:
             return False
-        if payload_is_closed is not True:
-            return False
         if not payload_timestamp:
             return False
-        payload_end_at = self._parse_utc_datetime(payload_end)
         payload_timestamp_at = self._parse_utc_datetime(payload_timestamp)
-        if payload_end_at is None or payload_timestamp_at is None:
+        if payload_timestamp_at is None:
             return False
-        if payload_end_at > datetime.now(timezone.utc):
-            return False
+        now = datetime.now(timezone.utc)
         for binding in list(deployment.get("subscription_bindings") or []):
             if str(binding.get("stream") or "").strip().lower() != "bars":
                 continue
             binding_symbol = str(binding.get("symbol") or "").strip().upper()
             binding_timeframe = _normalize_runtime_timeframe(binding.get("timeframe"))
             if binding_symbol == payload_symbol and binding_timeframe == payload_timeframe:
-                interval = self._timeframe_interval_delta(binding_timeframe)
-                if interval is None or payload_timestamp_at + interval != payload_end_at:
+                effective_end_at = self._closed_workflow_bar_end(
+                    {
+                        **(dict(bar) if isinstance(bar, Mapping) else {}),
+                        "symbol": payload_symbol,
+                        "timestamp": payload_timestamp,
+                        "end": payload_end,
+                        "is_closed": payload_is_closed,
+                    },
+                    timeframe=payload_timeframe,
+                    now=now,
+                )
+                if effective_end_at is None:
                     return False
-                wakeup_key = (payload_symbol, payload_timeframe, payload_end_at.isoformat())
+                wakeup_key = (payload_symbol, payload_timeframe, effective_end_at.isoformat())
                 seen_keys = self._deployment_last_bar_wakeup_keys.setdefault(
                     deployment_id,
                     set(),
@@ -3925,19 +3940,31 @@ class StrategySpecService:
         for bar in bars:
             if not isinstance(bar, Mapping):
                 continue
-            if bar.get("is_closed") is not True:
-                continue
             timestamp_at = self._parse_utc_datetime(bar.get("timestamp") or bar.get("time"))
-            end_at = self._parse_utc_datetime(bar.get("end"))
+            cme_daily_close = (
+                self._cme_daily_provider_bar_close(
+                    {"symbol": bar.get("symbol") or symbol, "timeframe": timeframe},
+                    timestamp_at,
+                )
+                if interval == timedelta(days=1) and timestamp_at is not None
+                else None
+            )
+            if bar.get("is_closed") is not True and cme_daily_close is None:
+                continue
+            end_at = self._closed_workflow_bar_end(
+                {**dict(bar), "symbol": bar.get("symbol") or symbol},
+                timeframe=timeframe,
+                now=now,
+                interval=interval,
+            )
             if timestamp_at is None or end_at is None:
-                continue
-            if end_at > now:
-                continue
-            if timestamp_at + interval != end_at:
                 continue
             if processed_at is not None and end_at <= processed_at:
                 continue
-            closed.append(dict(bar))
+            normalized_bar = dict(bar)
+            normalized_bar["end"] = end_at.isoformat()
+            normalized_bar["is_closed"] = True
+            closed.append(normalized_bar)
         closed.sort(
             key=lambda item: (
                 self._parse_utc_datetime(item.get("end"))
@@ -4123,14 +4150,39 @@ class StrategySpecService:
         now: datetime,
         interval: timedelta | None = None,
     ) -> datetime | None:
-        if bar.get("is_closed") is False:
-            return None
         resolved_interval = interval or self._timeframe_interval_delta(timeframe)
         if resolved_interval is None:
             return None
         timestamp_at = self._parse_utc_datetime(bar.get("timestamp") or bar.get("time"))
         start_at = self._parse_utc_datetime(bar.get("start"))
         end_at = self._parse_utc_datetime(bar.get("end"))
+        normalized_now = (
+            now.replace(tzinfo=timezone.utc)
+            if now.tzinfo is None
+            else now.astimezone(timezone.utc)
+        )
+        # IB labels CME daily futures bars with the trading date at midnight
+        # America/New_York. A generic 24-hour bucket therefore ends seven
+        # hours after the actual 17:00 ET session close. Treat that provider
+        # timestamp as a calendar label so Strategy Spec can consume the bar
+        # as soon as the session has closed. Explicit non-generic boundaries
+        # remain authoritative for normalized/query payloads.
+        if (
+            resolved_interval == timedelta(days=1)
+            and timestamp_at is not None
+        ):
+            session_close = self._cme_daily_provider_bar_close(
+                {"symbol": bar.get("symbol"), "timeframe": timeframe},
+                timestamp_at,
+            )
+            has_generic_boundary = (
+                (start_at is None or start_at == timestamp_at)
+                and (end_at is None or end_at == timestamp_at + resolved_interval)
+            )
+            if session_close is not None and has_generic_boundary:
+                return session_close if session_close <= normalized_now else None
+        if bar.get("is_closed") is False:
+            return None
         boundary_start_at = start_at or timestamp_at
         if boundary_start_at is None:
             return None
@@ -4140,11 +4192,6 @@ class StrategySpecService:
             end_at = boundary_start_at + resolved_interval
         elif boundary_start_at + resolved_interval != end_at:
             return None
-        normalized_now = (
-            now.replace(tzinfo=timezone.utc)
-            if now.tzinfo is None
-            else now.astimezone(timezone.utc)
-        )
         if end_at > normalized_now:
             return None
         return end_at
@@ -4471,6 +4518,28 @@ class StrategySpecService:
         ).astimezone(timezone.utc)
 
     @classmethod
+    def _cme_daily_provider_bar_close(
+        cls,
+        binding: Mapping[str, Any],
+        timestamp_at: datetime,
+    ) -> datetime | None:
+        if not cls._is_cme_index_future_binding(binding):
+            return None
+        trading_timestamp = timestamp_at.astimezone(_TRADING_TIMEZONE)
+        if (
+            trading_timestamp.hour != 0
+            or trading_timestamp.minute != 0
+            or trading_timestamp.second != 0
+            or trading_timestamp.microsecond != 0
+        ):
+            return None
+        return datetime.combine(
+            trading_timestamp.date(),
+            time(17, 0),
+            tzinfo=_TRADING_TIMEZONE,
+        ).astimezone(timezone.utc)
+
+    @classmethod
     def _bar_binding_update_due(
         cls,
         binding: Mapping[str, Any],
@@ -4488,10 +4557,10 @@ class StrategySpecService:
         )
         if interval is None:
             return True
-        if interval >= timedelta(days=1) and reference_at + interval > now:
-            return False
         if interval >= timedelta(days=1) and cls._is_cme_index_future_binding(binding):
             return reference_at < cls._latest_cme_daily_close_before(now)
+        if interval >= timedelta(days=1) and reference_at + interval > now:
+            return False
         return now - reference_at >= interval
 
     def _runtime_projection_is_stale(self, deployment: Mapping[str, Any]) -> bool:
@@ -5582,17 +5651,22 @@ class StrategySpecService:
             config = dict(getattr(node, "config", None) or {}) if node is not None else {}
             timeframe = str(config.get("timeframe") or default_timeframe or "").strip()
             if timeframe:
-                bars = [
-                    dict(bar)
-                    for bar in bars
-                    if isinstance(bar, Mapping)
-                    and self._closed_workflow_bar_end(
+                closed_bars: list[dict[str, Any]] = []
+                for bar in bars:
+                    if not isinstance(bar, Mapping):
+                        continue
+                    closed_at = self._closed_workflow_bar_end(
                         bar,
                         timeframe=timeframe,
                         now=end,
                     )
-                    is not None
-                ]
+                    if closed_at is None:
+                        continue
+                    normalized_bar = dict(bar)
+                    normalized_bar["end"] = closed_at.isoformat()
+                    normalized_bar["is_closed"] = True
+                    closed_bars.append(normalized_bar)
+                bars = closed_bars
                 if not bars:
                     continue
                 latest_end_at = self._latest_closed_workflow_bar_end(

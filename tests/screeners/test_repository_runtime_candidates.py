@@ -61,3 +61,33 @@ async def test_runtime_candidates_filters_latest_cycle_projection_by_lifecycle()
     assert all("WATCHING" in parameters for _statement, parameters in filtered_calls)
     assert page["candidateCount"] == 1
     assert page["items"][0]["lifecycle"] == "WATCHING"
+
+
+@pytest.mark.asyncio
+async def test_runtime_candidates_candidate_projection_includes_partial_top_n_only() -> None:
+    repository = RecordingCandidateRepository()
+
+    await repository.runtime_candidates(
+        "screener-1",
+        lifecycle="CANDIDATE",
+        session_date=date(2026, 9, 8),
+        cycle_id=None,
+        offset=0,
+        limit=10,
+    )
+
+    candidate_calls = [
+        (statement, parameters)
+        for statement, parameters in repository.calls
+        if "PENDING_FIELDS" in statement
+    ]
+    assert len(candidate_calls) == 2
+    assert all("summaryVisible" in statement for statement, _parameters in candidate_calls)
+    assert all("CANDIDATE" not in parameters for _statement, parameters in candidate_calls)
+    row_query, row_parameters = next(
+        (statement, parameters)
+        for statement, parameters in repository.calls
+        if "LIMIT ? OFFSET ?" in statement
+    )
+    assert "cycleAt')) DESC" in row_query
+    assert "cycle-1" not in row_parameters

@@ -305,6 +305,12 @@ class SecondarySortRuntimeBroker(FullSnapshotRuntimeBroker):
         return prices()
 
 
+class BlockingSecondarySortRuntimeBroker(SecondarySortRuntimeBroker):
+    async def market_snapshot(self, contract, **_kwargs):
+        await asyncio.Event().wait()
+        return await super().market_snapshot(contract, **_kwargs)
+
+
 def _plan(definition: ScreenerDefinition) -> CompiledScreenerPlan:
     return CompiledScreenerPlan(
         definitionId=definition.id,
@@ -572,6 +578,49 @@ async def test_runtime_limits_primary_rows_then_applies_secondary_sort_after_fie
     }
     assert len(repository.candidates) == 3
     await coordinator.stop(definition.id)
+    await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_session_close_finalizes_secondary_sort_when_enrichment_is_incomplete() -> None:
+    repository = MemoryRuntimeRepository()
+    payload = _definition()
+    payload["discoverySources"][0]["maxRows"] = 3
+    payload["fields"] = [
+        {"key": "price"},
+        {"key": "volume"},
+        {"key": "high_of_day"},
+    ]
+    payload["customFields"] = []
+    payload["filters"] = []
+    payload["secondarySort"] = {"fieldKey": "volume", "direction": "DESC"}
+    definition = ScreenerDefinition.model_validate(payload)
+    coordinator = RuntimeCoordinator(
+        settings=_settings(),
+        repository=repository,  # type: ignore[arg-type]
+        broker_runner=BlockingSecondarySortRuntimeBroker(),  # type: ignore[arg-type]
+        redis=None,
+        clock=lambda: datetime(2026, 8, 11, 14, 0, 2, tzinfo=timezone.utc),
+    )
+
+    await coordinator.start(definition=definition, plan=_plan(definition))
+    for _attempt in range(100):
+        initial = [trace for trace in repository.traces if trace["stage_key"] == "RESULTS"]
+        if len(initial) == 3:
+            break
+        await asyncio.sleep(0.01)
+
+    await coordinator.stop(definition.id)
+
+    cycle_results = [trace for trace in repository.traces if trace["stage_key"] == "RESULTS"]
+    latest_by_symbol = {item["symbol_key"]: item for item in cycle_results}
+    assert len(latest_by_symbol) == 3
+    assert {item["status"] for item in latest_by_symbol.values()} == {"PARTIAL_DATA"}
+    assert all(
+        item["error_payload"]["code"]
+        == "screener_session_closed_before_enrichment_completed"
+        for item in latest_by_symbol.values()
+    )
     await coordinator.close()
 
 

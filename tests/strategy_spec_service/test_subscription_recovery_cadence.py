@@ -420,6 +420,87 @@ def test_cme_daily_update_is_due_after_next_session_close() -> None:
     )
 
 
+def test_cme_daily_mid_session_push_does_not_mask_completed_daily_close() -> None:
+    midday_push = datetime(2026, 9, 8, 15, 15, tzinfo=timezone.utc)
+    after_daily_close = datetime(2026, 9, 8, 22, 0, tzinfo=timezone.utc)
+
+    assert (
+        StrategySpecService._bar_binding_update_due(
+            {"stream": "bars", "symbol": "MNQ", "timeframe": "1d"},
+            reference_at=midday_push,
+            now=after_daily_close,
+        )
+        is True
+    )
+
+
+def test_cme_daily_snapshot_stops_being_open_at_session_close() -> None:
+    binding = {"stream": "bars", "symbol": "MNQ", "timeframe": "1d"}
+    snapshot = {
+        "historical_bars": [
+            {"timestamp": "2026-09-08T04:00:00+00:00"},
+        ]
+    }
+    processed_at = datetime(2026, 9, 7, 21, 0, tzinfo=timezone.utc)
+
+    assert StrategySpecService._snapshot_has_only_open_newer_bar(
+        binding,
+        snapshot,
+        processed_at=processed_at,
+        now=datetime(2026, 9, 8, 20, 0, tzinfo=timezone.utc),
+    )
+    assert not StrategySpecService._snapshot_has_only_open_newer_bar(
+        binding,
+        snapshot,
+        processed_at=processed_at,
+        now=datetime(2026, 9, 8, 22, 0, tzinfo=timezone.utc),
+    )
+
+
+def test_recoverable_cme_daily_binding_is_selected_after_session_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime(2026, 9, 8, 22, 0, tzinfo=timezone.utc)
+    _freeze_service_datetime(monkeypatch, now)
+    binding = {
+        "subscriptionId": "MNQ|bar_1d",
+        "symbol": "MNQ",
+        "stream": "bars",
+        "timeframe": "1d",
+    }
+    service = StrategySpecService(market_data_client=object())
+
+    recoverable = service._recoverable_market_data_subscription_bindings(
+        {
+            "deployment_id": 6,
+            "subscription_bindings": [binding],
+        },
+        subscription_bindings=[binding],
+        snapshots={
+            "MNQ|bar_1d": {
+                "historical_bars": [
+                    {"timestamp": "2026-09-08T04:00:00+00:00"},
+                ],
+                "bar_subscribers": [
+                    {
+                        "owner_id": "spec-deployment:6",
+                        "subscribed_at": "2026-09-08T15:15:03+00:00",
+                        "pushed_at": "2026-09-08T15:15:03+00:00",
+                    }
+                ],
+            }
+        },
+        history_snapshots={
+            "MNQ|bar_1d": {
+                "count": 300,
+                "lastBarAt": "2026-09-08T04:00:00+00:00",
+            }
+        },
+    )
+
+    assert recoverable == [binding]
+
+
 def test_cme_daily_calendar_timestamp_is_not_due_within_same_daily_bar() -> None:
     daily_timestamp = datetime(2026, 7, 9, 4, 0, tzinfo=timezone.utc)
     same_day = datetime(2026, 7, 9, 13, 40, tzinfo=timezone.utc)
