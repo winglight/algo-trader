@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from src.market_data.config import MarketDataServiceSettings, MarketDataSubscription
 from src.market_data.query import MarketDataQueryError, MarketDataQueryService
 from src.market_data.routes import market as market_routes
+from src.market_data.routes import subscription as subscription_routes
 from src.market_data.routes.market import get_availability, get_historical
 from src.market_data.routes.subscription import router as subscription_router
 from src.market_data.routes.system import router as system_router
@@ -317,6 +318,31 @@ def test_subscription_start_honors_force_restart_when_requested() -> None:
     assert response.status_code == 200
     assert len(service.calls) == 1
     assert service.calls[0]["force_restart"] is True
+
+
+def test_subscription_start_invalidates_filtered_snapshot_cache() -> None:
+    service = _FakeSubscriptionService()
+    app = _build_subscription_app(service)
+    subscription_routes._subscription_list_cache[("stale",)] = (  # noqa: SLF001
+        float("inf"),
+        [],
+    )
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/market/subscription/start",
+            json={
+                "symbol": "MNQ",
+                "sec_type": "FUT",
+                "owner_id": "strategy-service",
+                "source": "runtime",
+                "enable_bars": True,
+                "bar_timeframe": "bar_1h",
+            },
+        )
+
+    assert response.status_code == 200
+    assert subscription_routes._subscription_list_cache == {}  # noqa: SLF001
 
 
 def test_subscription_start_does_not_replace_bar_stream_for_latest_price_request() -> None:

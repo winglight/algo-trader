@@ -240,6 +240,24 @@ def test_historical_bar_stream_broker_disconnect_returns_503(
     assert response.json()["code"] == "broker_connection_error"
 
 
+def test_historical_bar_stream_waits_for_consumer_activation() -> None:
+    with TestClient(create_app()) as client:
+        response = client.post(
+            "/broker/streams/historical-bars",
+            json={
+                "contract": {"symbol": "MNQ"},
+                "owner_id": "market-data:test",
+                "heartbeat_timeout_seconds": 90.0,
+            },
+        )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["owner_id"] == "market-data:test"
+    assert payload["heartbeat_timeout_seconds"] == 90.0
+    assert payload["activation_required"] is True
+
+
 @pytest.mark.asyncio
 async def test_client_pnl_request_does_not_forward_account_query_param() -> None:
     client = _RecordingGetBrokerRunnerClient(_FakeResolver())

@@ -36,6 +36,10 @@ _SUBSCRIPTION_LIST_CACHE_MAX_TTL_SECONDS = 60.0
 _subscription_list_cache: dict[tuple[Any, ...], tuple[float, list[dict[str, Any]]]] = {}
 
 
+def _invalidate_subscription_list_cache() -> None:
+    _subscription_list_cache.clear()
+
+
 def _get_service(request: Request) -> MarketDataService:
     service = getattr(request.app.state, "market_data_service", None)
     if service is None:
@@ -886,6 +890,7 @@ async def resubscribe_subscriptions(
     before = await service.list_active()
     active = len(before)
     await service.resubscribe_all()
+    _invalidate_subscription_list_cache()
     after = await service.list_active()
     restarted = len(after)
     status_text = "skipped" if active == 0 else "complete"
@@ -1049,6 +1054,11 @@ async def start_subscription(
                 detail="Subscription request did not create any streams",
             )
 
+        # A cached empty filtered snapshot must not survive creation/restart;
+        # Strategy Spec would otherwise report an existing shared stream as
+        # missing for the full diagnostics cache TTL.
+        _invalidate_subscription_list_cache()
+
         status_payload = await _fetch_subscription_status(
             service,
             subscription_id=last_result.subscription_id,
@@ -1192,6 +1202,8 @@ async def stop_subscription(
                 last_not_found = exc
         if not removed_any and last_not_found is not None:
             raise last_not_found
+        if removed_any:
+            _invalidate_subscription_list_cache()
     except SubscriptionNotFoundError as exc:
         error_context = {
             "subscription_id": subscription_id,
