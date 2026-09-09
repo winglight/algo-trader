@@ -817,29 +817,42 @@ class _Worker:
 
         ordered = sorted(candidates, key=sort_key)
         symbols: list[dict[str, Any]] = []
+        visible_rank = 0
         for rank, candidate in enumerate(ordered, start=1):
             status, error = cycle.resolved[candidate.symbol_key]
+            candidate_visible = status in {
+                "PENDING_FIELDS",
+                "PENDING",
+                "PARTIAL_DATA",
+                "WATCHING",
+            }
+            if candidate_visible:
+                visible_rank += 1
+            projected_rank = visible_rank if candidate_visible else rank
+            summary_visible = (
+                candidate_visible and visible_rank <= self.definition.runtime.resultLimit
+            )
             self.active_result_cycle[candidate.symbol_key] = (
                 cycle_id,
                 cycle.cycle_at,
-                rank,
+                projected_rank,
             )
             await self._record_cycle_result(
                 candidate,
                 cycle_id=cycle_id,
                 cycle_at=cycle.cycle_at,
-                rank=rank,
+                rank=projected_rank,
                 primary_rank=cycle.primary_ranks[candidate.symbol_key],
                 status=status,
-                summary_visible=rank <= self.definition.runtime.resultLimit,
+                summary_visible=summary_visible,
                 error=error,
             )
-            if rank <= self.definition.runtime.resultLimit:
+            if summary_visible:
                 symbols.append(
                     {
                         "symbol": candidate.symbol,
                         "symbolKey": candidate.symbol_key,
-                        "rank": rank,
+                        "rank": projected_rank,
                         "primaryRank": cycle.primary_ranks[candidate.symbol_key],
                         "status": status,
                         "fields": dict(candidate.fields),
@@ -1125,6 +1138,11 @@ class _Worker:
                 task.cancel()
                 with suppress(asyncio.CancelledError):
                     await task
+            await self._complete_pending_results(
+                candidate,
+                status="PARTIAL_DATA",
+                error={"code": "screener_candidate_ttl_expired_before_enrichment_completed"},
+            )
             if self.detector is not None:
                 self.detector.remove(candidate.symbol_key)
             self.candidate_contracts.pop(_contract_key(candidate.contract), None)
@@ -1198,6 +1216,15 @@ class _Worker:
         for task in tasks:
             with suppress(asyncio.CancelledError):
                 await task
+        if self.membership is not None:
+            for candidate in tuple(self.membership.candidates.values()):
+                if candidate.symbol_key not in self.pending_result_cycles:
+                    continue
+                await self._complete_pending_results(
+                    candidate,
+                    status="PARTIAL_DATA",
+                    error={"code": "screener_session_closed_before_enrichment_completed"},
+                )
         if self.price_pool is not None:
             await self.price_pool.close()
             self.price_pool = None

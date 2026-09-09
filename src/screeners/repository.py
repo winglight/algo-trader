@@ -1712,7 +1712,15 @@ class ScreenersRepository(BaseRepository):
     ) -> dict[str, Any]:
         if offset < 0 or limit < 1 or limit > 100:
             raise ValueError("screener_runtime_page_invalid")
-        lifecycle_clause = " AND result.status = ?" if lifecycle else ""
+        candidate_projection = lifecycle == "CANDIDATE"
+        lifecycle_clause = (
+            " AND result.status IN ('PENDING_FIELDS', 'PENDING', 'PARTIAL_DATA', 'WATCHING')"
+            " AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.summaryVisible')), 'true') = 'true'"
+            if candidate_projection
+            else " AND result.status = ?"
+            if lifecycle
+            else ""
+        )
         selected_date = session_date
         if selected_date is None:
             latest = await self.fetch_one(
@@ -1756,13 +1764,21 @@ class ScreenersRepository(BaseRepository):
             WHERE definition.screener_id = ? AND run.mode = 'SESSION'
               AND stage.stage_key = 'RESULTS'
               AND run.session_date = ?
+              AND result.id = (
+                  SELECT MAX(newest.id)
+                  FROM screeners_stage_symbol_results newest
+                  WHERE newest.stage_id = result.stage_id
+                    AND newest.symbol_key = result.symbol_key
+                    AND JSON_UNQUOTE(JSON_EXTRACT(newest.input_json, '$.cycleId')) =
+                        JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleId'))
+              )
             GROUP BY cycle_id
             ORDER BY cycle_at DESC
             """,
             (screener_id, selected_date_value),
         )
         available_cycles = [row for row in cycles if row.get("cycle_id")]
-        selected_index = 0
+        selected_index: int | None = None
         if cycle_id is not None:
             selected_index = next(
                 (
@@ -1787,8 +1803,15 @@ class ScreenersRepository(BaseRepository):
                 "cycleId": None,
                 "cycleAt": None,
             }
-        selected_cycle = available_cycles[selected_index]
-        selected_cycle_id = str(selected_cycle["cycle_id"])
+        selected_cycle = (
+            available_cycles[selected_index] if selected_index is not None else None
+        )
+        selected_cycle_id = str(selected_cycle["cycle_id"]) if selected_cycle else None
+        cycle_clause = (
+            " AND JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleId')) = ?"
+            if selected_cycle_id
+            else ""
+        )
         result_total = await self.fetch_one(
             f"""
             SELECT COUNT(*) AS total
@@ -1798,22 +1821,22 @@ class ScreenersRepository(BaseRepository):
             INNER JOIN screeners_definitions definition ON definition.id = run.definition_id
             WHERE definition.screener_id = ? AND run.mode = 'SESSION'
               AND stage.stage_key = 'RESULTS' AND run.session_date = ?
-              AND JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleId')) = ?
+              {cycle_clause}
               AND result.id = (
                   SELECT MAX(newest.id)
                   FROM screeners_stage_symbol_results newest
                   WHERE newest.stage_id = result.stage_id
                     AND newest.symbol_key = result.symbol_key
-                    AND JSON_UNQUOTE(JSON_EXTRACT(newest.input_json, '$.cycleId')) = ?
+                    AND JSON_UNQUOTE(JSON_EXTRACT(newest.input_json, '$.cycleId')) =
+                        JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleId'))
               )
               {lifecycle_clause}
             """,
             (
                 screener_id,
                 selected_date_value,
-                selected_cycle_id,
-                selected_cycle_id,
-                *((lifecycle,) if lifecycle else ()),
+                *((selected_cycle_id,) if selected_cycle_id else ()),
+                *((lifecycle,) if lifecycle and not candidate_projection else ()),
             ),
         )
         rows: list[dict[str, Any]] = []
@@ -1828,36 +1851,39 @@ class ScreenersRepository(BaseRepository):
             INNER JOIN screeners_definitions definition ON definition.id = run.definition_id
             WHERE definition.screener_id = ? AND run.mode = 'SESSION'
               AND stage.stage_key = 'RESULTS' AND run.session_date = ?
-              AND JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleId')) = ?
+              {cycle_clause}
               AND result.id = (
                   SELECT MAX(latest.id)
                   FROM screeners_stage_symbol_results latest
                   WHERE latest.stage_id = result.stage_id
                     AND latest.symbol_key = result.symbol_key
-                    AND JSON_UNQUOTE(JSON_EXTRACT(latest.input_json, '$.cycleId')) = ?
+                    AND JSON_UNQUOTE(JSON_EXTRACT(latest.input_json, '$.cycleId')) =
+                        JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleId'))
               )
               {lifecycle_clause}
-            ORDER BY CAST(JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.rank')) AS UNSIGNED),
+            ORDER BY JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleAt')) DESC,
+                     CAST(JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.rank')) AS UNSIGNED),
                      result.symbol_key
             LIMIT ? OFFSET ?
             """,
             (
                 screener_id,
                 selected_date_value,
-                selected_cycle_id,
-                selected_cycle_id,
-                *((lifecycle,) if lifecycle else ()),
+                *((selected_cycle_id,) if selected_cycle_id else ()),
+                *((lifecycle,) if lifecycle and not candidate_projection else ()),
                 limit,
                 offset,
             ),
         )
         previous_cycle = (
             available_cycles[selected_index + 1]
-            if selected_index + 1 < len(available_cycles)
+            if selected_index is not None and selected_index + 1 < len(available_cycles)
             else None
         )
         next_cycle = (
-            available_cycles[selected_index - 1] if selected_index > 0 else None
+            available_cycles[selected_index - 1]
+            if selected_index is not None and selected_index > 0
+            else None
         )
         candidate_count = _count(result_total)
         return {
@@ -1870,7 +1896,7 @@ class ScreenersRepository(BaseRepository):
             "hasMore": offset + len(rows) < candidate_count,
             "sessionDate": selected_date_value,
             "cycleId": selected_cycle_id,
-            "cycleAt": selected_cycle.get("cycle_at"),
+            "cycleAt": selected_cycle.get("cycle_at") if selected_cycle else None,
             "previousCycleId": (
                 str(previous_cycle["cycle_id"]) if previous_cycle else None
             ),
