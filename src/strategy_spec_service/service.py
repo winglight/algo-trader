@@ -12310,7 +12310,13 @@ class StrategySpecService:
         for item in subscribers:
             if not isinstance(item, Mapping):
                 continue
-            if str(item.get("owner_id") or "").strip() == owner_id:
+            subscriber_owner = str(item.get("owner_id") or "").strip()
+            # Market Data normalizes attachment owners to a public logical
+            # owner, but older nodes can expose the composed token
+            # ``owner::stream::source``. Accept both forms so a valid 5m bar
+            # stream is not misdiagnosed as missing and needlessly restarted.
+            normalized_owner = subscriber_owner.split("::", 1)[0]
+            if subscriber_owner == owner_id or normalized_owner == owner_id:
                 return item
         return None
 
