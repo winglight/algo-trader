@@ -1171,7 +1171,8 @@ class _Worker:
             fields=_bounded_payload(candidate.fields, self.settings.runtime_trace_payload_bytes),
             discovery={
                 "sourceRanks": candidate.source_ranks,
-                # Needed only by lazy Candidates-page display enrichment.
+                # Preserve the contract used for the candidate-time enrichment
+                # so fields remain attributable to this screening cycle.
                 "contract": candidate.contract,
             },
             last_seen_at=candidate.last_seen_at,
