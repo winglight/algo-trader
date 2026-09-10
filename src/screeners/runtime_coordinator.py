@@ -879,19 +879,35 @@ class _Worker:
         async def history_factory() -> list[HistoricalBar]:
             try:
                 async with self.history_semaphore:
-                    return await self.broker.historical_bars(
-                        candidate.contract,
-                        duration="35 D",
-                        bar_size="5 mins",
-                        what_to_show="TRADES",
-                        use_rth=False,
+                    # Historical bars are supplemental for a candidate.  A
+                    # slow/paced IB history request must not hold the quote
+                    # fields (price/bid/ask/high/volume) hostage indefinitely.
+                    # Preview already uses a bounded stage budget; apply the
+                    # same bounded wait to the live candidate path.
+                    history_timeout = min(
+                        5.0,
+                        max(1.0, float(self.settings.preview_stage_timeout_seconds)),
+                    )
+                    return await asyncio.wait_for(
+                        self.broker.historical_bars(
+                            candidate.contract,
+                            duration="35 D",
+                            bar_size="5 mins",
+                            what_to_show="TRADES",
+                            use_rth=False,
+                        ),
+                        timeout=history_timeout,
                     )
             except Exception as exc:
-                raise ScreenerResourceError(
-                    resource="historical bars",
-                    path="/market/historical",
-                    cause=exc,
-                ) from exc
+                LOGGER.warning(
+                    "Candidate historical enrichment unavailable; preserving quote fields",
+                    extra={
+                        "screener_id": self.definition.id,
+                        "symbol_key": candidate.symbol_key,
+                        "error": str(exc),
+                    },
+                )
+                return []
 
         bars_task = history_factory()
         wants_float = any(field.key == "float_shares" for field in self.definition.fields) or any(
@@ -917,7 +933,13 @@ class _Worker:
 
         async def classification_fields() -> dict[str, Any]:
             try:
-                details = await self.broker.contract_details(candidate.contract)
+                details = await asyncio.wait_for(
+                    self.broker.contract_details(candidate.contract),
+                    timeout=min(
+                        5.0,
+                        max(1.0, float(self.settings.preview_stage_timeout_seconds)),
+                    ),
+                )
                 return normalize_ib_classification(
                     details, contract_id=_contract_id(candidate.contract)
                 )

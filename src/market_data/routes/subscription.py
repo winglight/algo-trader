@@ -121,7 +121,13 @@ def _filter_status_payload(
             owner_id = item.get("owner_id")
         else:
             owner_id = getattr(item, "owner_id", None)
-        return str(owner_id or "").strip() in owner_ids
+        normalized_owner = str(owner_id or "").strip()
+        if normalized_owner in owner_ids:
+            return True
+        # During rolling upgrades older subscription snapshots may still carry
+        # the composed attachment token (owner::stream::source), while callers
+        # filter by the logical owner. Treat both representations identically.
+        return normalized_owner.split("::", 1)[0] in owner_ids
 
     if not include_subscribers:
         status_payload.subscribers = []
