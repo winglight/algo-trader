@@ -637,30 +637,11 @@ class ScreenersService:
         page["timezone"] = definition.runtime.timezone
         if not page.get("items"):
             return page
-        symbol_keys = [str(item["symbol_key"]) for item in page["items"]]
-        cache_loader = getattr(self.repository, "symbol_display_cache", None)
-        cached = (
-            await cache_loader(
-                adapter_id=definition.adapterBinding.adapterId,
-                symbol_keys=symbol_keys,
-            )
-            if callable(cache_loader)
-            else {}
-        )
-        queued = 0
-        for item in page["items"]:
-            symbol_key = str(item["symbol_key"])
-            cached_item = cached.get(symbol_key)
-            if cached_item:
-                item["fields"] = {
-                    **dict(item.get("fields") or {}),
-                    **dict(cached_item.get("fields") or {}),
-                }
-                item["displayFieldsCachedAt"] = cached_item.get("fetchedAt")
-            if not cached_item or not cached_item.get("fresh"):
-                self._queue_display_enrichment(definition, item)
-                queued += 1
-        page["displayEnrichmentQueued"] = queued
+        # Candidate fields are enriched by RuntimeCoordinator when the candidate
+        # is created.  Do not overlay the symbol-level display cache here: it is
+        # keyed only by symbol and would replace a historical candidate snapshot
+        # with the latest quote when the modal is opened.
+        page["displayEnrichmentQueued"] = 0
         return page
 
     async def runtime_candidate_calendar(
