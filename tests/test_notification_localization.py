@@ -1,4 +1,25 @@
+from src.server.notification_localization import build_global_halt_localized_content
 from src.server.notifications import Notification
+
+
+def test_global_halt_notification_content_is_bilingual() -> None:
+    localized = build_global_halt_localized_content(
+        symbol="MNQ",
+        metrics={
+            "event": "GLOBAL_TRADING_HALTED",
+            "scope": "daily",
+            "until": "2026-09-14T04:00:00+00:00",
+            "remaining_duration": "2天14小时",
+            "trigger_loss_streak_days": 1,
+            "loss_streak_days": 2,
+            "consecutive_loss_days_threshold": 2,
+        },
+    )
+
+    assert localized["en"]["title"] == "Risk Alert · daily"
+    assert "Consecutive losing days 2.00 ≥ threshold 2.00" in localized["en"]["message"]
+    assert not any("当" <= character <= "龥" for character in localized["en"]["message"])
+    assert "连续亏损天数 2.00 ≥ 阈值 2.00" in localized["zh"]["message"]
 
 
 def test_legacy_market_data_notification_gets_english_content() -> None:

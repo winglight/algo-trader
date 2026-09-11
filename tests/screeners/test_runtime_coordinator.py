@@ -409,7 +409,7 @@ async def test_runtime_runs_full_pipeline_emits_hod_and_closes_streams() -> None
 
 
 @pytest.mark.asyncio
-async def test_supplemental_timeout_keeps_result_and_records_resource() -> None:
+async def test_supplemental_snapshot_failure_keeps_candidate_streaming() -> None:
     repository = MemoryRuntimeRepository()
     broker = FakeRuntimeBroker()
     request = httpx.Request("POST", "http://broker-runner:8101/broker/market/snapshot")
@@ -430,18 +430,13 @@ async def test_supplemental_timeout_keeps_result_and_records_resource() -> None:
         await asyncio.sleep(0.01)
 
     assert repository.state == "RUNNING"
-    assert repository.candidates["conid:101"]["lifecycle"] == "PARTIAL_DATA"
+    assert repository.candidates["conid:101"]["lifecycle"] == "WATCHING"
     result = next(trace for trace in reversed(repository.traces) if trace["stage_key"] == "RESULTS")
-    assert result["status"] == "PARTIAL_DATA"
-    fields_error = next(trace for trace in repository.traces if trace["stage_key"] == "FIELDS")
-    assert fields_error["status"] == "PARTIAL_DATA"
-    assert fields_error["error_payload"]["details"] == {
-        "resource": "market snapshot",
-        "method": "POST",
-        "path": "/broker/market/snapshot",
-        "causeType": "ReadTimeout",
-    }
-    assert fields_error["error_payload"]["cause"]["request"]["url"] == str(request.url)
+    assert result["status"] == "WATCHING"
+    fields_trace = next(trace for trace in repository.traces if trace["stage_key"] == "FIELDS")
+    assert fields_trace["status"] == "PASS"
+    assert "last" not in fields_trace["output_payload"]["snapshotFields"]
+    assert "bid" not in fields_trace["output_payload"]["snapshotFields"]
     await coordinator.stop(definition.id)
     await coordinator.close()
 

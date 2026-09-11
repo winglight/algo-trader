@@ -466,6 +466,24 @@ class _SpyCache:
         self.peak_equity = None
 
 
+class _NotificationPublisher:
+    def __init__(self) -> None:
+        self.messages: list[tuple[str, dict[str, Any]]] = []
+
+    async def publish(self, channel: str, payload: dict[str, Any]) -> None:
+        self.messages.append((channel, payload))
+
+
+class _NotificationCache:
+    async def get_halt_notification(self, _scope: str) -> str | None:
+        return None
+
+    async def set_halt_notification(
+        self, _scope: str, _token: str, *, until: datetime | None
+    ) -> None:
+        return None
+
+
 @pytest.mark.asyncio
 async def test_account_snapshot_without_adapter_identity_does_not_bind_or_compare() -> None:
     runtime = GlobalRiskRuntime(
@@ -521,6 +539,43 @@ async def test_evaluate_daily_halt_sets_ttl_boundary_when_halted() -> None:
     assert until.tzinfo is not None
     assert until > datetime.now(timezone.utc)
     assert isinstance(published["until_iso"], str)
+
+
+@pytest.mark.asyncio
+async def test_global_halt_publishes_durable_notification_with_localized_content() -> None:
+    publisher = _NotificationPublisher()
+    runtime = GlobalRiskRuntime(
+        settings=RiskServiceSettings(),
+        redis_manager=SimpleNamespace(),
+        pubsub=publisher,  # type: ignore[arg-type]
+        orders_client=None,
+    )
+    runtime._cache = _NotificationCache()  # type: ignore[assignment]
+
+    async def _payload(_scope: str, _until_iso: str | None):
+        return (
+            "账户风控停交易已触发",
+            {
+                "event": "GLOBAL_TRADING_HALTED",
+                "scope": "daily",
+                "trigger_loss_streak_days": 1,
+                "loss_streak_days": 2,
+                "consecutive_loss_days_threshold": 2,
+            },
+        )
+
+    runtime._build_halt_notification_payload = _payload  # type: ignore[method-assign]
+
+    await runtime._publish_global_halt_notification("daily", "2026-09-14T04:00:00+00:00")
+
+    assert [channel for channel, _payload in publisher.messages] == [
+        "risk.alert",
+        "notifications",
+    ]
+    notification = publisher.messages[1][1]
+    assert notification["category"] == "risk"
+    assert notification["metadata"]["event"] == "GLOBAL_TRADING_HALTED"
+    assert "Consecutive losing days" in notification["metadata"]["localized_content"]["en"]["message"]
 
 
 @pytest.mark.asyncio

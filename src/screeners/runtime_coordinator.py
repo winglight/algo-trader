@@ -917,17 +917,33 @@ class _Worker:
 
         async def market_snapshot() -> dict[str, Any]:
             try:
-                return await self.broker.market_snapshot(
-                    candidate.contract,
-                    generic_tick_list="233,258" if wants_float else "233",
-                    snapshot_timeout=self.settings.preview_stage_timeout_seconds,
+                # A quote snapshot is supplemental. A broker that cannot return
+                # it must not keep the candidate in an unfinished state; the
+                # realtime price stream below can still supply the fields.
+                return await asyncio.wait_for(
+                    self.broker.market_snapshot(
+                        candidate.contract,
+                        generic_tick_list="233,258" if wants_float else "233",
+                        snapshot_timeout=min(
+                            5.0,
+                            max(1.0, float(self.settings.preview_stage_timeout_seconds)),
+                        ),
+                    ),
+                    timeout=min(
+                        5.0,
+                        max(1.0, float(self.settings.preview_stage_timeout_seconds)),
+                    ),
                 )
             except Exception as exc:
-                raise ScreenerResourceError(
-                    resource="market snapshot",
-                    path="/broker/market/snapshot",
-                    cause=exc,
-                ) from exc
+                LOGGER.warning(
+                    "Candidate market snapshot unavailable; continuing with realtime enrichment",
+                    extra={
+                        "screener_id": self.definition.id,
+                        "symbol_key": candidate.symbol_key,
+                        "error": str(exc),
+                    },
+                )
+                return {}
 
         snapshot_task = market_snapshot()
 

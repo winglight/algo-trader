@@ -23,7 +23,7 @@ from ati_shared_sdk.common.schemas import (
 )
 from ati_shared_sdk.common.market_data.history_cache import history_cache_bar_key
 from ati_shared_sdk.redis_client.serialization import serialize_message
-from src.server.risk import OrderEvaluationResponse
+from src.server.risk import OrderEvaluationResponse, RiskEventPayload
 from src.strategy_spec_service import service as strategy_spec_service_module
 from src.strategy_spec_service.schemas import (
     StrategySpecPerformanceDetailResponse,
@@ -60,6 +60,7 @@ class _FakeRepository:
         self.events: list[dict] = []
         self.runtime_state: dict = {}
         self.entry_order_count = 0
+        self.filled_order_count = 0
         self.position_snapshots: list[dict] = []
 
     async def get_position_group_by_key(self, _key: str):
@@ -118,6 +119,9 @@ class _FakeRepository:
 
     async def count_entry_orders_for_spec(self, **_kwargs):
         return self.entry_order_count
+
+    async def count_orders_for_spec(self, **_kwargs):
+        return self.filled_order_count
 
 
 class _FakeRiskClient:
@@ -1616,6 +1620,30 @@ async def test_daily_trade_limit_uses_shared_runtime_risk_rule() -> None:
 
 
 @pytest.mark.asyncio
+async def test_max_filled_orders_counts_entries_and_exits_for_deployment() -> None:
+    repository = _FakeRepository()
+    repository.filled_order_count = 1
+    service = StrategySpecService(repository=repository)
+
+    result = await service._evaluate_max_filled_orders(  # noqa: SLF001
+        deployment={
+            "deployment_id": 8,
+            "package_id": 7,
+            "version_id": 17,
+            "runtime_override": {"maxFilledOrders": 1},
+        }
+    )
+
+    assert result == {
+        "ruleId": "max_filled_orders",
+        "currentFilledOrders": 1,
+        "maxFilledOrders": 1,
+        "blocked": True,
+        "reason": "maximum filled orders reached: 1 >= 1",
+    }
+
+
+@pytest.mark.asyncio
 async def test_load_cached_history_snapshot_logs_warning_on_timeout(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
@@ -2645,6 +2673,29 @@ async def test_record_workflow_runtime_events_writes_risk_node_log() -> None:
     assert risk_event["payload"]["guardrails"]["preEntryRisk"]["decision"] == "block"
 
 
+def test_compact_risk_log_retains_global_halt_event_metrics() -> None:
+    compacted = StrategySpecService._compact_runtime_event_payload(
+        "risk",
+        {
+            "riskDecision": "BLOCK",
+            "ruleId": "global_halt:daily",
+            "reason": "risk_global_halt",
+            "events": [
+                {
+                    "id": "global_halt:daily",
+                    "message": "当前 Broker Adapter 的账户风控已暂停开仓/下单",
+                    "metrics": {"event": "GLOBAL_TRADING_HALTED"},
+                }
+            ],
+            "largeTrace": {"shouldNot": "be returned"},
+        },
+    )
+
+    assert compacted["ruleId"] == "global_halt:daily"
+    assert compacted["events"][0]["metrics"]["event"] == "GLOBAL_TRADING_HALTED"
+    assert "largeTrace" not in compacted
+
+
 @pytest.mark.asyncio
 async def test_record_workflow_runtime_events_publishes_updated_log_groups() -> None:
     repository = _RuntimeLogPublishRepository(_deployment_row(deployment_id=8))
@@ -2980,6 +3031,49 @@ async def test_runtime_order_rejection_after_risk_pass_publishes_alert() -> None
     assert notification["metadata"]["decisionTraceId"].startswith("spec-corr-8-signal_node-")
     assert "passed risk but Orders rejected" in notification["message"]
     assert [channel for channel, _payload in publisher.messages] == ["notifications"]
+
+
+@pytest.mark.asyncio
+async def test_runtime_global_halt_block_publishes_risk_notification() -> None:
+    publisher = _FakeEventPublisher()
+    service = StrategySpecService(event_publisher=publisher)
+    event = RiskEventPayload(
+        id="global_halt:daily:2026-09-11T13:10:02+00:00",
+        symbol="MNQ",
+        message="当前 Broker Adapter 的账户风控已暂停开仓/下单",
+        level="critical",
+        created_at=datetime.now(timezone.utc),
+        metrics={
+            "event": "GLOBAL_TRADING_HALTED",
+            "halt_until": "2026-09-14T04:00:00+00:00",
+            "trigger_loss_streak_days": 1,
+            "loss_streak_days": 2,
+            "consecutive_loss_days_threshold": 2,
+        },
+    )
+
+    await service._publish_global_halt_risk_alert(
+        deployment={
+            "deployment_id": 8,
+            "package_id": 7,
+            "version_id": 17,
+            "package_key": "pkg-key",
+            "package_name": "TrendTracker New Edition",
+        },
+        symbol="MNQ",
+        side="buy",
+        quantity=1.0,
+        intent_id="intent-1",
+        correlation_id="corr-1",
+        risk_event=event,
+    )
+
+    assert len(publisher.messages) == 1
+    channel, notification = publisher.messages[0]
+    assert channel == "notifications"
+    assert notification["level"] == "critical"
+    assert notification["metadata"]["event"] == "GLOBAL_TRADING_HALTED"
+    assert notification["metadata"]["localized_content"]["en"]["title"] == "Risk Alert · daily"
 
 
 @pytest.mark.asyncio

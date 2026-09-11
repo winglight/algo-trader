@@ -12,6 +12,7 @@ from ati_shared_sdk.common.market_hours import next_market_open
 from ati_shared_sdk.redis_client.manager import RedisClientManager
 from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 from src.server.orders import OrderServiceClient
+from src.server.notification_localization import build_global_halt_localized_content
 from src.risk.models import RiskEvent, RiskEventLevel
 from .config import RiskServiceSettings
 
@@ -1547,6 +1548,37 @@ class GlobalRiskRuntime:
                     "actions": [],
                 },
             )
+            localized_content = build_global_halt_localized_content(
+                symbol=event.symbol,
+                metrics=event.metrics or {},
+            )
+            try:
+                await self._pubsub.publish(
+                    "notifications",
+                    {
+                        "id": event.id,
+                        "title": localized_content["zh"]["title"],
+                        "message": localized_content["zh"]["message"],
+                        "level": event.level.value,
+                        "category": "risk",
+                        "created_at": event.created_at.isoformat(),
+                        "read": False,
+                        "metadata": {
+                            "event": "GLOBAL_TRADING_HALTED",
+                            "channel": self._settings.alerts_channel,
+                            "ruleId": event.rule_id,
+                            "symbol": event.symbol,
+                            "localized_content": localized_content,
+                            **dict(event.metrics or {}),
+                        },
+                    },
+                )
+            except Exception:
+                # A notification persistence/forwarding failure must not hide the risk.alert.
+                logger.warning(
+                    "Failed to publish global halt notification",
+                    exc_info=True,
+                )
             if self._event_sink is not None:
                 await self._event_sink([event])
         except Exception:
