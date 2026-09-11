@@ -118,6 +118,7 @@ from ati_shared_sdk.redis_client.manager import RedisClientManager
 from ati_shared_sdk.common.broker_switch import BrokerSwitchGateReader
 from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 from src.server.orders import OrderServiceClient, OrderServiceError
+from src.server.notification_localization import build_global_halt_localized_content
 from src.server.risk import OrderEvaluationRequest, RiskServiceClient
 from .repository import StrategySpecRepository
 from .runtime_evaluation_repository import StrategySpecRuntimeEvaluationRepository
@@ -2394,6 +2395,73 @@ class StrategySpecService:
                 intent_id,
             )
 
+    async def _publish_global_halt_risk_alert(
+        self,
+        *,
+        deployment: Mapping[str, Any],
+        symbol: str,
+        side: str,
+        quantity: float,
+        intent_id: str,
+        correlation_id: str,
+        risk_event: Any,
+    ) -> None:
+        """Forward a global-halt block to the durable notification stream."""
+        if self._event_publisher is None:
+            return
+        metrics = getattr(risk_event, "metrics", None)
+        if not isinstance(metrics, Mapping) or metrics.get("event") != "GLOBAL_TRADING_HALTED":
+            return
+        deployment_id = int(deployment.get("deployment_id") or 0)
+        strategy_name = str(
+            deployment.get("package_name")
+            or deployment.get("name")
+            or deployment.get("package_key")
+            or "Strategy Spec"
+        ).strip()
+        rule_id = str(getattr(risk_event, "id", "global_halt") or "global_halt")
+        localized_metrics = dict(metrics)
+        if not localized_metrics.get("scope") and ":" in rule_id:
+            localized_metrics["scope"] = rule_id.split(":", 2)[1]
+        localized_content = build_global_halt_localized_content(
+            symbol=symbol,
+            metrics=localized_metrics,
+        )
+        notification_payload = {
+            "id": f"strategy-spec-global-halt:{intent_id}",
+            "title": localized_content["zh"]["title"],
+            "message": localized_content["zh"]["message"],
+            "level": "critical",
+            "category": "risk",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "read": False,
+            "metadata": {
+                "event": "GLOBAL_TRADING_HALTED",
+                "channel": "risk.alert",
+                "deploymentId": deployment_id,
+                "packageId": int(deployment.get("package_id") or 0),
+                "versionId": int(deployment.get("version_id") or 0),
+                "strategyId": str(deployment.get("package_key") or ""),
+                "strategyName": strategy_name,
+                "symbol": symbol,
+                "side": side.lower(),
+                "quantity": quantity,
+                "intentId": intent_id,
+                "decisionTraceId": correlation_id,
+                "ruleId": rule_id,
+                "localized_content": localized_content,
+                **localized_metrics,
+            },
+        }
+        try:
+            await self._event_publisher.publish(_NOTIFICATIONS_CHANNEL, notification_payload)
+        except Exception:
+            LOGGER.exception(
+                "Failed to publish global halt alert for Strategy Spec deployment %s intent %s",
+                deployment_id,
+                intent_id,
+            )
+
     async def _run_deployment_loop(self, deployment_id: int) -> None:
         try:
             wakeup = self._deployment_wakeup_events.setdefault(deployment_id, asyncio.Event())
@@ -3281,6 +3349,20 @@ class StrategySpecService:
         if quantity_multiplier is not None:
             return base_quantity * quantity_multiplier
         return base_quantity
+
+    @classmethod
+    def _resolve_max_filled_orders(cls, deployment: Mapping[str, Any]) -> int | None:
+        runtime_override = cls._normalize_runtime_override(deployment.get("runtime_override"))
+        raw = runtime_override.get("maxFilledOrders")
+        if raw is None:
+            raw = runtime_override.get("maxFillOrders")
+        if raw is None:
+            raw = runtime_override.get("max_filled_orders")
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            return None
+        return value if value >= 1 else None
 
     @staticmethod
     def _coerce_non_negative_float(value: Any) -> float | None:
@@ -6721,6 +6803,36 @@ class StrategySpecService:
             "maxTradesPerDay": max_trades,
         }
 
+    async def _evaluate_max_filled_orders(
+        self,
+        *,
+        deployment: Mapping[str, Any],
+    ) -> dict[str, Any] | None:
+        max_filled_orders = self._resolve_max_filled_orders(deployment)
+        if max_filled_orders is None:
+            return None
+        count_method = getattr(self.repository, "count_orders_for_spec", None)
+        if not callable(count_method):
+            raise RuntimeError("max filled orders cannot be evaluated: repository count is unavailable")
+        current_count = await count_method(
+            package_id=int(deployment["package_id"]),
+            version_id=int(deployment["version_id"]),
+            deployment_id=int(deployment["deployment_id"]),
+            filled_only=True,
+        )
+        current_filled_orders = int(current_count or 0)
+        return {
+            "ruleId": "max_filled_orders",
+            "currentFilledOrders": current_filled_orders,
+            "maxFilledOrders": max_filled_orders,
+            "blocked": current_filled_orders >= max_filled_orders,
+            "reason": (
+                f"maximum filled orders reached: {current_filled_orders} >= {max_filled_orders}"
+                if current_filled_orders >= max_filled_orders
+                else None
+            ),
+        }
+
     async def _emit_runtime_signal_flow(
         self,
         *,
@@ -7819,6 +7931,113 @@ class StrategySpecService:
                     },
                 )
                 continue
+            try:
+                max_filled_orders = await self._evaluate_max_filled_orders(
+                    deployment=deployment,
+                )
+            except Exception as exc:
+                max_filled_orders_error_payload = {
+                    **risk_payload,
+                    "riskDecision": "ERROR",
+                    "ruleId": "max_filled_orders",
+                    "reason": str(exc),
+                }
+                parity_risk_decisions.append(max_filled_orders_error_payload)
+                await self.repository.record_event(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=int(deployment["deployment_id"]),
+                    run_id=run_id,
+                    event_scope="runtime",
+                    event_type="risk",
+                    event_name="risk.check_failed",
+                    trace_type="risk",
+                    trace_id=intent_id,
+                    node_id=signal_node_id,
+                    position_group_id=int(position_group["position_group_id"]),
+                    correlation_id=correlation_id,
+                    severity="error",
+                    payload=max_filled_orders_error_payload,
+                )
+                await self.repository.record_event(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=int(deployment["deployment_id"]),
+                    run_id=run_id,
+                    event_scope="order",
+                    event_type="order",
+                    event_name="order.submit_skipped",
+                    trace_type="order_intent",
+                    trace_id=intent_id,
+                    node_id=signal_node_id,
+                    position_group_id=int(position_group["position_group_id"]),
+                    correlation_id=correlation_id,
+                    severity="error",
+                    payload={"reason": f"max filled orders evaluation failed: {exc}"},
+                )
+                continue
+            if isinstance(max_filled_orders, Mapping) and max_filled_orders.get("blocked") is True:
+                blocked_reason = str(
+                    max_filled_orders.get("reason") or "maximum filled orders reached"
+                )
+                max_filled_orders_payload = {
+                    **risk_payload,
+                    "riskDecision": "BLOCK",
+                    "ruleId": max_filled_orders.get("ruleId"),
+                    "reason": blocked_reason,
+                    "currentFilledOrders": max_filled_orders.get("currentFilledOrders"),
+                    "maxFilledOrders": max_filled_orders.get("maxFilledOrders"),
+                    "events": [
+                        {
+                            "id": max_filled_orders.get("ruleId"),
+                            "message": blocked_reason,
+                            "level": "critical",
+                            "metrics": {
+                                "currentFilledOrders": max_filled_orders.get("currentFilledOrders"),
+                                "maxFilledOrders": max_filled_orders.get("maxFilledOrders"),
+                            },
+                        }
+                    ],
+                }
+                parity_risk_decisions.append(max_filled_orders_payload)
+                await self.repository.record_event(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=int(deployment["deployment_id"]),
+                    run_id=run_id,
+                    event_scope="runtime",
+                    event_type="risk",
+                    event_name="risk.checked",
+                    trace_type="risk",
+                    trace_id=intent_id,
+                    node_id=signal_node_id,
+                    position_group_id=int(position_group["position_group_id"]),
+                    correlation_id=correlation_id,
+                    severity="warning",
+                    payload=max_filled_orders_payload,
+                )
+                await self.repository.record_event(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=int(deployment["deployment_id"]),
+                    run_id=run_id,
+                    event_scope="order",
+                    event_type="order",
+                    event_name="order.submit_blocked",
+                    trace_type="order_intent",
+                    trace_id=intent_id,
+                    node_id=signal_node_id,
+                    position_group_id=int(position_group["position_group_id"]),
+                    correlation_id=correlation_id,
+                    severity="warning",
+                    payload={
+                        "reason": blocked_reason,
+                        "currentFilledOrders": max_filled_orders.get("currentFilledOrders"),
+                        "maxFilledOrders": max_filled_orders.get("maxFilledOrders"),
+                        "events": max_filled_orders_payload["events"],
+                    },
+                )
+                continue
             if sec_type == "FUT" and self._contract_identity_token(contract_identity) is None:
                 reason = "FUT Strategy Spec order requires explicit contract identity"
                 await self.repository.record_event(
@@ -8035,6 +8254,22 @@ class StrategySpecService:
                 payload=risk_payload,
             )
             if not risk_decision.permitted:
+                for risk_event in risk_decision.events:
+                    if (
+                        isinstance(getattr(risk_event, "metrics", None), Mapping)
+                        and getattr(risk_event, "metrics", {}).get("event")
+                        == "GLOBAL_TRADING_HALTED"
+                    ):
+                        await self._publish_global_halt_risk_alert(
+                            deployment=deployment,
+                            symbol=symbol,
+                            side=side,
+                            quantity=quantity,
+                            intent_id=intent_id,
+                            correlation_id=correlation_id,
+                            risk_event=risk_event,
+                        )
+                        break
                 await self.repository.record_event(
                     package_id=int(deployment["package_id"]),
                     version_id=int(deployment["version_id"]),
@@ -13879,6 +14114,9 @@ class StrategySpecService:
                 "allow",
                 "block",
                 "degrade",
+                "events",
+                "ruleId",
+                "rule_id",
                 "riskDecision",
             },
             "order": {
