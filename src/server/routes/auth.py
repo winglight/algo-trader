@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from datetime import datetime, timedelta
 import hmac
+from typing import Literal
+
 from fastapi import APIRouter, Depends, Request
 from fastapi import HTTPException, status
 from pydantic import BaseModel, Field
-
-from datetime import timedelta
-from typing import Literal
 
 from src.server.security import AuthenticatedUser, create_access_token, get_current_user
 from ati_shared_sdk.common.user_preferences import get_user_preferences_repository
@@ -34,14 +35,29 @@ class UserPreferencesUpdate(BaseModel):
     language: Literal["en", "zh"]
 
 
-def _user_payload(user: AuthenticatedUser) -> dict:
-    preferences = get_user_preferences_repository().get(user.username)
+def build_current_user_payload(
+    *,
+    username: str,
+    roles: Iterable[str],
+    expires_at: datetime | str,
+) -> dict:
+    preferences = get_user_preferences_repository().get(username)
     return {
-        "username": user.username,
-        "roles": list(user.roles),
-        "expires_at": user.expires_at.isoformat(),
+        "username": username,
+        "roles": list(roles),
+        "expires_at": (
+            expires_at.isoformat() if isinstance(expires_at, datetime) else expires_at
+        ),
         "language": preferences.language,
     }
+
+
+def _user_payload(user: AuthenticatedUser) -> dict:
+    return build_current_user_payload(
+        username=user.username,
+        roles=user.roles,
+        expires_at=user.expires_at,
+    )
 
 
 @public_router.post("/login", response_model=TokenResponse, summary="Authenticate user")
@@ -85,6 +101,7 @@ async def current_user(user: AuthenticatedUser = Depends(get_current_user)) -> d
 @router.put("/preferences", response_model=dict, summary="Update current user preferences")
 async def update_preferences(
     payload: UserPreferencesUpdate,
+    request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict:
     try:
@@ -94,7 +111,12 @@ async def update_preferences(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
         ) from exc
-    return _user_payload(user)
+    current = _user_payload(user)
+    hub = getattr(request.app.state, "websocket_hub", None)
+    broadcast_to_user = getattr(hub, "broadcast_to_user", None)
+    if callable(broadcast_to_user):
+        await broadcast_to_user("auth.current", current, username=user.username)
+    return current
 
 
 @compat_router.get("/auth/me", response_model=dict, summary="Return current user details (compat)")
@@ -111,6 +133,7 @@ async def compat_current_user(
 )
 async def compat_update_preferences(
     payload: UserPreferencesUpdate,
+    request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict:
-    return await update_preferences(payload, user)
+    return await update_preferences(payload, request, user)

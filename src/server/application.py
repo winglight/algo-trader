@@ -2195,6 +2195,7 @@ def create_app(
             if mapping.target:
                 allowed_topics.add(mapping.target)
         allowed_topics.add("notifications")
+        allowed_topics.add("auth.current")
         allowed_topics.add("license.snapshot")
         allowed_topics.add("license.recovery")
         allowed_topics.add("system.info")

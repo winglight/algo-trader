@@ -22,7 +22,7 @@ class RecordingCandidateRepository(ScreenersRepository):
         self, statement: str, parameters: tuple[Any, ...] = ()
     ) -> list[dict[str, Any]]:
         self.calls.append((statement, parameters))
-        if "GROUP BY cycle_id" in statement:
+        if "GROUP BY result.cycle_id" in statement:
             return [{"cycle_id": "cycle-1", "cycle_at": "2026-09-08T12:00:00Z"}]
         return [
             {
@@ -84,10 +84,22 @@ async def test_runtime_candidates_candidate_projection_includes_partial_top_n_on
     assert len(candidate_calls) == 2
     assert all("summaryVisible" in statement for statement, _parameters in candidate_calls)
     assert all("CANDIDATE" not in parameters for _statement, parameters in candidate_calls)
+    scoped_calls = [
+        statement
+        for statement, _parameters in repository.calls
+        if "WITH scoped_results AS" in statement
+    ]
+    assert len(scoped_calls) == 3
+    assert all("ROW_NUMBER() OVER" in statement for statement in scoped_calls)
+    assert all("SELECT MAX(newest.id)" not in statement for statement in scoped_calls)
+    assert all("SELECT MAX(latest.id)" not in statement for statement in scoped_calls)
     row_query, row_parameters = next(
         (statement, parameters)
         for statement, parameters in repository.calls
         if "LIMIT ? OFFSET ?" in statement
     )
-    assert "cycleAt')) DESC" in row_query
+    assert "ROW_NUMBER() OVER" in row_query
+    assert "result.result_recency = 1" in row_query
+    assert "SELECT MAX(latest.id)" not in row_query
+    assert "result.cycle_at DESC" in row_query
     assert "cycle-1" not in row_parameters

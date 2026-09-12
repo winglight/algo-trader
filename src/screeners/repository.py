@@ -1715,7 +1715,7 @@ class ScreenersRepository(BaseRepository):
         candidate_projection = lifecycle == "CANDIDATE"
         lifecycle_clause = (
             " AND result.status IN ('PENDING_FIELDS', 'PENDING', 'PARTIAL_DATA', 'WATCHING')"
-            " AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.summaryVisible')), 'true') = 'true'"
+            " AND result.summary_visible = 'true'"
             if candidate_projection
             else " AND result.status = ?"
             if lifecycle
@@ -1753,28 +1753,39 @@ class ScreenersRepository(BaseRepository):
                 "sessionDate": None,
             }
         selected_date_value = selected_date.isoformat()
-        cycles = await self.fetch_all(
-            """
-            SELECT JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleId')) AS cycle_id,
-                   MAX(JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleAt'))) AS cycle_at
+        scoped_results_sql = """
+            SELECT result.id, stage.run_id, result.stage_id, result.symbol_key,
+                   result.status, result.input_json, result.output_json,
+                   result.reason_code, result.error_json, result.created_at,
+                   JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleId')) AS cycle_id,
+                   JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleAt')) AS cycle_at,
+                   CAST(JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.rank')) AS UNSIGNED)
+                       AS cycle_rank,
+                   COALESCE(
+                       JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.summaryVisible')),
+                       'true'
+                   ) AS summary_visible,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY result.stage_id, result.symbol_key,
+                           JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleId'))
+                       ORDER BY result.id DESC
+                   ) AS result_recency
             FROM screeners_stage_symbol_results result
             INNER JOIN screeners_run_stages stage ON stage.id = result.stage_id
             INNER JOIN screeners_runs run ON run.run_id = stage.run_id
             INNER JOIN screeners_definitions definition ON definition.id = run.definition_id
             WHERE definition.screener_id = ? AND run.mode = 'SESSION'
-              AND stage.stage_key = 'RESULTS'
-              AND run.session_date = ?
-              AND result.id = (
-                  SELECT MAX(newest.id)
-                  FROM screeners_stage_symbol_results newest
-                  WHERE newest.stage_id = result.stage_id
-                    AND newest.symbol_key = result.symbol_key
-                    AND JSON_UNQUOTE(JSON_EXTRACT(newest.input_json, '$.cycleId')) =
-                        JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleId'))
-              )
-            GROUP BY cycle_id
+              AND stage.stage_key = 'RESULTS' AND run.session_date = ?
+        """
+        cycles = await self.fetch_all(
+            f"""
+            WITH scoped_results AS ({scoped_results_sql})
+            SELECT result.cycle_id, MAX(result.cycle_at) AS cycle_at
+            FROM scoped_results result
+            WHERE result.result_recency = 1
+            GROUP BY result.cycle_id
             ORDER BY cycle_at DESC
-            """,
+            """,  # noqa: S608 - fixed query fragment defined above.
             (screener_id, selected_date_value),
         )
         available_cycles = [row for row in cycles if row.get("cycle_id")]
@@ -1808,30 +1819,19 @@ class ScreenersRepository(BaseRepository):
         )
         selected_cycle_id = str(selected_cycle["cycle_id"]) if selected_cycle else None
         cycle_clause = (
-            " AND JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleId')) = ?"
+            " AND result.cycle_id = ?"
             if selected_cycle_id
             else ""
         )
         result_total = await self.fetch_one(
             f"""
+            WITH scoped_results AS ({scoped_results_sql})
             SELECT COUNT(*) AS total
-            FROM screeners_stage_symbol_results result
-            INNER JOIN screeners_run_stages stage ON stage.id = result.stage_id
-            INNER JOIN screeners_runs run ON run.run_id = stage.run_id
-            INNER JOIN screeners_definitions definition ON definition.id = run.definition_id
-            WHERE definition.screener_id = ? AND run.mode = 'SESSION'
-              AND stage.stage_key = 'RESULTS' AND run.session_date = ?
+            FROM scoped_results result
+            WHERE result.result_recency = 1
               {cycle_clause}
-              AND result.id = (
-                  SELECT MAX(newest.id)
-                  FROM screeners_stage_symbol_results newest
-                  WHERE newest.stage_id = result.stage_id
-                    AND newest.symbol_key = result.symbol_key
-                    AND JSON_UNQUOTE(JSON_EXTRACT(newest.input_json, '$.cycleId')) =
-                        JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleId'))
-              )
               {lifecycle_clause}
-            """,
+            """,  # noqa: S608 - clauses are selected from fixed strings above.
             (
                 screener_id,
                 selected_date_value,
@@ -1842,30 +1842,18 @@ class ScreenersRepository(BaseRepository):
         rows: list[dict[str, Any]] = []
         rows = await self.fetch_all(
             f"""
-            SELECT result.id, stage.run_id, result.symbol_key, result.status,
+            WITH scoped_results AS ({scoped_results_sql})
+            SELECT result.id, result.run_id, result.symbol_key, result.status,
                    result.input_json, result.output_json, result.reason_code,
                    result.error_json, result.created_at
-            FROM screeners_stage_symbol_results result
-            INNER JOIN screeners_run_stages stage ON stage.id = result.stage_id
-            INNER JOIN screeners_runs run ON run.run_id = stage.run_id
-            INNER JOIN screeners_definitions definition ON definition.id = run.definition_id
-            WHERE definition.screener_id = ? AND run.mode = 'SESSION'
-              AND stage.stage_key = 'RESULTS' AND run.session_date = ?
+            FROM scoped_results result
+            WHERE result.result_recency = 1
               {cycle_clause}
-              AND result.id = (
-                  SELECT MAX(latest.id)
-                  FROM screeners_stage_symbol_results latest
-                  WHERE latest.stage_id = result.stage_id
-                    AND latest.symbol_key = result.symbol_key
-                    AND JSON_UNQUOTE(JSON_EXTRACT(latest.input_json, '$.cycleId')) =
-                        JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleId'))
-              )
               {lifecycle_clause}
-            ORDER BY JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleAt')) DESC,
-                     CAST(JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.rank')) AS UNSIGNED),
+            ORDER BY result.cycle_at DESC, result.cycle_rank,
                      result.symbol_key
             LIMIT ? OFFSET ?
-            """,
+            """,  # noqa: S608 - clauses are selected from fixed strings above.
             (
                 screener_id,
                 selected_date_value,
