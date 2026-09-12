@@ -98,6 +98,29 @@ def test_hydrate_deployment_summary_includes_runtime_blocking_error() -> None:
     assert row["requires_deployment_update"] is True
 
 
+def test_hydrate_position_group_includes_trade_identity_fields() -> None:
+    repository = _build_repository()
+
+    row = repository._hydrate_position_group_row(  # type: ignore[attr-defined]
+        {
+            "id": 5,
+            "package_id": 7,
+            "version_id": 11,
+            "deployment_id": 42,
+            "underlying_symbol": "TNON",
+            "status": "closed",
+            "entry_order_id": 101,
+            "exit_order_id": 102,
+            "closed_at": "2026-09-12 10:00:00",
+            "metadata_json": "{}",
+        }
+    )
+
+    assert row["deployment_id"] == 42
+    assert row["entry_order_id"] == 101
+    assert row["exit_order_id"] == 102
+
+
 def _same_version_deployment_row(*, applied_spec_hash: str) -> dict[str, object]:
     return {
         "id": 42,

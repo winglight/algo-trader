@@ -360,6 +360,8 @@ class StrategySpecService:
         self._package_list_cache_lock = asyncio.Lock()
         self._task_lock = asyncio.Lock()
         self._screener_deployment_lock = asyncio.Lock()
+        self._manual_screener_deployment_lock = asyncio.Lock()
+        self._completed_trade_limit_lock = asyncio.Lock()
 
     def _require_verified_ml_runtime_spec(
         self,
@@ -1956,6 +1958,8 @@ class StrategySpecService:
                 await bar_task
         if task is None:
             return
+        if task is asyncio.current_task():
+            return
         task.cancel()
         try:
             await task
@@ -3152,6 +3156,59 @@ class StrategySpecService:
         return normalized
 
     @staticmethod
+    def _is_screener_deployment(runtime_override: Mapping[str, Any] | None) -> bool:
+        source = dict(runtime_override or {}).get("_screenerSource")
+        return (
+            isinstance(source, Mapping)
+            and str(source.get("source") or "").strip()
+            in {"screener", "manual-result-selection"}
+        )
+
+    @classmethod
+    def _is_manual_screener_deployment(
+        cls,
+        runtime_override: Mapping[str, Any] | None,
+    ) -> bool:
+        source = dict(runtime_override or {}).get("_screenerSource")
+        return (
+            cls._is_screener_deployment(runtime_override)
+            and isinstance(source, Mapping)
+            and str(source.get("source") or "").strip() == "manual-result-selection"
+        )
+
+    @classmethod
+    def _validate_manual_screener_trade_parameters(
+        cls,
+        *,
+        symbol: str | None,
+        runtime_override: Mapping[str, Any] | None,
+    ) -> None:
+        raw = dict(runtime_override or {})
+        try:
+            quantity = float(raw.get("quantity"))
+        except (TypeError, ValueError):
+            quantity = math.nan
+        max_trades_raw = raw.get("maxCompletedTrades")
+        if max_trades_raw is None:
+            max_trades_raw = raw.get("maxFilledOrders")
+        try:
+            max_trades = int(max_trades_raw)
+            max_trades_exact = float(max_trades_raw) == float(max_trades)
+        except (TypeError, ValueError):
+            max_trades = 0
+            max_trades_exact = False
+        if (
+            not str(symbol or "").strip()
+            or isinstance(raw.get("quantity"), bool)
+            or not math.isfinite(quantity)
+            or quantity <= 0
+            or isinstance(max_trades_raw, bool)
+            or not max_trades_exact
+            or max_trades < 1
+        ):
+            raise ValueError("screeners_trade_parameters_invalid")
+
+    @staticmethod
     def _resolve_runtime_v2_order_identity(
         deployment: Mapping[str, Any],
         *,
@@ -3336,10 +3393,12 @@ class StrategySpecService:
         signal: Mapping[str, Any] | None = None,
     ) -> float:
         runtime_override = self._normalize_runtime_override(deployment.get("runtime_override"))
-        base_quantity = self._coerce_positive_float(
-            runtime_override.get("quantity"),
-            1.0,
-        )
+        configured_quantity = runtime_override.get("quantity")
+        base_quantity = self._coerce_positive_float(configured_quantity, 1.0)
+        # Only Screener deployments treat quantity as the user's authoritative
+        # order size. Spec Runtime deployments retain their strategy signal sizing.
+        if configured_quantity is not None and self._is_screener_deployment(runtime_override):
+            return base_quantity
         if signal is None:
             return base_quantity
         effective_quantity = self._coerce_non_negative_float(signal.get("effectiveQuantity"))
@@ -3351,9 +3410,17 @@ class StrategySpecService:
         return base_quantity
 
     @classmethod
-    def _resolve_max_filled_orders(cls, deployment: Mapping[str, Any]) -> int | None:
+    def _resolve_max_completed_trades(cls, deployment: Mapping[str, Any]) -> int | None:
         runtime_override = cls._normalize_runtime_override(deployment.get("runtime_override"))
-        raw = runtime_override.get("maxFilledOrders")
+        if not cls._is_screener_deployment(runtime_override):
+            return None
+        raw = runtime_override.get("maxCompletedTrades")
+        if raw is None:
+            raw = runtime_override.get("max_completed_trades")
+        # Backward compatibility for deployments created before the field was
+        # renamed to reflect its true round-trip semantics.
+        if raw is None:
+            raw = runtime_override.get("maxFilledOrders")
         if raw is None:
             raw = runtime_override.get("maxFillOrders")
         if raw is None:
@@ -6225,15 +6292,38 @@ class StrategySpecService:
         contract_identity: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         identity_token = self._contract_identity_token(contract_identity) or symbol
-        group_key = f"spec:{deployment['deployment_id']}:{identity_token}"
+        deployment_id = int(deployment["deployment_id"])
+        screener_deployment = self._is_screener_deployment(
+            self._normalize_runtime_override(deployment.get("runtime_override"))
+        )
+        if screener_deployment:
+            active_group_method = getattr(
+                self.repository,
+                "get_active_position_group_for_deployment_symbol",
+                None,
+            )
+            if callable(active_group_method):
+                active = await active_group_method(
+                    deployment_id=deployment_id,
+                    symbol=symbol,
+                )
+                if active is not None:
+                    return active
+        base_group_key = f"spec:{deployment_id}:{identity_token}"
+        group_key = base_group_key
         existing = await self.repository.get_position_group_by_key(group_key)
         if existing is not None:
-            return existing
+            if (
+                not screener_deployment
+                or str(existing.get("status") or "open").lower() != "closed"
+            ):
+                return existing
+            group_key = f"{base_group_key}:trade:{uuid.uuid4().hex[:12]}"
         return await self.repository.create_position_group(
             group_key=group_key,
             package_id=int(deployment["package_id"]),
             version_id=int(deployment["version_id"]),
-            deployment_id=int(deployment["deployment_id"]),
+            deployment_id=deployment_id,
             symbol=symbol,
             metadata={
                 "signalNodeId": signal_node_id,
@@ -6803,35 +6893,79 @@ class StrategySpecService:
             "maxTradesPerDay": max_trades,
         }
 
-    async def _evaluate_max_filled_orders(
+    async def _evaluate_max_completed_trades(
         self,
         *,
         deployment: Mapping[str, Any],
     ) -> dict[str, Any] | None:
-        max_filled_orders = self._resolve_max_filled_orders(deployment)
-        if max_filled_orders is None:
+        max_completed_trades = self._resolve_max_completed_trades(deployment)
+        if max_completed_trades is None:
             return None
-        count_method = getattr(self.repository, "count_orders_for_spec", None)
+        count_method = getattr(self.repository, "count_completed_trades_for_spec", None)
         if not callable(count_method):
-            raise RuntimeError("max filled orders cannot be evaluated: repository count is unavailable")
+            raise RuntimeError(
+                "max completed trades cannot be evaluated: repository count is unavailable"
+            )
         current_count = await count_method(
             package_id=int(deployment["package_id"]),
             version_id=int(deployment["version_id"]),
             deployment_id=int(deployment["deployment_id"]),
-            filled_only=True,
         )
-        current_filled_orders = int(current_count or 0)
+        current_completed_trades = int(current_count or 0)
         return {
-            "ruleId": "max_filled_orders",
-            "currentFilledOrders": current_filled_orders,
-            "maxFilledOrders": max_filled_orders,
-            "blocked": current_filled_orders >= max_filled_orders,
+            "ruleId": "max_completed_trades",
+            "currentCompletedTrades": current_completed_trades,
+            "maxCompletedTrades": max_completed_trades,
+            "blocked": current_completed_trades >= max_completed_trades,
             "reason": (
-                f"maximum filled orders reached: {current_filled_orders} >= {max_filled_orders}"
-                if current_filled_orders >= max_filled_orders
+                "maximum completed trades reached: "
+                f"{current_completed_trades} >= {max_completed_trades}"
+                if current_completed_trades >= max_completed_trades
                 else None
             ),
         }
+
+    async def _stop_deployment_if_completed_trade_limit_reached(
+        self,
+        deployment: Mapping[str, Any],
+        *,
+        evaluation: Mapping[str, Any] | None = None,
+    ) -> bool:
+        if not self._is_screener_deployment(
+            self._normalize_runtime_override(deployment.get("runtime_override"))
+        ):
+            return False
+        async with self._completed_trade_limit_lock:
+            deployment_id = int(deployment.get("deployment_id") or 0)
+            current = await self.repository.get_deployment(deployment_id)
+            if current is None or str(current.get("status") or "").lower() != "running":
+                return False
+            result = (
+                dict(evaluation)
+                if isinstance(evaluation, Mapping)
+                else await self._evaluate_max_completed_trades(deployment=current)
+            )
+            if not result or result.get("blocked") is not True:
+                return False
+            await self.repository.record_event(
+                package_id=int(current["package_id"]),
+                version_id=int(current["version_id"]),
+                deployment_id=deployment_id,
+                run_id=current.get("run_id"),
+                event_scope="runtime",
+                event_type="deployment",
+                event_name="strategy_spec.deployment.completed_trade_limit_reached",
+                trace_type="deployment",
+                trace_id=f"deployment:{deployment_id}:completed-trade-limit",
+                severity="info",
+                payload={
+                    "deploymentId": deployment_id,
+                    "currentCompletedTrades": result.get("currentCompletedTrades"),
+                    "maxCompletedTrades": result.get("maxCompletedTrades"),
+                },
+            )
+            await self.stop_deployment(deployment_id)
+            return True
 
     async def _emit_runtime_signal_flow(
         self,
@@ -7932,17 +8066,19 @@ class StrategySpecService:
                 )
                 continue
             try:
-                max_filled_orders = await self._evaluate_max_filled_orders(
-                    deployment=deployment,
+                max_completed_trades = (
+                    await self._evaluate_max_completed_trades(deployment=deployment)
+                    if signal_intent_type != "EXIT"
+                    else None
                 )
             except Exception as exc:
-                max_filled_orders_error_payload = {
+                max_completed_trades_error_payload = {
                     **risk_payload,
                     "riskDecision": "ERROR",
-                    "ruleId": "max_filled_orders",
+                    "ruleId": "max_completed_trades",
                     "reason": str(exc),
                 }
-                parity_risk_decisions.append(max_filled_orders_error_payload)
+                parity_risk_decisions.append(max_completed_trades_error_payload)
                 await self.repository.record_event(
                     package_id=int(deployment["package_id"]),
                     version_id=int(deployment["version_id"]),
@@ -7957,7 +8093,7 @@ class StrategySpecService:
                     position_group_id=int(position_group["position_group_id"]),
                     correlation_id=correlation_id,
                     severity="error",
-                    payload=max_filled_orders_error_payload,
+                    payload=max_completed_trades_error_payload,
                 )
                 await self.repository.record_event(
                     package_id=int(deployment["package_id"]),
@@ -7973,33 +8109,45 @@ class StrategySpecService:
                     position_group_id=int(position_group["position_group_id"]),
                     correlation_id=correlation_id,
                     severity="error",
-                    payload={"reason": f"max filled orders evaluation failed: {exc}"},
+                    payload={"reason": f"max completed trades evaluation failed: {exc}"},
                 )
                 continue
-            if isinstance(max_filled_orders, Mapping) and max_filled_orders.get("blocked") is True:
+            if (
+                isinstance(max_completed_trades, Mapping)
+                and max_completed_trades.get("blocked") is True
+            ):
                 blocked_reason = str(
-                    max_filled_orders.get("reason") or "maximum filled orders reached"
+                    max_completed_trades.get("reason")
+                    or "maximum completed trades reached"
                 )
-                max_filled_orders_payload = {
+                max_completed_trades_payload = {
                     **risk_payload,
                     "riskDecision": "BLOCK",
-                    "ruleId": max_filled_orders.get("ruleId"),
+                    "ruleId": max_completed_trades.get("ruleId"),
                     "reason": blocked_reason,
-                    "currentFilledOrders": max_filled_orders.get("currentFilledOrders"),
-                    "maxFilledOrders": max_filled_orders.get("maxFilledOrders"),
+                    "currentCompletedTrades": max_completed_trades.get(
+                        "currentCompletedTrades"
+                    ),
+                    "maxCompletedTrades": max_completed_trades.get(
+                        "maxCompletedTrades"
+                    ),
                     "events": [
                         {
-                            "id": max_filled_orders.get("ruleId"),
+                            "id": max_completed_trades.get("ruleId"),
                             "message": blocked_reason,
                             "level": "critical",
                             "metrics": {
-                                "currentFilledOrders": max_filled_orders.get("currentFilledOrders"),
-                                "maxFilledOrders": max_filled_orders.get("maxFilledOrders"),
+                                "currentCompletedTrades": max_completed_trades.get(
+                                    "currentCompletedTrades"
+                                ),
+                                "maxCompletedTrades": max_completed_trades.get(
+                                    "maxCompletedTrades"
+                                ),
                             },
                         }
                     ],
                 }
-                parity_risk_decisions.append(max_filled_orders_payload)
+                parity_risk_decisions.append(max_completed_trades_payload)
                 await self.repository.record_event(
                     package_id=int(deployment["package_id"]),
                     version_id=int(deployment["version_id"]),
@@ -8014,7 +8162,7 @@ class StrategySpecService:
                     position_group_id=int(position_group["position_group_id"]),
                     correlation_id=correlation_id,
                     severity="warning",
-                    payload=max_filled_orders_payload,
+                    payload=max_completed_trades_payload,
                 )
                 await self.repository.record_event(
                     package_id=int(deployment["package_id"]),
@@ -8032,12 +8180,20 @@ class StrategySpecService:
                     severity="warning",
                     payload={
                         "reason": blocked_reason,
-                        "currentFilledOrders": max_filled_orders.get("currentFilledOrders"),
-                        "maxFilledOrders": max_filled_orders.get("maxFilledOrders"),
-                        "events": max_filled_orders_payload["events"],
+                        "currentCompletedTrades": max_completed_trades.get(
+                            "currentCompletedTrades"
+                        ),
+                        "maxCompletedTrades": max_completed_trades.get(
+                            "maxCompletedTrades"
+                        ),
+                        "events": max_completed_trades_payload["events"],
                     },
                 )
-                continue
+                await self._stop_deployment_if_completed_trade_limit_reached(
+                    deployment,
+                    evaluation=max_completed_trades,
+                )
+                break
             if sec_type == "FUT" and self._contract_identity_token(contract_identity) is None:
                 reason = "FUT Strategy Spec order requires explicit contract identity"
                 await self.repository.record_event(
@@ -8555,6 +8711,12 @@ class StrategySpecService:
                 if signal_intent_type == "EXIT"
                 else filled_quantity
             )
+            completed_trade = (
+                signal_intent_type == "EXIT"
+                and fill_confirmed
+                and resulting_quantity <= 1e-9
+                and position_group.get("entry_order_id") is not None
+            )
             await self.repository.update_position_group_snapshot(
                 int(position_group["position_group_id"]),
                 status=(
@@ -8574,6 +8736,7 @@ class StrategySpecService:
                     if signal_intent_type == "EXIT"
                     else int(order.id)
                 ),
+                exit_order_id=(int(order.id) if signal_intent_type == "EXIT" else None),
                 metadata={
                     **existing_metadata,
                     "signalNodeId": signal_node_id,
@@ -8596,7 +8759,12 @@ class StrategySpecService:
                         }
                     ),
                 },
+                close_group=completed_trade,
             )
+            if completed_trade and await self._stop_deployment_if_completed_trade_limit_reached(
+                deployment
+            ):
+                break
         await self._record_paper_runtime_parity_cycle(
             deployment=deployment,
             workflow_id=workflow.workflow_id,
@@ -8929,6 +9097,12 @@ class StrategySpecService:
             metadata=metadata,
             close_group=close_group,
         )
+        if close_group and group.get("entry_order_id") is not None:
+            deployment_id = int(group.get("deployment_id") or 0)
+            if deployment_id > 0:
+                deployment = await self.repository.get_deployment(deployment_id)
+                if deployment is not None:
+                    await self._stop_deployment_if_completed_trade_limit_reached(deployment)
         return dict(
             updated
             or {
@@ -9629,6 +9803,15 @@ class StrategySpecService:
                 "SIMULATED",
             }:
                 raise ValueError("one_shot_live_environment_blocked")
+        manual_screener_deployment = self._is_manual_screener_deployment(
+            request.runtime_override
+        )
+        if manual_screener_deployment:
+            self._validate_manual_screener_trade_parameters(
+                symbol=request.symbol_override,
+                runtime_override=request.runtime_override,
+            )
+            request.symbol_override = str(request.symbol_override).strip().upper()
         runtime_override = self._normalize_runtime_override(request.runtime_override)
         if ml_runtime is not None:
             runtime_override = self._ml_runtime_override(ml_runtime)
@@ -9666,7 +9849,7 @@ class StrategySpecService:
             subscription_bindings=subscription_bindings,
             existing_state=None,
         )
-        row = await self.repository.create_deployment(
+        create_kwargs = dict(
             package_id=request.package_id,
             version_id=request.version_id,
             runtime_profile_key=request.runtime_profile_key,
@@ -9726,6 +9909,16 @@ class StrategySpecService:
                 else None
             ),
         )
+        if manual_screener_deployment:
+            async with self._manual_screener_deployment_lock:
+                active = await self.repository.active_screener_origin_deployments_for_symbol(
+                    symbol=str(request.symbol_override).strip()
+                )
+                if active:
+                    raise ValueError("screener_deployment_symbol_already_active")
+                row = await self.repository.create_deployment(**create_kwargs)
+        else:
+            row = await self.repository.create_deployment(**create_kwargs)
         await self._save_deployment_runtime_baseline_from_bundle(row, bundle)
         await self.repository.record_event(
             package_id=request.package_id,
@@ -9958,9 +10151,10 @@ class StrategySpecService:
             )
             if len(active) >= request.max_active_deployments:
                 raise ValueError("screener_deployment_max_active_reached")
-            duplicate_symbol = await self.repository.active_screener_deployments(
-                screener_id=request.screener_id,
-                symbol=request.symbol,
+            duplicate_symbol = (
+                await self.repository.active_screener_origin_deployments_for_symbol(
+                    symbol=request.symbol,
+                )
             )
             if duplicate_symbol:
                 raise ValueError("screener_deployment_symbol_already_active")

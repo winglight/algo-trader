@@ -61,6 +61,7 @@ class _FakeRepository:
         self.runtime_state: dict = {}
         self.entry_order_count = 0
         self.filled_order_count = 0
+        self.completed_trade_count = 0
         self.position_snapshots: list[dict] = []
 
     async def get_position_group_by_key(self, _key: str):
@@ -122,6 +123,9 @@ class _FakeRepository:
 
     async def count_orders_for_spec(self, **_kwargs):
         return self.filled_order_count
+
+    async def count_completed_trades_for_spec(self, **_kwargs):
+        return self.completed_trade_count
 
 
 class _FakeRiskClient:
@@ -1620,27 +1624,258 @@ async def test_daily_trade_limit_uses_shared_runtime_risk_rule() -> None:
 
 
 @pytest.mark.asyncio
-async def test_max_filled_orders_counts_entries_and_exits_for_deployment() -> None:
+async def test_max_completed_trades_counts_closed_round_trips_for_deployment() -> None:
     repository = _FakeRepository()
-    repository.filled_order_count = 1
+    repository.completed_trade_count = 1
     service = StrategySpecService(repository=repository)
 
-    result = await service._evaluate_max_filled_orders(  # noqa: SLF001
+    result = await service._evaluate_max_completed_trades(  # noqa: SLF001
         deployment={
             "deployment_id": 8,
             "package_id": 7,
             "version_id": 17,
-            "runtime_override": {"maxFilledOrders": 1},
+            "runtime_override": {
+                "maxCompletedTrades": 1,
+                "_screenerSource": {"source": "manual-result-selection"},
+            },
         }
     )
 
     assert result == {
-        "ruleId": "max_filled_orders",
-        "currentFilledOrders": 1,
-        "maxFilledOrders": 1,
+        "ruleId": "max_completed_trades",
+        "currentCompletedTrades": 1,
+        "maxCompletedTrades": 1,
         "blocked": True,
-        "reason": "maximum filled orders reached: 1 >= 1",
+        "reason": "maximum completed trades reached: 1 >= 1",
     }
+
+
+def test_runtime_quantity_uses_explicit_deployment_quantity_over_signal_sizing() -> None:
+    service = StrategySpecService(repository=_FakeRepository())
+    deployment = {
+        "runtime_override": {
+            "quantity": 1000,
+            "_screenerSource": {"source": "manual-result-selection"},
+        }
+    }
+
+    assert service._resolve_runtime_quantity(  # noqa: SLF001
+        deployment,
+        {"effectiveQuantity": 25, "quantityMultiplier": 0.5},
+    ) == 1000
+
+
+def test_runtime_quantity_allows_signal_sizing_without_deployment_quantity() -> None:
+    service = StrategySpecService(repository=_FakeRepository())
+
+    assert service._resolve_runtime_quantity(  # noqa: SLF001
+        {"runtime_override": {}},
+        {"effectiveQuantity": 25},
+    ) == 25
+
+
+def test_spec_runtime_quantity_keeps_strategy_signal_sizing_semantics() -> None:
+    service = StrategySpecService(repository=_FakeRepository())
+
+    assert service._resolve_runtime_quantity(  # noqa: SLF001
+        {"runtime_override": {"quantity": 1000}},
+        {"effectiveQuantity": 25, "quantityMultiplier": 0.5},
+    ) == 25
+
+
+def test_spec_runtime_ignores_screener_completed_trade_limit() -> None:
+    service = StrategySpecService(repository=_FakeRepository())
+
+    assert service._resolve_max_completed_trades(  # noqa: SLF001
+        {"runtime_override": {"maxCompletedTrades": 1}}
+    ) is None
+
+
+@pytest.mark.asyncio
+async def test_spec_runtime_is_never_stopped_by_screener_trade_limit() -> None:
+    service = StrategySpecService(repository=_FakeRepository())
+    service.stop_deployment = AsyncMock()
+
+    stopped = await service._stop_deployment_if_completed_trade_limit_reached(  # noqa: SLF001
+        {
+            "deployment_id": 8,
+            "runtime_override": {"maxCompletedTrades": 1},
+        },
+        evaluation={"blocked": True},
+    )
+
+    assert stopped is False
+    service.stop_deployment.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("symbol", "runtime_override"),
+    [
+        (None, {"quantity": 1000, "maxCompletedTrades": 1}),
+        ("TNON", {"maxCompletedTrades": 1}),
+        ("TNON", {"quantity": 0, "maxCompletedTrades": 1}),
+        ("TNON", {"quantity": 1000, "maxCompletedTrades": 0}),
+        ("TNON", {"quantity": 1000, "maxCompletedTrades": 1.5}),
+    ],
+)
+def test_manual_screener_trade_requires_symbol_quantity_and_integer_trade_limit(
+    symbol: str | None,
+    runtime_override: dict[str, object],
+) -> None:
+    with pytest.raises(ValueError, match="screeners_trade_parameters_invalid"):
+        StrategySpecService._validate_manual_screener_trade_parameters(  # noqa: SLF001
+            symbol=symbol,
+            runtime_override=runtime_override,
+        )
+
+
+def test_manual_screener_trade_accepts_required_parameters() -> None:
+    StrategySpecService._validate_manual_screener_trade_parameters(  # noqa: SLF001
+        symbol="TNON",
+        runtime_override={"quantity": 1000, "maxCompletedTrades": 1},
+    )
+
+
+@pytest.mark.asyncio
+async def test_completed_trade_limit_stops_running_deployment() -> None:
+    repository = _FakeRepository()
+    repository.completed_trade_count = 1
+    repository.get_deployment = AsyncMock(
+        return_value={
+            "deployment_id": 8,
+            "package_id": 7,
+            "version_id": 17,
+            "status": "running",
+            "run_id": "spec-deployment-8",
+            "runtime_override": {
+                "maxCompletedTrades": 1,
+                "_screenerSource": {"source": "manual-result-selection"},
+            },
+        }
+    )
+    service = StrategySpecService(repository=repository)
+    service.stop_deployment = AsyncMock()
+
+    stopped = await service._stop_deployment_if_completed_trade_limit_reached(  # noqa: SLF001
+        await repository.get_deployment(8)
+    )
+
+    assert stopped is True
+    service.stop_deployment.assert_awaited_once_with(8)
+    assert repository.events[-1]["event_name"] == (
+        "strategy_spec.deployment.completed_trade_limit_reached"
+    )
+
+
+@pytest.mark.asyncio
+async def test_runtime_task_can_stop_itself_without_awaiting_itself() -> None:
+    service = StrategySpecService(repository=_FakeRepository())
+    current_task = asyncio.current_task()
+    assert current_task is not None
+    service._deployment_tasks[8] = current_task  # noqa: SLF001
+
+    await service._cancel_runtime_task(8)  # noqa: SLF001
+
+    assert 8 not in service._deployment_tasks  # noqa: SLF001
+
+
+@pytest.mark.asyncio
+async def test_reconciled_exit_closes_one_trade_and_stops_at_limit() -> None:
+    repository = _FakeRepository()
+    repository.completed_trade_count = 1
+    repository.get_deployment = AsyncMock(
+        return_value={
+            "deployment_id": 8,
+            "package_id": 7,
+            "version_id": 17,
+            "status": "running",
+            "runtime_override": {
+                "maxCompletedTrades": 1,
+                "_screenerSource": {"source": "manual-result-selection"},
+            },
+        }
+    )
+    service = StrategySpecService(repository=repository)
+    service.stop_deployment = AsyncMock()
+
+    await service._reconcile_position_group_order_fill(  # noqa: SLF001
+        {
+            "position_group_id": 5,
+            "deployment_id": 8,
+            "status": "open",
+            "net_quantity": 1000,
+            "entry_order_id": 101,
+            "metadata": {},
+        },
+        {
+            "orderId": 102,
+            "filledQuantity": 1000,
+            "intentType": "EXIT",
+            "positionEffect": "CLOSE",
+            "status": "filled",
+        },
+    )
+
+    assert repository.position_snapshots[-1]["status"] == "closed"
+    assert repository.position_snapshots[-1]["exit_order_id"] == 102
+    assert repository.position_snapshots[-1]["close_group"] is True
+    service.stop_deployment.assert_awaited_once_with(8)
+
+
+@pytest.mark.asyncio
+async def test_new_entry_cycle_gets_a_new_position_group_after_close() -> None:
+    repository = _FakeRepository()
+    repository.get_active_position_group_for_deployment_symbol = AsyncMock(return_value=None)
+    repository.get_position_group_by_key = AsyncMock(
+        return_value={"position_group_id": 5, "status": "closed"}
+    )
+    repository.create_position_group = AsyncMock(
+        return_value={"position_group_id": 6, "status": "pending"}
+    )
+    service = StrategySpecService(repository=repository)
+
+    group = await service._ensure_position_group(  # noqa: SLF001
+        {
+            "deployment_id": 8,
+            "package_id": 7,
+            "version_id": 17,
+            "runtime_override": {
+                "_screenerSource": {"source": "manual-result-selection"}
+            },
+        },
+        symbol="TNON",
+        signal_node_id="signal-node",
+    )
+
+    assert group["position_group_id"] == 6
+    create_kwargs = repository.create_position_group.await_args.kwargs
+    assert create_kwargs["group_key"].startswith("spec:8:TNON:trade:")
+    assert create_kwargs["deployment_id"] == 8
+
+
+@pytest.mark.asyncio
+async def test_spec_runtime_keeps_existing_position_group_behavior() -> None:
+    repository = _FakeRepository()
+    closed_group = {"position_group_id": 5, "status": "closed"}
+    repository.get_active_position_group_for_deployment_symbol = AsyncMock()
+    repository.get_position_group_by_key = AsyncMock(return_value=closed_group)
+    repository.create_position_group = AsyncMock()
+    service = StrategySpecService(repository=repository)
+
+    group = await service._ensure_position_group(  # noqa: SLF001
+        {
+            "deployment_id": 8,
+            "package_id": 7,
+            "version_id": 17,
+            "runtime_override": {},
+        },
+        symbol="TNON",
+        signal_node_id="signal-node",
+    )
+
+    assert group == closed_group
+    repository.get_active_position_group_for_deployment_symbol.assert_not_awaited()
+    repository.create_position_group.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -2308,7 +2543,7 @@ async def test_runtime_order_records_simulation_spec_result_in_order_notes() -> 
 
 
 @pytest.mark.asyncio
-async def test_runtime_order_is_skipped_when_workflow_risk_effective_quantity_is_zero() -> None:
+async def test_runtime_order_uses_user_quantity_when_signal_effective_quantity_is_zero() -> None:
     repository = _FakeRepository()
     risk_client = _FakeRiskClient(True)
     orders_client = _FakeOrdersClient()
@@ -2355,7 +2590,10 @@ async def test_runtime_order_is_skipped_when_workflow_risk_effective_quantity_is
             "version_id": 17,
             "package_key": "pkg-key",
             "package_name": "TrendTracker 2.1 Pro",
-            "runtime_override": {"quantity": 1},
+            "runtime_override": {
+                "quantity": 1,
+                "_screenerSource": {"source": "manual-result-selection"},
+            },
             "symbol_override": "MNQ",
         }
 
@@ -2363,14 +2601,13 @@ async def test_runtime_order_is_skipped_when_workflow_risk_effective_quantity_is
     finally:
         StrategyStudioWorkflowEngine.run = original_run  # type: ignore[method-assign]
 
-    assert risk_client.requests == []
-    assert orders_client.intents == []
-    risk_event = next(event for event in repository.events if event["event_name"] == "risk.checked")
-    assert risk_event["payload"]["riskDecision"] == "SKIP"
-    assert risk_event["payload"]["timestamp"] == "2026-06-11T11:00:19Z"
-    assert risk_event["payload"]["quantity"] == 0.0
-    skipped_event = next(event for event in repository.events if event["event_name"] == "order.submit_skipped")
-    assert skipped_event["payload"]["reason"] == "effective quantity is zero"
+    assert len(risk_client.requests) == 1
+    assert risk_client.requests[0].quantity == 1.0
+    assert len(orders_client.intents) == 1
+    assert orders_client.intents[0]["quantity"] == 1.0
+    assert not [
+        event for event in repository.events if event["event_name"] == "order.submit_skipped"
+    ]
 
 
 @pytest.mark.asyncio
