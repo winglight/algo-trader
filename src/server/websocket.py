@@ -300,6 +300,30 @@ class WebSocketHub:
 
         await self._broadcast_now(event_type, payload, include_metadata=include_metadata)
 
+    async def broadcast_to_user(
+        self,
+        event_type: str,
+        payload: Any,
+        *,
+        username: str,
+    ) -> None:
+        """Broadcast an event only to subscribed clients owned by ``username``."""
+
+        async with self._lock:
+            recipients = [
+                (client_id, self._clients.get(client_id))
+                for client_id in self._subscriptions.get(event_type, set())
+                if str(self._metadata.get(client_id, {}).get("username") or "")
+                == username
+            ]
+        message = {
+            "type": "event",
+            "event": event_type,
+            "payload": payload,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+        await self._dispatch(recipients, message)
+
     def _should_throttle_frontend_broadcast(self, event_type: str) -> bool:
         return event_type in _FRONTEND_BROADCAST_MIN_INTERVAL_SECONDS
 

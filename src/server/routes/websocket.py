@@ -6,7 +6,7 @@ import copy
 import inspect
 import uuid
 import os
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 import logging
 from typing import Any
@@ -27,6 +27,7 @@ from src.server.market_data import (
     MarketDataServiceResponseError,
 )
 from src.server.routes.license import LICENSE_RECOVERY_TOPIC, publish_license_snapshot
+from src.server.routes.auth import build_current_user_payload
 from src.server.license import screeners_admin_preview_allowed
 from src.server.routes.screeners import screeners_client_for_app
 from src.server.routes.strategy_spec import _resolve_service_url
@@ -577,6 +578,21 @@ async def websocket_events(websocket: WebSocket) -> None:
             await _send_json_safe(websocket, response)
             if action == "subscribe" and response.get("type") == "ack":
                 topics = response.get("topics") or []
+                if "auth.current" in topics:
+                    payload = build_current_user_payload(
+                        username=str(metadata.get("username") or ""),
+                        roles=metadata.get("roles") or [],
+                        expires_at=str(metadata.get("expires_at") or ""),
+                    )
+                    await hub.send_direct(
+                        client_id,
+                        {
+                            "type": "event",
+                            "event": "auth.current",
+                            "payload": payload,
+                            "timestamp": datetime.now(timezone.utc).isoformat(),
+                        },
+                    )
                 if "license.snapshot" in topics:
                     request_state = type("RequestState", (), {"request_id": None})()
                     request = type(
@@ -584,7 +600,7 @@ async def websocket_events(websocket: WebSocket) -> None:
                         (),
                         {"app": app, "state": request_state},
                     )()
-                    payload = await publish_license_snapshot(request)
+                    payload = await publish_license_snapshot(request, broadcast=False)
                     await hub.send_direct(
                         client_id,
                         {
@@ -795,7 +811,12 @@ def _authenticate_websocket(websocket: WebSocket) -> dict[str, Any] | None:
     if auth_optional and (not token or token in public_tokens):
         username = getattr(app.state, "anonymous_username", "guest")
         roles = tuple(getattr(app.state, "anonymous_roles", tuple()))
-        return {"username": username, "roles": list(roles), "anonymous": True}
+        return {
+            "username": username,
+            "roles": list(roles),
+            "expires_at": (datetime.now(timezone.utc) + timedelta(days=3650)).isoformat(),
+            "anonymous": True,
+        }
     if not token or settings is None:
         return None
     try:
@@ -811,7 +832,13 @@ def _authenticate_websocket(websocket: WebSocket) -> dict[str, Any] | None:
         return None
     raw_roles = payload.get("roles")
     roles = [str(role) for role in raw_roles if role] if isinstance(raw_roles, list) else []
-    return {"username": username, "roles": roles, "anonymous": False}
+    expires_at = datetime.fromtimestamp(int(payload["exp"]), tz=timezone.utc).isoformat()
+    return {
+        "username": username,
+        "roles": roles,
+        "expires_at": expires_at,
+        "anonymous": False,
+    }
 
 
 def _get_account_client(app: Any) -> Any | None:

@@ -5,7 +5,9 @@ from types import SimpleNamespace
 import pytest
 from starlette.websockets import WebSocketState
 
+from src.server.routes import websocket as websocket_routes
 from src.server.routes.websocket import websocket_events
+from src.server.websocket import WebSocketHub
 
 
 class _FakeHub:
@@ -136,6 +138,18 @@ class _SubscribeNotificationsWebSocket(_DisconnectedReceiveWebSocket):
         if not self._received:
             self._received = True
             return {"action": "subscribe", "topics": ["notifications"]}
+        raise RuntimeError('WebSocket is not connected. Need to call "accept" first.')
+
+
+class _SubscribeCurrentUserWebSocket(_DisconnectedReceiveWebSocket):
+    def __init__(self, hub: _FakeHub) -> None:
+        super().__init__(hub)
+        self._received = False
+
+    async def receive_json(self):  # noqa: ANN201
+        if not self._received:
+            self._received = True
+            return {"action": "subscribe", "topics": ["auth.current"]}
         raise RuntimeError('WebSocket is not connected. Need to call "accept" first.')
 
 
@@ -307,6 +321,28 @@ async def test_websocket_accepts_public_access_token_when_anonymous_enabled() ->
 
 
 @pytest.mark.asyncio
+async def test_websocket_hub_broadcasts_private_auth_updates_to_same_user_only() -> None:
+    hub = WebSocketHub(allowed_topics={"auth.current"})
+    alice = _DisconnectedReceiveWebSocket(_FakeHub())
+    bob = _DisconnectedReceiveWebSocket(_FakeHub())
+    await hub.register_client("alice-1", alice, user={"username": "alice"})  # type: ignore[arg-type]
+    await hub.register_client("bob-1", bob, user={"username": "bob"})  # type: ignore[arg-type]
+    await hub.subscribe("alice-1", ["auth.current"])
+    await hub.subscribe("bob-1", ["auth.current"])
+
+    await hub.broadcast_to_user(
+        "auth.current",
+        {"username": "alice", "language": "zh"},
+        username="alice",
+    )
+
+    assert len(alice.sent) == 1
+    assert alice.sent[0]["event"] == "auth.current"
+    assert alice.sent[0]["payload"]["language"] == "zh"
+    assert bob.sent == []
+
+
+@pytest.mark.asyncio
 async def test_websocket_notifications_subscribe_pushes_initial_snapshot() -> None:
     hub = _FakeHub()
     websocket = _SubscribeNotificationsWebSocket(hub)
@@ -328,6 +364,37 @@ async def test_websocket_notifications_subscribe_pushes_initial_snapshot() -> No
     assert payload["total"] == 1
     assert payload["unread"] == 1
     assert payload["items"][0]["id"] == "notification-1"
+
+
+@pytest.mark.asyncio
+async def test_websocket_auth_current_subscribe_pushes_current_user_snapshot(
+    monkeypatch,
+) -> None:
+    hub = _FakeHub()
+    websocket = _SubscribeCurrentUserWebSocket(hub)
+    monkeypatch.setattr(
+        websocket_routes,
+        "build_current_user_payload",
+        lambda **values: {
+            "username": values["username"],
+            "roles": list(values["roles"]),
+            "expires_at": values["expires_at"],
+            "language": "zh",
+        },
+    )
+
+    await websocket_events(websocket)  # type: ignore[arg-type]
+
+    assert websocket.sent[1] == {
+        "type": "ack",
+        "action": "subscribe",
+        "topics": ["auth.current"],
+    }
+    assert hub.direct[0][0] == "client-1"
+    event = hub.direct[0][1]
+    assert event["event"] == "auth.current"
+    assert event["payload"]["username"] == "guest"
+    assert event["payload"]["language"] == "zh"
 
 
 @pytest.mark.asyncio
