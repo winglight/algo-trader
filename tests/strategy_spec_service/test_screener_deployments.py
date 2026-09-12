@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from src.strategy_spec_service.schemas import (
+    StrategySpecDeploymentCreateRequest,
     StrategySpecDeploymentSummary,
     StrategySpecScreenerDeploymentRequest,
 )
@@ -59,6 +61,7 @@ class Repository:
         self.active: list[dict[str, object]] = []
         self.active_symbol: list[dict[str, object]] = []
         self.latest: dict[str, object] | None = None
+        self.create_deployment = AsyncMock()
 
     async def get_package(self, _package_id):
         return {"id": 7, "lifecycle_status": self.package_status}
@@ -74,6 +77,9 @@ class Repository:
 
     async def latest_screener_symbol_deployment(self, **_kwargs):
         return self.latest
+
+    async def active_screener_origin_deployments_for_symbol(self, **_kwargs):
+        return self.active_symbol
 
 
 @pytest.mark.asyncio
@@ -172,3 +178,69 @@ async def test_screener_deployment_guards_fail_closed(
             request(), idempotency_key="event-1:CREATE_DEPLOYMENT"
         )
     service.create_deployment.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_manual_trade_rejects_second_active_deployment_for_symbol() -> None:
+    repository = Repository()
+    repository.active_symbol = [{"deployment_id": 41, "symbol_override": "TNON"}]
+    service = StrategySpecService(repository=repository)  # type: ignore[arg-type]
+    service._get_version_bundle_or_raise = AsyncMock(  # type: ignore[method-assign]
+        return_value=SimpleNamespace(
+            manifest=SimpleNamespace(package_type="STRATEGY_DEFINITION_PACKAGE"),
+            release_metadata=SimpleNamespace(spec_hash="spec-hash"),
+        )
+    )
+    service._require_agent_provider_ready = AsyncMock(return_value=None)  # type: ignore[method-assign]
+    service._validate_deployment_workflow = lambda *_args, **_kwargs: {}  # type: ignore[method-assign]
+    service._build_subscription_bindings = lambda *_args, **_kwargs: []  # type: ignore[method-assign]
+    service._build_runtime_state = lambda *_args, **_kwargs: {}  # type: ignore[method-assign]
+    create_request = StrategySpecDeploymentCreateRequest.model_validate(
+        {
+            "packageId": 7,
+            "versionId": 9,
+            "symbolOverride": "TNON",
+            "runtimeOverride": {
+                "quantity": 1000,
+                "maxCompletedTrades": 1,
+                "_screenerSource": {"source": "manual-result-selection"},
+            },
+        }
+    )
+
+    with pytest.raises(ValueError, match="screener_deployment_symbol_already_active"):
+        await service.create_deployment(create_request)
+
+    repository.create_deployment.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_spec_runtime_creation_does_not_apply_screener_symbol_limit() -> None:
+    repository = Repository()
+    repository.active_symbol = [{"deployment_id": 41, "symbol_override": "TNON"}]
+    repository.create_deployment.return_value = deployment().model_dump(by_alias=False)
+    service = StrategySpecService(repository=repository)  # type: ignore[arg-type]
+    service._get_version_bundle_or_raise = AsyncMock(  # type: ignore[method-assign]
+        return_value=SimpleNamespace(
+            manifest=SimpleNamespace(package_type="STRATEGY_DEFINITION_PACKAGE"),
+            release_metadata=SimpleNamespace(spec_hash="spec-hash"),
+        )
+    )
+    service._require_agent_provider_ready = AsyncMock(return_value=None)  # type: ignore[method-assign]
+    service._validate_deployment_workflow = lambda *_args, **_kwargs: {}  # type: ignore[method-assign]
+    service._build_subscription_bindings = lambda *_args, **_kwargs: []  # type: ignore[method-assign]
+    service._build_runtime_state = lambda *_args, **_kwargs: {}  # type: ignore[method-assign]
+    service._save_deployment_runtime_baseline_from_bundle = AsyncMock()  # type: ignore[method-assign]
+    create_request = StrategySpecDeploymentCreateRequest.model_validate(
+        {
+            "packageId": 7,
+            "versionId": 9,
+            "symbolOverride": "TNON",
+            "runtimeOverride": {},
+        }
+    )
+
+    created = await service.create_deployment(create_request)
+
+    assert created.deployment_id == 42
+    repository.create_deployment.assert_awaited_once()

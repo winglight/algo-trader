@@ -512,7 +512,15 @@ async def create_deployment(
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Package not found") from exc
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        detail = str(exc)
+        raise HTTPException(
+            status_code=(
+                status.HTTP_409_CONFLICT
+                if detail == "screener_deployment_symbol_already_active"
+                else status.HTTP_400_BAD_REQUEST
+            ),
+            detail=detail,
+        ) from exc
 
 
 @router.post(

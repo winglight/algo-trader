@@ -1247,6 +1247,31 @@ class StrategySpecRepository(BaseRepository):
                 deployments.append(deployment)
         return deployments
 
+    async def active_screener_origin_deployments_for_symbol(
+        self,
+        *,
+        symbol: str,
+    ) -> list[dict[str, Any]]:
+        rows = await self.fetch_all(
+            """
+            SELECT d.id
+            FROM strategy_deployments d
+            WHERE d.status IN ('draft', 'running')
+              AND UPPER(d.symbol_override) = UPPER(?)
+              AND JSON_UNQUOTE(JSON_EXTRACT(
+                    d.runtime_override_json, '$._screenerSource.source'
+                  )) IN ('screener', 'manual-result-selection')
+            ORDER BY d.created_at DESC, d.id DESC
+            """,
+            (symbol,),
+        )
+        deployments: list[dict[str, Any]] = []
+        for row in rows:
+            deployment = await self.get_deployment(int(row["id"]))
+            if deployment is not None:
+                deployments.append(deployment)
+        return deployments
+
     async def latest_screener_symbol_deployment(
         self, *, screener_id: str, symbol: str
     ) -> dict[str, Any] | None:
@@ -2135,6 +2160,41 @@ class StrategySpecRepository(BaseRepository):
         )
         return int((row or {}).get("total") or 0)
 
+    async def count_completed_trades_for_spec(
+        self,
+        *,
+        package_id: int | None = None,
+        version_id: int | None = None,
+        deployment_id: int | None = None,
+    ) -> int:
+        if not await self._table_exists("position_groups"):
+            return 0
+        conditions = [
+            "status = 'closed'",
+            "closed_at IS NOT NULL",
+            "entry_order_id IS NOT NULL",
+            "exit_order_id IS NOT NULL",
+        ]
+        params: list[Any] = []
+        if package_id is not None:
+            conditions.append("package_id = ?")
+            params.append(package_id)
+        if version_id is not None:
+            conditions.append("version_id = ?")
+            params.append(version_id)
+        if deployment_id is not None:
+            conditions.append("deployment_id = ?")
+            params.append(deployment_id)
+        row = await self.fetch_one(
+            f"""
+            SELECT COUNT(*) AS total
+            FROM position_groups
+            WHERE {' AND '.join(conditions)}
+            """,
+            tuple(params),
+        )
+        return int((row or {}).get("total") or 0)
+
     async def count_entry_orders_for_spec(
         self,
         *,
@@ -2352,6 +2412,26 @@ class StrategySpecRepository(BaseRepository):
         )
         return None if row is None else self._hydrate_position_group_row(row)
 
+    async def get_active_position_group_for_deployment_symbol(
+        self,
+        *,
+        deployment_id: int,
+        symbol: str,
+    ) -> dict[str, Any] | None:
+        row = await self.fetch_one(
+            """
+            SELECT *
+            FROM position_groups
+            WHERE deployment_id = ?
+              AND UPPER(underlying_symbol) = UPPER(?)
+              AND status IN ('pending', 'open')
+            ORDER BY updated_at DESC, id DESC
+            LIMIT 1
+            """,
+            (deployment_id, symbol),
+        )
+        return None if row is None else self._hydrate_position_group_row(row)
+
     async def create_position_group(
         self,
         *,
@@ -2439,12 +2519,25 @@ class StrategySpecRepository(BaseRepository):
     def _hydrate_position_group_row(self, row: dict[str, Any]) -> dict[str, Any]:
         return {
             "position_group_id": int(row["id"]),
+            "package_id": int(row["package_id"]),
+            "version_id": int(row["version_id"]),
+            "deployment_id": int(row["deployment_id"]),
             "group_key": row.get("group_key"),
             "symbol": str(row.get("underlying_symbol") or ""),
             "status": str(row.get("status") or "open"),
             "net_quantity": self._coerce_float(row.get("net_quantity")),
             "realized_pnl": self._coerce_float(row.get("realized_pnl")),
             "unrealized_pnl": self._coerce_float(row.get("unrealized_pnl")),
+            "entry_order_id": (
+                int(row["entry_order_id"])
+                if row.get("entry_order_id") is not None
+                else None
+            ),
+            "exit_order_id": (
+                int(row["exit_order_id"])
+                if row.get("exit_order_id") is not None
+                else None
+            ),
             "opened_at": self._stringify_datetime(row.get("opened_at")),
             "closed_at": self._stringify_datetime(row.get("closed_at")),
             "metadata": self._load_json(row.get("metadata_json")) or {},
