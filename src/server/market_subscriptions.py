@@ -33,9 +33,10 @@ _RELEVANT_TOPICS = {
     "market.price.latest",
     "market.ticker",
     "market.bar",
+    "market.indicators",
 }
 
-MARKET_SYMBOL_TOPICS = frozenset(_RELEVANT_TOPICS)
+MARKET_SYMBOL_TOPICS = frozenset((*_RELEVANT_TOPICS, "market.news"))
 
 _TOPIC_FEATURE = {
     "market.dom": "dom",
@@ -43,6 +44,7 @@ _TOPIC_FEATURE = {
     "market.price.latest": "latest_price",
     "market.ticker": "ticker",
     "market.bar": "bars",
+    "market.indicators": "indicators",
 }
 
 _STREAM_STOP_FLAG = {
@@ -790,6 +792,10 @@ class MarketSubscriptionCoordinator:
         requested_ticker = "ticker" in requested_features
         requested_latest_price = "latest_price" in requested_features
         requested_bars = "bars" in requested_features
+        if "market.indicators" in normalized_topics:
+            # Built-in EMA/RSI require bars; DOM CVD requires the order book.
+            requested_bars = True
+            requested_dom = True
 
         owner_id = self._owner_id(client_id)
         update_response: MarketDataSubscriptionResponse | None = None

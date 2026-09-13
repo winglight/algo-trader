@@ -59,7 +59,8 @@ from .config import (
     MarketDataSubscription,
     _coerce_supported_bar_timeframe,
 )
-from .dom_metrics import DOMAnalyticsProcessor
+from .builtin_indicators import BuiltInIndicatorEngine
+from .dom_metrics import DOMAnalyticsProcessor, cme_session_id
 from .pricing import PriceNormalizationContext, PriceNormalizer
 from .storage import DataUnavailableError, HistoricalDataProvider
 from ati_shared_sdk.common.market_data.aggregation import (
@@ -2696,6 +2697,12 @@ class MarketDataService:
         self._passive_configs: dict[str, _PassiveSubscriptionRecord] = {}
         self._passive_marks: dict[str, datetime] = {}
         self._dom_processors: dict[str, DOMAnalyticsProcessor] = {}
+        self._builtin_indicators = BuiltInIndicatorEngine(
+            max_points=max(
+                100,
+                int(getattr(settings, "max_in_memory_bars", 10_000) or 10_000),
+            )
+        )
         self._dom_unsupported: set[str] = set()
         self._price_normalizer = PriceNormalizer(
             rules=self.settings.price_normalization_rules
@@ -5306,8 +5313,17 @@ class MarketDataService:
                 )
 
         if trimmed_bars:
+            indicator_snapshot = self._builtin_indicators.update_bars(
+                handle.config.symbol,
+                timeframe,
+                trimmed_bars,
+            )
             payload = self._serialize_bar_snapshot(handle, trimmed_bars)
             await self._publish(handle.config.bar_channel_name(self.settings), payload)
+            await self._publish(
+                self._indicator_channel(handle.config.symbol),
+                indicator_snapshot,
+            )
             await self._mark_stream_push(handle.config.subscription_id, "bars")
             return False
 
@@ -5959,6 +5975,12 @@ class MarketDataService:
             if is_new_bar:
                 history_tail = list(history)[-12:]
             self._bar_watermarks[handle.config.subscription_id] = timestamp
+            indicator_bars = list(history)
+        indicator_snapshot = self._builtin_indicators.update_bars(
+            handle.config.symbol,
+            timeframe,
+            indicator_bars,
+        )
         simulated_adapter = await self._broker_adapter_is_simulated()
         await self._append_bars_to_redis(handle, [cached_bar], timeframe=timeframe)
         history_cache_manager = getattr(self, "_history_cache_manager", None)
@@ -5981,6 +6003,7 @@ class MarketDataService:
             payload["bars"] = [dict(record) for record in history_tail]
             payload["is_snapshot"] = True
         await self._publish(handle.config.bar_channel_name(self.settings), payload)
+        await self._publish(self._indicator_channel(handle.config.symbol), indicator_snapshot)
         finished_at = monotonic()
         payload_bar = payload.get("bar")
         bar_end = None
@@ -6040,15 +6063,25 @@ class MarketDataService:
 
     async def _handle_dom_snapshot(self, handle: _SubscriptionHandle, snapshot: DOMSnapshot) -> None:
         throttle = handle.config.dom_throttle(self.settings)
-        if not self._should_publish(handle, "dom", throttle):
-            return
         payload = self._serialize_dom_snapshot(handle, snapshot)
         async with self._state_lock:
             self._latest_dom[handle.config.subscription_id] = payload
+        await self._ensure_dom_processor_restored(handle, payload)
         metrics = self._compute_dom_metrics(handle, payload)
+        if not self._should_publish(handle, "dom", throttle):
+            return
         await self._append_dom_snapshot_to_redis(handle, payload)
         if metrics:
             await self._append_dom_metrics_to_redis(handle, metrics)
+            for indicator_snapshot in self._builtin_indicators.update_cvd(
+                handle.config.symbol,
+                metrics.get("timestamp"),
+                metrics.get("cvd"),
+            ):
+                await self._publish(
+                    self._indicator_channel(handle.config.symbol),
+                    indicator_snapshot,
+                )
         await self._publish(handle.config.dom_channel_name(self.settings), payload)
         await self._mark_stream_push(handle.config.subscription_id, "dom")
 
@@ -7754,6 +7787,69 @@ class MarketDataService:
         enriched.setdefault("subscription_id", handle.config.subscription_id)
         enriched.setdefault("sec_type", handle.config.sec_type)
         return enriched
+
+    def _indicator_channel(self, symbol: str) -> str:
+        base = self.settings.channel_name("market.indicators").rstrip("-")
+        return f"{base}-{str(symbol).strip().upper()}"
+
+    def get_builtin_indicator_snapshot(
+        self,
+        symbol: str,
+        timeframe: str,
+    ) -> Mapping[str, Any]:
+        """Return the latest backend-calculated built-in indicator series."""
+
+        return self._builtin_indicators.snapshot(symbol, timeframe)
+
+    async def _ensure_dom_processor_restored(
+        self,
+        handle: _SubscriptionHandle,
+        payload: Mapping[str, Any],
+    ) -> None:
+        subscription_id = handle.config.subscription_id
+        if subscription_id in self._dom_processors:
+            return
+        processor = DOMAnalyticsProcessor()
+        timeframe = handle.config.resolved_bar_timeframe(self.settings)
+        self._builtin_indicators.snapshot(handle.config.symbol, timeframe)
+        client = await self._get_redis_client()
+        if client is not None:
+            try:
+                current_session = cme_session_id(payload.get("timestamp"))
+                cached_items = await client.lrange(
+                    self._redis_dom_metrics_key(handle.config),
+                    0,
+                    -1,
+                )
+                restored: list[Mapping[str, Any]] = []
+                for cached in cached_items:
+                    decoded = deserialize_message(cached)
+                    if (
+                        isinstance(decoded, Mapping)
+                        and current_session is not None
+                        and decoded.get("session_id") == current_session
+                        and decoded.get("cvd") is not None
+                    ):
+                        restored.append(decoded)
+                if restored:
+                    latest = restored[-1]
+                    processor.restore_cvd(
+                        value=float(latest["cvd"]),
+                        session_id=current_session,
+                    )
+                    for item in restored:
+                        self._builtin_indicators.update_cvd(
+                            handle.config.symbol,
+                            item.get("timestamp"),
+                            item.get("cvd"),
+                        )
+            except Exception:
+                LOGGER.debug(
+                    "Failed to restore DOM CVD state for %s",
+                    subscription_id,
+                    exc_info=LOGGER.isEnabledFor(logging.DEBUG),
+                )
+        self._dom_processors[subscription_id] = processor
 
     async def _publish(self, channel: str, payload: Mapping[str, Any]) -> None:
         if self._publisher is None:

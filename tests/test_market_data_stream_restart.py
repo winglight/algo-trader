@@ -282,8 +282,10 @@ async def test_throttled_new_timestamp_bar_update_is_published(monkeypatch) -> N
         "2026-06-22T10:00:00+00:00",
         "2026-06-22T10:05:00+00:00",
     ]
-    publish.assert_awaited_once()
-    published_payload = publish.await_args.args[1]
+    assert publish.await_count == 2
+    published = {call.args[0]: call.args[1] for call in publish.await_args_list}
+    assert service._indicator_channel(config.symbol) in published
+    published_payload = published[config.bar_channel_name(service.settings)]
     assert published_payload["is_snapshot"] is True
     assert [item["timestamp"] for item in published_payload["bars"]] == [
         "2026-06-22T10:00:00+00:00",
