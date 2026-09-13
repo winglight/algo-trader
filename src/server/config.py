@@ -213,6 +213,8 @@ class AppSettings:
             "market.dom",
             "market.depth",
             "market.bar",
+            "market.indicators",
+            "market.news",
         }
         websocket_channels.update(default_market_topics)
         websocket_channels.add(MARKET_DATA_BACKFILL_TOPIC_PREFIX)
@@ -232,6 +234,8 @@ class AppSettings:
         channel_mappings.setdefault("market.dom", "market.dom")
         channel_mappings.setdefault("market.depth", "market.depth")
         channel_mappings.setdefault("market.bar", "market.bar")
+        channel_mappings.setdefault("market.indicators", "market.indicators")
+        channel_mappings.setdefault("market.news", "market.news")
 
         if self.risk_service_url:
             base_url = self.risk_service_url.rstrip("/")

@@ -2883,6 +2883,47 @@ class MarketDataServiceClient:
 
         return self._base_url
 
+    async def get_builtin_indicator_snapshot(
+        self,
+        *,
+        symbol: str,
+        timeframe: str,
+    ) -> dict[str, Any]:
+        return dict(
+            await self._request(
+                "GET",
+                "/market/indicators/snapshot",
+                params={"symbol": symbol, "timeframe": timeframe},
+            )
+        )
+
+    async def get_market_news(self, *, symbol: str, limit: int = 10) -> dict[str, Any]:
+        return dict(
+            await self._request(
+                "GET",
+                "/market/news",
+                params={"symbol": symbol, "limit": limit},
+            )
+        )
+
+    async def get_market_news_detail(self, news_id: str) -> dict[str, Any]:
+        return dict(await self._request("GET", f"/market/news/{news_id}"))
+
+    async def get_financialjuice_settings(self) -> dict[str, Any]:
+        return dict(await self._request("GET", "/market/news/settings"))
+
+    async def update_financialjuice_settings(
+        self,
+        payload: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        return dict(await self._request("PUT", "/market/news/settings", json=payload))
+
+    async def delete_financialjuice_credential(self) -> dict[str, Any]:
+        return dict(await self._request("DELETE", "/market/news/settings/credential"))
+
+    async def test_financialjuice_connection(self) -> dict[str, Any]:
+        return dict(await self._request("POST", "/market/news/settings/test", json={}))
+
     @property
     def has_base_url_resolver(self) -> bool:
         """Whether this client can resolve its endpoint on demand."""
@@ -4744,6 +4785,18 @@ class MarketDataServiceClient:
         cleaned: dict[str, Any] = {}
         for key, value in payload.items():
             if value is None:
+                continue
+            normalized_key = key.replace("_", "").replace("-", "").lower()
+            if normalized_key in {
+                "accesstoken",
+                "apikey",
+                "apitoken",
+                "credential",
+                "password",
+                "secret",
+                "token",
+            }:
+                cleaned[key] = "***"
                 continue
             if isinstance(value, (str, int, float, bool)):
                 cleaned[key] = value

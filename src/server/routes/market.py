@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from typing import Any, Mapping, Sequence
 
@@ -65,6 +65,99 @@ def _handle_response_error(exc: MarketDataServiceResponseError) -> HTTPException
         status_code=exc.status_code,
         detail=exc.detail or "Market data service returned an error",
     )
+
+
+@router.get("/indicators/snapshot", response_model=None)
+async def builtin_indicator_snapshot(
+    request: Request,
+    symbol: str = Query(..., min_length=1),
+    timeframe: str = Query("1m", min_length=1),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    del user
+    try:
+        return await _get_market_client(request).get_builtin_indicator_snapshot(
+            symbol=symbol,
+            timeframe=timeframe,
+        )
+    except MarketDataServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get("/news", response_model=None)
+async def market_news_list(
+    request: Request,
+    symbol: str = Query(..., min_length=1),
+    limit: int = Query(10, ge=1, le=10),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    del user
+    try:
+        return await _get_market_client(request).get_market_news(symbol=symbol, limit=limit)
+    except MarketDataServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get("/news/settings", response_model=None)
+async def financialjuice_settings(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    del user
+    try:
+        return await _get_market_client(request).get_financialjuice_settings()
+    except MarketDataServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.put("/news/settings", response_model=None)
+async def save_financialjuice_settings(
+    request: Request,
+    payload: dict[str, Any] = Body(...),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    del user
+    try:
+        return await _get_market_client(request).update_financialjuice_settings(payload)
+    except MarketDataServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.delete("/news/settings/credential", response_model=None)
+async def remove_financialjuice_credential(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    del user
+    try:
+        return await _get_market_client(request).delete_financialjuice_credential()
+    except MarketDataServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.post("/news/settings/test", response_model=None)
+async def test_financialjuice_settings(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    del user
+    try:
+        return await _get_market_client(request).test_financialjuice_connection()
+    except MarketDataServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get("/news/{news_id:path}", response_model=None)
+async def market_news_detail(
+    request: Request,
+    news_id: str,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    del user
+    try:
+        return await _get_market_client(request).get_market_news_detail(news_id)
+    except MarketDataServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
 
 
 def _build_empty_kline_response(

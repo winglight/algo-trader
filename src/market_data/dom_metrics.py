@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import Any, Mapping, Sequence
 import math
+from zoneinfo import ZoneInfo
 
 
 def _safe_float(value: Any) -> float:
@@ -40,6 +42,29 @@ def _sigmoid(value: float) -> float:
         return 1.0 / (1.0 + z)
     z = math.exp(value)
     return z / (1.0 + z)
+
+
+def cme_session_id(value: Any) -> str | None:
+    """Return the CME equity-index trading date for a UTC timestamp.
+
+    The next trading session begins at 17:00 America/Chicago.  Using the IANA
+    timezone keeps the reset correct across daylight-saving transitions.
+    """
+
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    local = parsed.astimezone(ZoneInfo("America/Chicago"))
+    trading_date = local.date() + (timedelta(days=1) if local.hour >= 17 else timedelta())
+    return trading_date.isoformat()
 
 
 def _compute_ofi(
@@ -89,13 +114,27 @@ class DOMAnalyticsProcessor:
     _last_snapshot: Mapping[str, Any] | None = field(init=False, default=None, repr=False)
     _last_metrics: dict[str, float] = field(init=False, default_factory=dict, repr=False)
     _cvd: float = field(init=False, default=0.0, repr=False)
+    _session_id: str | None = field(init=False, default=None, repr=False)
 
-    def update(self, snapshot: Mapping[str, Any]) -> dict[str, float]:
+    def restore_cvd(self, *, value: float, session_id: str) -> None:
+        """Restore an in-session accumulator from the local Redis cache."""
+
+        self._cvd = float(value)
+        self._session_id = str(session_id)
+
+    def update(self, snapshot: Mapping[str, Any]) -> dict[str, Any]:
         """Return derived metrics for ``snapshot`` and retain rolling state."""
 
         timestamp = snapshot.get("timestamp")
         if not timestamp:
             return {}
+
+        session_id = cme_session_id(timestamp)
+        if session_id is not None and session_id != self._session_id:
+            self._session_id = session_id
+            self._cvd = 0.0
+            self._last_snapshot = None
+            self._last_metrics = {}
 
         bids = snapshot.get("bids") or []
         asks = snapshot.get("asks") or []
@@ -117,7 +156,7 @@ class DOMAnalyticsProcessor:
         prev_bid_price, prev_bid_size = _best_level(prev.get("bids") or [])
         prev_ask_price, prev_ask_size = _best_level(prev.get("asks") or [])
 
-        ofi = _compute_ofi(
+        ofi = 0.0 if not prev else _compute_ofi(
             prev_bid_price,
             prev_bid_size,
             prev_ask_price,
@@ -174,6 +213,7 @@ class DOMAnalyticsProcessor:
             "obi": obi,
             "ofi": ofi,
             "cvd": self._cvd,
+            "session_id": self._session_id,
             "imbalance_ratio": imbalance_ratio,
             "stacking_intensity_buy": stacking_buy,
             "stacking_intensity_sell": stacking_sell,
@@ -196,4 +236,4 @@ class DOMAnalyticsProcessor:
         return metrics
 
 
-__all__ = ["DOMAnalyticsProcessor"]
+__all__ = ["DOMAnalyticsProcessor", "cme_session_id"]
