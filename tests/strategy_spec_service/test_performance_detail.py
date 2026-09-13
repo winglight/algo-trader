@@ -92,6 +92,56 @@ class _PaginatedPerformanceRepository(_PerformanceRepository):
         return len(self._orders)
 
 
+class _PerformanceSummaryRepository:
+    async def list_packages(self):
+        return [{"id": 3, "package_key": "alpha", "name": "Alpha Strategy"}]
+
+    async def list_deployments(self):
+        return [{
+            "deployment_id": 7,
+            "package_id": 3,
+            "version_id": 11,
+            "package_key": "alpha",
+            "package_name": "Alpha Strategy",
+            "version_label": "v1",
+            "status": "running",
+        }]
+
+    async def list_versions_for_package(self, _package_id: int):
+        return [{"id": 11}]
+
+    async def get_package(self, _package_id: int):
+        return {"id": 3, "package_key": "alpha", "name": "Alpha Strategy"}
+
+    async def summarize_orders_for_spec(self, **_kwargs):
+        return {
+            "realized_pnl": 42.5,
+            "unrealized_pnl": -2.5,
+            "trade_count": 4,
+        }
+
+    async def list_position_groups(self, **_kwargs):
+        raise AssertionError("summary must not load position-group details")
+
+
+@pytest.mark.asyncio
+async def test_performance_summary_uses_summary_only_queries() -> None:
+    service = StrategySpecService(repository=_PerformanceSummaryRepository())  # type: ignore[arg-type]
+
+    async def unexpected_projection(*_args, **_kwargs):
+        raise AssertionError("summary GET must not mutate runtime projections")
+
+    service._ensure_runtime_projection = unexpected_projection  # type: ignore[method-assign]
+    summary = await service.get_performance_summary()
+
+    assert summary.package_count == 1
+    assert summary.version_count == 1
+    assert summary.active_deployment_count == 1
+    assert summary.total_realized_pnl == 42.5
+    assert summary.total_unrealized_pnl == -2.5
+    assert summary.total_trade_count == 4
+
+
 @pytest.mark.asyncio
 async def test_get_deployment_performance_omits_infinite_profit_factor() -> None:
     service = StrategySpecService(repository=_PerformanceRepository())

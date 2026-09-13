@@ -228,7 +228,7 @@ class LocalLlmService:
                 "ok": False,
                 "model": config.model,
                 "durationMs": round((time.perf_counter() - started) * 1000, 2),
-                "error": str(exc) or type(exc).__name__,
+                "error": _provider_test_error(exc, config),
             }
 
     async def run_agent_decision(
@@ -361,6 +361,27 @@ def _chat_url(base_url: str, provider_type: str) -> str:
     else:
         resolved = path if path and path != "/" else "/chat"
     return urlunsplit((parsed.scheme, parsed.netloc, resolved, parsed.query, parsed.fragment))
+
+
+def _provider_test_error(exc: Exception, config: LocalLlmProviderConfig) -> str:
+    if isinstance(exc, httpx.TimeoutException):
+        return (
+            f"The AI provider did not respond within {config.timeout_seconds} seconds. "
+            "Check the provider service and network connection, then try again."
+        )
+    if isinstance(exc, httpx.ConnectError):
+        return (
+            "Could not connect to the AI provider. Check that the provider service is "
+            "running and reachable from the trading system, then try again."
+        )
+    if isinstance(exc, httpx.HTTPStatusError):
+        return (
+            f"The AI provider returned HTTP {exc.response.status_code}. "
+            "Check the provider URL, credentials, and service logs, then try again."
+        )
+    if isinstance(exc, (json.JSONDecodeError, httpx.DecodingError)):
+        return "The AI provider returned an invalid response. Check that the URL points to a compatible API."
+    return str(exc) or "The AI provider test failed. Check the provider settings and try again."
 
 
 def _chat_payload(

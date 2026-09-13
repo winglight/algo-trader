@@ -14386,39 +14386,47 @@ class StrategySpecService:
             else []
         )
         version_count = sum(len(items) for items in version_rows)
-        normalized_deployments = (
+        supports_order_summary = hasattr(self.repository, "summarize_orders_for_spec")
+        summaries = (
             await asyncio.gather(
             *[
-                self._ensure_runtime_projection(item, project_events=False)
-                if str(item["status"]) == "running"
-                else asyncio.sleep(0, result=item)
-                for item in deployments
-            ]
-            )
-            if deployments
-            else []
-        )
-        details = (
-            await asyncio.gather(
-            *[
-                self._build_performance_detail(
-                    scope="deployment",
-                    deployment=deployment,
-                    package=None,
+                self.repository.summarize_orders_for_spec(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=int(deployment["deployment_id"]),
+                    start_time=None,
+                    end_time=None,
                 )
-                for deployment in normalized_deployments
+                for deployment in deployments
             ]
             )
-            if normalized_deployments
+            if deployments and supports_order_summary
             else []
         )
-        total_realized_pnl = 0.0
-        total_unrealized_pnl = 0.0
-        total_trade_count = 0
-        for detail in details:
-            total_realized_pnl += detail.realized_pnl
-            total_unrealized_pnl += detail.unrealized_pnl
-            total_trade_count += detail.trade_count
+        if supports_order_summary:
+            total_realized_pnl = sum(float((item or {}).get("realized_pnl") or 0.0) for item in summaries)
+            total_unrealized_pnl = sum(float((item or {}).get("unrealized_pnl") or 0.0) for item in summaries)
+            total_trade_count = sum(int((item or {}).get("trade_count") or 0) for item in summaries)
+        else:
+            details = (
+                await asyncio.gather(
+                    *[
+                        self._build_performance_detail(
+                            scope="deployment",
+                            deployment=deployment,
+                            package=None,
+                            include_recent_orders=False,
+                            include_position_groups=False,
+                        )
+                        for deployment in deployments
+                    ]
+                )
+                if deployments
+                else []
+            )
+            total_realized_pnl = sum(detail.realized_pnl for detail in details)
+            total_unrealized_pnl = sum(detail.unrealized_pnl for detail in details)
+            total_trade_count = sum(detail.trade_count for detail in details)
         active_count = sum(1 for item in deployments if str(item["status"]) == "running")
         return StrategySpecPerformanceSummaryResponse(
             packageCount=len(packages),

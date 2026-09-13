@@ -44,6 +44,24 @@ def test_strategy_spec_proxy_normalizes_plural_spec_paths(path: str, expected: s
     assert strategy_spec_routes._strategy_spec_upstream_path(path) == expected
 
 
+def test_strategy_spec_provider_test_timeout_honors_provider_timeout() -> None:
+    request = SimpleNamespace(
+        method="POST",
+        app=SimpleNamespace(
+            state=SimpleNamespace(strategy_spec_long_request_timeout=60.0)
+        ),
+    )
+
+    timeout = strategy_spec_routes._request_timeout(
+        request,
+        "/spec/llm/provider/test",
+        10.0,
+        b'{"timeoutSeconds":120}',
+    )
+
+    assert timeout == 125.0
+
+
 def _request_with_license_manager(manager: LocalLicenseManager, method: str = "GET") -> Request:
     app = SimpleNamespace(state=SimpleNamespace(license_manager=manager))
     scope = {
