@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import time as time_module
 from types import SimpleNamespace
@@ -117,13 +118,33 @@ def _strategy_spec_upstream_path(path: str) -> str:
     return f"/spec/{normalized}" if normalized else "/spec/packages"
 
 
-def _request_timeout(request: Request, upstream_path: str, default_timeout: float) -> float:
+def _request_timeout(
+    request: Request,
+    upstream_path: str,
+    default_timeout: float,
+    payload: bytes = b"",
+) -> float:
     if request.method.upper() not in {"POST", "PUT", "PATCH"}:
-        return default_timeout
-    if upstream_path not in _LONG_REQUEST_PATHS:
         return default_timeout
     settings = getattr(request.app.state, "settings", None)
     long_timeout = getattr(settings, "strategy_spec_long_request_timeout", 60.0)
+    if upstream_path == "/spec/llm/provider/test":
+        requested_timeout = 120
+        if payload:
+            try:
+                parsed = json.loads(payload)
+            except (TypeError, ValueError):
+                parsed = None
+            if isinstance(parsed, Mapping):
+                try:
+                    requested_timeout = max(
+                        1, min(int(parsed.get("timeoutSeconds") or 120), 300)
+                    )
+                except (TypeError, ValueError):
+                    requested_timeout = 120
+        return max(default_timeout, float(long_timeout), float(requested_timeout + 5))
+    if upstream_path not in _LONG_REQUEST_PATHS:
+        return default_timeout
     return max(default_timeout, float(long_timeout))
 
 
@@ -170,8 +191,8 @@ async def _proxy_request(
         )
 
     upstream_path = _strategy_spec_upstream_path(path)
-    timeout = _request_timeout(request, upstream_path, timeout)
     payload = await request.body()
+    timeout = _request_timeout(request, upstream_path, timeout, payload)
     headers = _filter_headers(request.headers)
     headers.update(cloud_context_headers_from_request(request))
     cache_key = (upstream_path, str(request.query_params))

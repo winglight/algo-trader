@@ -3,6 +3,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 
 from src.strategy_spec_service.local_llm import (
@@ -60,6 +61,21 @@ async def test_provider_projection_never_returns_secret() -> None:
     assert provider["apiKeyConfigured"] is True
     assert "apiKey" not in provider
     assert "secret-value" not in str(provider)
+
+
+@pytest.mark.asyncio
+async def test_provider_test_returns_friendly_connection_failure(monkeypatch) -> None:
+    service = LocalLlmService(_MemoryStore())  # type: ignore[arg-type]
+
+    async def chat(*_: Any, **__: Any) -> tuple[str, str]:
+        raise httpx.ConnectError("All connection attempts failed")
+
+    monkeypatch.setattr(service, "_chat", chat)
+    result = await service.test_provider()
+
+    assert result["ok"] is False
+    assert "Could not connect to the AI provider" in result["error"]
+    assert "All connection attempts failed" not in result["error"]
 
 
 @pytest.mark.asyncio
