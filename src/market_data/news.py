@@ -20,6 +20,8 @@ import httpx
 
 LOGGER = logging.getLogger(__name__)
 FINANCIALJUICE_RSS_URL = "https://www.financialjuice.com/feed.ashx?xy=rss"
+FINANCIALJUICE_RSS_MIN_POLL_SECONDS = 300
+FINANCIALJUICE_USER_AGENT = "Mozilla/5.0 (compatible; ATI-MarketData/1.0; +https://github.com/broyustudio/algo-trader-intelligence)"
 _FUTURE_CONTRACT_SUFFIX = re.compile(r"[FGHJKMNQUVXZ]\d{1,2}$", re.I)
 _CASHTAG = re.compile(r"\$([A-Z][A-Z0-9.]{0,9})\b", re.I)
 _ALIASES: dict[str, tuple[str, ...]] = {
@@ -326,6 +328,8 @@ class MarketNewsService:
         self.last_success_at: datetime | None = None
         self.last_error: str | None = None
         self.active_provider: str | None = None
+        self._consecutive_failures = 0
+        self._retry_after_seconds: float | None = None
 
     def public_settings(self) -> dict[str, Any]:
         settings = self.settings_store.load()
@@ -386,7 +390,10 @@ class MarketNewsService:
             settings.mode == "auto" and bool(settings.api_url and settings.api_token)
         )
         url = settings.api_url if use_api else FINANCIALJUICE_RSS_URL
-        headers = {"Accept": "application/json" if use_api else "application/rss+xml"}
+        headers = {
+            "Accept": "application/json" if use_api else "application/rss+xml",
+            "User-Agent": FINANCIALJUICE_USER_AGENT,
+        }
         if use_api:
             if not settings.api_url or not settings.api_token:
                 raise ValueError("FinancialJuice API URL and credential are required")
@@ -410,10 +417,21 @@ class MarketNewsService:
                 self.last_success_at = datetime.now(UTC)
                 self.last_error = None
                 self.active_provider = provider
+                self._consecutive_failures = 0
+                self._retry_after_seconds = None
                 await self._publish_watched()
                 return len(items)
             except Exception as exc:
                 self.last_error = str(exc)
+                self._consecutive_failures += 1
+                self._retry_after_seconds = None
+                if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
+                    retry_after = exc.response.headers.get("Retry-After")
+                    if retry_after:
+                        try:
+                            self._retry_after_seconds = max(1.0, float(retry_after))
+                        except ValueError:
+                            self._retry_after_seconds = None
                 LOGGER.warning("FinancialJuice refresh failed: %s", exc)
                 raise
 
@@ -451,6 +469,18 @@ class MarketNewsService:
                 payload,
             )
 
+    def _next_poll_seconds(self, settings: FinancialJuiceSettings) -> float:
+        uses_public_rss = settings.mode == "rss" or (
+            settings.mode == "auto" and not (settings.api_url and settings.api_token)
+        )
+        poll_seconds = max(15, settings.poll_interval_seconds)
+        if uses_public_rss:
+            poll_seconds = max(poll_seconds, FINANCIALJUICE_RSS_MIN_POLL_SECONDS)
+        if self._consecutive_failures:
+            backoff = min(3600, 60 * (2 ** min(self._consecutive_failures - 1, 6)))
+            poll_seconds = max(poll_seconds, self._retry_after_seconds or backoff)
+        return float(poll_seconds)
+
     async def _run(self) -> None:
         while True:
             settings = self.settings_store.load()
@@ -459,10 +489,11 @@ class MarketNewsService:
                     await self.refresh()
                 except Exception:
                     pass
+            poll_seconds = self._next_poll_seconds(settings)
             try:
                 await asyncio.wait_for(
                     self._wake.wait(),
-                    timeout=max(15, settings.poll_interval_seconds),
+                    timeout=poll_seconds,
                 )
                 self._wake.clear()
             except asyncio.TimeoutError:

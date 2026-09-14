@@ -1,7 +1,11 @@
 from pathlib import Path
 
 from src.market_data.news import (
+    FINANCIALJUICE_RSS_MIN_POLL_SECONDS,
+    FINANCIALJUICE_USER_AGENT,
+    FinancialJuiceSettings,
     FinancialJuiceSettingsStore,
+    MarketNewsService,
     MarketNewsRepository,
     MarketNewsItem,
     _matches_symbol,
@@ -44,3 +48,21 @@ def test_settings_store_encrypts_the_api_token(tmp_path: Path) -> None:
     store.save(settings)
     assert store.load().api_token == "secret-token"
     assert b"secret-token" not in (tmp_path / "financialjuice.settings.enc").read_bytes()
+
+
+def test_public_rss_polling_is_throttled_and_backed_off(tmp_path: Path) -> None:
+    service = MarketNewsService(tmp_path)
+    settings = FinancialJuiceSettings(mode="rss", poll_interval_seconds=30)
+    assert service._next_poll_seconds(settings) == FINANCIALJUICE_RSS_MIN_POLL_SECONDS
+
+    service._consecutive_failures = 5
+    assert service._next_poll_seconds(settings) == 960
+
+    service._retry_after_seconds = 1_800
+    assert service._next_poll_seconds(settings) == 1_800
+    service.repository.close()
+
+
+def test_financialjuice_uses_an_identifiable_user_agent() -> None:
+    assert FINANCIALJUICE_USER_AGENT.startswith("Mozilla/5.0")
+    assert "ATI-MarketData" in FINANCIALJUICE_USER_AGENT

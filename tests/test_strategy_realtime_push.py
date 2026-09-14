@@ -5,8 +5,69 @@ from types import SimpleNamespace
 from src.risk.strategy_manager import StrategyRiskConfig, StrategyRiskManager
 from src.strategy.orders_client import OrdersEventBridge
 from src.strategy.repository import StrategyRiskSettingsRecord
+from src.strategy.base import StrategyError
+from src.strategy.registry import StrategyConfigModel
 from src.strategy.resources import StrategyServiceResources, _record_to_risk_config
 import src.risk.strategy_manager as strategy_manager_module
+
+
+def test_invalid_persisted_strategy_does_not_block_other_strategies(monkeypatch) -> None:
+    invalid = StrategyConfigModel(
+        id=1,
+        strategy_type="five_minute_momentum",
+        title="invalid",
+        parameters={"ema_touch_lookback": 12},
+    )
+    valid = StrategyConfigModel(
+        id=2,
+        strategy_type="five_minute_momentum",
+        title="valid",
+    )
+
+    class _Record:
+        def __init__(self, config):
+            self.config = config
+
+        def to_config(self):
+            return self.config
+
+    class _Repository:
+        async def list(self):
+            return [_Record(invalid), _Record(valid)]
+
+    class _Registry:
+        def create_instance(self, config):
+            if config.id == 1:
+                raise StrategyError("Parameter 'ema_touch_lookback' must be <= 6")
+            return SimpleNamespace(name=config.title)
+
+    class _Manager:
+        def __init__(self):
+            self.registered = []
+            self.strategies = {}
+
+        def register(self, strategy, *, auto_start):
+            self.registered.append((strategy.name, auto_start))
+            self.strategies[strategy.name] = strategy
+
+        def get(self, name):
+            return self.strategies[name]
+
+    async def _no_refresh(self):
+        return None
+
+    monkeypatch.setattr(StrategyServiceResources, "refresh_risk_settings", _no_refresh)
+    manager = _Manager()
+    resources = StrategyServiceResources(
+        manager=manager,  # type: ignore[arg-type]
+        registry=_Registry(),  # type: ignore[arg-type]
+        repository=_Repository(),  # type: ignore[arg-type]
+    )
+
+    loaded = asyncio.run(resources.load_persisted_strategies())
+
+    assert loaded == ["valid"]
+    assert manager.registered == [("valid", False)]
 
 
 def test_loss_threshold_unset_warning_logged_once_per_position_cycle(monkeypatch) -> None:

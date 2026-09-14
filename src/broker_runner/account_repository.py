@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from uuid import uuid4
 from datetime import date, datetime, timezone
@@ -9,6 +10,7 @@ from decimal import Decimal
 from typing import Any, Mapping, Sequence
 
 from ati_shared_sdk.database import BaseRepository
+from sqlalchemy.exc import OperationalError
 
 from .account_models import (
     AdapterType,
@@ -61,6 +63,25 @@ def _decimal(value: Any) -> Decimal | None:
 
 
 class BrokerAccountRepository(BaseRepository):
+    _TRANSIENT_MYSQL_ERROR_CODES = {
+        1047,  # server is shutting down
+        1158,
+        1159,
+        1160,
+        1161,  # network read/write failures
+        1205,  # lock wait timeout
+        1213,  # deadlock
+        2006,  # server has gone away
+        2013,  # lost connection during query
+    }
+
+    def __init__(self, session_factory: Any, retry_policy: Any | None = None) -> None:
+        super().__init__(session_factory, retry_policy)
+        # IB account callbacks may overlap after a reconnect or explicit refresh.
+        # Keep the three-table snapshot transaction single-writer within this
+        # runner so those callbacks cannot deadlock each other.
+        self._fund_snapshot_lock = asyncio.Lock()
+
     async def mark_uninstalled_adapter_types_unavailable(
         self, installed_adapter_types: Sequence[str]
     ) -> None:
@@ -570,6 +591,23 @@ class BrokerAccountRepository(BaseRepository):
     async def record_fund_snapshot(self, account_id: str, snapshot: FundSnapshot) -> bool:
         """Persist a unique raw snapshot, latest state, and daily aggregate atomically."""
 
+        async with self._fund_snapshot_lock:
+            delays = self._retry_policy.delays()
+            for attempt in range(len(delays) + 1):
+                try:
+                    return await self._record_fund_snapshot_once(account_id, snapshot)
+                except OperationalError as exc:
+                    error_code = self._mysql_error_code(exc)
+                    if error_code not in self._TRANSIENT_MYSQL_ERROR_CODES or attempt >= len(delays):
+                        raise
+                    await asyncio.sleep(delays[attempt])
+        raise AssertionError("fund snapshot retry loop exited unexpectedly")
+
+    async def _record_fund_snapshot_once(
+        self, account_id: str, snapshot: FundSnapshot
+    ) -> bool:
+        """Run one atomic persistence attempt; the caller owns retry policy."""
+
         async with self.session_factory() as session:
             result = await session.execute(
                 """
@@ -664,6 +702,17 @@ class BrokerAccountRepository(BaseRepository):
             )
             await session.commit()
             return True
+
+    @staticmethod
+    def _mysql_error_code(exc: OperationalError) -> int | None:
+        original = getattr(exc, "orig", None)
+        args = getattr(original, "args", ())
+        if not args:
+            return None
+        try:
+            return int(args[0])
+        except (TypeError, ValueError):
+            return None
 
     @staticmethod
     def _adapter_type(row: Mapping[str, Any]) -> AdapterType:
