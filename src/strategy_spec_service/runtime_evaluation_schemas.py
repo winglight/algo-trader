@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class StrategySpecRuntimeDriftThresholds(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     trade_count_deviation_warning: float = Field(default=0.4, alias="tradeCountDeviationWarning")
     win_rate_deviation_warning: float = Field(default=0.15, alias="winRateDeviationWarning")
@@ -18,14 +18,14 @@ class StrategySpecRuntimeDriftThresholds(BaseModel):
 
 
 class StrategySpecRuntimeBaselineSettings(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     require_backtest_baseline: bool = Field(default=True, alias="requireBacktestBaseline")
     allow_manual_baseline: bool = Field(default=True, alias="allowManualBaseline")
 
 
 class StrategySpecRuntimeEvaluationSettings(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     enabled: bool = True
     daily_report_time: str = Field(default="01:00", alias="dailyReportTime")
@@ -65,8 +65,28 @@ class StrategySpecRuntimeEvaluationSettings(BaseModel):
         return text
 
 
-class StrategySpecRuntimeEvaluationSettingsResponse(BaseModel):
+class StrategySpecRuntimeDriftThresholdsUpdateRequest(StrategySpecRuntimeDriftThresholds):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+
+class StrategySpecRuntimeBaselineSettingsUpdateRequest(StrategySpecRuntimeBaselineSettings):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+
+class StrategySpecRuntimeEvaluationSettingsUpdateRequest(StrategySpecRuntimeEvaluationSettings):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    drift_thresholds: StrategySpecRuntimeDriftThresholdsUpdateRequest = Field(
+        default_factory=StrategySpecRuntimeDriftThresholdsUpdateRequest,
+        alias="driftThresholds",
+    )
+    baseline: StrategySpecRuntimeBaselineSettingsUpdateRequest = Field(
+        default_factory=StrategySpecRuntimeBaselineSettingsUpdateRequest
+    )
+
+
+class StrategySpecRuntimeEvaluationSettingsResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     settings: StrategySpecRuntimeEvaluationSettings
     updated_at: str | None = Field(default=None, alias="updatedAt")
@@ -84,7 +104,7 @@ class StrategySpecRuntimeBaselineRequest(BaseModel):
 
 
 class StrategySpecRuntimeBaselineResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     baseline_id: str = Field(alias="baselineId")
     deployment_id: int | None = Field(default=None, alias="deploymentId")
@@ -113,7 +133,7 @@ class StrategySpecRuntimeReportGenerateRequest(BaseModel):
 
 
 class StrategySpecRuntimeReportSummary(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     report_id: str = Field(alias="reportId")
     deployment_id: int | None = Field(default=None, alias="deploymentId")
@@ -175,7 +195,7 @@ class StrategySpecRuntimeLlmEvaluationPayload(BaseModel):
 
 
 class StrategySpecRuntimeReportListResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     items: list[StrategySpecRuntimeReportSummary]
     total: int
@@ -204,7 +224,7 @@ class StrategySpecRuntimePeriodReportGenerateRequest(BaseModel):
 
 
 class StrategySpecRuntimePeriodReportPreviewResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     period_type: str = Field(alias="periodType")
     period: dict[str, Any]
@@ -215,7 +235,7 @@ class StrategySpecRuntimePeriodReportPreviewResponse(BaseModel):
 
 
 class StrategySpecRuntimePeriodReportSummary(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     report_id: str | None = Field(default=None, alias="reportId")
     schema_version: str = Field(default="spec-runtime-report-v1", alias="schemaVersion")
@@ -262,14 +282,14 @@ class StrategySpecRuntimePeriodReportListItem(BaseModel):
 
 
 class StrategySpecRuntimePeriodReportListResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     items: list[StrategySpecRuntimePeriodReportListItem]
     total: int
 
 
 class StrategySpecRuntimeReportCatalogItem(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     id: str
     report_id: str = Field(alias="reportId")
@@ -285,7 +305,7 @@ class StrategySpecRuntimeReportCatalogItem(BaseModel):
 
 
 class StrategySpecRuntimeReportCatalogResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     items: list[StrategySpecRuntimeReportCatalogItem]
     total: int
@@ -295,7 +315,7 @@ class StrategySpecRuntimeReportCatalogResponse(BaseModel):
 
 
 class StrategySpecRuntimeReportTaskRunSummary(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     run_id: str = Field(alias="runId")
     trigger_type: str = Field(alias="triggerType")
@@ -311,14 +331,14 @@ class StrategySpecRuntimeReportTaskRunSummary(BaseModel):
 
 
 class StrategySpecRuntimeReportTaskRunListResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     items: list[StrategySpecRuntimeReportTaskRunSummary]
     total: int
 
 
 class StrategySpecRuntimeDriftResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     deployment_id: int = Field(alias="deploymentId")
     drift_type: str = Field(alias="driftType")
@@ -327,7 +347,7 @@ class StrategySpecRuntimeDriftResponse(BaseModel):
 
 
 class StrategySpecRuntimeRecommendationResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     deployment_id: int = Field(alias="deploymentId")
     recommendation: str

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
 
 from ati_shared_sdk.common.schemas import (
     StrategyPackageBundle,
@@ -10,6 +11,10 @@ from ati_shared_sdk.common.schemas import (
     StrategySpecReleaseMetadata,
 )
 from src.strategy_spec_service.service import StrategySpecService
+from src.strategy_spec_service.schemas import (
+    StrategySpecPositionGroupSummary,
+    StrategySpecUpdateCheckRequest,
+)
 
 
 class _PerformanceRepository:
@@ -92,6 +97,29 @@ class _PaginatedPerformanceRepository(_PerformanceRepository):
         return len(self._orders)
 
 
+class _PerformanceRepositoryWithPositionGroup(_PerformanceRepository):
+    async def list_position_groups(self, **_kwargs):
+        return [
+            {
+                "position_group_id": 41,
+                "package_id": 3,
+                "version_id": 11,
+                "deployment_id": 7,
+                "entry_order_id": 101,
+                "exit_order_id": None,
+                "group_key": "deployment-7:MNQ:long",
+                "symbol": "MNQ",
+                "status": "open",
+                "net_quantity": 1,
+                "realized_pnl": 0,
+                "unrealized_pnl": 12.5,
+                "opened_at": "2026-05-21T10:00:00+00:00",
+                "closed_at": None,
+                "metadata": {"source": "strategy_spec"},
+            }
+        ]
+
+
 class _PerformanceSummaryRepository:
     async def list_packages(self):
         return [{"id": 3, "package_key": "alpha", "name": "Alpha Strategy"}]
@@ -169,6 +197,38 @@ async def test_get_deployment_performance_aggregates_all_order_pages() -> None:
     assert detail.realized_pnl == 1005.0
     assert detail.trade_count == 1005
     assert detail.orders_total == 1005
+
+
+@pytest.mark.asyncio
+async def test_get_deployment_performance_ignores_internal_position_group_columns() -> None:
+    service = StrategySpecService(repository=_PerformanceRepositoryWithPositionGroup())
+
+    detail = await service.get_deployment_performance(7)
+
+    assert detail.open_position_group_count == 1
+    assert detail.closed_position_group_count == 0
+    assert detail.position_groups[0].position_group_id == 41
+    assert detail.position_groups[0].unrealized_pnl == 12.5
+    assert "package_id" not in detail.position_groups[0].model_dump()
+
+
+def test_position_group_summary_still_rejects_missing_required_fields() -> None:
+    with pytest.raises(ValidationError):
+        StrategySpecPositionGroupSummary.model_validate(
+            {
+                "position_group_id": 41,
+                "symbol": "MNQ",
+                # status is required even though unknown fields are ignored.
+                "package_id": 3,
+            }
+        )
+
+
+def test_mutation_request_still_rejects_unknown_fields() -> None:
+    with pytest.raises(ValidationError):
+        StrategySpecUpdateCheckRequest.model_validate(
+            {"packageIds": [3], "unknownMutationField": True}
+        )
 
 
 @pytest.mark.asyncio

@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class AdapterCard(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     id: str
     provider: str
@@ -19,7 +19,7 @@ class AdapterCard(BaseModel):
 
 
 class SemanticNotice(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     code: str
     steps: list[str]
@@ -30,7 +30,7 @@ class SemanticNotice(BaseModel):
 
 
 class ScreenerCapabilityProfile(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     schemaVersion: str = "screener.capability-profile.v1"
     profileId: str

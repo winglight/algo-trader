@@ -57,7 +57,7 @@ from .runtime_evaluation_schemas import (
     StrategySpecRuntimeBaselineRequest,
     StrategySpecRuntimeBaselineResponse,
     StrategySpecRuntimeDriftResponse,
-    StrategySpecRuntimeEvaluationSettings,
+    StrategySpecRuntimeEvaluationSettingsUpdateRequest,
     StrategySpecRuntimeEvaluationSettingsResponse,
     StrategySpecRuntimeManualLlmEvaluationRequest,
     StrategySpecRuntimeReportCatalogResponse,
@@ -1102,7 +1102,7 @@ async def get_runtime_evaluation_settings(
     response_model=StrategySpecRuntimeEvaluationSettingsResponse,
 )
 async def save_runtime_evaluation_settings(
-    payload: StrategySpecRuntimeEvaluationSettings,
+    payload: StrategySpecRuntimeEvaluationSettingsUpdateRequest,
     request: Request,
 ) -> StrategySpecRuntimeEvaluationSettingsResponse:
     settings, updated_at = await _get_evaluation_service(request).save_settings(payload)

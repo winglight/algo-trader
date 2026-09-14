@@ -23,7 +23,7 @@ class ReadinessResponse(BaseModel):
 
 
 class ServiceCapabilitiesResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     schemaVersion: Literal["screener.service-capabilities.v1"] = (
         "screener.service-capabilities.v1"
@@ -42,7 +42,7 @@ class ServiceCapabilitiesResponse(BaseModel):
 
 
 class RetentionResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     dryRun: bool
     cutoff: str
