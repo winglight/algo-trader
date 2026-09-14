@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 
 from ati_shared_sdk.common.ml_strategy_package import (
     MlObservationGateThresholds,
@@ -14,7 +14,25 @@ from ati_shared_sdk.common.ml_strategy_package import (
     MlPaperReportEnvelope,
 )
 from ati_shared_sdk.common.schemas import StrategyPackageBundle, StrategySpecDocument
-from ati_shared_sdk.common.spec_compatibility import SpecUpgradeGuidance
+from ati_shared_sdk.common.spec_compatibility import SpecUpgradeGuidance, SpecUpgradeStep
+
+
+class StrategySpecUpgradeStepResponse(SpecUpgradeStep):
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+
+class StrategySpecUpgradeGuidanceResponse(SpecUpgradeGuidance):
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    steps: list[StrategySpecUpgradeStepResponse] = Field(min_length=1)
+
+
+class MlObservationGateThresholdsResponse(MlObservationGateThresholds):
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+
+class MlPaperGateThresholdsResponse(MlPaperGateThresholds):
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
 
 class StrategySpecImportIssue(BaseModel):
@@ -54,7 +72,7 @@ class StrategySpecImportResponse(BaseModel):
 
 
 class StrategySpecPackageSummary(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     id: int
     package_key: str = Field(alias="packageKey")
@@ -74,13 +92,13 @@ class StrategySpecPackageSummary(BaseModel):
 
 
 class StrategySpecPackageListResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     items: list[StrategySpecPackageSummary] = Field(default_factory=list)
 
 
 class StrategySpecVersionSummary(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     id: int
     package_id: int = Field(alias="packageId")
@@ -108,7 +126,7 @@ class StrategySpecVersionSummary(BaseModel):
 
 
 class StrategySpecPackageDetailResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     package: StrategySpecPackageSummary
     agent_strategy: bool = Field(default=False, alias="agentStrategy")
@@ -116,7 +134,7 @@ class StrategySpecPackageDetailResponse(BaseModel):
 
 
 class StrategySpecUpdateCheckItem(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     package_id: int = Field(alias="packageId")
     package_key: str = Field(alias="packageKey")
@@ -136,7 +154,17 @@ class StrategySpecUpdateCheckItem(BaseModel):
     download_url: str | None = Field(default=None, alias="downloadUrl")
     release_notes: str | None = Field(default=None, alias="releaseNotes")
     error: str | None = None
-    upgrade_guidance: SpecUpgradeGuidance | None = Field(default=None, alias="upgradeGuidance")
+    upgrade_guidance: StrategySpecUpgradeGuidanceResponse | None = Field(
+        default=None,
+        alias="upgradeGuidance",
+    )
+
+    @field_validator("upgrade_guidance", mode="before")
+    @classmethod
+    def _coerce_upgrade_guidance(cls, value: Any) -> Any:
+        if isinstance(value, SpecUpgradeGuidance):
+            return value.model_dump(by_alias=True)
+        return value
 
 
 class StrategySpecUpdateCheckRequest(BaseModel):
@@ -148,7 +176,7 @@ class StrategySpecUpdateCheckRequest(BaseModel):
 
 
 class StrategySpecUpdateCheckResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     items: list[StrategySpecUpdateCheckItem] = Field(default_factory=list)
 
@@ -172,7 +200,7 @@ class StrategySpecInstallUpdateResponse(BaseModel):
 
 
 class StrategySpecDeploymentDetailBundle(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     manifest: dict[str, Any] = Field(default_factory=dict)
     normalized_spec: dict[str, Any] = Field(default_factory=dict, alias="normalizedSpec")
@@ -192,7 +220,7 @@ class MlStrategyArtifactSummary(BaseModel):
     Strategy Spec service through the browser-facing overview endpoint.
     """
 
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     role: str
     artifact_type: str = Field(alias="artifactType")
@@ -201,7 +229,7 @@ class MlStrategyArtifactSummary(BaseModel):
 
 
 class MlStrategyDeploymentOverviewResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     deployment: "StrategySpecDeploymentSummary"
     model_strategy_id: str = Field(alias="modelStrategyId")
@@ -221,10 +249,10 @@ class MlStrategyDeploymentOverviewResponse(BaseModel):
         alias="quarantineStatus"
     )
     activation: dict[str, Any] = Field(default_factory=dict)
-    observation_thresholds: MlObservationGateThresholds = Field(
+    observation_thresholds: MlObservationGateThresholdsResponse = Field(
         alias="observationThresholds"
     )
-    paper_thresholds: MlPaperGateThresholds | None = Field(
+    paper_thresholds: MlPaperGateThresholdsResponse | None = Field(
         default=None, alias="paperThresholds"
     )
     runtime: dict[str, Any]
@@ -233,6 +261,13 @@ class MlStrategyDeploymentOverviewResponse(BaseModel):
     )
     artifacts: list[MlStrategyArtifactSummary]
     authority_boundaries: list[str] = Field(alias="authorityBoundaries")
+
+    @field_validator("observation_thresholds", "paper_thresholds", mode="before")
+    @classmethod
+    def _coerce_gate_thresholds(cls, value: Any) -> Any:
+        if isinstance(value, (MlObservationGateThresholds, MlPaperGateThresholds)):
+            return value.model_dump(by_alias=True)
+        return value
 
 
 class MlObservationReportSealRequest(BaseModel):
@@ -305,7 +340,7 @@ class StrategySpecCloudReleaseMetadata(BaseModel):
 
 
 class StrategySpecBrokerCompatibility(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     adapter_id: str = Field(alias="adapterId")
     environment: str
@@ -353,7 +388,7 @@ class StrategySpecCloudWorkflowSummary(BaseModel):
 
 
 class StrategySpecCloudWorkflowListResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     items: list[StrategySpecCloudWorkflowSummary] = Field(default_factory=list)
 
@@ -459,7 +494,7 @@ class StrategySpecDeploymentUpdateRequest(BaseModel):
 
 
 class StrategySpecDeploymentSummary(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     deployment_id: int = Field(alias="deploymentId")
     package_id: int = Field(alias="packageId")
@@ -546,13 +581,13 @@ class StrategySpecDeploymentListItem(BaseModel):
 
 
 class StrategySpecDeploymentListResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     items: list[StrategySpecDeploymentListItem] = Field(default_factory=list)
 
 
 class StrategySpecRuntimeEventSummary(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     id: int
     package_id: int | None = Field(default=None, alias="packageId")
@@ -574,13 +609,13 @@ class StrategySpecRuntimeEventSummary(BaseModel):
 
 
 class StrategySpecRuntimeEventListResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     items: list[StrategySpecRuntimeEventSummary] = Field(default_factory=list)
 
 
 class StrategySpecRuntimeParityShadowResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     schema_version: Literal["unified-runtime-shadow-result.v1"] = Field(alias="schemaVersion")
     authority_mode: Literal["shadow"] = Field(alias="authorityMode")
@@ -592,7 +627,7 @@ class StrategySpecRuntimeParityShadowResponse(BaseModel):
 
 
 class StrategySpecRuntimeLogGroupsResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     subscription: list[StrategySpecRuntimeEventSummary] = Field(default_factory=list)
     processing: list[StrategySpecRuntimeEventSummary] = Field(default_factory=list)
@@ -602,7 +637,7 @@ class StrategySpecRuntimeLogGroupsResponse(BaseModel):
 
 
 class StrategySpecRuntimeSummaryResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     active_deployment_count: int = Field(alias="activeDeploymentCount")
     deployment_count: int = Field(alias="deploymentCount")
@@ -611,7 +646,7 @@ class StrategySpecRuntimeSummaryResponse(BaseModel):
 
 
 class StrategySpecRuntimeRuleIssue(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     severity: Literal["error", "warning"]
     path: str
@@ -619,7 +654,7 @@ class StrategySpecRuntimeRuleIssue(BaseModel):
 
 
 class StrategySpecRiskEESpecPayload(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     risk_management_spec: dict[str, Any] | None = Field(default=None, alias="riskManagementSpec")
     exit_engine_spec: dict[str, Any] | None = Field(default=None, alias="exitEngineSpec")
@@ -628,14 +663,14 @@ class StrategySpecRiskEESpecPayload(BaseModel):
 
 
 class StrategySpecRiskEEValidationResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     ok: bool
     issues: list[StrategySpecRuntimeRuleIssue] = Field(default_factory=list)
 
 
 class StrategySpecRuntimeRuleDisplaySection(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     title: str
     status: str
@@ -643,7 +678,7 @@ class StrategySpecRuntimeRuleDisplaySection(BaseModel):
 
 
 class StrategySpecRiskEditableFields(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     risk_spec_id: str | None = Field(default=None, alias="riskSpecId")
     mode: str | None = None
@@ -652,7 +687,7 @@ class StrategySpecRiskEditableFields(BaseModel):
 
 
 class StrategySpecEEEditableFields(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     ee_spec_id: str | None = Field(default=None, alias="eeSpecId")
     timeframe: str | None = None
@@ -663,22 +698,37 @@ class StrategySpecEEEditableFields(BaseModel):
 
 
 class StrategySpecRiskEEEditablePayload(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     risk: StrategySpecRiskEditableFields
     ee: StrategySpecEEEditableFields
+
+
+class StrategySpecRiskEditableFieldsRequest(StrategySpecRiskEditableFields):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+
+class StrategySpecEEEditableFieldsRequest(StrategySpecEEEditableFields):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+
+class StrategySpecRiskEEEditablePayloadRequest(StrategySpecRiskEEEditablePayload):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    risk: StrategySpecRiskEditableFieldsRequest
+    ee: StrategySpecEEEditableFieldsRequest
 
 
 class StrategySpecRiskEEEditableApplyRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     kind: Literal["risk", "ee"]
-    editable: StrategySpecRiskEEEditablePayload
+    editable: StrategySpecRiskEEEditablePayloadRequest
     note: str | None = None
 
 
 class StrategySpecRiskEESummaryResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     _effective: StrategySpecRiskEESpecPayload | None = PrivateAttr(default=None)
 
@@ -718,7 +768,7 @@ class StrategySpecRiskEEApplyResponse(BaseModel):
 
 
 class StrategySpecPerformanceSummaryResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     package_count: int = Field(alias="packageCount")
     version_count: int = Field(alias="versionCount")
@@ -730,7 +780,7 @@ class StrategySpecPerformanceSummaryResponse(BaseModel):
 
 
 class StrategySpecDeploymentPerformanceSummary(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     deployment_id: int = Field(alias="deploymentId")
     package_id: int = Field(alias="packageId")
@@ -758,7 +808,7 @@ class StrategySpecDeploymentPerformanceSummary(BaseModel):
 
 
 class StrategySpecDeploymentPerformanceRangeSummary(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     deployment_count: int = Field(default=0, alias="deploymentCount")
     active_deployment_count: int = Field(default=0, alias="activeDeploymentCount")
@@ -771,7 +821,7 @@ class StrategySpecDeploymentPerformanceRangeSummary(BaseModel):
 
 
 class StrategySpecDeploymentPerformanceListResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     items: list[StrategySpecDeploymentPerformanceSummary] = Field(default_factory=list)
     summary: StrategySpecDeploymentPerformanceRangeSummary = Field(
@@ -780,7 +830,7 @@ class StrategySpecDeploymentPerformanceListResponse(BaseModel):
 
 
 class StrategySpecPerformanceDayPoint(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     date: str
     realized_pnl: float = Field(default=0.0, alias="realizedPnl")
@@ -790,7 +840,7 @@ class StrategySpecPerformanceDayPoint(BaseModel):
 
 
 class StrategySpecPerformanceOrderSummary(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     order_id: int = Field(alias="orderId")
     package_version_id: int | None = Field(default=None, alias="packageVersionId")
@@ -814,7 +864,7 @@ class StrategySpecPerformanceOrderSummary(BaseModel):
 
 
 class StrategySpecPositionGroupSummary(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     position_group_id: int = Field(alias="positionGroupId")
     group_key: str | None = Field(default=None, alias="groupKey")
@@ -829,7 +879,7 @@ class StrategySpecPositionGroupSummary(BaseModel):
 
 
 class StrategySpecPerformanceDetailResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     scope: str
     package_id: int | None = Field(default=None, alias="packageId")
@@ -863,7 +913,7 @@ class StrategySpecPerformanceDetailResponse(BaseModel):
 
 
 class StrategySpecDeploymentDetailResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     deployment: StrategySpecDeploymentSummary
     runtime_log_groups: StrategySpecRuntimeLogGroupsResponse = Field(alias="runtimeLogGroups")
