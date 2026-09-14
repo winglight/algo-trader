@@ -55,7 +55,7 @@ from .repository import (
 )
 from .runner import StrategyRunner
 from .guardrails import StrategyGuardrails, StrategyGuardrailsConfig
-from .base import BaseStrategy, StrategyManager, StrategyRegistrationError
+from .base import BaseStrategy, StrategyError, StrategyManager, StrategyRegistrationError
 from .orders_client import (
     AsyncOrdersClient,
     OrderSubmissionRequest,
@@ -6921,7 +6921,17 @@ class StrategyServiceResources:
             config = record.to_config()
             try:
                 strategy = self.registry.create_instance(config)
-            except StrategyRegistrationError:
+            except StrategyError as exc:
+                LOGGER.warning(
+                    "Skipping invalid persisted strategy %s: %s",
+                    config.id,
+                    exc,
+                    extra={
+                        "event": "strategy.persisted.invalid",
+                        "strategy.id": str(config.id),
+                        "strategy.error_type": type(exc).__name__,
+                    },
+                )
                 continue
             try:
                 self.manager.register(strategy, auto_start=False)

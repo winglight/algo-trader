@@ -452,9 +452,11 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             except Exception as exc:  # noqa: BLE001 - publishing remains compatible
                 LOGGER.warning(
                     "Failed to persist active broker account fund snapshot",
+                    exc_info=True,
                     extra={
                         "event": "broker.account.snapshot_persist_failed",
                         "broker.error_code": getattr(exc, "code", "broker_account_snapshot_failed"),
+                        "broker.error_type": type(exc).__name__,
                     },
                 )
 
