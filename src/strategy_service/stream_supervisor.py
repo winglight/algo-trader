@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import random
 import re
 import uuid
@@ -12,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 from typing import Any, Iterable, Mapping, Sequence
 
-import httpx
+import httpx  # noqa: F401  # retained for restart-client monkeypatch compatibility
 
 from ati_shared_sdk.common.market_hours import is_market_open
 from src.strategy.base import BaseStrategy
@@ -440,7 +439,7 @@ class StrategyStreamSupervisor:
         stale: set[str] = set()
         demand_items = tuple(demands)
         for demand in demand_items:
-            if not is_market_open(now, symbol=demand.symbol):
+            if not is_market_open(now, symbol=demand.symbol, extended_hours=True):
                 continue
             threshold = default_inactivity_threshold
             if "bar" in demand.streams:

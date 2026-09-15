@@ -2635,6 +2635,10 @@ class StrategyMarketDataCoordinator:
                         desired_streams,
                         _extra,
                     )
+                    # Strategy subscriptions use IBKR extended-hours bars by
+                    # default so pre/post-market data is not treated as a
+                    # stalled/closed stream.
+                    metadata_payload["bar_use_rth"] = False
                 finally:
                     self._lock.release()
         except Exception:
@@ -2643,6 +2647,11 @@ class StrategyMarketDataCoordinator:
             source = self._resolve_strategy_source(
                 strategy_id, subscriber_metadata, self._owner_id
             )
+
+        if metadata_payload is None:
+            metadata_payload = {"bar_use_rth": False}
+        else:
+            metadata_payload["bar_use_rth"] = False
 
         
 
@@ -2660,8 +2669,8 @@ class StrategyMarketDataCoordinator:
         )
 
         now = datetime.now(timezone.utc)
-        if desired_streams - {"bar"} and not is_market_open(now, symbol=symbol):
-            next_open = next_market_open(now, symbol=symbol)
+        if desired_streams - {"bar"} and not is_market_open(now, symbol=symbol, extended_hours=True):
+            next_open = next_market_open(now, symbol=symbol, extended_hours=True)
             LOGGER.info(
                 "Skipping strategy market data subscription refresh for %s (%s); market is closed",
                 symbol,
@@ -3481,10 +3490,11 @@ class StrategyMarketDataCoordinator:
             desired_streams,
             metadata if isinstance(metadata, Mapping) else None,
         )
+        metadata_payload["bar_use_rth"] = False
 
         now = datetime.now(timezone.utc)
-        if desired_streams - {"bar"} and not is_market_open(now, symbol=symbol):
-            next_open = next_market_open(now, symbol=symbol)
+        if desired_streams - {"bar"} and not is_market_open(now, symbol=symbol, extended_hours=True):
+            next_open = next_market_open(now, symbol=symbol, extended_hours=True)
             state.active_streams = frozenset()
             state.disabled_streams = set()
             state.subscribers = dict(subscribers_snapshot)

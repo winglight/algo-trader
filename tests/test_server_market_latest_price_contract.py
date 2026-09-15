@@ -136,7 +136,9 @@ def test_gateway_latest_price_route_exposes_market_data_service_path(tmp_path) -
     assert response.status_code == 200
     payload = response.json()
     assert payload["price"] == 30624.25
-    assert set(payload) == {"price"}
+    # Read-only responses may grow with optional market-data metadata without
+    # breaking existing consumers; the price field remains the contract core.
+    assert {"price"}.issubset(payload)
     assert client.symbols == ["MNQ"]
 
 

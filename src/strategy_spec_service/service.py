@@ -4510,12 +4510,26 @@ class StrategySpecService:
             # silently reinterpret it as a US equity; the adapter-qualified
             # identity will be persisted when qualification/subscription runs.
             return True, None
+        raw_bar_use_rth = (
+            binding.get("barUseRth")
+            if "barUseRth" in binding
+            else binding.get("bar_use_rth", metadata.get("barUseRth", metadata.get("bar_use_rth")))
+        )
+        if isinstance(raw_bar_use_rth, str):
+            bar_use_rth = raw_bar_use_rth.strip().lower() in {"1", "true", "yes", "on"}
+        elif isinstance(raw_bar_use_rth, bool):
+            bar_use_rth = raw_bar_use_rth
+        else:
+            # Strategy Spec deployments default to ETH.  A binding can opt
+            # back into regular-hours-only bars explicitly.
+            bar_use_rth = False
         try:
             market_open = is_market_open(
                 now,
                 symbol=symbol,
                 exchange=exchange,
                 sec_type=sec_type,
+                extended_hours=not bar_use_rth,
             )
         except Exception:
             LOGGER.exception(
@@ -4531,6 +4545,7 @@ class StrategySpecService:
                 symbol=symbol,
                 exchange=exchange,
                 sec_type=sec_type,
+                extended_hours=not bar_use_rth,
             )
         except Exception:
             LOGGER.exception(
@@ -5108,6 +5123,7 @@ class StrategySpecService:
                     bar_size=str(binding.get("timeframe") or "").strip() or None,
                     bar_timeframe=str(binding.get("timeframe") or "").strip() or None,
                     bar_duration=str(binding.get("historyLookback") or "").strip() or None,
+                    bar_use_rth=False,
                     metadata={
                         "deploymentId": deployment_id,
                         "packageId": package_id,
