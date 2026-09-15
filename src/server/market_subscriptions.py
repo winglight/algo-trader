@@ -805,6 +805,7 @@ class MarketSubscriptionCoordinator:
             template = self._find_template_for_symbol(symbol)
             if record is None:
                 metadata = self._build_metadata(template, timeframe)
+                metadata["bar_use_rth"] = False
                 request = MarketDataSubscriptionStartRequest(
                     owner_id=owner_id,
                     source=owner_id,
@@ -814,6 +815,9 @@ class MarketSubscriptionCoordinator:
                     enable_latest_price=requested_latest_price,
                     enable_bars=requested_bars,
                     bar_timeframe=timeframe,
+                    # Dashboard indicators must include pre/post-market bars;
+                    # otherwise EMA/RSI have a visible gap outside RTH.
+                    bar_use_rth=False,
                     metadata=metadata or None,
                 )
                 update_response = await self._client.start_subscription(request)
@@ -858,7 +862,11 @@ class MarketSubscriptionCoordinator:
                 created = True
             else:
                 existing_topics_for_key = self._client_topics_for_key(client_id, key)
-                if canonical_topics and canonical_topics.issubset(existing_topics_for_key):
+                if (
+                    canonical_topics
+                    and canonical_topics.issubset(existing_topics_for_key)
+                    and record.metadata.get("bar_use_rth") is False
+                ):
                     self._synchronise_feature_toggles(record)
                     stream_details: dict[str, Any] = {}
                     for stream_name, enabled, collection in (
@@ -879,6 +887,7 @@ class MarketSubscriptionCoordinator:
                     )
                 self._subscription_index.setdefault(record.subscription_id, key)
                 metadata = dict(record.metadata)
+                metadata["bar_use_rth"] = False
                 if timeframe and metadata.get("timeframe") != timeframe:
                     metadata["timeframe"] = timeframe
                 new_dom = record.enable_dom or requested_dom
@@ -907,6 +916,7 @@ class MarketSubscriptionCoordinator:
                         enable_latest_price=new_latest_price,
                         enable_bars=new_bars,
                         bar_timeframe=timeframe or record.timeframe,
+                        bar_use_rth=False,
                         metadata=metadata or None,
                     )
                     update_response = await self._client.start_subscription(request)

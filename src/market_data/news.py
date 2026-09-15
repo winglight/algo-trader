@@ -454,6 +454,8 @@ class MarketNewsService:
             "revision": revision,
             "asOf": datetime.now(UTC).isoformat(),
             "items": items,
+            "activeProvider": self.active_provider,
+            "lastError": self.last_error if not items else None,
         }
 
     async def _publish_watched(self) -> None:

@@ -25,8 +25,17 @@ async def list_news(
     request: Request,
     symbol: str = Query(..., min_length=1),
     limit: int = Query(10, ge=1, le=10),
+    refresh: bool = Query(False, description="Refresh the provider before returning news"),
 ) -> dict:
     service = _service(request)
+    # Make the first read useful even when the background poller has not yet
+    # completed its initial cycle. An explicit ``refresh=true`` is used by the
+    # UI refresh button and intentionally retries the upstream provider.
+    if refresh or (service.last_success_at is None and service.last_error is None):
+        try:
+            await service.refresh()
+        except Exception:
+            pass
     return service.list_for_symbol(symbol, limit=limit)
 
 

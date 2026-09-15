@@ -2189,8 +2189,8 @@ def create_app(
                     stream_keys = {"bar"}
                 for symbol, timeframe in settings.market_data_rest_instruments:
                     now = datetime.now(timezone.utc)
-                    if stream_keys - {"bar"} and not is_market_open(now, symbol=symbol):
-                        next_open = next_market_open(now, symbol=symbol)
+                    if stream_keys - {"bar"} and not is_market_open(now, symbol=symbol, extended_hours=True):
+                        next_open = next_market_open(now, symbol=symbol, extended_hours=True)
                         LOGGER.info(
                             "Skipping configured strategy market data subscription for %s (%s); market is closed",
                             symbol,
@@ -2218,6 +2218,7 @@ def create_app(
                                 "origin": "strategy-settings",
                                 "symbol": symbol,
                                 "timeframe": timeframe or "",
+                                "bar_use_rth": False,
                             },
                         )
                     except MarketDataServiceUnavailable as exc:
