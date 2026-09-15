@@ -6784,12 +6784,16 @@ class RiskService:
         decision_trace_id = f"spec-ee:{record.strategy_id}:{uuid4().hex[:12]}"
         opened_at = self._spec_position_opened_at(context)
         market_bar_relation = self._spec_market_bar_relation(context, opened_at)
-        if context.is_bar_close and market_bar_relation == "pre_entry":
-            # A quote/bar captured before this position existed cannot prove
-            # that a stop was crossed after entry. Subscription refreshes can
-            # replay the most recent cached bar immediately after a fill.
+        if context.is_bar_close and market_bar_relation in {"pre_entry", "overlap"}:
+            # A completed aggregate bar that was already in progress when the
+            # position opened cannot prove that its stop crossing happened
+            # after entry.  This matters for low-latency 5s latest-price
+            # bars: a fill at 16:15:03 followed by the 16:15:00-16:15:05
+            # bar-close update must not create a protective exit three seconds
+            # later from a price path that is not causally observable.  Wait
+            # for the first bar whose full interval is post-entry.
             LOGGER.info(
-                "Skipping Strategy spec EE evaluation with pre-entry market snapshot | "
+                "Skipping Strategy spec EE evaluation with pre-entry/overlap market snapshot | "
                 "symbol=%s market_timestamp=%s bar_start=%s bar_end=%s position_opened_at=%s",
                 context.symbol,
                 context.market_timestamp.isoformat() if context.market_timestamp else None,
@@ -6797,7 +6801,7 @@ class RiskService:
                 context.market_bar_end.isoformat() if context.market_bar_end else None,
                 opened_at.isoformat(),
                 extra={
-                    "event": "risk.spec_ee.pre_entry_market_snapshot",
+                    "event": "risk.spec_ee.non_post_entry_market_snapshot",
                     "symbol": context.symbol,
                     "market_timestamp": (
                         context.market_timestamp.isoformat()

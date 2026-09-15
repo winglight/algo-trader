@@ -506,10 +506,69 @@ async def test_spec_trailing_ignores_extremes_when_entry_is_inside_completed_bar
         )
     )
 
+    assert decision is None
+
+
+@pytest.mark.asyncio
+async def test_spec_hard_stop_skips_entire_bar_when_entry_is_inside_completed_bar() -> None:
+    opened_at = datetime(2026, 9, 15, 16, 15, 3, tzinfo=timezone.utc)
+    service = RiskService(
+        RiskServiceSettings(),
+        spec_runtime_registry=_registry(),
+        spec_ee_state_store=SpecEEStateStore(),
+    )
+
+    _record, decision, _trace_id = await service._evaluate_spec_exit_decision(
+        PositionRiskContext(
+            symbol="MNQ",
+            quantity=-1,
+            avg_cost=29283.0,
+            # This price is beyond the 1.5 * 0.5 ATR stop.  It must not
+            # trigger from the 16:15:00-16:15:05 bar because that bar started
+            # before the 16:15:03 fill.
+            market_price=29284.25,
+            market_timestamp=datetime(2026, 9, 15, 16, 15, 5, tzinfo=timezone.utc),
+            market_bar_start=datetime(2026, 9, 15, 16, 15, 0, tzinfo=timezone.utc),
+            market_bar_end=datetime(2026, 9, 15, 16, 15, 5, tzinfo=timezone.utc),
+            market_timeframe="5s",
+            is_bar_close=True,
+            confirmed_timeframes=("5s",),
+            atr_value=0.5,
+            position_opened_at=opened_at,
+        )
+    )
+
+    assert decision is None
+
+
+@pytest.mark.asyncio
+async def test_spec_hard_stop_evaluates_first_fully_post_entry_bar() -> None:
+    opened_at = datetime(2026, 9, 15, 16, 15, 3, tzinfo=timezone.utc)
+    service = RiskService(
+        RiskServiceSettings(),
+        spec_runtime_registry=_registry(),
+        spec_ee_state_store=SpecEEStateStore(),
+    )
+
+    _record, decision, _trace_id = await service._evaluate_spec_exit_decision(
+        PositionRiskContext(
+            symbol="MNQ",
+            quantity=-1,
+            avg_cost=29283.0,
+            market_price=29284.25,
+            market_timestamp=datetime(2026, 9, 15, 16, 15, 10, tzinfo=timezone.utc),
+            market_bar_start=datetime(2026, 9, 15, 16, 15, 5, tzinfo=timezone.utc),
+            market_bar_end=datetime(2026, 9, 15, 16, 15, 10, tzinfo=timezone.utc),
+            market_timeframe="5s",
+            is_bar_close=True,
+            confirmed_timeframes=("5s",),
+            atr_value=0.5,
+            position_opened_at=opened_at,
+        )
+    )
+
     assert decision is not None
-    assert decision["action"]["type"] != "EXIT_POSITION"
-    assert decision["explanation"]["mfePoints"] == 0
-    assert decision["explanation"]["highWatermark"] == pytest.approx(28706.5)
+    assert decision["action"]["type"] == "EXIT_POSITION"
 
 
 @pytest.mark.asyncio
