@@ -22,9 +22,6 @@ services:
         required: false
     command: ["/bin/sh", "-lc", "./docker/replace_localhost.sh /app && ./scripts/run/backend.sh --no-reload api"]
     restart: unless-stopped
-    networks:
-      default:
-        ipv4_address: 172.21.0.40
 
   # Broker Runner service
   broker-runner-service:
@@ -55,9 +52,6 @@ services:
       retries: 12
       start_period: 10s
     restart: unless-stopped
-    networks:
-      default:
-        ipv4_address: 172.21.0.35
 
   # Account service
   account-service:
@@ -80,9 +74,6 @@ services:
       broker-runner-service:
         condition: service_healthy
     restart: unless-stopped
-    networks:
-      default:
-        ipv4_address: 172.21.0.41
 
   # Orders service
   orders-service:
@@ -105,9 +96,6 @@ services:
       broker-runner-service:
         condition: service_healthy
     restart: unless-stopped
-    networks:
-      default:
-        ipv4_address: 172.21.0.42
 
   # Market data service
   market-data-service:
@@ -130,9 +118,6 @@ services:
       broker-runner-service:
         condition: service_healthy
     restart: unless-stopped
-    networks:
-      default:
-        ipv4_address: 172.21.0.43
 
   # Risk service
   risk-service:
@@ -152,9 +137,6 @@ services:
         required: false
     command: ["./scripts/run/backend.sh", "--no-reload", "risk"]
     restart: unless-stopped
-    networks:
-      default:
-        ipv4_address: 172.21.0.44
 
   # Simulation service
   simulation-service:
@@ -174,9 +156,6 @@ services:
         required: false
     command: ["./scripts/run/backend.sh", "--no-reload", "sim"]
     restart: unless-stopped
-    networks:
-      default:
-        ipv4_address: 172.21.0.47
 
   # Strategy service
   strategy-service:
@@ -199,9 +178,6 @@ services:
     depends_on:
       orders-service:
         condition: service_started
-    networks:
-      default:
-        ipv4_address: 172.21.0.45
 
   # Audit service
   audit-service:
@@ -221,9 +197,6 @@ services:
         required: false
     command: ["./docker/start_audit_service.sh"]
     restart: unless-stopped
-    networks:
-      default:
-        ipv4_address: 172.21.0.46
 
   # Strategy Spec service
   strategy-spec-service:
@@ -243,9 +216,6 @@ services:
         required: false
     command: ["/bin/sh", "./docker/start_strategy_spec_service.sh"]
     restart: unless-stopped
-    networks:
-      default:
-        ipv4_address: 172.21.0.30
 
   # Local-only inference sidecar. Application source and shared contracts are
   # read-only bind mounts, so source edits do not require rebuilding an image.
@@ -280,9 +250,6 @@ services:
       retries: 12
       start_period: 5s
     restart: unless-stopped
-    networks:
-      default:
-        ipv4_address: 172.21.0.31
 
   # Local Screeners service. This service is intentionally absent from the
   # public/ghcr compose topology until its public release gate is approved.
@@ -316,9 +283,6 @@ services:
       strategy-spec-service:
         condition: service_healthy
     restart: unless-stopped
-    networks:
-      default:
-        ipv4_address: 172.21.0.48
 
   frontend:
     image: node:22-slim
@@ -326,8 +290,8 @@ services:
     working_dir: /app
     command: ["bash", "-lc", "./scripts/run/frontend.sh $${FRONTEND_MODE:-serve}"]
     env_file:
-      - path: ../config/frontend.env.example
-      - path: ../config/frontend.env
+      - path: ../frontend/frontend.env.example
+      - path: ../frontend/frontend.env
         required: false
     ports:
       - "5173:5173"
@@ -339,9 +303,6 @@ services:
     depends_on:
       backend:
         condition: service_started
-    networks:
-      default:
-        ipv4_address: 172.21.0.21
 
   # Unified watchdog (service health + strategy stream probe)
   service-watchdog:

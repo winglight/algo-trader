@@ -138,8 +138,8 @@ async def _main() -> None:
             return
 
         cipher = BrokerCredentialCipher.from_base64(
-            os.environ["BROKER_RUNNER_CREDENTIAL_KEK"],
-            kek_version=os.environ.get("BROKER_RUNNER_CREDENTIAL_KEK_VERSION", "v1"),
+            os.environ["BROKER_RUNNER_CREDENTIAL_KEY"],
+            kek_version=os.environ.get("BROKER_RUNNER_CREDENTIAL_KEY_VERSION", "v1"),
             hmac_key_base64=os.environ.get("BROKER_RUNNER_ACCOUNT_HMAC_KEY"),
         )
         factory = DatabaseProfileAdapterFactory(
