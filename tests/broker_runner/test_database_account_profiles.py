@@ -318,7 +318,7 @@ def test_database_registry_requires_a_service_authentication_token() -> None:
             {
                 "BROKER_RUNNER_DATABASE_PROFILE_REGISTRY_ENABLED": "true",
                 "MARIADB_URL": "mariadb://user:pass@db/algo_trader",
-                "BROKER_RUNNER_CREDENTIAL_KEK": "a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s=",
+                "BROKER_RUNNER_CREDENTIAL_KEY": "a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s=",
             }
         )
 

@@ -80,10 +80,10 @@ class BrokerRunnerSettings:
                 "broker_profile_database_unavailable",
                 "MARIADB_URL is required for the database profile registry",
             )
-        if database_registry_enabled and not source.get("BROKER_RUNNER_CREDENTIAL_KEK"):
+        if database_registry_enabled and not source.get("BROKER_RUNNER_CREDENTIAL_KEY"):
             raise AdapterProfileError(
                 "broker_profile_credential_key_missing",
-                "BROKER_RUNNER_CREDENTIAL_KEK is required for the database profile registry",
+                "BROKER_RUNNER_CREDENTIAL_KEY is required for the database profile registry",
             )
         if database_registry_enabled and not source.get("BROKER_RUNNER_ADMIN_TOKEN"):
             raise AdapterProfileError(
@@ -124,9 +124,9 @@ class BrokerRunnerSettings:
             ),
             profile_registry_enabled=registry_enabled,
             database_profile_registry_enabled=database_registry_enabled,
-            credential_kek_base64=_optional(source.get("BROKER_RUNNER_CREDENTIAL_KEK")),
+            credential_kek_base64=_optional(source.get("BROKER_RUNNER_CREDENTIAL_KEY")),
             credential_kek_version=(
-                str(source.get("BROKER_RUNNER_CREDENTIAL_KEK_VERSION") or "v1").strip()
+                str(source.get("BROKER_RUNNER_CREDENTIAL_KEY_VERSION") or "v1").strip()
                 or "v1"
             ),
             admin_api_token=_optional(source.get("BROKER_RUNNER_ADMIN_TOKEN")),
