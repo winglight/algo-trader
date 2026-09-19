@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from typing import Any, Literal
 
@@ -13,6 +14,7 @@ from src.server.broker_switch import BrokerAdapterSwitchOrchestrator, BrokerSwit
 
 
 router = APIRouter(prefix="/runtime", tags=["broker-runtime"])
+LOGGER = logging.getLogger(__name__)
 
 
 class RecoverRequest(BaseModel):
@@ -112,6 +114,8 @@ class BrokerRuntimeResponse(BaseModel):
     profiles: list[BrokerProfileResponse]
     switch: BrokerSwitchOperationResponse | None = None
     gate_active: bool
+    control_plane_available: bool = True
+    error: dict[str, Any] | None = None
 
 
 class BrokerTargetValidationResponse(BaseModel):
@@ -160,10 +164,36 @@ def _system_failure(exc: Exception) -> HTTPException:
 async def list_broker_adapters(request: Request):
     try:
         return await _orchestrator(request).list_adapters()
+    except HTTPException:
+        raise
     except BrokerSwitchStoreError as exc:
-        raise _system_failure(exc) from exc
+        LOGGER.warning("Broker adapter snapshot is temporarily unavailable: %s", exc)
+        return {
+            "registry_mode": True,
+            "active_profile_id": None,
+            "profiles": [],
+            "switch": None,
+            "gate_active": True,
+            "control_plane_available": False,
+            "error": {
+                "code": getattr(exc, "code", "broker_switch_preflight_unavailable"),
+                "message": str(exc).strip() or "Broker switch preflight is unavailable",
+            },
+        }
     except Exception as exc:
-        raise _system_failure(exc) from exc
+        LOGGER.exception("Broker adapter snapshot is temporarily unavailable")
+        return {
+            "registry_mode": True,
+            "active_profile_id": None,
+            "profiles": [],
+            "switch": None,
+            "gate_active": True,
+            "control_plane_available": False,
+            "error": {
+                "code": getattr(exc, "code", "broker_switch_preflight_unavailable"),
+                "message": str(exc).strip() or "Broker switch preflight is unavailable",
+            },
+        }
 
 
 @router.get("/broker-provider/status", summary="Get provider_api activation state")

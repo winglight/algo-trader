@@ -54,6 +54,36 @@ def test_broker_runtime_openapi_has_typed_control_plane_contract() -> None:
             assert response_schema["$ref"].endswith(f"/{model_name}")
 
 
+def test_broker_adapter_listing_returns_degraded_snapshot_when_control_plane_fails(
+    monkeypatch,
+) -> None:
+    class _Orchestrator:
+        async def list_adapters(self):
+            raise OSError("All connection attempts failed")
+
+    monkeypatch.setenv("BROKER_ADAPTER_SWITCH_ENABLED", "true")
+    app = FastAPI()
+    app.state.broker_switch_orchestrator = _Orchestrator()
+    app.include_router(router)
+
+    with TestClient(app) as client:
+        response = client.get("/runtime/broker-adapters")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "registry_mode": True,
+        "active_profile_id": None,
+        "profiles": [],
+        "switch": None,
+        "gate_active": True,
+        "control_plane_available": False,
+        "error": {
+            "code": "broker_switch_preflight_unavailable",
+            "message": "All connection attempts failed",
+        },
+    }
+
+
 def test_execution_mode_route_requires_confirmation_and_delegates(monkeypatch) -> None:
     class _Orchestrator:
         async def change_execution_mode(self, **kwargs):

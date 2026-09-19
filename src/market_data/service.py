@@ -9542,6 +9542,12 @@ class MarketDataService:
                         **(dict(details) if details else {}),
                     }
             else:
+                # Persist the attempt before invoking the external recovery
+                # action.  A rejected/failed restart must still enter the
+                # cooldown; otherwise every symbol qualification failure can
+                # immediately request another restart and flood operators.
+                self._last_broker_runner_restart_at = now
+                await self._record_broker_runner_restart_attempt(reason=reason)
                 try:
                     result = await invoke_runtime_action(
                         restart_url,
@@ -9578,8 +9584,6 @@ class MarketDataService:
                 if details:
                     payload["details"] = dict(details)
                 if succeeded:
-                    self._last_broker_runner_restart_at = now
-                    await self._record_broker_runner_restart_attempt(reason=reason)
                     LOGGER.error("market.broker_runner.restart_triggered", extra=payload)
                     return True
 

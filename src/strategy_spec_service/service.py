@@ -1618,6 +1618,35 @@ class StrategySpecService:
             raise KeyError("version not found")
         return bundle
 
+    async def get_version_risk_ee_editable(
+        self,
+        version_id: int,
+    ) -> StrategySpecRiskEEEditablePayload:
+        bundle = await self._get_version_bundle_or_raise(version_id)
+        effective = self._runtime_rule_payload_from_spec(bundle.normalized_spec)
+        return self._runtime_rule_editable(effective)
+
+    async def resolve_version_risk_ee_editable(
+        self,
+        version_id: int,
+        editable: StrategySpecRiskEEEditablePayload,
+    ) -> StrategySpecRiskEESpecPayload:
+        bundle = await self._get_version_bundle_or_raise(version_id)
+        base = self._runtime_rule_payload_from_spec(bundle.normalized_spec)
+        resolved = self._apply_editable_runtime_rules(base, editable)
+        validation = self._validate_runtime_rule_payload(
+            bundle.normalized_spec,
+            resolved,
+        )
+        if not validation.ok:
+            raise ValueError(
+                "; ".join(
+                    f"{issue.path}: {issue.message}" if issue.path else issue.message
+                    for issue in validation.issues
+                )
+            )
+        return resolved
+
     @staticmethod
     def _pick_deployment_default_fields(payload: Mapping[str, Any] | None) -> dict[str, Any]:
         if not payload:
@@ -3596,6 +3625,38 @@ class StrategySpecService:
                 continue
             if parsed > 0:
                 return parsed
+        return None
+
+    @classmethod
+    def _resolve_pretrade_risk_distance(
+        cls,
+        signal: Mapping[str, Any] | None,
+        effective_spec: StrategySpecDocument | None,
+        atr: float | None,
+    ) -> float | None:
+        declared = cls._resolve_signal_price(signal, "riskDistance")
+        if declared is not None:
+            return declared
+        if effective_spec is None or effective_spec.exit_engine_spec is None:
+            return None
+        ee = effective_spec.exit_engine_spec.model_dump(
+            by_alias=True,
+            exclude_none=True,
+            mode="json",
+        )
+        fixed_stop = cls._ee_rule_params(ee, "risk", "hard_stop.fixed_points")
+        fixed_value = cls._number_or_none(fixed_stop.get("value"))
+        if fixed_value is not None and fixed_value > 0:
+            return fixed_value
+        atr_stop = cls._ee_rule_params(ee, "risk", "hard_stop.atr_multiple")
+        atr_multiple = cls._number_or_none(atr_stop.get("value"))
+        if (
+            atr is not None
+            and atr > 0
+            and atr_multiple is not None
+            and atr_multiple > 0
+        ):
+            return atr * atr_multiple
         return None
 
     @staticmethod
@@ -7897,7 +7958,11 @@ class StrategySpecService:
                 "specHash": effective_spec.spec_hash if effective_spec is not None else None,
                 "entryPrice": limit_price,
                 "stopPrice": self._resolve_signal_price(signal, "stopPrice", "stopLoss"),
-                "riskDistance": self._resolve_signal_price(signal, "riskDistance"),
+                "riskDistance": self._resolve_pretrade_risk_distance(
+                    signal,
+                    effective_spec,
+                    risk_workflow_atr,
+                ),
                 "referenceLevels": (
                     dict(signal.get("referenceLevels"))
                     if isinstance(signal.get("referenceLevels"), Mapping)
@@ -8336,7 +8401,11 @@ class StrategySpecService:
                         quantity=quantity,
                         entryPrice=limit_price,
                         stopPrice=self._resolve_signal_price(signal, "stopPrice", "stopLoss"),
-                        riskDistance=self._resolve_signal_price(signal, "riskDistance"),
+                        riskDistance=self._resolve_pretrade_risk_distance(
+                            signal,
+                            effective_spec,
+                            risk_workflow_atr,
+                        ),
                         referenceLevels=(
                             dict(signal.get("referenceLevels"))
                             if isinstance(signal.get("referenceLevels"), Mapping)
@@ -10794,6 +10863,66 @@ class StrategySpecService:
             simulationSpec=payload.simulation_spec,
         )
 
+    @classmethod
+    def _apply_screener_quantity_to_runtime_rules(
+        cls,
+        payload: StrategySpecRiskEESpecPayload,
+        runtime_override: Mapping[str, Any] | None,
+    ) -> StrategySpecRiskEESpecPayload:
+        """Make the explicit Screener order size the matching risk ceiling.
+
+        A Screener deployment is created from a user-selected candidate and its
+        quantity is an execution input, not a sizing hint.  Letting inherited
+        package limits remain below that value produces a deployment that can
+        start but can never place its configured order.  Only the two quantity
+        ceilings are changed; rule selection and every other risk parameter
+        remain inherited from the package/overlay.
+        """
+        normalized_override = cls._normalize_runtime_override(runtime_override)
+        if not cls._is_screener_deployment(normalized_override):
+            return payload
+        quantity = cls._coerce_non_negative_float(normalized_override.get("quantity"))
+        if quantity is None or quantity <= 0:
+            return payload
+
+        risk_payload = dict(payload.risk_management_spec or {})
+        rules = risk_payload.get("rules")
+        if not isinstance(rules, Mapping):
+            return payload
+        next_rules = dict(rules)
+
+        def replace_limit(
+            section: str,
+            rule_type: str,
+            parameter: str,
+        ) -> None:
+            section_rules = next_rules.get(section)
+            if not isinstance(section_rules, list):
+                return
+            next_section: list[Any] = []
+            for rule in section_rules:
+                if not isinstance(rule, Mapping) or str(
+                    rule.get("type") or rule.get("ruleType") or ""
+                ).strip() != rule_type:
+                    next_section.append(rule)
+                    continue
+                next_rule = dict(rule)
+                params = dict(next_rule.get("params") or {})
+                params[parameter] = quantity
+                next_rule["params"] = params
+                next_section.append(next_rule)
+            next_rules[section] = next_section
+
+        replace_limit("order", "max_order_quantity", "maxQuantity")
+        replace_limit("position", "max_symbol_position", "maxSymbolPosition")
+        risk_payload["rules"] = next_rules
+        return StrategySpecRiskEESpecPayload(
+            riskManagementSpec=risk_payload,
+            exitEngineSpec=payload.exit_engine_spec,
+            orderSpec=payload.order_spec,
+            simulationSpec=payload.simulation_spec,
+        )
+
     def _effective_spec_for_deployment(
         self,
         bundle: StrategyPackageBundle,
@@ -10802,6 +10931,10 @@ class StrategySpecService:
         base = self._runtime_rule_payload_from_spec(bundle.normalized_spec)
         overlay = self._runtime_rule_overlay_from_runtime_override(deployment.get("runtime_override"))
         effective = self._merge_runtime_rule_payload(base, overlay)
+        effective = self._apply_screener_quantity_to_runtime_rules(
+            effective,
+            deployment.get("runtime_override"),
+        )
         symbol_override = self._string_or_none(deployment.get("symbol_override"))
         if symbol_override:
             effective = self._apply_symbol_override_to_runtime_rules(
@@ -13598,6 +13731,30 @@ class StrategySpecService:
         cooldown_seconds = self._market_data_subscription_recovery_interval_seconds(
             deployment
         )
+        persisted_recovery = self._subscription_recovery_state_for_deployment(
+            deployment
+        )
+        persisted_next_allowed_at = self._parse_datetime(
+            persisted_recovery.get("nextAllowedAt")
+            or persisted_recovery.get("next_allowed_at")
+        )
+        if (
+            not bypass_cooldown
+            and persisted_next_allowed_at is not None
+            and now < persisted_next_allowed_at
+        ):
+            state = self._subscription_recovery_payload(
+                status=_SUBSCRIPTION_RECOVERY_SKIPPED_BY_COOLDOWN,
+                reason="persisted_recovery_cooldown_active",
+                subscription_ids=effective_subscription_ids,
+                cooldown_seconds=max(
+                    1.0,
+                    (persisted_next_allowed_at - now).total_seconds(),
+                ),
+                next_allowed_at=persisted_next_allowed_at,
+            )
+            self._set_subscription_recovery_state_memory(deployment_id, state)
+            return _SUBSCRIPTION_RECOVERY_SKIPPED_BY_COOLDOWN
         last_queued_at = self._subscription_recovery_queued_at.get(deployment_id)
         if not bypass_cooldown and last_queued_at is not None:
             elapsed = (now - last_queued_at).total_seconds()
@@ -13836,8 +13993,13 @@ class StrategySpecService:
                     for subscription_id in [self._canonical_market_data_subscription_id(binding)]
                     if subscription_id
                 ]
-                cooldown_seconds = self._market_data_subscription_recovery_interval_seconds(
-                    latest
+                cooldown_seconds = min(
+                    _MARKET_DATA_SUBSCRIPTION_RECOVERY_MAX_SECONDS,
+                    max(
+                        600.0,
+                        self._market_data_subscription_recovery_interval_seconds(latest)
+                        * 4.0,
+                    ),
                 )
                 next_allowed_at = datetime.now(timezone.utc) + timedelta(
                     seconds=cooldown_seconds
@@ -14786,6 +14948,105 @@ class StrategySpecService:
             offset += normalized_batch_size
         return rows
 
+    async def _list_orders_for_performance_scope(
+        self,
+        *,
+        package_id: int,
+        version_id: int | None,
+        deployment_id: int | None,
+        start_time: str | None,
+        end_time: str | None,
+    ) -> tuple[list[dict[str, Any]], set[str]]:
+        """Load unique orders plus every deployment owner in the strategy scope."""
+        owner_ids: set[str] = set()
+        if deployment_id is not None:
+            owner_ids.add(f"spec-deployment:{deployment_id}")
+            rows = await self._list_all_orders_for_spec(
+                package_id=package_id,
+                version_id=version_id,
+                deployment_id=deployment_id,
+                start_time=start_time,
+                end_time=end_time,
+            )
+            return rows, owner_ids
+
+        deployments = await self.repository.list_deployments()
+        package_deployments = [
+            item
+            for item in deployments
+            if int(item.get("package_id") or 0) == package_id
+        ]
+        owner_ids.update(
+            f"spec-deployment:{int(item['deployment_id'])}"
+            for item in package_deployments
+            if int(item.get("deployment_id") or 0) > 0
+        )
+        batches = await asyncio.gather(
+            self._list_all_orders_for_spec(
+                package_id=package_id,
+                version_id=version_id,
+                deployment_id=None,
+                start_time=start_time,
+                end_time=end_time,
+            ),
+            *[
+                self._list_all_orders_for_spec(
+                    package_id=package_id,
+                    version_id=version_id,
+                    deployment_id=int(item["deployment_id"]),
+                    start_time=start_time,
+                    end_time=end_time,
+                )
+                for item in package_deployments
+            ],
+        )
+        unique: dict[int, dict[str, Any]] = {}
+        for batch in batches:
+            for row in batch:
+                order_id = int(row.get("id") or 0)
+                if order_id > 0:
+                    unique[order_id] = row
+        return list(unique.values()), owner_ids
+
+    @classmethod
+    def _allocate_order_to_performance_owners(
+        cls,
+        order: dict[str, Any],
+        owner_ids: set[str],
+    ) -> dict[str, Any] | None:
+        """Allocate a shared close order by the quantities of its entry lots."""
+        links = order.get("entryOrderLinks")
+        if not isinstance(links, list) or not links or not owner_ids:
+            return order
+        total_quantity = 0.0
+        owned_quantity = 0.0
+        for link in links:
+            if not isinstance(link, Mapping):
+                continue
+            quantity = cls._coerce_float(link.get("quantity"))
+            if quantity is None or quantity <= 0:
+                continue
+            total_quantity += quantity
+            strategy_id = str(
+                link.get("strategy_id") or link.get("strategyId") or ""
+            ).strip()
+            if strategy_id in owner_ids:
+                owned_quantity += quantity
+        if total_quantity <= 0:
+            return order
+        if owned_quantity <= 0:
+            return None
+        ratio = min(1.0, owned_quantity / total_quantity)
+        allocated = dict(order)
+        for field in ("realizedPnl", "unrealizedPnl", "commission"):
+            value = cls._coerce_float(allocated.get(field))
+            if value is not None:
+                allocated[field] = value * ratio
+        metadata = dict(allocated.get("metadata") or {})
+        metadata["attributionRatio"] = ratio
+        allocated["metadata"] = metadata
+        return allocated
+
     async def _build_performance_detail(
         self,
         *,
@@ -14810,10 +15071,10 @@ class StrategySpecService:
         normalized_orders_page = max(1, int(orders_page))
         normalized_orders_page_size = max(1, min(int(orders_page_size), 200))
         page_offset = (normalized_orders_page - 1) * normalized_orders_page_size
-        supports_order_aggregates = all(
-            hasattr(self.repository, name)
-            for name in ("summarize_orders_for_spec", "list_order_performance_days")
-        )
+        # Performance attribution can span multiple deployment owners on one
+        # close order. SQL totals cannot safely assign that order without
+        # expanding entry_order_links, so calculate from the canonical rows.
+        supports_order_aggregates = False
         if supports_order_aggregates:
             (
                 summary,
@@ -14885,38 +15146,12 @@ class StrategySpecService:
                 for row in day_rows
             }
         else:
-            orders = await self._list_all_orders_for_spec(
+            orders, performance_owner_ids = await self._list_orders_for_performance_scope(
                 package_id=package_id,
                 version_id=order_version_id,
                 deployment_id=deployment_id,
                 start_time=start_time,
                 end_time=end_time,
-            )
-            paged_orders = (
-                await self.repository.list_orders_for_spec(
-                    package_id=package_id,
-                    version_id=order_version_id,
-                    deployment_id=deployment_id,
-                    start_time=start_time,
-                    end_time=end_time,
-                    filled_only=True,
-                    limit=normalized_orders_page_size,
-                    offset=page_offset,
-                )
-                if include_recent_orders
-                else []
-            )
-            filled_orders_total = (
-                await self.repository.count_orders_for_spec(
-                    package_id=package_id,
-                    version_id=order_version_id,
-                    deployment_id=deployment_id,
-                    start_time=start_time,
-                    end_time=end_time,
-                    filled_only=True,
-                )
-                if include_recent_orders
-                else 0
             )
             position_groups = (
                 await self.repository.list_position_groups(
@@ -14928,7 +15163,34 @@ class StrategySpecService:
                 if include_position_groups
                 else []
             )
-            normalized_orders = [self._normalize_order_row(item) for item in orders]
+            normalized_orders = []
+            for row in orders:
+                allocated = self._allocate_order_to_performance_owners(
+                    self._normalize_order_row(row),
+                    performance_owner_ids,
+                )
+                if allocated is not None:
+                    normalized_orders.append(allocated)
+            filled_orders = [
+                item
+                for item in normalized_orders
+                if str(item.get("status") or "").lower()
+                in {"filled", "partially_filled", "inactive"}
+                or (item.get("filledQuantity") or 0) > 0
+            ]
+            filled_orders.sort(
+                key=lambda item: (
+                    str(item.get("executedAt") or item.get("updatedAt") or ""),
+                    int(item.get("orderId") or 0),
+                ),
+                reverse=True,
+            )
+            filled_orders_total = len(filled_orders) if include_recent_orders else 0
+            paged_orders = (
+                filled_orders[page_offset : page_offset + normalized_orders_page_size]
+                if include_recent_orders
+                else []
+            )
             realized_pnl = sum(item.get("realizedPnl") or 0.0 for item in normalized_orders)
             unrealized_pnl = sum(item.get("unrealizedPnl") or 0.0 for item in normalized_orders)
             commission = sum(item.get("commission") or 0.0 for item in normalized_orders)
@@ -15031,7 +15293,10 @@ class StrategySpecService:
                 updatedAt=item.get("updatedAt"),
                 metadata=item.get("metadata") or {},
             )
-            for item in [self._normalize_order_row(item) for item in paged_orders]
+            for item in [
+                item if "orderId" in item else self._normalize_order_row(item)
+                for item in paged_orders
+            ]
         ]
         position_group_items = [
             StrategySpecPositionGroupSummary.model_validate(item)

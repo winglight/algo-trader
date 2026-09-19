@@ -2772,6 +2772,39 @@ async def test_broker_runner_restart_respects_persistent_cooldown_after_restart(
 
 
 @pytest.mark.asyncio
+async def test_failed_broker_runner_restart_is_persistently_cooled_down(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            broker_runner_restart_enabled=True,
+            broker_runner_restart_url="http://watchdog/broker-runner/restart",
+        )
+    )
+    service._recovery_state_path = tmp_path / "recovery.json"
+    invoked = AsyncMock(
+        return_value={"succeeded": False, "status_code": 403, "detail": "blocked"}
+    )
+    monkeypatch.setattr("src.market_data.service.invoke_runtime_action", invoked)
+
+    first = await service._request_broker_runner_restart(
+        reason="contract_qualification_unavailable",
+        escalate_to_ib_on_cooldown=False,
+    )
+    second = await service._request_broker_runner_restart(
+        reason="contract_qualification_unavailable",
+        escalate_to_ib_on_cooldown=False,
+    )
+
+    assert first is False
+    assert second is False
+    invoked.assert_awaited_once()
+    state = json.loads(service._recovery_state_path.read_text(encoding="utf-8"))
+    assert state["last_broker_runner_restart_requested_at"]
+
+
+@pytest.mark.asyncio
 async def test_broker_runner_restart_cooldown_escalates_to_ordered_ib_recovery(
     monkeypatch,
 ) -> None:
