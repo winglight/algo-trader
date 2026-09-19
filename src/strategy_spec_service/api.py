@@ -45,10 +45,12 @@ from .schemas import (
     StrategySpecRuntimeParityShadowResponse,
     StrategySpecRuntimeSummaryResponse,
     StrategySpecRiskEEApplyResponse,
+    StrategySpecRiskEEEditablePayload,
     StrategySpecRiskEEEditableApplyRequest,
     StrategySpecRiskEEOverlayRequest,
     StrategySpecRiskEESummaryResponse,
     StrategySpecRiskEEValidationResponse,
+    StrategySpecRiskEESpecPayload,
     StrategySpecUpdateCheckRequest,
     StrategySpecUpdateCheckResponse,
     StrategySpecVersionSummary,
@@ -399,6 +401,40 @@ async def get_version(
     if response is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Version not found")
     return response
+
+
+@router.get(
+    "/spec/versions/{version_id}/risk-ee/editable",
+    response_model=StrategySpecRiskEEEditablePayload,
+)
+async def get_version_risk_ee_editable(
+    version_id: int,
+    request: Request,
+) -> StrategySpecRiskEEEditablePayload:
+    try:
+        return await _get_service(request).get_version_risk_ee_editable(version_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.post(
+    "/spec/versions/{version_id}/risk-ee/editable/resolve",
+    response_model=StrategySpecRiskEESpecPayload,
+)
+async def resolve_version_risk_ee_editable(
+    version_id: int,
+    payload: StrategySpecRiskEEEditablePayload,
+    request: Request,
+) -> StrategySpecRiskEESpecPayload:
+    try:
+        return await _get_service(request).resolve_version_risk_ee_editable(
+            version_id,
+            payload,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
 
 @router.post(

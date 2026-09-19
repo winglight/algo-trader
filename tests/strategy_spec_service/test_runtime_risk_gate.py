@@ -1665,6 +1665,176 @@ def test_runtime_quantity_uses_explicit_deployment_quantity_over_signal_sizing()
     ) == 1000
 
 
+def test_pretrade_risk_distance_uses_effective_fixed_stop_when_signal_omits_stop() -> None:
+    bundle = _bundle_with_exit_engine()
+
+    assert StrategySpecService._resolve_pretrade_risk_distance(
+        {"price": 100},
+        bundle.normalized_spec,
+        3.5,
+    ) == pytest.approx(4.0)
+
+
+def test_pretrade_risk_distance_keeps_signal_value_authoritative() -> None:
+    bundle = _bundle_with_exit_engine()
+
+    assert StrategySpecService._resolve_pretrade_risk_distance(
+        {"riskDistance": 2.5},
+        bundle.normalized_spec,
+        3.5,
+    ) == pytest.approx(2.5)
+
+
+def test_screener_quantity_overrides_order_and_symbol_position_risk_limits() -> None:
+    service = StrategySpecService(repository=_FakeRepository())
+    bundle = _bundle_with_exit_engine()
+    spec_payload = bundle.normalized_spec.model_dump(
+        by_alias=True,
+        exclude_none=True,
+        mode="json",
+    )
+    spec_payload["riskManagementSpec"] = {
+        "schemaVersion": "risk.v2",
+        "riskSpecId": "risk.screener",
+        "enabled": True,
+        "rules": {
+            "order": [
+                {
+                    "ruleId": "max-order",
+                    "type": "max_order_quantity",
+                    "enabled": True,
+                    "params": {"maxQuantity": 1},
+                }
+            ],
+            "position": [
+                {
+                    "ruleId": "max-symbol",
+                    "type": "max_symbol_position",
+                    "enabled": True,
+                    "params": {"maxSymbolPosition": 100},
+                }
+            ],
+        },
+    }
+    bundle = bundle.model_copy(
+        update={"normalized_spec": StrategySpecDocument.model_validate(spec_payload)}
+    )
+
+    effective = service._effective_spec_for_deployment(
+        bundle,
+        _deployment_row(
+            runtime_override={
+                "quantity": 1000,
+                "_screenerSource": {"source": "manual-result-selection"},
+            }
+        ),
+    )
+    rules = effective.risk_management_spec.model_dump(
+        by_alias=True, exclude_none=True, mode="json"
+    )["rules"]
+
+    assert rules["order"][0]["params"]["maxQuantity"] == 1000
+    assert rules["position"][0]["params"]["maxSymbolPosition"] == 1000
+
+
+def test_non_screener_quantity_does_not_change_risk_limits() -> None:
+    service = StrategySpecService(repository=_FakeRepository())
+    bundle = _bundle_with_exit_engine()
+    spec_payload = bundle.normalized_spec.model_dump(
+        by_alias=True, exclude_none=True, mode="json"
+    )
+    spec_payload["riskManagementSpec"] = {
+        "schemaVersion": "risk.v2",
+        "riskSpecId": "risk.studio",
+        "enabled": True,
+        "rules": {
+            "position": [{
+                "ruleId": "max-symbol",
+                "type": "max_symbol_position",
+                "enabled": True,
+                "params": {"maxSymbolPosition": 100},
+            }],
+        },
+    }
+    bundle = bundle.model_copy(
+        update={"normalized_spec": StrategySpecDocument.model_validate(spec_payload)}
+    )
+
+    effective = service._effective_spec_for_deployment(
+        bundle,
+        _deployment_row(runtime_override={"quantity": 1000}),
+    )
+
+    rules = effective.risk_management_spec.model_dump(
+        by_alias=True, exclude_none=True, mode="json"
+    )["rules"]
+    assert rules["position"][0]["params"]["maxSymbolPosition"] == 100
+
+
+def test_shared_close_pnl_is_allocated_by_entry_quantity() -> None:
+    order = {
+        "orderId": 193,
+        "realizedPnl": 300.0,
+        "unrealizedPnl": 0.0,
+        "commission": 3.0,
+        "entryOrderLinks": [
+            {"strategy_id": "spec-deployment:15", "quantity": 1},
+            {"strategy_id": "spec-deployment:17", "quantity": 2},
+        ],
+        "metadata": {},
+    }
+
+    deployment_15 = StrategySpecService._allocate_order_to_performance_owners(
+        order, {"spec-deployment:15"}
+    )
+    deployment_17 = StrategySpecService._allocate_order_to_performance_owners(
+        order, {"spec-deployment:17"}
+    )
+    package = StrategySpecService._allocate_order_to_performance_owners(
+        order, {"spec-deployment:15", "spec-deployment:17"}
+    )
+
+    assert deployment_15 is not None
+    assert deployment_17 is not None
+    assert package is not None
+    assert deployment_15["realizedPnl"] == pytest.approx(100.0)
+    assert deployment_17["realizedPnl"] == pytest.approx(200.0)
+    assert deployment_15["commission"] == pytest.approx(1.0)
+    assert deployment_17["commission"] == pytest.approx(2.0)
+    assert package["realizedPnl"] == pytest.approx(300.0)
+
+
+@pytest.mark.asyncio
+async def test_version_editable_resolver_changes_parameters_without_rule_selection() -> None:
+    bundle = _bundle_with_exit_engine()
+    spec_payload = bundle.normalized_spec.model_dump(
+        by_alias=True, exclude_none=True, mode="json"
+    )
+    spec_payload["exitEngineSpec"]["strategyEESpec"]["arbitration"] = {
+        "profitLayerMayOnlyTightenRisk": True
+    }
+    bundle = bundle.model_copy(
+        update={"normalized_spec": StrategySpecDocument.model_validate(spec_payload)}
+    )
+
+    class _VersionRepository(_FakeRepository):
+        async def get_version_bundle(self, version_id: int):
+            assert version_id == 7
+            return bundle
+
+    service = StrategySpecService(repository=_VersionRepository())
+    editable = await service.get_version_risk_ee_editable(7)
+    editable.ee.hard_stop_value = 6
+
+    resolved = await service.resolve_version_risk_ee_editable(7, editable)
+    ee = resolved.exit_engine_spec
+
+    assert ee is not None
+    risk_rules = ee["strategyEESpec"]["layers"]["risk"]
+    assert [rule["ruleId"] for rule in risk_rules] == ["hard_stop.fixed_points"]
+    assert risk_rules[0]["params"]["value"] == 6
+
+
 def test_runtime_quantity_allows_signal_sizing_without_deployment_quantity() -> None:
     service = StrategySpecService(repository=_FakeRepository())
 
