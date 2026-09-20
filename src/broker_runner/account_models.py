@@ -107,7 +107,10 @@ class BrokerProfile:
 
     @property
     def configured(self) -> bool:
-        return self.configuration_status == "valid"
+        # ``configuration_status`` predates the separation between local
+        # configuration and a remote connectivity probe.  An unverified
+        # profile is still configured; only a locally invalid profile is not.
+        return self.configuration_status != "invalid"
 
     def to_view(self, *, active: bool = False, secrets_configured: bool = False) -> dict[str, Any]:
         return {
@@ -189,4 +192,3 @@ class DailyEquity:
     last_observed_at: datetime
     sample_count: int
     source_revision: int
-

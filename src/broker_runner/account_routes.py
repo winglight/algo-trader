@@ -140,6 +140,7 @@ async def create_profile(
         _service(request).create_profile(
             payload.model_dump(exclude_none=True),
             actor=_actor(request),
+            validate=False,
             idempotency_key=_idempotency_key(idempotency_key),
             correlation_id=str(getattr(request.state, "request_id", None) or ""),
         )
@@ -216,16 +217,8 @@ async def delete_profile(
 async def validate_profile(
     profile_id: str,
     request: Request,
-    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> dict[str, Any]:
-    return await _domain(
-        _service(request).validate_profile(
-            profile_id,
-            actor=_actor(request),
-            idempotency_key=_idempotency_key(idempotency_key),
-            correlation_id=str(getattr(request.state, "request_id", None) or ""),
-        )
-    )
+    return await _domain(_service(request).validate_profile(profile_id))
 
 
 @router.get("/profiles/{profile_id}/fund-state")

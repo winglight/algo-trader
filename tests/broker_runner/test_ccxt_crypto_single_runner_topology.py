@@ -17,7 +17,9 @@ def test_ccxt_crypto_reuses_the_existing_broker_runner_topology() -> None:
 
     assert "  broker-runner-service:" in compose
     assert "broker-runner-crypto-paper" not in compose
-    assert "PYTHONPATH: /app/adapters/packages/ccxt-crypto/src" in compose
+    assert "/app/adapters/packages/ccxt-crypto/src" in compose
+    assert "/app/adapters/packages/alpaca-paper/src" in compose
+    assert "/app/adapters/packages/ibkr-paper/src" in compose
     assert "/app/packages/broker-sdk/src:/app/src" in compose
     assert "broker_runner_crypto" not in backend_script
     assert "broker-runner-crypto-paper" not in watchdog
@@ -43,7 +45,7 @@ def test_existing_runner_exposes_ccxt_as_an_optional_profile_without_feature_gat
         encoding="utf-8"
     )
 
-    assert 'BROKER_RUNNER_ENABLED_ADAPTERS="sim,ccxt_crypto"' in config
+    assert 'BROKER_RUNNER_ENABLED_ADAPTERS="sim,alpaca_paper,ccxt_crypto,ibkr_paper"' in config
     assert "BROKER_RUNNER_PROFILE_REGISTRY_ENABLED=true" in config
     assert 'BROKER_RUNNER_DEFAULT_ADAPTER_ID="sim"' in config
     assert "BROKER_RUNNER_CCXT_CRYPTO_REQUEST_TIMEOUT_MS=30000" in config
@@ -105,6 +107,8 @@ def test_local_frontend_proxies_broker_runtime_to_backend() -> None:
 
     assert "'/runtime': {" in vite_config
     assert "envDir: path.resolve(__dirname, '..')" in vite_config
+    assert "loadEnv(mode, __dirname, 'VITE_DEV_PROXY_TARGET')" in vite_config
+    assert "frontendEnv.VITE_DEV_PROXY_TARGET?.trim()" in vite_config
     assert "preview: {" in vite_config
     assert "proxy: frontendProxy" in vite_config
 

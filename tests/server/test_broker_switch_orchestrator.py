@@ -382,7 +382,7 @@ async def test_validate_passes_when_target_and_full_preflight_are_ready() -> Non
     }
 
 
-def test_target_probe_preserves_safe_provider_failure_details() -> None:
+def test_target_probe_connection_failure_is_diagnostic_not_a_blocker() -> None:
     blockers = _target_probe_blockers(
         {
             "valid": False,
@@ -393,9 +393,7 @@ def test_target_probe_preserves_safe_provider_failure_details() -> None:
         }
     )
 
-    assert [(item.code, item.message) for item in blockers] == [
-        ("broker_connection_error", "OKX Demo load_markets request failed")
-    ]
+    assert blockers == []
 
 
 def test_target_probe_does_not_block_non_zero_asset_holdings() -> None:
@@ -412,7 +410,7 @@ def test_target_probe_does_not_block_non_zero_asset_holdings() -> None:
     assert blockers == []
 
 
-def test_database_profile_requires_verified_binding_and_fresh_funds() -> None:
+def test_database_profile_selection_only_requires_local_configuration() -> None:
     base = {
         "profile_id": "alpaca_a",
         "enabled": True,
@@ -421,9 +419,7 @@ def test_database_profile_requires_verified_binding_and_fresh_funds() -> None:
         "lifecycle_status": "ready",
         "current_broker_account_id": "account-a",
     }
-    assert _profile_blockers({**base, "current_broker_account_id": None}, "alpaca_a")[0].code == (
-        "broker_switch_account_unverified"
-    )
+    assert _profile_blockers({**base, "current_broker_account_id": None}, "alpaca_a") == []
     assert _profile_blockers(
         {
             **base,
@@ -433,7 +429,7 @@ def test_database_profile_requires_verified_binding_and_fresh_funds() -> None:
             },
         },
         "alpaca_a",
-    )[0].code == "broker_switch_fund_state_stale"
+    ) == []
     assert _profile_blockers(
         {
             **base,
@@ -444,6 +440,38 @@ def test_database_profile_requires_verified_binding_and_fresh_funds() -> None:
         },
         "alpaca_a",
     ) == []
+
+
+@pytest.mark.asyncio
+async def test_switch_completes_when_target_connection_probe_fails() -> None:
+    store = _Store()
+
+    class _DisconnectedTargetControl(_Control):
+        async def validate_target(self, target):
+            return {
+                "valid": False,
+                "error": {
+                    "code": "broker_connection_error",
+                    "message": "Provider is offline",
+                },
+            }
+
+    control = _DisconnectedTargetControl()
+    orchestrator = BrokerAdapterSwitchOrchestrator(store=store, control=control)
+
+    validation = await orchestrator.validate("alpaca_paper")
+    operation, _ = await orchestrator.activate(
+        target="alpaca_paper",
+        idempotency_key="offline-target",
+        actor="test",
+        correlation_id="offline-target",
+    )
+    terminal = await _wait_terminal(store, operation.operation_id, orchestrator)
+
+    assert validation["valid"] is True
+    assert validation["blockers"] == []
+    assert terminal.status is BrokerSwitchStatus.COMPLETED
+    assert store.selection == "alpaca_paper"
 
 
 @pytest.mark.asyncio
