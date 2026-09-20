@@ -38,6 +38,7 @@ class DatabaseProfileAdapterFactory:
         deployment_settings: Mapping[str, Mapping[str, Any]] | None = None,
         provider_env: Mapping[str, str] | None = None,
         discovered_entrypoints: Mapping[str, str] | None = None,
+        probe_timeout_seconds: float = 45.0,
     ) -> None:
         supported_adapter_types = tuple(BUILTIN_PROFILES) + tuple(EXTERNAL_PROFILES)
         registry = AdapterProfileRegistry(
@@ -53,6 +54,7 @@ class DatabaseProfileAdapterFactory:
         self._deployment_settings = {
             str(key): dict(value) for key, value in (deployment_settings or {}).items()
         }
+        self._probe_timeout_seconds = probe_timeout_seconds
 
     def settings(
         self,
@@ -118,8 +120,13 @@ class DatabaseProfileAdapterFactory:
     ) -> FundSnapshot:
         adapter = self.load(adapter_type, profile_id, config, secrets)
         try:
-            await asyncio.wait_for(adapter.start(), timeout=20.0)
-            rows = list(await asyncio.wait_for(adapter.get_account_summary(None), timeout=20.0))
+            await asyncio.wait_for(adapter.start(), timeout=self._probe_timeout_seconds)
+            rows = list(
+                await asyncio.wait_for(
+                    adapter.get_account_summary(None),
+                    timeout=self._probe_timeout_seconds,
+                )
+            )
             return normalize_account_summary(adapter_type, rows)
         finally:
             await adapter.close()

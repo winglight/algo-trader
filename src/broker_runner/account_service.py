@@ -64,6 +64,11 @@ class BrokerAccountProfileService:
             )
             view["installed"] = bool(adapter_type and adapter_type.available)
             if adapter_type is not None:
+                configured = self._is_configured(
+                    profile, adapter_type.config_schema, encrypted is not None
+                )
+                view["configured"] = configured
+                view["configuration_status"] = "valid" if configured else "invalid"
                 view["config"] = self._public_config(
                     adapter_type.config_schema, profile.config
                 )
@@ -89,6 +94,11 @@ class BrokerAccountProfileService:
         )
         view["installed"] = bool(adapter_type and adapter_type.available)
         if adapter_type is not None:
+            configured = self._is_configured(
+                profile, adapter_type.config_schema, encrypted is not None
+            )
+            view["configured"] = configured
+            view["configuration_status"] = "valid" if configured else "invalid"
             view["config"] = self._public_config(
                 adapter_type.config_schema, profile.config
             )
@@ -171,8 +181,8 @@ class BrokerAccountProfileService:
             environment=expected_environment,
             management_mode=adapter_type.management_mode,
             enabled=True,
-            lifecycle_status=ProfileLifecycle.DRAFT,
-            configuration_status="unverified",
+            lifecycle_status=ProfileLifecycle.READY,
+            configuration_status="valid",
             diagnostic_codes=(),
             config_schema_version=adapter_type.config_schema_version,
             config=config,
@@ -229,7 +239,7 @@ class BrokerAccountProfileService:
                     profile.id, self.cipher.encrypt(profile.profile_id, secrets), updated_by=actor
                 )
             if validate:
-                result = await self.validate_profile(profile.profile_id, actor=actor)
+                result = await self.validate_profile(profile.profile_id)
             else:
                 result = await self.get_profile(profile.profile_id)
         except Exception as exc:
@@ -328,19 +338,30 @@ class BrokerAccountProfileService:
             if secret_action == "replace"
             else None
         )
-        requires_revalidation = "config" in payload or secret_action != "keep"
+        encrypted = await self.repository.get_encrypted_secrets(profile.id)
+        secrets_configured = encrypted is not None
+        if secret_action == "replace":
+            secrets_configured = True
+        elif secret_action == "clear":
+            secrets_configured = False
+        locally_configured = self._configuration_complete(
+            adapter_type.config_schema,
+            config,
+            secrets_configured=secrets_configured,
+            deployment_managed=(
+                profile.management_mode is ManagementMode.DEPLOYMENT_SINGLETON
+            ),
+        )
         updated = await self.repository.update_profile(
             profile.profile_id,
             expected_revision=expected_revision,
             display_name=str(payload.get("display_name") or profile.display_name).strip(),
             enabled=bool(payload.get("enabled", profile.enabled)),
             lifecycle_status=(
-                ProfileLifecycle.DRAFT if requires_revalidation else profile.lifecycle_status
+                ProfileLifecycle.READY if locally_configured else ProfileLifecycle.DRAFT
             ),
-            configuration_status=(
-                "unverified" if requires_revalidation else profile.configuration_status
-            ),
-            diagnostic_codes=() if requires_revalidation else profile.diagnostic_codes,
+            configuration_status="valid" if locally_configured else "invalid",
+            diagnostic_codes=(),
             config=config,
             config_fingerprint=config_fingerprint(config),
             updated_by=actor,
@@ -364,37 +385,24 @@ class BrokerAccountProfileService:
     async def validate_profile(
         self,
         profile_id: str,
-        *,
-        actor: str,
-        idempotency_key: str | None = None,
-        correlation_id: str | None = None,
     ) -> dict[str, Any]:
+        """Probe a profile without changing any persisted state."""
+
         profile = await self._require_profile(profile_id)
-        operation, created = await self._claim_profile_operation(
-            "validate",
-            profile,
-            idempotency_key=idempotency_key,
-            actor=actor,
-            correlation_id=correlation_id,
-            previous_revision=profile.revision,
-        )
-        if operation is not None and not created:
-            result = await self.get_profile(profile_id)
-            result["operation_id"] = str(operation["operation_id"])
-            return result
-        try:
-            result = await self._validate_profile(profile, actor=actor)
-        except Exception as exc:
-            await self._fail_claimed_operation(operation, exc, "BROKER_PROFILE_VALIDATE_FAILED")
-            raise
-        await self._complete_claimed_operation(operation, int(result["revision"]))
-        if operation is not None:
-            result["operation_id"] = str(operation["operation_id"])
+        snapshot = await self._validate_profile(profile)
+        result = await self.get_profile(profile_id)
+        result["valid"] = True
+        result["validation"] = {
+            "status": "valid",
+            "broker_account_masked": mask_broker_account_ref(snapshot.broker_account_ref),
+            "currency": snapshot.currency,
+            "broker_observed_at": snapshot.broker_observed_at.isoformat(),
+        }
         return result
 
     async def _validate_profile(
-        self, profile: BrokerProfile, *, actor: str
-    ) -> dict[str, Any]:
+        self, profile: BrokerProfile
+    ) -> FundSnapshot:
         if profile.management_mode is ManagementMode.DEPLOYMENT_SINGLETON:
             raise BrokerAccountManagementError(
                 "DEPLOYMENT_MANAGED_ADAPTER", "Deployment-managed adapters are validated by maintenance."
@@ -412,18 +420,6 @@ class BrokerAccountProfileService:
                 profile.adapter_type, profile.profile_id, profile.config, secrets
             )
         except Exception as exc:  # noqa: BLE001 - secret-free domain response
-            await self.repository.update_profile(
-                profile.profile_id,
-                expected_revision=profile.revision,
-                display_name=profile.display_name,
-                enabled=profile.enabled,
-                lifecycle_status=ProfileLifecycle.ERROR,
-                configuration_status="invalid",
-                diagnostic_codes=(getattr(exc, "code", "broker_account_probe_failed"),),
-                config=profile.config,
-                config_fingerprint=profile.config_fingerprint,
-                updated_by=actor,
-            )
             raise BrokerAccountManagementError(
                 getattr(exc, "code", "BROKER_ACCOUNT_VALIDATION_FAILED"),
                 "Broker account validation failed; verify the profile configuration and credentials.",
@@ -440,37 +436,7 @@ class BrokerAccountProfileService:
                 "BROKER_ACCOUNT_IDENTITY_CHANGED",
                 "Validated account differs from the profile binding; create a new profile.",
             )
-        account_id = profile.current_broker_account_id or str(uuid4())
-        if existing_account is None:
-            bound = await self.repository.bind_broker_account(
-                account_id=account_id,
-                profile=profile,
-                encrypted_ref=self.cipher.encrypt_account_ref(
-                    profile.profile_id, snapshot.broker_account_ref
-                ),
-                account_hash=account_hash,
-                masked=mask_broker_account_ref(snapshot.broker_account_ref),
-                currency=snapshot.currency,
-                updated_by=actor,
-            )
-            if bound is False:
-                raise BrokerAccountManagementError(
-                    "BROKER_PROFILE_REVISION_CONFLICT",
-                    "Profile changed while Broker validation was running.",
-                    status_code=412,
-                )
-        elif not await self.repository.mark_profile_ready(
-            profile.profile_id, expected_revision=profile.revision, updated_by=actor
-        ):
-            raise BrokerAccountManagementError(
-                "BROKER_PROFILE_REVISION_CONFLICT",
-                "Profile changed while Broker validation was running.",
-                status_code=412,
-            )
-        elif hasattr(self.repository, "touch_account_verified"):
-            await self.repository.touch_account_verified(account_id)
-        await self.repository.record_fund_snapshot(account_id, snapshot)
-        return await self.get_profile(profile.profile_id)
+        return snapshot
 
     async def delete_profile(
         self,
@@ -768,6 +734,45 @@ class BrokerAccountProfileService:
                 fields.add(str(key))
         return fields
 
+    @classmethod
+    def _configuration_complete(
+        cls,
+        schema: Mapping[str, Any],
+        config: Mapping[str, Any],
+        *,
+        secrets_configured: bool,
+        deployment_managed: bool,
+    ) -> bool:
+        if deployment_managed:
+            return True
+        secret_fields = cls._schema_secret_fields(schema)
+        required = {str(key) for key in schema.get("required", [])}
+        required_config = required.difference(secret_fields)
+        if any(
+            key not in config
+            or config[key] is None
+            or (isinstance(config[key], str) and not config[key].strip())
+            for key in required_config
+        ):
+            return False
+        return not required.intersection(secret_fields) or secrets_configured
+
+    @classmethod
+    def _is_configured(
+        cls,
+        profile: BrokerProfile,
+        schema: Mapping[str, Any],
+        secrets_configured: bool,
+    ) -> bool:
+        return cls._configuration_complete(
+            schema,
+            profile.config,
+            secrets_configured=secrets_configured,
+            deployment_managed=(
+                profile.management_mode is ManagementMode.DEPLOYMENT_SINGLETON
+            ),
+        )
+
     def _validate_config(self, schema: Mapping[str, Any], value: Any) -> dict[str, Any]:
         if not isinstance(value, Mapping):
             raise BrokerAccountManagementError(
@@ -792,6 +797,17 @@ class BrokerAccountProfileService:
             raise BrokerAccountManagementError(
                 "BROKER_PROFILE_CONFIG_INVALID",
                 f"Missing required configuration fields: {', '.join(missing)}",
+                status_code=422,
+            )
+        if empty := sorted(
+            key
+            for key in required
+            if normalized.get(key) is None
+            or (isinstance(normalized.get(key), str) and not normalized[key].strip())
+        ):
+            raise BrokerAccountManagementError(
+                "BROKER_PROFILE_CONFIG_INVALID",
+                f"Required configuration fields cannot be empty: {', '.join(empty)}",
                 status_code=422,
             )
         definitions = schema.get("properties") or {}

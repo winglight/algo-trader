@@ -165,6 +165,20 @@ class _Repository:
         return None
 
 
+class _ProbeFactory:
+    def __init__(self, result):
+        self.result = result
+
+    async def probe(self, adapter_type, profile_id, config, secrets):
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+class _ProbeError(RuntimeError):
+    code = "broker_credentials_rejected"
+
+
 def _catalog(mode=ManagementMode.API_MULTI_ACCOUNT, available=True):
     return AdapterType(
         adapter_type="alpaca_paper",
@@ -239,6 +253,9 @@ async def test_create_separates_secrets_and_rejects_install_injection() -> None:
         validate=False,
     )
     assert created["credentials"] == {"configured": True}
+    assert created["configured"] is True
+    assert created["configuration_status"] == "valid"
+    assert created["lifecycle_status"] == "ready"
     assert created["config"] == {"data_feed": "iex"}
     assert "secrets" not in created
     encrypted = next(iter(repository.secrets.values()))
@@ -296,6 +313,118 @@ async def test_stale_update_cannot_replace_profile_credentials() -> None:
     assert error.value.code == "BROKER_PROFILE_REVISION_CONFLICT"
     profile = repository.profiles["alpaca_main"]
     assert cipher.decrypt("alpaca_main", repository.secrets[profile.id])["api_key"] == "original"
+
+
+@pytest.mark.asyncio
+async def test_successful_profile_validation_is_read_only() -> None:
+    repository = _Repository(_catalog())
+    service = BrokerAccountProfileService(
+        repository,
+        BrokerCredentialCipher(b"k" * 32),
+        adapter_factory=_ProbeFactory(
+            _snapshot("2026-09-20T01:00:00+00:00", "1000", 1)
+        ),
+    )
+    created = await service.create_profile(
+        {
+            "profile_id": "alpaca_main",
+            "adapter_type": "alpaca_paper",
+            "config": {"data_feed": "iex"},
+            "secrets": {"api_key": "a", "secret": "b"},
+        },
+        actor="admin",
+        validate=False,
+    )
+    before = repository.profiles["alpaca_main"]
+
+    result = await service.validate_profile("alpaca_main")
+
+    assert result["valid"] is True
+    assert result["revision"] == created["revision"]
+    assert repository.profiles["alpaca_main"] == before
+
+
+@pytest.mark.asyncio
+async def test_failed_profile_validation_is_read_only() -> None:
+    repository = _Repository(_catalog())
+    service = BrokerAccountProfileService(
+        repository,
+        BrokerCredentialCipher(b"k" * 32),
+        adapter_factory=_ProbeFactory(_ProbeError("rejected")),
+    )
+    await service.create_profile(
+        {
+            "profile_id": "alpaca_main",
+            "adapter_type": "alpaca_paper",
+            "config": {"data_feed": "iex"},
+            "secrets": {"api_key": "a", "secret": "b"},
+        },
+        actor="admin",
+        validate=False,
+    )
+    before = repository.profiles["alpaca_main"]
+
+    with pytest.raises(BrokerAccountManagementError) as error:
+        await service.validate_profile("alpaca_main")
+
+    assert error.value.code == "broker_credentials_rejected"
+    assert repository.profiles["alpaca_main"] == before
+
+
+@pytest.mark.asyncio
+async def test_failed_connection_does_not_make_configured_profile_unavailable() -> None:
+    repository = _Repository(_catalog())
+    service = BrokerAccountProfileService(
+        repository,
+        BrokerCredentialCipher(b"k" * 32),
+        adapter_factory=_ProbeFactory(_ProbeError("offline")),
+    )
+    created = await service.create_profile(
+        {
+            "profile_id": "alpaca_main",
+            "adapter_type": "alpaca_paper",
+            "config": {"data_feed": "iex"},
+            "secrets": {"api_key": "a", "secret": "b"},
+        },
+        actor="admin",
+        validate=False,
+    )
+
+    with pytest.raises(BrokerAccountManagementError):
+        await service.validate_profile("alpaca_main")
+
+    viewed = await service.get_profile("alpaca_main")
+    assert viewed["configured"] is True
+    assert viewed["configuration_status"] == "valid"
+    assert viewed["lifecycle_status"] == "ready"
+    assert viewed["revision"] == created["revision"]
+
+
+@pytest.mark.asyncio
+async def test_clearing_required_credentials_is_the_only_local_unconfigured_state() -> None:
+    repository = _Repository(_catalog())
+    service = BrokerAccountProfileService(repository, BrokerCredentialCipher(b"k" * 32))
+    created = await service.create_profile(
+        {
+            "profile_id": "alpaca_main",
+            "adapter_type": "alpaca_paper",
+            "config": {"data_feed": "iex"},
+            "secrets": {"api_key": "a", "secret": "b"},
+        },
+        actor="admin",
+        validate=False,
+    )
+
+    updated = await service.update_profile(
+        "alpaca_main",
+        {"secret_action": "clear"},
+        expected_revision=created["revision"],
+        actor="admin",
+    )
+
+    assert updated["configured"] is False
+    assert updated["configuration_status"] == "invalid"
+    assert updated["lifecycle_status"] == "draft"
 
 
 def test_database_factory_normalizes_projectx_root_list_per_profile() -> None:

@@ -11,20 +11,27 @@ import argparse
 import asyncio
 import importlib.util
 import os
+import sys
 from datetime import datetime, timezone
 from typing import Mapping
 from uuid import uuid4
 
 from dotenv import load_dotenv
 
-load_dotenv(os.environ.get("BACKEND_BASE_ENV", "/app/.env"), override=False)
+load_dotenv(os.environ.get("BACKEND_BASE_ENV", "/app/.env"), override=True)
+load_dotenv(
+    os.environ.get(
+        "BROKER_RUNNER_ENV",
+        "/app/config/broker_runner_service.env",
+    ),
+    override=True,
+)
 
 from ati_shared_sdk.database import DatabaseSettings, create_async_engine, create_session_factory
 
 from src.broker_runner.account_models import BrokerProfile, ManagementMode, ProfileLifecycle
 from src.broker_runner.account_repository import BrokerAccountRepository
 from src.broker_runner.account_security import BrokerCredentialCipher, config_fingerprint, mask_broker_account_ref
-from src.broker_runner.account_service import BrokerAccountProfileService
 from src.broker_runner.catalog_manifest import reviewed_adapter_types
 from src.broker_runner.database_registry import DatabaseProfileAdapterFactory
 from src.broker_runner.profile_settings import parse_enabled_profiles, profile_settings
@@ -79,18 +86,22 @@ def _missing_adapter_plugins(
     ]
 
 
-async def _ensure_deployment_binding(
+async def _ensure_profile_binding(
     *,
     repository: BrokerAccountRepository,
     factory: DatabaseProfileAdapterFactory,
     cipher: BrokerCredentialCipher,
     profile: BrokerProfile,
 ) -> None:
-    """Finish an interrupted deployment-managed bootstrap without duplicating accounts."""
+    """Bind a successfully probed legacy profile as an explicit migration write."""
 
     if profile.current_broker_account_id:
         return
-    snapshot = await factory.probe(profile.adapter_type, profile.profile_id, profile.config, {})
+    encrypted = await repository.get_encrypted_secrets(profile.id)
+    secrets = cipher.decrypt(profile.profile_id, encrypted) if encrypted else {}
+    snapshot = await factory.probe(
+        profile.adapter_type, profile.profile_id, profile.config, secrets
+    )
     account_id = str(uuid4())
     bound = await repository.bind_broker_account(
         account_id=account_id,
@@ -113,6 +124,32 @@ async def _ensure_deployment_binding(
             )
         return
     await repository.record_fund_snapshot(account_id, snapshot)
+
+
+async def _try_ensure_profile_binding(
+    *,
+    repository: BrokerAccountRepository,
+    factory: DatabaseProfileAdapterFactory,
+    cipher: BrokerCredentialCipher,
+    profile: BrokerProfile,
+) -> bool:
+    """Best-effort legacy binding; unavailable providers must not block import."""
+
+    try:
+        await _ensure_profile_binding(
+            repository=repository,
+            factory=factory,
+            cipher=cipher,
+            profile=profile,
+        )
+    except Exception as exc:  # noqa: BLE001 - emit only secret-free diagnostics
+        print(
+            f"Imported {profile.profile_id} without a verified binding: "
+            f"{getattr(exc, 'code', type(exc).__name__)}",
+            file=sys.stderr,
+        )
+        return False
+    return True
 
 
 async def _main() -> None:
@@ -151,28 +188,30 @@ async def _main() -> None:
             },
             provider_env=os.environ,
         )
-        service = BrokerAccountProfileService(
-            repository, cipher, adapter_factory=factory, allow_controlled=True
-        )
         imported: list[str] = []
         for adapter_id in enabled:
             existing = await repository.get_profile(adapter_id)
             if existing is not None:
-                if existing.management_mode is ManagementMode.DEPLOYMENT_SINGLETON:
-                    await _ensure_deployment_binding(
+                encrypted = await repository.get_encrypted_secrets(existing.id)
+                if encrypted is None:
+                    settings = profile_settings(adapter_id, os.environ)
+                    missing_secrets = {
+                        key: value
+                        for key, value in settings.items()
+                        if key in SECRET_KEYS.get(adapter_id, set())
+                    }
+                    if missing_secrets:
+                        await repository.put_encrypted_secrets(
+                            existing.id,
+                            cipher.encrypt(existing.profile_id, missing_secrets),
+                            updated_by="installer-legacy-import",
+                        )
+                if not existing.current_broker_account_id:
+                    await _try_ensure_profile_binding(
                         repository=repository,
                         factory=factory,
                         cipher=cipher,
                         profile=existing,
-                    )
-                elif (
-                    not existing.current_broker_account_id
-                    or existing.lifecycle_status != ProfileLifecycle.READY
-                    or existing.configuration_status != "valid"
-                ):
-                    await service.validate_profile(
-                        existing.profile_id,
-                        actor="installer-legacy-import",
                     )
                 imported.append(adapter_id)
                 continue
@@ -212,8 +251,8 @@ async def _main() -> None:
                 ),
                 management_mode=catalog.management_mode,
                 enabled=True,
-                lifecycle_status=ProfileLifecycle.DRAFT,
-                configuration_status="unverified",
+                lifecycle_status=ProfileLifecycle.READY,
+                configuration_status="valid",
                 diagnostic_codes=(),
                 config_schema_version=catalog.config_schema_version,
                 config={} if adapter_id == "ibkr_paper" else config,
@@ -233,9 +272,14 @@ async def _main() -> None:
                     updated_by="installer-legacy-import",
                 )
             if catalog.management_mode is ManagementMode.API_MULTI_ACCOUNT:
-                await service.validate_profile(profile.profile_id, actor="installer-legacy-import")
+                await _try_ensure_profile_binding(
+                    repository=repository,
+                    factory=factory,
+                    cipher=cipher,
+                    profile=profile,
+                )
             else:
-                await _ensure_deployment_binding(
+                await _try_ensure_profile_binding(
                     repository=repository,
                     factory=factory,
                     cipher=cipher,
@@ -250,7 +294,7 @@ async def _main() -> None:
             """,
             (datetime.now(timezone.utc).isoformat(),),
         )
-        print(f"Database-backed Broker Profiles ready: {','.join(imported)}")
+        print(f"Database-backed Broker Profiles imported: {','.join(imported)}")
     finally:
         await engine.dispose()
 

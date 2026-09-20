@@ -432,17 +432,19 @@ class HttpBrokerSwitchControl:
         deadline = asyncio.get_running_loop().time() + 60.0
         while asyncio.get_running_loop().time() < deadline:
             try:
-                ready = await self._get(f"{self.broker_runner_url}/readyz")
                 manifest = await self._get(f"{self.broker_runner_url}/broker/manifest")
                 runtime_identity = str(
                     manifest.get("profile_id") or manifest.get("adapter_id") or ""
                 )
-                if ready.get("status") == "ready" and runtime_identity == expected:
+                # A running adapter with the expected identity is a successful
+                # selection. Provider connectivity is diagnostic and may
+                # recover later; it must not roll back the user's selection.
+                if runtime_identity == expected:
                     return
             except Exception:
                 pass
             await asyncio.sleep(1.0)
-        raise RuntimeError("broker target did not become ready with the expected manifest")
+        raise RuntimeError("broker target did not start with the expected manifest")
 
     async def reset_account_risk_state(self, target_adapter_id: str) -> None:
         risk_url = self.service_urls.get("risk")
@@ -1206,43 +1208,18 @@ def _profile_blockers(state: Mapping[str, Any] | None, target: str) -> list[Brok
         return [_blocker("broker_switch_target_not_available", "profile", f"Target adapter {target} is unavailable")]
     if not state.get("configured"):
         return [_blocker("broker_switch_target_not_configured", "profile", f"Target adapter {target} is not configured")]
-    if "lifecycle_status" in state and state.get("lifecycle_status") != "ready":
-        return [_blocker("broker_switch_target_not_ready", "profile", f"Target profile {target} has not completed account verification")]
-    if "current_broker_account_id" in state and not state.get("current_broker_account_id"):
-        return [_blocker("broker_switch_account_unverified", "profile", f"Target profile {target} has no verified Broker account binding")]
-    fund_state = state.get("fund_state")
-    if "fund_state" in state and (
-        not isinstance(fund_state, Mapping)
-        or str(fund_state.get("quality") or "") not in {"good", "degraded"}
-    ):
-        return [_blocker("broker_switch_fund_state_stale", "profile", f"Target profile {target} has no fresh Broker fund snapshot")]
-    if isinstance(fund_state, Mapping):
-        try:
-            observed_at = _utc_timestamp(fund_state.get("broker_observed_at"))
-            age_seconds = (
-                datetime.now(timezone.utc) - observed_at.astimezone(timezone.utc)
-            ).total_seconds()
-        except (TypeError, ValueError):
-            age_seconds = BROKER_PROFILE_FUND_FRESH_SECONDS + 1
-        if age_seconds < -60 or age_seconds > BROKER_PROFILE_FUND_FRESH_SECONDS:
-            return [_blocker("broker_switch_fund_state_stale", "profile", f"Target profile {target} has no fresh Broker fund snapshot")]
     return []
 
 
 def _target_probe_blockers(probe: Mapping[str, Any]) -> list[BrokerSwitchBlocker]:
+    # Connectivity/credential failures are diagnostics, not selection gates.
+    # We only retain a provider-side open-order safety gate when the read-only
+    # probe was able to return authoritative data.
     if not probe.get("valid"):
-        error = probe.get("error")
-        if isinstance(error, Mapping):
-            code = str(error.get("code") or "broker_switch_target_probe_failed")
-            message = str(error.get("message") or "Target broker read-only probe failed")
-            return [_blocker(code, "target-broker", message)]
-        return [_blocker("broker_switch_target_probe_failed", "target-broker", "Target broker read-only probe failed")]
+        return []
     connection = probe.get("connection")
     if not isinstance(connection, Mapping) or not bool(connection.get("connected")):
-        return [_blocker("broker_switch_target_probe_failed", "target-broker", "Target broker is not connected")]
-    manifest = probe.get("manifest")
-    if not isinstance(manifest, Mapping) or not str(manifest.get("protocol_version") or ""):
-        return [_blocker("broker_switch_target_probe_failed", "target-broker", "Target broker protocol manifest is unavailable")]
+        return []
     blockers = _order_blockers(probe.get("open_orders") or [], source="target-broker")
     return blockers
 

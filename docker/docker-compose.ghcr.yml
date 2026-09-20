@@ -156,6 +156,8 @@ services:
       - path: ../config/strategy_spec_service.env.example
       - path: ../config/strategy_spec_service.env
         required: false
+    environment:
+      STRATEGY_SPEC_SERVICE_REGISTRY_HOST: strategy-spec-service
     command: ["/bin/sh", "./docker/start_strategy_spec_service.sh"]
     restart: unless-stopped
     networks:

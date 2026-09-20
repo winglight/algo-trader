@@ -113,4 +113,13 @@ if [[ -f "${ENV_PATH}" ]]; then
   done
 fi
 
+# Compose resolves env_file entries before this script can rewrite the mounted
+# files. Do not let a stale loopback value restored from that initial process
+# environment undo the container-safe Strategy Spec registration host.
+case "${STRATEGY_SPEC_SERVICE_REGISTRY_HOST:-}" in
+  localhost|127.0.0.1|0.0.0.0)
+    export STRATEGY_SPEC_SERVICE_REGISTRY_HOST="strategy-spec-service"
+    ;;
+esac
+
 exec uvicorn "${UVICORN_APP}" --host 0.0.0.0 --port "${PORT}" "$@"

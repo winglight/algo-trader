@@ -43,7 +43,7 @@ services:
       BROKER_RUNNER_SERVICE_REGISTRY_HOST: broker-runner-service
       BROKER_RUNNER_IB_QUALIFICATION_TIMEOUT: "8"
       # Local source mount wins over the adapter wheel baked into the image.
-      PYTHONPATH: /app/adapters/packages/ccxt-crypto/src:/app/adapters/packages/ccxt-crypto-perpetual/src:/app/packages/ati-shared-sdk/src:/app/packages/broker-sdk/src:/app/src
+      PYTHONPATH: /app:/app/adapters/packages/alpaca-paper/src:/app/adapters/packages/ibkr-paper/src:/app/adapters/packages/ccxt-crypto/src:/app/adapters/packages/ccxt-crypto-perpetual/src:/app/packages/ati-shared-sdk/src:/app/packages/broker-sdk/src:/app/src
     command: ["./scripts/run/backend.sh", "--no-reload", "broker_runner"]
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8115/healthz', timeout=3).read()"]
@@ -214,6 +214,9 @@ services:
       - path: ../config/strategy_spec_service.env.example
       - path: ../config/strategy_spec_service.env
         required: false
+    environment:
+      # A stale host-local env file must not advertise loopback to containers.
+      STRATEGY_SPEC_SERVICE_REGISTRY_HOST: strategy-spec-service
     command: ["/bin/sh", "./docker/start_strategy_spec_service.sh"]
     restart: unless-stopped
 
@@ -290,8 +293,8 @@ services:
     working_dir: /app
     command: ["bash", "-lc", "./scripts/run/frontend.sh $${FRONTEND_MODE:-serve}"]
     env_file:
-      - path: ../frontend/frontend.env.example
-      - path: ../frontend/frontend.env
+      - path: ../frontend/.env.example
+      - path: ../frontend/.env
         required: false
     ports:
       - "5173:5173"

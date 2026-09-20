@@ -559,14 +559,6 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                     "broker_active_selection_invalid",
                     f"Active broker profile is unavailable: {selected}",
                 )
-            if (
-                active_profile.lifecycle_status.value != "ready"
-                or not active_profile.current_broker_account_id
-            ):
-                raise AdapterProfileError(
-                    "broker_active_profile_not_ready",
-                    f"Active broker profile has no verified account binding: {selected}",
-                )
             catalog = await repository.get_adapter_type(active_profile.adapter_type)
             if catalog is None or not catalog.available:
                 raise AdapterProfileError(
@@ -932,7 +924,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         if broker_account_profile_service is not None:
             try:
                 result = await broker_account_profile_service.validate_profile(
-                    profile_id, actor="broker-switch"
+                    profile_id
                 )
             except BrokerAccountManagementError as exc:
                 raise HTTPException(
@@ -969,7 +961,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 connection_payload = dataclass_to_payload(candidate.connection_state_snapshot())
                 return {
                     "profile_id": profile_id,
-                    "valid": result.get("lifecycle_status") == "ready",
+                    "valid": result.get("valid") is True,
                     "private_state_verified": True,
                     "manifest": {
                         "adapter_id": manifest_payload.get("adapter_id"),

@@ -31,6 +31,13 @@ from src.broker_runner.settings import BrokerRunnerSettings  # noqa: E402
 TEMPLATE_PATH = ROOT_DIR / "config" / "broker_runner_service.env.example"
 
 
+def _unquote_env_value(value: str | None) -> str:
+    text = str(value or "").strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in {'"', "'"}:
+        return text[1:-1]
+    return text
+
+
 def _default_content() -> str:
     template_values = load_env_file(TEMPLATE_PATH, keep_quotes=True)
     config: dict[str, str] = dict(template_values)
@@ -54,6 +61,13 @@ def _default_content() -> str:
         "BROKER_RUNNER_EVENT_CHANNEL_PREFIX": settings.event_channel_prefix,
         "BROKER_RUNNER_REQUEST_TIMEOUT_SECONDS": settings.request_timeout_seconds,
         "BROKER_RUNNER_STREAM_QUEUE_SIZE": settings.stream_queue_size,
+        # This authenticates the main API facade to the Broker Runner and must
+        # stay identical on both services. Root .env is the shared source.
+        "BROKER_RUNNER_ADMIN_TOKEN": (
+            _unquote_env_value(base_env.get("BROKER_RUNNER_ADMIN_TOKEN"))
+            or settings.admin_api_token
+            or ""
+        ),
         "BROKER_RUNNER_SERVICE_REGISTRY_ENABLED": settings.service_registry_enabled,
         "BROKER_RUNNER_SERVICE_REGISTRY_NAME": settings.service_registry_name,
         "BROKER_RUNNER_SERVICE_REGISTRY_SCHEME": settings.service_registry_scheme,

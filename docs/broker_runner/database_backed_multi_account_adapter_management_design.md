@@ -483,7 +483,8 @@ UNIQUE (broker_account_id, trading_date_ny)
 
 ### 9.8 `broker_profile_operations`
 
-保存 create/update/delete/validate/activate 的可恢复状态：
+保存 create/update/delete/activate 的可恢复状态。validate 是只读探测，不创建 operation、
+不修改 Profile revision，也不写账户绑定或资金快照：
 
 ```text
 operation_id, operation_type, profile_id, status,
@@ -595,7 +596,7 @@ GET    /broker/admin/profiles/{profile_id}/equity
 POST   /broker/admin/bootstrap/import
 ```
 
-要求：仅内部网络和 service authentication；mutation 支持 `Idempotency-Key`；update/delete 要求 `If-Match`；response 永不包含 secret；validation 不产生订单副作用；IB Profile create/credential update 返回 `DEPLOYMENT_MANAGED_ADAPTER`；危险 activate 复用现有 gate、preflight、验证和回滚。
+要求：仅内部网络和 service authentication；mutation 支持 `Idempotency-Key`；update/delete 要求 `If-Match`；response 永不包含 secret；validation 是严格只读操作，不产生订单、Profile、账户绑定、资金快照或 operation 写入；IB Profile create/credential update 返回 `DEPLOYMENT_MANAGED_ADAPTER`；危险 activate 复用现有 gate、preflight、验证和回滚。
 
 ### 11.3 主 API
 

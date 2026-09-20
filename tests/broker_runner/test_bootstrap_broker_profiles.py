@@ -58,6 +58,7 @@ def test_database_factory_loads_resolved_ibkr_package_entrypoint(monkeypatch) ->
 @pytest.mark.asyncio
 async def test_interrupted_deployment_profile_bootstrap_repairs_missing_binding() -> None:
     profile = SimpleNamespace(
+        id="profile-uuid",
         profile_id="ibkr_paper",
         adapter_type="ibkr_paper",
         config={},
@@ -71,15 +72,17 @@ async def test_interrupted_deployment_profile_bootstrap_repairs_missing_binding(
     repository = SimpleNamespace(
         bind_broker_account=AsyncMock(return_value=True),
         record_fund_snapshot=AsyncMock(),
+        get_encrypted_secrets=AsyncMock(return_value=None),
         get_profile=AsyncMock(return_value=profile),
     )
     factory = SimpleNamespace(probe=AsyncMock(return_value=snapshot))
     cipher = SimpleNamespace(
         encrypt_account_ref=lambda profile_id, account_ref: b"encrypted-ref",
         account_ref_hash=lambda adapter_type, account_ref: b"account-hash",
+        decrypt=lambda profile_id, encrypted: {},
     )
 
-    await bootstrap_broker_profiles._ensure_deployment_binding(
+    await bootstrap_broker_profiles._ensure_profile_binding(
         repository=repository,
         factory=factory,
         cipher=cipher,
@@ -90,3 +93,17 @@ async def test_interrupted_deployment_profile_bootstrap_repairs_missing_binding(
     repository.bind_broker_account.assert_awaited_once()
     bound_account_id = repository.bind_broker_account.await_args.kwargs["account_id"]
     repository.record_fund_snapshot.assert_awaited_once_with(bound_account_id, snapshot)
+
+
+@pytest.mark.asyncio
+async def test_unavailable_provider_does_not_block_profile_import() -> None:
+    profile = SimpleNamespace(profile_id="ibkr_paper")
+
+    imported = await bootstrap_broker_profiles._try_ensure_profile_binding(
+        repository=SimpleNamespace(),
+        factory=SimpleNamespace(),
+        cipher=SimpleNamespace(),
+        profile=profile,
+    )
+
+    assert imported is False

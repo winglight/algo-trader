@@ -51,7 +51,7 @@ async def _proxy(
     )
     internal_headers["X-Service-Identity"] = "main-api"
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with httpx.AsyncClient(timeout=60.0) as client:
             response = await client.request(
                 method,
                 f"{_runner_url(request)}{path}",
@@ -213,7 +213,6 @@ async def delete_broker_account(
 async def validate_broker_account(
     profile_id: str,
     request: Request,
-    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     user: AuthenticatedUser = Depends(get_current_user),
 ):
     _require_admin(user)
@@ -221,10 +220,6 @@ async def validate_broker_account(
         request,
         "POST",
         f"/broker/admin/profiles/{quote(profile_id, safe='')}/validate",
-        headers={"Idempotency-Key": str(idempotency_key or "")},
-    )
-    await _publish_profile_operation(
-        request, action="validate", profile_id=profile_id, result=payload
     )
     return payload
 
