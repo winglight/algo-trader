@@ -532,7 +532,7 @@ async def test_ml_deployment_overview_is_hash_only_and_marks_container_isolation
 
 
 @pytest.mark.asyncio
-async def test_ml_deployment_cannot_fall_through_to_rule_runtime() -> None:
+async def test_ml_runtime_bootstrap_cannot_fall_through_to_rule_runtime() -> None:
     repository = _DeploymentRepository(_bundle())
     service = StrategySpecService(
         repository=repository,  # type: ignore[arg-type]
@@ -541,13 +541,13 @@ async def test_ml_deployment_cannot_fall_through_to_rule_runtime() -> None:
     )
 
     with pytest.raises(RuntimeError, match="ml_inference_runtime_unavailable"):
-        await service.start_deployment(41)
+        await service._validate_ml_runtime_readiness(repository.bundle, repository.row)
 
     assert repository.status_updates == []
 
 
 @pytest.mark.asyncio
-async def test_ml_deployment_without_matching_verification_projection_cannot_start(
+async def test_ml_runtime_bootstrap_rejects_missing_verification_projection(
     monkeypatch,
 ) -> None:
     repository = _DeploymentRepository(_bundle())
@@ -564,13 +564,13 @@ async def test_ml_deployment_without_matching_verification_projection_cannot_sta
 
     monkeypatch.setattr(service, "_require_compatible_ml_inference_runtime", healthy)
     with pytest.raises(ValueError, match="ml_strategy_deployment_not_verified"):
-        await service.start_deployment(41)
+        await service._validate_ml_runtime_readiness(repository.bundle, repository.row)
 
     assert repository.status_updates == []
 
 
 @pytest.mark.asyncio
-async def test_paper_candidate_cannot_start_against_live_broker() -> None:
+async def test_paper_candidate_runtime_bootstrap_rejects_live_broker() -> None:
     repository = _DeploymentRepository(
         _bundle(
             decision_contract="TARGET_POSITION",
@@ -590,7 +590,7 @@ async def test_paper_candidate_cannot_start_against_live_broker() -> None:
     )
 
     with pytest.raises(ValueError, match="ml_paper_requires_paper_broker_environment"):
-        await service.start_deployment(41)
+        await service._validate_ml_runtime_readiness(repository.bundle, repository.row)
 
     assert repository.status_updates == []
 

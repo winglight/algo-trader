@@ -19,7 +19,7 @@ LOGGER = logging.getLogger(__name__)
 _TARGETS_HASH_KEY = "market:history_cache:targets"
 _STATUS_HASH_KEY = "market:history_cache:status"
 _BAR_KEY_PREFIX = "market:history_cache:bars"
-_DEFAULT_MAX_BARS = 500_000
+_DEFAULT_MAX_BARS = 50_000
 _DEFAULT_RECENT_WARM_BARS = 1000
 _DEFAULT_TTL_SECONDS = 24 * 60 * 60
 _MAX_TTL_SECONDS = 24 * 60 * 60
@@ -161,9 +161,12 @@ class HistoryCacheManager:
         self._lock = asyncio.Lock()
         self._write_lock = asyncio.Lock()
 
-    def _ttl_for_timeframe(self, timeframe: str) -> int:
+    def _ttl_for_timeframe(self, timeframe: str) -> int | None:
         del timeframe
-        return min(_MAX_TTL_SECONDS, max(_DEFAULT_TTL_SECONDS, self._ttl_seconds))
+        # A registered live strategy owns this bounded Redis dataset. Keep it
+        # until the owner is explicitly removed instead of letting a weekend
+        # or market holiday expire the startup history underneath the runner.
+        return None
 
     async def sync_targets(
         self,
@@ -278,6 +281,12 @@ class HistoryCacheManager:
         existing = self._warm_tasks_by_key.get(key)
         if existing is not None and not existing.done():
             return False
+        # A target is warmed once when it is first registered. Afterwards the
+        # Redis dataset is maintained only by incremental realtime appends.
+        # Service restarts, owner refreshes, degraded markers, or expanded
+        # requested ranges must never turn target sync into broker backfill.
+        if key in existing_keys:
+            return False
         requested_start, requested_end = _requested_range(target.metadata)
         if requested_start is not None and requested_end is not None:
             status_values = {
@@ -308,34 +317,7 @@ class HistoryCacheManager:
         except Exception:
             LOGGER.exception("Failed to inspect history cache bar count")
             return False
-        raw_status = status_values.get(key)
-        status: Mapping[str, Any] = {}
-        if raw_status is not None:
-            try:
-                decoded_status = json.loads(raw_status)
-            except (TypeError, json.JSONDecodeError):
-                decoded_status = {}
-            if isinstance(decoded_status, Mapping):
-                status = decoded_status
-        if bar_count <= 0:
-            if key not in existing_keys:
-                return True
-            if raw_status is None:
-                return True
-            return status.get("status") == "degraded"
-        _, last_bar_at = await self._bar_time_bounds(
-            client,
-            key=redis_bar_key(target.symbol, target.timeframe),
-            symbol=target.symbol,
-        )
-        latest_at = _parse_timestamp(last_bar_at)
-        if latest_at is None:
-            return True
-        if raw_status is None:
-            return True
-        # A direct historical query failure is recoverable.  Keeping the
-        # degraded marker must not permanently suppress later target syncs.
-        return status.get("status") == "degraded"
+        return bar_count <= 0
 
     async def append_bars(
         self,
@@ -392,8 +374,6 @@ class HistoryCacheManager:
             return []
         key = redis_bar_key(symbol, timeframe)
         payloads = await client.lrange(key, 0, -1)
-        if payloads:
-            await client.expire(key, self._ttl_for_timeframe(timeframe))
         start_utc = start.astimezone(UTC) if start and start.tzinfo else start.replace(tzinfo=UTC) if start else None
         end_utc = end.astimezone(UTC) if end and end.tzinfo else end.replace(tzinfo=UTC) if end else None
         bars: list[dict[str, Any]] = []
@@ -661,7 +641,9 @@ class HistoryCacheManager:
 
         if existing or incoming_by_timestamp:
             pipe.ltrim(key, -self._max_bars, -1)
-            pipe.expire(key, self._ttl_for_timeframe(timeframe))
+            ttl = self._ttl_for_timeframe(timeframe)
+            if ttl is not None:
+                pipe.expire(key, ttl)
         await pipe.execute()
 
     async def _write_status(

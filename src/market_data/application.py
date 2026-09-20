@@ -462,7 +462,7 @@ def create_app(
                 max_bars=getattr(
                     market_settings, "redis_bar_cache_max_records", None
                 )
-                or 500_000,
+                or 50_000,
                 ttl_seconds=getattr(
                     market_settings, "redis_cache_ttl_seconds", None
                 )

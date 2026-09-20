@@ -35,6 +35,60 @@ def test_bootstrap_history_timeout_prefers_historical_timeout_over_watchdog() ->
     assert service._bootstrap_history_timeout_seconds() == 180.0
 
 
+@pytest.mark.asyncio
+async def test_subscription_bootstrap_hydrates_strategy_cache_without_broker_backfill(
+    monkeypatch,
+) -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(
+        symbol="NVDA",
+        sec_type="STK",
+        exchange="NASDAQ",
+        enable_dom=False,
+        enable_ticker=False,
+        enable_bars=True,
+        bar_timeframe="5m",
+        bar_duration="10d",
+    )
+    handle = _SubscriptionHandle(service, config, object())
+    timestamp = datetime.now(timezone.utc).replace(second=0, microsecond=0) - timedelta(
+        minutes=5
+    )
+    cached_bar = {
+        "symbol": "NVDA",
+        "timestamp": timestamp.isoformat(),
+        "open": 100.0,
+        "high": 101.0,
+        "low": 99.0,
+        "close": 100.5,
+        "volume": 1000.0,
+    }
+    history_cache = SimpleNamespace(
+        read_bars=AsyncMock(return_value=[cached_bar]),
+        store_bars=AsyncMock(),
+    )
+    service._history_cache_manager = history_cache
+    broker_client = SimpleNamespace(
+        connection_state_snapshot=lambda: {"connected": True},
+        get_historical_data=AsyncMock(
+            side_effect=AssertionError("live subscription must not backfill broker history")
+        ),
+    )
+    service._ib_client = broker_client
+    monkeypatch.setattr(service, "_load_redis_bars", AsyncMock(return_value=[]))
+    monkeypatch.setattr(service, "_write_bars_to_redis", AsyncMock())
+    monkeypatch.setattr(service, "_publish", AsyncMock())
+    monkeypatch.setattr(service, "_mark_stream_push", AsyncMock())
+    monkeypatch.setattr(service, "_broker_adapter_is_simulated", AsyncMock(return_value=False))
+
+    blocked = await service._bootstrap_subscription(handle)
+
+    assert blocked is False
+    broker_client.get_historical_data.assert_not_awaited()
+    history_cache.read_bars.assert_awaited_once()
+    assert service._historical_bars[config.subscription_id][-1]["timestamp"] == timestamp.isoformat()
+
+
 def test_latest_price_defaults_enforce_low_latency_slo() -> None:
     settings = MarketDataServiceSettings()
 

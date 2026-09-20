@@ -5177,6 +5177,27 @@ class MarketDataService:
         local_bars = await self._load_redis_bars(
             handle, timeframe, start_time, end_time
         )
+        history_cache_manager = getattr(self, "_history_cache_manager", None)
+        cached_strategy_bars: list[dict[str, Any]] = []
+        if history_cache_manager is not None:
+            try:
+                cached_strategy_bars = await history_cache_manager.read_bars(
+                    symbol=handle.config.symbol,
+                    timeframe=timeframe,
+                    start=start_time,
+                    end=end_time,
+                )
+            except Exception:
+                LOGGER.exception(
+                    "Failed to read strategy history cache for %s",
+                    handle.config.subscription_id,
+                )
+        if cached_strategy_bars:
+            # Strategy activation owns the one-time historical warmup. A live
+            # subscription only hydrates from that Redis dataset and then
+            # appends realtime bars; reconnect/recovery must not issue another
+            # synchronous broker history request.
+            local_bars = _merge_bar_history(local_bars, cached_strategy_bars)
         existing_timestamps = {record["timestamp"] for record in local_bars}
         needs_backfill = _bars_require_backfill(
             [
@@ -5188,6 +5209,8 @@ class MarketDataService:
             end_time,
             timeframe,
         )
+        if cached_strategy_bars:
+            needs_backfill = False
 
         new_bars: list[dict[str, Any]] = []
         bootstrap_blocked = False
@@ -5302,7 +5325,6 @@ class MarketDataService:
                 self._bar_watermarks.pop(handle.config.subscription_id, None)
 
         await self._write_bars_to_redis(handle, trimmed_bars, timeframe)
-        history_cache_manager = getattr(self, "_history_cache_manager", None)
         simulated_adapter = await self._broker_adapter_is_simulated()
         if history_cache_manager is not None and trimmed_bars and not simulated_adapter:
             with suppress(Exception):

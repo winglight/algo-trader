@@ -413,6 +413,14 @@ def test_cloud_authorization_headers_reuse_local_license_session(
     }
 
 
+def test_cloud_authorization_headers_forward_private_gateway_authorization() -> None:
+    service = StrategySpecService()
+
+    assert service._cloud_authorization_headers_for_request(
+        {"x-ati-cloud-authorization": "Bearer forwarded-runtime-token"}
+    ) == {"authorization": "Bearer forwarded-runtime-token"}
+
+
 def test_cloud_authorization_headers_prefer_runtime_access_token(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,

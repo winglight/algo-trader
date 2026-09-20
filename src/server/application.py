@@ -1414,7 +1414,6 @@ def create_app(
                         f"/spec/deployments/{deployment_id_int}/runtime-log-groups",
                         params={
                             "limit": "4",
-                            "recover_market_data": "true",
                             "compact": "true",
                         },
                     )

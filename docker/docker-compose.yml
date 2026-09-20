@@ -291,7 +291,7 @@ services:
     image: node:22-slim
     container_name: algo-trader-frontend
     working_dir: /app
-    command: ["bash", "-lc", "./scripts/run/frontend.sh $${FRONTEND_MODE:-serve}"]
+    command: ["bash", "-lc", "./scripts/run/frontend.sh $${FRONTEND_MODE:-dev}"]
     env_file:
       - path: ../frontend/.env.example
       - path: ../frontend/.env

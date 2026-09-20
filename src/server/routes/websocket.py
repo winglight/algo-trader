@@ -239,7 +239,7 @@ async def _load_strategy_spec_runtime_snapshot_payloads(
                 continue
             log_groups_response = await client.get(
                 f"/spec/deployments/{normalized_deployment_id}/runtime-log-groups",
-                params={"limit": 1, "recover_market_data": "true"},
+                params={"limit": 1},
             )
             log_groups_response.raise_for_status()
             runtime_log_groups = log_groups_response.json()

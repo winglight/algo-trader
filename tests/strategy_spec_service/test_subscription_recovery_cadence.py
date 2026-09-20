@@ -574,6 +574,12 @@ def test_cme_intraday_summary_pauses_staleness_after_friday_close(
     _freeze_service_datetime(monkeypatch, after_friday_close)
     deployment = {
         "deployment_id": 8,
+        "runtime_state": {
+            "subscriptionRecovery": {
+                "status": "in_progress",
+                "reason": "recovery_task_started",
+            }
+        },
         "subscription_bindings": [
             {
                 "subscriptionId": "MNQ|bar_5m",
@@ -606,6 +612,8 @@ def test_cme_intraday_summary_pauses_staleness_after_friday_close(
     assert summaries[0]["payload"]["processedUpdateDue"] is False
     assert summaries[0]["payload"]["marketOpen"] is False
     assert summaries[0]["payload"]["nextMarketOpenAt"] is not None
+    assert summaries[0]["payload"]["recoveryStatus"] == "none"
+    assert summaries[0]["payload"]["recoveryReason"] is None
 
 
 def test_cme_intraday_missing_snapshot_does_not_recover_after_friday_close(
@@ -1053,72 +1061,6 @@ def test_new_hour_subscription_with_stale_history_gets_one_interval_to_push(
     assert recoverable == []
 
 
-def test_empty_push_with_expired_daily_history_forces_restart_and_bypasses_cooldown(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    service = StrategySpecService(market_data_client=object())
-    now = datetime(2026, 7, 21, 14, 0, tzinfo=timezone.utc)
-    _freeze_service_datetime(monkeypatch, now)
-    deployment = {
-        "deployment_id": 8,
-        "status": "running",
-        "subscription_bindings": [
-            {
-                "subscriptionId": "MNQ|bar_1d",
-                "symbol": "MNQ",
-                "stream": "bars",
-                "timeframe": "1d",
-            }
-        ],
-    }
-    snapshots = {
-        "MNQ|bar_1d": {
-            "bar_subscribers": [
-                {
-                    "owner_id": "spec-deployment:8",
-                    "subscribed_at": (now - timedelta(days=2)).isoformat(),
-                    "pushed_at": None,
-                }
-            ],
-        }
-    }
-    history_snapshots = {
-        "MNQ|bar_1d": {
-            "count": 300,
-            "lastBarAt": (now - timedelta(days=3)).isoformat(),
-        }
-    }
-    queued: list[dict[str, bool]] = []
-
-    def _queue(_deployment, **kwargs):
-        queued.append(dict(kwargs))
-        return "queued"
-
-    service._queue_market_data_subscription_recovery = _queue  # type: ignore[method-assign]
-
-    result = service._trigger_missing_historical_bars_recovery(
-        deployment,
-        snapshots=snapshots,
-        history_snapshots=history_snapshots,
-    )
-    recoverable = service._recoverable_market_data_subscription_bindings(
-        deployment,
-        subscription_bindings=list(deployment["subscription_bindings"]),
-        snapshots=snapshots,
-        history_snapshots=history_snapshots,
-    )
-
-    assert result == "queued"
-    assert recoverable == deployment["subscription_bindings"]
-    assert queued == [
-        {
-            "bypass_cooldown": True,
-            "force_existing": True,
-            "subscription_ids": ["MNQ|bar_1d"],
-        }
-    ]
-
-
 def test_open_newer_hour_bar_does_not_make_processed_subscription_stale(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1521,11 +1463,7 @@ async def test_background_subscription_sync_wakes_unprocessed_live_push(
 
     assert await service.synchronize_running_market_data_subscriptions() is True
 
-    assert calls == [
-        ("sync_history", 8),
-        ("wake_unprocessed", 8),
-        ("queue_recovery", 8),
-    ]
+    assert calls == [("wake_unprocessed", 8)]
 
 
 @pytest.mark.asyncio
