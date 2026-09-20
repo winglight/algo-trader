@@ -24,6 +24,10 @@ from ati_shared_sdk.common.license_state import (
     LocalLicenseManager,
     default_cloud_gateway_url,
 )
+from ati_shared_sdk.common.history_requirements import (
+    HistoryCoveragePlanner,
+    HistoryRequirement,
+)
 from ati_shared_sdk.common.ml_strategy_package import (
     MlObservationMetrics,
     MlObservationReport,
@@ -190,6 +194,7 @@ _NOTIFICATIONS_CHANNEL = "notifications"
 _MARKET_DATA_HISTORY_CACHE_TIMEOUT_SECONDS = 2.0
 _MARKET_DATA_HISTORY_WARM_WAKE_TIMEOUT_SECONDS = 10.0
 _MARKET_DATA_HISTORY_WARM_WAKE_POLL_SECONDS = 0.5
+_DEPLOYMENT_STARTUP_HISTORY_TIMEOUT_SECONDS = 240.0
 _RUNTIME_CONTRACT_IDENTITY_TTL_SECONDS = 2 * 60 * 60.0
 _WORKFLOW_NODE_HISTORY_CACHE_TIMEOUT_SECONDS = 8.0
 _MARKET_DATA_SUBSCRIPTION_SNAPSHOT_TIMEOUT_SECONDS = 3.0
@@ -722,81 +727,26 @@ class StrategySpecService:
                 await task
 
     async def resume_running_deployments(self) -> None:
-        subscription_snapshots = (
-            await self._load_market_data_subscription_snapshots()
-            if self._market_data_client is not None
-            else None
-        )
         for deployment in await self.repository.list_deployments():
             if not self._should_resume_deployment(deployment):
                 continue
             deployment_id = int(deployment["deployment_id"])
             try:
-                await self._validate_deployment_broker_capability(deployment)
-                if str(deployment.get("status") or "").strip().lower() != "running":
+                if str(deployment.get("status") or "").strip().lower() == "starting":
                     updated = await self.repository.update_deployment_status(
                         deployment_id,
                         status="running",
                     )
                     if updated is not None:
                         deployment = updated
-                deployment = await self._ensure_runtime_projection(deployment)
                 if deployment.get("deployment_type") == "SCREENER_ONE_SHOT" and deployment.get(
                     "one_shot_state"
                 ) in {"WAITING_FOR_ENTRY", "IN_POSITION", "COMPLETING"}:
                     self._ensure_one_shot_monitor(deployment_id)
-                version_id = self._coerce_int(deployment.get("version_id"))
-                if version_id is not None:
-                    try:
-                        bundle = await self._get_version_bundle_or_raise(version_id)
-                        await self._register_risk_spec_runtime(
-                            deployment=deployment,
-                            bundle=bundle,
-                        )
-                    except Exception:
-                        LOGGER.exception(
-                            "Failed to register Strategy Spec risk runtime during resume | deployment_id=%s",
-                            deployment_id,
-                        )
-                if (
-                    not list(deployment.get("subscription_bindings") or [])
-                    and self._market_data_client is not None
-                ):
-                    await self._sync_history_cache_targets(deployment)
-                    await self._ensure_market_data_subscriptions(
-                        deployment,
-                        collect_history_snapshot=False,
-                        force=True,
-                    )
-                    await self._ensure_runtime_task(deployment_id)
-                    await self._wake_deployment_runtime_for_pending_cached_bars(
-                        deployment
-                    )
-                    continue
-                # Target sync is also the command that asks Market Data to
-                # query a missing history range and populate Redis.  A live
-                # subscriber alone does not prove that the workflow's initial
-                # history is available, so keep this idempotent sync ahead of
-                # the live-subscription shortcut.
-                await self._sync_history_cache_targets(deployment)
-                if (
-                    subscription_snapshots is not None
-                    and self._deployment_market_data_subscriptions_current(
-                        deployment,
-                        snapshots=subscription_snapshots,
-                    )
-                ):
-                    await self._ensure_runtime_task(deployment_id)
-                    await self._wake_deployment_runtime_for_pending_cached_bars(
-                        deployment
-                    )
-                    continue
-                await self._ensure_market_data_subscriptions(
-                    deployment,
-                    collect_history_snapshot=False,
-                )
-                await self._ensure_runtime_task(deployment_id)
-                await self._wake_deployment_runtime_for_pending_cached_bars(deployment)
+                # Resuming is also a state-only operation. Broker validation,
+                # subscriptions and history readiness belong to the async
+                # runtime bootstrap and may only produce runtime degradation.
+                await self._ensure_startup_bootstrap_task(deployment_id)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -982,8 +932,12 @@ class StrategySpecService:
         runtime_state = deployment.get("runtime_state")
         if not isinstance(runtime_state, Mapping):
             return None
-        processed_timestamps = runtime_state.get("lastProcessedBarTimestamps")
-        if not isinstance(processed_timestamps, Mapping):
+        processed_timestamps: dict[str, Any] = {}
+        for state_key in ("lastProcessedBarTimestamps", "lastSucceededBarTimestamps"):
+            values = runtime_state.get(state_key)
+            if isinstance(values, Mapping):
+                processed_timestamps.update(values)
+        if not processed_timestamps:
             return None
         candidate_ids = cls._candidate_market_data_subscription_ids(binding)
         latest_processed_at: datetime | None = None
@@ -1279,6 +1233,7 @@ class StrategySpecService:
         cooldown_seconds: float | None = None,
         next_allowed_at: datetime | None = None,
         message: str | None = None,
+        attempt_count: int | None = None,
     ) -> dict[str, Any]:
         now = datetime.now(timezone.utc)
         payload: dict[str, Any] = {
@@ -1295,6 +1250,8 @@ class StrategySpecService:
             payload["nextAllowedAt"] = next_allowed_at.astimezone(timezone.utc).isoformat()
         if message:
             payload["message"] = message
+        if attempt_count is not None:
+            payload["attemptCount"] = max(0, int(attempt_count))
         return payload
 
     @staticmethod
@@ -1367,10 +1324,10 @@ class StrategySpecService:
                     dict(deployment),
                     project_events=False,
                 )
-                # Re-sync every running target before evaluating subscriber
-                # health.  This is idempotent when Redis is ready and retries
-                # a prior degraded direct-history query when it is not.
-                await self._sync_history_cache_targets(projected)
+                # History targets are synchronized once by the deployment
+                # bootstrap. Periodic health checks only inspect live
+                # subscriptions; they must not turn an incomplete cache into
+                # repeated historical backfill requests.
                 if not list(projected.get("subscription_bindings") or []):
                     await self._ensure_market_data_subscriptions(
                         projected,
@@ -1437,16 +1394,10 @@ class StrategySpecService:
                             )
                         continue
                 if snapshots_available:
-                    recovery_status = self._trigger_missing_market_data_subscription_recovery(
+                    self._trigger_missing_market_data_subscription_recovery(
                         projected,
                         snapshots=snapshots,
                     )
-                    if recovery_status == _SUBSCRIPTION_RECOVERY_NONE:
-                        self._trigger_missing_historical_bars_recovery(
-                            projected,
-                            snapshots=snapshots,
-                            history_snapshots=history_snapshots,
-                        )
                     continue
                 await self._ensure_market_data_subscriptions(
                     projected,
@@ -1599,18 +1550,7 @@ class StrategySpecService:
     @classmethod
     def _should_resume_deployment(cls, deployment: Mapping[str, Any]) -> bool:
         status = str(deployment.get("status") or "").strip().lower()
-        if status == "running":
-            return True
-        if status != "error":
-            return False
-        runtime_state = dict(deployment.get("runtime_state") or {})
-        if str(runtime_state.get("status") or "").strip().lower() == "running":
-            return True
-        started_at = cls._parse_datetime(deployment.get("started_at"))
-        if started_at is None:
-            return False
-        stopped_at = cls._parse_datetime(deployment.get("stopped_at"))
-        return stopped_at is None or stopped_at < started_at
+        return status in {"starting", "running"}
 
     async def _get_version_bundle_or_raise(self, version_id: int) -> StrategyPackageBundle:
         bundle = await self.repository.get_version_bundle(version_id)
@@ -1794,6 +1734,9 @@ class StrategySpecService:
             or getattr(release_metadata, "spec_hash", None)
             or ""
         ).strip()
+        workflow = self._build_workflow_definition(bundle, dict(deployment))
+        workflow_nodes = list(getattr(workflow, "nodes", []) or [])
+        range_end = datetime.now(timezone.utc)
         targets: list[MarketDataHistoryCacheTarget] = []
         seen: set[tuple[str, str]] = set()
         for item in subscriptions:
@@ -1808,6 +1751,65 @@ class StrategySpecService:
                 continue
             seen.add(key)
             metadata = dict(item.metadata or {})
+            normalized_timeframe = _normalize_runtime_timeframe(timeframe)
+            history_requirement = HistoryRequirement()
+            configured_lookback = 500
+            for node in workflow_nodes:
+                if str(getattr(node, "type", "") or "").strip().lower() not in {
+                    "input.market_bars",
+                    "source.market_bars",
+                }:
+                    continue
+                node_config = dict(getattr(node, "config", None) or {})
+                node_symbol = str(
+                    node_config.get("symbol")
+                    or getattr(workflow.execution_profile, "symbol", None)
+                    or ""
+                ).strip().upper()
+                node_timeframe = _normalize_runtime_timeframe(
+                    node_config.get("timeframe")
+                    or getattr(workflow.execution_profile, "timeframe", None)
+                )
+                if node_symbol != symbol or node_timeframe != normalized_timeframe:
+                    continue
+                try:
+                    configured_lookback = max(
+                        configured_lookback,
+                        int(node_config.get("lookbackBars") or 500),
+                    )
+                except (TypeError, ValueError):
+                    pass
+                history_requirement = history_requirement.union(
+                    self._workflow_required_history_for_node(workflow, node.node_id)
+                )
+            interval = self._timeframe_interval_delta(timeframe)
+            if interval is not None:
+                lookback_bars = max(
+                    configured_lookback,
+                    history_requirement.bar_warmup,
+                    50,
+                )
+                range_start = range_end - self._history_window_delta_for_bars(
+                    lookback_bars=lookback_bars,
+                    interval=interval,
+                )
+                if history_requirement.has_calendar_windows:
+                    range_start = min(
+                        range_start,
+                        HistoryCoveragePlanner.conservative_start(
+                            range_end,
+                            history_requirement,
+                            bar_interval_seconds=max(int(interval.total_seconds()), 1),
+                        ),
+                    )
+                metadata.update(
+                    {
+                        "startTime": range_start.isoformat(),
+                        "endTime": range_end.isoformat(),
+                        "historyRequirement": history_requirement.as_dict(),
+                        "configuredLookbackBars": configured_lookback,
+                    }
+                )
             metadata.update(
                 {
                     "deploymentId": deployment_id,
@@ -1833,6 +1835,27 @@ class StrategySpecService:
                 )
             )
         return targets
+
+    def _workflow_required_history_for_node(
+        self,
+        workflow: StrategyStudioWorkflowDefinition,
+        node_id: str,
+    ) -> HistoryRequirement:
+        typed_resolver = getattr(self._workflow_engine, "_required_history_for_node", None)
+        if callable(typed_resolver):
+            try:
+                return HistoryRequirement.coerce(typed_resolver(workflow, node_id))
+            except (AttributeError, TypeError, ValueError):
+                # Compatibility for legacy/imported workflow shapes that do
+                # not yet expose the typed edge graph.
+                pass
+        legacy_resolver = getattr(self._workflow_engine, "_required_lookback_for_node", None)
+        if callable(legacy_resolver):
+            try:
+                return HistoryRequirement.bars(max(int(legacy_resolver(workflow, node_id)), 0))
+            except (AttributeError, TypeError, ValueError):
+                pass
+        return HistoryRequirement()
 
     async def _sync_history_cache_targets(
         self,
@@ -1893,6 +1916,85 @@ class StrategySpecService:
             LOGGER.exception(
                 "Failed to sync Strategy Spec history cache targets",
                 extra={"deployment_id": deployment_id, "target_count": len(targets)},
+            )
+
+    async def _wait_for_startup_history_ready(
+        self,
+        deployment: Mapping[str, Any],
+        bundle: StrategyPackageBundle,
+    ) -> None:
+        deadline = (
+            asyncio.get_running_loop().time()
+            + _DEPLOYMENT_STARTUP_HISTORY_TIMEOUT_SECONDS
+        )
+        status_reader = getattr(self._market_data_client, "list_history_cache_status", None)
+        targets = self._build_history_cache_targets(bundle, deployment)
+        target_keys = {
+            (target.symbol.strip().upper(), _normalize_runtime_timeframe(target.timeframe))
+            for target in targets
+        }
+        if status_reader is not None and target_keys:
+            while True:
+                try:
+                    rows = await asyncio.wait_for(
+                        status_reader(),
+                        timeout=_MARKET_DATA_HISTORY_CACHE_TIMEOUT_SECONDS,
+                    )
+                except Exception as exc:
+                    raise RuntimeError(
+                        f"startup_history_cache_status_unavailable: {exc}"
+                    ) from exc
+                statuses = {
+                    (
+                        str(row.get("symbol") or "").strip().upper(),
+                        _normalize_runtime_timeframe(row.get("timeframe")),
+                    ): row
+                    for row in rows
+                    if isinstance(row, Mapping)
+                }
+                matched = [statuses.get(key) for key in target_keys]
+                failures = [
+                    dict(row)
+                    for row in matched
+                    if isinstance(row, Mapping)
+                    and str(row.get("status") or "").strip().lower()
+                    in {"error", "failed"}
+                ]
+                if failures:
+                    raise RuntimeError(
+                        "startup_history_cache_failed: "
+                        + json.dumps(failures, separators=(",", ":"), default=str)
+                    )
+                if matched and all(
+                    isinstance(row, Mapping)
+                    and str(row.get("status") or "").strip().lower() == "ready"
+                    for row in matched
+                ):
+                    break
+                if asyncio.get_running_loop().time() >= deadline:
+                    raise RuntimeError("startup_history_cache_warm_timeout")
+                await asyncio.sleep(_MARKET_DATA_HISTORY_WARM_WAKE_POLL_SECONDS)
+
+        # Validate feature-level coverage once after the cache warmer finishes.
+        # Re-running the workflow input builder cannot create missing history
+        # and previously emitted duplicate warnings every 500 ms.
+        workflow = self._build_workflow_definition(bundle, dict(deployment))
+        evaluation_at = datetime.now(timezone.utc)
+        workflow_inputs = await self._build_workflow_runtime_inputs(
+            workflow=workflow,
+            deployment=deployment,
+            end_at=evaluation_at,
+        )
+        issues = self._workflow_market_input_issues(
+            workflow=workflow,
+            workflow_inputs=workflow_inputs,
+            deployment=deployment,
+            evaluation_at=evaluation_at,
+        )
+        if issues:
+            raise RuntimeError(
+                "startup_history_cache_not_ready: "
+                + json.dumps(issues, separators=(",", ":"), default=str)
             )
 
     def _build_runtime_state(
@@ -2013,7 +2115,6 @@ class StrategySpecService:
                 await self.get_runtime_log_groups(
                     deployment_id,
                     limit=1,
-                    recover_market_data=True,
                     load_history_snapshots=False,
                     compact_payload=True,
                 )
@@ -2511,7 +2612,11 @@ class StrategySpecService:
                     latest = await self.repository.get_deployment(deployment_id)
                     if latest is None or str(latest.get("status") or "") != "running":
                         return
-                except (MarketDataServiceResponseError, MarketDataServiceUnavailable) as exc:
+                except (
+                    MarketDataServiceResponseError,
+                    MarketDataServiceUnavailable,
+                    RuntimeError,
+                ) as exc:
                     if not self._is_recoverable_runtime_error(exc):
                         raise
                     await self._record_recoverable_runtime_error(
@@ -2655,7 +2760,11 @@ class StrategySpecService:
                 await self._run_deployment_once(deployment_id)
         except asyncio.CancelledError:
             raise
-        except (MarketDataServiceResponseError, MarketDataServiceUnavailable) as exc:
+        except (
+            MarketDataServiceResponseError,
+            MarketDataServiceUnavailable,
+            RuntimeError,
+        ) as exc:
             if not self._is_recoverable_runtime_error(exc):
                 raise
             await self._record_recoverable_runtime_error(deployment, exc)
@@ -2763,11 +2872,18 @@ class StrategySpecService:
         runtime_state = deployment.get("runtime_state")
         if not isinstance(runtime_state, Mapping):
             return False
-        processed_timestamps = runtime_state.get("lastProcessedBarTimestamps")
-        if not isinstance(processed_timestamps, Mapping):
-            return False
-        processed_at = self._parse_utc_datetime(processed_timestamps.get(subscription_id))
-        return processed_at is not None and processed_at >= timestamp_at
+        for state_key in (
+            "lastSucceededBarTimestamps",
+            "lastProcessedBarTimestamps",
+            "lastAttemptedBarTimestamps",
+        ):
+            timestamps = runtime_state.get(state_key)
+            if not isinstance(timestamps, Mapping):
+                continue
+            recorded_at = self._parse_utc_datetime(timestamps.get(subscription_id))
+            if recorded_at is not None and recorded_at >= timestamp_at:
+                return True
+        return False
 
     def _log_bar_wakeup_match(self, deployment_id: int, payload: Mapping[str, Any]) -> None:
         payload_bar = payload.get("bar")
@@ -2915,12 +3031,55 @@ class StrategySpecService:
                 return True
         return False
 
+    async def _validate_ml_runtime_readiness(
+        self,
+        bundle: StrategyPackageBundle,
+        deployment: Mapping[str, Any],
+    ) -> None:
+        if str(deployment.get("package_type") or "").strip().upper() != "ML_STRATEGY_PACKAGE":
+            return
+        ml_runtime = self._require_verified_ml_runtime_spec(bundle)
+        release = ml_runtime.release_manifest
+        validation = dict(deployment.get("deployment_validation") or {})
+        if (
+            release is None
+            or validation.get("mlRuntimeVerified") is not True
+            or validation.get("mlQuarantineStatus") != "VERIFIED"
+            or validation.get("mlStrategyPackageHash") != release.strategy_package_hash
+        ):
+            raise ValueError("ml_strategy_deployment_not_verified")
+        if ml_runtime.decision_contract not in {
+            "CANDIDATE_FILTER",
+            "SIGNAL_SCORE",
+            "TARGET_POSITION",
+        }:
+            raise NotImplementedError(
+                f"ml_local_runtime_not_implemented_for:{ml_runtime.decision_contract}"
+            )
+        if ml_runtime.package_stage == "PAPER_CANDIDATE":
+            if ml_runtime.decision_contract != "TARGET_POSITION":
+                raise ValueError("ml_paper_candidate_target_position_required")
+            provider = self._broker_capability_provider
+            if provider is None:
+                raise RuntimeError("ml_paper_broker_capability_unavailable")
+            _adapter_id, capabilities = await provider()
+            if str(capabilities.get("environment") or "").strip().upper() != "PAPER":
+                raise ValueError("ml_paper_requires_paper_broker_environment")
+        # Runtime identity is an execution prerequisite, not a state-transition
+        # prerequisite. A mismatch is surfaced as runtime degradation.
+        await self._require_compatible_ml_inference_runtime(ml_runtime)
+
     async def _run_deployment_startup_bootstrap(self, deployment_id: int) -> None:
         try:
             deployment = await self.repository.get_deployment(deployment_id)
             if deployment is None or str(deployment.get("status") or "") != "running":
                 return
+            if self._broker_switch_gate_reader is not None:
+                await self._broker_switch_gate_reader.ensure_side_effect_allowed()
             bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
+            await self._require_agent_provider_ready(bundle, deployment)
+            await self._validate_ml_runtime_readiness(bundle, deployment)
+            await self._validate_deployment_broker_capability(deployment)
             await self._register_risk_spec_runtime(deployment=deployment, bundle=bundle)
             await self._notify_risk_spec_runtime_reload(deployment=deployment, bundle=bundle)
             subscription_bindings = self._build_subscription_bindings(bundle, deployment)
@@ -2929,39 +3088,33 @@ class StrategySpecService:
                 deployment=deployment,
                 subscription_bindings=subscription_bindings,
             )
-            try:
-                await self._run_deployment_once(deployment_id)
-            except (
-                MarketDataServiceResponseError,
-                MarketDataServiceUnavailable,
-                RuntimeError,
-            ) as exc:
-                current = await self.repository.get_deployment(deployment_id)
-                if current is not None:
-                    await self.repository.record_event(
-                        package_id=int(current["package_id"]),
-                        version_id=int(current["version_id"]),
-                        deployment_id=deployment_id,
-                        run_id=current.get("run_id"),
-                        event_scope="runtime",
-                        event_type="runtime",
-                        event_name="runtime.start_deferred",
-                        trace_type="deployment",
-                        trace_id=f"deployment:{deployment_id}:start-deferred",
-                        severity="warning",
-                        payload={
-                            "deploymentId": deployment_id,
-                            "message": str(exc),
-                        },
-                    )
-                    await self._record_recoverable_runtime_error(current, exc)
+            await self._ensure_runtime_task(deployment_id)
+            await self._wait_for_startup_history_ready(deployment, bundle)
+            await self._run_deployment_once(deployment_id)
             current = await self.repository.get_deployment(deployment_id)
             if current is not None and str(current.get("status") or "") == "running":
                 await self._publish_runtime_update(current, reason="deployment_started")
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as exc:
             LOGGER.exception("Strategy spec startup bootstrap failed for deployment %s", deployment_id)
+            current = await self.repository.get_deployment(deployment_id)
+            if current is not None:
+                await self.repository.record_event(
+                    package_id=int(current["package_id"]),
+                    version_id=int(current["version_id"]),
+                    deployment_id=deployment_id,
+                    run_id=current.get("run_id"),
+                    event_scope="runtime",
+                    event_type="runtime",
+                    event_name="runtime.bootstrap_degraded",
+                    trace_type="deployment",
+                    trace_id=f"deployment:{deployment_id}:bootstrap-degraded",
+                    severity="error",
+                    payload={"deploymentId": deployment_id, "message": str(exc)},
+                )
+                await self._record_recoverable_runtime_error(current, exc)
+                await self._publish_runtime_update(current, reason="runtime_bootstrap_degraded")
         finally:
             async with self._task_lock:
                 current = self._deployment_startup_tasks.get(deployment_id)
@@ -2970,6 +3123,10 @@ class StrategySpecService:
 
     @staticmethod
     def _is_recoverable_runtime_error(exc: Exception) -> bool:
+        if isinstance(exc, RuntimeError) and str(exc).startswith(
+            ("history_cache_not_ready", "startup_history_cache_not_ready")
+        ):
+            return True
         if isinstance(exc, MarketDataServiceUnavailable):
             return True
         if not isinstance(exc, MarketDataServiceResponseError):
@@ -3096,6 +3253,10 @@ class StrategySpecService:
             deployment = latest_deployment
             if self._bar_trigger_already_processed(deployment, trigger):
                 continue
+            # Persist the attempt before executing. A failed bar must remain
+            # observable as failed, but must not be replayed by polling or a
+            # later subscription recovery pass.
+            deployment = await self._record_attempted_bar_trigger(deployment, trigger)
             deployment = await self._emit_runtime_signal_flow(
                 deployment=deployment,
                 bundle=bundle,
@@ -4055,6 +4216,8 @@ class StrategySpecService:
             return None
         runtime_state = dict(deployment.get("runtime_state") or {})
         processed_timestamps = dict(runtime_state.get("lastProcessedBarTimestamps") or {})
+        succeeded_timestamps = dict(runtime_state.get("lastSucceededBarTimestamps") or {})
+        attempted_timestamps = dict(runtime_state.get("lastAttemptedBarTimestamps") or {})
         bootstrap_evaluated_at = self._parse_utc_datetime(runtime_state.get("bootstrapEvaluatedAt"))
         pending: list[dict[str, Any]] = []
         resolved_latest_bar = False
@@ -4066,7 +4229,18 @@ class StrategySpecService:
             market_data_subscription_id = (
                 self._canonical_market_data_subscription_id(binding) or subscription_id
             )
-            processed_at = self._parse_utc_datetime(processed_timestamps.get(subscription_id))
+            processed_at = max(
+                (
+                    timestamp
+                    for timestamp in (
+                        self._parse_utc_datetime(processed_timestamps.get(subscription_id)),
+                        self._parse_utc_datetime(succeeded_timestamps.get(subscription_id)),
+                        self._parse_utc_datetime(attempted_timestamps.get(subscription_id)),
+                    )
+                    if timestamp is not None
+                ),
+                default=None,
+            )
             closed_bars = await self._load_pending_closed_cached_bars(
                 symbol=symbol,
                 timeframe=str(binding.get("timeframe") or ""),
@@ -4202,6 +4376,38 @@ class StrategySpecService:
             return deployment
         processed_timestamps[subscription_id] = timestamp
         runtime_state["lastProcessedBarTimestamps"] = processed_timestamps
+        succeeded_timestamps = dict(runtime_state.get("lastSucceededBarTimestamps") or {})
+        succeeded_timestamps[subscription_id] = timestamp
+        runtime_state["lastSucceededBarTimestamps"] = succeeded_timestamps
+        updated = await self.repository.update_deployment_runtime(
+            int(deployment["deployment_id"]),
+            runtime_state=runtime_state,
+        )
+        if updated is not None:
+            return updated
+        deployment["runtime_state"] = runtime_state
+        return deployment
+
+    async def _record_attempted_bar_trigger(
+        self,
+        deployment: dict[str, Any],
+        trigger: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        subscription_id = str(trigger.get("subscriptionId") or "").strip()
+        timestamp = str(trigger.get("timestamp") or "").strip()
+        if not subscription_id or not timestamp:
+            return deployment
+        runtime_state = dict(deployment.get("runtime_state") or {})
+        attempted_timestamps = dict(runtime_state.get("lastAttemptedBarTimestamps") or {})
+        previous = self._parse_utc_datetime(attempted_timestamps.get(subscription_id))
+        timestamp_at = self._parse_utc_datetime(timestamp)
+        if previous is not None and timestamp_at is not None and previous >= timestamp_at:
+            return deployment
+        attempted_timestamps[subscription_id] = timestamp
+        seen_timestamps = dict(runtime_state.get("lastSeenBarTimestamps") or {})
+        seen_timestamps[subscription_id] = timestamp
+        runtime_state["lastSeenBarTimestamps"] = seen_timestamps
+        runtime_state["lastAttemptedBarTimestamps"] = attempted_timestamps
         updated = await self.repository.update_deployment_runtime(
             int(deployment["deployment_id"]),
             runtime_state=runtime_state,
@@ -4234,6 +4440,7 @@ class StrategySpecService:
         )
         runtime_state = dict(deployment.get("runtime_state") or {})
         processed_timestamps = dict(runtime_state.get("lastProcessedBarTimestamps") or {})
+        succeeded_timestamps = dict(runtime_state.get("lastSucceededBarTimestamps") or {})
         node_run_outputs: dict[str, Any] = {}
         for run in workflow_node_runs or []:
             node_id_value = getattr(run, "node_id", None)
@@ -4293,10 +4500,12 @@ class StrategySpecService:
                     if previous is not None and previous >= latest_end_at:
                         continue
                     processed_timestamps[subscription_id] = latest_value
+                    succeeded_timestamps[subscription_id] = latest_value
                     updated = True
         if not updated:
             return deployment
         runtime_state["lastProcessedBarTimestamps"] = processed_timestamps
+        runtime_state["lastSucceededBarTimestamps"] = succeeded_timestamps
         persisted = await self.repository.update_deployment_runtime(
             int(deployment["deployment_id"]),
             runtime_state=runtime_state,
@@ -5063,20 +5272,28 @@ class StrategySpecService:
             for item in subscription_bindings
             if str(item.get("subscriptionId") or "").strip()
         ]
-        processed_timestamps = dict(runtime_state.get("lastProcessedBarTimestamps") or {})
         normalized_aliases = {
             str(source or "").strip(): str(target or "").strip()
             for source, target in dict(id_aliases or {}).items()
             if str(source or "").strip() and str(target or "").strip()
         }
-        if processed_timestamps and normalized_aliases:
-            remapped_timestamps: dict[str, Any] = {}
-            for key, value in processed_timestamps.items():
-                source_key = str(key or "").strip()
-                if not source_key:
+        if normalized_aliases:
+            for state_key in (
+                "lastSeenBarTimestamps",
+                "lastAttemptedBarTimestamps",
+                "lastSucceededBarTimestamps",
+                "lastProcessedBarTimestamps",
+            ):
+                timestamps = runtime_state.get(state_key)
+                if not isinstance(timestamps, Mapping):
                     continue
-                remapped_timestamps[normalized_aliases.get(source_key, source_key)] = value
-            runtime_state["lastProcessedBarTimestamps"] = remapped_timestamps
+                remapped_timestamps: dict[str, Any] = {}
+                for key, value in timestamps.items():
+                    source_key = str(key or "").strip()
+                    if not source_key:
+                        continue
+                    remapped_timestamps[normalized_aliases.get(source_key, source_key)] = value
+                runtime_state[state_key] = remapped_timestamps
         existing_bindings = [
             dict(item)
             for item in list(deployment.get("subscription_bindings") or [])
@@ -5805,7 +6022,7 @@ class StrategySpecService:
             end = end.replace(tzinfo=timezone.utc)
         else:
             end = end.astimezone(timezone.utc)
-        tasks: list[tuple[str, int, asyncio.Task[Any]]] = []
+        tasks: list[tuple[str, int, HistoryRequirement, asyncio.Task[Any]]] = []
         for node in list(getattr(workflow, "nodes", []) or []):
             node_type = str(node.type or "").strip().lower()
             if node_type not in {"input.market_bars", "source.market_bars"}:
@@ -5816,20 +6033,14 @@ class StrategySpecService:
             if not symbol or not timeframe:
                 continue
             try:
-                configured_lookback = int(config.get("lookbackBars") or 720)
+                configured_lookback = int(config.get("lookbackBars") or 500)
             except (TypeError, ValueError):
-                configured_lookback = 720
-            required_lookback = 0
-            with contextlib.suppress(AttributeError, TypeError, ValueError):
-                required_lookback = max(
-                    int(self._workflow_engine._required_lookback_for_node(workflow, node.node_id)),
-                    0,
-                )
-            lookback_bars = max(configured_lookback, required_lookback, 50)
-            if lookback_bars > 1000:
-                raise ValueError(
-                    f"Workflow source `{node.node_id}` requires {lookback_bars} bars, exceeding the runtime limit of 1000."
-                )
+                configured_lookback = 500
+            required_history = self._workflow_required_history_for_node(
+                workflow,
+                node.node_id,
+            )
+            lookback_bars = max(configured_lookback, required_history.bar_warmup, 50)
             interval = self._timeframe_interval_delta(timeframe)
             if interval is None:
                 continue
@@ -5837,6 +6048,15 @@ class StrategySpecService:
                 lookback_bars=lookback_bars,
                 interval=interval,
             )
+            if required_history.has_calendar_windows:
+                start = min(
+                    start,
+                    HistoryCoveragePlanner.conservative_start(
+                        end,
+                        required_history,
+                        bar_interval_seconds=max(int(interval.total_seconds()), 1),
+                    ),
+                )
             task = asyncio.create_task(
                 asyncio.wait_for(
                     self._history_bar_cache.read_bars(
@@ -5846,13 +6066,13 @@ class StrategySpecService:
                         # IB daily bars can carry a provider timestamp later
                         # than their explicit close boundary. Read the cache
                         # tail first, then filter by the actual bar close.
-                        limit=lookback_bars + 2,
+                        limit=None if required_history.has_calendar_windows else lookback_bars + 2,
                     ),
                     timeout=_WORKFLOW_NODE_HISTORY_CACHE_TIMEOUT_SECONDS,
                 )
             )
-            tasks.append((node.node_id, lookback_bars, task))
-        for node_id, lookback_bars, task in tasks:
+            tasks.append((node.node_id, lookback_bars, required_history, task))
+        for node_id, lookback_bars, required_history, task in tasks:
             try:
                 response = await task
             except asyncio.TimeoutError:
@@ -5907,6 +6127,23 @@ class StrategySpecService:
                 bars = closed_bars
                 if not bars:
                     continue
+                coverage = HistoryCoveragePlanner().evaluate(
+                    tuple(bars),
+                    required_history,
+                )
+                if len(bars) < lookback_bars or not coverage.ready:
+                    LOGGER.warning(
+                        "Strategy Spec Redis history cache is not ready",
+                        extra={
+                            "deployment_id": deployment.get("deployment_id"),
+                            "node_id": node_id,
+                            "timeframe": timeframe,
+                            "available_bars": len(bars),
+                            "required_bars": lookback_bars,
+                            "coverage": coverage.as_dict(),
+                        },
+                    )
+                    continue
                 latest_end_at = self._latest_closed_workflow_bar_end(
                     bars,
                     timeframe=_normalize_runtime_timeframe(timeframe) or timeframe,
@@ -5951,7 +6188,9 @@ class StrategySpecService:
                         },
                     )
                     continue
-            workflow_inputs[node_id] = bars[-lookback_bars:]
+            workflow_inputs[node_id] = (
+                bars if required_history.has_calendar_windows else bars[-lookback_bars:]
+            )
         position_nodes = [
             node
             for node in list(getattr(workflow, "nodes", []) or [])
@@ -11685,92 +11924,47 @@ class StrategySpecService:
         )
 
     async def start_deployment(self, deployment_id: int, *, _one_shot_internal: bool = False) -> StrategySpecDeploymentSummary:
-        if self._broker_switch_gate_reader is not None:
-            await self._broker_switch_gate_reader.ensure_side_effect_allowed()
         row = await self.repository.get_deployment(deployment_id)
         if row is None:
             raise KeyError("deployment not found")
-        bundle = await self._get_version_bundle_or_raise(int(row["version_id"]))
-        await self._require_agent_provider_ready(bundle, row)
-        ml_runtime_attestation: dict[str, Any] | None = None
-        if str(row.get("package_type") or "").strip().upper() == "ML_STRATEGY_PACKAGE":
-            ml_runtime = self._require_verified_ml_runtime_spec(bundle)
-            release = ml_runtime.release_manifest
-            validation = dict(row.get("deployment_validation") or {})
-            if (
-                release is None
-                or validation.get("mlRuntimeVerified") is not True
-                or validation.get("mlQuarantineStatus") != "VERIFIED"
-                or validation.get("mlStrategyPackageHash")
-                != release.strategy_package_hash
-            ):
-                raise ValueError("ml_strategy_deployment_not_verified")
-            if ml_runtime.decision_contract not in {
-                "CANDIDATE_FILTER",
-                "SIGNAL_SCORE",
-                "TARGET_POSITION",
-            }:
-                raise NotImplementedError(
-                    f"ml_local_runtime_not_implemented_for:{ml_runtime.decision_contract}"
-                )
-            if ml_runtime.package_stage == "PAPER_CANDIDATE":
-                if ml_runtime.decision_contract != "TARGET_POSITION":
-                    raise ValueError("ml_paper_candidate_target_position_required")
-                provider = self._broker_capability_provider
-                if provider is None:
-                    raise RuntimeError("ml_paper_broker_capability_unavailable")
-                _adapter_id, capabilities = await provider()
-                if str(capabilities.get("environment") or "").strip().upper() != "PAPER":
-                    raise ValueError("ml_paper_requires_paper_broker_environment")
-            # Never start until the internal sidecar reports an identity that
-            # exactly matches the signed package. Strong daemon/OCI attestation
-            # remains a separate prerequisite before PAPER is introduced.
-            ml_runtime_attestation = await self._require_compatible_ml_inference_runtime(
-                ml_runtime
-            )
         if (
             row.get("deployment_type") == "SCREENER_ONE_SHOT"
             and row.get("one_shot_state") == "WAITING_FOR_SYMBOL"
             and not _one_shot_internal
         ):
             raise ValueError("one_shot_waiting_for_symbol")
-        await self._validate_deployment_broker_capability(row)
-        if str(row["status"]) != "running":
+        was_running = str(row["status"]) == "running"
+        if not was_running:
             row = await self.repository.update_deployment_status(deployment_id, status="running")
             if row is None:
                 raise KeyError("deployment not found")
-        started_at = (
-            self._string_or_none(row.get("started_at")) or datetime.now(timezone.utc).isoformat()
-        )
-        await self.repository.record_event(
-            package_id=int(row["package_id"]),
-            version_id=int(row["version_id"]),
-            deployment_id=deployment_id,
-            run_id=row.get("run_id"),
-            event_scope="deploy",
-            event_type="deployment",
-            event_name="strategy_spec.deployment.started",
-            trace_type="deployment",
-            trace_id=f"deployment:{deployment_id}:started",
-            severity="info",
-            payload={
-                "deploymentId": deployment_id,
-                "status": row.get("status"),
-                "runId": row.get("run_id"),
-                **(
-                    {"mlRuntimeAttestation": ml_runtime_attestation}
-                    if ml_runtime_attestation is not None
-                    else {}
-                ),
-            },
-            occurred_at=started_at,
-        )
-        await self._ensure_runtime_task(deployment_id)
-        await self._ensure_startup_bootstrap_task(deployment_id)
+        if not was_running:
+            started_at = (
+                self._string_or_none(row.get("started_at")) or datetime.now(timezone.utc).isoformat()
+            )
+            await self.repository.record_event(
+                package_id=int(row["package_id"]),
+                version_id=int(row["version_id"]),
+                deployment_id=deployment_id,
+                run_id=row.get("run_id"),
+                event_scope="deploy",
+                event_type="deployment",
+                event_name="strategy_spec.deployment.started",
+                trace_type="deployment",
+                trace_id=f"deployment:{deployment_id}:started",
+                severity="info",
+                payload={
+                    "deploymentId": deployment_id,
+                    "status": row.get("status"),
+                    "runId": row.get("run_id"),
+                },
+                occurred_at=started_at,
+            )
+        if not was_running:
+            await self._ensure_startup_bootstrap_task(deployment_id)
         row = await self.repository.get_deployment(deployment_id)
         if row is None:
             raise KeyError("deployment not found")
-        await self._publish_runtime_update(row, reason="deployment_started")
         return StrategySpecDeploymentSummary.model_validate(row)
 
     async def get_ml_deployment_overview(
@@ -13227,7 +13421,16 @@ class StrategySpecService:
                 else "idle"
             )
             effective_recovery_status = recovery_status
-            if status == "active" and recovery_status != _SUBSCRIPTION_RECOVERY_RECOVERED:
+            if (
+                status == "active"
+                or (
+                    status == "idle"
+                    and stream == "bars"
+                    and not market_open
+                    and isinstance(snapshot, Mapping)
+                    and isinstance(subscriber, Mapping)
+                )
+            ) and recovery_status != _SUBSCRIPTION_RECOVERY_RECOVERED:
                 effective_recovery_status = _SUBSCRIPTION_RECOVERY_NONE
             reason_code: str | None = None
             if stream == "bars" and not market_open:
@@ -13550,6 +13753,16 @@ class StrategySpecService:
             for binding in list(deployment.get("subscription_bindings") or [])
             if isinstance(binding, Mapping)
         ]
+        bar_bindings = [
+            binding
+            for binding in bindings
+            if str(binding.get("stream") or "").strip().lower() == "bars"
+        ]
+        if bar_bindings and all(
+            not self._bar_binding_market_window(binding, now=now)[0]
+            for binding in bar_bindings
+        ):
+            return _SUBSCRIPTION_RECOVERY_NONE
         if bindings and all(
             str(binding.get("stream") or "").strip().lower() == "bars"
             and self._binding_has_current_processed_bar(
@@ -13580,79 +13793,6 @@ class StrategySpecService:
                 if subscription_id
             ],
         )
-
-    def _trigger_missing_historical_bars_recovery(
-        self,
-        deployment: dict[str, Any],
-        *,
-        snapshots: Mapping[str, Mapping[str, Any]],
-        history_snapshots: Mapping[str, Mapping[str, Any]],
-    ) -> str:
-        if self._market_data_client is None:
-            return _SUBSCRIPTION_RECOVERY_NONE
-        if str(deployment.get("status") or "").strip().lower() != "running":
-            return _SUBSCRIPTION_RECOVERY_NONE
-        deployment_id = int(deployment.get("deployment_id") or 0)
-        if deployment_id <= 0:
-            return _SUBSCRIPTION_RECOVERY_NONE
-        owner_id = self._deployment_owner_id(deployment_id)
-        now = datetime.now(timezone.utc)
-        for binding in list(deployment.get("subscription_bindings") or []):
-            if not isinstance(binding, Mapping):
-                continue
-            if str(binding.get("stream") or "").strip().lower() != "bars":
-                continue
-            subscription_id = self._canonical_market_data_subscription_id(binding)
-            if not subscription_id:
-                continue
-            snapshot = self._market_data_snapshot_for_binding(
-                binding,
-                snapshots=snapshots,
-            )
-            subscriber = self._extract_market_data_subscriber(
-                snapshot,
-                stream="bars",
-                owner_id=owner_id,
-            )
-            if subscriber is None:
-                continue
-            pushed_at = self._parse_datetime(subscriber.get("pushed_at"))
-            subscribed_at = self._parse_datetime(subscriber.get("subscribed_at"))
-            history = history_snapshots.get(subscription_id)
-            history_expired_without_push = pushed_at is None and self._history_snapshot_update_due(
-                    binding,
-                    history if isinstance(history, Mapping) else None,
-                    now=now,
-                )
-            if history_expired_without_push:
-                return self._queue_market_data_subscription_recovery(
-                    deployment,
-                    bypass_cooldown=True,
-                    force_existing=True,
-                    subscription_ids=[subscription_id],
-                )
-            if not self._bar_binding_update_due(
-                binding,
-                reference_at=pushed_at or subscribed_at,
-                now=now,
-            ):
-                continue
-            if (
-                pushed_at is None
-                and isinstance(history, Mapping)
-                and int(history.get("count") or 0) > 0
-                and not self._history_snapshot_update_due(
-                    binding,
-                    history,
-                    now=now,
-                )
-            ):
-                continue
-            return self._queue_market_data_subscription_recovery(
-                deployment,
-                subscription_ids=[subscription_id],
-            )
-        return _SUBSCRIPTION_RECOVERY_NONE
 
     def _queue_market_data_subscription_recovery(
         self,
@@ -13718,12 +13858,15 @@ class StrategySpecService:
                 deployment_id,
                 set(),
             ).update(effective_subscription_ids)
+            current_recovery = self._subscription_recovery_state_for_deployment(deployment)
             state = self._subscription_recovery_payload(
                 status=_SUBSCRIPTION_RECOVERY_IN_PROGRESS,
                 reason="recovery_task_already_running",
                 subscription_ids=sorted(
                     self._subscription_recovery_subscription_ids[deployment_id]
                 ),
+                next_allowed_at=self._parse_datetime(current_recovery.get("nextAllowedAt")),
+                attempt_count=self._coerce_int(current_recovery.get("attemptCount")) or 0,
             )
             self._set_subscription_recovery_state_memory(deployment_id, state)
             return _SUBSCRIPTION_RECOVERY_IN_PROGRESS
@@ -13752,6 +13895,7 @@ class StrategySpecService:
                     (persisted_next_allowed_at - now).total_seconds(),
                 ),
                 next_allowed_at=persisted_next_allowed_at,
+                attempt_count=self._coerce_int(persisted_recovery.get("attemptCount")) or 0,
             )
             self._set_subscription_recovery_state_memory(deployment_id, state)
             return _SUBSCRIPTION_RECOVERY_SKIPPED_BY_COOLDOWN
@@ -13766,6 +13910,7 @@ class StrategySpecService:
                     subscription_ids=effective_subscription_ids,
                     cooldown_seconds=cooldown_seconds,
                     next_allowed_at=next_allowed_at,
+                    attempt_count=self._coerce_int(persisted_recovery.get("attemptCount")) or 0,
                 )
                 self._set_subscription_recovery_state_memory(deployment_id, state)
                 return _SUBSCRIPTION_RECOVERY_SKIPPED_BY_COOLDOWN
@@ -13779,6 +13924,7 @@ class StrategySpecService:
             reason="missing_or_stale_subscription",
             subscription_ids=effective_subscription_ids,
             cooldown_seconds=cooldown_seconds,
+            attempt_count=self._coerce_int(persisted_recovery.get("attemptCount")) or 0,
         )
         self._set_subscription_recovery_state_memory(deployment_id, state)
         LOGGER.warning(
@@ -13885,12 +14031,30 @@ class StrategySpecService:
                 for subscription_id in [self._canonical_market_data_subscription_id(binding)]
                 if subscription_id
             ]
+            previous_recovery = self._subscription_recovery_state_for_deployment(deployment)
+            attempt_count = (
+                self._coerce_int(previous_recovery.get("attemptCount")) or 0
+            ) + 1
+            base_cooldown_seconds = max(
+                _MARKET_DATA_SUBSCRIPTION_RECOVERY_MIN_SECONDS,
+                self._market_data_subscription_recovery_interval_seconds(deployment),
+            )
+            cooldown_seconds = min(
+                _MARKET_DATA_SUBSCRIPTION_RECOVERY_MAX_SECONDS,
+                base_cooldown_seconds * (2 ** min(attempt_count - 1, 8)),
+            )
+            next_allowed_at = datetime.now(timezone.utc) + timedelta(
+                seconds=cooldown_seconds
+            )
             deployment = await self._persist_subscription_recovery_state(
                 deployment,
                 self._subscription_recovery_payload(
                     status=_SUBSCRIPTION_RECOVERY_IN_PROGRESS,
                     reason="recovery_task_started",
                     subscription_ids=subscription_ids,
+                    cooldown_seconds=cooldown_seconds,
+                    next_allowed_at=next_allowed_at,
+                    attempt_count=attempt_count,
                 ),
             )
             snapshots = await self._load_market_data_subscription_snapshots_for_bindings(
@@ -13906,9 +14070,9 @@ class StrategySpecService:
                 await self._ensure_market_data_subscriptions(
                     deployment,
                     raise_on_failure=True,
-                    collect_history_snapshot=True,
+                    collect_history_snapshot=False,
                     force=True,
-                    wait_for_history_warm=True,
+                    wait_for_history_warm=False,
                     target_subscription_ids=subscription_ids,
                 )
                 latest = await self.repository.get_deployment(deployment_id) or deployment
@@ -13918,6 +14082,9 @@ class StrategySpecService:
                         status=_SUBSCRIPTION_RECOVERY_IN_PROGRESS,
                         reason="forced_recovery_requested_without_snapshot",
                         subscription_ids=subscription_ids,
+                        cooldown_seconds=cooldown_seconds,
+                        next_allowed_at=next_allowed_at,
+                        attempt_count=attempt_count,
                     ),
                 )
                 await self._wait_and_wake_deployment_runtime_for_pending_cached_bars(
@@ -13961,7 +14128,7 @@ class StrategySpecService:
                 raise_on_failure=True,
                 collect_history_snapshot=False,
                 force=force_existing,
-                wait_for_history_warm=True,
+                wait_for_history_warm=False,
                 target_subscription_ids=subscription_ids,
             )
             await self._persist_subscription_recovery_state(
@@ -13974,6 +14141,9 @@ class StrategySpecService:
                         else "missing_subscription_attach_requested_waiting_for_data"
                     ),
                     subscription_ids=subscription_ids,
+                    cooldown_seconds=cooldown_seconds,
+                    next_allowed_at=next_allowed_at,
+                    attempt_count=attempt_count,
                 ),
             )
             await self._wait_and_wake_deployment_runtime_for_pending_cached_bars(
@@ -13993,13 +14163,18 @@ class StrategySpecService:
                     for subscription_id in [self._canonical_market_data_subscription_id(binding)]
                     if subscription_id
                 ]
+                previous_recovery = self._subscription_recovery_state_for_deployment(latest)
+                previous_attempt_count = self._coerce_int(
+                    previous_recovery.get("attemptCount")
+                ) or 0
+                attempt_count = max(1, previous_attempt_count)
+                base_cooldown_seconds = max(
+                    _MARKET_DATA_SUBSCRIPTION_RECOVERY_MIN_SECONDS,
+                    self._market_data_subscription_recovery_interval_seconds(latest),
+                )
                 cooldown_seconds = min(
                     _MARKET_DATA_SUBSCRIPTION_RECOVERY_MAX_SECONDS,
-                    max(
-                        600.0,
-                        self._market_data_subscription_recovery_interval_seconds(latest)
-                        * 4.0,
-                    ),
+                    base_cooldown_seconds * (2 ** min(attempt_count - 1, 8)),
                 )
                 next_allowed_at = datetime.now(timezone.utc) + timedelta(
                     seconds=cooldown_seconds
@@ -14013,6 +14188,7 @@ class StrategySpecService:
                         cooldown_seconds=cooldown_seconds,
                         next_allowed_at=next_allowed_at,
                         message=str(exc),
+                        attempt_count=attempt_count,
                     ),
                 )
                 await self.repository.record_event(
@@ -14052,8 +14228,16 @@ class StrategySpecService:
         deployment = await self.repository.get_deployment(deployment_id)
         if deployment is None:
             raise KeyError(deployment_id)
-        should_load_subscription_snapshots = str(deployment.get("status") or "") == "running" and (
-            recover_market_data or load_history_snapshots
+        # Runtime log reads are observational. They must never start or recover
+        # subscriptions, wake a workflow, or otherwise mutate runtime state.
+        # Keep the legacy query argument for wire compatibility only.
+        del recover_market_data
+        # Subscription diagnostics are a lightweight, read-only snapshot and
+        # must remain available even when callers intentionally skip Redis
+        # history inspection. Conflating the two made detail/runtime-log GETs
+        # report every live stream as missing.
+        should_load_subscription_snapshots = (
+            str(deployment.get("status") or "") == "running"
         )
         group_fetch_limit = max(normalized_limit, _RUNTIME_LOG_GROUP_FETCH_LIMIT)
         runtime_event_tasks = (
@@ -14093,7 +14277,7 @@ class StrategySpecService:
             await self._load_market_data_subscription_snapshots_for_bindings(
                 list(deployment.get("subscription_bindings") or []),
                 owner_id=self._deployment_owner_id(int(deployment.get("deployment_id") or 0)),
-                cache_ttl_seconds=None if recover_market_data else 60.0,
+                cache_ttl_seconds=60.0,
             )
             if should_load_subscription_snapshots
             else {}
@@ -14110,84 +14294,6 @@ class StrategySpecService:
             and load_history_snapshots
             else {}
         )
-        if recover_market_data:
-            if not list(deployment.get("subscription_bindings") or []):
-                try:
-                    deployment = await self._ensure_market_data_subscriptions(
-                        dict(deployment),
-                        raise_on_failure=True,
-                        collect_history_snapshot=False,
-                        force=True,
-                    )
-                    loaded_subscription_snapshots = (
-                        await self._load_market_data_subscription_snapshots_for_bindings(
-                            list(deployment.get("subscription_bindings") or []),
-                            owner_id=self._deployment_owner_id(
-                                int(deployment.get("deployment_id") or 0)
-                            ),
-                            cache_ttl_seconds=None,
-                        )
-                    )
-                    subscription_snapshots = loaded_subscription_snapshots or {}
-                    subscription_snapshots_available = loaded_subscription_snapshots is not None
-                    history_snapshots = (
-                        await self._load_cached_history_snapshots(
-                            deployment,
-                            snapshots=subscription_snapshots,
-                        )
-                        if subscription_snapshots_available and load_history_snapshots
-                        else {}
-                    )
-                except Exception:
-                    LOGGER.exception(
-                        "Failed to rebuild missing Strategy Spec market-data subscription bindings for deployment %s",
-                        deployment_id,
-                    )
-            if subscription_snapshots_available:
-                self._trigger_missing_market_data_subscription_recovery(
-                    deployment,
-                    snapshots=subscription_snapshots,
-                )
-                if load_history_snapshots:
-                    self._trigger_missing_historical_bars_recovery(
-                        deployment,
-                        snapshots=subscription_snapshots,
-                        history_snapshots=history_snapshots,
-                    )
-            else:
-                self._queue_market_data_subscription_recovery(deployment)
-
-        if subscription_snapshots_available and self._deployment_market_data_subscriptions_current(
-                deployment,
-                snapshots=subscription_snapshots,
-                history_snapshots=history_snapshots,
-        ):
-            recovery_state = self._subscription_recovery_state_for_deployment(deployment)
-            recovery_status = str(
-                recovery_state.get("status") or _SUBSCRIPTION_RECOVERY_NONE
-            ).strip()
-            if recovery_status not in {
-                _SUBSCRIPTION_RECOVERY_NONE,
-                _SUBSCRIPTION_RECOVERY_RECOVERED,
-            }:
-                subscription_ids = [
-                    subscription_id
-                    for binding in list(deployment.get("subscription_bindings") or [])
-                    if isinstance(binding, Mapping)
-                    for subscription_id in [
-                        self._canonical_market_data_subscription_id(binding)
-                    ]
-                    if subscription_id
-                ]
-                deployment = await self._persist_subscription_recovery_state(
-                    deployment,
-                    self._subscription_recovery_payload(
-                        status=_SUBSCRIPTION_RECOVERY_RECOVERED,
-                        reason="runtime_snapshot_confirmed_current",
-                        subscription_ids=subscription_ids,
-                    ),
-                )
-
         (
             subscription_rows,
             deployment_rows,
@@ -14206,11 +14312,6 @@ class StrategySpecService:
             if str(deployment.get("status") or "") == "running"
             else []
         )
-        if live_subscription_rows:
-            await self._wake_runtime_for_unprocessed_live_pushes(
-                deployment,
-                live_subscription_rows,
-            )
         if live_subscription_rows:
             subscription_rows = self._filter_subscription_rows_shadowed_by_live_state(
                 subscription_rows,
@@ -14775,7 +14876,6 @@ class StrategySpecService:
             runtime_log_groups = await self.get_runtime_log_groups(
                 deployment_id,
                 limit=runtime_log_limit,
-                recover_market_data=True,
                 load_history_snapshots=False,
                 compact_payload=False,
             )
@@ -14806,7 +14906,6 @@ class StrategySpecService:
             runtime_log_groups = await self.get_runtime_log_groups(
                 deployment_id,
                 limit=runtime_log_limit,
-                recover_market_data=True,
                 load_history_snapshots=False,
                 compact_payload=False,
             )
@@ -15909,6 +16008,11 @@ class StrategySpecService:
         cloud_auth_required response immediately after a successful bind.
         """
         if request_headers:
+            authorization = str(
+                request_headers.get("x-ati-cloud-authorization") or ""
+            ).strip()
+            if authorization:
+                return {"authorization": authorization}
             session_token = str(request_headers.get("x-ati-cloud-session-token") or "").strip()
             if session_token:
                 cookie_name = str(

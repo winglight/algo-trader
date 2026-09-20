@@ -28,6 +28,7 @@ from .schemas import (
     StrategySpecDeploymentDetailResponse,
     StrategySpecDeploymentListResponse,
     StrategySpecDeploymentPerformanceListResponse,
+    StrategySpecDeploymentStartResponse,
     StrategySpecDeploymentSummary,
     StrategySpecScreenerDeploymentRequest,
     StrategySpecScreenerDeploymentResponse,
@@ -803,14 +804,19 @@ async def rollback_ml_deployment(
 
 @router.post(
     "/spec/deployments/{deployment_id}/start",
-    response_model=StrategySpecDeploymentSummary,
+    response_model=StrategySpecDeploymentStartResponse,
 )
 async def start_deployment(
     deployment_id: int,
     request: Request,
-) -> StrategySpecDeploymentSummary:
+) -> StrategySpecDeploymentStartResponse:
     try:
-        return await _get_service(request).start_deployment(deployment_id)
+        deployment = await _get_service(request).start_deployment(deployment_id)
+        return StrategySpecDeploymentStartResponse(
+            deploymentId=deployment.deployment_id,
+            status="running",
+            accepted=True,
+        )
     except BrokerSwitchGateError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

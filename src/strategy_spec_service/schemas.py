@@ -545,6 +545,16 @@ class StrategySpecDeploymentSummary(BaseModel):
     one_shot_version: int = Field(default=0, alias="oneShotVersion")
 
 
+class StrategySpecDeploymentStartResponse(BaseModel):
+    """Small acknowledgement for the state-only start command."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    deployment_id: int = Field(alias="deploymentId")
+    status: Literal["running"] = "running"
+    accepted: bool = True
+
+
 class StrategySpecDeploymentListItem(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 

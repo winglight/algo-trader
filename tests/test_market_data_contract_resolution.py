@@ -553,7 +553,7 @@ def test_market_data_redis_cache_ttl_defaults_to_seven_days():
     settings = MarketDataServiceSettings()
     service = MarketDataService(settings)
     assert settings.redis_cache_ttl_seconds == 604800
-    assert settings.redis_bar_cache_max_records == 1000
+    assert settings.redis_bar_cache_max_records == 50000
     assert settings.redis_dom_snapshot_window == 1
     assert settings.redis_dom_metrics_window == 100
     assert service._redis_cache_ttl("bar_5m") == 604800

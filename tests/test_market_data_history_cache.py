@@ -158,17 +158,17 @@ def test_history_cache_normalise_preserves_bar_close_metadata() -> None:
     assert normalised["end"] == "2026-05-19T01:10:00+00:00"
 
 
-def test_history_cache_uses_sliding_24_hour_ttl_for_every_timeframe() -> None:
+def test_history_cache_keeps_registered_runtime_data_without_ttl() -> None:
     manager = HistoryCacheManager(redis_manager=None, ttl_seconds=1)
 
-    assert manager._ttl_for_timeframe("bar_5m") == 24 * 60 * 60
-    assert manager._ttl_for_timeframe("bar_1d") == 24 * 60 * 60
-    assert manager._ttl_for_timeframe("bar_1w") == 24 * 60 * 60
-    assert manager._ttl_for_timeframe("bar_1mo") == 24 * 60 * 60
+    assert manager._ttl_for_timeframe("bar_5m") is None
+    assert manager._ttl_for_timeframe("bar_1d") is None
+    assert manager._ttl_for_timeframe("bar_1w") is None
+    assert manager._ttl_for_timeframe("bar_1mo") is None
 
 
 @pytest.mark.asyncio
-async def test_history_cache_upserts_individual_bars_and_renews_ttl_on_hit() -> None:
+async def test_history_cache_upserts_individual_bars_without_expiring_runtime_data() -> None:
     redis = _FakeRedis()
     key = redis_bar_key("AAPL", "bar_5m")
 
@@ -206,10 +206,10 @@ async def test_history_cache_upserts_individual_bars_and_renews_ttl_on_hit() -> 
     ]
     assert cached[0]["close"] == 11
     assert "delete" not in redis.executed_operations[-1]
-    assert redis.expirations[-1] == (key, 24 * 60 * 60)
+    assert redis.expirations == []
 
     await manager.read_bars(symbol="AAPL", timeframe="bar_5m")
-    assert redis.expirations[-1] == (key, 24 * 60 * 60)
+    assert redis.expirations == []
 
 
 @pytest.mark.asyncio
@@ -240,7 +240,43 @@ async def test_history_cache_sync_warms_new_target_only_once() -> None:
 
 
 @pytest.mark.asyncio
-async def test_history_cache_sync_warms_existing_target_without_status_once() -> None:
+async def test_history_cache_sync_reuses_existing_dataset_without_warm() -> None:
+    redis = _FakeRedis()
+    redis.lists[redis_bar_key("NVDA", "bar_5m")] = [
+        serialize_message(
+            {
+                "symbol": "NVDA",
+                "timestamp": "2026-09-18T20:35:00+00:00",
+                "open": 1,
+                "high": 2,
+                "low": 1,
+                "close": 2,
+                "volume": 1,
+            }
+        )
+    ]
+    manager = HistoryCacheManager(
+        redis_manager=_FakeRedisManager(redis),
+        fetcher=None,
+    )
+    calls: list[tuple[str, str]] = []
+
+    async def _warm(symbol: str, timeframe: str) -> None:
+        calls.append((symbol, timeframe))
+
+    manager._warm_target = _warm  # type: ignore[method-assign]
+
+    await manager.sync_targets(
+        [HistoryCacheTarget(symbol="NVDA", timeframe="bar_5m")],
+        owner_id="spec-deployment:15",
+    )
+    await asyncio.gather(*list(manager._tasks))
+
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_history_cache_sync_does_not_rewarm_existing_target_without_status() -> None:
     redis = _FakeRedis()
     redis.hashes["market:history_cache:targets"] = {
         "MNQ:bar_5m": json.dumps({"symbol": "MNQ", "timeframe": "bar_5m", "owners": {}})
@@ -266,7 +302,7 @@ async def test_history_cache_sync_warms_existing_target_without_status_once() ->
     await manager.sync_targets([target], owner_id="spec:1")
     await asyncio.gather(*list(manager._tasks))
 
-    assert calls == [("MNQ", "bar_5m")]
+    assert calls == []
 
 
 @pytest.mark.asyncio
@@ -339,7 +375,7 @@ async def test_history_cache_sync_can_skip_warm_probe() -> None:
 
 
 @pytest.mark.asyncio
-async def test_history_cache_sync_retries_degraded_direct_query() -> None:
+async def test_history_cache_sync_does_not_retry_degraded_direct_query() -> None:
     redis = _FakeRedis()
     redis.hashes["market:history_cache:targets"] = {
         "MNQ:bar_1d": json.dumps(
@@ -368,7 +404,7 @@ async def test_history_cache_sync_retries_degraded_direct_query() -> None:
     )
     await asyncio.gather(*list(manager._tasks))
 
-    assert calls == [("MNQ", "bar_1d")]
+    assert calls == []
 
 
 @pytest.mark.asyncio

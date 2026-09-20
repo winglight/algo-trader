@@ -59,6 +59,30 @@ def test_subscription_resolves_bar_timeframe_from_nested_bar_subscriber_metadata
     assert subscription.bar_timeframe == "bar_5m"
 
 
+def test_subscription_normalizes_compact_strategy_history_duration_for_brokers() -> None:
+    settings = MarketDataServiceSettings()
+
+    daily = MarketDataSubscription(
+        symbol="NVDA",
+        enable_dom=False,
+        enable_ticker=False,
+        enable_bars=True,
+        bar_timeframe="5m",
+        bar_duration="10d",
+    )
+    intraday = MarketDataSubscription(
+        symbol="NVDA",
+        enable_dom=False,
+        enable_ticker=False,
+        enable_bars=True,
+        bar_timeframe="1m",
+        bar_duration="30m",
+    )
+
+    assert daily.resolved_bar_duration(settings) == "10 D"
+    assert intraday.resolved_bar_duration(settings) == "1800 S"
+
+
 async def _assert_service_config_resolver_preserves_redis_channel_patterns() -> None:
     instance = ServiceInstance(
         name="market-data",

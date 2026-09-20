@@ -100,7 +100,7 @@ _MARKET_DATA_SERVICE_BASELINE: Mapping[str, object] = {
     "redis_channel_prefix": "",
     "redis_bar_cache_cap": 1000,
     "redis_bar_cache_multiplier": 1.0,
-    "redis_bar_cache_max_records": 500000,
+    "redis_bar_cache_max_records": 50000,
     "redis_dom_snapshot_window": 1,
     "redis_dom_metrics_window": 100,
     "redis_cache_ttl_seconds": 2592000,
@@ -192,7 +192,7 @@ def _load_market_data_env_defaults() -> Mapping[str, str]:
         "MARKET_DATA_REDIS_DOM_CACHE_TTL_SECONDS": "120",
         "MARKET_DATA_REDIS_DOM_METRICS_CACHE_TTL_SECONDS": "3600",
         "MARKET_DATA_REDIS_BAR_CACHE_CAP": "1000",
-        "MARKET_DATA_REDIS_BAR_CACHE_MAX_RECORDS": "1000",
+        "MARKET_DATA_REDIS_BAR_CACHE_MAX_RECORDS": "50000",
         "MARKET_DATA_DEFAULT_DEPTH_ROWS": "10",
         "MARKET_DATA_MAX_CONCURRENT_DOM_STREAMS": "3",
         "MARKET_DATA_DOM_THROTTLE_SECONDS": "0.0",
@@ -1895,6 +1895,9 @@ class MarketDataSubscription:
 _TIMEFRAME_ALIAS_PATTERN = re.compile(r"^\s*(?:bar_)?(?P<value>\d+)\s*(?P<unit>[a-zA-Z]+)\s*$")
 _NORMALISED_TIMEFRAME_PATTERN = re.compile(r"^bar_(?P<value>\d+)(?P<unit>s|m|h|d|w|mo|y)$", re.IGNORECASE)
 _BAR_LOOKBACK_PATTERN = re.compile(r"^\s*(?P<value>\d+)\s*bars?\s*$", re.IGNORECASE)
+_DURATION_LOOKBACK_PATTERN = re.compile(
+    r"^\s*(?P<value>\d+)\s*(?P<unit>[a-zA-Z]+)\s*$"
+)
 
 
 def _coerce_supported_bar_timeframe(value: str | None) -> str | None:
@@ -2005,6 +2008,33 @@ def _coerce_bar_lookback_duration(raw: str | None, timeframe: str | None) -> str
         return raw
     match = _BAR_LOOKBACK_PATTERN.match(raw)
     if not match:
+        duration_match = _DURATION_LOOKBACK_PATTERN.match(raw)
+        if not duration_match:
+            return raw
+        value = max(1, int(duration_match.group("value")))
+        raw_unit = duration_match.group("unit")
+        # Broker adapters share the IB-style ``<count> <unit>`` wire
+        # contract. Strategy specs commonly use compact values such as
+        # ``10d``; normalize them before they reach strict adapters such as
+        # Alpaca. Lowercase ``m`` means minutes, while uppercase ``M`` keeps
+        # the IB meaning of months.
+        if raw_unit == "M":
+            return f"{value} M"
+        unit = raw_unit.lower()
+        if unit in {"s", "sec", "secs", "second", "seconds"}:
+            return f"{value} S"
+        if unit in {"m", "min", "mins", "minute", "minutes"}:
+            return f"{value * 60} S"
+        if unit in {"h", "hr", "hrs", "hour", "hours"}:
+            return f"{value * 3600} S"
+        if unit in {"d", "day", "days", "session", "sessions"}:
+            return f"{value} D"
+        if unit in {"w", "week", "weeks"}:
+            return f"{value} W"
+        if unit in {"mo", "month", "months"}:
+            return f"{value} M"
+        if unit in {"y", "yr", "yrs", "year", "years"}:
+            return f"{value} Y"
         return raw
     if not timeframe:
         return raw
