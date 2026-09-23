@@ -495,3 +495,54 @@ async def test_history_cache_status_exposes_actual_bar_time_bounds() -> None:
     assert status[0]["bar_count"] == 2
     assert status[0]["first_bar_at"] == "2026-06-30T08:00:00+00:00"
     assert status[0]["last_bar_at"] == "2026-06-30T09:00:00+00:00"
+
+
+def test_history_cache_uses_one_key_for_timeframe_aliases() -> None:
+    assert redis_bar_key("mnq", "5m") == redis_bar_key("MNQ", "bar_5m")
+
+
+@pytest.mark.asyncio
+async def test_existing_history_target_backfills_expanded_range_asynchronously():
+    redis = _FakeRedis()
+    key = "NVDA:bar_5m"
+    redis.hashes["market:history_cache:targets"] = {
+        key: json.dumps({"symbol": "NVDA", "timeframe": "bar_5m", "owners": {}})
+    }
+    redis.hashes["market:history_cache:status"] = {key: json.dumps({
+        "status": "ready", "updated_at": "2026-09-20T00:00:00+00:00",
+        "covered_start": "2026-07-21T00:00:00+00:00", "covered_end": "2026-09-20T00:00:00+00:00"
+    })}
+    release = asyncio.Event()
+    calls = []
+    async def fetch(*args, **kwargs):
+        calls.append(kwargs)
+        await release.wait()
+        return []
+    manager = HistoryCacheManager(redis_manager=_FakeRedisManager(redis), fetcher=fetch)
+    target = HistoryCacheTarget(symbol="NVDA", timeframe="bar_5m", metadata={
+        "startTime": "2026-07-24T00:00:00+00:00", "endTime": "2026-09-23T00:00:00+00:00"
+    })
+    try:
+        result = await asyncio.wait_for(manager.sync_targets([target], owner_id="spec:15"), timeout=0.2)
+        assert result["status"] == "accepted"
+        assert (await manager.status())[0]["status"] == "warming"
+        await manager.sync_targets([target], owner_id="spec:15")
+        release.set()
+        await asyncio.gather(*list(manager._tasks))
+        assert len(calls) == 1
+        await manager.sync_targets([target], owner_id="spec:15")
+        assert not manager._tasks
+    finally:
+        release.set()
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_ready_history_status_cannot_claim_missing_bars_are_ready():
+    redis = _FakeRedis()
+    redis.hashes["market:history_cache:targets"] = {"NVDA:bar_5m": json.dumps({"symbol": "NVDA", "timeframe": "bar_5m"})}
+    redis.hashes["market:history_cache:status"] = {"NVDA:bar_5m": json.dumps({"status": "ready", "bars": 500})}
+    manager = HistoryCacheManager(redis_manager=_FakeRedisManager(redis))
+    status = (await manager.status())[0]
+    assert status["status"] == "empty"
+    assert status["bar_count"] == 0

@@ -3097,7 +3097,11 @@ class StrategySpecService:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            LOGGER.exception("Strategy spec startup bootstrap failed for deployment %s", deployment_id)
+            recoverable = self._is_recoverable_runtime_error(exc)
+            if recoverable:
+                LOGGER.warning("Strategy spec startup waiting for dependencies for deployment %s: %s", deployment_id, exc)
+            else:
+                LOGGER.exception("Strategy spec startup bootstrap failed for deployment %s", deployment_id)
             current = await self.repository.get_deployment(deployment_id)
             if current is not None:
                 await self.repository.record_event(
@@ -3110,7 +3114,7 @@ class StrategySpecService:
                     event_name="runtime.bootstrap_degraded",
                     trace_type="deployment",
                     trace_id=f"deployment:{deployment_id}:bootstrap-degraded",
-                    severity="error",
+                    severity="warning" if recoverable else "error",
                     payload={"deploymentId": deployment_id, "message": str(exc)},
                 )
                 await self._record_recoverable_runtime_error(current, exc)
@@ -3124,7 +3128,7 @@ class StrategySpecService:
     @staticmethod
     def _is_recoverable_runtime_error(exc: Exception) -> bool:
         if isinstance(exc, RuntimeError) and str(exc).startswith(
-            ("history_cache_not_ready", "startup_history_cache_not_ready")
+            ("history_cache_not_ready", "startup_history_cache_not_ready", "startup_history_cache_warm_timeout", "startup_history_cache_status_unavailable")
         ):
             return True
         if isinstance(exc, MarketDataServiceUnavailable):

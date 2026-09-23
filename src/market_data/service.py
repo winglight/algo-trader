@@ -3288,9 +3288,22 @@ class MarketDataService:
     ) -> SubscriptionUpsertResult:
         """Create or update a subscription and start corresponding streams."""
 
-        # Contract identity is owned by the active broker adapter.  Persist the
-        # qualified result before any generic contract factory is involved.
-        await self._prepare_adapter_qualified_contract(config)
+        # Keep contract discovery within the caller's request budget. A broker
+        # outage must produce a retryable 503 instead of holding subscription
+        # creation until the gateway/client disconnects.
+        qualification_timeout = _bounded_timeout(
+            getattr(self.settings, "ib_connection_timeout", None),
+            fallback=8.0, minimum=2.0, maximum=8.0,
+        )
+        try:
+            await asyncio.wait_for(
+                self._prepare_adapter_qualified_contract(config),
+                timeout=qualification_timeout,
+            )
+        except asyncio.TimeoutError as exc:
+            raise ContractQualificationServiceUnavailableError(
+                f"Broker contract qualification timed out for {config.subscription_id}; retry when broker is available"
+            ) from exc
 
         owner_key = _normalise_owner_id(owner_id)
         subscription_id = config.subscription_id
@@ -3512,7 +3525,14 @@ class MarketDataService:
             )
 
         owners_to_assign = owners_to_assign or {}
-        contract = await self._resolve_contract(config)
+        try:
+            contract = await asyncio.wait_for(
+                self._resolve_contract(config), timeout=qualification_timeout,
+            )
+        except asyncio.TimeoutError as exc:
+            raise ContractQualificationServiceUnavailableError(
+                f"Broker contract resolution timed out for {config.subscription_id}; retry when broker is available"
+            ) from exc
         new_handle = _SubscriptionHandle(self, config, contract)
 
         handle_to_start: _SubscriptionHandle | None = None

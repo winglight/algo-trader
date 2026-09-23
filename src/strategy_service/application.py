@@ -7,6 +7,8 @@ import json
 import logging
 import os
 import time
+
+import httpx
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -35,12 +37,14 @@ from ati_shared_sdk.common.service_config import (
     resolve_service_base_url,
 )
 from ati_shared_sdk.common.broker import BrokerRunnerClient, require_broker_capability
+from ati_shared_sdk.common.broker.errors import BrokerConnectionError
 from ati_shared_sdk.common.broker_switch import BrokerSwitchGateReader
 from ati_shared_sdk.database.engine import AsyncEngine, create_async_engine
 from ati_shared_sdk.database.settings import DatabaseSettings
 from src.server.docs_ui import configure_redoc_docs
 from src.server.middleware import RequestIdMiddleware
 from src.strategy.registry import StrategyRegistrationError
+from src.strategy.base import StrategyError
 from src.strategy.repository import (
     StrategyRepository,
     StrategyRiskSettingsRepository,
@@ -106,6 +110,19 @@ except ModuleNotFoundError:
 __all__ = ["create_app"]
 
 LOGGER = logging.getLogger(__name__)
+
+
+async def _seed_public_templates_if_available(resources: Any, client: BrokerRunnerClient | None) -> bool:
+    if client is None:
+        return False
+    try:
+        manifest = await client.get_manifest()
+    except (httpx.HTTPError, BrokerConnectionError, asyncio.TimeoutError) as exc:
+        LOGGER.warning("Public template seeding unavailable; continuing with saved strategies: %s", type(exc).__name__)
+        return False
+    await resources.seed_public_strategy_templates(broker_manifest=manifest)
+    return True
+
 
 _DOM_GUARDRAILS_CONFIG_REDIS_KEY = "strategy:guardrails:config"
 
@@ -933,9 +950,6 @@ def create_app(
             explicit_channel_prefix=settings.market_data_channel_prefix,
             explicit_channels=market_data_channels,
         )
-        capability_gate_enabled = str(
-            os.environ.get("BROKER_ASSET_CAPABILITY_GATE_ENABLED", "false")
-        ).strip().lower() in _TRUTHY
         broker_config_resolver = ServiceConfigResolver(
             "broker-runner",
             discovery=discovery_for_resolvers,
@@ -1001,8 +1015,7 @@ def create_app(
 
         async def _validate_strategy_start(strategy: Any) -> None:
             await broker_switch_gate_reader.ensure_side_effect_allowed()
-            if capability_gate_enabled:
-                await _validate_strategy_broker_capability(strategy)
+            await _validate_strategy_broker_capability(strategy)
 
         def _attach_broker_capability_gate(active_runner: StrategyRunner | None) -> None:
             if active_runner is not None:
@@ -1381,6 +1394,8 @@ def create_app(
             await _seed_market_data_subscriptions()
             return True
 
+        synchronization_rejections: dict[str, str] = {}
+
         async def _apply_synchronization_actions(
             actions: Mapping[str, str],
             *,
@@ -1394,6 +1409,16 @@ def create_app(
                         await runner.start_strategy(strategy_name, ignore_schedule=True)
                     elif action == "stopped":
                         await runner.stop_strategy(strategy_name)
+                    synchronization_rejections.pop(strategy_name, None)
+                except StrategyError as exc:
+                    # synchronize() may mark the manager active before the
+                    # runner validates broker support. Roll that state back.
+                    if action == "started" and not runner.is_strategy_running(strategy_name):
+                        resources.manager.stop(strategy_name)
+                    message = str(exc)
+                    if synchronization_rejections.get(strategy_name) != message:
+                        LOGGER.warning("Strategy '%s' start rejected: %s", strategy_name, message)
+                        synchronization_rejections[strategy_name] = message
                 except Exception:
                     LOGGER.exception(
                         "Failed to %s strategy '%s' after synchronization",
@@ -1412,12 +1437,9 @@ def create_app(
                 return True
             try:
                 if getattr(settings, "auto_seed_public_templates", False):
-                    if broker_capability_client is None:
-                        raise RuntimeError("broker capability client is unavailable")
-                    broker_manifest = await broker_capability_client.get_manifest()
-                    await resources.seed_public_strategy_templates(
-                        broker_manifest=broker_manifest,
-                    )
+                    # Optional template discovery must not prevent loading the
+                    # user's saved strategies when the broker is unavailable.
+                    await _seed_public_templates_if_available(resources, broker_capability_client)
                 loaded = await resources.load_persisted_strategies()
             except Exception as exc:
                 LOGGER.exception("Failed to load persisted strategies: %s", exc)

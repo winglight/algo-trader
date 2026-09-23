@@ -70,3 +70,9 @@ def test_data_status_issue_updates_snapshot_and_logs():
     assert latest["level"] == "WARN"
     assert latest["message"].startswith("Market data subscription rejected")
     assert latest["details"]["event"] == "strategy.market_data.subscription_failure"
+
+
+def test_data_issue_before_session_start_does_not_raise_secondary_error():
+    service = DomRuntimeTelemetryService()
+    service.record_data_status_issue("not-started", symbol="MES", interval="bar_5m", message="Broker rejects futures", code="market_data/rejected")
+    assert not service.snapshot_all()

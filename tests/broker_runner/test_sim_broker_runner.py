@@ -38,8 +38,10 @@ class _RecordingGetBrokerRunnerClient(BrokerRunnerClient):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [BrokerConnectionError("temporarily unavailable"), TimeoutError("upstream timeout")])
 async def test_transient_adapter_startup_failure_recovers_with_backoff(
     caplog: pytest.LogCaptureFixture,
+    failure: Exception,
 ) -> None:
     class Adapter:
         adapter_id = "ccxt_crypto"
@@ -50,10 +52,7 @@ async def test_transient_adapter_startup_failure_recovers_with_backoff(
         async def start(self) -> None:
             self.attempts += 1
             if self.attempts < 3:
-                raise BrokerConnectionError(
-                    "OKX Demo service temporarily unavailable",
-                    details={"nativeCode": 50001},
-                )
+                raise failure
 
     adapter = Adapter()
     delays: list[float] = []

@@ -282,13 +282,11 @@ class HistoryCacheManager:
         existing = self._warm_tasks_by_key.get(key)
         if existing is not None and not existing.done():
             return False
-        # A target is warmed once when it is first registered. Afterwards the
-        # Redis dataset is maintained only by incremental realtime appends.
-        # Service restarts, owner refreshes, degraded markers, or expanded
-        # requested ranges must never turn target sync into broker backfill.
-        if key in existing_keys:
-            return False
         requested_start, requested_end = _requested_range(target.metadata)
+        # Existing strategy targets may request a wider/newer history window
+        # after downtime. Registration alone is not proof that it is cached.
+        if key in existing_keys and (requested_start is None or requested_end is None):
+            return False
         if requested_start is not None and requested_end is not None:
             status_values = {
                 raw_key.decode() if isinstance(raw_key, bytes) else str(raw_key): value
@@ -300,6 +298,11 @@ class HistoryCacheManager:
                     status = json.loads(raw_status)
                 except (TypeError, json.JSONDecodeError):
                     status = {}
+                updated_at = _parse_timestamp(status.get("updated_at"))
+                if key in existing_keys and updated_at is not None and (
+                    datetime.now(UTC) - updated_at
+                ).total_seconds() < 60:
+                    return False
                 covered_start = _parse_timestamp(status.get("covered_start"))
                 covered_end = _parse_timestamp(status.get("covered_end"))
                 if (
@@ -427,6 +430,11 @@ class HistoryCacheManager:
                 key=bar_key,
                 symbol=str(target["symbol"]),
             )
+            warm_task = self._warm_tasks_by_key.get(key)
+            if warm_task is not None and not warm_task.done():
+                status_payload = {**status_payload, "status": "warming"}
+            elif not bar_count and status_payload.get("status") == "ready":
+                status_payload = {**status_payload, "status": "empty", "reason": "cached_bars_missing"}
             results.append(
                 {
                     **target,

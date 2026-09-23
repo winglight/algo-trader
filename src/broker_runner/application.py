@@ -104,7 +104,7 @@ async def _start_adapter_with_recovery(
             return
         except asyncio.CancelledError:
             raise
-        except (BrokerConnectionError, IBConnectionError) as exc:
+        except (BrokerConnectionError, IBConnectionError, asyncio.TimeoutError) as exc:
             attempt += 1
             LOGGER.warning(
                 "Broker adapter startup failed transiently; retrying",

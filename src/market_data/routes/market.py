@@ -1961,10 +1961,10 @@ async def get_historical(
     timeframe: str | None = Query(None, description="Timeframe identifier (e.g. bar_1s)"),
     start: datetime | None = Query(None, description="Inclusive start timestamp"),
     end: datetime | None = Query(None, description="Inclusive end timestamp"),
-    source: str | None = Query(None, description="Preferred data source (e.g. ib)"),
+    source: str | None = Query(None, description="Compatibility source hint; responses always read the shared cache"),
     schedule_backfill: bool = Query(True, description="Schedule backfill tasks when cached data has gaps"),
     timezone: str | None = Query(None, description="Explicit timezone for IB date-time (e.g. America/New_York)"),
-    stream: bool = Query(False, description="Use streaming response with heartbeats to prevent timeouts"),
+    stream: bool = Query(False, description="Return the immediate cached response as a JSON stream"),
     service: MarketDataQueryService = Depends(_get_query_service),
     default_timeframe: str = Depends(_get_default_timeframe),
 ) -> Any:

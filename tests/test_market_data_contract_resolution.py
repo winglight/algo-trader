@@ -561,3 +561,28 @@ def test_market_data_redis_cache_ttl_defaults_to_seven_days():
 
     low_ttl_service = MarketDataService(replace(settings, redis_cache_ttl_seconds=60))
     assert low_ttl_service._redis_cache_ttl("bar_1m") == 604800
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocked_phase", ["prepare", "resolve"])
+async def test_subscription_broker_discovery_has_a_bounded_retryable_failure(monkeypatch, blocked_phase):
+    import asyncio
+    from src.market_data import service as service_module
+
+    service = MarketDataService(MarketDataServiceSettings())
+    cancelled = asyncio.Event()
+
+    async def blocked(*args, **kwargs):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    monkeypatch.setattr(service_module, "_bounded_timeout", lambda *args, **kwargs: 0.01)
+    monkeypatch.setattr(service, "_prepare_adapter_qualified_contract", blocked if blocked_phase == "prepare" else AsyncMock())
+    monkeypatch.setattr(service, "_resolve_contract", blocked if blocked_phase == "resolve" else AsyncMock())
+    config = MarketDataSubscription(symbol="MNQ", enable_bars=True, bar_timeframe="bar_5m", enable_dom=False, enable_ticker=False)
+    with pytest.raises(ContractQualificationServiceUnavailableError, match="timed out"):
+        await asyncio.wait_for(service.upsert_subscription(config, owner_id="strategy-spec:8"), timeout=0.2)
+    assert cancelled.is_set()
+    assert not service._subscriptions

@@ -708,8 +708,25 @@ load_env_file() {
 
 apply_service_runtime_defaults() {
   local key="$1"
+  # Service env files are shared with host runs and loaded after Compose's
+  # environment. Normalize loopback only after that final load.
+  if [ -f "/.dockerenv" ]; then
+    case "${BROKER_RUNNER_SERVICE_URL:-}" in
+      http://127.0.0.1:8115|http://localhost:8115)
+        export BROKER_RUNNER_SERVICE_URL="http://broker-runner-service:8115"
+        ;;
+    esac
+  fi
   case "$key" in
     broker_runner)
+      # A source-mounted local runner must not silently load stale adapter
+      # wheels after a host env file overwrites PYTHONPATH.
+      local adapter_source
+      for adapter_source in "$project_root"/adapters/packages/*/src; do
+        if [ -d "$adapter_source" ]; then
+          export PYTHONPATH="$adapter_source${PYTHONPATH:+:$PYTHONPATH}"
+        fi
+      done
       # Dedicated service env files are also used for host-side runs and may
       # legitimately advertise localhost there. Inside Compose, advertising
       # localhost makes discovery clients connect to themselves instead of the

@@ -173,6 +173,9 @@ services:
       - path: ../config/strategy_service.env.example
       - path: ../config/strategy_service.env
         required: false
+    environment:
+      # Host-local env files must not route a container back to itself.
+      BROKER_RUNNER_SERVICE_URL: http://broker-runner-service:8115
     command: ["./scripts/run/backend.sh", "--no-reload", "strategy"]
     restart: unless-stopped
     depends_on:
