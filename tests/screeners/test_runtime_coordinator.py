@@ -114,8 +114,10 @@ class FakeRuntimeBroker:
         self.discovery_failure_once: set[str] = set()
         self.closed_streams = 0
         self.contract_details_requests = 0
+        self.snapshot_requests: list[dict[str, Any]] = []
         self.adapter_id = "ibkr_paper"
         self.snapshot_error: BaseException | None = None
+        self.news_error: BaseException | None = None
 
     async def manifest(self) -> dict[str, Any]:
         return {
@@ -156,6 +158,7 @@ class FakeRuntimeBroker:
 
     async def market_snapshot(self, contract, **_kwargs):
         assert contract["conId"] == 101
+        self.snapshot_requests.append(dict(contract))
         if self.snapshot_error is not None:
             raise self.snapshot_error
         return {
@@ -197,6 +200,8 @@ class FakeRuntimeBroker:
         ]
 
     async def news_provider_codes(self):
+        if self.news_error is not None:
+            raise self.news_error
         return ("BRFG",)
 
     async def historical_news(self, _request):
@@ -311,6 +316,17 @@ class BlockingSecondarySortRuntimeBroker(SecondarySortRuntimeBroker):
         return await super().market_snapshot(contract, **_kwargs)
 
 
+class EndingPriceRuntimeBroker(FakeRuntimeBroker):
+    async def stream_realtime_price(self, contract):
+        assert contract["conId"] == 101
+
+        async def prices():
+            if False:
+                yield
+
+        return prices()
+
+
 def _plan(definition: ScreenerDefinition) -> CompiledScreenerPlan:
     return CompiledScreenerPlan(
         definitionId=definition.id,
@@ -362,6 +378,14 @@ async def test_runtime_runs_full_pipeline_emits_hod_and_closes_streams() -> None
     assert repository.candidates["conid:101"]["lifecycle"] == "WATCHING"
     assert repository.candidates["conid:101"]["fields"]["sector"] == "Technology"
     assert broker.contract_details_requests == 1
+    assert broker.snapshot_requests == [{
+        "conId": 101,
+        "symbol": "TEST",
+        "secType": "STK",
+        "exchange": "SMART",
+        "primaryExchange": "NASDAQ",
+        "currency": "USD",
+    }]
     assert repository.events[0]["payload"]["fields"]["subIndustry"] == "Software"
     assert len(broker.discovery_requests) == 1
     assert broker.discovery_requests[0].source_key == "TOP_PERC_GAIN"
@@ -442,6 +466,67 @@ async def test_supplemental_snapshot_failure_keeps_candidate_streaming() -> None
 
 
 @pytest.mark.asyncio
+async def test_candidate_field_stream_retries_three_times_then_stays_partial() -> None:
+    repository = MemoryRuntimeRepository()
+    definition = ScreenerDefinition.model_validate(_definition())
+    coordinator = RuntimeCoordinator(
+        settings=_settings(),
+        repository=repository,  # type: ignore[arg-type]
+        broker_runner=EndingPriceRuntimeBroker(),  # type: ignore[arg-type]
+        redis=None,
+        clock=lambda: datetime(2026, 8, 11, 14, 0, 2, tzinfo=timezone.utc),
+    )
+
+    await coordinator.start(definition=definition, plan=_plan(definition))
+    for _attempt in range(200):
+        if repository.candidates.get("conid:101", {}).get("lifecycle") == "PARTIAL_DATA":
+            break
+        await asyncio.sleep(0.01)
+
+    watch_traces = [trace for trace in repository.traces if trace["stage_key"] == "WATCH"]
+    assert len(watch_traces) == 3
+    assert [trace["input_payload"]["attempt"] for trace in watch_traces] == [1, 2, 3]
+    assert watch_traces[-1]["reason_code"] == "screener_runtime_field_retry_exhausted"
+    assert repository.candidates["conid:101"]["lifecycle"] == "PARTIAL_DATA"
+    assert repository.summary["lastCycleResult"]["symbols"][0]["status"] == "PARTIAL_DATA"
+    assert not any(trace["status"] == "ERROR" for trace in watch_traces)
+    await coordinator.stop(definition.id)
+    await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_news_failure_preserves_candidate_quote_and_history_fields() -> None:
+    repository = MemoryRuntimeRepository()
+    broker = FakeRuntimeBroker()
+    broker.news_error = TimeoutError("news providers timed out")
+    definition = ScreenerDefinition.model_validate(_definition())
+    coordinator = RuntimeCoordinator(
+        settings=_settings(),
+        repository=repository,  # type: ignore[arg-type]
+        broker_runner=broker,  # type: ignore[arg-type]
+        redis=None,
+        clock=lambda: datetime(2026, 8, 11, 14, 0, 2, tzinfo=timezone.utc),
+    )
+
+    await coordinator.start(definition=definition, plan=_plan(definition))
+    for _attempt in range(100):
+        if repository.candidates.get("conid:101", {}).get("lifecycle") == "WATCHING":
+            break
+        await asyncio.sleep(0.01)
+
+    fields = repository.candidates["conid:101"]["fields"]
+    assert fields["price"] is not None
+    assert fields["bid"] is not None
+    assert fields["ask"] is not None
+    assert fields["volume"] == 600.0
+    assert "has_news" not in fields
+    fields_trace = next(trace for trace in repository.traces if trace["stage_key"] == "FIELDS")
+    assert fields_trace["status"] == "PASS"
+    await coordinator.stop(definition.id)
+    await coordinator.close()
+
+
+@pytest.mark.asyncio
 async def test_runtime_repeats_unchanged_snapshot_on_configured_cycle() -> None:
     repository = MemoryRuntimeRepository()
     broker = FakeRuntimeBroker()
@@ -479,6 +564,17 @@ async def test_runtime_repeats_unchanged_snapshot_on_configured_cycle() -> None:
     ]
     assert latest_results
     assert latest_results[-1]["status"] == "WATCHING"
+    first_cycle_id = min(str(cycle_id) for cycle_id in cycle_ids if cycle_id)
+    first_result = next(
+        trace
+        for trace in repository.traces
+        if trace["stage_key"] == "RESULTS"
+        and trace["input_payload"].get("cycleId") == first_cycle_id
+        and trace["status"] == "WATCHING"
+    )
+    assert first_result["output_payload"]["fields"] is not latest_results[-1]["output_payload"]["fields"]
+    assert first_result["output_payload"]["fields"]["price"] is not None
+    assert latest_results[-1]["output_payload"]["fields"]["price"] is not None
     await coordinator.stop(definition.id)
     await coordinator.close()
 

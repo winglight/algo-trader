@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from fastapi.testclient import TestClient
 
@@ -286,6 +288,36 @@ def order_request():
         "positionEffect": "AUTO",
         "positionGroupId": "crypto-canary",
     }
+
+
+def test_execution_context_rejects_account_or_profile_switch_before_adapter_call(monkeypatch):
+    adapter, client = app_client(monkeypatch)
+    with client:
+        service = SimpleNamespace(repository=SimpleNamespace(get_profile=AsyncMock(
+            return_value=SimpleNamespace(current_broker_account_id='account-A'))))
+        client.app.state.broker_account_profile_service = service
+        headers = {'X-Expected-Profile-Id': 'ccxt_crypto', 'X-Expected-Account-Id': 'account-B'}
+        assert client.post('/broker/v2/orders', json=order_request(), headers=headers).status_code == 409
+        assert adapter.order_payload is None
+        headers['X-Expected-Account-Id'] = 'account-A'
+        headers['X-Expected-Profile-Id'] = 'previous-profile'
+        assert client.post('/broker/v2/orders', json=order_request(), headers=headers).status_code == 409
+        assert adapter.order_payload is None
+        headers['X-Expected-Profile-Id'] = 'ccxt_crypto'
+        assert client.post('/broker/v2/orders', json=order_request(), headers=headers).status_code == 200
+        assert {key: value for key, value in adapter.order_payload.items() if value is not None} == order_request()
+
+
+def test_stock_route_rejects_changed_profile_before_calling_adapter(monkeypatch):
+    adapter, client = app_client(monkeypatch)
+    adapter.place_stock_order = AsyncMock()
+    with client:
+        response = client.post('/broker/orders/stock', json={
+            'symbol': 'SPY', 'side': 'BUY', 'quantity': 1, 'order_type': 'MKT',
+            'adapter_parameters': {'executionContext': {'profileId': 'old-profile', 'accountId': 'account-A'}},
+        })
+        assert response.status_code == 409
+        adapter.place_stock_order.assert_not_called()
 
 
 def test_v2_order_cancel_reconciliation_and_diagnostics(monkeypatch) -> None:

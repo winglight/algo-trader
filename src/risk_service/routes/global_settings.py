@@ -5,7 +5,8 @@ from datetime import datetime, timezone
 from typing import Any
 import json
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from ati_shared_sdk.database import BaseRepository
 
 from src.risk_service.global_state import GlobalRiskSettings, GlobalRiskCache
@@ -63,6 +64,28 @@ def _default_global_settings() -> GlobalRiskSettings:
     )
 
 
+class AccountRiskSettingsPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    max_drawdown_ratio: float = Field(ge=0, le=1)
+    max_loss_streak_trades: int = Field(ge=1)
+    consecutive_loss_days_threshold: int = Field(ge=1)
+    halt_duration_days: int = Field(ge=1)
+    single_trade_max_loss: float | None = Field(default=None, gt=0)
+    daily_max_loss: float | None = Field(default=None, gt=0)
+    weekend_force_close: bool = False
+
+
+def _settings_response(settings: GlobalRiskSettings, broker_account_id: str | None, adapter_id: str | None) -> dict[str, Any]:
+    return {
+        "broker_account_id": broker_account_id,
+        "adapter_id": adapter_id,
+        "settings": asdict(settings),
+        "defaults": asdict(_default_global_settings()),
+        "defaultsVersion": "account-risk.v1",
+    }
+
+
 def _get_cache(request: Request) -> GlobalRiskCache:
     manager = getattr(request.app.state, "redis_manager", None)
     if manager is None:
@@ -111,7 +134,7 @@ async def get_global_settings(
     settings = await cache.load_settings(adapter_id, broker_account_id=broker_account_id)
     if settings is None:
         settings = _default_global_settings()
-    return {"broker_account_id": broker_account_id, "adapter_id": adapter_id, "settings": asdict(settings)}
+    return _settings_response(settings, broker_account_id, adapter_id)
 
 
 @router.post("/risk/global-settings", summary="Update global risk settings")
@@ -126,37 +149,12 @@ async def update_global_settings(
     if current is None:
         current = _default_global_settings()
     try:
-        single_trade = payload.get("single_trade_max_loss")
-        daily_max = payload.get("daily_max_loss")
-        weekend = payload.get("weekend_force_close")
-
-        settings = GlobalRiskSettings(
-            max_drawdown_ratio=float(payload.get("max_drawdown_ratio", current.max_drawdown_ratio)),
-            max_loss_streak_trades=int(payload.get("max_loss_streak_trades", current.max_loss_streak_trades)),
-            consecutive_loss_days_threshold=int(
-                payload.get("consecutive_loss_days_threshold", current.consecutive_loss_days_threshold)
-            ),
-            halt_duration_days=int(payload.get("halt_duration_days", current.halt_duration_days)),
-            single_trade_max_loss=(
-                current.single_trade_max_loss
-                if "single_trade_max_loss" not in payload
-                else float(single_trade)
-                if single_trade is not None and str(single_trade).strip() != ""
-                else None
-            ),
-            daily_max_loss=(
-                current.daily_max_loss
-                if "daily_max_loss" not in payload
-                else float(daily_max)
-                if daily_max is not None and str(daily_max).strip() != ""
-                else None
-            ),
-            weekend_force_close=bool(weekend) if weekend is not None else current.weekend_force_close,
-        )
-    except Exception:
-        settings = current
+        validated = AccountRiskSettingsPayload.model_validate({**asdict(current), **payload})
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    settings = GlobalRiskSettings(**validated.model_dump())
     await cache.save_settings(settings, adapter_id, broker_account_id=broker_account_id)
-    return {"broker_account_id": broker_account_id, "adapter_id": adapter_id, "settings": asdict(settings)}
+    return _settings_response(settings, broker_account_id, adapter_id)
 
 
 @router.get("/risk/global-status", summary="Get global risk runtime status")

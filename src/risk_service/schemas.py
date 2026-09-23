@@ -690,6 +690,9 @@ class PositionEvaluationPayload(BaseModel):
     avg_cost: float
     account: str | None = None
     market_price: float | None = None
+    market_open: float | None = None
+    market_volume: float | None = None
+    market_average_volume: float | None = None
     market_high: float | None = None
     market_low: float | None = None
     market_timestamp: datetime | None = Field(default=None, alias="marketTimestamp")
@@ -730,6 +733,9 @@ class PositionEvaluationPayload(BaseModel):
             quantity=self.quantity,
             avg_cost=self.avg_cost,
             market_price=market_price,
+            market_open=self.market_open,
+            market_volume=self.market_volume,
+            market_average_volume=self.market_average_volume,
             market_high=self.market_high,
             market_low=self.market_low,
             market_timestamp=self.market_timestamp,

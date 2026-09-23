@@ -315,6 +315,7 @@ def _bundle_with_simulation_spec() -> StrategyPackageBundle:
     spec = StrategySpecDocument.model_validate(
         {
             "metadata": {"workflowId": "wf-179d25a865", "name": "TrendTracker 2.1 Pro"},
+            "exitEngineSpec": _bundle_with_exit_engine().normalized_spec.exit_engine_spec.model_dump(by_alias=True),
             "simulationSpec": {
                 "schemaVersion": "simulation.v2",
                 "enabled": True,
@@ -2643,7 +2644,7 @@ async def test_runtime_order_is_blocked_when_daily_trade_limit_reached() -> None
 
 
 @pytest.mark.asyncio
-async def test_runtime_order_records_simulation_spec_result_in_order_notes() -> None:
+async def test_runtime_order_does_not_use_simulation_for_live_decisions() -> None:
     repository = _FakeRepository()
     risk_client = _FakeRiskClient(True)
     orders_client = _FakeOrdersClient()
@@ -2700,16 +2701,12 @@ async def test_runtime_order_records_simulation_spec_result_in_order_notes() -> 
     assert len(orders_client.intents) == 1
     intent = orders_client.intents[0]
     metadata = intent["metadata"]
-    assert metadata["pricingPolicy"] == "strategy_runtime_simulation"
-    assert metadata["simRunId"].startswith("srsim_")
-    assert metadata["pricingTrace"]["kind"] == "strategy_runtime_simulation"
-    assert metadata["pricingTrace"]["enforcementMode"] == "shadow"
-    assert "Strategy runtime simulation" in metadata["notes"]
-    assert "mode=shadow" in metadata["notes"]
-    simulation_event = next(
-        event for event in repository.events if event["event_name"] == "simulation.checked"
-    )
-    assert simulation_event["payload"]["action"] == "allow"
+    assert len(risk_client.requests) == 1
+    assert intent["quantity"] == 1.0
+    assert intent["orderType"] == "market"
+    for key in ("pricingPolicy", "pricingTrace", "simRunId", "execPlanId"):
+        assert key not in metadata
+    assert not any(event["event_name"] == "simulation.checked" for event in repository.events)
 
 
 @pytest.mark.asyncio
@@ -5279,7 +5276,9 @@ async def test_start_deployment_returns_before_startup_bootstrap_completes() -> 
 
 
 @pytest.mark.asyncio
-async def test_synchronize_running_market_data_subscriptions_succeeds_after_start(_open_market_window: None) -> None:
+async def test_synchronize_running_market_data_subscriptions_preserves_existing_bindings_when_snapshots_unavailable(
+    _open_market_window: None,
+) -> None:
     deployment = {
         "deployment_id": 31,
         "status": "running",
@@ -5309,8 +5308,8 @@ async def test_synchronize_running_market_data_subscriptions_succeeds_after_star
     service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
     service._ensure_market_data_subscriptions = _ensure_market_data_subscriptions  # type: ignore[method-assign]
 
-    assert await service.synchronize_running_market_data_subscriptions() is True
-    assert ensured == [31]
+    assert await service.synchronize_running_market_data_subscriptions() is False
+    assert ensured == []
 
 
 @pytest.mark.asyncio
@@ -5398,7 +5397,9 @@ async def test_active_risk_runtime_records_are_resolved_from_effective_ee_target
 
 
 @pytest.mark.asyncio
-async def test_synchronize_running_market_data_subscriptions_retries_start_failures(_open_market_window: None) -> None:
+async def test_synchronize_running_market_data_subscriptions_does_not_force_restart_when_snapshots_unavailable(
+    _open_market_window: None,
+) -> None:
     deployment = {
         "deployment_id": 33,
         "status": "running",
@@ -5421,7 +5422,7 @@ async def test_synchronize_running_market_data_subscriptions_retries_start_failu
         return current
 
     async def _ensure_market_data_subscriptions(_current: dict, **_kwargs):
-        raise RuntimeError("market-data timeout")
+        raise AssertionError("existing subscriptions must not be restarted without snapshots")
 
     service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
     service._ensure_market_data_subscriptions = _ensure_market_data_subscriptions  # type: ignore[method-assign]

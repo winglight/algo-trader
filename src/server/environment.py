@@ -12,6 +12,7 @@ __all__ = [
     "parse_env_file",
     "SERVER_ENV_PRIMARY_PATHS",
     "SERVER_ENV_FALLBACK_PATHS",
+    "SCREENERS_ENV_PRIMARY_PATHS",
     "ROOT_ENV_PRIMARY_PATHS",
     "ROOT_ENV_FALLBACK_PATHS",
 ]
@@ -54,6 +55,12 @@ def _build_candidate_paths(*filenames: str) -> tuple[Path, ...]:
 SERVER_ENV_PRIMARY_PATHS: tuple[Path, ...] = _build_candidate_paths(*_SERVER_ENV_FILENAMES)
 SERVER_ENV_FALLBACK_PATHS: tuple[Path, ...] = _build_candidate_paths(
     *_SERVER_ENV_EXAMPLE_FILENAMES
+)
+SCREENERS_ENV_PRIMARY_PATHS: tuple[Path, ...] = _build_candidate_paths(
+    "screeners_service.env"
+)
+_SCREENERS_GATEWAY_KEYS = frozenset(
+    {"SCREENERS_ADMIN_PREVIEW_ENABLED", "SCREENERS_GATEWAY_SHARED_SECRET"}
 )
 
 
@@ -108,6 +115,7 @@ def load_server_environment(
     root_fallback_paths: Iterable[Path] | None = None,
     server_primary_paths: Iterable[Path] | None = None,
     server_fallback_paths: Iterable[Path] | None = None,
+    screeners_primary_paths: Iterable[Path] | None = None,
 ) -> dict[str, dict[str, str]]:
     """Load backend environment configuration files into ``os.environ``.
 
@@ -121,6 +129,7 @@ def load_server_environment(
     root_fallback_paths = root_fallback_paths or ROOT_ENV_FALLBACK_PATHS
     server_primary_paths = server_primary_paths or SERVER_ENV_PRIMARY_PATHS
     server_fallback_paths = server_fallback_paths or SERVER_ENV_FALLBACK_PATHS
+    screeners_primary_paths = screeners_primary_paths or SCREENERS_ENV_PRIMARY_PATHS
 
     for path in _existing_paths(root_primary_paths):
         values = parse_env_file(path)
@@ -142,6 +151,17 @@ def load_server_environment(
         _apply_env(values, overwrite=False)
         loaded.setdefault(str(path), values)
 
+    # The API Gateway and Screeners service authenticate with one shared
+    # secret. The root .env intentionally contains an empty placeholder, so
+    # load only the shared gateway fields from the service-specific file last.
+    for path in _existing_paths(screeners_primary_paths):
+        values = parse_env_file(path)
+        gateway_values = {
+            key: value for key, value in values.items() if key in _SCREENERS_GATEWAY_KEYS
+        }
+        _apply_env(gateway_values, overwrite=True)
+        loaded.setdefault(str(path), values)
+
     return loaded
 
 
@@ -156,4 +176,3 @@ def ensure_server_env_loaded() -> None:
         return
     load_server_environment()
     _ENV_LOADED = True
-

@@ -36,6 +36,7 @@ from .preview import (
 from .presets import SmallCapHodPresetRequest, build_small_cap_hod_preset
 from .runtime_coordinator import RuntimeCoordinator
 from .actions import ScreenerActionCoordinator
+from .asset_fields import merge_missing_reference_fields
 from .classification import normalize_ib_classification
 
 
@@ -114,6 +115,9 @@ class ScreenersService:
         self._draft_preview_cleanup_tasks: set[asyncio.Task[None]] = set()
         self._display_enrichment_tasks: set[asyncio.Task[None]] = set()
         self._display_enrichment_keys: set[tuple[str, str]] = set()
+        self._display_enrichment_by_key: dict[
+            tuple[str, str], asyncio.Task[None]
+        ] = {}
         self._display_enrichment_semaphore = asyncio.Semaphore(
             settings.preview_symbol_concurrency
         )
@@ -167,6 +171,7 @@ class ScreenersService:
         display_tasks = tuple(self._display_enrichment_tasks)
         self._display_enrichment_tasks.clear()
         self._display_enrichment_keys.clear()
+        self._display_enrichment_by_key.clear()
         for task in display_tasks:
             task.cancel()
         for task in display_tasks:
@@ -637,11 +642,63 @@ class ScreenersService:
         page["timezone"] = definition.runtime.timezone
         if not page.get("items"):
             return page
-        # Candidate fields are enriched by RuntimeCoordinator when the candidate
-        # is created.  Do not overlay the symbol-level display cache here: it is
-        # keyed only by symbol and would replace a historical candidate snapshot
-        # with the latest quote when the modal is opened.
-        page["displayEnrichmentQueued"] = 0
+        items = list(page["items"])
+        symbol_keys = [str(item["symbol_key"]) for item in items]
+        adapter_id = definition.adapterBinding.adapterId
+        display_cache: dict[str, dict[str, Any]] = {}
+        preview_cache: dict[str, dict[str, Any]] = {}
+        display_loader = getattr(self.repository, "symbol_display_cache", None)
+        if callable(display_loader):
+            display_cache = await display_loader(
+                adapter_id=adapter_id, symbol_keys=symbol_keys
+            )
+        preview_loader = getattr(self.repository, "preview_field_cache", None)
+        if callable(preview_loader):
+            preview_cache = await preview_loader(
+                adapter_id=adapter_id, symbol_keys=symbol_keys
+            )
+        pending_enrichment: list[asyncio.Task[None]] = []
+        for candidate in items:
+            symbol_key = str(candidate["symbol_key"])
+            fields = dict(candidate.get("fields") or {})
+            preview_item = preview_cache.get(symbol_key)
+            if preview_item is not None and bool(preview_item.get("fresh")):
+                fields = merge_missing_reference_fields(
+                    fields, dict(preview_item.get("fields") or {})
+                )
+            display_item = display_cache.get(symbol_key)
+            if display_item is not None and bool(display_item.get("fresh")):
+                fields = merge_missing_reference_fields(
+                    fields, dict(display_item.get("fields") or {})
+                )
+            candidate["fields"] = fields
+            # Only issuer metadata is lazily filled. Dynamic values remain the
+            # immutable quote snapshot captured when the candidate was created.
+            if display_item is None or not bool(display_item.get("fresh")):
+                task = self._queue_display_enrichment(definition, candidate)
+                if task is not None:
+                    pending_enrichment.append(task)
+        if pending_enrichment and callable(display_loader):
+            await asyncio.wait(
+                set(pending_enrichment),
+                timeout=min(5.0, max(1.0, self.settings.dependency_timeout_seconds)),
+            )
+            display_cache = await display_loader(
+                adapter_id=adapter_id, symbol_keys=symbol_keys
+            )
+            for candidate in items:
+                display_item = display_cache.get(str(candidate["symbol_key"]))
+                if display_item is not None and bool(display_item.get("fresh")):
+                    candidate["fields"] = merge_missing_reference_fields(
+                        dict(candidate.get("fields") or {}),
+                        dict(display_item.get("fields") or {}),
+                    )
+        page["items"] = items
+        page["displayEnrichmentQueued"] = sum(
+            1
+            for symbol_key in symbol_keys
+            if not bool((display_cache.get(symbol_key) or {}).get("fresh"))
+        )
         return page
 
     async def runtime_candidate_calendar(
@@ -681,24 +738,29 @@ class ScreenersService:
 
     def _queue_display_enrichment(
         self, definition: ScreenerDefinition, candidate: dict[str, Any]
-    ) -> None:
+    ) -> asyncio.Task[None] | None:
         if self.broker_runner_client is None:
-            return
+            return None
         key = (definition.adapterBinding.adapterId, str(candidate["symbol_key"]))
-        if key in self._display_enrichment_keys:
-            return
+        existing = self._display_enrichment_by_key.get(key)
+        if existing is not None:
+            return existing
         self._display_enrichment_keys.add(key)
         task = asyncio.create_task(
             self._enrich_display_fields(definition, candidate),
             name=f"screener-display-fields:{key[1]}",
         )
         self._display_enrichment_tasks.add(task)
+        self._display_enrichment_by_key[key] = task
 
         def finished(done: asyncio.Task[None]) -> None:
             self._display_enrichment_tasks.discard(done)
             self._display_enrichment_keys.discard(key)
+            if self._display_enrichment_by_key.get(key) is done:
+                self._display_enrichment_by_key.pop(key, None)
 
         task.add_done_callback(finished)
+        return task
 
     async def _enrich_display_fields(
         self, definition: ScreenerDefinition, candidate: dict[str, Any]
@@ -719,7 +781,10 @@ class ScreenersService:
                 pass
         async with self._display_enrichment_semaphore:
             try:
-                details = await self.broker_runner_client.contract_details(contract)
+                details = await asyncio.wait_for(
+                    self.broker_runner_client.contract_details(contract),
+                    timeout=min(5.0, max(1.0, self.settings.dependency_timeout_seconds)),
+                )
                 fields = normalize_ib_classification(
                     details,
                     contract_id=(
@@ -853,6 +918,8 @@ class ScreenersService:
             cutoff=cutoff.isoformat(),
             stageSymbolResults=int(result.get("stage_symbol_results") or 0),
             runStages=int(result.get("run_stages") or 0),
+            candidates=int(result.get("candidates") or 0),
+            symbolDisplayCache=int(result.get("symbol_display_cache") or 0),
         )
 
     async def _database_status(self) -> DependencyStatus:

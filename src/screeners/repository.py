@@ -195,14 +195,40 @@ class ScreenersRepository(BaseRepository):
             """,
             (cutoff_sql,),
         )
+        candidates = await self.fetch_one(
+            """
+            SELECT COUNT(*) AS total
+            FROM screeners_candidates
+            WHERE last_seen_at < ?
+            """,
+            (cutoff_sql,),
+        )
+        display_cache = await self.fetch_one(
+            """
+            SELECT COUNT(*) AS total
+            FROM screeners_symbol_display_cache
+            WHERE fetched_at < ?
+            """,
+            (cutoff_sql,),
+        )
         return {
             "stage_symbol_results": _count(symbols),
             "run_stages": _count(stages),
+            "candidates": _count(candidates),
+            "symbol_display_cache": _count(display_cache),
         }
 
     async def cleanup_retention(self, cutoff: datetime) -> dict[str, int]:
         plan = await self.retention_plan(cutoff)
         cutoff_sql = _utc_sql(cutoff)
+        await self.execute(
+            "DELETE FROM screeners_candidates WHERE last_seen_at < ?",
+            (cutoff_sql,),
+        )
+        await self.execute(
+            "DELETE FROM screeners_symbol_display_cache WHERE fetched_at < ?",
+            (cutoff_sql,),
+        )
         await self.execute(
             """
             DELETE symbol_result
@@ -1714,7 +1740,7 @@ class ScreenersRepository(BaseRepository):
             raise ValueError("screener_runtime_page_invalid")
         candidate_projection = lifecycle == "CANDIDATE"
         lifecycle_clause = (
-            " AND result.status IN ('PENDING_FIELDS', 'PENDING', 'PARTIAL_DATA', 'WATCHING')"
+            " AND result.status IN ('PENDING_FIELDS', 'PENDING', 'PARTIAL_DATA', 'WATCHING', 'ERROR')"
             " AND result.summary_visible = 'true'"
             if candidate_projection
             else " AND result.status = ?"
@@ -1845,7 +1871,8 @@ class ScreenersRepository(BaseRepository):
             WITH scoped_results AS ({scoped_results_sql})
             SELECT result.id, result.run_id, result.symbol_key, result.status,
                    result.input_json, result.output_json, result.reason_code,
-                   result.error_json, result.created_at
+                   result.error_json, result.created_at,
+                   COUNT(*) OVER (PARTITION BY result.symbol_key) AS duplicate_count
             FROM scoped_results result
             WHERE result.result_recency = 1
               {cycle_clause}
@@ -2216,6 +2243,7 @@ def _runtime_result_payload(row: Any) -> dict[str, Any]:
             "lifecycle": payload.pop("status"),
             "fields": output_payload.get("fields") or {},
             "supplemental_fields_ready": bool(output_payload.get("supplementalFieldsReady")),
+            "duplicate_count": max(1, int(payload.get("duplicate_count") or 1)),
             "discovery": {"contract": output_payload.get("contract") or {}},
             "error": (
                 {

@@ -59,6 +59,9 @@ class PositionRiskContext:
     quantity: float
     avg_cost: float
     market_price: float | None = None
+    market_open: float | None = None
+    market_volume: float | None = None
+    market_average_volume: float | None = None
     market_high: float | None = None
     market_low: float | None = None
     market_timestamp: datetime | None = None

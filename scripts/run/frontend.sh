@@ -95,7 +95,7 @@ case "$command" in
   dev)
     port="${PORT:-5173}"
     load_runtime_feature_flags
-    run_npm_script dev --host 0.0.0.0 --port "$port" "$@"
+    run_npm_script dev --host 0.0.0.0 --port "$port" --strictPort "$@"
     ;;
   serve)
     port="${PORT:-5173}"
@@ -104,7 +104,7 @@ case "$command" in
     run_install
     load_runtime_feature_flags
     npm run build
-    npm run preview -- --host 0.0.0.0 --port "$port" "$@"
+    npm run preview -- --host 0.0.0.0 --port "$port" --strictPort "$@"
     ;;
   build)
     load_runtime_feature_flags
@@ -112,7 +112,7 @@ case "$command" in
     ;;
   preview)
     port="${PREVIEW_PORT:-4173}"
-    run_npm_script preview --host 0.0.0.0 --port "$port" "$@"
+    run_npm_script preview --host 0.0.0.0 --port "$port" --strictPort "$@"
     ;;
   lint)
     run_npm_script lint "$@"

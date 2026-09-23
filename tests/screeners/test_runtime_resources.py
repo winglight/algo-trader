@@ -114,3 +114,34 @@ async def test_stream_pool_uses_latest_only_backpressure() -> None:
     await subscription.aclose()
     await asyncio.sleep(0)
     await pool.close()
+
+
+@pytest.mark.asyncio
+async def test_stream_pool_recreates_upstream_after_terminal_end() -> None:
+    calls = 0
+
+    async def factory(_key: str) -> AsyncIterator[int]:
+        nonlocal calls
+        calls += 1
+
+        async def ended():
+            if False:
+                yield 0
+
+        return ended()
+
+    pool: ReferenceCountedStreamPool[str, int] = ReferenceCountedStreamPool(
+        factory=factory,
+        detach_delay_seconds=0,
+    )
+    first = await pool.subscribe("conid:1")
+    with pytest.raises(StopAsyncIteration):
+        await asyncio.wait_for(anext(first), timeout=1)
+    second = await pool.subscribe("conid:1")
+    with pytest.raises(StopAsyncIteration):
+        await asyncio.wait_for(anext(second), timeout=1)
+
+    assert calls == 2
+    await first.aclose()
+    await second.aclose()
+    await pool.close()

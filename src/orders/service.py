@@ -39,6 +39,7 @@ from ati_shared_sdk.common.broker.errors import BrokerCapabilityError
 from ati_shared_sdk.common.perpetual_risk import evaluate_perpetual_order_risk
 from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 from src.market_data.pricing import PriceNormalizer
+from src.orders.execution_policy import prepare_strategy_execution
 from ati_shared_sdk.common.orders import OrderSide
 from ati_shared_sdk.common.order_submission_validation import normalize_order_submission_payload
 from ati_shared_sdk.common.schemas import (
@@ -2249,13 +2250,9 @@ class OrderExecutionService:
         submission.exchange = exchange
 
         if is_crypto_spot:
-            self._validate_crypto_spot_submission(submission, order_type=order_type, tif=tif)
             sec_type = "CRYPTO"
             currency = self._crypto_quote_currency(submission.symbol)
         elif is_crypto_perpetual:
-            self._validate_crypto_perpetual_submission(
-                submission, order_type=order_type, tif=tif
-            )
             sec_type = "CRYPTO_PERPETUAL"
             currency = "USDT"
         elif normalized_sec_type == "FUT":
@@ -2289,6 +2286,15 @@ class OrderExecutionService:
                 .upper()
             )
         submission.currency = currency
+
+        if submission.order_source is OrderSource.STRATEGY and order_type in {OrderType.MARKET, OrderType.LIMIT}:
+            await self._apply_execution_preferences(submission)
+            order_type = submission.order_type
+            tif = submission.tif
+        if is_crypto_spot:
+            self._validate_crypto_spot_submission(submission, order_type=order_type, tif=tif)
+        elif is_crypto_perpetual:
+            self._validate_crypto_perpetual_submission(submission, order_type=order_type, tif=tif)
 
         if active_adapter_id == "alpaca_paper":
             manifest = self._broker_manifest_cache or {}
@@ -2437,6 +2443,53 @@ class OrderExecutionService:
 
         return final_order
 
+    async def _apply_execution_preferences(self, submission: OrderSubmission) -> None:
+        if submission.account:
+            raise OrderExecutionError("Strategy orders inherit the verified broker profile; per-order account overrides are not supported")
+        raw = dict(submission.raw_payload or {})
+        metadata = raw.get("metadata") if isinstance(raw.get("metadata"), Mapping) else {}
+        contract = {
+            "symbol": submission.symbol, "secType": submission.sec_type,
+            "exchange": submission.exchange, "currency": submission.currency,
+            "localSymbol": submission.local_symbol,
+            "lastTradeDateOrContractMonth": submission.last_trade_date,
+            "conId": self._contract_id_from_submission(submission),
+            "strike": submission.strike, "right": submission.right,
+            "multiplier": submission.multiplier, "tradingClass": submission.trading_class,
+        }
+        contract = {key: value for key, value in contract.items() if value is not None}
+        if submission.sec_type == "CRYPTO_SPOT":
+            instrument_id = self._crypto_instrument_id(submission.symbol)
+        elif submission.sec_type == "CRYPTO_PERPETUAL":
+            instrument_id = self._crypto_perpetual_instrument_id(submission.symbol)
+        elif contract.get("conId"):
+            instrument_id = f"conid:{contract['conId']}"
+        else:
+            # Fully identify the requested contract, including derivative expiry.
+            instrument_id = ":".join(str(contract.get(key) or "") for key in (
+                "secType", "exchange", "currency", "localSymbol", "symbol",
+                "lastTradeDateOrContractMonth", "strike", "right", "multiplier", "tradingClass",
+            )).rstrip(":")
+        effect = submission.position_effect.value if isinstance(submission.position_effect, PositionEffect) else submission.position_effect
+        try:
+            plan = await prepare_strategy_execution(
+                self._repository, await self._ensure_ib_client(), contract=contract,
+                instrument_id=instrument_id, side=submission.side.value, position_effect=str(effect or ""),
+                preferences=metadata.get("executionPreferences"),
+                expected_adapter_id=(self._broker_manifest_cache or {}).get("adapter_id"),
+                expected_profile_id=(self._broker_manifest_cache or {}).get("profile_id"),
+            )
+        except Exception as exc:
+            self._broker_manifest_cache = None
+            raise OrderExecutionError(f"Execution settings could not prepare this order: {exc}") from exc
+        submission.order_type = OrderType(plan["orderType"])
+        submission.tif = plan["timeInForce"]
+        submission.limit_price = float(plan["limitPrice"]) if plan["limitPrice"] is not None else None
+        submission.limit_price_decimal = plan["limitPrice"]
+        submission.pricing_policy = "account_execution_settings"
+        submission.pricing_trace_json = {**plan, "instrumentId": instrument_id}
+        submission.raw_payload = {**raw, "executionSettings": submission.pricing_trace_json}
+
     async def _submit_to_ib(
         self,
         *,
@@ -2448,6 +2501,11 @@ class OrderExecutionService:
         adapter_order_id: str | None = None,
     ) -> OrderResult:
         client = await self._ensure_ib_client()
+        execution_context = self._execution_context(submission)
+        adapter_parameters = {
+            "executionContext": execution_context,
+            "executionRequestTimeoutSeconds": submission.pricing_trace_json["requestTimeoutSeconds"],
+        } if execution_context else {}
         if sec_type == "FUT":
             contract_id = self._contract_id_from_submission(submission)
             request = FutureOrderRequest(
@@ -2469,6 +2527,7 @@ class OrderExecutionService:
                 client_order_id=submission.client_order_id,
                 position_effect=(submission.position_effect.value if isinstance(submission.position_effect, PositionEffect) else submission.position_effect),
                 adapter_order_id=adapter_order_id,
+                adapter_parameters=adapter_parameters,
             )
             return await client.place_future_order(request)
         if sec_type == "OPT":
@@ -2494,6 +2553,7 @@ class OrderExecutionService:
                 outside_rth=submission.outside_rth,
                 position_effect=(submission.position_effect.value if isinstance(submission.position_effect, PositionEffect) else submission.position_effect),
                 adapter_order_id=adapter_order_id,
+                adapter_parameters=adapter_parameters,
             )
             return await client.place_option_order(request)
         request = StockOrderRequest(
@@ -2512,8 +2572,16 @@ class OrderExecutionService:
             outside_rth=submission.outside_rth,
             position_effect=(submission.position_effect.value if isinstance(submission.position_effect, PositionEffect) else submission.position_effect),
             adapter_order_id=adapter_order_id,
+            adapter_parameters=adapter_parameters,
         )
         return await client.place_stock_order(request)
+
+    @staticmethod
+    def _execution_context(submission: OrderSubmission) -> dict[str, str] | None:
+        plan = submission.pricing_trace_json
+        if submission.pricing_policy != "account_execution_settings" or not isinstance(plan, Mapping):
+            return None
+        return {"profileId": str(plan["profileId"]), "accountId": str(plan["snapshot"]["accountId"])}
 
     @staticmethod
     def _crypto_venue() -> str:
@@ -2753,7 +2821,7 @@ class OrderExecutionService:
             "orderType": "MARKET" if order_type is OrderType.MARKET else "LIMIT",
             "quantityDecimal": canonical_decimal_string(str(submission.quantity)),
             "limitPriceDecimal": (
-                canonical_decimal_string(str(submission.limit_price))
+                canonical_decimal_string(submission.limit_price_decimal or str(submission.limit_price))
                 if submission.limit_price is not None
                 else None
             ),
@@ -2766,7 +2834,10 @@ class OrderExecutionService:
             ),
             "legId": None,
         }
-        update = BrokerOrderUpdateV2.model_validate(await method(payload))
+        context = self._execution_context(submission)
+        update = BrokerOrderUpdateV2.model_validate(
+            await method(payload, execution_context=context, timeout=submission.pricing_trace_json["requestTimeoutSeconds"]) if context else await method(payload)
+        )
         if (
             update.identity.execution_target_id != target
             or update.instrument_id != payload["instrumentId"]
@@ -2876,7 +2947,10 @@ class OrderExecutionService:
             ),
             "legId": None,
         }
-        update = BrokerOrderUpdateV2.model_validate(await method(payload))
+        context = self._execution_context(submission)
+        update = BrokerOrderUpdateV2.model_validate(
+            await method(payload, execution_context=context, timeout=submission.pricing_trace_json["requestTimeoutSeconds"]) if context else await method(payload)
+        )
         if (
             update.identity.execution_target_id != target
             or update.instrument_id != instrument_id
