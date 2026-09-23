@@ -59,6 +59,8 @@ class PriceState:
     ask: float | None = None
     last: float | None = None
     close: float | None = None
+    open: float | None = None
+    average_volume: float | None = None
     high: float | None = None
     low: float | None = None
     session_high: float | None = None
@@ -419,6 +421,8 @@ class RiskStateStore:
             ask=_normalize_price(payload.get("ask"), normalization),
             last=_normalize_price(payload.get("last"), normalization),
             close=_normalize_price(payload.get("close"), normalization),
+            open=_normalize_price(payload.get("open"), normalization) if has_bar_extremes else None,
+            average_volume=_coerce_float(payload.get("averageVolume")),
             # IB ticker high/low are session-wide extrema.  They must never be
             # interpreted as extrema reached after the current position opened.
             high=raw_high if has_bar_extremes else None,
@@ -508,6 +512,8 @@ class RiskStateStore:
         price = PriceState(
             symbol=normalized_symbol,
             close=close,
+            open=_normalize_price(bar.get("open"), normalization),
+            average_volume=_coerce_float(bar.get("averageVolume")),
             high=high,
             low=low,
             volume=_coerce_float(bar.get("volume")),
@@ -594,6 +600,8 @@ class RiskStateStore:
                     ask=existing.ask,
                     last=existing.last,
                     close=existing.close,
+                    open=existing.open,
+                    average_volume=existing.average_volume,
                     mid_price=existing.mid_price,
                     spread=existing.spread,
                     volume=existing.volume,

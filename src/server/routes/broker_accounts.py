@@ -118,6 +118,32 @@ async def list_broker_adapter_types(request: Request, installed: bool = True):
     return payload
 
 
+@router.get("/execution-settings")
+async def get_execution_settings(request: Request):
+    _, result, _ = await _proxy(request, "GET", "/broker/admin/execution-settings")
+    return result
+
+
+@router.put("/execution-settings")
+async def put_execution_settings(payload: dict[str, Any], request: Request, user: AuthenticatedUser = Depends(get_current_user)):
+    _require_admin(user)
+    _, result, _ = await _proxy(request, "PUT", "/broker/admin/execution-settings", body=payload)
+    return result
+
+
+@router.get("/broker-accounts/{profile_id}/order-settings")
+async def get_account_order_settings(profile_id: str, request: Request):
+    _, result, _ = await _proxy(request, "GET", f"/broker/admin/profiles/{quote(profile_id, safe='')}/order-settings")
+    return result
+
+
+@router.put("/broker-accounts/{profile_id}/order-settings")
+async def put_account_order_settings(profile_id: str, payload: dict[str, Any], request: Request, user: AuthenticatedUser = Depends(get_current_user)):
+    _require_admin(user)
+    _, result, _ = await _proxy(request, "PUT", f"/broker/admin/profiles/{quote(profile_id, safe='')}/order-settings", body=payload)
+    return result
+
+
 @router.get("/broker-accounts")
 async def list_broker_accounts(request: Request):
     _, payload, _ = await _proxy(request, "GET", "/broker/admin/profiles")

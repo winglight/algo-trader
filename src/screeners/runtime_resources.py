@@ -197,6 +197,12 @@ class ReferenceCountedStreamPool(Generic[K, T]):
                 queues = (
                     tuple(current.subscribers.values()) if current is entry else ()
                 )
+                # A completed pump cannot serve a later subscriber. Remove it
+                # before notifying current subscribers so an immediate retry
+                # creates a fresh upstream stream instead of attaching to a
+                # dead entry and waiting forever.
+                if current is entry:
+                    self._entries.pop(key, None)
             for queue in queues:
                 _latest_only_put(queue, terminal)
 

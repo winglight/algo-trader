@@ -184,6 +184,7 @@ class SimBrokerAdapter:
 
     def capabilities(self) -> BrokerCapabilities:
         return BrokerCapabilities(
+            default_time_in_force="DAY",
             adapter_name=self.adapter_id,
             environment="SIMULATED",
             asset_classes={"STK", "FUT"},

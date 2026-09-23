@@ -20,6 +20,17 @@ services:
       - path: ../.env.example
       - path: ../.env
         required: false
+      # The Gateway and Screeners service must share the same preview flag and
+      # gateway secret. Keep this after the base env so the service-specific
+      # values win when both files define them.
+      - path: ../config/screeners_service.env.example
+      - path: ../config/screeners_service.env
+        required: false
+    environment:
+      # backend.sh reloads the base .env before launching Uvicorn. Load the
+      # shared Screeners config afterwards so an empty base secret cannot
+      # overwrite the Gateway secret supplied to the Screeners service.
+      BACKEND_API_ENV: /app/config/screeners_service.env
     command: ["/bin/sh", "-lc", "./docker/replace_localhost.sh /app && ./scripts/run/backend.sh --no-reload api"]
     restart: unless-stopped
 

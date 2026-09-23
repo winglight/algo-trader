@@ -11,7 +11,6 @@ from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 from typing import Any, Protocol
 from uuid import uuid4
-from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -27,12 +26,15 @@ from ati_shared_sdk.common.workflow_runtime import (
     evaluate_formula_features,
 )
 from .broker_runner_client import ScreenersBrokerRunnerClient
+from .asset_fields import (
+    normalize_asset_fields as _normalize_fields,
+    reusable_preview_fields,
+)
 from .classification import normalize_ib_classification
 from .compiler import CompiledScreenerPlan, ScreenerDefinition
 from .enrichment_fields import (
     build_formula_rows,
     float_shares_from_fundamental_report,
-    float_shares_from_snapshot,
 )
 from .repository import ScreenersRepository
 
@@ -52,7 +54,6 @@ _STAGE_ORDER = {
 }
 
 _PREVIEW_DISPLAY_LIMIT = 10
-_US_MARKET_TIMEZONE = ZoneInfo("America/New_York")
 
 
 class PreviewRequest(BaseModel):
@@ -606,9 +607,12 @@ class PreviewCoordinator:
                 },
             )
 
-        async def run_stage(stage: str, loader, normalize) -> None:
+        async def run_stage(
+            stage: str, loader, normalize, *, timeout_seconds: float | None = None
+        ) -> None:
+            stage_timeout = timeout if timeout_seconds is None else timeout_seconds
             try:
-                result = await asyncio.wait_for(loader(), timeout=timeout)
+                result = await asyncio.wait_for(loader(), timeout=stage_timeout)
                 delta = {
                     key: value
                     for key, value in dict(normalize(result)).items()
@@ -632,7 +636,7 @@ class PreviewCoordinator:
                 errors[stage] = {
                     "code": code,
                     "type": type(exc).__name__,
-                    "timeoutSeconds": timeout,
+                    "timeoutSeconds": stage_timeout,
                 }
                 await save_cache(status="PARTIAL" if candidate.fields else "ERROR")
                 await publish(
@@ -648,35 +652,11 @@ class PreviewCoordinator:
                         provider_codes = await asyncio.wait_for(
                             self.broker_runner.news_provider_codes(), timeout=3.0
                         )
-                async def load_snapshot():
-                    nonlocal snapshot
-                    snapshot = await self.broker_runner.market_snapshot(
-                        candidate.contract,
-                        generic_tick_list="233,258" if wants_float else "233",
-                        snapshot_timeout=timeout,
-                    )
-                    return snapshot
-
-                await run_stage(
-                    "MARKET_SNAPSHOT",
-                    load_snapshot,
-                    lambda value: _normalize_fields(value, (), has_news=None),
-                )
-                if wants_float and candidate.fields.get("float_shares") is None:
-
-                    def normalize_fundamentals(content: str) -> dict[str, Any]:
-                        value = float_shares_from_fundamental_report(content)
-                        if value is None:
-                            raise RuntimeError("screener_float_shares_unavailable")
-                        return {"float_shares": value}
-
-                    await run_stage(
-                        "FUNDAMENTALS",
-                        lambda: self.broker_runner.fundamental_report(
-                            candidate.contract, report_type="ReportSnapshot"
-                        ),
-                        normalize_fundamentals,
-                    )
+                # Publish cached/reference fields and historical price data
+                # before waiting on IB's live snapshot. Snapshot requests can
+                # legitimately take tens of seconds for thinly traded symbols;
+                # they must not block price/volume/high values that are already
+                # available from the shared historical cache.
                 await run_stage(
                     "CONTRACT_DETAILS",
                     lambda: self.broker_runner.contract_details(candidate.contract),
@@ -718,6 +698,39 @@ class PreviewCoordinator:
                     return fields
 
                 await run_stage("HISTORICAL_BARS", load_history, history_fields)
+
+                snapshot_timeout = min(timeout, 10.0)
+
+                async def load_snapshot():
+                    nonlocal snapshot
+                    snapshot = await self.broker_runner.market_snapshot(
+                        candidate.contract,
+                        generic_tick_list="233,258" if wants_float else "233",
+                        snapshot_timeout=snapshot_timeout,
+                    )
+                    return snapshot
+
+                await run_stage(
+                    "MARKET_SNAPSHOT",
+                    load_snapshot,
+                    lambda value: _normalize_fields(value, (), has_news=None),
+                    timeout_seconds=snapshot_timeout,
+                )
+                if wants_float and candidate.fields.get("float_shares") is None:
+
+                    def normalize_fundamentals(content: str) -> dict[str, Any]:
+                        value = float_shares_from_fundamental_report(content)
+                        if value is None:
+                            raise RuntimeError("screener_float_shares_unavailable")
+                        return {"float_shares": value}
+
+                    await run_stage(
+                        "FUNDAMENTALS",
+                        lambda: self.broker_runner.fundamental_report(
+                            candidate.contract, report_type="ReportSnapshot"
+                        ),
+                        normalize_fundamentals,
+                    )
                 if wants_news:
                     async def load_news():
                         if not provider_codes or not candidate.contract.get("conId"):
@@ -837,9 +850,8 @@ class PreviewCoordinator:
         for candidate in candidates:
             cached_item = cached.get(candidate.symbol_key)
             if cached_item is not None:
-                candidate.fields.update(dict(cached_item.get("fields") or {}))
-                cache_ready = str(cached_item.get("status") or "READY") == "READY"
-                cache_fresh = bool(cached_item.get("fresh")) and cache_ready
+                reusable_fields, cache_fresh = reusable_preview_fields(cached_item)
+                candidate.fields.update(reusable_fields)
                 candidate.discovery.update(
                     {
                         "fieldCacheHit": True,
@@ -1049,90 +1061,6 @@ def _contract_id(contract: Mapping[str, Any]) -> int | None:
 
 def _exception_code(exc: Exception) -> str:
     return str(getattr(exc, "code", None) or str(exc) or "screeners_request_failed")
-
-
-def _normalize_fields(
-    snapshot: Mapping[str, Any],
-    bars: Sequence[HistoricalBar],
-    *,
-    has_news: bool | None,
-    now: datetime | None = None,
-) -> dict[str, Any]:
-    def numeric(*keys: str) -> float | None:
-        for key in keys:
-            value = snapshot.get(key)
-            if isinstance(value, (int, float)) and not isinstance(value, bool):
-                return float(value)
-        return None
-
-    sessions = _historical_sessions(bars)
-    latest_session = sessions[-1] if sessions else ()
-    last_bar = latest_session[-1] if latest_session else None
-    price = numeric("last", "marketPrice", "close")
-    if price is None and last_bar is not None:
-        price = float(last_bar.close)
-    historical_previous_close = (
-        float(sessions[-2][-1].close) if len(sessions) >= 2 else None
-    )
-    current_market_date = (now or datetime.now(timezone.utc)).astimezone(
-        _US_MARKET_TIMEZONE
-    ).date()
-    latest_session_date = (
-        _market_datetime(last_bar.time).date() if last_bar is not None else None
-    )
-    if latest_session_date is not None and latest_session_date < current_market_date:
-        # Before today's first extended-hours bar, report the most recently
-        # completed trading session's move against its preceding session.
-        previous_close = historical_previous_close
-        price = float(last_bar.close) if last_bar is not None else price
-    else:
-        # During today's pre-market/regular/after-hours session, IB's snapshot
-        # close is the preferred prior regular close. Historical extended-hours
-        # close is the fallback when the snapshot is unavailable.
-        previous_close = numeric("close", "previousClose") or historical_previous_close
-    change_pct = (
-        ((price - previous_close) / previous_close) * 100
-        if price is not None and previous_close not in {None, 0.0}
-        else None
-    )
-    current_bars = list(latest_session)
-    session_volume = (
-        sum(float(bar.volume) for bar in current_bars) if bars else None
-    )
-    reported_volume = numeric("volume")
-    high = numeric("high")
-    if high is None and current_bars:
-        high = max(float(bar.high) for bar in current_bars)
-    fields = {
-        "bid": numeric("bid"),
-        "ask": numeric("ask"),
-        "price": price,
-        "close": previous_close,
-        "change_pct": change_pct,
-        "volume": reported_volume or session_volume,
-        "sessionCumVolume": reported_volume or session_volume,
-        "high_of_day": high,
-        "float_shares": float_shares_from_snapshot(snapshot),
-    }
-    if has_news is not None:
-        fields["has_news"] = has_news
-    return fields
-
-
-def _historical_sessions(
-    bars: Sequence[HistoricalBar],
-) -> list[tuple[HistoricalBar, ...]]:
-    grouped: dict[str, list[HistoricalBar]] = {}
-    for bar in sorted(bars, key=lambda item: _market_datetime(item.time)):
-        session_id = _market_datetime(bar.time).date().isoformat()
-        grouped.setdefault(session_id, []).append(bar)
-    return [tuple(grouped[key]) for key in sorted(grouped)]
-
-
-def _market_datetime(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=timezone.utc)
-    return value.astimezone(_US_MARKET_TIMEZONE)
 
 
 def _evaluate_custom_fields(

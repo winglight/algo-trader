@@ -275,6 +275,16 @@ class SpecEEStateStore:
             _normalize_position_opened_at(position_opened_at)
             or _normalize_position_opened_at(existing.position.entry_time)
         )
+        if (
+            existing.protection_states
+            and abs(float(avg_cost) - existing.position.entry_price) <= 1e-9
+        ):
+            # Same-cost reductions retain the frozen initial R, stage and
+            # already tightened protection. They are not a fresh position.
+            context = existing.model_copy(deep=True)
+            context.position.quantity = abs(float(quantity))
+            context.position.entry_time = entry_time
+            return context
         context = cls._build_context(
             symbol=symbol,
             quantity=quantity,
@@ -785,6 +795,10 @@ def evaluate_exit_v2(
     avg_cost: float,
     market_price: float,
     market_high: float | None = None,
+    market_open: float | None = None,
+    market_volume: float | None = None,
+    market_average_volume: float | None = None,
+    market_timestamp: str | datetime | None = None,
     market_low: float | None = None,
     atr: float | None = None,
     side: str | None = None,
@@ -862,6 +876,10 @@ def evaluate_exit_v2(
         context,
         EEMarketSnapshot(
             price=float(market_price),
+            open=market_open,
+            volume=market_volume,
+            averageVolume=market_average_volume,
+            timestamp=market_timestamp.isoformat() if isinstance(market_timestamp, datetime) else market_timestamp,
             high=market_high,
             low=market_low,
             timeframe=market_timeframe,

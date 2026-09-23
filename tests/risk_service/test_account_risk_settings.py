@@ -1,0 +1,59 @@
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+
+from src.risk_service.routes import global_settings as routes
+
+
+class AccountCache:
+    def __init__(self):
+        self.settings = {}
+
+    async def load_settings(self, adapter_id=None, *, broker_account_id=None):
+        return self.settings.get(broker_account_id)
+
+    async def save_settings(self, settings, adapter_id=None, *, broker_account_id=None):
+        self.settings[broker_account_id] = settings
+
+
+@pytest.fixture
+def cache(monkeypatch):
+    value = AccountCache()
+    monkeypatch.setattr(routes, "_get_cache", lambda request: value)
+    return value
+
+
+@pytest.mark.asyncio
+async def test_defaults_are_backend_owned_and_reading_does_not_change_another_account(cache):
+    request = SimpleNamespace()
+    await routes.update_global_settings(request, {"daily_max_loss": 500}, broker_account_id="A")
+    response = await routes.get_global_settings(request, broker_account_id="B")
+    assert response["settings"] == response["defaults"]
+    assert response["settings"]["max_drawdown_ratio"] == .05
+    assert response["defaultsVersion"] == "account-risk.v1"
+    assert cache.settings["A"].daily_max_loss == 500
+    assert "B" not in cache.settings
+
+
+@pytest.mark.asyncio
+async def test_account_save_is_isolated_and_nullable_limits_can_be_cleared(cache):
+    request = SimpleNamespace()
+    await routes.update_global_settings(request, {"single_trade_max_loss": 100}, broker_account_id="A")
+    await routes.update_global_settings(request, {"single_trade_max_loss": 250}, broker_account_id="B")
+    response = await routes.update_global_settings(request, {"single_trade_max_loss": None}, broker_account_id="A")
+    assert response["settings"]["single_trade_max_loss"] is None
+    assert cache.settings["B"].single_trade_max_loss == 250
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload", [
+    {"max_drawdown_ratio": float("nan")}, {"max_drawdown_ratio": 2},
+    {"max_loss_streak_trades": 1.5}, {"halt_duration_days": 0},
+    {"single_trade_max_loss": -1}, {"daily_max_loss": 0}, {"unknown": True},
+])
+async def test_invalid_values_are_rejected_without_reporting_success(cache, payload):
+    with pytest.raises(HTTPException) as error:
+        await routes.update_global_settings(SimpleNamespace(), payload, broker_account_id="A")
+    assert error.value.status_code == 422
+    assert not cache.settings

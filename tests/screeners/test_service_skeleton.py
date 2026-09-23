@@ -30,7 +30,12 @@ ROOT = Path(__file__).resolve().parents[2]
 class FakeRepository:
     def __init__(self, *, ready: bool = True) -> None:
         self.ready = ready
-        self.plan = {"stage_symbol_results": 12, "run_stages": 3}
+        self.plan = {
+            "stage_symbol_results": 12,
+            "run_stages": 3,
+            "candidates": 4,
+            "symbol_display_cache": 5,
+        }
         self.cleanup_calls: list[datetime] = []
 
     async def ping(self) -> bool:
@@ -309,10 +314,12 @@ def test_readiness_and_capabilities_are_stable_contracts() -> None:
     assert retention.json()["dryRun"] is True
     assert retention.json()["stageSymbolResults"] == 12
     assert retention.json()["runStages"] == 3
+    assert retention.json()["candidates"] == 4
+    assert retention.json()["symbolDisplayCache"] == 5
 
 
 @pytest.mark.asyncio
-async def test_retention_cleanup_deletes_only_detailed_stage_trace() -> None:
+async def test_retention_cleanup_deletes_candidate_data_and_detailed_stage_trace() -> None:
     repository = FakeRepository()
     service = ScreenersService(
         settings=_settings(retention_days=7),
@@ -327,6 +334,8 @@ async def test_retention_cleanup_deletes_only_detailed_stage_trace() -> None:
     assert result.dryRun is False
     assert result.stageSymbolResults == 12
     assert result.runStages == 3
+    assert result.candidates == 4
+    assert result.symbolDisplayCache == 5
     assert len(repository.cleanup_calls) == 1
 
 

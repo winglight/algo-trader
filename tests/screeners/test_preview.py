@@ -459,18 +459,18 @@ async def test_preview_degrades_a_slow_symbol_without_failing_the_whole_run() ->
 
 
 @pytest.mark.asyncio
-async def test_preview_returns_24_hour_cached_fields_without_enrichment_requests() -> None:
+async def test_preview_returns_fresh_cached_snapshot_without_enrichment_requests() -> None:
     repository = MemoryPreviewRepository()
     repository.cached_fields = {
         "conid:101": {
             "fields": {"price": 10.0, "sector": "Technology"},
             "fresh": True,
-            "fetchedAt": "2026-08-13T00:00:00+00:00",
+            "fetchedAt": datetime.now(timezone.utc).isoformat(),
         },
         "conid:102": {
             "fields": {"price": 5.0},
             "fresh": True,
-            "fetchedAt": "2026-08-13T00:00:00+00:00",
+            "fetchedAt": datetime.now(timezone.utc).isoformat(),
         },
     }
     definition = ScreenerDefinition.model_validate(_definition())
@@ -507,13 +507,13 @@ async def test_preview_publishes_secondary_rank_after_required_fields_are_ready(
             "fields": {"volume": 100.0},
             "status": "READY",
             "fresh": True,
-            "fetchedAt": "2026-08-13T00:00:00+00:00",
+            "fetchedAt": datetime.now(timezone.utc).isoformat(),
         },
         "conid:102": {
             "fields": {"volume": 900.0},
             "status": "READY",
             "fresh": True,
-            "fetchedAt": "2026-08-13T00:00:00+00:00",
+            "fetchedAt": datetime.now(timezone.utc).isoformat(),
         },
     }
     payload = _definition()
@@ -579,6 +579,18 @@ async def test_preview_caches_each_successful_enrichment_stage_after_snapshot_ti
         '"enrichmentStage":"CONTRACT_DETAILS"' in event["message"]
         for event in redis.events
     )
+    enrichment_messages = [event["message"] for event in redis.events]
+    history_index = next(
+        index
+        for index, message in enumerate(enrichment_messages)
+        if '"enrichmentStage":"HISTORICAL_BARS"' in message
+    )
+    snapshot_index = next(
+        index
+        for index, message in enumerate(enrichment_messages)
+        if '"enrichmentStage":"MARKET_SNAPSHOT"' in message
+    )
+    assert history_index < snapshot_index
     await coordinator.stop()
 
 
@@ -635,12 +647,13 @@ async def test_preview_cancels_only_the_hidden_runs_enrichment_tasks() -> None:
     )
     await asyncio.wait_for(repository.finished.wait(), timeout=2)
     await asyncio.wait_for(broker.field_started.wait(), timeout=2)
+    writes_before_cancel = len(repository.cache_writes)
 
     result = await coordinator.cancel(accepted.runId)
 
     assert result["previewCancelled"] is False
     assert result["enrichmentTasksCancelled"] == 1
-    assert repository.cache_writes == []
+    assert len(repository.cache_writes) == writes_before_cancel
     assert any(
         "screener.preview.enrichment.cancelled" in event["message"]
         for event in redis.events

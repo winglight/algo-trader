@@ -26,6 +26,7 @@ class BrokerCapabilities:
     default_asset_class: str | None = None
     symbol_examples: dict[str, list[str]] = field(default_factory=dict)
     native: dict[str, Any] = field(default_factory=dict)
+    default_time_in_force: str | None = None
 
 
 @dataclass(slots=True)

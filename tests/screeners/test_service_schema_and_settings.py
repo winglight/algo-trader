@@ -106,6 +106,12 @@ def test_private_runtime_wires_screeners_into_launcher_compose_and_watchdog() ->
     assert "screeners-service:" in compose
     assert "docker/Dockerfile.screeners" in compose
     assert "screeners|http://screeners-service:8116/healthz" in watchdog
+    backend = compose.split("  backend:\n", 1)[1].split(
+        "  broker-runner-service:\n", 1
+    )[0]
+    assert "../config/screeners_service.env.example" in backend
+    assert "../config/screeners_service.env" in backend
+    assert "BACKEND_API_ENV: /app/config/screeners_service.env" in backend
     screeners = compose.split("  screeners-service:\n", 1)[1].split(
         "  frontend:\n", 1
     )[0]

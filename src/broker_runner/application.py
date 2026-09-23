@@ -1409,10 +1409,39 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     async def positions() -> list[dict[str, Any]]:
         return dataclass_to_payload(await _active_adapter().get_positions())
 
+    async def _guard_execution_context(context: Any, adapter: Any) -> None:
+        if context is None:
+            return
+        if not isinstance(context, Mapping) or not context.get("profileId") or not context.get("accountId"):
+            raise HTTPException(status_code=422, detail="Execution context requires profileId and accountId")
+        profile_id = str(getattr(app.state, "active_profile_id", ""))
+        if context["profileId"] != profile_id:
+            raise HTTPException(status_code=409, detail="Active broker profile changed after order preparation")
+        service = getattr(app.state, "broker_account_profile_service", None)
+        if service is None:
+            raise HTTPException(status_code=503, detail="Verified broker account context is unavailable")
+        profile = await service.repository.get_profile(profile_id)
+        if profile is None or str(profile.current_broker_account_id or "") != context["accountId"]:
+            raise HTTPException(status_code=409, detail="Broker account changed after order preparation")
+        if _active_adapter() is not adapter or str(getattr(app.state, "active_profile_id", "")) != profile_id:
+            raise HTTPException(status_code=409, detail="Broker profile switched during order preparation")
+
+    async def _guard_ordinary_request(request: Any, adapter: Any) -> None:
+        parameters = dict(request.adapter_parameters)
+        parameters.pop("executionRequestTimeoutSeconds", None)
+        await _guard_execution_context(parameters.pop("executionContext", None), adapter)
+        request.adapter_parameters = parameters
+
     @app.post("/broker/v2/orders")
-    async def v2_order(payload: Mapping[str, Any]) -> dict[str, Any]:
+    async def v2_order(payload: Mapping[str, Any], http_request: Request) -> dict[str, Any]:
         request = _parse_v2(BrokerOrderRequestV2, payload)
-        result = await _v2_method("place_order_v2")(
+        adapter = _active_adapter()
+        method = _v2_method("place_order_v2")
+        profile_id = http_request.headers.get("X-Expected-Profile-Id")
+        account_id = http_request.headers.get("X-Expected-Account-Id")
+        context = {"profileId": profile_id, "accountId": account_id} if profile_id is not None or account_id is not None else None
+        await _guard_execution_context(context, adapter)
+        result = await method(
             request.model_dump(by_alias=True, mode="json")
         )
         return _v2_payload(_parse_v2(BrokerOrderUpdateV2, result))
@@ -1478,17 +1507,23 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     @app.post("/broker/orders/stock")
     async def stock_order(payload: Mapping[str, Any]) -> dict[str, Any]:
         request = dataclass_from_payload(StockOrderRequest, payload)
-        return _validated_order_payload(await _active_adapter().place_stock_order(request))
+        adapter = _active_adapter()
+        await _guard_ordinary_request(request, adapter)
+        return _validated_order_payload(await adapter.place_stock_order(request))
 
     @app.post("/broker/orders/future")
     async def future_order(payload: Mapping[str, Any]) -> dict[str, Any]:
         request = dataclass_from_payload(FutureOrderRequest, payload)
-        return _validated_order_payload(await _active_adapter().place_future_order(request))
+        adapter = _active_adapter()
+        await _guard_ordinary_request(request, adapter)
+        return _validated_order_payload(await adapter.place_future_order(request))
 
     @app.post("/broker/orders/option")
     async def option_order(payload: Mapping[str, Any]) -> dict[str, Any]:
         request = dataclass_from_payload(OptionOrderRequest, payload)
-        return _validated_order_payload(await _active_adapter().place_option_order(request))
+        adapter = _active_adapter()
+        await _guard_ordinary_request(request, adapter)
+        return _validated_order_payload(await adapter.place_option_order(request))
 
     @app.post("/broker/orders/{order_id}/cancel")
     async def cancel_order(order_id: str) -> dict[str, Any]:

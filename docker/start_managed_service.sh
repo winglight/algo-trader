@@ -122,4 +122,13 @@ case "${STRATEGY_SPEC_SERVICE_REGISTRY_HOST:-}" in
     ;;
 esac
 
+# Audit env files generated on the host correctly advertise loopback for a
+# host-side process. Inside Compose the same mounted file must advertise the
+# service DNS name or every registry consumer receives an unreachable address.
+case "${AUDIT_SERVICE_REGISTRY_HOST:-}" in
+  localhost|127.0.0.1|0.0.0.0)
+    export AUDIT_SERVICE_REGISTRY_HOST="audit-service"
+    ;;
+esac
+
 exec uvicorn "${UVICORN_APP}" --host 0.0.0.0 --port "${PORT}" "$@"

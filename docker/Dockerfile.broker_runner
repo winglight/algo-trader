@@ -60,6 +60,13 @@ RUN python -m pip install \
         --no-cache-dir \
         --no-index \
         --find-links=/tmp/ccxt-crypto-wheelhouse \
+        --force-reinstall \
+        --no-deps \
+        "algo-trader-broker-sdk==1.0.0" \
+    && python -m pip install \
+        --no-cache-dir \
+        --no-index \
+        --find-links=/tmp/ccxt-crypto-wheelhouse \
         "algo-trader-broker-adapter-ccxt-crypto==0.1.0" \
         "algo-trader-ccxt-crypto-perpetual-internal==0.1.0" \
         "algo-trader-broker-adapter-alpaca-paper==0.1.0" \

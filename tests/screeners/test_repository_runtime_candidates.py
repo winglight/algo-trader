@@ -34,6 +34,7 @@ class RecordingCandidateRepository(ScreenersRepository):
                 "output_json": '{"symbol":"TEST","fields":{"price":10}}',
                 "reason_code": None,
                 "error_json": None,
+                "duplicate_count": 10,
                 "created_at": datetime(2026, 9, 8, 12, tzinfo=timezone.utc),
             }
         ]
@@ -61,6 +62,13 @@ async def test_runtime_candidates_filters_latest_cycle_projection_by_lifecycle()
     assert all("WATCHING" in parameters for _statement, parameters in filtered_calls)
     assert page["candidateCount"] == 1
     assert page["items"][0]["lifecycle"] == "WATCHING"
+    assert page["items"][0]["duplicate_count"] == 10
+    row_query = next(
+        statement
+        for statement, _parameters in repository.calls
+        if "LIMIT ? OFFSET ?" in statement
+    )
+    assert "COUNT(*) OVER (PARTITION BY result.symbol_key)" in row_query
 
 
 @pytest.mark.asyncio
@@ -103,3 +111,4 @@ async def test_runtime_candidates_candidate_projection_includes_partial_top_n_on
     assert "SELECT MAX(latest.id)" not in row_query
     assert "result.cycle_at DESC" in row_query
     assert "cycle-1" not in row_parameters
+    assert all("'ERROR'" in statement for statement, _parameters in candidate_calls)

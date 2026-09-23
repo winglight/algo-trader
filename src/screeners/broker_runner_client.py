@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping
@@ -95,11 +96,26 @@ class ScreenersBrokerRunnerClient:
         generic_tick_list: str = "",
         snapshot_timeout: float | None = None,
     ) -> dict[str, Any]:
-        return await self._client.request_market_snapshot(
+        if self._market_data_client is not None:
+            symbol = str(contract.get("symbol") or "").strip().upper()
+            if symbol:
+                try:
+                    ticker = await self._market_data_client.fetch_latest_ticker(symbol)
+                    cached = ticker.model_dump(mode="json", exclude_none=True)
+                    if _has_market_values(cached):
+                        return cached
+                except Exception:
+                    # Preserve the direct Broker Runner fallback when the shared
+                    # market-data service itself is unavailable.
+                    pass
+        snapshot = await self._client.request_market_snapshot(
             contract,
             generic_tick_list=generic_tick_list,
             snapshot_timeout=snapshot_timeout,
         )
+        if not _has_market_values(snapshot):
+            raise RuntimeError("screener_market_snapshot_unavailable")
+        return snapshot
 
     async def contract_details(
         self, contract: Mapping[str, Any]
@@ -143,9 +159,26 @@ class ScreenersBrokerRunnerClient:
                 timeframe=_market_timeframe(bar_size),
                 start=end_at - timedelta(days=max(1, duration_days)),
                 end=end_at,
-                schedule_backfill=False,
+                # A cache miss must enqueue the service's single-flight
+                # backfill. Previously Screeners only read the empty cache and
+                # every subsequent Preview stayed empty as well.
+                schedule_backfill=True,
             )
-            return [
+            # The endpoint returns cached rows immediately and performs a
+            # single-flight fill in the background. Briefly poll that cache so
+            # the first Preview can use the completed 5-minute history too.
+            for _attempt in range(10):
+                if response.items:
+                    break
+                await asyncio.sleep(0.5)
+                response = await self._market_data_client.fetch_historical(
+                    symbol=str(contract.get("symbol") or "").strip().upper(),
+                    timeframe=_market_timeframe(bar_size),
+                    start=end_at - timedelta(days=max(1, duration_days)),
+                    end=end_at,
+                    schedule_backfill=False,
+                )
+            cached_bars = [
                 HistoricalBar(
                     time=item.timestamp,
                     open=item.open,
@@ -158,7 +191,9 @@ class ScreenersBrokerRunnerClient:
                 )
                 for item in response.items
             ]
-        return await self._client.get_historical_data(
+            if cached_bars:
+                return cached_bars
+        bars = await self._client.get_historical_data(
             contract,
             end_datetime=end_datetime,
             duration=duration,
@@ -166,6 +201,9 @@ class ScreenersBrokerRunnerClient:
             what_to_show=what_to_show,
             use_rth=use_rth,
         )
+        if not bars:
+            raise RuntimeError("screener_historical_bars_unavailable")
+        return bars
 
     async def news_provider_codes(self) -> tuple[str, ...]:
         providers = await self._client.request_news_providers()
@@ -213,3 +251,10 @@ def _optional_int(value: object) -> int | None:
 def _optional_str(value: object) -> str | None:
     text = str(value or "").strip()
     return text or None
+
+
+def _has_market_values(snapshot: Mapping[str, Any]) -> bool:
+    return any(
+        snapshot.get(key) is not None
+        for key in ("last", "marketPrice", "close", "bid", "ask", "volume", "high")
+    )

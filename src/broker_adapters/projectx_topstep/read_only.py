@@ -222,6 +222,7 @@ class ProjectXTopstepReadOnlyAdapter:
     def capabilities(self) -> BrokerCapabilities:
         environment = "PAPER" if not self._client.live else "LIVE"
         return BrokerCapabilities(
+            default_time_in_force="DAY",
             adapter_name=self.adapter_id,
             environment=environment,
             asset_classes={"FUT"},

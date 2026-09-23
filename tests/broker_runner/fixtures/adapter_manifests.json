@@ -29,9 +29,9 @@
           "maxRowsPerSnapshot": 50,
           "verifiedAt": "2026-08-11T01:27:00Z"
         },
-      "screener": {
-        "provider": "ib",
-        "logicalDefinitionVersion": "screener.definition.v1",
+        "screener": {
+          "provider": "ib",
+          "logicalDefinitionVersion": "screener.definition.v1",
           "discoveryCombination": "ALL",
           "newsMetadata": true,
           "fundamentalReports": true
@@ -65,7 +65,8 @@
       "time_in_force": [
         "DAY",
         "GTC"
-      ]
+      ],
+      "default_time_in_force": "DAY"
     },
     "display_name": "IBKR Paper Adapter",
     "entrypoint": "src.broker_adapters.ibkr_paper:create_adapter",
@@ -144,7 +145,8 @@
       "time_in_force": [
         "DAY",
         "GTC"
-      ]
+      ],
+      "default_time_in_force": "DAY"
     },
     "display_name": "Simulated Broker Adapter",
     "entrypoint": "src.broker_adapters.sim:create_adapter",

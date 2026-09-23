@@ -48,3 +48,5 @@ class RetentionResponse(BaseModel):
     cutoff: str
     stageSymbolResults: int = 0
     runStages: int = 0
+    candidates: int = 0
+    symbolDisplayCache: int = 0

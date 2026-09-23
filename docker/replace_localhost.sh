@@ -35,13 +35,18 @@ ${BASE_DIR}/config/market_data_service.env \
 ${BASE_DIR}/config/risk_service.env \
 ${BASE_DIR}/config/sim_service.env \
 ${BASE_DIR}/config/strategy_service.env \
+${BASE_DIR}/config/audit_service.env \
 ${BASE_DIR}/config/strategy_spec_service.env \
 ${BASE_DIR}/config/optimizer_service.env \
 "
 
 for file in $files_to_process; do
   if [ -f "$file" ]; then
-    echo "处理文件: $file"
+    target_file="$file"
+    candidate_file="$(mktemp "${TMPDIR:-/tmp}/ati-replace-localhost.XXXXXX")"
+    cp "$target_file" "$candidate_file"
+    file="$candidate_file"
+    echo "处理文件: $target_file"
 
     # 读取 .env（若存在），用于引用其他替换项
     if [ -f "${BASE_DIR}/.env" ]; then
@@ -131,6 +136,7 @@ for file in $files_to_process; do
     sedi 's|^MARKET_DATA_SERVICE_REGISTRY_HOST=.*|MARKET_DATA_SERVICE_REGISTRY_HOST=market-data-service|g' "$file"
     sedi 's|^RISK_SERVICE_REGISTRY_HOST=.*|RISK_SERVICE_REGISTRY_HOST=risk-service|g' "$file"
     sedi 's|^STRATEGY_SERVICE_REGISTRY_HOST=.*|STRATEGY_SERVICE_REGISTRY_HOST=strategy-service|g' "$file"
+    sedi 's|^AUDIT_SERVICE_REGISTRY_HOST=.*|AUDIT_SERVICE_REGISTRY_HOST=audit-service|g' "$file"
     sedi 's|^SIM_SERVICE_REGISTRY_HOST=.*|SIM_SERVICE_REGISTRY_HOST=algo-trader-sim|g' "$file"
     sedi 's|^STRATEGY_SPEC_SERVICE_REGISTRY_HOST=.*|STRATEGY_SPEC_SERVICE_REGISTRY_HOST=strategy-spec-service|g' "$file"
 
@@ -143,7 +149,13 @@ for file in $files_to_process; do
     sedi '/^STRATEGY_SPEC_STUDIO_BASE_URL=/d' "$file"
     sedi '/^STRATEGY_SPEC_CLOUD_BASE_URL=/d' "$file"
 
-    echo "  完成替换: $file"
+    if cmp -s "$target_file" "$candidate_file"; then
+      echo "  无需替换: $target_file"
+    else
+      cp "$candidate_file" "$target_file"
+      echo "  完成替换: $target_file"
+    fi
+    rm -f "$candidate_file"
   else
     echo "文件不存在，跳过: $file"
   fi

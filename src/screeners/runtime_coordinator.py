@@ -26,6 +26,7 @@ from ati_shared_sdk.common.workflow_runtime import (
 )
 
 from .broker_runner_client import ScreenersBrokerRunnerClient
+from .asset_fields import normalize_asset_fields as _normalize_fields
 from .classification import normalize_ib_classification
 from .compiler import CompiledScreenerPlan, ScreenerDefinition
 from .enrichment_fields import (
@@ -51,6 +52,7 @@ if False:  # pragma: no cover - type-only cycle guard
 
 
 LOGGER = logging.getLogger(__name__)
+CANDIDATE_FIELD_RETRY_ATTEMPTS = 3
 
 
 class RuntimeRedis(Protocol):
@@ -597,7 +599,12 @@ class _Worker:
         async with self.coordinator.candidate_semaphore:
             try:
                 bars, snapshot, has_news = await self._enrich(candidate)
-                candidate.fields = _normalize_fields(snapshot, bars, has_news=has_news)
+                candidate.fields = _normalize_fields(
+                    snapshot,
+                    bars,
+                    has_news=has_news,
+                    now=self.now(),
+                )
                 formula_rows = build_formula_rows(
                     candidate.symbol,
                     bars,
@@ -622,10 +629,12 @@ class _Worker:
                 contract_key = _contract_key(candidate.contract)
                 self.candidate_contracts[contract_key] = candidate.contract
                 sequence = 0
+                field_retry_attempt = 0
                 while candidate.expires_at is None:
                     subscription = await self.price_pool.subscribe(contract_key)
                     try:
                         async for price in subscription:
+                            field_retry_attempt = 0
                             sequence += 1
                             _apply_realtime(candidate.fields, price)
                             candidate.last_seen_at = _as_utc(price.timestamp)
@@ -647,21 +656,55 @@ class _Worker:
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:
-                        self.error_count += 1
-                        candidate.result_status = "ERROR"
-                        await self._persist_candidate(candidate, lifecycle="ERROR")
+                        field_retry_attempt += 1
+                        exhausted = field_retry_attempt >= CANDIDATE_FIELD_RETRY_ATTEMPTS
+                        lifecycle = (
+                            "FILTERED"
+                            if exhausted and candidate.result_status == "FILTERED"
+                            else "PARTIAL_DATA"
+                            if exhausted
+                            else candidate.result_status
+                        )
+                        if lifecycle == "ERROR":
+                            lifecycle = "PENDING"
+                        candidate.result_status = lifecycle
+                        await self._persist_candidate(candidate, lifecycle=lifecycle)
                         await self._trace(
                             "WATCH",
                             logical_order=5,
                             symbol_key=candidate.symbol_key,
-                            status="ERROR",
-                            input_payload={"contract": candidate.contract},
+                            status=lifecycle if exhausted else "PENDING",
+                            input_payload={
+                                "contract": candidate.contract,
+                                "attempt": field_retry_attempt,
+                                "maxAttempts": CANDIDATE_FIELD_RETRY_ATTEMPTS,
+                            },
                             output_payload={},
-                            reason_code="screener_runtime_market_stream_error",
+                            reason_code=(
+                                "screener_runtime_field_retry_exhausted"
+                                if exhausted
+                                else "screener_runtime_field_retry_scheduled"
+                            ),
                             error_payload=_error_payload(exc),
                         )
-                        await self._project_active_result(candidate, status="ERROR")
-                        await self._sleep_or_stop(self.settings.runtime_reconnect_initial_seconds)
+                        if exhausted:
+                            self.supplemental_error_count += 1
+                            if lifecycle == "PARTIAL_DATA":
+                                await self._project_active_result(
+                                    candidate,
+                                    status="PARTIAL_DATA",
+                                    error={
+                                        **_error_payload(exc),
+                                        "attempts": field_retry_attempt,
+                                    },
+                                )
+                            return
+                        delay = min(
+                            self.settings.runtime_reconnect_initial_seconds
+                            * (2 ** (field_retry_attempt - 1)),
+                            self.settings.runtime_reconnect_max_seconds,
+                        )
+                        await self._sleep_or_stop(delay)
                     finally:
                         await subscription.aclose()
             except asyncio.CancelledError:
@@ -753,6 +796,18 @@ class _Worker:
             summary_visible=rank <= self.definition.runtime.resultLimit,
             error=error,
         )
+        if self.last_cycle_result and self.last_cycle_result.get("cycleId") == cycle_id:
+            for item in self.last_cycle_result.get("symbols", []):
+                if item.get("symbolKey") != candidate.symbol_key:
+                    continue
+                item["status"] = status
+                item["fields"] = dict(candidate.fields)
+                if error:
+                    item["error"] = error
+                else:
+                    item.pop("error", None)
+                await self._publish_summary()
+                break
 
     async def _complete_pending_results(
         self,
@@ -825,6 +880,7 @@ class _Worker:
                 "PENDING",
                 "PARTIAL_DATA",
                 "WATCHING",
+                "ERROR",
             }
             if candidate_visible:
                 visible_rank += 1
@@ -872,7 +928,7 @@ class _Worker:
 
     async def _enrich(
         self, candidate: RuntimeCandidate
-    ) -> tuple[list[HistoricalBar], dict[str, Any], bool]:
+    ) -> tuple[list[HistoricalBar], dict[str, Any], bool | None]:
         if self.history_semaphore is None:
             raise RuntimeError("screener_runtime_history_limiter_unavailable")
 
@@ -975,14 +1031,22 @@ class _Worker:
             bars_task, snapshot_task, classification_fields()
         )
         snapshot = {**snapshot, **classification}
-        if wants_float and float_shares_from_snapshot(snapshot) is None:
+        optional_timeout = min(
+            5.0,
+            max(1.0, float(self.settings.preview_stage_timeout_seconds)),
+        )
+
+        async def float_shares() -> float | None:
+            if not wants_float or float_shares_from_snapshot(snapshot) is not None:
+                return None
             try:
-                report = await self.broker.fundamental_report(
-                    candidate.contract, report_type="ReportSnapshot"
+                report = await asyncio.wait_for(
+                    self.broker.fundamental_report(
+                        candidate.contract, report_type="ReportSnapshot"
+                    ),
+                    timeout=optional_timeout,
                 )
-                float_shares = float_shares_from_fundamental_report(report)
-                if float_shares is not None:
-                    snapshot = {**snapshot, "float_shares": float_shares}
+                return float_shares_from_fundamental_report(report)
             except Exception:
                 # Float is supplemental. Preserve the other candidate fields
                 # when the current IB account lacks Reuters fundamentals.
@@ -993,30 +1057,50 @@ class _Worker:
                         "symbol_key": candidate.symbol_key,
                     },
                 )
+                return None
+
         wants_news = any(field.key == "has_news" for field in self.definition.fields)
-        has_news = False
         contract_id = candidate.contract.get("conId")
-        if wants_news and contract_id:
-            providers = await self.coordinator.news_provider_codes()
-            if providers:
+
+        async def news_flag() -> bool | None:
+            if not wants_news or not contract_id:
+                return None
+
+            async def load() -> bool | None:
+                providers = await self.coordinator.news_provider_codes()
+                if not providers:
+                    return None
                 end_at = self.now()
-                try:
-                    news = await self.broker.historical_news(
-                        BrokerHistoricalNewsRequest(
-                            contract_id=int(contract_id),
-                            provider_codes=providers,
-                            start_at=end_at - timedelta(days=3),
-                            end_at=end_at,
-                            limit=100,
-                        )
+                news = await self.broker.historical_news(
+                    BrokerHistoricalNewsRequest(
+                        contract_id=int(contract_id),
+                        provider_codes=providers,
+                        start_at=end_at - timedelta(days=3),
+                        end_at=end_at,
+                        limit=100,
                     )
-                except Exception as exc:
-                    raise ScreenerResourceError(
-                        resource="historical news",
-                        path="/broker/news/historical",
-                        cause=exc,
-                    ) from exc
-                has_news = bool(news)
+                )
+                return bool(news)
+
+            try:
+                return await asyncio.wait_for(load(), timeout=optional_timeout)
+            except Exception as exc:
+                # News is an independent supplemental field. A provider or
+                # history timeout must not discard quote/history fields that
+                # have already been fetched for this Candidate occurrence.
+                LOGGER.warning(
+                    "Candidate news enrichment unavailable; preserving other fields",
+                    extra={
+                        "screener_id": self.definition.id,
+                        "symbol_key": candidate.symbol_key,
+                        "error": str(exc),
+                    },
+                )
+                return None
+
+        fetched_float, has_news = await asyncio.gather(float_shares(), news_flag())
+        if fetched_float is not None:
+            snapshot = {**snapshot, "float_shares": fetched_float}
         await self._trace(
             "FIELDS",
             logical_order=2,
@@ -1767,55 +1851,6 @@ def _contract_id(contract: Mapping[str, Any]) -> int | None:
         return int(value) if value is not None else None
     except (TypeError, ValueError):
         return None
-
-
-def _normalize_fields(
-    snapshot: Mapping[str, Any],
-    bars: Sequence[HistoricalBar],
-    *,
-    has_news: bool,
-) -> dict[str, Any]:
-    def numeric(*keys: str) -> float | None:
-        for key in keys:
-            value = _numeric(snapshot.get(key))
-            if value is not None:
-                return value
-        return None
-
-    last_bar = bars[-1] if bars else None
-    price = numeric("last", "marketPrice", "close")
-    if price is None and last_bar is not None:
-        price = float(last_bar.close)
-    previous_close = numeric("close", "previousClose")
-    change_pct = (
-        ((price - previous_close) / previous_close) * 100
-        if price is not None and previous_close not in {None, 0.0}
-        else None
-    )
-    today = bars[-1].time.date() if bars else datetime.now(timezone.utc).date()
-    current_bars = [bar for bar in bars if bar.time.date() == today]
-    session_volume = sum(float(bar.volume) for bar in current_bars)
-    reported_volume = numeric("volume")
-    high = numeric("high")
-    if high is None and current_bars:
-        high = max(float(bar.high) for bar in current_bars)
-    return {
-        "bid": numeric("bid"),
-        "ask": numeric("ask"),
-        "price": price,
-        "close": previous_close,
-        "change_pct": change_pct,
-        "volume": reported_volume or session_volume,
-        "sessionCumVolume": reported_volume or session_volume,
-        "high_of_day": high,
-        "float_shares": float_shares_from_snapshot(snapshot),
-        "has_news": has_news,
-        **{
-            key: snapshot[key]
-            for key in ("sector", "industry", "subIndustry")
-            if snapshot.get(key) not in {None, ""}
-        },
-    }
 
 
 def _evaluate_custom_fields(

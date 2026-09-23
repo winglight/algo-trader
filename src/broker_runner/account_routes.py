@@ -10,6 +10,8 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from .account_service import BrokerAccountManagementError, BrokerAccountProfileService
+from .execution_settings import ExecutionSettingsConflict, ExecutionSettingsStore
+from ati_shared_sdk.common.execution_settings import AccountOrderSettings, GlobalExecutionSettings, validate_account_execution_limits
 
 
 async def _authenticate_internal_service(
@@ -56,6 +58,69 @@ class ProfileUpdateRequest(BaseModel):
     config: dict[str, Any] | None = None
     secret_action: str = "keep"
     secrets: dict[str, Any] | None = None
+
+
+class GlobalExecutionUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(ge=0)
+    settings: GlobalExecutionSettings
+
+
+class AccountOrdersUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(ge=0)
+    settings: AccountOrderSettings
+
+
+async def _account_settings_id(request: Request, profile_id: str) -> str:
+    profile = await _domain(_service(request).get_profile(profile_id))
+    account_id = str((profile.get("broker_account") or {}).get("id") or "").strip()
+    if not account_id:
+        raise HTTPException(status_code=409, detail="Verify the broker account before configuring order settings")
+    return account_id
+
+
+@router.get("/execution-settings")
+async def get_execution_settings(request: Request):
+    store = ExecutionSettingsStore(_service(request).repository)
+    return {**await store.read(), "defaults": GlobalExecutionSettings().model_dump(by_alias=True),
+            "defaultsVersion": "execution.v1"}
+
+
+@router.put("/execution-settings")
+async def put_execution_settings(payload: GlobalExecutionUpdate, request: Request):
+    try:
+        return await ExecutionSettingsStore(_service(request).repository).write(
+            payload.settings, expected_revision=payload.revision
+        )
+    except ExecutionSettingsConflict as exc:
+        raise HTTPException(status_code=412, detail=str(exc)) from exc
+
+
+@router.get("/profiles/{profile_id}/order-settings")
+async def get_account_order_settings(profile_id: str, request: Request):
+    account_id = await _account_settings_id(request, profile_id)
+    store = ExecutionSettingsStore(_service(request).repository)
+    return {**await store.read(account_id), "accountId": account_id,
+            "global": await store.read(), "defaults": AccountOrderSettings().model_dump(by_alias=True, exclude_none=True),
+            "defaultsVersion": "execution.v1"}
+
+
+@router.put("/profiles/{profile_id}/order-settings")
+async def put_account_order_settings(profile_id: str, payload: AccountOrdersUpdate, request: Request):
+    account_id = await _account_settings_id(request, profile_id)
+    store = ExecutionSettingsStore(_service(request).repository)
+    global_snapshot = await store.read()
+    try:
+        validate_account_execution_limits(GlobalExecutionSettings.model_validate(global_snapshot["settings"]), payload.settings)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    try:
+        return await store.write(
+            payload.settings, expected_revision=payload.revision, account_id=account_id
+        )
+    except ExecutionSettingsConflict as exc:
+        raise HTTPException(status_code=412, detail=str(exc)) from exc
 
 
 def _service(request: Request) -> BrokerAccountProfileService:
