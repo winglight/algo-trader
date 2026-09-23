@@ -45,7 +45,8 @@ def normalize_timeframe(value: str | None) -> str | None:
 
 
 def target_key(symbol: str, timeframe: str) -> str:
-    return f"{symbol.strip().upper()}:{timeframe.strip().lower()}"
+    canonical_timeframe = normalize_timeframe(timeframe) or timeframe.strip().lower()
+    return f"{symbol.strip().upper()}:{canonical_timeframe}"
 
 
 def redis_bar_key(symbol: str, timeframe: str) -> str:

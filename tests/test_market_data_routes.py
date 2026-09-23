@@ -30,6 +30,60 @@ from ati_shared_sdk.common.broker import BrokerCapabilityError
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source", [None, "ib", "cache"])
+async def test_history_returns_before_backfill_then_caches_and_pushes(monkeypatch, source) -> None:
+    now = datetime(2026, 9, 23, 14, 0, tzinfo=timezone.utc)
+    cached = []
+    release = asyncio.Event()
+    started = asyncio.Event()
+    fetched = [{"timestamp": now.isoformat(), "open": 100, "high": 101, "low": 99, "close": 100, "volume": 2}]
+
+    async def fetch(*args, **kwargs):
+        started.set()
+        await release.wait()
+        return market_routes._IBHistoricalFetchResult(items=fetched)
+
+    async def store(**kwargs):
+        cached.extend(kwargs["bars"])
+
+    manager = SimpleNamespace(read_bars=AsyncMock(side_effect=lambda **kwargs: list(cached)), store_bars=AsyncMock(side_effect=store))
+    publisher = SimpleNamespace(publish=AsyncMock())
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+        history_cache_manager=manager,
+        resources=SimpleNamespace(redis_pubsub=publisher, market_data_service_settings=MarketDataServiceSettings()),
+    )))
+    monkeypatch.setattr(market_routes, "_fetch_ib_bars", fetch)
+    monkeypatch.setattr(market_routes, "_broker_adapter_is_simulated", AsyncMock(return_value=False))
+    monkeypatch.setattr(market_routes, "_is_non_trading_backfill_range", lambda **kwargs: False)
+    market_routes._IB_HISTORICAL_BACKFILL_RETRY_STATE.clear()
+    kwargs = dict(symbol="MNQ", timeframe="bar_5m", start=now - timedelta(hours=1), end=now,
+                  source=source, schedule_backfill=True, timezone=None, stream=False,
+                  service=SimpleNamespace(), default_timeframe="bar_1m")
+    response = await asyncio.wait_for(get_historical(request, **kwargs), timeout=0.2)
+    assert response["items"] == []
+    task = market_routes._IB_HISTORICAL_BACKFILL_TASKS[("MNQ", "bar_5m")]
+    try:
+        await asyncio.wait_for(started.wait(), timeout=0.2)
+        # Repeated requests do not enqueue another copy of the active range.
+        await get_historical(request, **kwargs)
+        assert not market_routes._IB_HISTORICAL_BACKFILL_PENDING.get(("MNQ", "bar_5m"))
+        publisher.publish.assert_not_awaited()
+        release.set()
+        await asyncio.wait_for(task, timeout=1)
+        assert len(cached) == 1
+        publisher.publish.assert_awaited_once()
+        channel, event = publisher.publish.await_args.args
+        assert channel.endswith("market_data.backfill.history")
+        assert event["bars"][0]["close"] == 100
+        assert event["timeframe"] == "bar_5m"
+        response = await get_historical(request, **{**kwargs, "schedule_backfill": False})
+        assert response["count"] == 1
+    finally:
+        release.set()
+        await task
+
+
+@pytest.mark.asyncio
 async def test_get_availability_maps_redis_cache_status_to_public_contract() -> None:
     class _HistoryCacheManager:
         async def status(self) -> list[dict[str, object]]:
@@ -1257,7 +1311,7 @@ def test_market_healthz_serializes_nested_datetimes() -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_historical_supplements_stale_cached_items_from_ib(monkeypatch) -> None:
+async def test_get_historical_returns_stale_cache_and_schedules_background_backfill(monkeypatch) -> None:
     now = datetime.now(timezone.utc).replace(microsecond=0)
     cached_items = [
         {
@@ -1339,9 +1393,9 @@ async def test_get_historical_supplements_stale_cached_items_from_ib(monkeypatch
         default_timeframe="bar_1m",
     )
 
-    assert payload["count"] == len(cached_items) + len(ib_items)
-    assert payload["items"][-1]["timestamp"] == ib_items[-1]["timestamp"]
-    fetch_ib_bars.assert_awaited_once()
+    assert payload["count"] == len(cached_items)
+    assert payload["items"][-1]["timestamp"] == cached_items[-1]["timestamp"]
+    fetch_ib_bars.assert_not_awaited()
     provider.cache_bars.assert_not_awaited()
     schedule_backfill.assert_awaited_once()
 
@@ -1470,16 +1524,11 @@ async def test_get_historical_cache_source_schedules_backfill_without_ib_refresh
     )
     schedule_backfill = AsyncMock()
     fetch_ib_bars = AsyncMock(return_value=market_routes._IBHistoricalFetchResult(items=[]))
-    supplement_latest = AsyncMock(return_value=[])
 
     monkeypatch.setattr("src.market_data.routes.market._fetch_ib_bars", fetch_ib_bars)
     monkeypatch.setattr(
         "src.market_data.routes.market._schedule_historical_backfill_tasks",
         schedule_backfill,
-    )
-    monkeypatch.setattr(
-        "src.market_data.routes.market._supplement_latest_historical_bars",
-        supplement_latest,
     )
 
     payload = await get_historical(
@@ -1505,8 +1554,7 @@ async def test_get_historical_cache_source_schedules_backfill_without_ib_refresh
         }
     ]
     fetch_ib_bars.assert_not_awaited()
-    supplement_latest.assert_not_awaited()
-    schedule_backfill.assert_not_awaited()
+    schedule_backfill.assert_awaited_once()
     provider.cache_bars.assert_not_awaited()
 
 
@@ -1541,7 +1589,7 @@ async def test_get_historical_schedules_backfill_when_latest_window_missing_from
             )
 
     provider = SimpleNamespace(cache_bars=AsyncMock())
-    history_cache_manager = SimpleNamespace(store_bars=AsyncMock())
+    history_cache_manager = SimpleNamespace(read_bars=AsyncMock(return_value=[]), store_bars=AsyncMock())
     request = SimpleNamespace(
         app=SimpleNamespace(
             state=SimpleNamespace(
@@ -1587,17 +1635,10 @@ async def test_get_historical_schedules_backfill_when_latest_window_missing_from
         default_timeframe="bar_1m",
     )
 
-    assert payload["count"] == len(ib_items)
-    assert payload["items"][0]["symbol"] == "AAPL"
-    assert payload["items"][0]["close"] == 200.5
-    assert payload["items"][0]["timeframe"] == "bar_5m"
+    assert payload["count"] == 0
     provider.cache_bars.assert_not_awaited()
-    history_cache_manager.store_bars.assert_awaited_once()
-    cache_call = history_cache_manager.store_bars.await_args.kwargs
-    assert cache_call["symbol"] == "AAPL"
-    assert cache_call["timeframe"] == "bar_5m"
-    assert cache_call["bars"][0]["timestamp"] == now - timedelta(minutes=10)
-    schedule_backfill.assert_not_awaited()
+    history_cache_manager.store_bars.assert_not_awaited()
+    schedule_backfill.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -1679,7 +1720,7 @@ async def test_get_historical_schedules_backfill_for_non_latest_cache_miss(monke
 
 
 @pytest.mark.asyncio
-async def test_get_historical_schedules_backfill_when_ib_timeout_occurs(monkeypatch) -> None:
+async def test_get_historical_does_not_wait_for_broker_timeout(monkeypatch) -> None:
     now = datetime.now(timezone.utc).replace(microsecond=0)
 
     class _QueryService:
@@ -1728,7 +1769,7 @@ async def test_get_historical_schedules_backfill_when_ib_timeout_occurs(monkeypa
     )
 
     assert payload["count"] == 0
-    fetch_ib_bars.assert_awaited_once()
+    fetch_ib_bars.assert_not_awaited()
     schedule_backfill.assert_awaited_once()
     provider.cache_bars.assert_not_awaited()
 

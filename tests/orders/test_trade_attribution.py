@@ -986,6 +986,38 @@ def test_declared_open_snapshot_cannot_consume_stale_opposite_lot() -> None:
     assert "16" not in result
 
 
+@pytest.mark.parametrize("filled, expected", [(0.5, PositionEffect.REDUCE), (1.0, PositionEffect.CLOSE), (2.0, PositionEffect.REVERSE)])
+def test_cross_strategy_entry_uses_recorded_account_position(filled, expected) -> None:
+    from src.orders.routes.orders import _record_payload
+
+    service = _service()
+    entry = OrderRecord(
+        adapter_id="ibkr_paper", id=229, symbol="MNQ", side=OrderSide.BUY,
+        quantity=1.0, filled_quantity=1.0, status=OrderStatus.FILLED,
+        executed_at=_dt(10, 15), strategy="spec-deployment:6",
+        raw_payload={"position_effect": "OPEN"},
+    )
+    order = OrderRecord(
+        adapter_id="ibkr_paper", id=230, symbol="MNQ", side=OrderSide.SELL,
+        quantity=filled, filled_quantity=filled, status=OrderStatus.FILLED,
+        executed_at=_dt(11, 10), strategy="spec-deployment:8",
+        position_effect=PositionEffect.OPEN,
+        raw_payload={"position_effect": "OPEN", "current_position": 1.0},
+    )
+    result = build_close_order_attributions([
+        service._to_filled_order_snapshot(entry), service._to_filled_order_snapshot(order),
+    ])
+    assert result["230"].entry_links[0].order_id == "229"
+    assert _record_payload(order)["position_effect"] == expected.value
+    assert order.raw_payload["position_effect"] == "OPEN"
+    assert service._infer_attributed_position_effect(order, result["230"]) is expected
+    updates, _ = service._build_fill_metric_updates(
+        order, {"realized_pnl": -89.72}, last_fill_time=None, allow_trade_metrics=True,
+    )
+    assert updates["realized_pnl"] == -89.72
+    assert updates["pnl"] == -89.72
+
+
 @pytest.mark.asyncio
 async def test_backfill_uses_full_ledger_for_missing_owner_candidates() -> None:
     repository = _BackfillRepository()

@@ -4646,13 +4646,11 @@ class MarketDataServiceClient:
         headers: Mapping[str, str] | None = None,
     ) -> httpx.Response:
         client = await self._ensure_client()
-        # Historical 5m requests (especially US equities with ETH enabled)
-        # legitimately take longer than the short control-plane timeout used
-        # by realtime endpoints. Give this read-only path a bounded, larger
-        # deadline so one slow contract does not surface as a spurious 500.
+        # History is a cache-only read; backfill runs asynchronously in the
+        # market data service, regardless of the legacy source parameter.
         request_timeout: float | httpx.Timeout = self._timeout
         if target_path.rstrip("/").endswith("market/historical"):
-            request_timeout = 90.0
+            request_timeout = 15.0
         try:
             return await client.request(
                 method,
