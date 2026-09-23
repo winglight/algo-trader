@@ -426,6 +426,7 @@ def create_app(
         publisher = resources.redis_pubsub
         if publisher is None and active_redis_manager is not None:
             publisher = PubSubChannel(active_redis_manager)
+        resources.redis_pubsub = publisher
         ib_factory = resources.ib_client_factory or (
             lambda: _build_broker_runner_client_factory(env_map, active_redis_manager)
         )

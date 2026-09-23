@@ -154,6 +154,11 @@ class StrategyRunner:
         )
 
     # ------------------------------------------------------------------
+    def is_strategy_running(self, strategy_id: str) -> bool:
+        """Whether a runtime consumes events, including its startup callbacks."""
+        task = self._tasks.get(strategy_id)
+        return strategy_id in self._starting or (task is not None and not task.done())
+
     async def start_strategy(self, strategy_id: str, *, ignore_schedule: bool = False) -> None:
         if strategy_id in self._tasks:
             return

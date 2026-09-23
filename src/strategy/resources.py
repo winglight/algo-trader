@@ -4401,6 +4401,7 @@ class StrategyServiceResources:
     _dom_refresh_attempts: dict[str, float] = field(
         default_factory=dict, init=False, repr=False
     )
+    _market_data_runner: StrategyRunner | None = field(default=None, init=False, repr=False)
     _market_data_handlers_attached: bool = field(
         default=False, init=False, repr=False
     )
@@ -7725,6 +7726,7 @@ class StrategyServiceResources:
         return all(results) if results else True
 
     def attach_market_data_handlers(self, runner: StrategyRunner) -> None:
+        self._market_data_runner = runner
         coordinator = self.subscription_coordinator
         if coordinator is None or self._market_data_handlers_attached:
             return
@@ -7854,13 +7856,19 @@ class StrategyServiceResources:
         runner.add_lifecycle_listener(on_started=_on_started, on_stopped=_on_stopped)
         self._runtime_snapshot_handlers_attached = True
 
+    def _has_running_market_data_consumer(self, strategy: BaseStrategy) -> bool:
+        runner = self._market_data_runner
+        if runner is not None:
+            return runner.is_strategy_running(strategy.name)
+        return bool(getattr(strategy, "active", False))
+
     async def seed_market_data_subscriptions(self) -> bool:
         coordinator = self.subscription_coordinator
         if coordinator is None:
             return True
         desired: dict[str, Any] = {}
         for strategy in self.manager.iter_strategies():
-            if not strategy.enabled:
+            if not strategy.enabled or not self._has_running_market_data_consumer(strategy):
                 continue
             demands = self.derive_subscription_targets(strategy)
             if not demands:
@@ -7902,7 +7910,7 @@ class StrategyServiceResources:
         targets: list[MarketDataHistoryCacheTarget] = []
         seen: set[tuple[str, str, str]] = set()
         for strategy in self.manager.iter_strategies():
-            if not strategy.enabled:
+            if not strategy.enabled or not self._has_running_market_data_consumer(strategy):
                 continue
             spec = getattr(strategy, "_spec_document", None)
             data_subscription_spec = getattr(spec, "data_subscription_spec", None)

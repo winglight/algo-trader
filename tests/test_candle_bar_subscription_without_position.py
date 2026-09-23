@@ -72,6 +72,7 @@ class _DummyStrategy:
     def __init__(self, name: str) -> None:
         self.name = name
         self.enabled = True
+        self.active = True
 
 
 @pytest.mark.asyncio
@@ -131,3 +132,18 @@ async def test_seed_subscriptions_includes_bar_demand_without_position():
     assert isinstance(coordinator.sync_desired, dict)
     assert "s1" in coordinator.sync_desired
     assert coordinator.sync_desired["s1"] == demand
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("active", [False, True])
+async def test_registered_strategy_without_running_consumer_does_not_subscribe(active):
+    from types import SimpleNamespace
+    resources = StrategyServiceResources()
+    coordinator = _StubCoordinator()
+    resources.subscription_coordinator = coordinator
+    strategy = _DummyStrategy("Brr")
+    strategy.active = active
+    resources.manager.iter_strategies = lambda: [strategy]
+    resources._market_data_runner = SimpleNamespace(is_strategy_running=lambda name: False)
+    assert await resources.seed_market_data_subscriptions()
+    assert coordinator.sync_desired == {}

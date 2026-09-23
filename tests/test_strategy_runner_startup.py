@@ -43,3 +43,4 @@ async def test_start_validator_blocks_strategy_before_runtime_state_changes() ->
     assert validated == [strategy.name]
     assert strategy.active is False
     assert strategy.name not in runner._tasks
+    assert not runner.is_strategy_running(strategy.name)

@@ -513,7 +513,12 @@ class DomRuntimeTelemetryService:
         """Record a backend-detected data ingestion issue for live push snapshots."""
 
         key = self._normalise_strategy_id(strategy_id)
-        session = self._require_session(key)
+        session = self._sessions.get(key)
+        # Subscription validation can fail before a runtime session starts.
+        # Coordinator health retains that failure; telemetry must not add a
+        # secondary exception while recording it.
+        if session is None:
+            return
         ts = self._normalise_timestamp(timestamp)
         normalised_label = self._normalise_data_label(data_label)
         if normalised_label is not None:
