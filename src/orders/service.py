@@ -59,7 +59,7 @@ from ati_shared_sdk.common.trade_attribution import (
 )
 from .config import OrdersServiceSettings
 from .display_semantics import (
-    resolve_declared_position_effect,
+    resolve_executed_position_effect,
     resolve_exit_reason_semantic,
 )
 from .models import (
@@ -1354,8 +1354,8 @@ class OrderExecutionService:
     def _declared_position_effect_from_order_payload(
         self, order: OrderRecord
     ) -> PositionEffect | None:
-        """Return the immutable position intent carried by the submission payload."""
-        return resolve_declared_position_effect(order)
+        """Resolve intent with filled account-position evidence when available."""
+        return resolve_executed_position_effect(order)
 
     def _infer_position_effect_from_order_payload(
         self,
@@ -3554,7 +3554,6 @@ class OrderExecutionService:
         # event consumer can distinguish executions that predate the sync
         # (replay) from executions created while/after the sync (live).
         self._last_broker_sync_started_at = datetime.now(timezone.utc)
-        client = await self._ensure_ib_client()
         updates: list[TradeUpdate] = []
 
         # Manual sync with include_stale=True is expected to backfill historical
@@ -3563,6 +3562,20 @@ class OrderExecutionService:
         missing_metrics = await self._repository.list_orders_missing_trade_metrics(
             lookback_hours=metrics_lookback_hours
         )
+        # Broker execution history is bounded. A manual sync must also replay
+        # reports already persisted locally, including older cross-strategy closes.
+        locally_refreshed: dict[int, OrderRecord] = {}
+        if include_stale:
+            for record in missing_metrics:
+                if record.id is None or record.realized_pnl is not None:
+                    continue
+                if not self._allow_order_pnl_metric_updates(record):
+                    continue
+                await self._refresh_order_metrics(record.id)
+                refreshed = await self._repository.get_by_id(record.id)
+                if refreshed is not None and refreshed.realized_pnl is not None:
+                    locally_refreshed[record.id] = refreshed
+        client = await self._ensure_ib_client()
         buffer = lookback if lookback is not None else timedelta(minutes=5)
         if buffer <= timedelta(0):
             buffer = timedelta(minutes=5)
@@ -3702,7 +3715,7 @@ class OrderExecutionService:
                 f"broker_sync_execution_poll_failed: {failure_text}"
             )
 
-        processed: dict[int, OrderRecord] = {}
+        processed: dict[int, OrderRecord] = dict(locally_refreshed)
         unmatched_replay_updates = 0
         for update in updates:
             # Broker polls replay snapshots and historical executions.  A

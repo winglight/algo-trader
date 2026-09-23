@@ -19,6 +19,21 @@ class _Repo:
         self.lookback_calls.append(float(lookback_hours))
         return list(self._records)
 
+    async def get_by_id(self, order_id):
+        return next((record for record in self._records if record.id == order_id), None)
+
+    async def aggregate_fill_metrics(self, order_id):
+        return None
+
+    async def list_filled_orders_for_attribution(self, **kwargs):
+        return []
+
+    async def update_fields(self, order_id, fields):
+        record = await self.get_by_id(order_id)
+        for key, value in fields.items():
+            setattr(record, key, value)
+        return record
+
 
 class _Client:
     def __init__(self, execution_updates: list[TradeUpdate] | None = None) -> None:
@@ -36,6 +51,28 @@ class _Client:
     async def request_executions(self, since: datetime | None = None):
         self.execution_since.append(since)
         return list(self._execution_updates)
+
+
+@pytest.mark.asyncio
+async def test_manual_sync_recovers_persisted_pnl_without_broker_replay(monkeypatch):
+    record = _build_record(datetime.now(timezone.utc) - timedelta(days=2))
+    record.raw_payload = {"position_effect": "OPEN", "current_position": -1.0}
+
+    class Repo(_Repo):
+        async def aggregate_fill_metrics(self, order_id):
+            return {"realized_pnl": -89.72}
+
+    repository = Repo([record])
+    service = OrderExecutionService(repository=repository, settings=OrdersServiceSettings())
+
+    async def client():
+        return _Client()
+
+    monkeypatch.setattr(service, "_ensure_ib_client", client)
+    result = await service.sync_with_broker(include_stale=True)
+    assert [item.id for item in result] == [record.id]
+    assert record.realized_pnl == -89.72
+    assert record.pnl == -89.72
 
 
 class _FailingClient:

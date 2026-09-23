@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any, Mapping
+from math import isfinite
 
 from ati_shared_sdk.common.orders import OrderSide
 
@@ -67,8 +68,38 @@ def resolve_declared_position_effect(record: OrderRecord) -> PositionEffect | No
     return None
 
 
+def resolve_executed_position_effect(record: OrderRecord) -> PositionEffect | None:
+    """Keep submission intent unless a filled order has explicit net-position evidence."""
+    declared = resolve_declared_position_effect(record)
+    if declared is not PositionEffect.OPEN:
+        return declared
+    quantity = _to_float(record.filled_quantity)
+    if quantity is None or not isfinite(quantity) or quantity <= 0:
+        return declared
+    raw = record.raw_payload
+    if not isinstance(raw, Mapping):
+        return declared
+    position = None
+    for container in (raw, _metadata(record)):
+        for key in ("current_position", "currentPosition", "position", "net_position", "netPosition"):
+            value = _to_float(container.get(key))
+            if value is not None and isfinite(value):
+                position = value
+                break
+        if position is not None:
+            break
+    side = str(getattr(record.side, "value", record.side) or record.action or "").upper()
+    if position is None or not ((side == "SELL" and position > 0) or (side == "BUY" and position < 0)):
+        return declared
+    if quantity > abs(position) + 1e-9:
+        return PositionEffect.REVERSE
+    if quantity < abs(position) - 1e-9:
+        return PositionEffect.REDUCE
+    return PositionEffect.CLOSE
+
+
 def _is_exit_order(record: OrderRecord, metadata: Mapping[str, Any]) -> bool:
-    declared_effect = resolve_declared_position_effect(record)
+    declared_effect = resolve_executed_position_effect(record)
     if declared_effect is PositionEffect.OPEN:
         return False
     if declared_effect in {

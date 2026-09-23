@@ -110,7 +110,7 @@ class _MarketService:
 
 
 @pytest.mark.asyncio
-async def test_get_kline_merges_live_bar_cache_with_disk_history() -> None:
+async def test_get_kline_uses_only_unified_history_cache(monkeypatch) -> None:
     request = SimpleNamespace(
         app=SimpleNamespace(
             state=SimpleNamespace(
@@ -119,6 +119,7 @@ async def test_get_kline_merges_live_bar_cache_with_disk_history() -> None:
             )
         )
     )
+    monkeypatch.setattr(market_routes, "_schedule_historical_backfill_tasks", AsyncMock())
     end = datetime(2026, 3, 9, 6, 28, tzinfo=timezone.utc)
 
     payload = await get_kline(
@@ -134,13 +135,13 @@ async def test_get_kline_merges_live_bar_cache_with_disk_history() -> None:
     )
 
     timestamps = [item["timestamp"] for item in payload["items"]]
-    assert timestamps[-1] == "2026-03-09T06:28:00+00:00"
-    assert len(timestamps) == 6
+    assert timestamps[-1] == "2026-03-09T06:25:00+00:00"
+    assert len(timestamps) == 3
     assert payload["end"] == end.isoformat()
 
 
 @pytest.mark.asyncio
-async def test_get_kline_default_index_future_bypasses_cached_root_bars(monkeypatch) -> None:
+async def test_get_kline_index_future_uses_cache_without_broker_io(monkeypatch) -> None:
     request = SimpleNamespace(
         app=SimpleNamespace(
             state=SimpleNamespace(
@@ -161,6 +162,7 @@ async def test_get_kline_default_index_future_bypasses_cached_root_bars(monkeypa
             "volume": 20.0,
         }
     ]
+    monkeypatch.setattr(market_routes, "_schedule_historical_backfill_tasks", AsyncMock())
     fetch_ib_bars = AsyncMock(
         return_value=market_routes._IBHistoricalFetchResult(items=ib_items)
     )
@@ -175,7 +177,7 @@ async def test_get_kline_default_index_future_bypasses_cached_root_bars(monkeypa
             start: datetime | None = None,
             end: datetime | None = None,
         ) -> list[dict[str, object]]:
-            raise AssertionError("default index future root must bypass cached root bars")
+            return ib_items
 
     payload = await get_kline(
         request,
@@ -191,4 +193,4 @@ async def test_get_kline_default_index_future_bypasses_cached_root_bars(monkeypa
 
     assert payload["count"] == 1
     assert payload["items"][0]["close"] == 30525.0
-    fetch_ib_bars.assert_awaited_once()
+    fetch_ib_bars.assert_not_awaited()
