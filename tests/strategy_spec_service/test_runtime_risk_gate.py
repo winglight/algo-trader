@@ -498,14 +498,6 @@ def test_local_strategy_v3_activation_rejects_empty_exit_lifecycle() -> None:
             "strategyV3Projection": {
                 "riskOverlay": {"schemaVersion": "strategy-risk-overlay.v3", "rules": []},
                 "exitLifecycle": {"schemaVersion": "strategy-exit-lifecycle.v3", "rules": []},
-                "executionPreference": {
-                    "schemaVersion": "strategy-execution-preference.v3",
-                    "preferences": [],
-                },
-                "validationRequirements": {
-                    "schemaVersion": "strategy-validation-requirements.v3",
-                    "requirements": [],
-                },
             },
         }
     )
@@ -566,14 +558,6 @@ async def test_runtime_rule_payload_compiles_strategy_v3_projection_for_local_ru
                             "triggerParams": {"rr": 2},
                         },
                     ],
-                },
-                "executionPreference": {
-                    "schemaVersion": "strategy-execution-preference.v3",
-                    "preferences": [],
-                },
-                "validationRequirements": {
-                    "schemaVersion": "strategy-validation-requirements.v3",
-                    "requirements": [],
                 },
             },
         }
