@@ -43,6 +43,7 @@ class BrokerRunnerSettings:
     account_hmac_key_base64: str | None = None
     controlled_profiles_enabled: bool = False
     profile_state_root: str = "data/broker-profile-state"
+    inactive_profile_fund_collection_enabled: bool = False
     inactive_profile_poll_seconds: float = 60.0
     enabled_adapter_ids: tuple[str, ...] = ()
     default_adapter_id: str | None = None
@@ -139,6 +140,10 @@ class BrokerRunnerSettings:
             profile_state_root=(
                 str(source.get("BROKER_RUNNER_PROFILE_STATE_ROOT") or "data/broker-profile-state").strip()
                 or "data/broker-profile-state"
+            ),
+            inactive_profile_fund_collection_enabled=_bool(
+                source.get("BROKER_RUNNER_INACTIVE_PROFILE_FUND_COLLECTION_ENABLED"),
+                False,
             ),
             inactive_profile_poll_seconds=_float(
                 source.get("BROKER_RUNNER_INACTIVE_PROFILE_POLL_SECONDS"), 60.0

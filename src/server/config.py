@@ -40,6 +40,8 @@ _CLOUD_ONLY_MANAGED_SERVICE_NAMES = {
 }
 
 
+_RETIRED_MANAGED_SERVICE_NAMES = {"simulation", "simulation-service", "sim", "sim-service"}
+
 def _normalize_managed_service_name(name: str | None) -> str:
     return str(name or "").strip().lower().replace("_", "-")
 
@@ -50,6 +52,7 @@ def _is_local_managed_service_name(name: str | None) -> bool:
         bool(normalized)
         and not normalized.startswith("cloud-")
         and normalized not in _CLOUD_ONLY_MANAGED_SERVICE_NAMES
+        and normalized not in _RETIRED_MANAGED_SERVICE_NAMES
     )
 
 
@@ -131,8 +134,6 @@ class AppSettings:
     market_data_poll_recovery: float = 0.5
     risk_service_url: str | None = None
     risk_request_timeout: float = 5.0
-    simulation_service_url: str | None = None
-    simulation_request_timeout: float = 5.0
     strategy_service_url: str | None = None
     strategy_request_timeout: float = 5.0
     strategy_long_request_timeout: float = 30.0
@@ -251,15 +252,6 @@ class AppSettings:
         channel_mappings.setdefault("risk.metric", "risk.metric")
         channel_mappings.setdefault("risk.status", "risk.status")
         channel_mappings.setdefault("risk.exit.summary", "risk.exit.summary")
-
-        if self.simulation_service_url:
-            base_url = self.simulation_service_url.rstrip("/")
-            if base_url:
-                openapi_url = f"{base_url}/openapi.json"
-                if not any(doc.name == "simulation" for doc in docs):
-                    docs.append(
-                        ServiceDocConfig(name="simulation", openapi_url=openapi_url)
-                    )
 
         if self.strategy_service_url:
             base_url = self.strategy_service_url.rstrip("/")
@@ -867,18 +859,6 @@ def load_app_settings(
         env.get("RISK_SERVICE_TIMEOUT"),
         defaults.risk_request_timeout,
     )
-    simulation_fallback = (
-        env.get("SIM_SERVICE_URL")
-        or env.get("SIMULATION_SERVICE_URL")
-        or None
-    )
-    simulation_service_url = _service_url_from_discovery(
-        "simulation", discovered_services, simulation_fallback
-    )
-    simulation_request_timeout = _coerce_float(
-        env.get("SIM_SERVICE_TIMEOUT") or env.get("SIMULATION_SERVICE_TIMEOUT"),
-        defaults.simulation_request_timeout,
-    )
     strategy_fallback = env.get("STRATEGY_SERVICE_URL") or None
     strategy_service_url = _service_url_from_discovery(
         "strategy", discovered_services, strategy_fallback
@@ -1024,8 +1004,6 @@ def load_app_settings(
         market_data_poll_recovery=market_data_poll_recovery,
         risk_service_url=risk_service_url,
         risk_request_timeout=risk_request_timeout,
-        simulation_service_url=simulation_service_url,
-        simulation_request_timeout=simulation_request_timeout,
         strategy_service_url=strategy_service_url,
         strategy_request_timeout=strategy_request_timeout,
         strategy_long_request_timeout=strategy_long_request_timeout,

@@ -61,3 +61,25 @@ def test_live_adapter_matches_shared_evaluator_and_restores_after_partial_fill(s
                                   position_opened_at=start)
     assert exit_result["action"]["type"] == "EXIT_POSITION"
     assert exit_result["action"]["quantity"] == 50
+
+
+def test_atr_target_uses_persisted_initial_volatility_after_restart_and_reduction():
+    from ati_shared_sdk.common.strategy_v3_runtime import compile_strategy_v3_exit
+    spec = compile_strategy_v3_exit({'schemaVersion': 'strategy-exit-lifecycle.v3', 'rules': [
+        {'ruleId': 'initial', 'layer': 'risk', 'semantic': 'hard_stop.fixed_points', 'triggerParams': {'mode': 'fixed_points', 'value': 2}},
+        {'ruleId': 'target', 'layer': 'profit', 'semantic': 'take_profit.atr_multiple', 'triggerParams': {'mode': 'atr_multiple', 'value': 3}},
+    ]}, timeframe='5m')
+    record = build_spec_runtime_record({'workflowId': 'atr-target', 'specHash': 'frozen', 'exitEngineSpec': spec.model_dump(by_alias=True)})
+    store = SpecEEStateStore()
+    args = dict(record=record, symbol='SPY', quantity=100, avg_cost=100, side='long', market_timeframe='5m', is_bar_close=True)
+    evaluate_exit_v2(**args, market_price=100, atr=2, state_store=store)
+    context = store.get_or_create(record=record, symbol='SPY', quantity=100, avg_cost=100, side='long')
+    restored = SpecEEStateStore()
+    assert restored.restore(record=record, symbol='SPY', quantity=100, avg_cost=100, side='long', snapshot=context.model_dump(by_alias=True))
+    args['quantity'] = 50
+    before = evaluate_exit_v2(**args, market_price=105.9, atr=.1, state_store=restored)
+    assert before['action']['type'] != 'EXIT_POSITION'
+    hit = evaluate_exit_v2(**args, market_price=106, atr=20, state_store=restored)
+    assert hit['action']['type'] == 'EXIT_POSITION'
+    assert hit['action']['targetPrice'] == 106
+    assert hit['action']['quantity'] == 50

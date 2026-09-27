@@ -46,7 +46,6 @@ if TYPE_CHECKING:  # pragma: no cover - used for type hints only
     from .orders import OrderServiceClient
     from .optimizer import OptimizerServiceClient
     from .risk import RiskServiceClient
-    from .simulation import SimulationServiceClient
     from .strategy import StrategyServiceClient
     from .ai_model_ops import ModelOpsServiceClient
     from .ai_model_ops_store import JobEventStore
@@ -96,7 +95,6 @@ class AppResources:
     market_subscription_coordinator: "MarketSubscriptionCoordinator | None" = None
     market_stream_manager: "MarketSubscriptionStreamManager | None" = None
     risk_client: "RiskServiceClient | None" = None
-    simulation_client: "SimulationServiceClient | None" = None
     strategy_client: "StrategyServiceClient | None" = None
     optimizer_client: "OptimizerServiceClient | None" = None
     ai_model_ops_client: "ModelOpsServiceClient | None" = None

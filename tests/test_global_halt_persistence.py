@@ -323,8 +323,11 @@ class _SpyCache:
         self.broker_daily_pnl: float | None = None
         self.daily_equity: dict[str, Any] | None = None
         self.day_date: str | None = None
+        self.loss_streak_last_evaluated_day: str | None = None
 
-    async def bind_scope(self, *, adapter_id: str, account: str) -> str:
+    async def bind_scope(
+        self, *, adapter_id: str, account: str, broker_account_id: str | None = None
+    ) -> str:
         self.scope = (adapter_id, account)
         return f"{adapter_id}:test"
 
@@ -342,6 +345,8 @@ class _SpyCache:
             consecutive_loss_days_threshold=2,
             daily_max_loss=None,
             single_trade_max_loss=None,
+            halt_duration_days=1,
+            weekend_force_close=False,
         )
 
     async def get_drawdown_ratio(self) -> float:
@@ -388,6 +393,12 @@ class _SpyCache:
 
     async def set_loss_streak_days(self, count: int) -> None:
         self.loss_streak_days = count
+
+    async def get_loss_streak_last_evaluated_day(self) -> str | None:
+        return self.loss_streak_last_evaluated_day
+
+    async def set_loss_streak_last_evaluated_day(self, date_key: str) -> None:
+        self.loss_streak_last_evaluated_day = date_key
 
     async def set_halt_until(self, until: str | None) -> None:
         self.halt_until = until
@@ -729,8 +740,30 @@ async def test_account_snapshot_positive_broker_pnl_does_not_move_equity_baselin
     assert spy_cache.initial_equity == 125_880.0
     assert spy_cache.peak_equity == 125_880.0
     assert spy_cache.equity_change == pytest.approx(102_075.97 - 125_880.0)
+    assert spy_cache.broker_daily_pnl is None
     assert spy_cache.evaluate_calls == 1
     assert spy_cache.scope == ("ibkr_paper", "paper-account-a")
+
+
+@pytest.mark.asyncio
+async def test_loss_streak_day_is_counted_once_when_both_boundary_paths_run() -> None:
+    runtime = GlobalRiskRuntime(
+        settings=RiskServiceSettings(),
+        redis_manager=SimpleNamespace(),
+        pubsub=SimpleNamespace(),
+        orders_client=None,
+    )
+    spy_cache = _SpyCache()
+    spy_cache.day_date = "2026-09-23"
+    spy_cache.equity_change = -25.0
+    runtime._cache = spy_cache  # type: ignore[assignment]
+
+    await runtime._evaluate_loss_streak_days("2026-09-23")
+    await runtime._evaluate_loss_streak_days("2026-09-23")
+
+    assert spy_cache.loss_streak_days == 1
+    assert spy_cache.loss_streak_last_evaluated_day == "2026-09-23"
+    assert spy_cache.halt_until is None
 
 
 @pytest.mark.asyncio

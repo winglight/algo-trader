@@ -63,7 +63,6 @@ from .config import (
 )
 from .resources import RiskServiceResources
 from .routes import include_routes
-from .sim_client import SimulationClient
 from .service import RiskService
 from .spec_runtime import SpecEEStateStore, SpecRiskRuntimeRegistry, build_spec_runtime_record
 from .state import RiskStateStore
@@ -382,7 +381,6 @@ def create_app(
     )
 
     orders_client = resources.orders_client
-    simulation_client = resources.simulation_client
     market_data_helper = resources.market_data_helper
     rule_throttles = _build_market_data_throttles(settings)
 
@@ -397,7 +395,6 @@ def create_app(
         repository=resources.repository,
         state_store=resources.state_store,
         orders_client=orders_client,
-        simulation_client=resources.simulation_client,
         redis_manager=resources.redis_manager,
         audit_reporter=audit_reporter,
     )
@@ -421,7 +418,7 @@ def create_app(
         registrar: ServiceRegistrar | None = None
         monitor: RiskDataMonitor | None = resources.monitor
         pubsub_channel: PubSubChannel | None = resources.publisher
-        nonlocal settings, orders_client, simulation_client, market_data_helper
+        nonlocal settings, orders_client, market_data_helper
         market_data_helper = resources.market_data_helper
         ensured_subscriptions: list[tuple[str, str | None]] = []
         background_tasks: list[asyncio.Task[None]] = []
@@ -551,16 +548,6 @@ def create_app(
                 client.set_base_url_resolver(endpoint.resolve)
             return client
 
-        def _simulation_client_factory(resolver: ServiceConfigResolver) -> SimulationClient:
-            endpoint = resolver.endpoint
-            return SimulationClient(
-                "",
-                timeout=settings.sim_rest_timeout,
-                base_url_resolver=endpoint.resolve if endpoint else None,
-                max_retries=1,
-                retry_backoff=0.2,
-            )
-
         def _market_data_helper_factory(
             resolver: ServiceConfigResolver,
         ) -> MarketDataSubscriptionBootstrapper:
@@ -584,19 +571,13 @@ def create_app(
             clients: Mapping[str, object],
             resolvers: Mapping[str, ServiceConfigResolver],
         ) -> None:
-            nonlocal orders_client, simulation_client, market_data_helper, account_client
+            nonlocal orders_client, market_data_helper, account_client
             orders_candidate = clients.get("orders_client")
             if isinstance(orders_candidate, AsyncOrdersClient):
                 orders_client = orders_candidate
                 resources.orders_client = orders_candidate
                 risk_service.set_orders_client(orders_candidate)
                 app.state.orders_client = orders_candidate
-            simulation_candidate = clients.get("simulation_client")
-            if isinstance(simulation_candidate, SimulationClient):
-                simulation_client = simulation_candidate
-                resources.simulation_client = simulation_candidate
-                risk_service.set_simulation_client(simulation_candidate)
-                app.state.simulation_client = simulation_candidate
             market_candidate = clients.get("market_data_helper")
             if isinstance(market_candidate, MarketDataSubscriptionBootstrapper):
                 market_data_helper = market_candidate
@@ -649,12 +630,6 @@ def create_app(
                     channels=orders_channels,
                 ),
                 DiscoveredServiceClientSpec(
-                    service_name=settings.sim_service_name,
-                    state_attr="simulation_client",
-                    factory=_simulation_client_factory,
-                    metadata_keys=("simulation_base_url", "rest_base_url", "api_url", "url"),
-                ),
-                DiscoveredServiceClientSpec(
                     service_name=settings.market_data_service_name,
                     state_attr="market_data_helper",
                     factory=_market_data_helper_factory,
@@ -691,13 +666,6 @@ def create_app(
                 explicit_channels=orders_channels,
             )
         )
-        simulation_config_resolver = (
-            client_bootstrap.resolvers.get("simulation_client")
-            or ServiceConfigResolver(
-                settings.sim_service_name,
-                metadata_keys=("simulation_base_url", "rest_base_url", "api_url", "url"),
-            )
-        )
         market_data_config_resolver = (
             client_bootstrap.resolvers.get("market_data_helper")
             or ServiceConfigResolver(
@@ -718,12 +686,10 @@ def create_app(
             )
         )
         resources.orders_config_resolver = orders_config_resolver
-        resources.simulation_config_resolver = simulation_config_resolver
         resources.market_data_config_resolver = market_data_config_resolver
         resources.account_config_resolver = account_config_resolver
 
         orders_config = await orders_config_resolver.resolve(force=True)
-        simulation_config = await simulation_config_resolver.resolve(force=True)
         market_data_config = await market_data_config_resolver.resolve(force=True)
         account_config = await account_config_resolver.resolve()
 
@@ -738,7 +704,6 @@ def create_app(
         orders_fill_channel = orders_config.redis.channels.get("fills")
         if orders_fill_channel is None:
             orders_fill_channel = settings.orders_fill_channel
-        sim_base_url = simulation_config.base_url
 
         market_data_base_url = market_data_config.base_url
         LOGGER.info(
@@ -788,7 +753,6 @@ def create_app(
             orders_channel_prefix=orders_channel_prefix,
             orders_status_channel=orders_status_channel,
             orders_fill_channel=orders_fill_channel,
-            sim_rest_base_url=sim_base_url,
             market_data_rest_base_url=market_data_base_url,
             market_data_channel_prefix=market_data_channel_prefix,
             market_data_dom_channel=market_data_dom_channel,
@@ -810,9 +774,6 @@ def create_app(
         if orders_client is not None and orders_endpoint is not None:
             orders_client.set_base_url_resolver(orders_endpoint.resolve)
 
-        simulation_endpoint = simulation_config_resolver.endpoint
-        if simulation_client is not None and simulation_endpoint is not None:
-            simulation_client.set_base_url_resolver(simulation_endpoint.resolve)
 
         market_data_endpoint = market_data_config_resolver.endpoint
         if market_data_helper is not None and market_data_endpoint is not None:
@@ -861,7 +822,6 @@ def create_app(
 
         risk_service.set_spec_runtime_loader(_load_spec_runtime_for_symbol)
         risk_service.set_account_client(account_client)
-        risk_service.set_simulation_client(simulation_client)
         risk_service.set_audit_reporter(audit_reporter)
         app.state.risk_service = risk_service
         app.state.spec_runtime_registry = spec_runtime_registry
@@ -916,11 +876,6 @@ def create_app(
         if orders_endpoint is not None:
             app.state.orders_service_endpoint = orders_endpoint
         app.state.orders_service_config_resolver = orders_config_resolver
-        if simulation_client is not None:
-            app.state.simulation_client = simulation_client
-        if simulation_endpoint is not None:
-            app.state.simulation_service_endpoint = simulation_endpoint
-        app.state.simulation_service_config_resolver = simulation_config_resolver
         if market_data_helper is not None:
             app.state.market_data_bootstrapper = market_data_helper
         if market_data_endpoint is not None:

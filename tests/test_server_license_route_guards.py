@@ -17,7 +17,6 @@ from src.server.routes import llm as llm_routes
 from src.server.routes import market as market_routes
 from src.server.routes import orders as orders_routes
 from src.server.routes import risk as risk_routes
-from src.server.routes import simulation as simulation_routes
 from src.server.routes import strategy as strategy_routes
 from src.server.routes import strategy_spec as strategy_spec_routes
 from src.server.routes import strategy_studio as strategy_studio_routes
@@ -303,24 +302,13 @@ async def test_proxy_routes_require_local_license(
     request = _request_with_license_manager(_manager_without_services(tmp_path))
 
     with pytest.raises(HTTPException) as exc_info:
-        if route is llm_routes._proxy_request:
+        if route in {llm_routes._proxy_request, strategy_spec_routes._proxy_request}:
             await route(request, path, _test_user())
         else:
             await route(request, path)
 
     assert exc_info.value.status_code == 403
     assert exc_info.value.detail["code"] == "cloud_subscription_upgrade_required"
-
-
-def test_simulation_client_requires_local_license(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
-    request = _request_with_license_manager(_manager_without_services(tmp_path))
-
-    with pytest.raises(HTTPException) as exc_info:
-        simulation_routes._get_simulation_client(request)
-
-    assert exc_info.value.status_code == 403
-    assert exc_info.value.detail["code"] == "cloud_subscription_upgrade_required"
-    assert exc_info.value.detail["requiredPlan"] == "pro"
 
 
 @pytest.mark.asyncio

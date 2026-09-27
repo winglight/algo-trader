@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from pydantic import BaseModel, Field
 
 __all__ = ["router", "compat_router"]
 
@@ -28,6 +29,86 @@ LOGGER = logging.getLogger(__name__)
 
 router = APIRouter(tags=["account"])
 compat_router = APIRouter(prefix="/api", tags=["account"], include_in_schema=False)
+
+
+class WatchlistNamePayload(BaseModel):
+    name: str = Field(..., min_length=1, max_length=191)
+
+
+class WatchlistSymbolPayload(BaseModel):
+    symbol: str = Field(..., min_length=1, max_length=64)
+
+
+class WatchlistReorderPayload(BaseModel):
+    group_ids: list[int] = Field(default_factory=list)
+
+
+class WatchlistMovePayload(BaseModel):
+    item_id: int = Field(..., ge=1)
+    target_group_id: int = Field(..., ge=1)
+    target_index: int = Field(0, ge=0)
+
+
+async def _account_watchlist_request(
+    request: Request,
+    method: str,
+    path: str,
+    body: dict[str, object] | None = None,
+) -> dict[str, object]:
+    client, warning = await _get_account_client(request)
+    if client is None:
+        raise HTTPException(status_code=503, detail=warning or "Account service unavailable")
+    try:
+        return await client.request_watchlist(method, path, body=body)
+    except AccountServiceUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except AccountServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get("/account/watchlist")
+async def list_account_watchlist(request: Request, user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, object]:
+    return await _account_watchlist_request(request, "GET", "/account/watchlist")
+
+
+@router.post("/account/watchlist/groups", status_code=201)
+async def create_account_watchlist_group(payload: WatchlistNamePayload, request: Request, user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, object]:
+    return await _account_watchlist_request(request, "POST", "/account/watchlist/groups", payload.model_dump())
+
+
+@router.patch("/account/watchlist/groups/{group_id:int}")
+async def update_account_watchlist_group(group_id: int, payload: WatchlistNamePayload, request: Request, user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, object]:
+    return await _account_watchlist_request(request, "PATCH", f"/account/watchlist/groups/{group_id}", payload.model_dump())
+
+
+@router.delete("/account/watchlist/groups/{group_id:int}")
+async def delete_account_watchlist_group(group_id: int, request: Request, user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, object]:
+    return await _account_watchlist_request(request, "DELETE", f"/account/watchlist/groups/{group_id}")
+
+
+@router.post("/account/watchlist/groups/reorder")
+async def reorder_account_watchlist_groups(payload: WatchlistReorderPayload, request: Request, user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, object]:
+    return await _account_watchlist_request(request, "POST", "/account/watchlist/groups/reorder", payload.model_dump())
+
+
+@router.post("/account/watchlist/groups/{group_id:int}/items", status_code=201)
+async def create_account_watchlist_item(group_id: int, payload: WatchlistSymbolPayload, request: Request, user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, object]:
+    return await _account_watchlist_request(request, "POST", f"/account/watchlist/groups/{group_id}/items", payload.model_dump())
+
+
+@router.patch("/account/watchlist/items/{item_id:int}")
+async def update_account_watchlist_item(item_id: int, payload: WatchlistSymbolPayload, request: Request, user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, object]:
+    return await _account_watchlist_request(request, "PATCH", f"/account/watchlist/items/{item_id}", payload.model_dump())
+
+
+@router.delete("/account/watchlist/items/{item_id:int}")
+async def delete_account_watchlist_item(item_id: int, request: Request, user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, object]:
+    return await _account_watchlist_request(request, "DELETE", f"/account/watchlist/items/{item_id}")
+
+
+@router.post("/account/watchlist/items/move")
+async def move_account_watchlist_item(payload: WatchlistMovePayload, request: Request, user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, object]:
+    return await _account_watchlist_request(request, "POST", "/account/watchlist/items/move", payload.model_dump())
 
 
 def _record_account_service_warning(

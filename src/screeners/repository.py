@@ -1749,8 +1749,16 @@ class ScreenersRepository(BaseRepository):
         )
         selected_date = session_date
         if selected_date is None:
+            latest_lifecycle_clause = (
+                " AND result.status IN ('PENDING_FIELDS', 'PENDING', 'PARTIAL_DATA', 'WATCHING', 'ERROR')"
+                " AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.summaryVisible')), 'true') = 'true'"
+                if candidate_projection
+                else " AND result.status = ?"
+                if lifecycle
+                else ""
+            )
             latest = await self.fetch_one(
-                """
+                f"""
                 SELECT MAX(run.session_date) AS session_date
                 FROM screeners_stage_symbol_results result
                 INNER JOIN screeners_run_stages stage ON stage.id = result.stage_id
@@ -1758,8 +1766,9 @@ class ScreenersRepository(BaseRepository):
                 INNER JOIN screeners_definitions definition ON definition.id = run.definition_id
                 WHERE definition.screener_id = ? AND run.mode = 'SESSION'
                   AND stage.stage_key = 'RESULTS'
-                """,
-                (screener_id,),
+                  {latest_lifecycle_clause}
+                """,  # noqa: S608 - clause is selected from fixed strings above.
+                (screener_id, *((lifecycle,) if lifecycle and not candidate_projection else ())),
             )
             raw_date = latest.get("session_date") if latest else None
             selected_date = (

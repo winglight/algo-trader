@@ -601,7 +601,6 @@ class RiskSpecSummaryResponse(BaseModel):
     global_settings: Mapping[str, Any] = Field(default_factory=dict, alias="globalSettings")
     global_status: Mapping[str, Any] = Field(default_factory=dict, alias="globalStatus")
     halt_diagnostics: Mapping[str, Any] = Field(default_factory=dict, alias="haltDiagnostics")
-    simulation_settings: Mapping[str, Any] = Field(default_factory=dict, alias="simulationSettings")
 
 
 def _infer_scope(rule_id: str | None) -> str:

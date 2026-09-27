@@ -6,7 +6,15 @@ from src.server.application import (
     _wait_for_redis_manager_ready,
 )
 from src.server.config import AppSettings
+from src.server.config import ManagedServiceConfig, _merge_managed_services_with_discovery
 from src.server.discovery import ServiceDiscovery, ServiceInstance
+
+
+@pytest.mark.parametrize("name", ["simulation", "sim", "simulation-service", "sim_service"])
+def test_retired_simulation_cannot_be_restored_as_a_managed_service(name):
+    old_config = ManagedServiceConfig(name=name, health_url="http://retired:8111/healthz")
+    instance = ServiceInstance(name=name, url="http://retired:8111")
+    assert _merge_managed_services_with_discovery((old_config,), {name: instance}) == ()
 
 
 def test_optional_discovery_names_always_include_agents(monkeypatch) -> None:
@@ -15,7 +23,6 @@ def test_optional_discovery_names_always_include_agents(monkeypatch) -> None:
     settings = AppSettings(
         agents_service_url="http://agents-service:8123",
         audit_service_url="http://audit-service:8112",
-        simulation_service_url="http://simulation-service:8111",
     )
 
     optional_names = _resolve_optional_discovery_service_names(settings)

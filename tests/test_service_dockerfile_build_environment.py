@@ -48,7 +48,6 @@ def test_images_with_current_shared_sdk_also_use_current_broker_sdk() -> None:
         "Dockerfile.news-service",
         "Dockerfile.orders",
         "Dockerfile.risk",
-        "Dockerfile.sim",
         "Dockerfile.strategy",
         "Dockerfile.strategy-spec-service",
     )
@@ -107,7 +106,6 @@ def test_shared_sdk_pythonpath_is_available_to_build_time_env_generators() -> No
         "Dockerfile.market_data": "generate_market_data_env.py",
         "Dockerfile.risk": "generate_risk_env.py",
         "Dockerfile.strategy": "generate_strategy_env.py",
-        "Dockerfile.sim": "generate_sim_env.py",
     }
 
     for dockerfile_name, generator_name in generators.items():

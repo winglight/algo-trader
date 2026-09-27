@@ -616,11 +616,11 @@ class ScreenersService:
         current_date = datetime.now(timezone.utc).astimezone(
             ZoneInfo(definition.runtime.timezone)
         ).date()
-        selected_date = session_date or (
-            current_date
-            if is_us_equity_trading_day(current_date)
-            else _adjacent_trading_date(current_date, direction=-1)
-        )
+        # With no explicit date, ask the repository for the most recent
+        # RESULTS group that actually exists.  Defaulting to today's calendar
+        # date made the panel blank before the first completed cycle and hid a
+        # newly-created candidate set until the next session navigation.
+        selected_date = session_date
         page = await self.repository.runtime_candidates(
             screener_id,
             lifecycle=lifecycle,

@@ -715,7 +715,10 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 )
 
         adapter_start_task.add_done_callback(_log_adapter_start_failure)
-        if broker_account_profile_service is not None:
+        if (
+            broker_account_profile_service is not None
+            and settings.inactive_profile_fund_collection_enabled
+        ):
             fund_collector = InactiveProfileFundCollector(
                 broker_account_profile_service,
                 active_profile_id=active_profile_id,

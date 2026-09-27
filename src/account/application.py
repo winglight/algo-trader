@@ -39,6 +39,7 @@ from ati_shared_sdk.redis_client.service_registry import (
     ServiceRegistrationConfig,
     ServiceRegistrationError,
 )
+from ati_shared_sdk.database import DatabaseSettings, create_async_engine, create_session_factory
 from src.server.docs_ui import configure_redoc_docs
 from src.server.middleware import RequestIdMiddleware
 
@@ -51,6 +52,7 @@ from .environment import ensure_account_env_loaded
 from .resources import AccountServiceResources
 from .routes import include_routes
 from .service import AccountDataService
+from src.strategy.watchlist_repository import WatchlistRepository
 
 __all__ = ["create_app"]
 
@@ -59,6 +61,15 @@ LOGGER = logging.getLogger(__name__)
 
 
 _TRUTHY = {"1", "true", "yes", "on"}
+
+
+def _auto_configure_database_factory(
+    resources: AccountServiceResources, env: Mapping[str, str]
+) -> None:
+    if resources.database_factory is not None or not str(env.get("MARIADB_URL") or "").strip():
+        return
+    settings = DatabaseSettings.from_env(env=env)
+    resources.database_factory = lambda: create_async_engine(settings)
 
 
 def _should_auto_configure_broker_runner(env: Mapping[str, str]) -> bool:
@@ -272,6 +283,7 @@ def create_app(
 
     if provided_resources is None:
         _auto_configure_redis_manager(resources, env_map)
+        _auto_configure_database_factory(resources, env_map)
 
     if provided_resources is None and resources.logging_config is None:
         resources.logging_config = build_logging_config(
@@ -408,6 +420,9 @@ def create_app(
         if resources.database_factory is not None:
             database_engine = resources.database_factory()
             app.state.database_engine = database_engine
+            app.state.watchlist_repository = WatchlistRepository(
+                create_session_factory(database_engine)
+            )
 
         app.state.account_service = account_service
 

@@ -3,58 +3,13 @@ from __future__ import annotations
 from dataclasses import asdict
 from datetime import datetime, timezone
 from typing import Any
-import json
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from ati_shared_sdk.database import BaseRepository
 
 from src.risk_service.global_state import GlobalRiskSettings, GlobalRiskCache
 
 router = APIRouter(tags=["risk-global"])
-_SIM_RUNTIME_CONFIG_KEY = "risk.sim.runtime"
-_SIM_RUNTIME_CONFIG_DESCRIPTION = "Risk simulation runtime mode"
-
-
-class RiskSimRuntimeRepository(BaseRepository):
-    async def load(self) -> tuple[dict[str, Any], str | None] | None:
-        row = await self.fetch_one(
-            "SELECT config_value, updated_at FROM config WHERE config_key = ?",
-            (_SIM_RUNTIME_CONFIG_KEY,),
-        )
-        if row is None:
-            return None
-        raw_value = row.get("config_value")
-        if isinstance(raw_value, (bytes, bytearray)):
-            raw_value = raw_value.decode("utf-8")
-        payload: dict[str, Any] = {}
-        if raw_value not in (None, ""):
-            try:
-                parsed = json.loads(str(raw_value))
-                if isinstance(parsed, dict):
-                    payload = parsed
-            except Exception:
-                payload = {}
-        return payload, row.get("updated_at")
-
-    async def save(self, payload: dict[str, Any]) -> str:
-        serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-        result = await self.execute(
-            "UPDATE config SET config_value = ?, description = ? WHERE config_key = ?",
-            (serialized, _SIM_RUNTIME_CONFIG_DESCRIPTION, _SIM_RUNTIME_CONFIG_KEY),
-        )
-        if getattr(result, "rowcount", 0) == 0:
-            await self.execute(
-                "INSERT INTO config (config_key, config_value, description) VALUES (?, ?, ?)",
-                (_SIM_RUNTIME_CONFIG_KEY, serialized, _SIM_RUNTIME_CONFIG_DESCRIPTION),
-            )
-        row = await self.fetch_one(
-            "SELECT updated_at FROM config WHERE config_key = ?",
-            (_SIM_RUNTIME_CONFIG_KEY,),
-        )
-        return str(row.get("updated_at")) if row and row.get("updated_at") is not None else datetime.now(timezone.utc).isoformat()
-
-
 def _default_global_settings() -> GlobalRiskSettings:
     return GlobalRiskSettings(
         max_drawdown_ratio=0.05,
@@ -98,30 +53,6 @@ def _get_risk_service(request: Request) -> Any:
     if service is None:
         raise RuntimeError("Risk service unavailable in application state")
     return service
-
-
-def _get_sim_runtime_repository(request: Request) -> RiskSimRuntimeRepository | None:
-    engine = getattr(request.app.state, "database_engine", None)
-    if engine is None:
-        return None
-    return RiskSimRuntimeRepository(engine.session_factory())
-
-
-def _resolve_sim_flags(execution_mode: str) -> tuple[bool, bool]:
-    normalized = str(execution_mode or "dry-run").strip().lower()
-    if normalized == "disabled":
-        return False, False
-    if normalized == "live":
-        return True, False
-    return False, True
-
-
-def _resolve_execution_mode(enabled: bool, dry_run: bool) -> str:
-    if dry_run:
-        return "dry-run"
-    if enabled:
-        return "live"
-    return "disabled"
 
 
 @router.get("/risk/global-settings", summary="Get global risk settings")
@@ -268,59 +199,3 @@ async def get_global_halt_diagnostics(
             "loss_streak_days": loss_streak_days >= settings.consecutive_loss_days_threshold,
         },
     }
-
-
-@router.get("/risk/sim-settings", summary="Get simulation integration runtime settings")
-async def get_sim_settings(request: Request) -> dict[str, Any]:
-    risk_service = _get_risk_service(request)
-    settings = risk_service.settings
-    repository = _get_sim_runtime_repository(request)
-    updated_at = datetime.now(timezone.utc).isoformat()
-    persisted_mode: str | None = None
-    if repository is not None:
-        persisted = await repository.load()
-        if persisted is not None:
-            payload, persisted_updated_at = persisted
-            persisted_mode = str(payload.get("execution_mode") or "").strip().lower() or None
-            updated_at = str(persisted_updated_at or updated_at)
-    if persisted_mode:
-        enabled, dry_run = _resolve_sim_flags(persisted_mode)
-        object.__setattr__(settings, "sim_service_enabled", enabled)
-        object.__setattr__(settings, "sim_service_dry_run", dry_run)
-    else:
-        enabled = bool(getattr(settings, "sim_service_enabled", False))
-        dry_run = bool(getattr(settings, "sim_service_dry_run", True))
-        persisted_mode = _resolve_execution_mode(enabled, dry_run)
-    return {
-        "enabled": enabled,
-        "dry_run": dry_run,
-        "execution_mode": persisted_mode,
-        "effective_mode": persisted_mode,
-        "simulation_active": bool(enabled or dry_run),
-        "updated_at": updated_at,
-    }
-
-
-@router.post("/risk/sim-settings", summary="Update simulation integration runtime settings")
-async def update_sim_settings(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
-    risk_service = _get_risk_service(request)
-    settings = risk_service.settings
-    current_enabled = bool(getattr(settings, "sim_service_enabled", False))
-    current_dry_run = bool(getattr(settings, "sim_service_dry_run", True))
-    execution_mode = payload.get("execution_mode")
-    if execution_mode is not None:
-        enabled, dry_run = _resolve_sim_flags(str(execution_mode))
-    else:
-        enabled = payload.get("enabled", current_enabled)
-        dry_run = payload.get("dry_run", current_dry_run)
-        enabled = bool(enabled)
-        dry_run = bool(dry_run)
-        execution_mode = _resolve_execution_mode(enabled, dry_run)
-
-    object.__setattr__(settings, "sim_service_enabled", bool(enabled))
-    object.__setattr__(settings, "sim_service_dry_run", bool(dry_run))
-    repository = _get_sim_runtime_repository(request)
-    if repository is not None:
-        await repository.save({"execution_mode": execution_mode})
-
-    return await get_sim_settings(request)

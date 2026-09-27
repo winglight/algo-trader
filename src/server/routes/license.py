@@ -154,7 +154,6 @@ LOCAL_RUNTIME_SERVICE_RECOVERY_ORDER: tuple[tuple[str, str], ...] = (
     ("strategy", "strategy"),
     ("screeners", "screeners"),
     ("audit", "audit"),
-    ("simulation", "simulation"),
     ("strategy_spec", "strategy-spec"),
 )
 
@@ -167,7 +166,6 @@ LOCAL_RUNTIME_SERVICE_HEALTH_URLS: dict[str, str] = {
     "strategy": "http://strategy-service:8104/healthz",
     "screeners": "http://screeners-service:8116/healthz",
     "audit": "http://audit-service:8109/healthz",
-    "simulation": "http://simulation-service:8111/healthz",
     "strategy-spec": "http://strategy-spec-service:8114/healthz",
 }
 

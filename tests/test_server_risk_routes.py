@@ -4,7 +4,17 @@ import pytest
 from fastapi import HTTPException
 
 from src.server.risk import RiskServiceResponseError, RiskServiceUnavailable
-from src.server.routes.risk import _require_active_broker_account, list_exit_templates
+from src.server.routes.risk import _require_broker_account, list_exit_templates
+
+
+@pytest.fixture
+def licensed_risk(monkeypatch: pytest.MonkeyPatch) -> None:
+    # These tests exercise upstream fallback, not the live Redis license state.
+    # Direct route calls do not run the application's environment/bootstrap path.
+    def require_license(request, service_name, **kwargs):
+        assert service_name == "risk"
+
+    monkeypatch.setattr("src.server.routes.risk.require_service_license", require_license)
 
 
 class _UnavailableRiskClient:
@@ -41,7 +51,7 @@ class _BrokerOrchestrator:
 
 
 @pytest.mark.asyncio
-async def test_list_exit_templates_returns_empty_on_risk_unavailable() -> None:
+async def test_list_exit_templates_returns_empty_on_risk_unavailable(licensed_risk) -> None:
     request = SimpleNamespace(
         app=SimpleNamespace(state=SimpleNamespace(risk_client=_UnavailableRiskClient()))
     )
@@ -52,7 +62,7 @@ async def test_list_exit_templates_returns_empty_on_risk_unavailable() -> None:
 
 
 @pytest.mark.asyncio
-async def test_list_exit_templates_returns_empty_on_upstream_5xx() -> None:
+async def test_list_exit_templates_returns_empty_on_upstream_5xx(licensed_risk) -> None:
     request = SimpleNamespace(
         app=SimpleNamespace(state=SimpleNamespace(risk_client=_ErrorRiskClient()))
     )
@@ -63,7 +73,16 @@ async def test_list_exit_templates_returns_empty_on_upstream_5xx() -> None:
 
 
 @pytest.mark.asyncio
-async def test_global_risk_routes_only_accept_current_broker_account(
+async def test_template_fallback_does_not_bypass_license_denial(monkeypatch) -> None:
+    monkeypatch.setattr("src.server.license.is_service_licensed", lambda *_: False)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(risk_client=_UnavailableRiskClient())))
+    with pytest.raises(HTTPException) as error:
+        await list_exit_templates(request=request, user=SimpleNamespace())
+    assert error.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_global_risk_routes_accept_any_configured_broker_account(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("BROKER_ADAPTER_SWITCH_ENABLED", "true")
@@ -74,11 +93,15 @@ async def test_global_risk_routes_only_accept_current_broker_account(
     )
 
     assert (
-        await _require_active_broker_account(request, "broker-account-current")
+        await _require_broker_account(request, "broker-account-current")
         == "broker-account-current"
     )
+    assert (
+        await _require_broker_account(request, "broker-account-other")
+        == "broker-account-other"
+    )
     with pytest.raises(HTTPException) as exc_info:
-        await _require_active_broker_account(request, "broker-account-other")
+        await _require_broker_account(request, "broker-account-missing")
 
-    assert exc_info.value.status_code == 409
-    assert exc_info.value.detail == "risk_settings_current_account_only"
+    assert exc_info.value.status_code == 404
+    assert exc_info.value.detail == "broker_account_not_found"

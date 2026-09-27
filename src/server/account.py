@@ -298,6 +298,16 @@ class AccountServiceClient:
         )
         return AccountSubscriptionStatus.model_validate(payload)
 
+    async def request_watchlist(
+        self,
+        method: str,
+        path: str,
+        *,
+        body: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Call the Account-owned watchlist API."""
+        return await self._request(method, path, json=dict(body) if body is not None else None)
+
     async def is_ready(self) -> bool:
         try:
             await self._maybe_refresh_base_url()

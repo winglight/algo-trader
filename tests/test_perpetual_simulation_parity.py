@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from src.sim_service.perpetual import (
+from src.analysis.perpetual_economics import (
     PerpetualEconomicEvent,
     PerpetualEconomicRequest,
     evaluate_perpetual_economics,

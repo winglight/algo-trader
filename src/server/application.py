@@ -56,7 +56,7 @@ else:  # pragma: no cover - fallback when executed as part of the src package
 from .account import AccountServiceClient
 from .orders import OrderServiceClient
 from .risk import RiskServiceClient
-from .simulation import SimulationServiceClient
+from .simulation_archive import SimulationArchiveRepository
 from .strategy import StrategyServiceClient
 from .predictive_inference import PredictiveInferenceClient
 from .ai_model_ops import ModelOpsServiceClient
@@ -211,8 +211,6 @@ def _resolve_optional_discovery_service_names(settings: AppSettings) -> set[str]
         "orders": settings.orders_service_url,
         "market-data": settings.market_data_service_url,
         "risk": settings.risk_service_url,
-        "simulation": settings.simulation_service_url,
-        "strategy": settings.strategy_service_url,
         "strategy-studio": settings.strategy_studio_service_url,
         "ai-model-ops": settings.ai_model_ops_service_url,
         "news-service": settings.news_service_url,
@@ -230,8 +228,6 @@ def _resolve_optional_discovery_service_names(settings: AppSettings) -> set[str]
     optional_names |= set(_DEFAULT_OPTIONAL_DISCOVERY_SERVICES)
     if _is_localhost_service_url(settings.audit_service_url):
         optional_names.add("audit")
-    if _is_localhost_service_url(settings.simulation_service_url):
-        optional_names.add("simulation")
     return optional_names
 
 
@@ -704,9 +700,6 @@ def _merge_settings_with_discovery(
         risk_service_url=_pick(
             settings.risk_service_url, discovered_settings.risk_service_url
         ),
-        simulation_service_url=_pick(
-            settings.simulation_service_url, discovered_settings.simulation_service_url
-        ),
         strategy_service_url=_pick(
             settings.strategy_service_url,
             discovered_settings.strategy_service_url,
@@ -822,7 +815,6 @@ def create_app(
             "orders",
             "market-data",
             "risk",
-            "simulation",
             "strategy",
             "strategy-studio",
             "ai-model-ops",
@@ -849,8 +841,6 @@ def create_app(
             "orders": settings.orders_service_url,
             "market-data": settings.market_data_service_url,
             "risk": settings.risk_service_url,
-            "simulation": settings.simulation_service_url,
-            "strategy": settings.strategy_service_url,
             "strategy-studio": settings.strategy_studio_service_url,
             "ai-model-ops": settings.ai_model_ops_service_url,
             "news-service": settings.news_service_url,
@@ -1541,6 +1531,7 @@ def create_app(
                 else:
                     session_factory = None
             if session_factory is not None:
+                app.state.simulation_archive_repository = SimulationArchiveRepository(session_factory)
                 notification_repository = NotificationRepository(session_factory)
                 app.state.notification_repository = notification_repository
                 notification_settings_repository = NotificationSettingsRepository(session_factory)
@@ -2068,6 +2059,7 @@ def create_app(
                 dispose = getattr(database_engine, "dispose", None)
                 if callable(dispose):
                     await dispose()
+            app.state.simulation_archive_repository = None
             await stop_discovered_service_clients(
                 getattr(app.state, "service_client_bootstrap_task", None),
                 getattr(app.state, "service_client_bootstrap", None),
@@ -2084,9 +2076,6 @@ def create_app(
             current_risk_client = getattr(app.state, "risk_client", None)
             if current_risk_client is not None:
                 await current_risk_client.aclose()
-            current_simulation_client = getattr(app.state, "simulation_client", None)
-            if current_simulation_client is not None:
-                await current_simulation_client.aclose()
             current_strategy_client = getattr(app.state, "strategy_client", None)
             if current_strategy_client is not None:
                 await current_strategy_client.aclose()
@@ -2266,7 +2255,6 @@ def create_app(
             "orders": settings.orders_service_url or "http://orders-service:8101",
             "market-data": settings.market_data_service_url or "http://market-data-service:8102",
             "risk": settings.risk_service_url or "http://risk-service:8103",
-            "strategy": settings.strategy_service_url or "http://strategy-service:8104",
             "strategy-spec": settings.strategy_spec_service_url or "http://strategy-spec-service:8114",
         }
         app.state.broker_switch_orchestrator = BrokerAdapterSwitchOrchestrator(
@@ -2298,6 +2286,7 @@ def create_app(
     )
     app.state.notifications = notifications
     app.state.ai_model_ops_event_store = resources.ai_model_ops_event_store
+    app.state.simulation_archive_repository = None
     app.state.notification_repository = None
     app.state.notification_settings_repository = None
     app.state.cloud_runtime_config_repository = None
@@ -2917,15 +2906,6 @@ def create_app(
                 base_url_resolver=_base_url_resolver(resolver),
             )
 
-        def _simulation_client(
-            resolver: ServiceConfigResolver,
-        ) -> SimulationServiceClient:
-            return SimulationServiceClient(
-                "",
-                timeout=settings.simulation_request_timeout,
-                base_url_resolver=_base_url_resolver(resolver),
-            )
-
         def _strategy_client(resolver: ServiceConfigResolver) -> StrategyServiceClient:
             return StrategyServiceClient(
                 "",
@@ -2962,7 +2942,6 @@ def create_app(
                 "market-data", "market_data_client", _market_data_client
             ),
             DiscoveredServiceClientSpec("risk", "risk_client", _risk_client),
-            DiscoveredServiceClientSpec("strategy", "strategy_client", _strategy_client),
             DiscoveredServiceClientSpec(
                 "ai-model-ops", "ai_model_ops_client", _ai_model_ops_client
             ),
@@ -2970,17 +2949,6 @@ def create_app(
                 "news-service", "news_service_client", _news_service_client
             ),
         ]
-        license_manager = getattr(app.state, "license_manager", LocalLicenseManager.default())
-        licensed_services = {
-            str(item).strip()
-            for item in license_manager.snapshot().get("allowed_services") or []
-        }
-        if "simulation" in licensed_services:
-            specs.append(
-                DiscoveredServiceClientSpec(
-                    "simulation", "simulation_client", _simulation_client
-                )
-            )
         return specs
 
     async def _start_service_client_bootstrap() -> None:
@@ -3188,50 +3156,10 @@ def create_app(
             LOGGER.warning("Risk client not initialized because discovery resolver is unavailable")
         app.state.risk_client = risk_client
 
-        license_manager = getattr(app.state, "license_manager", LocalLicenseManager.default())
-        licensed_services = {
-            str(item).strip() for item in license_manager.snapshot().get("allowed_services") or []
-        }
-
-        simulation_client = resources.simulation_client
-        simulation_resolver_available = (
-            resources.service_discovery is not None and settings.service_discovery_enabled
-        )
-
-        async def _resolve_simulation_base_url() -> str | None:
-            return await _resolve_discovered_service_url("simulation")
-
-        simulation_enabled = "simulation" in licensed_services
-        if simulation_client is None:
-            if simulation_enabled and simulation_resolver_available:
-                simulation_client = SimulationServiceClient(
-                    "",
-                    timeout=settings.simulation_request_timeout,
-                    base_url_resolver=_resolve_simulation_base_url
-                    if simulation_resolver_available
-                    else None,
-                )
-                resources.simulation_client = simulation_client
-        elif simulation_client is not None:
-            if simulation_resolver_available and hasattr(
-                simulation_client, "set_base_url_resolver"
-            ):
-                simulation_client.set_base_url_resolver(_resolve_simulation_base_url)
-            if not simulation_enabled:
-                _close_async_client(simulation_client)
-                simulation_client = None
-                resources.simulation_client = None
-        app.state.simulation_client = simulation_client
-        if simulation_client is not None:
-            app.state.simulation_client_url = simulation_client.base_url
-            app.state.simulation_client_timeout = getattr(
-                simulation_client, "_timeout", None
-            )
-        else:
-            app.state.simulation_client_url = None
-            app.state.simulation_client_timeout = None
-
         strategy_client = resources.strategy_client
+        legacy_strategy_service_enabled = str(
+            os.environ.get("LEGACY_STRATEGY_SERVICE_ENABLED", "false")
+        ).strip().lower() in {"1", "true", "yes", "on"}
         normalized_strategy_url = ""
         try:
             LOGGER.info(
@@ -3250,7 +3178,12 @@ def create_app(
             LOGGER.info("strategy.client.init.normalized_url url=%s", normalized_strategy_url)
         except Exception:
             pass
-        if not normalized_strategy_url:
+        if not legacy_strategy_service_enabled:
+            if isinstance(strategy_client, StrategyServiceClient):
+                _close_async_client(strategy_client)
+            strategy_client = None
+            resources.strategy_client = None
+        elif not normalized_strategy_url:
             if settings.service_discovery_enabled and resources.service_discovery is not None:
                 try:
                     LOGGER.info(
