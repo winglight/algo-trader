@@ -92,7 +92,6 @@ generate_service_envs() {
     generate_orders_env.py
     generate_market_data_env.py
     generate_risk_env.py
-    generate_sim_env.py
     generate_strategy_env.py
     generate_service_watchdog_env.py
     generate_strategy_spec_service_env.py
@@ -135,7 +134,6 @@ generate_service_envs() {
     orders_service.env
     market_data_service.env
     risk_service.env
-    sim_service.env
     strategy_service.env
     strategy_spec_service.env
     optimizer_service.env
@@ -217,9 +215,6 @@ docker exec algo-trader-risk /bin/sh -lc \
   'if [ -f /app/config/risk_service.env ]; then
      sed -i "s|^RISK_MARKET_DATA_BASE_URL=.*|RISK_MARKET_DATA_BASE_URL=\"http://market-data-service:8102\"|" /app/config/risk_service.env;
    fi' >/dev/null 2>&1 || true
-wait_container "algo-trader-sim" || true
-copy_or_warn "${LOCAL_ENV}" "algo-trader-sim" "/app/.env"
-copy_or_warn "${LOCAL_CONFIG_DIR}/sim_service.env" "algo-trader-sim" "/app/config/sim_service.env"
 wait_container "algo-trader-strategy" || true
 copy_or_warn "${LOCAL_ENV}" "algo-trader-strategy" "/app/.env"
 copy_or_warn "${LOCAL_CONFIG_DIR}/strategy_service.env" "algo-trader-strategy" "/app/config/strategy_service.env"

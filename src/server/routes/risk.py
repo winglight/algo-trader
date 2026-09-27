@@ -15,8 +15,6 @@ from src.server.risk import (
     GlobalRiskSettingsPayload,
     GlobalRiskSettingsResponse,
     RiskSpecSummaryResponse,
-    RiskSimSettingsPayload,
-    RiskSimSettingsUpdatePayload,
     GlobalRiskStatusResponse,
     ExitIntentPayload,
     ExitIntentRecord,
@@ -54,31 +52,47 @@ compat_router = APIRouter(prefix="/api", tags=["risk"], include_in_schema=False)
 LOGGER = logging.getLogger(__name__)
 
 
-async def _require_active_broker_account(
+async def _require_broker_account(
     request: Request, broker_account_id: str
 ) -> str:
+    """Verify that the selected account belongs to a configured broker profile.
+
+    Risk settings are account-scoped and must remain editable while another
+    account is active.  The previous active-account gate made the Accounts UI
+    depend on a broker switch and also leaked broker-runner failures as 500s.
+    """
     from src.server.routes.broker_runtime import _orchestrator
 
-    runtime = await _orchestrator(request).profiles()
-    active_profile_id = str(runtime.get("active_profile_id") or "")
+    try:
+        runtime = await _orchestrator(request).profiles()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="broker_account_catalog_unavailable",
+        ) from exc
     profiles = runtime.get("profiles")
-    active_profile = next(
+    selected_profile = next(
         (
             item
             for item in profiles or []
             if isinstance(item, Mapping)
-            and str(item.get("profile_id") or "") == active_profile_id
+            and broker_account_id
+            in {
+                str(item.get("current_broker_account_id") or ""),
+                str(
+                    (item.get("broker_account") or {}).get("id")
+                    if isinstance(item.get("broker_account"), Mapping)
+                    else ""
+                ),
+            }
         ),
         None,
     )
-    current_account_id = str(
-        (active_profile or {}).get("current_broker_account_id") or ""
-    )
-    if not current_account_id:
-        raise HTTPException(status_code=409, detail="active_broker_account_unavailable")
-    if broker_account_id != current_account_id:
-        raise HTTPException(status_code=409, detail="risk_settings_current_account_only")
-    return current_account_id
+    if selected_profile is None:
+        raise HTTPException(status_code=404, detail="broker_account_not_found")
+    return broker_account_id
 
 
 def _get_risk_client(request: Request) -> RiskServiceClient:
@@ -876,7 +890,7 @@ async def get_global_settings(
     client = _get_risk_client(request)
     try:
         return await client.get_global_settings(
-            await _require_active_broker_account(request, broker_account_id)
+            await _require_broker_account(request, broker_account_id)
         )
     except RiskServiceUnavailable as exc:
         raise HTTPException(
@@ -901,51 +915,8 @@ async def update_global_settings(
     client = _get_risk_client(request)
     try:
         return await client.update_global_settings(
-            await _require_active_broker_account(request, broker_account_id), payload
+            await _require_broker_account(request, broker_account_id), payload
         )
-    except RiskServiceUnavailable as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
-        ) from exc
-    except RiskServiceResponseError as exc:
-        raise _handle_response_error(exc) from exc
-
-
-@router.get(
-    "/sim-settings",
-    response_model=RiskSimSettingsPayload,
-    summary="Fetch runtime simulation integration settings",
-)
-async def get_sim_settings(
-    request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> RiskSimSettingsPayload:
-    client = _get_risk_client(request)
-    try:
-        return await client.get_sim_settings()
-    except RiskServiceUnavailable as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
-        ) from exc
-    except RiskServiceResponseError as exc:
-        raise _handle_response_error(exc) from exc
-
-
-@router.post(
-    "/sim-settings",
-    response_model=RiskSimSettingsPayload,
-    summary="Update runtime simulation integration settings",
-)
-async def update_sim_settings(
-    payload: RiskSimSettingsUpdatePayload,
-    request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> RiskSimSettingsPayload:
-    client = _get_risk_client(request)
-    try:
-        return await client.update_sim_settings(payload)
     except RiskServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -968,7 +939,7 @@ async def get_global_status(
     client = _get_risk_client(request)
     try:
         return await client.get_global_status(
-            await _require_active_broker_account(request, broker_account_id)
+            await _require_broker_account(request, broker_account_id)
         )
     except RiskServiceUnavailable as exc:
         raise HTTPException(
@@ -992,7 +963,7 @@ async def clear_global_halt(
     client = _get_risk_client(request)
     try:
         return await client.clear_global_halt(
-            await _require_active_broker_account(request, broker_account_id)
+            await _require_broker_account(request, broker_account_id)
         )
     except RiskServiceUnavailable as exc:
         raise HTTPException(
@@ -1016,7 +987,7 @@ async def get_global_halt_diagnostics(
     client = _get_risk_client(request)
     try:
         return await client.get_global_halt_diagnostics(
-            await _require_active_broker_account(request, broker_account_id)
+            await _require_broker_account(request, broker_account_id)
         )
     except RiskServiceUnavailable as exc:
         raise HTTPException(

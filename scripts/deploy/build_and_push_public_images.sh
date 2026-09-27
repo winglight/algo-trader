@@ -195,7 +195,6 @@ services=(
   "orders-service|docker/Dockerfile.orders"
   "market-data-service|docker/Dockerfile.market_data"
   "risk-service|docker/Dockerfile.risk"
-  "sim-service|docker/Dockerfile.sim"
   "strategy-spec-service|docker/Dockerfile.strategy-spec-service"
   "strategy-service|docker/Dockerfile.strategy"
   "audit-service|docker/Dockerfile.audit-service"

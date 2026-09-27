@@ -16,7 +16,6 @@ PUBLIC_CONFIG_EXAMPLES=(
   market_data_service.env.example
   orders_service.env.example
   risk_service.env.example
-  sim_service.env.example
   service_watchdog_public.env.example
   strategy_service.env.example
   strategy_spec_service.env.example

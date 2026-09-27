@@ -310,7 +310,6 @@ APPLICATION_SERVICES=(
   orders-service
   market-data-service
   risk-service
-  simulation-service
   strategy-spec-service
   strategy-service
   audit-service
@@ -325,7 +324,6 @@ declare -A SERVICE_CONTAINERS=(
   [orders-service]=algo-trader-orders
   [market-data-service]=algo-trader-market-data
   [risk-service]=algo-trader-risk
-  [simulation-service]=algo-trader-sim
   [strategy-spec-service]=algo-trader-strategy-spec
   [strategy-service]=algo-trader-strategy
   [audit-service]=algo-trader-audit
@@ -340,7 +338,6 @@ declare -A SERVICE_PACKAGES=(
   [orders-service]=orders-service
   [market-data-service]=market-data-service
   [risk-service]=risk-service
-  [simulation-service]=sim-service
   [strategy-spec-service]=strategy-spec-service
   [strategy-service]=strategy-service
   [audit-service]=audit-service
@@ -355,7 +352,6 @@ declare -A SERVICE_PORTS=(
   [orders-service]=8101
   [market-data-service]=8102
   [risk-service]=8103
-  [simulation-service]=8111
   [strategy-spec-service]=8114
   [strategy-service]=8104
   [audit-service]=8109

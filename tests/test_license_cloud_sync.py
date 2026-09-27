@@ -981,7 +981,6 @@ def test_cloud_sync_recovery_delegates_local_runtime_restart_to_watchdog(monkeyp
         "risk",
         "screeners",
         "audit",
-        "simulation",
         "strategy-spec",
     ]
     assert all(
@@ -999,7 +998,6 @@ def test_cloud_sync_recovery_delegates_local_runtime_restart_to_watchdog(monkeyp
         "risk",
         "screeners",
         "audit",
-        "simulation",
         "strategy-spec",
     ]
 

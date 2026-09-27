@@ -397,6 +397,49 @@ async def test_historical_fetch_uses_request_end_for_default_index_future_contra
 
 
 @pytest.mark.asyncio
+async def test_historical_fetch_resolves_default_index_future_per_chunk(monkeypatch):
+    settings = MarketDataServiceSettings()
+    service = MarketDataService(settings)
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="CME",
+        local_symbol="MNQZ6",
+        enable_bars=False,
+        enable_dom=False,
+        enable_ticker=False,
+        metadata={"localSymbol": "MNQZ6", "lastTradeDateOrContractMonth": "20261218"},
+    )
+
+    async def fake_resolve_subscription(*args, **kwargs):
+        return config, None
+
+    reference_dates: list[str] = []
+
+    async def fake_resolve_contract(cfg):
+        reference_dates.append(str(cfg.metadata.get("reference_date")))
+        return SimpleNamespace()
+
+    async def fake_ensure_ib_client():
+        return _EmptyHistoricalClient()
+
+    monkeypatch.setattr(service, "_resolve_subscription", fake_resolve_subscription)
+    monkeypatch.setattr(service, "_resolve_contract", fake_resolve_contract)
+    monkeypatch.setattr(service, "_ensure_ib_client", fake_ensure_ib_client)
+
+    await service.fetch_direct_bars(
+        "MNQ",
+        timeframe="bar_1h",
+        start=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        end=datetime(2026, 7, 1, tzinfo=timezone.utc),
+    )
+
+    assert len(reference_dates) > 1
+    assert len(set(reference_dates)) > 1
+    assert reference_dates[-1] == "2026-07-01T00:00:00+00:00"
+
+
+@pytest.mark.asyncio
 async def test_resolve_contract_ignores_stale_qualified_index_future_contract(monkeypatch):
     settings = MarketDataServiceSettings()
     service = MarketDataService(settings)

@@ -33,7 +33,6 @@ ${BASE_DIR}/config/account_service.env \
 ${BASE_DIR}/config/orders_service.env \
 ${BASE_DIR}/config/market_data_service.env \
 ${BASE_DIR}/config/risk_service.env \
-${BASE_DIR}/config/sim_service.env \
 ${BASE_DIR}/config/strategy_service.env \
 ${BASE_DIR}/config/audit_service.env \
 ${BASE_DIR}/config/strategy_spec_service.env \
@@ -61,7 +60,6 @@ for file in $files_to_process; do
     sedi 's|http://localhost:8103|http://risk-service:8103|g' "$file"
     sedi 's|http://localhost:8104|http://strategy-service:8104|g' "$file"
     sedi 's|http://localhost:8105|http://optimizer-service:8105|g' "$file"
-    sedi 's|http://localhost:8111|http://simulation-service:8111|g' "$file"
     sedi 's|localhost:8000|backend:8000|g' "$file"
     sedi 's|localhost:8100|account-service:8100|g' "$file"
     sedi 's|localhost:8101|orders-service:8101|g' "$file"
@@ -69,7 +67,6 @@ for file in $files_to_process; do
     sedi 's|localhost:8103|risk-service:8103|g' "$file"
     sedi 's|localhost:8104|strategy-service:8104|g' "$file"
     sedi 's|localhost:8105|optimizer-service:8105|g' "$file"
-    sedi 's|localhost:8111|simulation-service:8111|g' "$file"
     sedi 's|http://127.0.0.1:8000|http://backend:8000|g' "$file"
     sedi 's|http://127.0.0.1:8100|http://account-service:8100|g' "$file"
     sedi 's|http://127.0.0.1:8101|http://orders-service:8101|g' "$file"
@@ -77,7 +74,6 @@ for file in $files_to_process; do
     sedi 's|http://127.0.0.1:8103|http://risk-service:8103|g' "$file"
     sedi 's|http://127.0.0.1:8104|http://strategy-service:8104|g' "$file"
     sedi 's|http://127.0.0.1:8105|http://optimizer-service:8105|g' "$file"
-    sedi 's|http://127.0.0.1:8111|http://simulation-service:8111|g' "$file"
     sedi 's|127.0.0.1:8000|backend:8000|g' "$file"
     sedi 's|127.0.0.1:8100|account-service:8100|g' "$file"
     sedi 's|127.0.0.1:8101|orders-service:8101|g' "$file"
@@ -85,7 +81,6 @@ for file in $files_to_process; do
     sedi 's|127.0.0.1:8103|risk-service:8103|g' "$file"
     sedi 's|127.0.0.1:8104|strategy-service:8104|g' "$file"
     sedi 's|127.0.0.1:8105|optimizer-service:8105|g' "$file"
-    sedi 's|127.0.0.1:8111|simulation-service:8111|g' "$file"
     sedi 's|192.168.50.70:8000|backend:8000|g' "$file"
     sedi 's|192.168.50.70:8100|account-service:8100|g' "$file"
     sedi 's|192.168.50.70:8101|orders-service:8101|g' "$file"
@@ -93,7 +88,6 @@ for file in $files_to_process; do
     sedi 's|192.168.50.70:8103|risk-service:8103|g' "$file"
     sedi 's|192.168.50.70:8104|strategy-service:8104|g' "$file"
     sedi 's|192.168.50.70:8105|optimizer-service:8105|g' "$file"
-    sedi 's|192.168.50.70:8111|simulation-service:8111|g' "$file"
 
     # 基础设施服务替换 (带端口)
     sedi 's|localhost:6379|redis:6379|g' "$file"
@@ -137,7 +131,6 @@ for file in $files_to_process; do
     sedi 's|^RISK_SERVICE_REGISTRY_HOST=.*|RISK_SERVICE_REGISTRY_HOST=risk-service|g' "$file"
     sedi 's|^STRATEGY_SERVICE_REGISTRY_HOST=.*|STRATEGY_SERVICE_REGISTRY_HOST=strategy-service|g' "$file"
     sedi 's|^AUDIT_SERVICE_REGISTRY_HOST=.*|AUDIT_SERVICE_REGISTRY_HOST=audit-service|g' "$file"
-    sedi 's|^SIM_SERVICE_REGISTRY_HOST=.*|SIM_SERVICE_REGISTRY_HOST=algo-trader-sim|g' "$file"
     sedi 's|^STRATEGY_SPEC_SERVICE_REGISTRY_HOST=.*|STRATEGY_SPEC_SERVICE_REGISTRY_HOST=strategy-spec-service|g' "$file"
 
     # Cloud endpoints are code-owned and cannot be overridden by environment.

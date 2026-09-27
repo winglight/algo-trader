@@ -664,12 +664,10 @@ class StrategySpecRuntimeRuleIssue(BaseModel):
 
 
 class StrategySpecRiskEESpecPayload(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     risk_management_spec: dict[str, Any] | None = Field(default=None, alias="riskManagementSpec")
     exit_engine_spec: dict[str, Any] | None = Field(default=None, alias="exitEngineSpec")
-    order_spec: dict[str, Any] | None = Field(default=None, alias="orderSpec")
-    simulation_spec: dict[str, Any] | None = Field(default=None, alias="simulationSpec")
 
 
 class StrategySpecRiskEEValidationResponse(BaseModel):
@@ -707,11 +705,25 @@ class StrategySpecEEEditableFields(BaseModel):
     trailing_monitor_timeframe: str | None = Field(default=None, alias="trailingMonitorTimeframe")
 
 
+class StrategySpecEditableThreshold(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid", allow_inf_nan=False)
+    key: str
+    value: float = Field(strict=True)
+    section: Literal["risk", "ee"] | None = None
+    rule: str | None = None
+    parameter: str | None = None
+    unit: str | None = None
+    minimum: float | None = None
+    exclusive_minimum: bool = Field(default=False, alias="exclusiveMinimum")
+    integer: bool = False
+
+
 class StrategySpecRiskEEEditablePayload(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     risk: StrategySpecRiskEditableFields
     ee: StrategySpecEEEditableFields
+    thresholds: list[StrategySpecEditableThreshold] = Field(default_factory=list)
 
 
 class StrategySpecRiskEditableFieldsRequest(StrategySpecRiskEditableFields):
@@ -765,8 +777,6 @@ class StrategySpecRiskEEOverlayRequest(BaseModel):
 
     risk_management_spec: dict[str, Any] | None = Field(default=None, alias="riskManagementSpec")
     exit_engine_spec: dict[str, Any] | None = Field(default=None, alias="exitEngineSpec")
-    order_spec: dict[str, Any] | None = Field(default=None, alias="orderSpec")
-    simulation_spec: dict[str, Any] | None = Field(default=None, alias="simulationSpec")
     note: str | None = None
 
 

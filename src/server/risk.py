@@ -266,7 +266,6 @@ class RiskSpecSummaryResponse(BaseModel):
     global_settings: Mapping[str, Any] = Field(default_factory=dict, alias="globalSettings")
     global_status: Mapping[str, Any] = Field(default_factory=dict, alias="globalStatus")
     halt_diagnostics: Mapping[str, Any] = Field(default_factory=dict, alias="haltDiagnostics")
-    simulation_settings: Mapping[str, Any] = Field(default_factory=dict, alias="simulationSettings")
     guardrails: Mapping[str, Any] | None = None
 
 
@@ -561,29 +560,6 @@ class GlobalRiskSettingsResponse(BaseModel):
 
     broker_account_id: str | None = None
     settings: GlobalRiskSettingsPayload
-
-
-class RiskSimSettingsPayload(BaseModel):
-    """Runtime simulation integration flags surfaced by the risk service."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    enabled: bool
-    dry_run: bool
-    execution_mode: str = "dry-run"
-    effective_mode: str
-    simulation_active: bool = True
-    updated_at: str | None = None
-
-
-class RiskSimSettingsUpdatePayload(BaseModel):
-    """Payload used to update runtime simulation integration flags."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    execution_mode: str | None = None
-    enabled: bool | None = None
-    dry_run: bool | None = None
 
 
 class GlobalRiskStatusResponse(BaseModel):
@@ -1091,20 +1067,6 @@ class RiskServiceClient:
     async def get_global_status(self, broker_account_id: str) -> GlobalRiskStatusResponse:
         payload = await self._request("GET", "/risk/global-status", params={"broker_account_id": broker_account_id})
         return GlobalRiskStatusResponse.model_validate(payload or {})
-
-    async def get_sim_settings(self) -> RiskSimSettingsPayload:
-        payload = await self._request("GET", "/risk/sim-settings")
-        return RiskSimSettingsPayload.model_validate(payload or {})
-
-    async def update_sim_settings(
-        self, payload: RiskSimSettingsUpdatePayload
-    ) -> RiskSimSettingsPayload:
-        response = await self._request(
-            "POST",
-            "/risk/sim-settings",
-            json=payload.model_dump(mode="json", exclude_none=True),
-        )
-        return RiskSimSettingsPayload.model_validate(response or {})
 
     async def clear_global_halt(self, broker_account_id: str) -> GlobalRiskHaltClearResponse:
         payload = await self._request("POST", "/risk/global-halt/clear", params={"broker_account_id": broker_account_id})

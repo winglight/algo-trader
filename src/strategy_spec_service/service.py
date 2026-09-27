@@ -88,7 +88,6 @@ from ati_shared_sdk.common.risk_ee_spec import (
 from ati_shared_sdk.common.risk_runtime import evaluate_runtime_risk_rule
 from ati_shared_sdk.common.strategy_v3_runtime import (
     compile_strategy_v3_exit,
-    compile_strategy_v3_order,
     compile_strategy_v3_risk,
     normalize_persisted_strategy_v3_risk_overlay,
 )
@@ -2871,7 +2870,6 @@ class StrategySpecService:
         for state_key in (
             "lastSucceededBarTimestamps",
             "lastProcessedBarTimestamps",
-            "lastAttemptedBarTimestamps",
         ):
             timestamps = runtime_state.get(state_key)
             if not isinstance(timestamps, Mapping):
@@ -3253,9 +3251,9 @@ class StrategySpecService:
             deployment = latest_deployment
             if self._bar_trigger_already_processed(deployment, trigger):
                 continue
-            # Persist the attempt before executing. A failed bar must remain
-            # observable as failed, but must not be replayed by polling or a
-            # later subscription recovery pass.
+            # Persist the attempt for diagnostics. Only a successful/processed
+            # timestamp is a completion cursor: a bar that failed while a
+            # sibling timeframe was warming must be retried after recovery.
             deployment = await self._record_attempted_bar_trigger(deployment, trigger)
             deployment = await self._emit_runtime_signal_flow(
                 deployment=deployment,
@@ -4098,7 +4096,6 @@ class StrategySpecService:
         runtime_state = dict(deployment.get("runtime_state") or {})
         processed_timestamps = dict(runtime_state.get("lastProcessedBarTimestamps") or {})
         succeeded_timestamps = dict(runtime_state.get("lastSucceededBarTimestamps") or {})
-        attempted_timestamps = dict(runtime_state.get("lastAttemptedBarTimestamps") or {})
         bootstrap_evaluated_at = self._parse_utc_datetime(runtime_state.get("bootstrapEvaluatedAt"))
         pending: list[dict[str, Any]] = []
         resolved_latest_bar = False
@@ -4116,7 +4113,6 @@ class StrategySpecService:
                     for timestamp in (
                         self._parse_utc_datetime(processed_timestamps.get(subscription_id)),
                         self._parse_utc_datetime(succeeded_timestamps.get(subscription_id)),
-                        self._parse_utc_datetime(attempted_timestamps.get(subscription_id)),
                     )
                     if timestamp is not None
                 ),
@@ -10711,27 +10707,9 @@ class StrategySpecService:
                 spec.metadata.workflow_id,
                 "ee",
             )
-            order_payload = compile_strategy_v3_order(
-                StrategySpecService._mapping_or_attr(
-                    projection,
-                    "executionPreference",
-                    "execution_preference",
-                )
-                or {}
-            )
-            order_payload["orderSpecId"] = build_strategy_spec_identity(
-                spec.metadata.workflow_id,
-                "order",
-            )
             return StrategySpecRiskEESpecPayload(
                 riskManagementSpec=risk_payload,
                 exitEngineSpec=exit_engine.model_dump(
-                    by_alias=True,
-                    exclude_none=True,
-                    mode="json",
-                ),
-                orderSpec=order_payload,
-                simulationSpec=spec.simulation_spec.model_dump(
                     by_alias=True,
                     exclude_none=True,
                     mode="json",
@@ -10750,8 +10728,6 @@ class StrategySpecService:
                 if spec.exit_engine_spec is not None
                 else None
             ),
-            orderSpec=spec.order_spec.model_dump(by_alias=True, exclude_none=True, mode="json"),
-            simulationSpec=spec.simulation_spec.model_dump(by_alias=True, exclude_none=True, mode="json"),
         )
 
     @staticmethod
@@ -10765,16 +10741,12 @@ class StrategySpecService:
             {
                 "riskManagementSpec": candidate.get("riskManagementSpec"),
                 "exitEngineSpec": candidate.get("exitEngineSpec"),
-                "orderSpec": candidate.get("orderSpec"),
-                "simulationSpec": candidate.get("simulationSpec"),
             }
         )
         if not any(
             [
                 payload.risk_management_spec,
                 payload.exit_engine_spec,
-                payload.order_spec,
-                payload.simulation_spec,
             ]
         ):
             return None
@@ -10797,8 +10769,6 @@ class StrategySpecService:
         merged = StrategySpecRiskEESpecPayload(
             riskManagementSpec=overlay.risk_management_spec or base.risk_management_spec,
             exitEngineSpec=overlay.exit_engine_spec if overlay.exit_engine_spec is not None else base.exit_engine_spec,
-            orderSpec=overlay.order_spec or base.order_spec,
-            simulationSpec=overlay.simulation_spec or base.simulation_spec,
         )
         resolved = StrategySpecService._ensure_symbol_position_limit(merged)
         if not isinstance(resolved.exit_engine_spec, Mapping):
@@ -10856,8 +10826,6 @@ class StrategySpecService:
         return StrategySpecRiskEESpecPayload(
             riskManagementSpec=risk_payload,
             exitEngineSpec=payload.exit_engine_spec,
-            orderSpec=payload.order_spec,
-            simulationSpec=payload.simulation_spec,
         )
 
     @staticmethod
@@ -10870,10 +10838,6 @@ class StrategySpecService:
             data["riskManagementSpec"] = payload.risk_management_spec
         if payload.exit_engine_spec is not None:
             data["exitEngineSpec"] = payload.exit_engine_spec
-        if payload.order_spec is not None:
-            data["orderSpec"] = payload.order_spec
-        if payload.simulation_spec is not None:
-            data["simulationSpec"] = payload.simulation_spec
         normalized = StrategySpecDocument.model_validate(data)
         normalized.spec_hash = compute_strategy_spec_hash(normalized)
         return normalized
@@ -10902,8 +10866,6 @@ class StrategySpecService:
         return StrategySpecRiskEESpecPayload(
             riskManagementSpec=risk_payload or payload.risk_management_spec,
             exitEngineSpec=ee_payload,
-            orderSpec=payload.order_spec,
-            simulationSpec=payload.simulation_spec,
         )
 
     @classmethod
@@ -10962,8 +10924,6 @@ class StrategySpecService:
         return StrategySpecRiskEESpecPayload(
             riskManagementSpec=risk_payload,
             exitEngineSpec=payload.exit_engine_spec,
-            orderSpec=payload.order_spec,
-            simulationSpec=payload.simulation_spec,
         )
 
     def _effective_spec_for_deployment(
@@ -11224,6 +11184,8 @@ class StrategySpecService:
         strategy = cls._mapping(spec.get("strategyEESpec"))
         layers = cls._mapping(strategy.get("layers"))
         for rule in cls._mapping_list(layers.get(layer)):
+            if rule.get("enabled") is False:
+                continue
             params = cls._mapping(rule.get("params"))
             if resolve_ee_rule_semantic(rule.get("type"), params) == semantic:
                 return params
@@ -11269,8 +11231,9 @@ class StrategySpecService:
                 params,
             )
         if mode == "percent" or unit in {"percent", "pct"}:
+            ratio = cls._number_or_none(params.get('value') or params.get('percent') or params.get('pct'))
             return (
-                f"{cls._runtime_rule_value(params.get('value') or params.get('percent') or params.get('pct'))} percent",
+                f"{ratio * 100:g}%" if ratio is not None else "-",
                 params,
             )
         if params.get("value") is not None:
@@ -11307,7 +11270,22 @@ class StrategySpecService:
         percent_stop = cls._ee_rule_params(current, "risk", "hard_stop.percent")
         atr_stop = cls._ee_rule_params(current, "risk", "hard_stop.atr_multiple")
         time_stop = cls._ee_rule_params(current, "risk", "time_stop.not_profitable")
-        take_profit = cls._ee_rule_params(current, "profit", "take_profit.rr")
+        targets: list[str] = []
+        for semantic, keys, unit in (
+            ("take_profit.rr", ("rr",), "R"),
+            ("take_profit.fixed_points", ("value",), "points"),
+            ("take_profit.atr_multiple", ("value",), "ATR"),
+            ("take_profit.percent", ("percent", "pct", "value"), "%"),
+        ):
+            params = cls._ee_rule_params(current, "profit", semantic)
+            if not params:
+                continue
+            value = next((params[key] for key in keys if params.get(key) is not None), None)
+            if unit == "%" and (ratio := cls._number_or_none(value)) is not None:
+                distance = f"{ratio * 100:g}%"
+            else:
+                distance = f"{cls._runtime_rule_value(value)} {unit}"
+            targets.append(f"take profit {distance} · {cls._ee_trigger(params, runtime.get('timeframe'))}")
         break_even = cls._ee_rule_params(current, "profit", "break_even.after_rr")
         trailing = cls._ee_rule_params(current, "profit", "trailing_stop.atr")
         hard_stop, hard_stop_params = cls._hard_stop_summary(fixed_stop, percent_stop, atr_stop)
@@ -11321,7 +11299,7 @@ class StrategySpecService:
             f"mode {current.get('mode') or 'unspecified'}",
             f"template {strategy.get('templateId') or '-'}",
             f"hard stop {hard_stop} · {cls._ee_trigger(hard_stop_params, runtime.get('timeframe'))}",
-            f"take profit RR {cls._runtime_rule_value(take_profit.get('rr'))} · {cls._ee_trigger(take_profit, runtime.get('timeframe'))}",
+            *(targets or ["no fixed take profit target"]),
             f"break even RR {cls._runtime_rule_value(break_even.get('activateAtRR'))} · {cls._ee_trigger(break_even, runtime.get('timeframe'))}",
             (
                 f"trailing ATR {trailing_activation_text} · "
@@ -11329,50 +11307,6 @@ class StrategySpecService:
                 f"update {cls._ee_trigger(trailing, runtime.get('timeframe'))}; stop real-time"
             ),
             f"time stop bars {cls._runtime_rule_value(time_stop.get('maxHoldingBars'))} · {cls._ee_trigger(time_stop, runtime.get('timeframe'))}",
-        ]
-
-    @classmethod
-    def _summarize_order_spec(cls, spec: Mapping[str, Any] | None) -> list[str]:
-        current = cls._mapping(spec)
-        entry = cls._mapping(current.get("entry"))
-        exit_spec = cls._mapping(current.get("exit"))
-        defaults = cls._mapping(current.get("defaults"))
-        capabilities = cls._mapping(current.get("capabilities"))
-        risk_guards = cls._mapping(current.get("riskGuards"))
-        exit_protection = cls._mapping(current.get("exitProtection"))
-        trigger = cls._mapping(exit_protection.get("trigger"))
-        execution = cls._mapping(exit_protection.get("execution"))
-        allowed_order_types = capabilities.get("allowedOrderTypes")
-        allowed = (
-            "/".join(str(item) for item in allowed_order_types)
-            if isinstance(allowed_order_types, list)
-            else cls._runtime_rule_value(defaults.get("orderType") or current.get("orderType"))
-        )
-        return [
-            f"schema {current.get('schemaVersion') or 'order.v1'}",
-            f"id {current.get('orderSpecId') or current.get('id') or '-'}",
-            f"entry {cls._runtime_rule_value(entry.get('mode') or defaults.get('entryMode'))}",
-            f"exit {cls._runtime_rule_value(exit_spec.get('mode') or defaults.get('exitMode') or defaults.get('orderType'))}",
-            f"allowed {allowed or '-'}",
-            f"exit protection {cls._runtime_rule_value(exit_protection.get('enabled', False))}",
-            f"pre-exit ticks {cls._runtime_rule_value(trigger.get('preExitTicks'))}",
-            f"initial slippage ticks {cls._runtime_rule_value(execution.get('maxInitialSlippageTicks'))}",
-            f"max slippage ticks {cls._runtime_rule_value(risk_guards.get('maxSlippageTicks'))}",
-        ]
-
-    @classmethod
-    def _summarize_simulation_spec(cls, spec: Mapping[str, Any] | None) -> list[str]:
-        current = cls._mapping(spec)
-        targets = cls._mapping(current.get("targets"))
-        runtime = cls._mapping(current.get("runtime"))
-        thresholds = cls._mapping(runtime.get("thresholds"))
-        return [
-            f"enabled {cls._runtime_rule_value(current.get('enabled', False))}",
-            f"target signals/day {cls._runtime_rule_value(targets.get('targetSignalsPerDay'))}",
-            f"pre-order mode {cls._runtime_rule_value(runtime.get('mode') or 'shadow')}",
-            f"max p(loss) {cls._runtime_rule_value(thresholds.get('maxPLoss'))}",
-            f"min fill probability {cls._runtime_rule_value(thresholds.get('minFillProbability'))}",
-            f"max expected slippage {cls._runtime_rule_value(thresholds.get('maxExpectedSlippage'))}",
         ]
 
     @classmethod
@@ -11394,20 +11328,11 @@ class StrategySpecService:
                 status="validated" if validation.ok else f"{len(validation.issues)} issues",
                 lines=cls._summarize_ee_spec(effective.exit_engine_spec),
             ),
-            "orderSpec": StrategySpecRuntimeRuleDisplaySection(
-                title="Order Spec",
-                status=source_status,
-                lines=cls._summarize_order_spec(effective.order_spec),
-            ),
-            "simulationSpec": StrategySpecRuntimeRuleDisplaySection(
-                title="Simulation Spec",
-                status="configured" if effective.simulation_spec else "missing",
-                lines=cls._summarize_simulation_spec(effective.simulation_spec),
-            ),
         }
 
     @classmethod
     def _runtime_rule_editable(cls, effective: StrategySpecRiskEESpecPayload) -> StrategySpecRiskEEEditablePayload:
+        from .runtime_rule_thresholds import threshold_catalog
         risk = cls._mapping(effective.risk_management_spec)
         ee = cls._mapping(effective.exit_engine_spec)
         strategy_ee = cls._mapping(ee.get("strategyEESpec"))
@@ -11416,6 +11341,8 @@ class StrategySpecService:
         atr_stop = cls._ee_rule_params(ee, "risk", "hard_stop.atr_multiple")
         hard_stop_value = fixed_stop.get("value") if fixed_stop else atr_stop.get("value")
         return StrategySpecRiskEEEditablePayload(
+            thresholds=[{k: v for k, v in row.items() if k != "path"}
+                        for row in threshold_catalog(dict(risk), dict(ee))],
             risk=StrategySpecRiskEditableFields(
                 riskSpecId=cls._string_or_none(risk.get("riskSpecId")),
                 mode=cls._string_or_none(risk.get("mode")),
@@ -11494,6 +11421,18 @@ class StrategySpecService:
         effective: StrategySpecRiskEESpecPayload,
         editable: StrategySpecRiskEEEditablePayload,
     ) -> StrategySpecRiskEESpecPayload:
+        from .runtime_rule_thresholds import apply_thresholds
+        original = cls._runtime_rule_editable(effective)
+        for group, fields in (("risk", ("risk_spec_id", "mode")),
+                              ("ee", ("ee_spec_id", "timeframe", "break_even_monitor_timeframe", "trailing_monitor_timeframe"))):
+            for field in fields:
+                supplied = getattr(getattr(editable, group), field)
+                if supplied is not None and supplied != getattr(getattr(original, group), field):
+                    raise ValueError(f"Deployment cannot change {group}.{field}; edit the strategy in Studio.")
+        base_payload = effective.model_dump(by_alias=True)
+        apply_thresholds(base_payload, editable.thresholds)
+        original_values = {item.key: item.value for item in original.thresholds}
+        changed_thresholds = [item for item in editable.thresholds if item.value != original_values[item.key]]
         risk = dict(cls._mapping(effective.risk_management_spec))
         if editable.risk.risk_spec_id is not None:
             risk["riskSpecId"] = editable.risk.risk_spec_id
@@ -11554,12 +11493,8 @@ class StrategySpecService:
                     "monitorTimeframe": editable.ee.trailing_monitor_timeframe,
                 },
             )
-        return StrategySpecRiskEESpecPayload(
-            riskManagementSpec=risk,
-            exitEngineSpec=ee,
-            orderSpec=effective.order_spec,
-            simulationSpec=effective.simulation_spec,
-        )
+        result = {**base_payload, "riskManagementSpec": risk, "exitEngineSpec": ee}
+        return StrategySpecRiskEESpecPayload.model_validate(apply_thresholds(result, changed_thresholds))
 
     def _validate_runtime_rule_payload(
         self,
@@ -11645,8 +11580,6 @@ class StrategySpecService:
         overlay = StrategySpecRiskEESpecPayload(
             riskManagementSpec=request.risk_management_spec,
             exitEngineSpec=request.exit_engine_spec,
-            orderSpec=request.order_spec,
-            simulationSpec=request.simulation_spec,
         )
         effective = self._merge_runtime_rule_payload(base, overlay)
         return self._validate_runtime_rule_payload(bundle.normalized_spec, effective)
@@ -11666,8 +11599,6 @@ class StrategySpecService:
         runtime_override["riskEeOverlay"] = {
             "riskManagementSpec": request.risk_management_spec,
             "exitEngineSpec": request.exit_engine_spec,
-            "orderSpec": request.order_spec,
-            "simulationSpec": request.simulation_spec,
             "note": request.note,
         }
         updated = await self.update_deployment(
@@ -11721,8 +11652,6 @@ class StrategySpecService:
             StrategySpecRiskEEOverlayRequest(
                 riskManagementSpec=updated_payload.risk_management_spec,
                 exitEngineSpec=updated_payload.exit_engine_spec,
-                orderSpec=updated_payload.order_spec,
-                simulationSpec=updated_payload.simulation_spec,
                 note=request.note or f"Updated {request.kind.upper()} from /spec-runtime",
             ),
         )

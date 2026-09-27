@@ -99,29 +99,6 @@ services:
       default:
         ipv4_address: 172.21.0.44
 
-  strategy-service:
-    image: ghcr.io/${GHCR_USERNAME}/algo-trader/strategy-service:latest
-    container_name: algo-trader-strategy
-    ports:
-      - "8104:8104"
-    volumes:
-      - ../data:/app/data
-      - ../logs:/app/logs
-      - ../src/strategies:/app/src/strategies
-      - ../config:/app/config
-      - ../.env:/app/.env:ro
-    env_file:
-      - path: ../config/strategy_service.env.example
-      - path: ../config/strategy_service.env
-        required: false
-    restart: unless-stopped
-    depends_on:
-      orders-service:
-        condition: service_started
-    networks:
-      default:
-        ipv4_address: 172.21.0.45
-
   audit-service:
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/audit-service:latest
     container_name: algo-trader-audit
@@ -189,8 +166,6 @@ services:
       market-data-service:
         condition: service_started
       risk-service:
-        condition: service_started
-      strategy-service:
         condition: service_started
       audit-service:
         condition: service_started

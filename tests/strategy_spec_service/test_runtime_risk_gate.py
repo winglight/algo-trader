@@ -514,7 +514,8 @@ def test_local_strategy_v3_activation_rejects_empty_exit_lifecycle() -> None:
         StrategySpecService._runtime_rule_payload_from_spec(spec)
 
 
-def test_runtime_rule_payload_compiles_strategy_v3_projection_for_local_runner() -> None:
+@pytest.mark.asyncio
+async def test_runtime_rule_payload_compiles_strategy_v3_projection_for_local_runner() -> None:
     spec = StrategySpecDocument.model_validate(
         {
             "metadata": {"workflowId": "wf-v3-local-runtime", "name": "V3 local runtime"},
@@ -601,6 +602,70 @@ def test_runtime_rule_payload_compiles_strategy_v3_projection_for_local_runner()
     ] == ["hard_stop.atr_multiple", "take_profit.rr"]
     assert normalized.exit_engine_spec is not None
     assert normalized.exit_engine_spec.enabled is True
+    bundle = _bundle_with_exit_engine().model_copy(update={"normalized_spec": spec})
+    class VersionRepository(_FakeRepository):
+        async def get_version_bundle(self, version_id):
+            assert version_id == 47
+            return bundle
+    service = StrategySpecService(repository=VersionRepository())
+    editable = await service.get_version_risk_ee_editable(47)
+    thresholds = {item.parameter: item for item in editable.thresholds}
+    assert thresholds["value"].unit == "ATR"
+    assert "atrPeriod" not in thresholds
+    assert "timeframe" not in thresholds
+    thresholds["value"].value = 1.8
+    thresholds["rr"].value = 3
+    thresholds["maxSymbolPosition"].value = 5
+    resolved = await service.resolve_version_risk_ee_editable(47, editable)
+    assert resolved.risk_management_spec["rules"]["position"][0]["params"]["maxSymbolPosition"] == 5
+    layers = resolved.exit_engine_spec["strategyEESpec"]["layers"]
+    assert layers["risk"][0]["params"]["value"] == 1.8
+    assert layers["risk"][0]["params"]["atrPeriod"] == 14
+    assert layers["profit"][0]["params"]["rr"] == 3
+    assert resolved.exit_engine_spec["strategyEESpec"]["runtime"]["timeframe"] == "5m"
+    assert spec.strategy_v3_projection["exitLifecycle"]["rules"][0]["triggerParams"]["value"] == 1
+    from fastapi import FastAPI
+    import httpx
+    from src.strategy_spec_service.api import router
+    app = FastAPI()
+    app.include_router(router)
+    app.state.strategy_spec_service = service
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post("/spec/versions/47/risk-ee/editable/resolve", json=editable.model_dump(by_alias=True))
+    assert response.status_code == 200, response.text
+    assert set(response.json()) == {"riskManagementSpec", "exitEngineSpec"}
+    assert response.json()["exitEngineSpec"]["strategyEESpec"]["layers"]["risk"][0]["params"]["value"] == 1.8
+    editable.ee.timeframe = "1m"
+    with pytest.raises(ValueError, match="cannot change ee.timeframe"):
+        await service.resolve_version_risk_ee_editable(47, editable)
+
+
+def test_risk_ee_contract_rejects_retired_strategy_configuration():
+    from pydantic import ValidationError
+    from src.strategy_spec_service.schemas import StrategySpecRiskEESpecPayload, StrategySpecRiskEEOverlayRequest
+
+    for model in (StrategySpecRiskEESpecPayload, StrategySpecRiskEEOverlayRequest):
+        for field in ("orderSpec", "simulationSpec"):
+            with pytest.raises(ValidationError):
+                model.model_validate({field: {"enabled": True}})
+
+
+def test_risk_ee_validation_and_display_do_not_depend_on_retired_specs():
+    from ati_shared_sdk.common.risk_ee_spec import validate_strategy_spec_risk_ee
+    from src.strategy_spec_service.schemas import StrategySpecRiskEEValidationResponse
+
+    spec = _bundle_with_exit_engine().normalized_spec
+    original_issues = validate_strategy_spec_risk_ee(spec)
+    modified = spec.model_copy(update={
+        "order_spec": spec.order_spec.model_copy(update={"schema_version": "retired-order", "order_spec_id": None}),
+        "simulation_spec": spec.simulation_spec.model_copy(update={"schema_version": "retired-simulation", "simulation_spec_id": None}),
+    })
+    assert validate_strategy_spec_risk_ee(modified) == original_issues
+    payload = StrategySpecService._runtime_rule_payload_from_spec(modified)
+    assert set(payload.model_dump(by_alias=True)) == {"riskManagementSpec", "exitEngineSpec"}
+    display = StrategySpecService._runtime_rule_display(payload, "base_spec", StrategySpecRiskEEValidationResponse(ok=True))
+    assert set(display) == {"risk", "exitEngine"}
+
 
 
 @pytest.mark.asyncio
@@ -1227,7 +1292,12 @@ async def test_pending_bar_triggers_use_latest_closed_bar_only() -> None:
         "runtime_state": {
             "lastProcessedBarTimestamps": {
                 "MNQ|bar_5m": "2026-07-01T09:15:00+00:00",
-            }
+            },
+            # A previous evaluation failed while another timeframe was still
+            # warming. Attempts are diagnostic, not completion cursors.
+            "lastAttemptedBarTimestamps": {
+                "MNQ|bar_5m": "2026-07-01T09:25:00+00:00",
+            },
         },
         "subscription_bindings": [
             {
@@ -4011,7 +4081,7 @@ async def test_runtime_loop_processes_cached_bar_when_subscription_control_plane
 
 
 @pytest.mark.asyncio
-async def test_runtime_loop_does_not_retry_the_same_bar_when_workflow_fails(
+async def test_runtime_loop_retries_the_same_bar_after_workflow_dependency_recovers(
     monkeypatch,
 ) -> None:
     deployment = {
@@ -4133,7 +4203,10 @@ async def test_runtime_loop_does_not_retry_the_same_bar_when_workflow_fails(
 
     workflow_should_fail = False
     await service._run_deployment_once(47)
-    assert "runtimeBlockingError" in repository.deployment["runtime_state"]
+    assert "runtimeBlockingError" not in repository.deployment["runtime_state"]
+    assert repository.deployment["runtime_state"]["lastSucceededBarTimestamps"] == {
+        "MNQ|bar_5m": "2026-05-19T01:15:00+00:00"
+    }
 
     redis_manager.client.lists[history_cache_bar_key("MNQ", "bar_5m")].append(
         {

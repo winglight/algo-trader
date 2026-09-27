@@ -25,6 +25,7 @@ _KEY_PEAK = "risk:global:today:peak_equity"
 _KEY_DRAW_RATIO = "risk:global:today:drawdown_ratio"
 _KEY_LOSS_STREAK_TRADES = "risk:global:loss_streak:trades"
 _KEY_LOSS_STREAK_DAYS = "risk:global:loss_streak:days"
+_KEY_LOSS_STREAK_LAST_EVALUATED_DAY = "risk:global:loss_streak:last_evaluated_day"
 _KEY_HALT_DAILY = "risk:global:halt:daily_active"
 _KEY_HALT_UNTIL = "risk:global:halt:until"
 _KEY_DAY_DATE = "risk:global:day:date"
@@ -371,6 +372,21 @@ class GlobalRiskCache:
         except (TypeError, ValueError):
             return 0
 
+    async def set_loss_streak_last_evaluated_day(self, date_key: str) -> None:
+        client = await self._client()
+        await client.set(
+            await self._key(_KEY_LOSS_STREAK_LAST_EVALUATED_DAY),
+            str(date_key),
+        )
+
+    async def get_loss_streak_last_evaluated_day(self) -> str | None:
+        client = await self._client()
+        raw = await client.get(await self._key(_KEY_LOSS_STREAK_LAST_EVALUATED_DAY))
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", errors="ignore")
+        value = str(raw or "").strip()
+        return value or None
+
     async def set_daily_halt(self, active: bool) -> None:
         client = await self._client()
         key = await self._key(_KEY_HALT_DAILY)
@@ -512,6 +528,7 @@ class GlobalRiskCache:
                 _KEY_DRAW_RATIO,
                 _KEY_LOSS_STREAK_TRADES,
                 _KEY_LOSS_STREAK_DAYS,
+                _KEY_LOSS_STREAK_LAST_EVALUATED_DAY,
                 _KEY_HALT_DAILY,
                 _KEY_HALT_UNTIL,
                 _KEY_DAY_DATE,
@@ -586,6 +603,7 @@ class GlobalRiskRuntime:
         self._tasks: list[asyncio.Task[None]] = []
         self._shutdown = asyncio.Event()
         self._latest_positions: dict[str, Mapping[str, Any]] = {}
+        self._day_boundary_lock = asyncio.Lock()
 
     def set_orders_client(self, orders_client: OrderServiceClient | None) -> None:
         self._orders_client = orders_client
@@ -834,41 +852,16 @@ class GlobalRiskRuntime:
             fields,
             ("DailyPnL", "RealizedPnLToday", "PnLDay"),
         )
-        if daily_pnl is None:
-            realized = self._metric_float(
-                metrics,
-                fields,
-                (
-                    "RealizedPnL",
-                    "realized_pnl",
-                    "RealizedPnl",
-                    "RealizedPNL",
-                    "PNLRealized",
-                    "pnl_realized",
-                    "PnLRealized",
-                ),
-            )
-            unrealized = self._metric_float(
-                metrics,
-                fields,
-                (
-                    "UnrealizedPnL",
-                    "unrealized_pnl",
-                    "UnrealizedPnl",
-                    "UnrealizedPNL",
-                    "PNLUnrealized",
-                    "pnl_unrealized",
-                    "PnLUnrealized",
-                ),
-            )
-            if realized is not None or unrealized is not None:
-                daily_pnl = float(realized or 0.0) + float(unrealized or 0.0)
+        # RealizedPnL/UnrealizedPnL are commonly account-lifetime/current-position
+        # values (not New-York-session PnL).  Treating their sum as DailyPnL can
+        # manufacture a losing day.  The daily equity ledger remains the
+        # authoritative fallback when a broker has no explicit daily metric.
 
         observed_at = self._coerce_timestamp(payload.get("updated_at")) or datetime.now(timezone.utc)
         day_key = observed_at.astimezone(self._tz).strftime("%Y-%m-%d")
         previous_day = await self._cache.get_day_date()
         if previous_day is not None and previous_day != day_key:
-            await self._evaluate_loss_streak_days()
+            await self._evaluate_loss_streak_days(previous_day)
             await self._reset_daily_halt()
         await self._cache.set_day_date(day_key)
         ledger = await self._cache.record_daily_equity(
@@ -1087,7 +1080,7 @@ class GlobalRiskRuntime:
                 if prev is None:
                     await self._cache.set_day_date(day_key)
                 elif prev != day_key:
-                    await self._evaluate_loss_streak_days()
+                    await self._evaluate_loss_streak_days(prev)
                     await self._reset_daily_halt()
                     await self._cache.set_day_date(day_key)
                 await asyncio.sleep(5.0)
@@ -1244,29 +1237,37 @@ class GlobalRiskRuntime:
         await self._cache.set_loss_streak_trades(count)
         await self._evaluate_daily_halt()
 
-    async def _evaluate_loss_streak_days(self) -> None:
-        settings = await self._cache.load_settings()
-        if settings is None:
-            settings = GlobalRiskSettings(0.05, 3, 2, 1)
-        
-        day_pnl = await self._calculate_daily_pnl()
-        
-        days = await self._cache.get_loss_streak_days()
-        if day_pnl < 0:
-            days += 1
-        else:
-            days = 0
-        await self._cache.set_loss_streak_days(days)
-        if days >= settings.consecutive_loss_days_threshold:
-            until = self._compute_halt_until(settings.halt_duration_days)
-            previous_until = await self._cache.get_halt_until()
-            await self._cache.set_halt_until(until)
-            if previous_until != until:
-                await self._persist_halt_snapshot(
-                    scope="global",
-                    until_iso=until,
-                )
-                await self._publish_global_halt_notification("global", until)
+    async def _evaluate_loss_streak_days(self, evaluated_day: str | None = None) -> None:
+        async with self._day_boundary_lock:
+            day_key = str(evaluated_day or await self._cache.get_day_date() or "").strip()
+            if day_key:
+                already_evaluated = await self._cache.get_loss_streak_last_evaluated_day()
+                if already_evaluated == day_key:
+                    return
+
+            settings = await self._cache.load_settings()
+            if settings is None:
+                settings = GlobalRiskSettings(0.05, 3, 2, 1)
+
+            day_pnl = await self._calculate_daily_pnl()
+            days = await self._cache.get_loss_streak_days()
+            if day_pnl < 0:
+                days += 1
+            else:
+                days = 0
+            await self._cache.set_loss_streak_days(days)
+            if day_key:
+                await self._cache.set_loss_streak_last_evaluated_day(day_key)
+            if days >= settings.consecutive_loss_days_threshold:
+                until = self._compute_halt_until(settings.halt_duration_days)
+                previous_until = await self._cache.get_halt_until()
+                await self._cache.set_halt_until(until)
+                if previous_until != until:
+                    await self._persist_halt_snapshot(
+                        scope="global",
+                        until_iso=until,
+                    )
+                    await self._publish_global_halt_notification("global", until)
 
     async def _persist_halt_snapshot(
         self,

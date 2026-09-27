@@ -276,7 +276,7 @@ class SpecEEStateStore:
             or _normalize_position_opened_at(existing.position.entry_time)
         )
         if (
-            existing.protection_states
+            (existing.protection_states or abs(float(quantity)) < existing.position.quantity)
             and abs(float(avg_cost) - existing.position.entry_price) <= 1e-9
         ):
             # Same-cost reductions retain the frozen initial R, stage and
@@ -293,6 +293,7 @@ class SpecEEStateStore:
             position_opened_at=entry_time,
         )
         context.state = "ACTIVE" if existing.state not in {"ERROR", "FROZEN"} else existing.state
+        context.risk.initial_atr = existing.risk.initial_atr
         context.position.current_price = existing.position.current_price
         context.state_metrics.holding_bars = existing.state_metrics.holding_bars
         context.state_metrics.holding_seconds = existing.state_metrics.holding_seconds

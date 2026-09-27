@@ -6566,8 +6566,6 @@ class MarketDataService:
         explicit_local_symbol = normalize_contract_local_symbol(local_symbol)
 
         is_index_future = is_index_future_symbol(symbol)
-        default_index_future_request = is_index_future and not explicit_local_symbol
-        contract_reference_date = end_utc.isoformat()
         chunks: list[tuple[datetime, datetime]] = []
         max_chunk_span = _historical_chunk_max_span(interval_td)
         
@@ -6619,11 +6617,12 @@ class MarketDataService:
 
             # Handle futures expiry logic
             if is_index_future or req_config.sec_type == "FUT":
-                req_config.metadata["reference_date"] = (
-                    contract_reference_date
-                    if default_index_future_request
-                    else chunk_end.isoformat()
-                )
+                # Resolve the contract that was active for this historical
+                # slice.  Using the request's final end time for every slice
+                # incorrectly asks IB for (for example) MNQZ6 even when the
+                # slice belongs to an older quarterly contract, which yields
+                # HMDS error 162 and leaves multi-timeframe strategies starved.
+                req_config.metadata["reference_date"] = chunk_end.isoformat()
                 req_config.metadata["include_expired"] = True
                 # Clear existing contract to force re-resolution
                 req_config.contract = None
@@ -6632,7 +6631,7 @@ class MarketDataService:
                 req_config.metadata = _strip_stale_index_future_contract_metadata(
                     req_config.metadata
                 )
-                req_config.metadata["reference_date"] = contract_reference_date
+                req_config.metadata["reference_date"] = chunk_end.isoformat()
                 req_config.metadata["include_expired"] = True
 
             try:

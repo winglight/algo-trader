@@ -13,6 +13,11 @@ from src.risk_service.state import RiskStateStore
 from src.risk.models import RiskAction, RiskActionType, RiskEvent, RiskEventLevel, RiskRule
 
 
+@pytest.fixture(autouse=True)
+def market_open_for_intent_tests(monkeypatch):
+    monkeypatch.setattr(RiskService, '_is_submission_market_open', staticmethod(lambda submission: (True, None)))
+
+
 class _DummyOrdersClient:
     def __init__(self) -> None:
         self.submissions = []
@@ -20,17 +25,6 @@ class _DummyOrdersClient:
     async def submit_order(self, submission):
         self.submissions.append(submission)
         return {"id": len(self.submissions), "status": "Submitted"}
-
-
-class _DummySimulationClient:
-    async def estimate(self, payload):
-        return {
-            "status": "ok",
-            "sim_run_id": "sim-1",
-            "exec_plan_id": "plan-1",
-            "summary": {},
-            "recommendations": {},
-        }
 
 
 @pytest.mark.asyncio
@@ -139,7 +133,7 @@ async def test_reverse_exit_intent_in_metadata_overrides_generic_close_action() 
 
 
 @pytest.mark.asyncio
-async def test_simulation_execute_does_not_bypass_reverse_signal_exit_disable() -> None:
+async def test_reverse_signal_exit_disable_is_respected() -> None:
     state_store = RiskStateStore(position_epsilon=1e-6)
     await state_store.update_positions(
         {
@@ -158,12 +152,11 @@ async def test_simulation_execute_does_not_bypass_reverse_signal_exit_disable() 
     )
 
     orders = _DummyOrdersClient()
-    settings = RiskServiceSettings(sim_service_enabled=True, sim_service_dry_run=False)
+    settings = RiskServiceSettings()
     service = RiskService(
         settings,
         state_store=state_store,
         orders_client=orders,
-        simulation_client=_DummySimulationClient(),
     )
     service.engine.upsert_rule(
         RiskRule(
@@ -826,3 +819,22 @@ async def test_active_atr_timeframe_matches_contract_symbol_by_root() -> None:
 
     assert service.active_atr_timeframe_for_symbol("MNQM26") == "5m"
     assert service.atr_targets_for_symbol_and_source("MNQM26", "5m") == ("5m",)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["buy", "sell", "hold"])
+async def test_retired_simulation_cannot_submit_strategy_intent_orders(action):
+    orders = _DummyOrdersClient()
+    service = RiskService(RiskServiceSettings(),
+                          orders_client=orders)
+    class UnavailableSimulation:
+        async def estimate(self, payload):
+            raise AssertionError("retired Simulation must not be called")
+    # Even an old in-memory dependency cannot reactivate the removed branch.
+    service._simulation_client = UnavailableSimulation()
+    result = await service.record_strategy_intent({"symbol": "SPY", "strategy_id": "test",
+                                                   "action": action, "side": "BUY", "quantity": 1})
+    assert "simulation" not in result
+    assert "exec_plan_id" not in result
+    assert "order" not in result
+    assert orders.submissions == []

@@ -14,9 +14,6 @@ from src.risk_service.global_state import GlobalRiskCache
 from src.risk_service.routes.global_settings import (
     _default_global_settings,
     _get_risk_service,
-    _get_sim_runtime_repository,
-    _resolve_execution_mode,
-    _resolve_sim_flags,
 )
 from src.risk_service.schemas import (
     RiskRulePayload,
@@ -131,34 +128,6 @@ async def _load_halt_diagnostics(request: Request) -> dict[str, Any]:
     }
 
 
-async def _load_simulation_settings(request: Request) -> dict[str, Any]:
-    risk_service = _get_risk_service(request)
-    settings = risk_service.settings
-    repository = _get_sim_runtime_repository(request)
-    updated_at = datetime.now(timezone.utc).isoformat()
-    execution_mode: str | None = None
-    if repository is not None:
-        persisted = await repository.load()
-        if persisted is not None:
-            payload, persisted_updated_at = persisted
-            execution_mode = str(payload.get("execution_mode") or "").strip().lower() or None
-            updated_at = str(persisted_updated_at or updated_at)
-    if execution_mode:
-        enabled, dry_run = _resolve_sim_flags(execution_mode)
-    else:
-        enabled = bool(getattr(settings, "sim_service_enabled", False))
-        dry_run = bool(getattr(settings, "sim_service_dry_run", True))
-        execution_mode = _resolve_execution_mode(enabled, dry_run)
-    return {
-        "enabled": enabled,
-        "dry_run": dry_run,
-        "execution_mode": execution_mode,
-        "effective_mode": execution_mode,
-        "simulation_active": bool(enabled or dry_run),
-        "updated_at": updated_at,
-    }
-
-
 @router.get("/spec-summary", response_model=RiskSpecSummaryResponse, summary="Get unified risk Spec summary")
 async def get_risk_spec_summary(
     request: Request,
@@ -200,7 +169,6 @@ async def get_risk_spec_summary(
         globalSettings=await _load_global_settings(request),
         globalStatus=await _load_global_status(request),
         haltDiagnostics=await _load_halt_diagnostics(request),
-        simulationSettings=await _load_simulation_settings(request),
     )
 
 

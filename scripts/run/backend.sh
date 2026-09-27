@@ -7,8 +7,8 @@ usage() {
 Usage: scripts/run/backend.sh [--reload|--no-reload] <command> [service...] [uvicorn-args...]
 
 Commands:
-  start [service...]    Start selected services: broker_runner, market_data, account, orders, risk, strategy, audit, sim, strategy_spec, screeners, api
-  main                  Start only core services: broker_runner, market_data, account, strategy, audit, sim, strategy_spec, screeners, orders, risk, api
+  start [service...]    Start selected services: broker_runner, market_data, account, orders, risk, strategy, audit, strategy_spec, screeners, api
+  main                  Start only core services: broker_runner, market_data, account, strategy, audit, strategy_spec, screeners, orders, risk, api
   stop                  Stop all backend microservices started via this script
   restart [service]     Stop then start selected services (or a single service)
   api                   Run only the API gateway
@@ -21,7 +21,6 @@ Commands:
   ai-model-ops          Run only the AI Model Ops service (alias: ai_model_ops)
   news                  Run only the News service (alias: news_service)
   audit                 Run only the Audit service (alias: audit_service)
-  sim                   Run only the Simulation service (alias: simulation_service)
   strategy_spec         Run only the Strategy Spec service (alias: strategy-spec-service)
   screeners             Run only the local Screeners service
   -h, --help            Show this help message
@@ -44,7 +43,6 @@ Environment overrides:
   BACKEND_AI_MODEL_OPS_PORT   Override port for the AI Model Ops service (default: 8106)
   BACKEND_NEWS_PORT           Override port for the News service (default: 8107)
   BACKEND_AUDIT_PORT          Override port for the Audit service (default: 8109)
-  BACKEND_SIM_PORT            Override port for the Simulation service (default: 8111)
   BACKEND_STRATEGY_SPEC_PORT  Override port for the Strategy Spec service (default: 8114)
   BACKEND_SCREENERS_PORT      Override port for the Screeners service (default: 8116)
   BACKEND_WATCHDOG_ENABLED    Enable watchdog stack (default: 1)
@@ -133,7 +131,6 @@ SERVICE_ORDER=(
   ai_model_ops
   news
   audit
-  sim
   strategy_spec
   screeners
   api
@@ -165,7 +162,6 @@ display_name_to_service_key() {
     "AI Model Ops Service") echo "ai_model_ops" ;;
     "News Service") echo "news" ;;
     "Audit Service") echo "audit" ;;
-    "Simulation Service") echo "sim" ;;
     "Strategy Spec Service") echo "strategy_spec" ;;
     "Screeners Service") echo "screeners" ;;
     "Strategy Watchdog") echo "strategy_watchdog" ;;
@@ -222,7 +218,7 @@ next_service_restart_backoff_seconds() {
 
 is_service_key() {
   case "$1" in
-    api|broker_runner|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|sim|strategy_spec|screeners) return 0 ;;
+    api|broker_runner|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|strategy_spec|screeners) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -236,9 +232,6 @@ canonical_service_key() {
       ;;
     audit_service)
       candidate="audit"
-      ;;
-    simulation|sim_service|simulation_service)
-      candidate="sim"
       ;;
     strategy_service)
       candidate="strategy"
@@ -395,7 +388,6 @@ get_service_module() {
     ai_model_ops) echo "src.ai_model_ops.main:create_app" ;;
     news) echo "src.news_service.main:create_app" ;;
     audit) echo "src.audit_service.main:create_app" ;;
-    sim) echo "src.sim_service.application:create_app" ;;
     strategy_spec) echo "src.strategy_spec_service.application:create_app" ;;
     screeners) echo "src.screeners.application:create_app" ;;
     *) return 1 ;;
@@ -415,7 +407,6 @@ get_service_default_port() {
     ai_model_ops) echo 8106 ;;
     news) echo 8107 ;;
     audit) echo 8109 ;;
-    sim) echo 8111 ;;
     strategy_spec) echo 8114 ;;
     screeners) echo 8116 ;;
     *) return 1 ;;
@@ -435,7 +426,6 @@ get_service_display_name() {
     ai_model_ops) echo "AI Model Ops Service" ;;
     news) echo "News Service" ;;
     audit) echo "Audit Service" ;;
-    sim) echo "Simulation Service" ;;
     strategy_spec) echo "Strategy Spec Service" ;;
     screeners) echo "Screeners Service" ;;
     service_watchdog) echo "Service Watchdog" ;;
@@ -456,7 +446,6 @@ get_service_default_env() {
     ai_model_ops) echo "${project_root}/config/ai_model_ops_service.env" ;;
     news) echo "${project_root}/config/news_service.env" ;;
     audit) echo "${project_root}/config/audit_service.env" ;;
-    sim) echo "${project_root}/config/sim_service.env" ;;
     strategy_spec) echo "${project_root}/config/strategy_spec_service.env" ;;
     screeners) echo "${project_root}/config/screeners_service.env" ;;
     service_watchdog) echo "${project_root}/config/service_watchdog.env" ;;
@@ -477,7 +466,6 @@ get_service_fallback_env() {
     ai_model_ops) echo "${project_root}/config/ai_model_ops_service.env.example" ;;
     news) echo "${project_root}/config/news_service.env.example" ;;
     audit) echo "${project_root}/config/audit_service.env.example" ;;
-    sim) echo "${project_root}/config/sim_service.env.example" ;;
     strategy_spec) echo "${project_root}/config/strategy_spec_service.env.example" ;;
     screeners) echo "${project_root}/config/screeners_service.env.example" ;;
     service_watchdog) echo "${project_root}/config/service_watchdog.env.example" ;;
@@ -508,7 +496,6 @@ get_service_default_log() {
     ai_model_ops) log_path="${project_root}/logs/ai_model_ops_service/ai_model_ops_service.log" ;;
     news) log_path="${project_root}/logs/news_service/news_service.log" ;;
     audit) log_path="${project_root}/logs/audit_service/audit_service.log" ;;
-    sim) log_path="${project_root}/logs/sim_service/sim_service.log" ;;
     strategy_spec) log_path="${project_root}/logs/strategy_spec_service/strategy_spec_service.log" ;;
     screeners) log_path="${project_root}/logs/screeners_service/screeners_service.log" ;;
     *) return 1 ;;
@@ -744,8 +731,6 @@ apply_service_runtime_defaults() {
     news)
       ;;
     audit)
-      ;;
-    sim)
       ;;
     backtest)
       ;;
@@ -1418,10 +1403,7 @@ run_service() {
       audit)
         "$PYTHON_BIN" ./scripts/env/generate_audit_service_env.py --overwrite >/dev/null 2>&1 || true
         ;;
-      sim)
-        "$PYTHON_BIN" ./scripts/env/generate_sim_env.py --overwrite >/dev/null 2>&1 || true
-        ;;
-      strategy_spec)
+        strategy_spec)
         "$PYTHON_BIN" ./scripts/env/generate_strategy_spec_service_env.py --overwrite >/dev/null 2>&1 || true
         ;;
       screeners)
@@ -1446,7 +1428,7 @@ run_service() {
       market_data)
         grep -Eq '^(MARKET_DATA_IB_|IB_GATEWAY_|IB_CLIENT_ID=|IB_MARKET_DATA_)' "$stale_path"
         ;;
-      risk|strategy|ai_model_ops|news|audit|sim|screeners)
+      risk|strategy|ai_model_ops|news|audit|screeners)
         grep -Eq '^IB_GATEWAY_' "$stale_path"
         ;;
       broker_runner)
@@ -1610,7 +1592,7 @@ start_selected_services_in_background() {
   for key in "${SERVICE_ORDER[@]}"; do
     local should_start=0
     case "$key" in
-      api|broker_runner|account|orders|market_data|risk|strategy|audit|sim|strategy_spec|screeners)
+      api|broker_runner|account|orders|market_data|risk|strategy|audit|strategy_spec|screeners)
         if [ "${#requested_services[@]}" -eq 0 ]; then
           should_start=1
         else
@@ -1647,7 +1629,6 @@ start_main_services_in_background() {
     account
     strategy
     audit
-    sim
     strategy_spec
     screeners
     orders
@@ -1676,7 +1657,6 @@ build_service_watchdog_targets() {
   local risk_port
   local strategy_port
   local audit_port
-  local sim_port
   local screeners_port
   api_port="$(get_service_port "api")"
   account_port="$(get_service_port "account")"
@@ -1685,7 +1665,6 @@ build_service_watchdog_targets() {
   risk_port="$(get_service_port "risk")"
   strategy_port="$(get_service_port "strategy")"
   audit_port="$(get_service_port "audit")"
-  sim_port="$(get_service_port "sim")"
   screeners_port="$(get_service_port "screeners")"
 
   printf '%s' \
@@ -1696,7 +1675,6 @@ market-data|http://127.0.0.1:${market_data_port}/healthz|./scripts/run/backend.s
 risk|http://127.0.0.1:${risk_port}/healthz|./scripts/run/backend.sh restart risk;\
 strategy|http://127.0.0.1:${strategy_port}/healthz|./scripts/run/backend.sh restart strategy;\
 audit|http://127.0.0.1:${audit_port}/healthz|./scripts/run/backend.sh restart audit;\
-sim|http://127.0.0.1:${sim_port}/healthz|./scripts/run/backend.sh restart sim;\
 screeners|http://127.0.0.1:${screeners_port}/healthz|./scripts/run/backend.sh restart screeners"
 }
 
@@ -2139,9 +2117,6 @@ case "$command" in
   audit_service)
     command="audit"
     ;;
-  simulation_service)
-    command="sim"
-    ;;
   strategy_spec_service|strategy-spec-service)
     command="strategy_spec"
     ;;
@@ -2192,7 +2167,7 @@ fi
 
 need_runtime_tools=1
 case "$command" in
-  api|broker_runner|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|sim|strategy_spec|screeners)
+  api|broker_runner|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|strategy_spec|screeners)
     if [ "${1:-}" = "status" ]; then
       need_runtime_tools=0
     fi
@@ -2253,7 +2228,7 @@ case "$command" in
     monitor_services
     exit $?
     ;;
-  api|broker_runner|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|sim|strategy_spec|screeners)
+  api|broker_runner|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|strategy_spec|screeners)
     if [ "${1:-}" = "status" ]; then
       service_status "$command"
       exit $?
@@ -2288,9 +2263,6 @@ case "$command" in
     ;;
   screeners-service|screener-service)
     run_service "screeners" foreground "$@"
-    ;;
-  sim|simulation|sim-service|simulation-service)
-    run_service "sim" foreground "$@"
     ;;
   *)
     echo "Unknown command: $command" >&2

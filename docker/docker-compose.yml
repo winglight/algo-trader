@@ -149,50 +149,6 @@ services:
     command: ["./scripts/run/backend.sh", "--no-reload", "risk"]
     restart: unless-stopped
 
-  # Simulation service
-  simulation-service:
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile.sim
-      additional_contexts: *ati-shared-sdk-build-contexts
-    container_name: algo-trader-sim
-    ports:
-      - "8111:8111"
-    volumes:
-      - ../:/app
-      - *ati-shared-sdk-volume
-    env_file:
-      - path: ../config/sim_service.env.example
-      - path: ../config/sim_service.env
-        required: false
-    command: ["./scripts/run/backend.sh", "--no-reload", "sim"]
-    restart: unless-stopped
-
-  # Strategy service
-  strategy-service:
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile.strategy
-      additional_contexts: *ati-shared-sdk-build-contexts
-    container_name: algo-trader-strategy
-    ports:
-      - "8104:8104"
-    volumes:
-      - ../:/app
-      - *ati-shared-sdk-volume
-    env_file:
-      - path: ../config/strategy_service.env.example
-      - path: ../config/strategy_service.env
-        required: false
-    environment:
-      # Host-local env files must not route a container back to itself.
-      BROKER_RUNNER_SERVICE_URL: http://broker-runner-service:8115
-    command: ["./scripts/run/backend.sh", "--no-reload", "strategy"]
-    restart: unless-stopped
-    depends_on:
-      orders-service:
-        condition: service_started
-
   # Audit service
   audit-service:
     build:
@@ -351,10 +307,6 @@ services:
       market-data-service:
         condition: service_started
       risk-service:
-        condition: service_started
-      simulation-service:
-        condition: service_started
-      strategy-service:
         condition: service_started
       audit-service:
         condition: service_started
