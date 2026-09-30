@@ -19,6 +19,16 @@ POSITIVE_FIELDS = {"value", "rr", "atrMultiple", "atrMultiplier", "riskRatio", "
 SIGNED_FIELDS = {"offsetR", "offsetRR", "offsetPoints"}
 
 
+def _threshold_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        number = float(value)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return number if isfinite(number) else None
+
+
 def threshold_catalog(risk, ee):
     result = []
 
@@ -27,12 +37,12 @@ def threshold_catalog(risk, ee):
             mode = str(value.get("mode") or value.get("unit") or mode)
             for key, item in value.items():
                 child = [*path, key]
-                if key in allowed and isinstance(item, (int, float)) and not isinstance(item, bool) and isfinite(item):
+                if key in allowed and (number := _threshold_number(item)) is not None:
                     unit = "ATR" if key in {"atrMultiple", "atrMultiplier", "bufferAtr", "minRangeAtr"} or mode in {"atr", "atr_multiple"} else (
                         ("比例：0.01 = 1%" if key == "value" else "%") if mode in {"percent", "percentage"} else "R" if key in {"rr", "riskRatio", "activateAtRR", "activationR", "offsetR", "offsetRR", "minimumLockedR", "lockAtRR"} else (
                             "points" if mode == "fixed_points" else ""))
                     result.append({"key": "/".join(map(str, child)), "section": section,
-                                   "rule": rule, "parameter": key, "unit": unit, "value": item,
+                                   "rule": rule, "parameter": key, "unit": unit, "value": number,
                                    "minimum": None if key in SIGNED_FIELDS else 0, "exclusiveMinimum": key in POSITIVE_FIELDS,
                                    "integer": key in INTEGER_FIELDS, "path": child})
                 elif isinstance(item, (dict, list)):
