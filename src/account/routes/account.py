@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 
 from src.account.service import AccountDataUnavailable, AccountDataService
-from src.strategy.watchlist_repository import WatchlistGroupRecord, WatchlistRepository
+from src.account.watchlist_repository import WatchlistGroupRecord, WatchlistRepository
 
 router = APIRouter(tags=["account"])
 

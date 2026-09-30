@@ -1411,6 +1411,9 @@ class _FakeRedisClient:
             stop = end + 1
         return values[start:stop]
 
+    async def llen(self, key: str):
+        return len(self.lists.get(key, []))
+
     async def expire(self, _key: str, _seconds: int):
         return True
 
@@ -2101,6 +2104,28 @@ async def test_spec_runtime_keeps_existing_position_group_behavior() -> None:
     assert group == closed_group
     repository.get_active_position_group_for_deployment_symbol.assert_not_awaited()
     repository.create_position_group.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_load_cached_history_snapshot_reads_summary_for_day_lookback() -> None:
+    cache_key = history_cache_bar_key("NVDA", "bar_1m")
+    manager = _FakeRedisManager({
+        cache_key: [
+            {"timestamp": "2026-09-29T19:59:00+00:00", "open": 1, "high": 2, "low": 1, "close": 2, "volume": 1},
+            {"timestamp": "2026-09-29T20:00:00+00:00", "open": 2, "high": 3, "low": 2, "close": 3, "volume": 1},
+        ]
+    })
+    service = StrategySpecService(redis_manager=manager)  # type: ignore[arg-type]
+
+    summary = await service._load_cached_history_snapshot(
+        {"symbol": "NVDA", "timeframe": "1m", "historyLookback": "10d"}
+    )
+
+    assert summary == {
+        "count": 2,
+        "firstBarAt": "2026-09-29T19:59:00+00:00",
+        "lastBarAt": "2026-09-29T20:00:00+00:00",
+    }
 
 
 @pytest.mark.asyncio
@@ -3537,7 +3562,10 @@ async def test_runtime_global_halt_block_publishes_risk_notification() -> None:
 @pytest.mark.asyncio
 async def test_runtime_update_payload_recovers_market_data_subscription_state() -> None:
     publisher = _FakeEventPublisher()
-    service = StrategySpecService(event_publisher=publisher)
+    deployment = _deployment_row(deployment_id=8)
+    service = StrategySpecService(
+        repository=_RuntimeTriggerRepository(deployment), event_publisher=publisher
+    )
     captured_runtime_log_kwargs: dict[str, object] = {}
 
     async def _get_runtime_log_groups(deployment_id: int, **kwargs):
@@ -3546,12 +3574,10 @@ async def test_runtime_update_payload_recovers_market_data_subscription_state() 
         return StrategySpecRuntimeLogGroupsResponse()
 
     service.get_runtime_log_groups = _get_runtime_log_groups  # type: ignore[method-assign]
-    deployment = _deployment_row(deployment_id=8)
-
     await service._publish_runtime_update(deployment, reason="test")
 
-    assert captured_runtime_log_kwargs["recover_market_data"] is True
-    assert captured_runtime_log_kwargs["load_history_snapshots"] is False
+    assert "recover_market_data" not in captured_runtime_log_kwargs
+    assert captured_runtime_log_kwargs["load_history_snapshots"] is True
     assert publisher.messages
 
 
@@ -6422,6 +6448,9 @@ async def test_runtime_log_groups_does_not_wake_unprocessed_live_push(_open_mark
 @pytest.mark.asyncio
 async def test_deployment_detail_runtime_logs_are_read_only() -> None:
     deployment = _deployment_row(deployment_id=45, version_id=7)
+    deployment["subscription_bindings"] = [
+        {"subscriptionId": "MNQ|bar_5m", "symbol": "MNQ", "stream": "bars", "timeframe": "5m"}
+    ]
     repository = _RuntimeTriggerRepository(deployment)
     service = StrategySpecService(repository=repository)
     captured_runtime_log_kwargs: dict[str, object] = {}
@@ -6448,7 +6477,7 @@ async def test_deployment_detail_runtime_logs_are_read_only() -> None:
 
     assert response.deployment.deployment_id == 45
     assert "recover_market_data" not in captured_runtime_log_kwargs
-    assert captured_runtime_log_kwargs["load_history_snapshots"] is False
+    assert captured_runtime_log_kwargs["load_history_snapshots"] is True
 
 
 @pytest.mark.asyncio

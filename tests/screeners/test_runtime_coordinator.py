@@ -15,10 +15,146 @@ from algo_trader_broker_sdk.dto import (
     ScreenerSymbolRow,
 )
 from src.screeners.compiler import CompiledScreenerPlan, ScreenerDefinition
-from src.screeners.runtime_coordinator import RuntimeCoordinator
+from src.screeners.runtime_coordinator import RuntimeCoordinator, _ranked_unique_rows
 from src.screeners.settings import ScreenersSettings
 
 from .test_compiler import _definition
+
+
+def test_runtime_deduplicates_best_rank_before_result_limit() -> None:
+    rows = (
+        ScreenerSymbolRow(rank=3, symbol="AAA", contract_id=101),
+        ScreenerSymbolRow(rank=1, symbol="AAA", contract_id=101),
+        ScreenerSymbolRow(rank=2, symbol="BBB", contract_id=102),
+    )
+    selected = _ranked_unique_rows(rows, max_rows=2)
+    assert [(row["symbolKey"], row["rank"]) for row in selected] == [
+        ("conid:101", 1),
+        ("conid:102", 2),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_duplicate_scan_contract_creates_one_result_and_keeps_running() -> None:
+    class DuplicateBroker(FakeRuntimeBroker):
+        async def stream_discovery(self, request):
+            async def stream():
+                yield ScreenerSnapshot(
+                    source_key=request.source_key,
+                    rows=(
+                        ScreenerSymbolRow(rank=2, symbol="TEST", contract_id=101),
+                        ScreenerSymbolRow(rank=1, symbol="TEST", contract_id=101),
+                    ),
+                    received_at=datetime(2026, 8, 11, 14, 0, tzinfo=timezone.utc),
+                )
+                await asyncio.Event().wait()
+
+            return stream()
+
+    repository = MemoryRuntimeRepository()
+    definition = ScreenerDefinition.model_validate(_definition())
+    coordinator = RuntimeCoordinator(
+        settings=_settings(),
+        repository=repository,  # type: ignore[arg-type]
+        broker_runner=DuplicateBroker(),  # type: ignore[arg-type]
+        redis=None,
+        clock=lambda: datetime(2026, 8, 11, 14, 0, 2, tzinfo=timezone.utc),
+    )
+    await coordinator.start(definition=definition, plan=_plan(definition))
+    try:
+        for _ in range(100):
+            if any(trace["stage_key"] == "RESULTS" for trace in repository.traces):
+                break
+            await asyncio.sleep(0.01)
+        results = [trace for trace in repository.traces if trace["stage_key"] == "RESULTS"]
+        assert {trace["symbol_key"] for trace in results} == {"conid:101"}
+        assert results[0]["input_payload"]["rank"] == 1
+        assert repository.state == "RUNNING"
+        assert not coordinator._retry_jobs
+    finally:
+        await coordinator.stop(definition.id)
+        await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_failed_cycle_releases_worker_and_next_job_restarts(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.screeners import runtime_coordinator as runtime_module
+
+    original = runtime_module._ranked_unique_rows
+    failed = False
+
+    def fail_once(rows, *, max_rows):
+        nonlocal failed
+        if not failed:
+            failed = True
+            raise ValueError("bad_scan_cycle")
+        return original(rows, max_rows=max_rows)
+
+    monkeypatch.setattr(runtime_module, "_ranked_unique_rows", fail_once)
+
+    class FailureRepository(MemoryRuntimeRepository):
+        def __init__(self) -> None:
+            super().__init__()
+            self.degraded = asyncio.Event()
+
+        async def transition_runtime(self, screener_id: str, **kwargs: Any) -> dict[str, Any]:
+            result = await super().transition_runtime(screener_id, **kwargs)
+            if kwargs["state"] == "DEGRADED":
+                self.degraded.set()
+            return result
+
+    repository = FailureRepository()
+    broker = FakeRuntimeBroker()
+    redis = MemoryRedis()
+    definition = ScreenerDefinition.model_validate(_definition())
+    definition.runtime.scanIntervalSeconds = 1
+    coordinator = RuntimeCoordinator(
+        settings=_settings(),
+        repository=repository,  # type: ignore[arg-type]
+        broker_runner=broker,  # type: ignore[arg-type]
+        redis=redis,
+        clock=lambda: datetime(2026, 8, 11, 14, 0, 2, tzinfo=timezone.utc),
+    )
+    await coordinator.start(definition=definition, plan=_plan(definition))
+    try:
+        await asyncio.wait_for(repository.degraded.wait(), timeout=2)
+        for _ in range(100):
+            if definition.id in coordinator._retry_jobs:
+                break
+            await asyncio.sleep(0.005)
+        assert repository.state == "DEGRADED"
+        assert repository.enabled
+        assert definition.id not in coordinator._workers
+        assert definition.id in coordinator._retry_jobs
+        assert any(trace["status"] == "ERROR" for trace in repository.traces)
+        assert any("screener.runtime.failed" in payload for _, payload in redis.events)
+        assert any(
+            channel == "screeners.notification.request"
+            and "bad_scan_cycle" in payload
+            for channel, payload in redis.events
+        )
+
+        for _ in range(300):
+            if broker.discovery_calls.get("TOP_PERC_GAIN", 0) >= 2:
+                break
+            await asyncio.sleep(0.005)
+        assert broker.discovery_calls["TOP_PERC_GAIN"] >= 2
+        assert repository.state == "RUNNING"
+        assert any(trace["stage_key"] == "RESULTS" for trace in repository.traces)
+        failed_cycle_ids = {
+            trace["input_payload"]["cycleId"]
+            for trace in repository.traces
+            if trace["status"] == "ERROR" and "cycleId" in trace["input_payload"]
+        }
+        result_cycle_ids = {
+            trace["input_payload"]["cycleId"]
+            for trace in repository.traces
+            if trace["stage_key"] == "RESULTS"
+        }
+        assert failed_cycle_ids.isdisjoint(result_cycle_ids)
+    finally:
+        await coordinator.stop(definition.id)
+        await coordinator.close()
 
 
 class MemoryRuntimeRepository:

@@ -353,6 +353,11 @@ async def get_package(
 ) -> StrategySpecPackageDetailResponse:
     try:
         response = await _get_service(request).get_package(package_id)
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Stored Strategy Spec is invalid: {exc.errors()[0]['msg']}",
+        ) from exc
     except RuntimeError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -416,6 +421,13 @@ async def get_version_risk_ee_editable(
         return await _get_service(request).get_version_risk_ee_editable(version_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValidationError as exc:
+        issue = exc.errors()[0]
+        path = ".".join(str(part) for part in issue.get("loc", ()))
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Stored Strategy Spec validation failed at {path}: {issue['msg']}",
+        ) from exc
 
 
 @router.post(
@@ -434,6 +446,13 @@ async def resolve_version_risk_ee_editable(
         )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValidationError as exc:
+        issue = exc.errors()[0]
+        path = ".".join(str(part) for part in issue.get("loc", ()))
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Stored Strategy Spec validation failed at {path}: {issue['msg']}",
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
@@ -636,6 +655,11 @@ async def get_deployment_detail(
         )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found") from exc
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Stored Strategy Spec is invalid: {exc.errors()[0]['msg']}",
+        ) from exc
 
 
 @router.get(

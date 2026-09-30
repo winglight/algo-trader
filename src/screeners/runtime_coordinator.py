@@ -11,6 +11,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Protocol
+from uuid import uuid4
 
 from algo_trader_broker_sdk.dto import (
     HistoricalBar,
@@ -116,6 +117,7 @@ class _Worker:
     resume_requested: asyncio.Event = field(default_factory=asyncio.Event)
     resume_applied: asyncio.Event = field(default_factory=asyncio.Event)
     explicit_stop: bool = False
+    retry_after_failure: bool = False
     current_session: date | None = None
     run_id: str | None = None
     membership: CandidateMembership | None = None
@@ -132,6 +134,7 @@ class _Worker:
     last_summary_hash: str | None = None
     last_adapter_check: datetime | None = None
     last_cycle_at: datetime | None = None
+    processing_cycle_id: str | None = None
     last_cycle_result: dict[str, Any] | None = None
     pending_result_cycles: dict[str, dict[str, tuple[int, datetime]]] = field(default_factory=dict)
     pending_sort_cycles: dict[str, _PendingSortCycle] = field(default_factory=dict)
@@ -211,23 +214,57 @@ class _Worker:
                         summary={**self._summary(), "reason": "service_shutdown"},
                     )
             raise
-        except Exception as exc:  # runtime must persist a terminal failure
+        except Exception as exc:
             LOGGER.exception(
-                "Screener runtime worker failed",
+                "Screener runtime cycle failed; scheduling the next run",
                 extra={"screener_id": self.definition.id},
             )
             self.error_count += 1
-            await self._close_session(status="FAILED")
+            cycle_at = self.last_cycle_at or self.now()
+            cycle_id = self.processing_cycle_id or _cycle_id(self.run_id, cycle_at)
+            error = _error_payload(exc)
+            self.last_cycle_result = {
+                "cycleId": cycle_id,
+                "cycleAt": cycle_at.isoformat(),
+                "symbols": [],
+                "status": "ERROR",
+                "error": error,
+            }
+            with suppress(Exception):
+                await self._trace(
+                    "DISCOVERY",
+                    logical_order=1,
+                    symbol_key="runtime",
+                    status="ERROR",
+                    input_payload={"cycleId": cycle_id, "cycleAt": cycle_at.isoformat()},
+                    output_payload={},
+                    reason_code="screener_runtime_cycle_failed",
+                    error_payload=error,
+                )
+            with suppress(Exception):
+                await self._publish(
+                    "screener.runtime.failed",
+                    {"cycleId": cycle_id, "error": error, "retryScheduled": True},
+                )
+            with suppress(Exception):
+                await self._notify_cycle_failure(cycle_id, error)
+            self.retry_after_failure = True
+            try:
+                await self._close_session(status="FAILED")
+            except Exception:
+                LOGGER.exception(
+                    "Failed to clean up Screener runtime after a cycle error",
+                    extra={"screener_id": self.definition.id},
+                )
             with suppress(Exception):
                 await self._transition(
-                    ScreenerRuntimeState.ERROR,
+                    ScreenerRuntimeState.DEGRADED,
                     summary={
                         **self._summary(),
-                        "error": _error_payload(exc),
-                        "reason": "runtime_failed",
+                        "error": error,
+                        "reason": "runtime_cycle_failed",
                     },
                 )
-            await self._publish("screener.runtime.failed", {"error": _error_payload(exc)})
         finally:
             if self.explicit_stop:
                 await self._close_session(status="CANCELLED")
@@ -467,13 +504,21 @@ class _Worker:
         ):
             return
         self.last_cycle_at = cycle_at
-        cycle_id = f"{self.run_id}:{cycle_at.strftime('%Y%m%dT%H%M%S%fZ')}"
-        rows = tuple(
-            sorted(
-                (_row_payload(row) for row in message.snapshot.rows),
-                key=lambda item: (int(item.get("rank") or 0), str(item.get("symbol") or "")),
+        cycle_id = _cycle_id(self.run_id, cycle_at)
+        self.processing_cycle_id = cycle_id
+        rows = _ranked_unique_rows(message.snapshot.rows, max_rows=source.maxRows)
+        duplicate_count = len(message.snapshot.rows) - len(
+            {_symbol_identity(row) for row in message.snapshot.rows}
+        )
+        if duplicate_count:
+            LOGGER.warning(
+                "Duplicate contracts in Screener discovery snapshot were collapsed",
+                extra={
+                    "screener_id": self.definition.id,
+                    "source_id": message.source_id,
+                    "duplicate_count": duplicate_count,
+                },
             )
-        )[: source.maxRows]
         delta = self.membership.replace_source(
             message.source_id, rows, received_at=message.snapshot.received_at
         )
@@ -594,6 +639,7 @@ class _Worker:
                 ScreenerRuntimeState.RUNNING,
                 summary={**self._summary(), "reason": "discovery_stream_recovered"},
             )
+        self.processing_cycle_id = None
 
     async def _watch_candidate(self, candidate: RuntimeCandidate) -> None:
         async with self.coordinator.candidate_semaphore:
@@ -960,7 +1006,7 @@ class _Worker:
                     extra={
                         "screener_id": self.definition.id,
                         "symbol_key": candidate.symbol_key,
-                        "error": str(exc),
+                        "error": str(exc) or type(exc).__name__,
                     },
                 )
                 return []
@@ -996,7 +1042,7 @@ class _Worker:
                     extra={
                         "screener_id": self.definition.id,
                         "symbol_key": candidate.symbol_key,
-                        "error": str(exc),
+                        "error": str(exc) or type(exc).__name__,
                     },
                 )
                 return {}
@@ -1093,7 +1139,7 @@ class _Worker:
                     extra={
                         "screener_id": self.definition.id,
                         "symbol_key": candidate.symbol_key,
-                        "error": str(exc),
+                        "error": str(exc) or type(exc).__name__,
                     },
                 )
                 return None
@@ -1366,6 +1412,7 @@ class _Worker:
         self.active_result_cycle.clear()
         self.projected_result_statuses.clear()
         self.last_cycle_at = None
+        self.processing_cycle_id = None
         self.latest_snapshots.clear()
         self.coordinator.clear_discovery_queue(self.definition.id)
 
@@ -1494,6 +1541,35 @@ class _Worker:
         self.last_summary_hash = digest
         await self._publish("screener.runtime.summary", summary, summary_channel=True)
 
+    async def _notify_cycle_failure(self, cycle_id: str, error: dict[str, Any]) -> None:
+        redis = self.coordinator.redis
+        if redis is None:
+            return
+        channels = (
+            ("browser", self.definition.actions.browserNotification),
+            ("telegram", self.definition.actions.telegramNotification),
+        )
+        for channel, enabled in channels:
+            if not enabled:
+                continue
+            await redis.publish(
+                "screeners.notification.request",
+                _canonical_json({
+                    "schemaVersion": "screeners.notification-request.v1",
+                    "actionId": f"runtime-failure:{cycle_id}:{channel}",
+                    "idempotencyKey": f"runtime-failure:{cycle_id}:{channel}",
+                    "eventId": f"runtime-failure:{cycle_id}",
+                    "channel": channel,
+                    "title": "Screener run failed",
+                    "message": f"{self.definition.name}: {error['code']}",
+                    "payload": {
+                        "screenerId": self.definition.id,
+                        "cycleId": cycle_id,
+                        "error": {"code": error["code"], "type": error.get("type")},
+                    },
+                }),
+            )
+
     async def _publish(
         self,
         event_type: str,
@@ -1568,6 +1644,7 @@ class RuntimeCoordinator:
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.candidate_semaphore = asyncio.Semaphore(settings.runtime_candidate_concurrency)
         self._workers: dict[str, _Worker] = {}
+        self._retry_jobs: dict[str, asyncio.Task[None]] = {}
         self._discovery_queues: dict[str, asyncio.Queue[_DiscoveryMessage]] = {}
         self._lock = asyncio.Lock()
         self._news_codes: tuple[str, ...] | None = None
@@ -1590,6 +1667,9 @@ class RuntimeCoordinator:
                 summary={"reason": "start_requested", "candidateCount": 0},
                 max_active_definitions=self.settings.runtime_max_active_definitions,
             )
+            retry = self._retry_jobs.pop(definition.id, None)
+            if retry is not None:
+                retry.cancel()
             worker = _Worker(self, definition, plan)
             self._workers[definition.id] = worker
             worker.task = asyncio.create_task(
@@ -1684,6 +1764,11 @@ class RuntimeCoordinator:
         return self._result(screener_id, worker)
 
     async def stop(self, screener_id: str) -> RuntimeControlResult:
+        retry = self._retry_jobs.pop(screener_id, None)
+        if retry is not None:
+            retry.cancel()
+            with suppress(asyncio.CancelledError):
+                await retry
         worker = self._workers.get(screener_id)
         if worker is None or worker.task is None or worker.task.done():
             persisted = await self.repository.runtime_state(screener_id)
@@ -1723,6 +1808,12 @@ class RuntimeCoordinator:
         )
 
     async def close(self) -> None:
+        retries = tuple(self._retry_jobs.values())
+        self._retry_jobs.clear()
+        for retry in retries:
+            retry.cancel()
+        if retries:
+            await asyncio.gather(*retries, return_exceptions=True)
         workers = tuple(self._workers.values())
         for worker in workers:
             if worker.task is not None:
@@ -1793,12 +1884,89 @@ class RuntimeCoordinator:
 
     def _worker_done(self, screener_id: str, task: asyncio.Task[None]) -> None:
         worker = self._workers.get(screener_id)
-        if worker is not None and worker.task is task and task.cancelled():
-            self._workers.pop(screener_id, None)
+        if worker is None or worker.task is not task:
+            return
+        self._workers.pop(screener_id, None)
+        if not task.cancelled() and task.exception() is not None:
+            LOGGER.error(
+                "Screener runtime worker cleanup failed",
+                extra={"screener_id": screener_id},
+                exc_info=task.exception(),
+            )
+        if worker.retry_after_failure and not worker.explicit_stop:
+            retry = asyncio.create_task(
+                self._retry_after_failure(
+                    worker.definition, worker.plan, worker.error_count
+                ),
+                name=f"screener-runtime-retry:{screener_id}",
+            )
+            self._retry_jobs[screener_id] = retry
+            retry.add_done_callback(
+                lambda finished, key=screener_id: self._retry_job_done(key, finished)
+            )
+
+    def _retry_job_done(self, screener_id: str, task: asyncio.Task[None]) -> None:
+        if self._retry_jobs.get(screener_id) is task:
+            self._retry_jobs.pop(screener_id, None)
+        if not task.cancelled() and task.exception() is not None:
+            LOGGER.error(
+                "Screener retry job failed",
+                extra={"screener_id": screener_id},
+                exc_info=task.exception(),
+            )
+
+    async def _retry_after_failure(
+        self,
+        definition: ScreenerDefinition,
+        plan: CompiledScreenerPlan,
+        error_count: int,
+    ) -> None:
+        screener_id = definition.id
+        while True:
+            await asyncio.sleep(definition.runtime.scanIntervalSeconds)
+            try:
+                async with self._lock:
+                    if screener_id in self._workers:
+                        return
+                    persisted = await self.repository.runtime_state(screener_id)
+                    if not persisted["enabled"] or persisted["state"] == ScreenerRuntimeState.STOPPED.value:
+                        return
+                    await self.repository.transition_runtime(
+                        screener_id,
+                        expected_states=frozenset({str(persisted["state"])}),
+                        state=ScreenerRuntimeState.RECOVERING.value,
+                        session_date=None,
+                        stream_handles={},
+                        summary={**dict(persisted.get("summary") or {}), "reason": "next_cycle_scheduled"},
+                    )
+                    worker = _Worker(
+                        self,
+                        definition,
+                        plan,
+                        state=ScreenerRuntimeState.RECOVERING,
+                        error_count=error_count,
+                    )
+                    self._workers[screener_id] = worker
+                    worker.task = asyncio.create_task(
+                        worker.run(), name=f"screener-runtime:{screener_id}"
+                    )
+                    worker.task.add_done_callback(
+                        lambda finished, key=screener_id: self._worker_done(key, finished)
+                    )
+                    return
+            except Exception:
+                LOGGER.exception(
+                    "Screener retry job could not start the next cycle",
+                    extra={"screener_id": screener_id},
+                )
 
 
 def _runtime_event_channel(screener_id: str) -> str:
     return f"screeners:runtime:{screener_id}:events"
+
+
+def _cycle_id(run_id: str | None, cycle_at: datetime) -> str:
+    return f"{run_id}:{cycle_at.strftime('%Y%m%dT%H%M%S%fZ')}:{uuid4().hex[:12]}"
 
 
 def _row_payload(row: ScreenerSymbolRow) -> dict[str, Any]:
@@ -1809,6 +1977,17 @@ def _row_payload(row: ScreenerSymbolRow) -> dict[str, Any]:
         "rank": row.rank,
         "contract": contract,
     }
+
+
+def _ranked_unique_rows(
+    source_rows: Sequence[ScreenerSymbolRow], *, max_rows: int
+) -> tuple[dict[str, Any], ...]:
+    """Keep the best ranked occurrence of each contract before applying the limit."""
+    unique: dict[str, dict[str, Any]] = {}
+    for row in sorted(source_rows, key=lambda item: (item.rank, item.symbol)):
+        payload = _row_payload(row)
+        unique.setdefault(payload["symbolKey"], payload)
+    return tuple(list(unique.values())[:max_rows])
 
 
 def _symbol_identity(row: ScreenerSymbolRow) -> str:

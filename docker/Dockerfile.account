@@ -19,7 +19,6 @@ COPY src/account ./src/account
 COPY src/market_data ./src/market_data
 COPY src/server ./src/server
 COPY src/ib ./src/ib
-COPY src/strategy ./src/strategy
 RUN rm -rf ./src/server/routes
 
 RUN mkdir -p ./config
