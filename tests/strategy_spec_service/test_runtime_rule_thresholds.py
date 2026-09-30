@@ -88,3 +88,39 @@ def test_local_summary_uses_actual_target_unit_and_omits_disabled_target(semanti
     assert any('hard stop 1%' in line for line in summary)
     compiled.strategy_ee_spec.layers.profit[0].enabled = False
     assert 'no fixed take profit target' in StrategySpecService._summarize_ee_spec(compiled.model_dump(by_alias=True))
+
+
+def test_persisted_numeric_strings_are_editable_and_resolve_to_numeric_thresholds():
+    base = payload(value="2")
+    profit = base["exitEngineSpec"]["strategyEESpec"]["layers"]["profit"]
+    profit[0]["params"] = {"mode": "risk_reward", "rr": "2"}
+    profit.append({"ruleId": "trailing_stop.atr", "params": {"atrMultiple": "1.5"}})
+    rows = threshold_catalog(base["riskManagementSpec"], base["exitEngineSpec"])
+    assert [row["value"] for row in rows] == [2.0, 2.0, 1.5]
+    edited = apply_thresholds(base, [SimpleNamespace(key=row["key"], value=row["value"] + 1) for row in rows])
+    layers = edited["exitEngineSpec"]["strategyEESpec"]["layers"]
+    assert layers["risk"][0]["params"]["value"] == 3
+    assert layers["profit"][0]["params"]["rr"] == 3
+    assert layers["profit"][1]["params"]["atrMultiple"] == 2.5
+    assert base["exitEngineSpec"]["strategyEESpec"]["layers"]["risk"][0]["params"]["value"] == "2"
+
+
+@pytest.mark.parametrize("value", [True, "nan", "inf", "not-a-number", None])
+def test_catalog_ignores_non_numeric_threshold_values(value):
+    base = payload(value=value)
+    rows = threshold_catalog(base["riskManagementSpec"], base["exitEngineSpec"])
+    assert len(rows) == 1
+
+
+def test_numeric_string_deployment_thresholds_round_trip_through_editable_api():
+    from src.strategy_spec_service.schemas import StrategySpecRiskEESpecPayload
+    from src.strategy_spec_service.service import StrategySpecService
+
+    base = payload(value="2")
+    effective = StrategySpecRiskEESpecPayload.model_validate(base)
+    editable = StrategySpecService._runtime_rule_editable(effective)
+    stop = next(item for item in editable.thresholds if item.parameter == 'value' and item.section == 'ee')
+    stop.value = 2.5
+    updated = StrategySpecService._apply_editable_runtime_rules(effective, editable)
+    assert updated.exit_engine_spec['strategyEESpec']['layers']['risk'][0]['params']['value'] == 2.5
+    assert effective.exit_engine_spec['strategyEESpec']['layers']['risk'][0]['params']['value'] == '2'
