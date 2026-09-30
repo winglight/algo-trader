@@ -1642,7 +1642,7 @@ class ScreenersRepository(BaseRepository):
             WHERE definition.enabled = 1
               AND definition.deleted_at IS NULL
               AND runtime.state IN ('PREPARING', 'RUNNING', 'PAUSED',
-                                    'DEGRADED', 'RECOVERING',
+                                    'DEGRADED', 'RECOVERING', 'ERROR',
                                     'ADAPTER_UNAVAILABLE')
             ORDER BY definition.id
             """

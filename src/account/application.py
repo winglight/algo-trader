@@ -52,7 +52,7 @@ from .environment import ensure_account_env_loaded
 from .resources import AccountServiceResources
 from .routes import include_routes
 from .service import AccountDataService
-from src.strategy.watchlist_repository import WatchlistRepository
+from src.account.watchlist_repository import WatchlistRepository
 
 __all__ = ["create_app"]
 

@@ -49,7 +49,6 @@ from src.strategy.repository import (
     StrategyRepository,
     StrategyRiskSettingsRepository,
 )
-from src.strategy.watchlist_repository import WatchlistRepository
 from src.strategy.types import normalize_strategy_identifier
 from ati_shared_sdk.redis_client.manager import RedisClientManager, RedisDependencyError
 from ati_shared_sdk.redis_client.pubsub import PubSubChannel
@@ -694,9 +693,6 @@ def create_app(
         performance_service = resources.performance_service
         repository = resources.repository
         risk_repository = resources.risk_repository
-        watchlist_repository: WatchlistRepository | None = getattr(
-            resources, "watchlist_repository", None
-        )
         news_trade_execution_repository: NewsTradeExecutionRepository | None = getattr(
             resources, "news_trade_execution_repository", None
         )
@@ -764,9 +760,6 @@ def create_app(
                 session_factory = database_engine.session_factory()
                 repository = StrategyRepository(session_factory)
                 resources.repository = repository
-                if watchlist_repository is None:
-                    watchlist_repository = WatchlistRepository(session_factory)
-                    resources.watchlist_repository = watchlist_repository
                 if risk_repository is None:
                     risk_repository = StrategyRiskSettingsRepository(session_factory)
                     resources.risk_repository = risk_repository
@@ -786,9 +779,6 @@ def create_app(
         if repository is not None and risk_repository is None:
             risk_repository = StrategyRiskSettingsRepository(repository.session_factory)
             resources.risk_repository = risk_repository
-        if repository is not None and watchlist_repository is None:
-            watchlist_repository = WatchlistRepository(repository.session_factory)
-            resources.watchlist_repository = watchlist_repository
         if repository is not None and news_trade_execution_repository is None:
             news_trade_execution_repository = NewsTradeExecutionRepository(
                 repository.session_factory
@@ -1021,8 +1011,6 @@ def create_app(
             if active_runner is not None:
                 active_runner.set_start_validator(_validate_strategy_start)
 
-        if watchlist_repository is not None:
-            app.state.watchlist_repository = watchlist_repository
 
         if (
             LlmProviderConfigStore is not None

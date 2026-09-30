@@ -31,11 +31,7 @@ from .repository import (
     StrategyRiskSettingsModel,
     StrategyRiskSettingsRepository,
 )
-from .watchlist_repository import (
-    WatchlistGroupRecord,
-    WatchlistItemRecord,
-    WatchlistRepository,
-)
+
 from .runner import StrategyRunner
 from .base import BaseStrategy, StrategyError, StrategyManager, StrategyRegistrationError
 from .code_validation import source_matches_validation, validate_strategy_file
@@ -347,32 +343,6 @@ async def health(request: Request) -> dict[str, object]:
 router = APIRouter(prefix="/strategies", tags=["strategies"])
 
 
-class WatchlistGroupCreatePayload(BaseModel):
-    name: str = Field(..., description="Watchlist group name")
-
-
-class WatchlistGroupUpdatePayload(BaseModel):
-    name: str = Field(..., description="Updated watchlist group name")
-
-
-class WatchlistGroupsReorderPayload(BaseModel):
-    group_ids: list[int] = Field(default_factory=list, description="Ordered watchlist group identifiers")
-
-
-class WatchlistItemCreatePayload(BaseModel):
-    symbol: str = Field(..., description="Ticker symbol to add into the group")
-
-
-class WatchlistItemUpdatePayload(BaseModel):
-    symbol: str = Field(..., description="Updated ticker symbol")
-
-
-class WatchlistItemMovePayload(BaseModel):
-    item_id: int = Field(..., description="Watchlist item identifier")
-    target_group_id: int = Field(..., description="Target watchlist group identifier")
-    target_index: int = Field(0, description="Zero-based target position in the group")
-
-
 class LlmProviderConfigPayload(BaseModel):
     url: str = Field(default="", description="Unified LLM API URL")
     token: str = Field(default="", description="Unified LLM API token")
@@ -436,30 +406,6 @@ class LlmRunPayload(BaseModel):
     template_id: str | None = None
     variables: dict[str, Any] = Field(default_factory=dict)
     request_id: str | None = None
-
-
-def _serialize_watchlist_item(record: WatchlistItemRecord) -> dict[str, Any]:
-    return {
-        "id": record.id,
-        "group_ref_id": record.group_ref_id,
-        "symbol": record.symbol,
-        "sort_order": record.sort_order,
-        "created_at": record.created_at.isoformat() if record.created_at else None,
-        "updated_at": record.updated_at.isoformat() if record.updated_at else None,
-    }
-
-
-def _serialize_watchlist_group(record: WatchlistGroupRecord) -> dict[str, Any]:
-    return {
-        "id": record.id,
-        "name": record.name,
-        "group_type": record.group_type,
-        "strategy_ref_id": record.strategy_ref_id,
-        "sort_order": record.sort_order,
-        "created_at": record.created_at.isoformat() if record.created_at else None,
-        "updated_at": record.updated_at.isoformat() if record.updated_at else None,
-        "items": [_serialize_watchlist_item(item) for item in record.items],
-    }
 
 
 def _serialize_llm_provider_config(config: LlmProviderConfig) -> dict[str, Any]:
@@ -619,13 +565,6 @@ async def update_dom_guardrails_config(
             LOGGER.exception("Failed to persist DOM guardrails config to Redis")
 
     return {"config": merged, "updated_at": updated_at}
-
-
-async def _watchlist_snapshot_payload(
-    repository: WatchlistRepository,
-) -> dict[str, Any]:
-    groups = await repository.list_groups()
-    return {"groups": [_serialize_watchlist_group(group) for group in groups]}
 
 
 @router.get("/llm/config", summary="Fetch unified LLM provider configuration")
@@ -1401,17 +1340,6 @@ def _get_runtime_simulation_repository(request: Request) -> Any | None:
     if repository is not None:
         return repository
     return getattr(request.app.state, "strategy_runtime_simulation_repository", None)
-
-
-def _get_watchlist_repository(
-    request: Request, *, required: bool = False
-) -> WatchlistRepository | None:
-    repository = getattr(request.app.state, "watchlist_repository", None)
-    if repository is None and required:
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE, "Watchlist repository unavailable"
-        )
-    return repository
 
 
 def _get_llm_config_store(request: Request, *, required: bool = False):
@@ -2717,157 +2645,6 @@ async def list_strategies(
         copy.deepcopy(payload),
     )
     return copy.deepcopy(payload)
-
-
-@router.get("/watchlist", summary="List watchlist groups and symbols")
-async def list_watchlist(request: Request) -> dict[str, Any]:
-    repository = _get_watchlist_repository(request, required=True)
-    assert repository is not None
-    return await _watchlist_snapshot_payload(repository)
-
-
-@router.post(
-    "/watchlist/groups",
-    status_code=status.HTTP_201_CREATED,
-    summary="Create a manual watchlist group",
-)
-async def create_watchlist_group(
-    payload: WatchlistGroupCreatePayload,
-    request: Request,
-) -> dict[str, Any]:
-    repository = _get_watchlist_repository(request, required=True)
-    assert repository is not None
-    try:
-        await repository.create_group(name=payload.name, group_type="manual")
-    except ValueError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
-    return await _watchlist_snapshot_payload(repository)
-
-
-@router.patch(
-    "/watchlist/groups/{group_id:int}",
-    summary="Update a manual watchlist group",
-)
-async def update_watchlist_group(
-    group_id: int,
-    payload: WatchlistGroupUpdatePayload,
-    request: Request,
-) -> dict[str, Any]:
-    repository = _get_watchlist_repository(request, required=True)
-    assert repository is not None
-    try:
-        updated = await repository.update_group_name(group_id, name=payload.name)
-    except ValueError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
-    if updated is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Watchlist group not found")
-    return await _watchlist_snapshot_payload(repository)
-
-
-@router.delete(
-    "/watchlist/groups/{group_id:int}",
-    summary="Delete a manual watchlist group",
-)
-async def delete_watchlist_group(group_id: int, request: Request) -> dict[str, Any]:
-    repository = _get_watchlist_repository(request, required=True)
-    assert repository is not None
-    try:
-        deleted = await repository.delete_group(group_id)
-    except ValueError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
-    if not deleted:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Watchlist group not found")
-    return await _watchlist_snapshot_payload(repository)
-
-
-@router.post(
-    "/watchlist/groups/reorder",
-    summary="Reorder watchlist groups",
-)
-async def reorder_watchlist_groups(
-    payload: WatchlistGroupsReorderPayload,
-    request: Request,
-) -> dict[str, Any]:
-    repository = _get_watchlist_repository(request, required=True)
-    assert repository is not None
-    groups = await repository.reorder_groups(list(payload.group_ids))
-    return {"groups": [_serialize_watchlist_group(group) for group in groups]}
-
-
-@router.post(
-    "/watchlist/groups/{group_id:int}/items",
-    status_code=status.HTTP_201_CREATED,
-    summary="Add a symbol into a manual watchlist group",
-)
-async def create_watchlist_item(
-    group_id: int,
-    payload: WatchlistItemCreatePayload,
-    request: Request,
-) -> dict[str, Any]:
-    repository = _get_watchlist_repository(request, required=True)
-    assert repository is not None
-    try:
-        await repository.create_item(group_id, symbol=payload.symbol)
-    except ValueError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
-    return await _watchlist_snapshot_payload(repository)
-
-
-@router.patch(
-    "/watchlist/items/{item_id:int}",
-    summary="Update a symbol in a manual watchlist group",
-)
-async def update_watchlist_item(
-    item_id: int,
-    payload: WatchlistItemUpdatePayload,
-    request: Request,
-) -> dict[str, Any]:
-    repository = _get_watchlist_repository(request, required=True)
-    assert repository is not None
-    try:
-        updated = await repository.update_item_symbol(item_id, symbol=payload.symbol)
-    except ValueError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
-    if updated is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Watchlist item not found")
-    return await _watchlist_snapshot_payload(repository)
-
-
-@router.delete(
-    "/watchlist/items/{item_id:int}",
-    summary="Delete a symbol from a manual watchlist group",
-)
-async def delete_watchlist_item(item_id: int, request: Request) -> dict[str, Any]:
-    repository = _get_watchlist_repository(request, required=True)
-    assert repository is not None
-    try:
-        deleted = await repository.delete_item(item_id)
-    except ValueError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
-    if not deleted:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Watchlist item not found")
-    return await _watchlist_snapshot_payload(repository)
-
-
-@router.post(
-    "/watchlist/items/move",
-    summary="Move a watchlist symbol to another position or group",
-)
-async def move_watchlist_item(
-    payload: WatchlistItemMovePayload,
-    request: Request,
-) -> dict[str, Any]:
-    repository = _get_watchlist_repository(request, required=True)
-    assert repository is not None
-    try:
-        groups = await repository.move_item(
-            item_id=payload.item_id,
-            target_group_id=payload.target_group_id,
-            target_index=payload.target_index,
-        )
-    except ValueError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
-    return {"groups": [_serialize_watchlist_group(group) for group in groups]}
 
 
 @router.get("/{strategy_id:int}", summary="Fetch complete strategy detail")

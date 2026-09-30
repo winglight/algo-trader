@@ -800,7 +800,9 @@ class PreviewCoordinator:
                 # wait_for used to turn cancellation/cleanup latency into an
                 # indistinguishable duplicate stage timeout.
                 snapshot = await anext(stream)
-            rows = {_symbol_identity(row): row for row in snapshot.rows}
+            rows: dict[str, ScreenerSymbolRow] = {}
+            for row in sorted(snapshot.rows, key=lambda item: (item.rank, item.symbol)):
+                rows.setdefault(_symbol_identity(row), row)
         finally:
             if stream is not None:
                 close = getattr(stream, "aclose", None)

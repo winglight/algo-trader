@@ -212,7 +212,6 @@ LOGGER = logging.getLogger(__name__)
 _MARKET_DATA_SUBSCRIPTION_SOURCE = "strategy_spec_runtime"
 _TRADING_TIMEZONE = ZoneInfo("America/New_York")
 _CME_INDEX_FUTURE_ROOTS = {"ES", "MES", "NQ", "MNQ", "YM", "MYM", "RTY", "M2K"}
-_HISTORY_LOOKBACK_BARS_PATTERN = re.compile(r"^\s*(?P<value>\d+)\s*bars?\s*$", re.IGNORECASE)
 
 
 def _normalize_runtime_timeframe(value: Any) -> str | None:
@@ -1636,6 +1635,96 @@ class StrategySpecService:
             compatibilityReports=[],
         )
 
+    @staticmethod
+    def _build_invalid_stored_spec_summary(
+        deployment: Mapping[str, Any], errors: list[dict[str, Any]], raw: Mapping[str, Any]
+    ) -> StrategySpecRiskEESummaryResponse:
+        normalized = raw.get("normalizedSpec")
+        spec = normalized if isinstance(normalized, Mapping) else {}
+        projection = spec.get("strategyV3Projection")
+        projection = projection if isinstance(projection, Mapping) else {}
+        lifecycle = projection.get("exitLifecycle")
+        lifecycle = lifecycle if isinstance(lifecycle, Mapping) else {}
+        rules = lifecycle.get("rules")
+        enabled_main = [
+            row for row in rules
+            if isinstance(row, Mapping)
+            and row.get("enabled", True) is True
+            and row.get("semantic") in {
+                "protection.staged", "trailing_stop.atr", "profit_giveback.percent"
+            }
+        ] if isinstance(rules, list) else []
+        issues: list[StrategySpecRuntimeRuleIssue] = []
+        for error in errors:
+            path = ".".join(str(part) for part in error.get("loc", ()))
+            message = str(error.get("msg") or "Invalid stored Strategy Spec")
+            if path.endswith("exitLifecycle") and len(enabled_main) > 1:
+                path = "normalizedSpec.strategyV3Projection.exitLifecycle.rules"
+                names = ", ".join(
+                    f"{row.get('ruleId')} ({row.get('semantic')})" for row in enabled_main
+                )
+                message = (
+                    f"Multiple main protection rules are enabled: {names}. "
+                    "Disable all but one, save a new strategy version, and update the deployment."
+                )
+            issues.append(StrategySpecRuntimeRuleIssue(
+                severity="error", path=path, message=message,
+            ))
+        return StrategySpecRiskEESummaryResponse(
+            deploymentId=int(deployment["deployment_id"]),
+            deploymentVersion=int(deployment.get("deployment_version") or 1),
+            versionId=int(deployment["version_id"]),
+            specHash=spec.get("specHash"),
+            source="base_spec",
+            supportsHotReload=False,
+            requiresDeploymentUpdate=True,
+            display={
+                "risk": StrategySpecRuntimeRuleDisplaySection(
+                    title="Risk", status="invalid stored spec", lines=[]
+                ),
+                "exitEngine": StrategySpecRuntimeRuleDisplaySection(
+                    title="Exit Engine", status="invalid stored spec", lines=[]
+                ),
+            },
+            editable=StrategySpecRiskEEEditablePayload(
+                risk=StrategySpecRiskEditableFields(), ee=StrategySpecEEEditableFields()
+            ),
+            validation=StrategySpecRiskEEValidationResponse(ok=False, issues=issues),
+        )
+
+    @classmethod
+    def _build_invalid_stored_spec_bundle(
+        cls, raw: Mapping[str, Any]
+    ) -> StrategySpecDeploymentDetailBundle:
+        manifest = raw.get("manifest") if isinstance(raw.get("manifest"), Mapping) else {}
+        spec = raw.get("normalizedSpec") if isinstance(raw.get("normalizedSpec"), Mapping) else {}
+        metadata = spec.get("metadata") if isinstance(spec.get("metadata"), Mapping) else {}
+        release = raw.get("releaseMetadata") if isinstance(raw.get("releaseMetadata"), Mapping) else {}
+        return StrategySpecDeploymentDetailBundle(
+            manifest={
+                "schemaVersion": manifest.get("schemaVersion"),
+                "packageType": manifest.get("packageType"),
+                **cls._pick_deployment_default_fields(manifest),
+            },
+            normalizedSpec={
+                key: value for key, value in {
+                    "apiVersion": spec.get("apiVersion"),
+                    "kind": spec.get("kind"),
+                    "metadata": dict(metadata),
+                    "specHash": spec.get("specHash"),
+                }.items() if value is not None
+            },
+            releaseMetadata={
+                key: value for key, value in {
+                    "bundleVersion": release.get("bundleVersion"),
+                    "schemaVersion": release.get("schemaVersion"),
+                    "packageKey": release.get("packageKey"),
+                    "versionLabel": release.get("versionLabel"),
+                    "specHash": release.get("specHash"),
+                }.items() if value is not None
+            },
+        )
+
     def _resolve_deployment_symbol(
         self,
         bundle: StrategyPackageBundle,
@@ -2110,7 +2199,7 @@ class StrategySpecService:
                 await self.get_runtime_log_groups(
                     deployment_id,
                     limit=1,
-                    load_history_snapshots=False,
+                    load_history_snapshots=True,
                     compact_payload=True,
                 )
             ).model_dump(mode="json", by_alias=True)
@@ -4569,16 +4658,6 @@ class StrategySpecService:
         return f"spec-deployment:{deployment_id}"
 
     @staticmethod
-    def _history_lookback_bar_count(binding: Mapping[str, Any]) -> int | None:
-        raw = str(binding.get("historyLookback") or "").strip()
-        if not raw:
-            return None
-        match = _HISTORY_LOOKBACK_BARS_PATTERN.match(raw)
-        if not match:
-            return None
-        return max(1, int(match.group("value")))
-
-    @staticmethod
     def _timeframe_interval_delta(timeframe: str | None) -> timedelta | None:
         token = str(timeframe or "").strip().lower().removeprefix("bar_")
         if not token:
@@ -4911,14 +4990,11 @@ class StrategySpecService:
         timeframe = str(binding.get("timeframe") or "").strip()
         if not symbol or not timeframe:
             return None
-        lookback_bars = self._history_lookback_bar_count(binding)
-        read_limit = max(1, lookback_bars) if lookback_bars is not None else None
         try:
-            items = await asyncio.wait_for(
-                self._history_bar_cache.read_bars(
+            summary = await asyncio.wait_for(
+                self._history_bar_cache.read_summary(
                     symbol=symbol,
                     timeframe=timeframe,
-                    limit=read_limit,
                 ),
                 timeout=_MARKET_DATA_HISTORY_CACHE_TIMEOUT_SECONDS,
             )
@@ -4937,13 +5013,7 @@ class StrategySpecService:
                 timeframe,
             )
             return None
-        if not items:
-            return {"count": 0, "firstBarAt": None, "lastBarAt": None}
-        return {
-            "count": len(items),
-            "firstBarAt": self._history_item_timestamp(items[0]),
-            "lastBarAt": self._history_item_timestamp(items[-1]),
-        }
+        return summary
 
     @staticmethod
     def _history_item_timestamp(item: Any) -> str | None:
@@ -6302,16 +6372,6 @@ class StrategySpecService:
             if normalized_spec.exit_engine_spec is not None
             else {}
         )
-        order_spec = normalized_spec.order_spec.model_dump(
-            by_alias=True,
-            exclude_none=True,
-            mode="json",
-        )
-        simulation_spec = normalized_spec.simulation_spec.model_dump(
-            by_alias=True,
-            exclude_none=True,
-            mode="json",
-        )
         return StrategyStudioWorkflowDefinition(
             workflowId=metadata.workflow_id,
             name=metadata.name,
@@ -6335,10 +6395,8 @@ class StrategySpecService:
             runtimeSpecs={
                 "riskSpec": risk_spec,
                 "eeSpec": exit_engine_spec,
-                "orderSpec": order_spec,
             },
             runtimeSemanticsSpec=normalized_spec.runtime_semantics_spec,
-            simulationSpec=simulation_spec,
             runtimeBindings=normalized_spec.execution_wiring_spec.model_dump(
                 by_alias=True,
                 exclude_none=True,
@@ -9475,9 +9533,21 @@ class StrategySpecService:
         agent_strategy = False
         latest_version_id = self._coerce_int(package.get("latest_version_id"))
         if latest_version_id is not None:
-            bundle = await self.repository.get_version_bundle(latest_version_id)
-            if bundle is not None:
-                agent_strategy = bool(self._agent_signal_nodes(bundle))
+            get_payload = getattr(self.repository, "get_version_bundle_payload", None)
+            if callable(get_payload):
+                payload = await get_payload(latest_version_id)
+                if payload is not None:
+                    normalized = payload.get("normalizedSpec")
+                    graph = normalized.get("stageGraphSpec") if isinstance(normalized, Mapping) else None
+                    nodes = graph.get("nodes") if isinstance(graph, Mapping) else None
+                    agent_strategy = isinstance(nodes, list) and any(
+                        isinstance(node, Mapping) and node.get("type") == "decision.agent_signal"
+                        for node in nodes
+                    )
+            else:
+                bundle = await self.repository.get_version_bundle(latest_version_id)
+                if bundle is not None:
+                    agent_strategy = bool(self._agent_signal_nodes(bundle))
         return StrategySpecPackageDetailResponse(
             package=StrategySpecPackageSummary.model_validate(package),
             agentStrategy=agent_strategy,
@@ -10356,7 +10426,12 @@ class StrategySpecService:
     async def get_deployment(self, deployment_id: int) -> StrategySpecDeploymentSummary | None:
         row = await self.repository.get_deployment(deployment_id)
         if row is not None and str(row["status"]) == "running":
-            row = await self._ensure_runtime_projection(row, project_events=False)
+            try:
+                row = await self._ensure_runtime_projection(row, project_events=False)
+            except ValidationError:
+                # The summary remains readable while the stored version needs
+                # correction. Detail and Risk/EE endpoints expose the issues.
+                pass
         return None if row is None else StrategySpecDeploymentSummary.model_validate(row)
 
     async def delete_deployment(self, deployment_id: int) -> None:
@@ -11522,7 +11597,13 @@ class StrategySpecService:
         deployment = await self.repository.get_deployment(deployment_id)
         if deployment is None:
             raise KeyError("deployment not found")
-        bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
+        try:
+            bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
+        except ValidationError as exc:
+            raw = await self.repository.get_version_bundle_payload(int(deployment["version_id"]))
+            if raw is None:
+                raise KeyError("version not found") from exc
+            return self._build_invalid_stored_spec_summary(deployment, exc.errors(), raw)
         try:
             return self._build_effective_risk_ee_summary(deployment, bundle)
         except SpecUpgradeRequiredError:
@@ -13203,9 +13284,8 @@ class StrategySpecService:
                     else None
                 )
                 reason = (
-                    f"{timeframe or 'bars'} 的 market-data 推送仍在更新，但历史缓存最新 bar "
-                    f"停在 {last_bar_at or 'unknown'}；策略运行会跳过这份过期缓存并改从 "
-                    "market-data 历史接口刷新输入。"
+                    f"{timeframe or 'bars'} 的历史缓存最新 bar 停在 {last_bar_at or 'unknown'}；"
+                    "策略运行会从 market-data 历史接口刷新输入。若持续如此，请检查实时 bar 流。"
                 )
             if (
                 reason is None
@@ -14601,7 +14681,16 @@ class StrategySpecService:
         deployment = await self.repository.get_deployment(deployment_id)
         if deployment is None:
             raise KeyError("deployment not found")
-        bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
+        invalid_bundle_errors: list[dict[str, Any]] | None = None
+        raw_bundle: dict[str, Any] | None = None
+        try:
+            bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
+        except ValidationError as exc:
+            invalid_bundle_errors = exc.errors()
+            raw_bundle = await self.repository.get_version_bundle_payload(int(deployment["version_id"]))
+            if raw_bundle is None:
+                raise KeyError("version not found") from exc
+            bundle = None
         runtime_log_groups: StrategySpecRuntimeLogGroupsResponse | None = None
         if str(deployment.get("status") or "").strip().lower() == "running" and not list(
             deployment.get("subscription_bindings") or []
@@ -14633,13 +14722,22 @@ class StrategySpecService:
                 include_recent_orders=False,
                 include_position_groups=False,
             ),
-            asyncio.sleep(0, result=self._build_effective_risk_ee_summary(deployment, bundle)),
+            asyncio.sleep(
+                0,
+                result=(
+                    self._build_effective_risk_ee_summary(deployment, bundle)
+                    if bundle is not None
+                    else self._build_invalid_stored_spec_summary(
+                        deployment, invalid_bundle_errors or [], raw_bundle or {}
+                    )
+                ),
+            ),
         )
         if runtime_log_groups is None:
             runtime_log_groups = await self.get_runtime_log_groups(
                 deployment_id,
                 limit=runtime_log_limit,
-                load_history_snapshots=False,
+                load_history_snapshots=True,
                 compact_payload=False,
             )
         return StrategySpecDeploymentDetailResponse(
@@ -14648,7 +14746,11 @@ class StrategySpecService:
             performance=performance,
             byDayPerformance=by_day_performance,
             riskEESummary=risk_ee_summary,
-            bundle=self._build_deployment_detail_bundle(bundle),
+            bundle=(
+                self._build_deployment_detail_bundle(bundle)
+                if bundle is not None
+                else self._build_invalid_stored_spec_bundle(raw_bundle or {})
+            ),
         )
 
     def _normalize_order_row(self, row: dict[str, Any]) -> dict[str, Any]:
@@ -15460,17 +15562,7 @@ class StrategySpecService:
                         if spec.exit_engine_spec is not None
                         else {}
                     ),
-                    "orderSpec": spec.order_spec.model_dump(
-                        by_alias=True,
-                        exclude_none=True,
-                        mode="json",
-                    ),
                 },
-                simulationSpec=spec.simulation_spec.model_dump(
-                    by_alias=True,
-                    exclude_none=True,
-                    mode="json",
-                ),
                 metricsSpec=metrics_spec,
                 runtimeBindings=spec.execution_wiring_spec.model_dump(by_alias=True, mode="json"),
                 uiLayout=request.ui_layout,

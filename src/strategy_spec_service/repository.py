@@ -971,7 +971,8 @@ class StrategySpecRepository(BaseRepository):
         )
         return None if row is None else self._hydrate_version_row(row)
 
-    async def get_version_bundle(self, version_id: int) -> StrategyPackageBundle | None:
+    async def get_version_bundle_payload(self, version_id: int) -> dict[str, Any] | None:
+        """Return stored bundle data for observational views without schema migration."""
         row = await self.fetch_one(
             """
             SELECT
@@ -995,12 +996,11 @@ class StrategySpecRepository(BaseRepository):
             return None
         storage_mode = str(row.get("bundle_storage_mode") or "plaintext").strip().lower()
         if storage_mode == "encrypted":
-            payload = await self._bundle_storage_codec.decode_json_for_internal_use(
+            return await self._bundle_storage_codec.decode_json_for_internal_use(
                 row,
                 payload_field="encrypted_bundle_json",
             )
-            return StrategyPackageBundle.model_validate(payload)
-        payload = {
+        return {
             "manifest": self._load_json_object(row.get("package_manifest_json")),
             "normalizedSpec": self._load_json_object(row.get("normalized_spec_json")),
             "compiledSpec": self._load_json_object(row.get("compiled_spec_json")),
@@ -1010,6 +1010,11 @@ class StrategySpecRepository(BaseRepository):
             "releaseMetadata": self._load_json_object(row.get("release_metadata_json")),
             "compatibilityReports": self._load_json_list(row.get("compatibility_reports_json")),
         }
+
+    async def get_version_bundle(self, version_id: int) -> StrategyPackageBundle | None:
+        payload = await self.get_version_bundle_payload(version_id)
+        if payload is None:
+            return None
         return StrategyPackageBundle.model_validate(payload)
 
     async def record_event(

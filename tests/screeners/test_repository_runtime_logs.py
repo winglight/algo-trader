@@ -78,3 +78,27 @@ async def test_runtime_logs_include_state_runs_and_successful_traces() -> None:
     assert "screener_runtime_run_completed" in sql
     assert "result.status = 'ERROR'" not in sql
     assert "result.error_json IS NOT NULL" not in sql
+
+
+@pytest.mark.asyncio
+async def test_enabled_error_runtime_is_recovered_after_restart() -> None:
+    class RecoveryRepository(ScreenersRepository):
+        def __init__(self) -> None:
+            pass
+
+        async def fetch_all(
+            self, statement: str, parameters: tuple[Any, ...] = ()
+        ) -> list[dict[str, Any]]:
+            assert "definition.enabled = 1" in statement
+            assert "'ERROR'" in statement
+            assert parameters == ()
+            return [{
+                "screener_id": "screener-1",
+                "state": "ERROR",
+                "summary_json": '{"reason":"runtime_failed"}',
+                "stream_handles_json": "{}",
+            }]
+
+    records = await RecoveryRepository().recoverable_runtimes()
+    assert records[0]["state"] == "ERROR"
+    assert records[0]["summary"]["reason"] == "runtime_failed"

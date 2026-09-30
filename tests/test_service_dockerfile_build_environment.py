@@ -38,6 +38,32 @@ def test_account_config_import_does_not_load_account_application() -> None:
     assert result.returncode == 0, result.stderr
 
 
+def test_account_watchlist_does_not_package_strategy_source() -> None:
+    dockerfile = (PROJECT_ROOT / "docker/Dockerfile.account").read_text(encoding="utf-8")
+    assert "COPY src/strategy ./src/strategy" not in dockerfile
+    for source_path in (
+        PROJECT_ROOT / "src/account/application.py",
+        PROJECT_ROOT / "src/account/routes/account.py",
+    ):
+        assert "src.strategy" not in source_path.read_text(encoding="utf-8")
+
+
+def test_legacy_watchlist_gateway_paths_use_account_handlers() -> None:
+    from src.server.routes.account import router
+
+    endpoints = {route.path: route.endpoint for route in router.routes}
+    for suffix in (
+        "",
+        "/groups",
+        "/groups/reorder",
+        "/groups/{group_id:int}/items",
+        "/groups/{group_id:int}",
+        "/items/{item_id:int}",
+        "/items/move",
+    ):
+        assert endpoints[f"/strategies/watchlist{suffix}"] is endpoints[f"/account/watchlist{suffix}"]
+
+
 def test_images_with_current_shared_sdk_also_use_current_broker_sdk() -> None:
     dockerfile_names = (
         "Dockerfile",
