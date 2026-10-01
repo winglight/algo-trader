@@ -16,6 +16,7 @@ from algo_trader_broker_sdk.metadata import validate_adapter_metadata
 
 from ati_shared_sdk.common.orders import OrderSide
 from ati_shared_sdk.database import BaseRepository
+from .performance_attribution import allocate_order, load_entries, number, value
 from .models import (
     OrderFillRecord,
     FundingLedgerRecord,
@@ -197,98 +198,52 @@ class OrderRepository(BaseRepository):
     async def get_spec_deployment_daily_metrics(
         self, deployment_id: int, *, start_at: datetime, end_at: datetime
     ) -> dict[str, float | int]:
-        """Return filled-order totals for a deployment within UTC day bounds."""
-        available = await self._get_available_columns()
-        if not {"deployment_id", "status", "created_at"}.issubset(available):
-            return {"daily_pnl": 0.0, "daily_trades": 0}
-        timestamp_candidates = [
-            column
-            for column in ("executed_at", "updated_at", "created_at")
-            if column in available
-        ]
-        timestamp_expression = f"COALESCE({', '.join(timestamp_candidates)})"
-        pnl_candidates = [
-            column for column in ("realized_pnl", "pnl") if column in available
-        ]
-        deleted_clause = (
-            " AND COALESCE(is_deleted, 0) = 0" if "is_deleted" in available else ""
+        metrics = await self.list_spec_deployment_daily_metrics(
+            [deployment_id], start_at=start_at, end_at=end_at
         )
-        pnl_sql = (
-            f"COALESCE(SUM(COALESCE({', '.join(pnl_candidates)}, 0)), 0)"
-            if pnl_candidates
-            else "0"
-        )
-        row = await self.fetch_one(
-            f"""
-            SELECT {pnl_sql} AS daily_pnl, COUNT(*) AS daily_trades
-            FROM orders
-            WHERE deployment_id = ? AND status = ?
-              AND {timestamp_expression} >= ? AND {timestamp_expression} < ?{deleted_clause}
-            """,
-            (deployment_id, OrderStatus.FILLED.value, start_at, end_at),
-        )
-        return {
-            "daily_pnl": float((row or {}).get("daily_pnl") or 0.0),
-            "daily_trades": int((row or {}).get("daily_trades") or 0),
-        }
+        return {key: val for key, val in metrics[0].items() if key != "deployment_id"} if metrics else {"daily_pnl": 0.0, "daily_trades": 0}
 
     async def list_spec_deployment_daily_metrics(
         self, deployment_ids: Sequence[int], *, start_at: datetime, end_at: datetime
     ) -> list[dict[str, float | int]]:
-        """Return settled-order totals for the requested SPEC deployments."""
-        normalized_ids = sorted({int(value) for value in deployment_ids if int(value) > 0})
+        """Use matched entry prices for cards, including shared close orders."""
+        normalized_ids = sorted({int(item) for item in deployment_ids if int(item) > 0})
+        totals = {identifier: {"deployment_id": identifier, "daily_pnl": 0.0, "daily_trades": 0} for identifier in normalized_ids}
         if not normalized_ids:
             return []
         available = await self._get_available_columns()
         if not {"deployment_id", "status", "created_at"}.issubset(available):
-            return [
-                {"deployment_id": deployment_id, "daily_pnl": 0.0, "daily_trades": 0}
-                for deployment_id in normalized_ids
-            ]
-        timestamp_candidates = [
-            column
-            for column in ("executed_at", "updated_at", "created_at")
-            if column in available
-        ]
-        timestamp_expression = f"COALESCE({', '.join(timestamp_candidates)})"
-        pnl_candidates = [
-            column for column in ("realized_pnl", "pnl") if column in available
-        ]
-        pnl_sql = (
-            f"COALESCE(SUM(COALESCE({', '.join(pnl_candidates)}, 0)), 0)"
-            if pnl_candidates
-            else "0"
-        )
-        deleted_clause = (
-            " AND COALESCE(is_deleted, 0) = 0" if "is_deleted" in available else ""
-        )
-        placeholders = ", ".join("?" for _ in normalized_ids)
-        rows = await self.fetch_all(
-            f"""
-            SELECT deployment_id, {pnl_sql} AS daily_pnl, COUNT(*) AS daily_trades
-            FROM orders
-            WHERE deployment_id IN ({placeholders}) AND status = ?
-              AND {timestamp_expression} >= ? AND {timestamp_expression} < ?{deleted_clause}
-            GROUP BY deployment_id
-            """,
-            (*normalized_ids, OrderStatus.FILLED.value, start_at, end_at),
-        )
-        metrics_by_id = {
-            int(row["deployment_id"]): {
-                "deployment_id": int(row["deployment_id"]),
-                "daily_pnl": float(row.get("daily_pnl") or 0.0),
-                "daily_trades": int(row.get("daily_trades") or 0),
-            }
-            for row in rows
-            if row.get("deployment_id") is not None
-        }
-        return [
-            metrics_by_id.get(
-                deployment_id,
-                {"deployment_id": deployment_id, "daily_pnl": 0.0, "daily_trades": 0},
-            )
-            for deployment_id in normalized_ids
-        ]
+            return list(totals.values())
+        timestamps = [column for column in ("executed_at", "updated_at", "created_at") if column in available]
+        time_sql = f"COALESCE({', '.join(timestamps)})"
+        matches = [f"deployment_id IN ({', '.join('?' for _ in normalized_ids)})"]
+        params: list[Any] = list(normalized_ids)
+        for column in ("entry_strategy_ids", "entry_order_links"):
+            if column in available:
+                for identifier in normalized_ids:
+                    matches.append(f"{column} LIKE ?")
+                    params.append(f'%"spec-deployment:{identifier}"%')
+        deleted = " AND COALESCE(is_deleted, 0) = 0" if "is_deleted" in available else ""
+        filled = "(LOWER(status) IN ('filled', 'partially_filled', 'inactive')"
+        filled += " OR COALESCE(filled_quantity, 0) > 0)" if "filled_quantity" in available else ")"
+        rows = [dict(row) for row in await self.fetch_all(
+            f"SELECT * FROM orders WHERE ({' OR '.join(matches)}) AND {filled} "
+            f"AND {time_sql} >= ? AND {time_sql} < ?{deleted}",
+            (*params, start_at, end_at),
+        )]
+        entries = await load_entries(self.fetch_all, rows)
+        for identifier, metrics in totals.items():
+            owner = f"spec-deployment:{identifier}"
+            for row in rows:
+                allocated = allocate_order(row, {owner}, entries)
+                if allocated is None:
+                    continue
+                # Non-close rows belong only to their direct deployment.
+                if allocated is row and int(value(row, "deployment_id", "deploymentId") or 0) != identifier:
+                    continue
+                metrics["daily_pnl"] += (number(value(allocated, "realized_pnl", "pnl")) or 0.0) - (number(value(allocated, "commission")) or 0.0)
+                metrics["daily_trades"] += 1
+        return list(totals.values())
 
     def __init__(
         self,

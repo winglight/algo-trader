@@ -72,6 +72,7 @@ from .models import (
     PositionEffect,
 )
 from .repository import OrderRepository
+from .performance_attribution import entry_links
 from ati_shared_sdk.common.trade_update import TradeUpdate
 
 LOGGER = logging.getLogger(__name__)
@@ -10618,34 +10619,44 @@ class OrderExecutionService:
         self, record: OrderRecord, event_time: datetime
     ) -> None:
         """Push server-side daily card totals after a SPEC order changes."""
-        if not self._publisher or record.deployment_id is None:
+        if not self._publisher:
             return
-        deployment_id = self._safe_int(record.deployment_id)
-        if deployment_id is None or deployment_id <= 0:
+        deployment_ids: set[int] = set()
+        direct_id = self._safe_int(record.deployment_id)
+        if direct_id is not None and direct_id > 0:
+            deployment_ids.add(direct_id)
+        for link in entry_links({"entry_order_links": record.entry_order_links}):
+            owner = str(link.get("strategy_id") or link.get("strategyId") or "")
+            if owner.startswith("spec-deployment:"):
+                identifier = self._safe_int(owner.split(":", 1)[1])
+                if identifier is not None and identifier > 0:
+                    deployment_ids.add(identifier)
+        if not deployment_ids:
             return
         trading_now = event_time.astimezone(ZoneInfo("America/New_York"))
         day_start = trading_now.replace(hour=0, minute=0, second=0, microsecond=0)
         day_end = day_start + timedelta(days=1)
         try:
-            metrics = await self._repository.get_spec_deployment_daily_metrics(
-                deployment_id,
-                start_at=day_start.astimezone(timezone.utc),
-                end_at=day_end.astimezone(timezone.utc),
-            )
-            await self._publisher.publish(
-                self._channel(self._settings.redis_spec_metrics_channel),
-                {
-                    "deploymentId": deployment_id,
-                    "dailyPnl": metrics["daily_pnl"],
-                    "dailyTrades": metrics["daily_trades"],
-                    "tradingDate": day_start.date().isoformat(),
-                    "updatedAt": event_time.astimezone(timezone.utc).isoformat(),
-                    "sourceOrderId": record.id,
-                },
-            )
+            for deployment_id in sorted(deployment_ids):
+                metrics = await self._repository.get_spec_deployment_daily_metrics(
+                    deployment_id,
+                    start_at=day_start.astimezone(timezone.utc),
+                    end_at=day_end.astimezone(timezone.utc),
+                )
+                await self._publisher.publish(
+                    self._channel(self._settings.redis_spec_metrics_channel),
+                    {
+                        "deploymentId": deployment_id,
+                        "dailyPnl": metrics["daily_pnl"],
+                        "dailyTrades": metrics["daily_trades"],
+                        "tradingDate": day_start.date().isoformat(),
+                        "updatedAt": event_time.astimezone(timezone.utc).isoformat(),
+                        "sourceOrderId": record.id,
+                    },
+                )
         except Exception:
             LOGGER.exception(
-                "Failed to publish SPEC daily metrics for deployment %s", deployment_id
+                "Failed to publish SPEC daily metrics for deployments %s", sorted(deployment_ids)
             )
 
     async def _publish_broker_rejection_alert(

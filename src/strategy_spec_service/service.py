@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from src.orders.performance_attribution import allocate_order, decode_json, load_entries
+
 import asyncio
 import contextlib
 import hashlib
@@ -14506,7 +14508,10 @@ class StrategySpecService:
             else []
         )
         version_count = sum(len(items) for items in version_rows)
-        supports_order_summary = hasattr(self.repository, "summarize_orders_for_spec")
+        supports_order_summary = (
+            not hasattr(self.repository, "list_orders_for_spec")
+            and hasattr(self.repository, "summarize_orders_for_spec")
+        )
         summaries = (
             await asyncio.gather(
             *[
@@ -14782,7 +14787,7 @@ class StrategySpecService:
         )
 
     def _normalize_order_row(self, row: dict[str, Any]) -> dict[str, Any]:
-        payload = row.get("raw_payload")
+        payload = decode_json(row.get("raw_payload"))
         raw_payload = payload if isinstance(payload, dict) else {}
         raw_metadata = raw_payload.get("metadata")
         metadata_payload = raw_metadata if isinstance(raw_metadata, dict) else {}
@@ -14804,7 +14809,7 @@ class StrategySpecService:
             "orderRunnerExitProtection",
         )
         runtime_v2_identity = pick("runtime_v2_identity", "runtimeV2Identity")
-        entry_order_links = pick("entry_order_links", "entryOrderLinks")
+        entry_order_links = decode_json(pick("entry_order_links", "entryOrderLinks"))
         return {
             "orderId": int(row.get("id") or 0),
             "commandId": self._string_or_none(pick("command_id", "commandId")),
@@ -14822,7 +14827,10 @@ class StrategySpecService:
             ),
             "quantity": self._coerce_float(pick("quantity")),
             "filledQuantity": self._coerce_float(pick("filled_quantity", "filledQuantity")),
-            "avgFillPrice": self._coerce_float(pick("avg_fill_price", "fill_price", "limit_price")),
+            "avgFillPrice": self._coerce_float(pick("avg_fill_price", "fill_price")),
+            "multiplier": pick("multiplier", "price_multiplier", "point_value", "pointValue"),
+            "sec_type": pick("sec_type", "secType"),
+            "adapter_metadata": decode_json(pick("adapter_metadata")),
             "realizedPnl": self._coerce_float(pick("realized_pnl", "pnl")),
             "unrealizedPnl": self._coerce_float(pick("unrealized_pnl")),
             "commission": self._coerce_float(pick("commission")),
@@ -14972,42 +14980,20 @@ class StrategySpecService:
 
     @classmethod
     def _allocate_order_to_performance_owners(
-        cls,
-        order: dict[str, Any],
-        owner_ids: set[str],
+        cls, order: dict[str, Any], owner_ids: set[str],
+        entries: Mapping[str, dict[str, Any]] | None = None,
     ) -> dict[str, Any] | None:
-        """Allocate a shared close order by the quantities of its entry lots."""
-        links = order.get("entryOrderLinks")
-        if not isinstance(links, list) or not links or not owner_ids:
-            return order
-        total_quantity = 0.0
-        owned_quantity = 0.0
-        for link in links:
-            if not isinstance(link, Mapping):
-                continue
-            quantity = cls._coerce_float(link.get("quantity"))
-            if quantity is None or quantity <= 0:
-                continue
-            total_quantity += quantity
-            strategy_id = str(
-                link.get("strategy_id") or link.get("strategyId") or ""
-            ).strip()
-            if strategy_id in owner_ids:
-                owned_quantity += quantity
-        if total_quantity <= 0:
-            return order
-        if owned_quantity <= 0:
-            return None
-        ratio = min(1.0, owned_quantity / total_quantity)
-        allocated = dict(order)
-        for field in ("realizedPnl", "unrealizedPnl", "commission"):
-            value = cls._coerce_float(allocated.get(field))
-            if value is not None:
-                allocated[field] = value * ratio
-        metadata = dict(allocated.get("metadata") or {})
-        metadata["attributionRatio"] = ratio
-        allocated["metadata"] = metadata
-        return allocated
+        allocated = allocate_order(order, owner_ids, entries or {})
+        if allocated is None or allocated is order:
+            return allocated
+        result = dict(order)
+        for source, target in (
+            ("realized_pnl", "realizedPnl"), ("unrealized_pnl", "unrealizedPnl"),
+            ("filled_quantity", "filledQuantity"), ("quantity", "quantity"),
+            ("commission", "commission"),
+        ):
+            result[target] = allocated[source]
+        return result
 
     async def _build_performance_detail(
         self,
@@ -15125,11 +15111,16 @@ class StrategySpecService:
                 if include_position_groups
                 else []
             )
+            entries = (
+                await load_entries(self.repository.fetch_all, orders)
+                if hasattr(self.repository, "fetch_all") else {}
+            )
             normalized_orders = []
             for row in orders:
                 allocated = self._allocate_order_to_performance_owners(
                     self._normalize_order_row(row),
                     performance_owner_ids,
+                    entries,
                 )
                 if allocated is not None:
                     normalized_orders.append(allocated)
