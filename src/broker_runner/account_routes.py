@@ -72,12 +72,10 @@ class AccountOrdersUpdate(BaseModel):
     settings: AccountOrderSettings
 
 
-async def _account_settings_id(request: Request, profile_id: str) -> str:
+async def _account_settings_id(request: Request, profile_id: str) -> str | None:
     profile = await _domain(_service(request).get_profile(profile_id))
     account_id = str((profile.get("broker_account") or {}).get("id") or "").strip()
-    if not account_id:
-        raise HTTPException(status_code=409, detail="Verify the broker account before configuring order settings")
-    return account_id
+    return account_id or None
 
 
 @router.get("/execution-settings")
@@ -101,7 +99,7 @@ async def put_execution_settings(payload: GlobalExecutionUpdate, request: Reques
 async def get_account_order_settings(profile_id: str, request: Request):
     account_id = await _account_settings_id(request, profile_id)
     store = ExecutionSettingsStore(_service(request).repository)
-    return {**await store.read(account_id), "accountId": account_id,
+    return {**await store.read(account_id, profile_id=profile_id), "accountId": account_id, "profileId": profile_id,
             "global": await store.read(), "defaults": AccountOrderSettings().model_dump(by_alias=True, exclude_none=True),
             "defaultsVersion": "execution.v1"}
 
@@ -117,7 +115,7 @@ async def put_account_order_settings(profile_id: str, payload: AccountOrdersUpda
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     try:
         return await store.write(
-            payload.settings, expected_revision=payload.revision, account_id=account_id
+            payload.settings, expected_revision=payload.revision, account_id=account_id, profile_id=profile_id
         )
     except ExecutionSettingsConflict as exc:
         raise HTTPException(status_code=412, detail=str(exc)) from exc

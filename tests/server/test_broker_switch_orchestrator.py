@@ -1188,3 +1188,20 @@ async def test_same_idempotency_key_returns_original_operation() -> None:
 
 async def _capture(events, event, payload):
     events.append((event, dict(payload)))
+
+
+@pytest.mark.asyncio
+async def test_switch_does_not_require_target_validation_or_account_verification() -> None:
+    class UnverifiedControl(_Control):
+        async def validate_target(self, target):
+            raise AssertionError("Target validation must not be a prerequisite")
+
+    store, control = _Store(), UnverifiedControl()
+    orchestrator = BrokerAdapterSwitchOrchestrator(store=store, control=control)
+    assert (await orchestrator.validate("alpaca_paper"))["valid"] is True
+    operation, _ = await orchestrator.activate(
+        target="alpaca_paper", idempotency_key="unverified-target", actor="test", correlation_id="unverified-target"
+    )
+    terminal = await _wait_terminal(store, operation.operation_id, orchestrator)
+    assert terminal.status is BrokerSwitchStatus.COMPLETED
+    assert store.selection == "alpaca_paper"

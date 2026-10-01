@@ -96,10 +96,9 @@ async def prepare_strategy_execution(repository: Any, client: Any, *,
             "SELECT current_broker_account_id FROM broker_adapter_profiles WHERE profile_id = ? AND deleted_at IS NULL",
             (profile_id,),
         )
-        account_id = str((profile or {}).get("current_broker_account_id") or "").strip()
-        if not account_id:
-            raise ValueError("active broker account must be verified before strategy execution")
-        account_snapshot = await store.read(account_id)
+        account_id = str((profile or {}).get("current_broker_account_id") or "").strip() or None
+        # Account discovery is optional; the active adapter owns runtime execution.
+        account_snapshot = await store.read(account_id, profile_id=profile_id)
         capabilities = manifest.get("capabilities") or {}
         asset_class = normalize_asset_class(contract.get("secType"))
         resolved = resolve_execution_settings(
