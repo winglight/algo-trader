@@ -2503,6 +2503,59 @@ def test_cme_daily_provider_date_closes_at_session_close() -> None:
     ) == datetime(2026, 9, 8, 21, 0, tzinfo=timezone.utc)
 
 
+def test_cme_daily_subscription_diagnostics_use_session_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime(2026, 10, 1, 3, 50, tzinfo=timezone.utc)
+
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(strategy_spec_service_module, "datetime", FixedDatetime)
+    binding = {
+        "subscriptionId": "MNQ|bar_1d",
+        "symbol": "MNQ",
+        "stream": "bars",
+        "timeframe": "1d",
+    }
+    history = {"count": 253, "lastBarAt": "2026-09-30T04:00:00+00:00"}
+    service = StrategySpecService(repository=_FakeRepository())
+    summaries = service._build_live_subscription_summaries(
+        {
+            "deployment_id": 6,
+            "subscription_bindings": [binding],
+            "runtime_state": {
+                "lastProcessedBarTimestamps": {
+                    "MNQ|bar_1d": "2026-09-30T21:00:00+00:00",
+                },
+            },
+        },
+        snapshots={
+            "MNQ|bar_1d": {
+                "subscription_id": "MNQ|bar_1d",
+                "bar_subscribers": [{
+                    "owner_id": "spec-deployment:6",
+                    "stream": "bars",
+                    "timeframe": "1d",
+                    "pushed_at": "2026-10-01T03:35:07+00:00",
+                }],
+            },
+        },
+        history_snapshots={"MNQ|bar_1d": history},
+    )
+
+    assert not service._history_snapshot_update_due(binding, history, now=now)
+    assert service._history_snapshot_update_due(
+        binding, {"count": 253, "lastBarAt": "2026-09-29T04:00:00+00:00"}, now=now,
+    )
+    assert summaries[0]["event_name"] == "subscription.active"
+    assert summaries[0]["payload"]["lastProcessedBarAt"] == "2026-09-30T21:00:00+00:00"
+    assert summaries[0]["payload"]["historyUpdateDue"] is False
+    assert summaries[0]["payload"]["processingLagSeconds"] == 0
+
+
 @pytest.mark.asyncio
 async def test_pending_cme_daily_cache_uses_session_close_boundary(
     monkeypatch: pytest.MonkeyPatch,
@@ -6997,3 +7050,44 @@ async def test_runtime_projection_events_emit_explicit_occurred_at() -> None:
 
     assert len(repository.events) == 1
     assert all(event.get("occurred_at") == "2026-05-26T01:02:03+00:00" for event in repository.events)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timeframe,requested,available,warmup,ready", [
+    ("5m", 720, 654, 620, True),
+    ("1h", 300, 275, 165, True),
+    ("1d", 300, 253, 165, True),
+    ("5m", 720, 400, 620, False),
+])
+async def test_runtime_history_readiness_uses_required_coverage_not_requested_buffer(
+    timeframe: str, requested: int, available: int, warmup: int, ready: bool
+) -> None:
+    from ati_shared_sdk.common.history_requirements import HistoryRequirement
+
+    now = datetime(2026, 10, 1, 3, 35, tzinfo=timezone.utc)
+    interval = StrategySpecService._timeframe_interval_delta(timeframe)
+    bars = [
+        {
+            "timestamp": (now - interval * (available - i)).isoformat(),
+            "end": (now - interval * (available - i - 1)).isoformat(),
+            "is_closed": True,
+            "open": 100, "high": 101, "low": 99, "close": 100, "volume": 10,
+        }
+        for i in range(available)
+    ]
+    manager = _FakeRedisManager({history_cache_bar_key("MNQ", f"bar_{timeframe}"): bars})
+    service = StrategySpecService(repository=_FakeRepository(), redis_manager=manager)  # type: ignore[arg-type]
+    service._workflow_required_history_for_node = lambda *_a: HistoryRequirement.bars(warmup)  # type: ignore[method-assign]
+    workflow = SimpleNamespace(
+        execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
+        nodes=[SimpleNamespace(
+            node_id="bars", type="source.market_bars",
+            config={"symbol": "MNQ", "timeframe": timeframe, "lookbackBars": requested},
+        )],
+    )
+    inputs = await service._build_workflow_runtime_inputs(
+        workflow=workflow, deployment={"deployment_id": 6}, end_at=now, trigger_timeframe="5m"
+    )
+    assert ("bars" in inputs) is ready
+    if ready:
+        assert len(inputs["bars"]) == available
