@@ -4955,6 +4955,7 @@ class StrategySpecService:
         if interval is None:
             return True
         if interval >= timedelta(days=1) and cls._is_cme_index_future_binding(binding):
+            reference_at = cls._cme_daily_provider_bar_close(binding, reference_at) or reference_at
             return reference_at < cls._latest_cme_daily_close_before(now)
         if interval >= timedelta(days=1) and reference_at + interval > now:
             return False
@@ -6078,7 +6079,9 @@ class StrategySpecService:
                     tuple(bars),
                     required_history,
                 )
-                if len(bars) < lookback_bars or not coverage.ready:
+                # lookbackBars is a requested buffer. Compiler warmup and
+                # calendar coverage determine whether these bars are usable.
+                if not coverage.ready:
                     LOGGER.warning(
                         "Strategy Spec Redis history cache is not ready",
                         extra={
@@ -9895,19 +9898,9 @@ class StrategySpecService:
                 workflow_id=workflow_id,
                 version=target_version_number,
             )
-        same_version_content_refresh = False
-        installed_version_label = self._string_or_none(
-            (latest_version or {}).get("remote_version_label")
-            or (latest_version or {}).get("version_label")
-        )
-        if latest_version_id is not None and installed_version_label == remote_version_label:
-            installed_bundle = await self.repository.get_version_bundle(int(latest_version_id))
-            if installed_bundle is not None:
-                same_version_content_refresh = (
-                    self._stable_strategy_spec_hash(installed_bundle.normalized_spec)
-                    != self._stable_strategy_spec_hash(normalized_spec)
-                )
-        overwrite_existing = request.overwrite_existing or same_version_content_refresh
+        # Installing an update always replaces the selected stored version.
+        # Old content is neither validated nor compared before replacement.
+        overwrite_existing = True
         create_request = StrategySpecCreateFromSpecRequest(
             packageKey=package_key,
             versionLabel=remote_version_label,
@@ -10494,9 +10487,8 @@ class StrategySpecService:
             if request.runtime_override is not None
             else self._normalize_runtime_override(current.get("runtime_override"))
         )
-        if version_id != int(current["version_id"]) and "riskEeOverlay" in runtime_override:
-            runtime_override = dict(runtime_override)
-            runtime_override.pop("riskEeOverlay", None)
+        # User overrides belong to the deployment, not the installed version.
+        # Preserve them when switching to the replacement Studio version.
         bundle = await self._get_version_bundle_or_raise(version_id)
         ml_runtime = self._require_verified_ml_runtime_spec(bundle) if is_ml_package else None
         if ml_runtime is not None:
@@ -10540,14 +10532,11 @@ class StrategySpecService:
                     "rollbackPackageHash": None,
                     "switchedAt": None,
                 }
-        workflow_validation = self._validate_deployment_workflow(
-            bundle,
-            {
-                **dict(current),
-                "symbol_override": symbol_override,
-                "runtime_override": runtime_override,
-            },
-        )
+        # Strategy semantics belong to Studio. Replacing an installed version
+        # must not run the local workflow validator as an additional save gate.
+        workflow_validation = {
+            "ok": True, "issues": [], "validationSource": "installed_spec", "localValidationPerformed": False
+        }
         subscription_bindings = self._build_subscription_bindings(
             bundle,
             current,
@@ -10566,6 +10555,23 @@ class StrategySpecService:
             existing_state=current.get("runtime_state"),
         )
         runtime_state.pop(_RUNTIME_BLOCKING_ERROR_STATE_KEY, None)
+        # Backoff belongs to the previous runtime attempt. A replacement SPEC
+        # must get a fresh subscription check and bar-processing wakeup.
+        runtime_state.pop(_SUBSCRIPTION_RECOVERY_STATE_KEY, None)
+        runtime_state.pop("subscriptionsEnsuredAt", None)
+        recovery_task = self._subscription_recovery_tasks.pop(deployment_id, None)
+        if recovery_task is not None and not recovery_task.done():
+            recovery_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await recovery_task
+        for states in (
+            self._subscription_recovery_states,
+            self._subscription_recovery_queued_at,
+            self._subscription_recovery_force_existing,
+            self._subscription_recovery_subscription_ids,
+            self._deployment_unprocessed_live_push_recovery_at,
+        ):
+            states.pop(deployment_id, None)
         compatibility_snapshot = {
             "runtimeProfileKey": runtime_profile_key,
             "subscriptionBindingCount": len(subscription_bindings),
@@ -10670,7 +10676,14 @@ class StrategySpecService:
         if str(row.get("status") or "") == "running":
             await self._sync_history_cache_targets(row, bundle)
             await self._register_risk_spec_runtime(deployment=row, bundle=bundle)
-            await self._notify_risk_spec_runtime_reload(deployment=row, bundle=bundle)
+            # Registration replaces this deployment's previous Risk record by
+            # deploymentId. A symbol-wide reload would re-read and validate
+            # unrelated old bundles after this update has already been saved.
+            self._queue_market_data_subscription_recovery(
+                row, bypass_cooldown=True, force_existing=False
+            )
+            if self._market_data_client is not None:
+                await self._signal_deployment_for_bar_wakeup(deployment_id)
         elif str(current.get("status") or "") == "running":
             await self._sync_history_cache_targets(row, clear=True)
         await self._publish_runtime_update(row, reason="deployment_updated")
@@ -11124,14 +11137,23 @@ class StrategySpecService:
         for deployment in await self.repository.list_deployments():
             if str(deployment.get("status") or "").strip().lower() != "running":
                 continue
-            projected = await self._ensure_runtime_projection(
-                dict(deployment), project_events=False
-            )
-            version_id = self._coerce_int(projected.get("version_id"))
-            if version_id is None:
-                continue
-            bundle = await self._get_version_bundle_or_raise(version_id)
-            effective_spec = self._effective_spec_for_deployment(bundle, projected)
+            try:
+                projected = await self._ensure_runtime_projection(
+                    dict(deployment), project_events=False
+                )
+                version_id = self._coerce_int(projected.get("version_id"))
+                if version_id is None:
+                    continue
+                bundle = await self._get_version_bundle_or_raise(version_id)
+                effective_spec = self._effective_spec_for_deployment(bundle, projected)
+            except Exception:
+                LOGGER.exception(
+                    "Risk/EE snapshot for %s failed at deployment %s (version %s)",
+                    normalized_symbol,
+                    deployment.get("deployment_id"),
+                    deployment.get("version_id"),
+                )
+                raise
             if normalized_symbol not in self._risk_runtime_target_symbols(effective_spec):
                 continue
             records.append(
@@ -13051,6 +13073,12 @@ class StrategySpecService:
                 historical_bars=historical_bars,
                 cached_history=cached_history if isinstance(cached_history, Mapping) else None,
             )
+            if latest_bar_at is not None and self._timeframe_interval_delta(
+                str(binding.get("timeframe") or "")
+            ) == timedelta(days=1):
+                latest_bar_at = (
+                    self._cme_daily_provider_bar_close(binding, latest_bar_at) or latest_bar_at
+                )
             subscribed_at = self._parse_datetime(
                 subscriber.get("subscribed_at") if isinstance(subscriber, Mapping) else None
             )

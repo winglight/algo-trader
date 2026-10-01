@@ -151,9 +151,10 @@ class _SameVersionInstallUpdateRepository(_InstallUpdateRepository):
         self.local_spec = local_spec
 
     async def get_version_bundle(self, version_id: int) -> SimpleNamespace | None:
-        if version_id != 15:
-            return None
-        return SimpleNamespace(normalized_spec=self.local_spec)
+        raise AssertionError("The old installed bundle must not be validated before replacement")
+
+    async def get_version_bundle_payload(self, version_id: int) -> dict | None:
+        raise AssertionError("Updates must not read old content for comparison")
 
     async def get_version_by_label(
         self, package_id: int, version_label: str
@@ -972,6 +973,7 @@ async def test_install_update_uses_active_remote_version_without_listing_all_ver
         repository=_InstallUpdateRepository(),  # type: ignore[arg-type]
         cloud_base_url="http://cloud.test",
     )
+    service._cloud_authorization_headers_for_request = lambda headers: {}  # type: ignore[method-assign]
     captured_release_notes: list[str | None] = []
     captured_runtime_baselines: list[dict[str, object] | None] = []
 
@@ -1064,13 +1066,36 @@ async def test_install_update_uses_active_remote_version_without_listing_all_ver
 
 
 @pytest.mark.asyncio
-async def test_install_update_overwrites_corrected_content_at_same_workflow_version() -> None:
+@pytest.mark.parametrize("local_content", ["unchanged", "different", "invalid"])
+async def test_install_update_overwrites_same_workflow_version_without_reading_old_content(local_content: str) -> None:
     local_spec = _strategy_spec_with_input_alias(None)
     remote_spec = _strategy_spec_with_input_alias("entry")
+    if local_content == "unchanged":
+        local_spec = remote_spec
     service = StrategySpecService(
         repository=_SameVersionInstallUpdateRepository(local_spec),  # type: ignore[arg-type]
         cloud_base_url="http://cloud.test",
     )
+    if local_content == "invalid":
+        old_payload = local_spec.model_dump(by_alias=True, exclude_none=True, mode="json")
+        old_payload["specLayeringMode"] = "strategy_v3"
+        old_payload["strategyV3Projection"] = {
+            "riskOverlay": {"schemaVersion": "strategy-risk-overlay.v3", "rules": []},
+            "exitLifecycle": {
+                "schemaVersion": "strategy-exit-lifecycle.v3",
+                "rules": [
+                    {"ruleId": "giveback", "layer": "profit", "semantic": "profit_giveback.percent", "enabled": True},
+                    {"ruleId": "trailing", "layer": "profit", "semantic": "trailing_stop.atr", "enabled": True},
+                ],
+            },
+        }
+        with pytest.raises(ValueError):
+            StrategySpecDocument.model_validate(old_payload)
+
+        async def _get_old_payload(_version_id):
+            raise AssertionError("Even an invalid old version must not be read before replacement")
+
+        service.repository.get_version_bundle_payload = _get_old_payload
     service._cloud_authorization_headers_for_request = lambda headers: {}  # type: ignore[method-assign]
     captured_overwrite: list[bool] = []
 
