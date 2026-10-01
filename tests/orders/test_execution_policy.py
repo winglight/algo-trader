@@ -13,12 +13,13 @@ from src.orders.service import OrderExecutionService, OrderSubmission
 
 
 class Repository:
-    def __init__(self, settings=None):
+    def __init__(self, settings=None, account_id="account-A"):
         self.settings = settings or {}
+        self.account_id = account_id
 
     async def fetch_one(self, sql, params):
         if 'broker_adapter_profiles' in sql:
-            return {'current_broker_account_id': 'account-A'}
+            return {'current_broker_account_id': self.account_id}
         value = self.settings.get(params[0])
         return {'config_value': json.dumps(value)} if value is not None else None
 
@@ -152,3 +153,44 @@ async def test_real_submit_path_applies_preferences_before_persistence_but_prese
         assert submission.raw_payload['executionSettings']['snapshot']['accountId'] == 'account-A'
     else:
         broker.request_market_snapshot.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("account_id", [None, ""])
+async def test_unverified_profile_prepares_order_without_account_binding(account_id):
+    repo = Repository({"execution.profile.profile-A": {"revision": 3, "settings": {
+        "preferences": {"entryOrderType": "LMT", "timeInForce": "GTC"},
+    }}}, account_id=account_id)
+    plan = await prepare(repo, client())
+    assert plan["orderType"] == "LMT"
+    assert plan["limitPrice"] == "100.05"
+    assert plan["timeInForce"] == "GTC"
+    assert plan["profileId"] == "profile-A"
+    assert plan["snapshot"]["accountId"] is None
+    assert plan["snapshot"]["accountRevision"] == 3
+
+
+@pytest.mark.asyncio
+async def test_unverified_profile_reaches_actual_order_submission():
+    broker = client()
+    service = OrderExecutionService(Repository(account_id=None), OrdersServiceSettings(), ib_client_factory=lambda: broker)
+    service._ensure_broker_switch_allows_submission = AsyncMock()
+    service._enforce_global_risk_gate = AsyncMock()
+    service._create_pending_record = AsyncMock(return_value=SimpleNamespace(id=None))
+    service._submit_to_ib = AsyncMock(return_value=object())
+    service._finalise_submission = AsyncMock(return_value=OrderRecord(symbol="SPY"))
+    service._maybe_schedule_market_timeout = Mock()
+    submission = OrderSubmission(symbol="SPY", sec_type="STK", side=OrderSide.BUY, quantity=1,
+                                 order_type=OrderType.MARKET, order_source=OrderSource.STRATEGY,
+                                 position_effect=PositionEffect.OPEN)
+    await service.submit_order(submission)
+    service._submit_to_ib.assert_awaited_once()
+    assert submission.pricing_trace_json["snapshot"]["accountId"] is None
+
+
+@pytest.mark.asyncio
+async def test_unverified_profile_reports_actual_runtime_error():
+    broker = client()
+    broker.request_market_snapshot.side_effect = RuntimeError("broker connection unavailable")
+    with pytest.raises(RuntimeError, match="broker connection unavailable"):
+        await prepare(Repository(account_id=None), broker)

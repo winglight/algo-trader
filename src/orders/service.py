@@ -2445,7 +2445,7 @@ class OrderExecutionService:
 
     async def _apply_execution_preferences(self, submission: OrderSubmission) -> None:
         if submission.account:
-            raise OrderExecutionError("Strategy orders inherit the verified broker profile; per-order account overrides are not supported")
+            raise OrderExecutionError("Strategy orders inherit the active broker profile; per-order account overrides are not supported")
         raw = dict(submission.raw_payload or {})
         metadata = raw.get("metadata") if isinstance(raw.get("metadata"), Mapping) else {}
         contract = {

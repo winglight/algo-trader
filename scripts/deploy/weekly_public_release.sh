@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+set -E
 IFS=$'\n\t'
 
 RED=$'\033[31m'
@@ -11,6 +12,7 @@ print_error() {
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT_PATH="${SCRIPT_DIR}/$(basename "${BASH_SOURCE[0]}")"
+source "${SCRIPT_DIR}/retry_network.sh"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 WORKSPACE_DIR="$(cd "${PROJECT_ROOT}/.." && pwd)"
 SDK_DIR="${ATI_SHARED_SDK_DIR:-${WORKSPACE_DIR}/ati-shared-sdk}"
@@ -34,6 +36,7 @@ usage() {
 Usage:
   scripts/deploy/weekly_public_release.sh
   scripts/deploy/weekly_public_release.sh --detach
+  scripts/deploy/weekly_public_release.sh --foreground
   scripts/deploy/weekly_public_release.sh --status
   scripts/deploy/weekly_public_release.sh --follow
   scripts/deploy/weekly_public_release.sh --install-cron
@@ -44,7 +47,9 @@ ff-only pulls, publishes the next public image version, validates application
 imports, updates every VPS application container to the immutable release tag,
 and requires full image and health checks before cleanup.
 
-Use --detach for an SSH-safe background release. Use --status to inspect its
+The default invocation starts an SSH-safe background release (--detach).
+Use --foreground for cron or supervised execution with a synchronous exit code.
+Use --status to inspect its
 state, or --follow to stream its log; disconnecting from --follow is safe.
 EOF
 }
@@ -66,15 +71,24 @@ latest_release_log() {
 }
 
 show_status() {
-  local pid latest
+  local pid latest running=no
   if pid="$(active_release_pid)"; then
+    running=yes
     echo "running=yes"
     echo "pid=${pid}"
   else
     echo "running=no"
   fi
   if [ -f "$STATUS_FILE" ]; then
-    cat "$STATUS_FILE"
+    if [ "$running" = no ] && grep -qx 'status=running' "$STATUS_FILE"; then
+      # SIGKILL, reboot and OOM cannot run EXIT traps. Report the observation
+      # without pretending that an absent worker is still making progress.
+      awk '/^status=/ { print "status=interrupted"; next }
+           /^reason=/ { print "reason=worker is no longer running; inspect log before retrying"; next }
+           { print }' "$STATUS_FILE"
+    else
+      cat "$STATUS_FILE"
+    fi
   else
     echo "status=not_started"
   fi
@@ -96,12 +110,12 @@ start_detached() {
     nohup setsid env \
       ATI_PUBLIC_RELEASE_DETACHED=1 \
       ATI_PUBLIC_RELEASE_LOG_FILE="$RELEASE_LOG_FILE" \
-      "$SCRIPT_PATH" </dev/null >/dev/null 2>&1 &
+      bash "$SCRIPT_PATH" --foreground </dev/null >>"$RELEASE_LOG_FILE" 2>&1 &
   else
     nohup env \
       ATI_PUBLIC_RELEASE_DETACHED=1 \
       ATI_PUBLIC_RELEASE_LOG_FILE="$RELEASE_LOG_FILE" \
-      "$SCRIPT_PATH" </dev/null >/dev/null 2>&1 &
+      bash "$SCRIPT_PATH" --foreground </dev/null >>"$RELEASE_LOG_FILE" 2>&1 &
   fi
   pid=$!
   sleep 1
@@ -151,7 +165,7 @@ read_current_version() {
 install_cron() {
   local marker="# ati-weekly-public-release" cron_line current_crontab
   command -v crontab >/dev/null 2>&1 || { print_error "crontab is required."; return 1; }
-  cron_line="0 6 * * 6 cd ${WORKSPACE_DIR} && bash -o pipefail -c '${SCRIPT_DIR}/weekly_public_release.sh 2>&1 | logger -t ati-weekly-public-release' ${marker}"
+  cron_line="0 6 * * 6 cd ${WORKSPACE_DIR} && bash -o pipefail -c '${SCRIPT_DIR}/weekly_public_release.sh --foreground 2>&1 | logger -t ati-weekly-public-release' ${marker}"
   current_crontab="$(crontab -l 2>/dev/null || true)"
   {
     printf '%s\n' "$current_crontab" | awk -v marker="$marker" 'index($0, marker) == 0'
@@ -161,7 +175,8 @@ install_cron() {
 }
 
 case "${1:-}" in
-  "") ;;
+  "") start_detached; exit $? ;;
+  --foreground) ;;
   --detach) start_detached; exit $? ;;
   --status) show_status; exit 0 ;;
   --follow) follow_release; exit $? ;;
@@ -192,7 +207,9 @@ release_reason="release command exited before completion"
 release_exit_code=1
 release_started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 mkdir -p "$RELEASE_LOG_DIR"
-exec > >(tee -a "$RELEASE_LOG_FILE") 2>&1
+if [ "${ATI_PUBLIC_RELEASE_DETACHED:-0}" != "1" ]; then
+  exec > >(tee -a "$RELEASE_LOG_FILE") 2>&1
+fi
 
 write_status() {
   local rc=$? status_tmp safe_reason
@@ -243,6 +260,8 @@ stop_on_error() {
 
 trap write_status EXIT
 trap stop_on_error ERR
+trap 'release_reason="release interrupted by SIGTERM"; exit 143' TERM
+trap 'release_reason="release interrupted by SIGINT"; exit 130' INT
 printf '%s\n' "$$" >"$PID_FILE"
 write_running_status
 
@@ -252,7 +271,7 @@ sync_repository() {
   [ "$branch" = "main" ] || { print_error "${label} must be on main, found: ${branch}"; return 1; }
   git -C "$repo" diff --quiet --ignore-submodules=dirty || { print_error "${label} has tracked changes; refusing release."; return 1; }
   git -C "$repo" diff --cached --quiet --ignore-submodules=dirty || { print_error "${label} has staged changes; refusing release."; return 1; }
-  git -C "$repo" pull --ff-only origin main
+  retry_network "Pull ${label}" git -C "$repo" pull --ff-only origin main
   echo "${label} source: $(git -C "$repo" rev-parse HEAD)"
 }
 
@@ -264,7 +283,7 @@ sync_project_submodules() {
       print_error "A project submodule has tracked changes; refusing release."
       return 1
     }
-  git -C "$PROJECT_ROOT" submodule update --init --recursive --checkout
+  retry_network "Sync submodules" git -C "$PROJECT_ROOT" submodule update --init --recursive --checkout
   if git -C "$PROJECT_ROOT" submodule status --recursive | grep -Eq '^[-+U]'; then
     print_error "A project submodule is not at its pinned commit; refusing release."
     return 1
@@ -275,7 +294,8 @@ sync_project_submodules() {
 validate_image_import() {
   local image="$1" statement="$2"
   echo "Validating image import: ${image}"
-  docker run --rm --pull always --entrypoint python "$image" -c "$statement"
+  retry_network "Pull ${image}" docker pull "$image"
+  docker run --rm --pull never --entrypoint python "$image" -c "$statement"
 }
 
 wait_for_service() {
@@ -503,7 +523,7 @@ ATI_ALLOW_UPDATE=1 ATI_UPDATE_IMAGE_TAG="$next_version" \
 
 set_release_stage "runtime_start"
 pin_runtime_release "$next_version"
-docker compose -f "${PUBLIC_INSTALL_DIR}/docker-compose.yml" pull "${APPLICATION_SERVICES[@]}"
+retry_network "Pull runtime images" docker compose -f "${PUBLIC_INSTALL_DIR}/docker-compose.yml" pull "${APPLICATION_SERVICES[@]}"
 docker compose -f "${PUBLIC_INSTALL_DIR}/docker-compose.yml" up -d \
   --force-recreate --pull never "${APPLICATION_SERVICES[@]}"
 

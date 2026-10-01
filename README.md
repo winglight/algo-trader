@@ -62,6 +62,12 @@ cd algo-trader-ib
 
 安装器会显式选择可用 adapter、收集所需配置、验证镜像/Compose 合同并保持安全默认值。ProjectX 的 public 示例和凭据文件要求见发布仓库的中英文 README。
 
+## VPS上打包、安装public版本的脚本
+
+bash algo-trader/scripts/deploy/weekly_public_release.sh
+bash algo-trader/scripts/deploy/weekly_public_release.sh --status
+bash algo-trader/scripts/deploy/weekly_public_release.sh --follow
+
 ## 源码开发
 
 ### 环境

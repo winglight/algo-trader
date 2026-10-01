@@ -81,7 +81,7 @@ async def test_interleaved_update_is_detected_by_compare_and_swap():
 
 
 @pytest.mark.asyncio
-async def test_account_api_uses_verified_account_identity_and_rejects_invalid_limits():
+async def test_account_api_preserves_account_settings_and_rejects_invalid_limits():
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
     from broker_runner.account_routes import router
@@ -109,3 +109,30 @@ async def test_account_api_uses_verified_account_identity_and_rejects_invalid_li
         assert (await client.put(path, json=payload)).status_code == 412
         assert (await ExecutionSettingsStore(repository).read('account-B'))['revision'] == 1
         assert (await ExecutionSettingsStore(repository).read('account-A'))['revision'] == 0
+
+
+@pytest.mark.asyncio
+async def test_unverified_profile_can_save_execution_settings_without_account_discovery():
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from broker_runner.account_routes import router
+
+    repository = Repository()
+    async def get_profile(profile_id):
+        return {"broker_account": None}
+    app = FastAPI()
+    app.state.broker_admin_api_token = "test"
+    app.state.broker_account_profile_service = SimpleNamespace(repository=repository, get_profile=get_profile)
+    app.include_router(router)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test",
+                           headers={"X-Broker-Admin-Token": "test"}) as client:
+        path = "/broker/admin/profiles/B/order-settings"
+        loaded = await client.get(path)
+        assert loaded.status_code == 200
+        assert loaded.json()["accountId"] is None
+        assert loaded.json()["profileId"] == "B"
+        payload = {"revision": 0, "settings": {"preferences": {"entryOrderType": "LMT"}}}
+        assert (await client.put(path, json=payload)).status_code == 200
+        assert (await client.get(path)).json()["settings"]["preferences"]["entryOrderType"] == "LMT"
+        assert (await ExecutionSettingsStore(repository).read(profile_id="B"))["revision"] == 1
+        assert (await ExecutionSettingsStore(repository).read(profile_id="A"))["revision"] == 0

@@ -846,9 +846,6 @@ class BrokerAdapterSwitchOrchestrator:
         profiles = await self.control.profiles()
         state = _profile_state(profiles, target)
         blockers = _profile_blockers(state, target)
-        if not blockers:
-            probe = await self.control.validate_target(target)
-            blockers.extend(_target_probe_blockers(probe))
         current = await self.store.read_selection()
         if not current:
             current = str(profiles.get("active_profile_id") or "")
@@ -1076,9 +1073,6 @@ class BrokerAdapterSwitchOrchestrator:
                 operation.previous_adapter_id
             )
             blockers.extend(_without_position_blockers(current_blockers))
-            probe = await self.control.validate_target(operation.target_adapter_id) if not blockers else None
-            if probe is not None:
-                blockers.extend(_target_probe_blockers(probe))
             if await self.store.read_selection() != operation.previous_adapter_id:
                 blockers.append(_blocker("broker_switch_selection_changed", "selection", "Active adapter selection changed during preflight"))
             if blockers:

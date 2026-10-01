@@ -1,5 +1,7 @@
 import os
+import signal
 import subprocess
+import time
 from pathlib import Path
 
 
@@ -198,3 +200,133 @@ def test_weekly_release_status_does_not_start_a_release(tmp_path: Path) -> None:
     assert "running=no" in result.stdout
     assert "status=success" in result.stdout
     assert "version=1.2.3" in result.stdout
+
+
+def test_weekly_release_reports_disappeared_worker(tmp_path: Path) -> None:
+    status = tmp_path / "status"
+    status.write_text("status=running\nstage=build_images\nreason=release in progress\n")
+    result = subprocess.run(
+        ["bash", str(SCRIPT), "--status"],
+        env={**os.environ, "ATI_PUBLIC_RELEASE_STATUS_FILE": str(status),
+             "ATI_PUBLIC_RELEASE_PID_FILE": str(tmp_path / "missing-pid"),
+             "ATI_PUBLIC_RELEASE_LOG_DIR": str(tmp_path)},
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0
+    assert "status=interrupted" in result.stdout
+    assert "stage=build_images" in result.stdout
+
+
+def test_default_release_survives_launcher_session_hangup(tmp_path: Path) -> None:
+    # Exercise the real launcher, replacing only the destructive release body.
+    deploy_dir = tmp_path / "project/scripts/deploy"
+    deploy_dir.mkdir(parents=True)
+    worker = deploy_dir / SCRIPT.name
+    worker.write_text(
+        SCRIPT.read_text().split("for command_name in bash docker flock git tee;", 1)[0]
+        + '\nprintf "%s\\n" "$$" > "$PID_FILE"\n'
+        + 'sleep 2\necho worker-finished\nprintf "completed\\n" > "$TEST_COMPLETED"\n'
+    )
+    (deploy_dir / "retry_network.sh").write_text(
+        (SCRIPT.parent / "retry_network.sh").read_text()
+    )
+    pid_file = tmp_path / "pid"
+    completed = tmp_path / "completed"
+    log = tmp_path / "release.log"
+    launcher = subprocess.Popen(
+        ["bash", str(worker)], start_new_session=True,
+        env={**os.environ, "ATI_PUBLIC_RELEASE_PID_FILE": str(pid_file),
+             "ATI_PUBLIC_RELEASE_LOG_FILE": str(log),
+             "ATI_PUBLIC_RELEASE_LOG_DIR": str(tmp_path),
+             "TEST_COMPLETED": str(completed)},
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 5
+        while not pid_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert pid_file.exists(), log.read_text() if log.exists() else "No worker"
+        os.killpg(launcher.pid, signal.SIGHUP)
+        launcher.wait(timeout=5)
+        while not completed.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert completed.read_text() == "completed\n"
+        assert "worker-finished" in log.read_text()
+    finally:
+        if launcher.poll() is None:
+            launcher.terminate()
+            launcher.wait(timeout=5)
+
+
+def test_network_retry_backoff_and_failure_exit_code(tmp_path: Path) -> None:
+    helper = SCRIPT.parent / "retry_network.sh"
+    installer_helper = ROOT / "public/scripts/installer_lib.sh"
+    # Test both helpers, with fake transfers and sleep; no real network or wait.
+    for source, function in [(helper, "retry_network"),
+                             (installer_helper, "retry_image_transfer")]:
+        for failures, expected_rc, expected_calls in [(2, 0, 3), (9, 23, 4)]:
+            count = tmp_path / "count"
+            waits = tmp_path / "waits"
+            count.write_text("0")
+            waits.write_text("")
+            script = '''
+set -euo pipefail
+source "$1"
+sleep() { echo "$1" >> "$TEST_WAITS"; }
+transfer() {
+  local count
+  count=$(cat "$TEST_COUNT")
+  count=$((count + 1))
+  echo "$count" > "$TEST_COUNT"
+  [ "$1" = "image with spaces" ] || return 99
+  if [ "$count" -le "$TEST_FAILURES" ]; then return 23; fi
+}
+'''
+            invocation = (f'{function} "transfer" transfer "image with spaces"'
+                          if function == "retry_network"
+                          else f'{function} transfer "image with spaces"')
+            result = subprocess.run(
+                ["bash", "-c", script + invocation + '\necho gate-passed\n', "test", str(source)],
+                env={**os.environ, "TEST_COUNT": str(count), "TEST_WAITS": str(waits),
+                     "TEST_FAILURES": str(failures), "ATI_RELEASE_RETRY_ATTEMPTS": "4",
+                     "ATI_RELEASE_RETRY_DELAY_SECONDS": "1"},
+                capture_output=True, text=True, check=False,
+            )
+            assert result.returncode == expected_rc, result.stderr
+            assert int(count.read_text()) == expected_calls
+            assert waits.read_text().splitlines() == ["1", "2", "4"][:expected_calls - 1]
+            assert ("gate-passed" in result.stdout) == (expected_rc == 0)
+
+
+def test_build_retries_only_the_failed_image(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "calls"
+    failed_once = tmp_path / "failed-once"
+    docker = bin_dir / "docker"
+    docker.write_text('''#!/usr/bin/env bash
+if [ "$1 $2" = "buildx build" ]; then
+  printf '%s\\n' "$*" >> "$TEST_CALLS"
+  if [[ "$*" == *Dockerfile.frontend* ]] && [ ! -e "$TEST_FAILED_ONCE" ]; then
+    touch "$TEST_FAILED_ONCE"
+    exit 23
+  fi
+fi
+''')
+    docker.chmod(0o755)
+    gh = bin_dir / "gh"
+    gh.write_text("#!/usr/bin/env bash\nexit 1\n")
+    gh.chmod(0o755)
+    result = subprocess.run(
+        ["bash", str(BUILD_SCRIPT), "--version", "1.2.3", "--no-prune", "--load"],
+        env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}",
+             "TEST_CALLS": str(calls), "TEST_FAILED_ONCE": str(failed_once),
+             "ATI_RELEASE_RETRY_ATTEMPTS": "3", "ATI_RELEASE_RETRY_DELAY_SECONDS": "0"},
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    builds = calls.read_text().splitlines()
+    assert len(builds) == 13  # Base + 11 services + one frontend retry.
+    assert sum("-f docker/Dockerfile.base " in line for line in builds) == 1
+    assert sum("-f docker/Dockerfile " in line for line in builds) == 1
+    assert sum("-f docker/Dockerfile.frontend " in line for line in builds) == 2

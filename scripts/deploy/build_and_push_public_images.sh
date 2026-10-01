@@ -3,6 +3,7 @@ set -euo pipefail
 IFS=$'\n\t'
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${SCRIPT_DIR}/retry_network.sh"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 SDK_DIR="${ATI_SHARED_SDK_DIR:-$(cd "${PROJECT_ROOT}/.." && pwd)/ati-shared-sdk}"
 [[ -f "${SDK_DIR}/pyproject.toml" ]] || {
@@ -183,7 +184,7 @@ if [ "$BASE_IMAGE_EXPLICIT" -eq 0 ]; then
     base_args+=(--load)
   fi
   base_args+=(.)
-  "${base_args[@]}"
+  retry_network "Build/push ${BASE_IMAGE}" "${base_args[@]}"
 else
   echo "Using explicitly supplied base image without rebuilding it: ${BASE_IMAGE}"
 fi
@@ -233,7 +234,7 @@ for item in "${services[@]}"; do
     args+=(--load)
   fi
   args+=(.)
-  "${args[@]}"
+  retry_network "Build/push ${target}" "${args[@]}"
 done
 
 if [ "$PUSH" -eq 1 ] && [ "$NO_PRUNE" -eq 0 ]; then

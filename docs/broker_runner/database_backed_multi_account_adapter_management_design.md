@@ -1,3 +1,10 @@
+> 当前运行约定（2026-10-01）：Broker profile 的启用、策略下单和执行设置编辑不以
+> validate/verify 或 `current_broker_account_id` 已绑定为前置条件。没有账户绑定时，
+> 执行设置使用 `execution.profile.<profile_id>` 保存，执行快照的 `accountId` 为 null；
+> 已有账户设置继续按 `execution.account.<account_id>` 读取。切换时不预先连接目标
+> adapter 做验证；连接、行情或订单失败由实际运行路径返回具体错误。切换后的
+> 进程启动检查仅确认当前 profile 身份，不要求券商连接成功或账户已验证。
+
 # Broker Runner 数据库化多账户 Adapter 管理设计
 
 Phase A–F 的部署、迁移、IBKR 单例换号、备份恢复与故障处置见 [数据库化 Broker Profile 运维手册](database_backed_broker_profile_operations.md)。
