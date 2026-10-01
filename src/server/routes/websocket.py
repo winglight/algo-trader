@@ -15,6 +15,7 @@ from collections.abc import Mapping, Sequence
 import httpx
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 from starlette.websockets import WebSocketState
+from pydantic import BaseModel
 
 from src.server.websocket import WebSocketHub
 from src.server.market_subscriptions import (
@@ -93,6 +94,10 @@ async def _push_screeners_runtime_snapshot(
 
 
 def _compact_exit_summary_payload(payload: Any) -> dict[str, Any]:
+    # RiskServiceClient returns an ExitSummaryResponse model. Redis pushes
+    # arrive as mappings; both must produce the same subscription snapshot.
+    if isinstance(payload, BaseModel):
+        payload = payload.model_dump(mode="json")
     if not isinstance(payload, Mapping):
         return {"items": [], "logs": [], "orders": [], "intents": [], "timestamp": None}
     compact_items: list[dict[str, Any]] = []
