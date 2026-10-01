@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 import ati_shared_sdk.llm.service as llm_service_module
 from ati_shared_sdk.llm.service import (
+    LlmIncompleteResponseError,
     LlmProviderConfig,
     LlmPromptTemplate,
     LlmProviderUnavailableError,
@@ -72,6 +73,7 @@ class _CapturePayloadStreamResponse:
 
     async def aiter_bytes(self):
         yield b'data: {"choices":[{"delta":{"content":"{\\"ok\\":true}"}}]}\n'
+        yield b'{"provider":"chatgpt","done":true}\n'
 
 
 class _CapturePayloadClient:
@@ -92,19 +94,17 @@ class _CapturePayloadClient:
 
 
 @pytest.mark.asyncio
-async def test_request_chat_completion_tolerates_remote_protocol_error_after_partial_body(
+async def test_request_chat_completion_rejects_remote_protocol_error_after_partial_body(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(httpx, "AsyncClient", _MockAsyncClient)
 
-    result = await _request_chat_completion(
-        config=LlmProviderConfig(url="http://example.test/chat", token="", model="test-model"),
-        prompt="hello",
-        attachments=None,
-    )
-
-    assert '"signals"' in result
-    assert '"symbol":"MNQ"' in result
+    with pytest.raises(LlmIncompleteResponseError, match="before completion"):
+        await _request_chat_completion(
+            config=LlmProviderConfig(url="http://example.test/chat", token="", model="test-model"),
+            prompt="hello",
+            attachments=None,
+        )
 
 
 @pytest.mark.asyncio
@@ -160,19 +160,17 @@ class _MockJsonOnlyClient:
 
 
 @pytest.mark.asyncio
-async def test_request_chat_completion_salvages_non_newline_json_before_remote_protocol_error(
+async def test_request_chat_completion_rejects_json_without_terminal_before_protocol_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(httpx, "AsyncClient", _MockJsonOnlyClient)
 
-    result = await _request_chat_completion(
-        config=LlmProviderConfig(url="http://example.test/chat", token="", model="test-model"),
-        prompt="hello",
-        attachments=None,
-    )
-
-    assert '"signals"' in result
-    assert '"action":"sell"' in result
+    with pytest.raises(LlmIncompleteResponseError, match="before completion"):
+        await _request_chat_completion(
+            config=LlmProviderConfig(url="http://example.test/chat", token="", model="test-model"),
+            prompt="hello",
+            attachments=None,
+        )
 
 
 class _MockConcatenatedResponse:
@@ -241,6 +239,7 @@ class _MockHeartbeatResponse:
     async def aiter_bytes(self):
         yield b'{"timestamp":"2026-05-01T13:03:19.609264Z","type":"heartbeat"}\n'
         yield b'data: {"choices":[{"delta":{"content":"{\\"summary\\":\\"ok\\"}"}}]}\n'
+        yield b'{"provider":"chatgpt","done":true}\n'
 
 
 class _MockHeartbeatClient:
@@ -460,6 +459,7 @@ class _MockProviderContentJsonResponse:
             ).encode("utf-8")
             + b"\n"
         )
+        yield b'{"provider":"chatgpt","done":true}\n'
 
 
 class _MockProviderContentJsonClient:
@@ -693,6 +693,7 @@ class _RetryThenSuccessResponse:
 
     async def aiter_bytes(self):
         yield self._payload
+        yield b'{"provider":"chatgpt","done":true}\n'
 
 
 class _RetryThenSuccessClient:

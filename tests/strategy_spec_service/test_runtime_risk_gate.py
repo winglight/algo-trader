@@ -1829,27 +1829,33 @@ def test_non_screener_quantity_does_not_change_risk_limits() -> None:
     assert rules["position"][0]["params"]["maxSymbolPosition"] == 100
 
 
-def test_shared_close_pnl_is_allocated_by_entry_quantity() -> None:
+def test_shared_close_pnl_is_calculated_from_entry_prices() -> None:
     order = {
         "orderId": 193,
+        "symbol": "MNQ",
+        "avgFillPrice": 150,
         "realizedPnl": 300.0,
         "unrealizedPnl": 0.0,
         "commission": 3.0,
         "entryOrderLinks": [
-            {"strategy_id": "spec-deployment:15", "quantity": 1},
-            {"strategy_id": "spec-deployment:17", "quantity": 2},
+            {"order_id": "1", "strategy_id": "spec-deployment:15", "quantity": 1},
+            {"order_id": "2", "strategy_id": "spec-deployment:17", "quantity": 2},
         ],
         "metadata": {},
     }
 
+    entries = {
+        "1": {"side": "BUY", "avg_fill_price": 100},
+        "2": {"side": "BUY", "avg_fill_price": 100},
+    }
     deployment_15 = StrategySpecService._allocate_order_to_performance_owners(
-        order, {"spec-deployment:15"}
+        order, {"spec-deployment:15"}, entries
     )
     deployment_17 = StrategySpecService._allocate_order_to_performance_owners(
-        order, {"spec-deployment:17"}
+        order, {"spec-deployment:17"}, entries
     )
     package = StrategySpecService._allocate_order_to_performance_owners(
-        order, {"spec-deployment:15", "spec-deployment:17"}
+        order, {"spec-deployment:15", "spec-deployment:17"}, entries
     )
 
     assert deployment_15 is not None
