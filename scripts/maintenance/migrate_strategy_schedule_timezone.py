@@ -10,7 +10,7 @@ from typing import Sequence
 
 from ati_shared_sdk.database import DatabaseSettings, create_async_engine, create_session_factory
 from src.strategy.repository import StrategyRepository
-from src.strategy.schedule import DEFAULT_TIMEZONE
+from ati_shared_sdk.common.strategy_schedule import DEFAULT_TIMEZONE
 
 
 async def _migrate(

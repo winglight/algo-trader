@@ -48,8 +48,8 @@ from ati_shared_sdk.common.market_data.futures_contracts import (
     INDEX_FUTURE_ROOTS,
     nearest_index_future_contract_month,
 )
-from src.market_data.pricing import PriceNormalizer
-from src.market_data.storage import HistoricalDataProvider
+from ati_shared_sdk.common.market_data.pricing import PriceNormalizer
+from ati_shared_sdk.common.market_data.storage import HistoricalDataProvider
 from src.market_data.service import (
     _contract_debug_snapshot,
     _duration_from_bounds,

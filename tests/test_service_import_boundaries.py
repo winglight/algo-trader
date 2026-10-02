@@ -46,12 +46,34 @@ IMAGES = [
 
 
 @pytest.mark.parametrize("dockerfile,package", IMAGES)
-def test_image_application_imports_with_only_its_packaged_source(tmp_path, dockerfile, package):
+def test_image_build_steps_and_application_import_with_only_packaged_source(tmp_path, dockerfile, package):
+    env = {**os.environ, "DOCKER_CONTAINER": "1", "PYTHONPATH": os.pathsep.join([
+        str(tmp_path), str(SDK / "src"), str(ROOT / "packages/broker-sdk/src"),
+        *[str(Path(item).resolve()) for item in sys.path if item and Path(item).is_dir()
+          and not Path(item).resolve().is_relative_to(ROOT.parent)],
+    ])}
+    executed_generators = set()
+
+    def run_python(arguments, step):
+        completed = subprocess.run(
+            [sys.executable, *arguments], cwd=tmp_path, env=env,
+            capture_output=True, text=True, timeout=45,
+        )
+        assert completed.returncode == 0, f"{dockerfile}: {step}\n{completed.stdout}{completed.stderr}"
+
+    # Preserve Dockerfile order: cleanup changes the source before the env RUN.
+    # Execute only repository Python build scripts, never pip or shell RUNs.
     for line in (ROOT / "docker" / dockerfile).read_text().splitlines():
+        if line.strip().startswith("RUN python ./"):
+            arguments = shlex.split(line)[2:]
+            run_python(arguments, line)
+            if arguments[0].startswith("./scripts/env/generate_"):
+                executed_generators.add(Path(arguments[0]).name)
+            continue
         if not line.strip().startswith("COPY "):
             continue
         parts = shlex.split(line)
-        if not parts or parts[0] != "COPY" or parts[1].startswith("--"):
+        if parts[1].startswith("--"):
             continue
         destination = parts[-1].removeprefix("./").removeprefix("/app/")
         if destination.startswith("/"):
@@ -69,16 +91,21 @@ def test_image_application_imports_with_only_its_packaged_source(tmp_path, docke
                         target.parent.mkdir(parents=True, exist_ok=True)
                         output = target
                     shutil.copy2(source, output)
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join([
-        str(tmp_path), str(SDK / "src"), str(ROOT / "packages/broker-sdk/src"),
-        *[str(Path(item).resolve()) for item in sys.path if item and Path(item).is_dir()
-          and not Path(item).resolve().is_relative_to(ROOT.parent)],
-    ])}
-    completed = subprocess.run(
-        [sys.executable, "-c", f"from src.{package}.application import create_app; assert callable(create_app)"],
-        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=45,
-    )
-    assert completed.returncode == 0, completed.stdout + completed.stderr
+
+    # Managed services generate their env on first startup rather than build.
+    for generator in sorted((tmp_path / "scripts/env").glob("generate_*env.py")):
+        if generator.name in executed_generators:
+            continue
+        output = tmp_path / "config" / (generator.stem + ".env")
+        run_python([str(generator), "--output", str(output), "--overwrite"], f"startup env generator: {generator.name}")
+        assert output.is_file()
+    if package == "risk_service":
+        assert not (tmp_path / "src/risk").exists()
+        assert (tmp_path / "config/risk_service.env").is_file()
+    if package == "strategy_service":
+        assert not (tmp_path / "src/market_data").exists()
+        assert (tmp_path / "config/strategy_service.env").is_file()
+    run_python(["-c", f"from src.{package}.application import create_app; assert callable(create_app)"], "application import")
 
 
 def test_compatibility_imports_preserve_shared_class_identity():
@@ -92,3 +119,16 @@ def test_compatibility_imports_preserve_shared_class_identity():
     assert legacy_action is legacy_export is RiskAction
     assert legacy_order_type is OrderType
     assert legacy_base is BaseStrategy
+
+
+def test_boundary_check_includes_build_and_startup_env_generators(tmp_path):
+    source = tmp_path / "src"
+    source.mkdir()
+    scripts = tmp_path / "scripts/env"
+    scripts.mkdir(parents=True)
+    (scripts / "generate_risk_env.py").write_text("from src.risk.config import load_risk_settings\n")
+    (scripts / "generate_strategy_env.py").write_text("from src.market_data.config import load_market_data_example_defaults\n")
+    failures = _check.violations(source, tmp_path / "sdk")
+    assert len(failures) == 2
+    assert any("moved shared code: src.risk.config" in failure for failure in failures)
+    assert any("strategy env generator imports market-data" in failure for failure in failures)

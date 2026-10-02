@@ -19,7 +19,7 @@ from src.ai_model_ops.dataset_cache import (
     normalise_timestamp,
     write_split_metadata,
 )
-from src.market_data.storage import HistoricalBar, HistoricalDataProvider, LocalDataIndexer
+from ati_shared_sdk.common.market_data.storage import HistoricalBar, HistoricalDataProvider, LocalDataIndexer
 from src.server.market_data import MarketDataBarPayload, MarketDataServiceClient
 
 

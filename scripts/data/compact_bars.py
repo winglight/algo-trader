@@ -22,7 +22,7 @@ except Exception as exc:  # pragma: no cover - runtime guard
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from src.market_data.storage import HistoricalDataProvider
+from ati_shared_sdk.common.market_data.storage import HistoricalDataProvider
 
 
 def _normalize_timeframe_arg(value: str) -> str:
