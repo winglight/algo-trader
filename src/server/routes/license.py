@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from src.server.license import get_license_manager, screeners_admin_preview_allowed
 from src.server.cloud_runtime_config import normalize_pnl_review_credit_estimate
-from src.server.security import AuthenticatedUser, get_current_user
+from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
 
 router = APIRouter(tags=["license"])
 compat_router = APIRouter(prefix="/api", tags=["license"], include_in_schema=False)

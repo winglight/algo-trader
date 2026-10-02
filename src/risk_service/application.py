@@ -44,17 +44,17 @@ from ati_shared_sdk.redis_client.service_registry import (
     ServiceRegistrationConfig,
     ServiceRegistrationError,
 )
-from src.server.docs_ui import configure_redoc_docs
-from src.server.middleware import RequestIdMiddleware
-from src.server.account import (
+from ati_shared_sdk.common.docs_ui import configure_redoc_docs
+from ati_shared_sdk.common.request_id_middleware import RequestIdMiddleware
+from ati_shared_sdk.common.account_api import (
     AccountServiceClient,
     AccountServiceResponseError,
     AccountServiceUnavailable,
 )
-from src.risk.config import load_risk_settings
-from src.risk.engine import RiskEngine
-from src.risk.repository import RiskRuleRepository
-from src.strategy.orders_client import AsyncOrdersClient
+from ati_shared_sdk.common.risk.config import load_risk_settings
+from ati_shared_sdk.common.risk.engine import RiskEngine
+from ati_shared_sdk.common.risk.repository import RiskRuleRepository
+from ati_shared_sdk.common.strategy_orders_api import AsyncOrdersClient
 from ati_shared_sdk.shared import ServiceConfigResolver
 from .config import (
     RiskServiceSettings,
@@ -67,7 +67,7 @@ from .service import RiskService
 from .spec_runtime import SpecEEStateStore, SpecRiskRuntimeRegistry, build_spec_runtime_record
 from .state import RiskStateStore
 from .global_state import GlobalRiskRuntime
-from src.server.orders import OrderServiceClient
+from ati_shared_sdk.common.orders_api import OrderServiceClient
 from .subscribers import RiskDataMonitor
 
 __all__ = ["create_app"]

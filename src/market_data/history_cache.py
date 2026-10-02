@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from src.market_data.config import _coerce_supported_bar_timeframe
+from ati_shared_sdk.common.market_data.timeframes import coerce_supported_bar_timeframe as _coerce_supported_bar_timeframe
 from ati_shared_sdk.redis_client.manager import RedisClientManager
 from ati_shared_sdk.redis_client.serialization import deserialize_message, serialize_message
 

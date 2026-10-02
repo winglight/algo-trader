@@ -18,13 +18,13 @@ from pydantic import BaseModel
 from ati_shared_sdk.common.env_shared import load_env_file
 from ati_shared_sdk.common.ib_gateway import IBGatewaySettings
 from src.server.documentation import ServiceDocsAggregator
-from src.server.logs import (
+from ati_shared_sdk.common.log_reader import (
     AggregateLogReader,
     LogQuery,
     LogReader,
     discover_log_files,
 )
-from src.server.notification_localization import (
+from ati_shared_sdk.common.notification_localization import (
     attach_localized_content,
     build_ib_gateway_restart_content,
 )

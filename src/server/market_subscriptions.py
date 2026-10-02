@@ -22,7 +22,7 @@ from .market_data import (
     MarketDataSubscriptionSubscriber,
     MarketDataSymbolState,
 )
-from src.market_data.config import _coerce_supported_bar_timeframe
+from ati_shared_sdk.common.market_data.timeframes import coerce_supported_bar_timeframe as _coerce_supported_bar_timeframe
 
 LOGGER = logging.getLogger(__name__)
 

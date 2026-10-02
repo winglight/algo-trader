@@ -13,7 +13,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.server.security import AuthenticatedUser, get_current_user
+from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
 
 __all__ = ["router", "compat_router"]
 

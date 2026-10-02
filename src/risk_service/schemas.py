@@ -11,8 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ati_shared_sdk.common.orders import OrderSide
 from ati_shared_sdk.common.schemas import RuntimeScoreFactor
-from src.risk.engine import OrderEvaluationContext, PositionRiskContext, RiskDecision
-from src.risk.models import (
+from ati_shared_sdk.common.risk.engine import OrderEvaluationContext, PositionRiskContext, RiskDecision
+from ati_shared_sdk.common.risk.models import (
     AtrTrailingConfig,
     LossLimit,
     PositionLimit,

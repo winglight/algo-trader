@@ -50,8 +50,8 @@ from ati_shared_sdk.common.market_data.api import (
     MarketDataServiceUnavailable,
 )
 from ati_shared_sdk.database import StrategyFeedbackRepository
-from src.server.security import AuthenticatedUser, get_current_user
-from src.server.logs import LogReader, LogEntry
+from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
+from ati_shared_sdk.common.log_reader import LogReader, LogEntry
 
 try:
     from ati_shared_sdk.llm import (

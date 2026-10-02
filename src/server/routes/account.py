@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 __all__ = ["router", "compat_router"]
 
 
-from src.server.account import (
+from ati_shared_sdk.common.account_api import (
     AccountField,
     AccountPositionsResponse,
     AccountServiceClient,
@@ -23,7 +23,7 @@ from src.server.account import (
 )
 from src.server.discovery import ServiceDiscovery, ServiceDiscoveryError, ServiceInstance
 from src.server.license import require_service_license
-from src.server.security import AuthenticatedUser, get_current_user
+from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
 
 LOGGER = logging.getLogger(__name__)
 

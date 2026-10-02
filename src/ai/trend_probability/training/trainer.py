@@ -15,17 +15,17 @@ from src.ai_model_ops.runtime.checkpoint import CheckpointManager
 from src.ai_model_ops.runtime.event_publisher import StructuredEventPublisher
 from src.ai_model_ops.dataset_cache import list_cached_split_candidates
 from src.ai_model_ops.dataset_registry import DatasetRegistry, DatasetDefinitionResolver
-from src.market_data.storage import HistoricalDataProvider, LocalDataIndexer
+from ati_shared_sdk.common.market_data.storage import HistoricalDataProvider, LocalDataIndexer
 
 from src.ai.trend_probability.data.dataset_manager import DatasetManager, DatasetSplit
-from src.ai.trend_probability.models.config import BNNConfig, RLConfig, TrainingLoopConfig
+from ati_shared_sdk.common.predictive_models.config import BNNConfig, RLConfig, TrainingLoopConfig
 from src.ai.trend_probability.registry import TrendModelRegistry
 from .evaluator import Evaluator
 
 if TYPE_CHECKING:  # pragma: no cover - import cycle safe typing
     from src.ai_model_ops.runtime.training_runner import StageDefinition
-    from src.ai.trend_probability.models.bnn import BNNModel
-    from src.ai.trend_probability.models.rl import RLAgent
+    from ati_shared_sdk.common.predictive_models.bnn import BNNModel
+    from ati_shared_sdk.common.predictive_models.rl import RLAgent
 
 
 @dataclass
@@ -75,8 +75,8 @@ class Trainer:
         loop_config = TrainingLoopConfig()
         bnn_model = None
         rl_agent = None
-        from src.ai.trend_probability.models.bnn import BNNModel
-        from src.ai.trend_probability.models.rl import RLAgent
+        from ati_shared_sdk.common.predictive_models.bnn import BNNModel
+        from ati_shared_sdk.common.predictive_models.rl import RLAgent
         device_override = os.environ.get("TORCH_DEVICE")
         if device_override:
             resolved_device = device_override
@@ -314,7 +314,7 @@ class Trainer:
         if self._bnn_model is None:
             self._artifacts.probabilities = tuple()
             return {"status": "skipped", "reason": "torch_unavailable"}
-        from src.ai.trend_probability.models.bnn import summarise_predictions
+        from ati_shared_sdk.common.predictive_models.bnn import summarise_predictions
         self._apply_hyperparameters(request)
         train_split = self._artifacts.prepared_splits.get(DatasetSplit.TRAIN, tuple())
         val_split = self._artifacts.prepared_splits.get(DatasetSplit.VALIDATION, tuple())
@@ -472,7 +472,7 @@ class Trainer:
                 field: self._coerce_type(getattr(base, field), value)
                 for field, value in bnn_overrides.items()
             }
-            from src.ai.trend_probability.models.bnn import BNNModel
+            from ati_shared_sdk.common.predictive_models.bnn import BNNModel
             self._bnn_model = BNNModel(BNNConfig(**{**base.__dict__, **coerced}))
 
         if rl_overrides and rl_available:
@@ -481,7 +481,7 @@ class Trainer:
                 field: self._coerce_type(getattr(base, field), value)
                 for field, value in rl_overrides.items()
             }
-            from src.ai.trend_probability.models.rl import RLAgent
+            from ati_shared_sdk.common.predictive_models.rl import RLAgent
             self._rl_agent = RLAgent(RLConfig(**{**base.__dict__, **coerced}))
 
     @staticmethod

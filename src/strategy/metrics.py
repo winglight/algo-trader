@@ -54,36 +54,7 @@ LOGGER = logging.getLogger(__name__)
 RuntimeObserver = Callable[[int | str, Mapping[str, Any]], Awaitable[None] | None]
 
 
-@dataclass(slots=True)
-class FillEvent:
-    """A trade fill emitted by a running strategy."""
-
-    strategy_id: int | str
-    timestamp: datetime
-    quantity: float
-    price: float
-    side: str
-    pnl: float
-    order_id: str | None = None
-    metadata: Mapping[str, Any] | None = None
-    strategy_name: str | None = None
-
-    def as_dict(self) -> Dict[str, Any]:
-        payload = {
-            "strategy_id": self.strategy_id,
-            "timestamp": self.timestamp.isoformat(),
-            "quantity": self.quantity,
-            "price": self.price,
-            "side": self.side,
-            "pnl": self.pnl,
-        }
-        if self.order_id is not None:
-            payload["order_id"] = self.order_id
-        if self.metadata:
-            payload["metadata"] = dict(self.metadata)
-        if self.strategy_name:
-            payload["strategy_name"] = self.strategy_name
-        return payload
+from ati_shared_sdk.common.strategy_performance import FillEvent
 
 
 def _normalise_strategy_key(strategy_id: int | str) -> str:

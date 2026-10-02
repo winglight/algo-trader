@@ -11,7 +11,7 @@ from src.server.routes.cloud_gateway import (
     cloud_gateway_service_url_from_request,
     cloud_session_headers_from_request,
 )
-from src.server.security import AuthenticatedUser, get_current_user
+from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
 
 router = APIRouter(tags=["strategy-studio"])
 compat_router = APIRouter(prefix="/api", tags=["strategy-studio"], include_in_schema=False)

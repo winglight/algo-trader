@@ -22,6 +22,8 @@ from src.orders.display_semantics import (
     resolve_executed_position_effect,
     resolve_exit_reason_semantic,
 )
+from ati_shared_sdk.common.strategy_performance import StrategyPerformanceQuery
+from src.orders.strategy_performance import OrdersStrategyPerformanceRepository
 from src.orders.repository import OrderRepository
 from src.orders.service import (
     BrokerExitCleanupResult,
@@ -1903,6 +1905,23 @@ async def get_spec_daily_metrics(
         ],
         "tradingDate": day_start.date().isoformat(),
     }
+
+
+@router.post("/orders/strategy-performance/query", summary="Query strategy performance owned by Orders")
+async def query_strategy_performance(query: StrategyPerformanceQuery, request: Request):
+    repository = OrdersStrategyPerformanceRepository(repository=_get_repository(request))
+    if query.operation == "fills":
+        return await repository.fetch_fills(query.strategy_id, start=query.start)
+    if query.operation == "orders_page":
+        return await repository.fetch_orders_page(
+            query.strategy_id, start=query.start, end=query.end,
+            page=query.page, page_size=query.page_size, filled_only=query.filled_only,
+        )
+    if query.operation == "latest_fill":
+        timestamp = await repository.latest_fill_timestamp(query.strategy_id, start=query.start)
+    else:
+        timestamp = await repository.latest_order_activity(query.strategy_id, start=query.start, end=query.end)
+    return {"timestamp": timestamp}
 
 
 @router.get("/orders/{order_id:int}", summary="Retrieve a single order")

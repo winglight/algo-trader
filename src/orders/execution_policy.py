@@ -11,7 +11,7 @@ from ati_shared_sdk.common.execution_settings import (
     AccountOrderSettings, DeploymentExecutionPreferences, ExecutionCapabilities,
     GlobalExecutionSettings, resolve_execution_settings,
 )
-from src.broker_runner.execution_settings import ExecutionSettingsStore
+from ati_shared_sdk.common.execution_settings_store import ExecutionSettingsStore
 
 
 def _positive(value: Any, label: str) -> Decimal:

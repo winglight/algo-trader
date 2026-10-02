@@ -41,15 +41,15 @@ from ati_shared_sdk.common.broker.errors import BrokerConnectionError
 from ati_shared_sdk.common.broker_switch import BrokerSwitchGateReader
 from ati_shared_sdk.database.engine import AsyncEngine, create_async_engine
 from ati_shared_sdk.database.settings import DatabaseSettings
-from src.server.docs_ui import configure_redoc_docs
-from src.server.middleware import RequestIdMiddleware
+from ati_shared_sdk.common.docs_ui import configure_redoc_docs
+from ati_shared_sdk.common.request_id_middleware import RequestIdMiddleware
 from src.strategy.registry import StrategyRegistrationError
-from src.strategy.base import StrategyError
+from ati_shared_sdk.common.strategy.base import StrategyError
 from src.strategy.repository import (
     StrategyRepository,
     StrategyRiskSettingsRepository,
 )
-from src.strategy.types import normalize_strategy_identifier
+from ati_shared_sdk.common.strategy_types import normalize_strategy_identifier
 from ati_shared_sdk.redis_client.manager import RedisClientManager, RedisDependencyError
 from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 from ati_shared_sdk.redis_client.settings import RedisSettings
@@ -68,7 +68,7 @@ from src.strategy.orders_client import (
     OrderSubmissionRequest,
     OrdersEventBridge,
 )
-from src.server.account import AccountServiceClient
+from ati_shared_sdk.common.account_api import AccountServiceClient
 from src.strategy.routes import (
     _build_dom_guardrails_runtime_config,
     _default_dom_guardrails_config_payload,
@@ -76,8 +76,8 @@ from src.strategy.routes import (
 )
 from ati_shared_sdk.shared.service_config import ResolvedServiceConfig, ServiceConfigResolver
 from .config import StrategyServiceSettings, load_strategy_service_settings
-from src.server.risk import ExitIntentPayload, OrderEvaluationRequest, RiskServiceClient
-from src.risk.strategy_manager import StrategyRiskManager
+from ati_shared_sdk.common.risk_api import ExitIntentPayload, OrderEvaluationRequest, RiskServiceClient
+from ati_shared_sdk.common.risk.strategy_manager import StrategyRiskManager
 from .news_trade_execution_repository import NewsTradeExecutionRepository
 from .stream_supervisor import StrategyStreamSupervisor
 from .strategy_command_service import StrategyCommandService

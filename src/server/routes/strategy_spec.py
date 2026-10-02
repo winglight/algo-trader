@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from src.server.discovery import ServiceDiscoveryError
 from src.server.license import require_runtime_entitlement, require_service_license
 from src.server.routes.cloud_gateway import cloud_context_headers_from_request
-from src.server.security import AuthenticatedUser, get_current_user
+from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
 
 router = APIRouter(tags=["strategy-spec"])
 compat_router = APIRouter(prefix="/api", tags=["strategy-spec"], include_in_schema=False)

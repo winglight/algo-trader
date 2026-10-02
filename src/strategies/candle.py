@@ -41,9 +41,9 @@ from ati_shared_sdk.data_layer import (
 from ati_shared_sdk.common.market_data.history import HistoryReplayConfig
 from ati_shared_sdk.common.market_data.history_chunks import load_history_with_backoff
 from ati_shared_sdk.common.symbols import build_symbol_aliases
-from src.strategy.base import BaseStrategy
-from src.strategy.runtime import DomRuntimeTelemetryService
-from src.strategy.types import StrategyIdentifier
+from ati_shared_sdk.common.strategy.base import BaseStrategy
+from ati_shared_sdk.common.strategy.runtime import DomRuntimeTelemetryService
+from ati_shared_sdk.common.strategy_types import StrategyIdentifier
 
 try:  # pragma: no cover - optional typing dependency
     from ati_shared_sdk.redis_client.pubsub import PubSubChannel

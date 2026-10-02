@@ -38,7 +38,7 @@ from ati_shared_sdk.common.broker.asset_capability import require_broker_capabil
 from ati_shared_sdk.common.broker.errors import BrokerCapabilityError
 from ati_shared_sdk.common.perpetual_risk import evaluate_perpetual_order_risk
 from ati_shared_sdk.redis_client.pubsub import PubSubChannel
-from src.market_data.pricing import PriceNormalizer
+from ati_shared_sdk.common.market_data.pricing import PriceNormalizer
 from src.orders.execution_policy import prepare_strategy_execution
 from ati_shared_sdk.common.orders import OrderSide
 from ati_shared_sdk.common.order_submission_validation import normalize_order_submission_payload
@@ -72,7 +72,7 @@ from .models import (
     PositionEffect,
 )
 from .repository import OrderRepository
-from .performance_attribution import entry_links
+from ati_shared_sdk.common.performance_attribution import entry_links
 from ati_shared_sdk.common.trade_update import TradeUpdate
 
 LOGGER = logging.getLogger(__name__)

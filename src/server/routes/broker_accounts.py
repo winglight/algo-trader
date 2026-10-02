@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 
 from .broker_runtime import _orchestrator
 from src.server.broker_switch import BrokerSwitchConflict
-from src.server.security import AuthenticatedUser, get_current_user
+from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
 
 
 router = APIRouter(prefix="/runtime", tags=["broker-accounts"])

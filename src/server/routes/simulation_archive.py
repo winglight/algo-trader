@@ -4,7 +4,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from src.server.security import AuthenticatedUser, get_current_user
+from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
 from src.server.simulation_archive import ArchiveSource, SimulationArchiveRepository
 
 router = APIRouter(prefix="/api/reports/simulation-history", tags=["reports"])

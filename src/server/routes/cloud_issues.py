@@ -10,7 +10,7 @@ from src.server.routes.cloud_gateway import (
     cloud_gateway_url_from_request,
     cloud_session_headers_from_request,
 )
-from src.server.security import AuthenticatedUser, get_current_user
+from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
 
 router = APIRouter(prefix="/cloud/issues", tags=["cloud-issues"])
 compat_router = APIRouter(prefix="/api/cloud/issues", tags=["cloud-issues"], include_in_schema=False)

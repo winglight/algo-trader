@@ -17,7 +17,7 @@ from .training_pipeline import TrainingPipeline
 from src.ai_model_ops.metrics import record_job_run
 from src.ai_model_ops import schemas
 from src.ai.trend_probability.data.dataset_manager import DatasetManager, DatasetSplit
-from src.ai.trend_probability.models.config import BNNConfig, TrainingLoopConfig
+from ati_shared_sdk.common.predictive_models.config import BNNConfig, TrainingLoopConfig
 
 
 @dataclass(frozen=True)
@@ -321,7 +321,7 @@ class HyperparameterPipeline:
         return candidates
 
     def _score_candidate(self, candidate: Mapping[str, object], request: Mapping[str, object]) -> float:
-        from src.ai.trend_probability.models.bnn import BNNModel
+        from ati_shared_sdk.common.predictive_models.bnn import BNNModel
 
         loop_config = TrainingLoopConfig()
         fusion_config = self._extract_fusion_config(request)

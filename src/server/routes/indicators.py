@@ -7,7 +7,7 @@ from fastapi import APIRouter, Header, HTTPException, Query, Request, Response, 
 from src.indicator_library.models import IndicatorWrite
 from src.indicator_library.service import IndicatorLibraryService
 from src.indicator_library.repository import IndicatorSourceDuplicate
-from src.server.security import AuthenticatedUser
+from ati_shared_sdk.common.http_security import AuthenticatedUser
 
 
 router = APIRouter(prefix="/api/indicators", tags=["indicators"])

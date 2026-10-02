@@ -16,7 +16,7 @@ import pyarrow.parquet as pq
 
 from src.ai_model_ops.dependencies import AiModelOpsSettings
 from src.ai_model_ops.schemas import FusionConfig
-from src.news_service.client import NewsSignalExportClient
+from ati_shared_sdk.common.news_client import NewsSignalExportClient
 
 from .feature_extractor import (
     FeatureExtractor,

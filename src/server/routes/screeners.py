@@ -15,7 +15,7 @@ from src.server.screeners import (
     ScreenersServiceResponseError,
     ScreenersServiceUnavailable,
 )
-from src.server.security import AuthenticatedUser, get_current_user
+from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
 
 router = APIRouter(tags=["screeners"])
 compat_router = APIRouter(prefix="/api", tags=["screeners"], include_in_schema=False)

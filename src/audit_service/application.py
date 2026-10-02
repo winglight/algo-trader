@@ -26,7 +26,7 @@ from ati_shared_sdk.redis_client.service_registry import (
     ServiceRegistrationConfig,
 )
 from ati_shared_sdk.redis_client.settings import RedisSettings
-from src.server.middleware import RequestIdMiddleware
+from ati_shared_sdk.common.request_id_middleware import RequestIdMiddleware
 
 from .ai import AuditAiService
 from .api import router

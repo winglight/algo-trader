@@ -7,8 +7,8 @@ import re
 import types
 from typing import Any, Dict
 
-from src.strategy.base import BaseStrategy
-from src.strategy.discovery import (
+from ati_shared_sdk.common.strategy.base import BaseStrategy
+from ati_shared_sdk.common.strategy.discovery import (
     discover_strategy_templates as discover_strategy_template_classes,
 )
 

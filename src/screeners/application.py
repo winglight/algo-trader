@@ -36,8 +36,8 @@ from ati_shared_sdk.redis_client.service_registry import (
 from ati_shared_sdk.redis_client.settings import RedisSettings
 from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 from ati_shared_sdk.shared.service_config import ServiceConfigResolver
-from src.server.docs_ui import configure_redoc_docs
-from src.server.middleware import RequestIdMiddleware
+from ati_shared_sdk.common.docs_ui import configure_redoc_docs
+from ati_shared_sdk.common.request_id_middleware import RequestIdMiddleware
 
 from .repository import ScreenersRepository
 from .broker_runner_client import ScreenersBrokerRunnerClient

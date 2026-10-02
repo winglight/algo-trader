@@ -33,7 +33,7 @@ from src.server.license import screeners_admin_preview_allowed
 from src.server.routes.screeners import screeners_client_for_app
 from src.server.routes.strategy_spec import _resolve_service_url
 from src.server.routes.system import build_system_info_payload
-from src.server.security import (
+from ati_shared_sdk.common.http_security import (
     InvalidTokenError,
     TokenExpiredError,
     verify_token,

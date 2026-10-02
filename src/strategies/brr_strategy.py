@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Deque, Dict, List, Mapping, Optional
 
 from ati_shared_sdk.common.market_data import normalize_interval_token
-from src.strategy.base import StrategyError
+from ati_shared_sdk.common.strategy.base import StrategyError
 from ati_shared_sdk.data_layer import DataSubscriptionRequest
 from ati_shared_sdk.common.market_data.aggregation import floor_timestamp as _floor_timestamp
 

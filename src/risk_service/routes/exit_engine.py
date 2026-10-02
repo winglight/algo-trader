@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from typing import Any, Mapping
 
 from ati_shared_sdk.common.market_data.aggregation import normalize_interval_token
-from src.risk.models import PositionLimit, RiskRule
+from ati_shared_sdk.common.risk.models import PositionLimit, RiskRule
 from src.risk_service.service import RiskRuleConflictError
 from src.risk_service.schemas import (
     ExitEngineSummaryResponse,

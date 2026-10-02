@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from src.server.market_data import (
     MarketDataCatalog,
 )
-from src.server.security import AuthenticatedUser, get_current_user
+from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
 
 router = APIRouter(prefix="/data/market", tags=["market-data"])
 

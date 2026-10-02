@@ -11,7 +11,7 @@ from ati_shared_sdk.common.predictive_runtime import (
     PredictiveModelRepository,
     PredictiveModelState,
 )
-from src.strategy.base import StrategyManager
+from ati_shared_sdk.common.strategy.base import StrategyManager
 
 __all__ = ["PredictiveRuntimeConfig", "PredictiveLiveStrategyRunner"]
 

@@ -42,7 +42,7 @@ from src.server.ai_model_ops import (
     DatasetSplitFeatureResponse,
     DatasetArtifactSummary,
 )
-from src.server.security import AuthenticatedUser, get_current_user
+from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
 from src.server.ai_model_ops_store import JobEventStore, JobEvent
 from src.server.predictive_inference import PredictiveInferenceEngine
 

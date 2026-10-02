@@ -11,7 +11,7 @@ from src.risk_service.schemas import (
     RiskRuleResponse,
 )
 from src.risk_service.service import RiskRuleConflictError
-from src.risk.models import RiskActionType
+from ati_shared_sdk.common.risk.models import RiskActionType
 
 __all__ = ["router"]
 

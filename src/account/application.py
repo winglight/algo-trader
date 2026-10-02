@@ -40,8 +40,8 @@ from ati_shared_sdk.redis_client.service_registry import (
     ServiceRegistrationError,
 )
 from ati_shared_sdk.database import DatabaseSettings, create_async_engine, create_session_factory
-from src.server.docs_ui import configure_redoc_docs
-from src.server.middleware import RequestIdMiddleware
+from ati_shared_sdk.common.docs_ui import configure_redoc_docs
+from ati_shared_sdk.common.request_id_middleware import RequestIdMiddleware
 
 from .config import (
     AccountServiceSettings,

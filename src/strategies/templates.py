@@ -10,7 +10,7 @@ from collections import deque
 import time
 from ati_shared_sdk.common.orders import OrderSide
 
-from src.strategy.base import BaseStrategy
+from ati_shared_sdk.common.strategy.base import BaseStrategy
 
 __all__ = [
     "StrategySignal",

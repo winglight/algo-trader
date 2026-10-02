@@ -11,8 +11,8 @@ from ati_shared_sdk.common.orders import OrderSide
 from ati_shared_sdk.common.risk_ee_spec import resolve_ee_rule_semantic
 from ati_shared_sdk.common.risk_runtime import evaluate_runtime_risk_rule
 from ati_shared_sdk.common.schemas.strategy_spec import ExitEngineSpec, RiskManagementSpec
-from src.risk.engine import RiskDecision
-from src.risk.models import RiskAction, RiskActionType, RiskEvent, RiskEventLevel
+from ati_shared_sdk.common.risk.engine import RiskDecision
+from ati_shared_sdk.common.risk.models import RiskAction, RiskActionType, RiskEvent, RiskEventLevel
 
 
 @dataclass(slots=True)

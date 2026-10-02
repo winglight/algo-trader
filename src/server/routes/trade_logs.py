@@ -20,9 +20,9 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Res
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from src.server.orders import OrderServiceClient, OrderServiceResponseError, OrderServiceUnavailable
+from ati_shared_sdk.common.orders_api import OrderServiceClient, OrderServiceResponseError, OrderServiceUnavailable
 from src.server.routes.strategy_spec import _resolve_service_url as _resolve_strategy_spec_service_url
-from src.server.security import AuthenticatedUser, get_current_user
+from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
 from src.server.strategy import StrategyServiceClient
 
 __all__ = ["router", "compat_router"]

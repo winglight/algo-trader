@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi import HTTPException, status
 from pydantic import BaseModel, Field
 
-from src.server.security import AuthenticatedUser, create_access_token, get_current_user
+from ati_shared_sdk.common.http_security import AuthenticatedUser, create_access_token, get_current_user
 from ati_shared_sdk.common.user_preferences import get_user_preferences_repository
 
 router = APIRouter(prefix="/auth", tags=["auth"])
