@@ -10,8 +10,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from src.server.discovery import ServiceDiscoveryError
 from src.server.license import require_runtime_entitlement, require_service_license
-from src.server.service_client_retry import request_with_retry
-from src.server.security import AuthenticatedUser, get_current_user
+from ati_shared_sdk.common.service_client_retry import request_with_retry
+from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
 
 router = APIRouter(tags=["audit"])
 compat_router = APIRouter(prefix="/api", tags=["audit"], include_in_schema=False)

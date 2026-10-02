@@ -149,6 +149,8 @@ if [ "$PUSH" -eq 1 ] && [ "$NO_PRUNE" -eq 0 ] && command -v gh >/dev/null 2>&1; 
   fi
 fi
 
+python3 "${SCRIPT_DIR}/check_service_imports.py"
+
 if ! docker buildx version >/dev/null 2>&1; then
   echo "Docker Buildx is required." >&2
   exit 1

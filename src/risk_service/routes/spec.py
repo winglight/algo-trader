@@ -9,7 +9,7 @@ from typing import Any, Mapping
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 
-from src.risk.models import RiskRule
+from ati_shared_sdk.common.risk.models import RiskRule
 from src.risk_service.global_state import GlobalRiskCache
 from src.risk_service.routes.global_settings import (
     _default_global_settings,

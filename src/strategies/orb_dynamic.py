@@ -19,7 +19,7 @@ from ati_shared_sdk.common.market_data.aggregation import floor_timestamp as _fl
 from .candle import CandleSubscriptionStrategy
 from .liquidity_tool import LiquidityFilterConfig, LiquidityFilterMetrics, LiquidityStrategyTool
 from .templates import StrategyTemplate
-from src.strategy.exit import ExitMode
+from ati_shared_sdk.common.strategy.exit import ExitMode
 
 SESSION_PRESETS: Mapping[str, tuple[str, str]] = {
     "Auto-Detect": ("0930-1600", "America/New_York"),

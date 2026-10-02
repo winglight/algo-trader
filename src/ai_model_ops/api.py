@@ -40,7 +40,7 @@ from .dataset_registry import DatasetRegistry
 from .metrics import CONTENT_TYPE_LATEST, collect_metrics, snapshot_gpu_utilisation
 from .dependencies import AiModelOpsSettings
 from src.ai.trend_probability.data.dataset_manager import DatasetManager, DatasetSplit
-from src.market_data.storage import HistoricalDataProvider, LocalDataIndexer
+from ati_shared_sdk.common.market_data.storage import HistoricalDataProvider, LocalDataIndexer
 
 router = APIRouter(prefix="/ai-model-ops", tags=["AI Model Ops"])
 

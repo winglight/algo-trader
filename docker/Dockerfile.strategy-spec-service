@@ -18,9 +18,6 @@ COPY src/__init__.py ./src/__init__.py
 COPY src/ib_log_filter.py ./src/ib_log_filter.py
 COPY src/config.py ./src/config.py
 COPY src/strategy_spec_service ./src/strategy_spec_service
-COPY src/market_data ./src/market_data
-COPY src/risk ./src/risk
-COPY src/server ./src/server
 
 RUN mkdir -p ./config
 COPY .env.example ./.env.example

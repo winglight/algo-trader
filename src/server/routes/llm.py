@@ -12,7 +12,7 @@ from typing import Any, Mapping
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from src.server.license import require_service_license
-from src.server.security import AuthenticatedUser, get_current_user
+from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
 from src.server.strategy import StrategyServiceClient, StrategyServiceResponseError
 
 router = APIRouter(prefix="/llm", tags=["llm"])

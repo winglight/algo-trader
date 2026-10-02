@@ -7,10 +7,10 @@ from datetime import datetime, timezone
 from typing import Any, Mapping
 from uuid import uuid4
 
-from src.strategy.base import BaseStrategy, StrategyManager
+from ati_shared_sdk.common.strategy.base import BaseStrategy, StrategyManager
 from src.strategy.orders_client import StrategyOrderExecutor
 from src.strategy.runner import StrategyRunner
-from src.strategy.types import normalize_strategy_identifier
+from ati_shared_sdk.common.strategy_types import normalize_strategy_identifier
 
 try:  # pragma: no cover - optional typing dependency
     from ati_shared_sdk.redis_client.pubsub import PubSubChannel

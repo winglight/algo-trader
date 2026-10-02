@@ -93,23 +93,23 @@ from ati_shared_sdk.common.market_data.api import (
     MarketDataServiceUnavailable,
     MarketDataServiceResponseError,
 )
-from src.market_data.config import _coerce_supported_bar_timeframe
-from src.server.account import (
+from ati_shared_sdk.common.market_data.timeframes import coerce_supported_bar_timeframe as _coerce_supported_bar_timeframe
+from ati_shared_sdk.common.account_api import (
     AccountServiceClient,
     AccountServiceResponseError,
     AccountServiceUnavailable,
 )
-from src.server.risk import (
+from ati_shared_sdk.common.risk_api import (
     ExitIntentPayload,
     RiskServiceClient,
 )
 from ati_shared_sdk.common.orders import OrderSide
-from src.risk.strategy_manager import (
+from ati_shared_sdk.common.risk.strategy_manager import (
     StopHandler,
     StrategyRiskConfig,
     StrategyRiskManager,
 )
-from src.strategy.schedule import StrategySchedule
+from ati_shared_sdk.common.strategy_schedule import StrategySchedule
 
 from src.strategy_service.live_strategy_runner import PredictiveLiveStrategyRunner
 from src.strategy_service.monitoring import StrategyServiceMonitor
@@ -6296,8 +6296,9 @@ class StrategyServiceResources:
         elif self.risk_repository is not None:
             session_factory = self.risk_repository.session_factory
 
+        # Resolve the client at request time: service discovery can bind it after initialise.
+        self.performance_repository = StrategyPerformanceRepository(lambda: self.orders_client)
         if session_factory is not None:
-            self.performance_repository = StrategyPerformanceRepository(session_factory)
             if self.feedback_repository is None:
                 self.feedback_repository = StrategyFeedbackRepository(
                     session_factory,
@@ -6326,7 +6327,7 @@ class StrategyServiceResources:
                 store = InMemoryMetricsStore()
             self.performance_service = StrategyPerformanceService(
                 store,
-                self.performance_repository,
+                self.performance_repository or _EmptyPerformanceRepository(),
                 market_timezone=market_timezone,
                 strategy_repository=self.repository,
             )

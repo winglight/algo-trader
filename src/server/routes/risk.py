@@ -9,7 +9,7 @@ from typing import Mapping
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse
 
-from src.server.risk import (
+from ati_shared_sdk.common.risk_api import (
     GlobalRiskHaltDiagnosticsResponse,
     GlobalRiskHaltClearResponse,
     GlobalRiskSettingsPayload,
@@ -39,11 +39,11 @@ from src.server.risk import (
     RiskServiceUnavailable,
 )
 from src.server.license import require_service_license
-from src.server.orders import (
+from ati_shared_sdk.common.orders_api import (
     OrderServiceResponseError,
     OrderServiceUnavailable,
 )
-from src.server.security import AuthenticatedUser, get_current_user
+from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
 
 __all__ = ["router", "compat_router"]
 

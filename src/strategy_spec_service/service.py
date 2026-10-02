@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from src.orders.performance_attribution import allocate_order, decode_json, load_entries
+from ati_shared_sdk.common.performance_attribution import allocate_order, decode_json, load_entries
 
 import asyncio
 import contextlib
@@ -118,9 +118,9 @@ from ati_shared_sdk.common.market_data.history_cache import RedisHistoryBarCache
 from ati_shared_sdk.redis_client.manager import RedisClientManager
 from ati_shared_sdk.common.broker_switch import BrokerSwitchGateReader
 from ati_shared_sdk.redis_client.pubsub import PubSubChannel
-from src.server.orders import OrderServiceClient, OrderServiceError
-from src.server.notification_localization import build_global_halt_localized_content
-from src.server.risk import OrderEvaluationRequest, RiskServiceClient
+from ati_shared_sdk.common.orders_api import OrderServiceClient, OrderServiceError
+from ati_shared_sdk.common.notification_localization import build_global_halt_localized_content
+from ati_shared_sdk.common.risk_api import OrderEvaluationRequest, RiskServiceClient
 from .repository import StrategySpecRepository
 from .runtime_evaluation_repository import StrategySpecRuntimeEvaluationRepository
 from .schemas import (

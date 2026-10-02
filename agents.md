@@ -9,3 +9,10 @@
 - 完成修改后按任务范围验证即可；只有用户明确要求时才提交、推送、合并或发布。
 - `cloud/` 是独立 Git 仓库，只有该仓库需要遵循其 `AGENTS.md` 中的生产分支、人工确认和发布约束。
 - 本规则同样适用于本仓库内的独立前端仓库 `frontend/`。
+
+## 服务导入边界
+
+- 独立服务之间通过 HTTP/消息接口交互，不得导入对方的实现代码。
+- 共用枚举、协议、算法和工具放在同级 `ati-shared-sdk/src/ati_shared_sdk/common/`，不得通过 Docker COPY 其他服务目录来补齐依赖。
+- 原路径的兼容导入仅供迁移使用；新消费者直接引用 SDK common。
+- 涉及服务依赖或镜像源码布局的修改，执行 `python3 scripts/deploy/check_service_imports.py` 和 `python -m pytest tests/test_service_import_boundaries.py`。

@@ -32,7 +32,7 @@ from src.server.news import (
     TrainJobAcceptedResponse,
     TrainNewsModelRequest,
 )
-from src.server.security import AuthenticatedUser, get_current_user
+from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
 
 __all__ = ["router"]
 

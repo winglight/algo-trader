@@ -14,7 +14,7 @@ from typing import Any, Iterable, Mapping, Sequence
 import httpx  # noqa: F401  # retained for restart-client monkeypatch compatibility
 
 from ati_shared_sdk.common.market_hours import is_market_open
-from src.strategy.base import BaseStrategy
+from ati_shared_sdk.common.strategy.base import BaseStrategy
 from src.strategy.runtime_logger import get_strategy_runtime_logger
 from src.strategy.resources import StrategyServiceResources, StrategySubscriptionDemand
 from src.strategy.runner import StrategyRunner

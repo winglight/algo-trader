@@ -20,8 +20,8 @@ from src.ai.trend_probability.data.dataset_manager import (
     DatasetManager,
     DatasetSplit,
 )
-from src.market_data.storage import DataUnavailableError, HistoricalDataProvider, LocalDataIndexer
-from src.ai.trend_probability.models.config import TrainingLoopConfig
+from ati_shared_sdk.common.market_data.storage import DataUnavailableError, HistoricalDataProvider, LocalDataIndexer
+from ati_shared_sdk.common.predictive_models.config import TrainingLoopConfig
 from ati_shared_sdk.common.market_data.api import (
     MarketDataAvailability,
     MarketDataBarPayload,

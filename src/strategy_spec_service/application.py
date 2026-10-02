@@ -44,10 +44,10 @@ from ati_shared_sdk.redis_client.service_registry import (
     ServiceRegistrationConfig,
 )
 from ati_shared_sdk.redis_client.settings import RedisSettings
-from src.server.orders import OrderServiceClient
-from src.server.risk import RiskServiceClient
-from src.server.docs_ui import configure_redoc_docs
-from src.server.middleware import RequestIdMiddleware
+from ati_shared_sdk.common.orders_api import OrderServiceClient
+from ati_shared_sdk.common.risk_api import RiskServiceClient
+from ati_shared_sdk.common.docs_ui import configure_redoc_docs
+from ati_shared_sdk.common.request_id_middleware import RequestIdMiddleware
 from ati_shared_sdk.shared.service_config import ServiceConfigResolver
 from ati_shared_sdk.common.env_shared import parse_env_file
 

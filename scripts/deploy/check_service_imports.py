@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Reject implementation imports across service boundaries before image builds."""
+from __future__ import annotations
+
+import ast
+import os
+from pathlib import Path
+
+# Strategy execution's package, templates and DOM helpers belong to one service;
+# AI training workers and their model/data packages belong to AI Model Ops.
+SERVICE_OWNERS = {
+    "server": "backend", "indicator_library": "backend",
+    "account": "account", "orders": "orders", "market_data": "market-data",
+    "risk_service": "risk", "strategy_spec_service": "strategy-spec",
+    "strategy_service": "strategy", "strategy": "strategy", "strategies": "strategy", "dom": "strategy",
+    "audit_service": "audit", "screeners": "screeners", "news_service": "news",
+    "broker_runner": "broker-runner", "broker_adapters": "broker-runner", "ib": "broker-runner",
+    "ai_model_ops": "ai-model-ops", "ai": "ai-model-ops",
+}
+
+
+def imported_modules(path: Path):
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
+        if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            yield node.lineno, node.module
+        elif isinstance(node, ast.Import):
+            for name in node.names:
+                yield node.lineno, name.name
+        elif isinstance(node, ast.Call) and node.args:
+            function = node.func
+            if ((isinstance(function, ast.Name) and function.id in {"import_module", "__import__"})
+                or (isinstance(function, ast.Attribute) and function.attr == "import_module")):
+                arg = node.args[0]
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    yield node.lineno, arg.value
+
+
+def violations(source_root: Path, sdk_root: Path) -> list[str]:
+    problems = []
+    for path in sorted(source_root.rglob("*.py")):
+        package = path.relative_to(source_root).parts[0]
+        owner = SERVICE_OWNERS.get(package)
+        for line, module in imported_modules(path):
+            target = SERVICE_OWNERS.get(module.removeprefix("src.").split(".")[0])
+            if owner and target and owner != target:
+                problems.append(f"{path.relative_to(source_root)}:{line}: {owner} imports {target}: {module}")
+    for path in sorted(sdk_root.rglob("*.py")):
+        for line, module in imported_modules(path):
+            if module.startswith("src.") or module.split(".")[0] in SERVICE_OWNERS:
+                problems.append(f"{path}:{line}: shared SDK imports application code: {module}")
+    return problems
+
+
+def main() -> int:
+    project = Path(__file__).resolve().parents[2]
+    sdk_package = Path(os.environ.get("ATI_SHARED_SDK_DIR", str(project / "packages" / "ati-shared-sdk")))
+    sdk = sdk_package / "src" / "ati_shared_sdk" / "common"
+    if not sdk.is_dir():
+        print(f"Shared SDK common package not found: {sdk}")
+        return 1
+    problems = violations(project / "src", sdk)
+    if problems:
+        print("Service import boundary violations:\n" + "\n".join(problems))
+        return 1
+    print("Service import boundaries validated")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

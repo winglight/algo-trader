@@ -16,9 +16,9 @@ except Exception:  # pragma: no cover - executed when torch is unavailable
 
 import numpy as np
 
-from src.ai.trend_probability.models.bnn import BNNModel, summarise_predictions
-from src.ai.trend_probability.models.config import BNNConfig, RLConfig
-from src.ai.trend_probability.models.rl import RLAgent
+from ati_shared_sdk.common.predictive_models.bnn import BNNModel, summarise_predictions
+from ati_shared_sdk.common.predictive_models.config import BNNConfig, RLConfig
+from ati_shared_sdk.common.predictive_models.rl import RLAgent
 from src.server.predictive_inference import PredictiveInferenceResult
 
 __all__ = ["LocalPredictiveInferenceEngine"]

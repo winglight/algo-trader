@@ -30,7 +30,7 @@ from ati_shared_sdk.common.broker import (
     BrokerRunnerClient,
     PositionItem,
 )
-from src.market_data.pricing import PriceNormalizationContext, PriceNormalizer
+from ati_shared_sdk.common.market_data.pricing import PriceNormalizationContext, PriceNormalizer
 from ati_shared_sdk.queue_manager.queue import QueueMessage, TaskQueue
 from ati_shared_sdk.queue_manager.worker import QueueWorker
 from ati_shared_sdk.redis_client.manager import RedisClientManager

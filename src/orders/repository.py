@@ -16,7 +16,7 @@ from algo_trader_broker_sdk.metadata import validate_adapter_metadata
 
 from ati_shared_sdk.common.orders import OrderSide
 from ati_shared_sdk.database import BaseRepository
-from .performance_attribution import allocate_order, load_entries, number, value
+from ati_shared_sdk.common.performance_attribution import allocate_order, load_entries, number, value
 from .models import (
     OrderFillRecord,
     FundingLedgerRecord,

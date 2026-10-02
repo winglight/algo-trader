@@ -9,7 +9,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, sta
 from pydantic import BaseModel, Field
 from typing import Any, Mapping, Sequence
 
-from src.server.account import (
+from ati_shared_sdk.common.account_api import (
     AccountServiceClient,
     AccountServiceResponseError,
     AccountServiceUnavailable,
@@ -33,12 +33,12 @@ from src.server.market_data import (
     MarketLatestDOMResponse,
     MarketLatestTickerResponse,
 )
-from src.market_data.config import _coerce_supported_bar_timeframe
+from ati_shared_sdk.common.market_data.timeframes import coerce_supported_bar_timeframe as _coerce_supported_bar_timeframe
 from ati_shared_sdk.common.market_data import resolve_interval_spec
 from ati_shared_sdk.common.schemas import build_subscription_item_id
 from src.server.market_subscriptions import MarketSubscriptionCoordinator, SubscriptionRecord
 from src.server.license import require_service_license
-from src.server.security import AuthenticatedUser, get_current_user
+from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
 from .account import _get_account_client
 
 __all__ = ["router", "compat_router"]

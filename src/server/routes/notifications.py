@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, ConfigDict
 
 from src.server.notification_settings import NotificationSettings, NotificationSettingsManager
 from src.server.notifications import NotificationManager
-from src.server.security import AuthenticatedUser, get_current_user
+from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
 
 router = APIRouter(prefix="/notifications", tags=["notifications"])
 

@@ -25,7 +25,7 @@ from ati_shared_sdk.common.market_data import (
 )
 from ati_shared_sdk.common.market_hours import is_market_open, next_market_open
 from ati_shared_sdk.common.broker.contracts import ContractParams, IBError, INDEX_FUTURE_SYMBOLS
-from src.market_data.config import _coerce_supported_bar_timeframe
+from ati_shared_sdk.common.market_data.timeframes import coerce_supported_bar_timeframe as _coerce_supported_bar_timeframe
 from src.market_data.query import MarketDataQueryError, MarketDataQueryService
 from src.market_data.service import (
     MarketDataService,

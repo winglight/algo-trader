@@ -53,7 +53,6 @@ COPY src/config.py ./src/config.py
 COPY src/broker_runner ./src/broker_runner
 COPY src/broker_adapters/__init__.py ./src/broker_adapters/__init__.py
 COPY src/broker_adapters/sim ./src/broker_adapters/sim
-COPY src/server ./src/server
 COPY src/ib ./src/ib
 COPY --from=ccxt-crypto-wheel-builder /wheelhouse /tmp/ccxt-crypto-wheelhouse
 RUN python -m pip install \
@@ -74,7 +73,6 @@ RUN python -m pip install \
         "PyMySQL>=1.1,<1.2" \
     && python -c 'import aiohttp, ccxt.pro; from importlib.metadata import version; assert version("ccxt") == "4.5.56"' \
     && rm -rf /tmp/ccxt-crypto-wheelhouse
-RUN rm -rf ./src/server/routes
 
 RUN mkdir -p ./config
 COPY .env.example ./.env.example

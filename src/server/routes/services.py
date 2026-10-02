@@ -18,7 +18,7 @@ from src.server.services import (
     ServiceHealthChecker,
     ServiceNotFoundError,
 )
-from src.server.notification_localization import (
+from ati_shared_sdk.common.notification_localization import (
     attach_localized_content,
     build_service_restart_content,
 )

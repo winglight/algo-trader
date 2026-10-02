@@ -12,8 +12,8 @@ import re
 from types import ModuleType
 from typing import Any, Iterator
 
-from src.strategy.base import BaseStrategy
-from src.strategy.code_validation import source_matches_validation, validate_strategy_file
+from ati_shared_sdk.common.strategy.base import BaseStrategy
+from ati_shared_sdk.common.strategy.code_validation import source_matches_validation, validate_strategy_file
 
 from .strategy import StrategyFileEntry, StrategyFileList
 

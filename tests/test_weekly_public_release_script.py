@@ -103,7 +103,8 @@ def test_public_release_builds_and_validates_audit_and_screeners() -> None:
     assert "  audit-service\n" in release_source
     assert "  screeners-service\n" in release_source
     assert "COPY docker/start_managed_service.sh" in audit_dockerfile
-    assert "COPY src/server ./src/server" in audit_dockerfile
+    assert "COPY src/server ./src/server" not in audit_dockerfile
+    assert "COPY --from=ati_shared_sdk" in audit_dockerfile
     assert "ARG BASE_IMAGE=" in audit_dockerfile
 
 

@@ -10,8 +10,8 @@ from typing import Awaitable, Callable, Iterable, Mapping, Sequence
 
 from ati_shared_sdk.common.market_hours import is_market_open, next_market_open
 from ati_shared_sdk.redis_client.pubsub import PubSubChannel
-from src.risk.engine import PositionRiskContext
-from src.risk.models import RiskRule
+from ati_shared_sdk.common.risk.engine import PositionRiskContext
+from ati_shared_sdk.common.risk.models import RiskRule
 from .config import RiskServiceSettings
 from .service import RiskService
 from .state import PositionState, PriceState, RiskStateStore, compute_unrealized_pnl

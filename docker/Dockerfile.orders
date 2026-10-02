@@ -17,10 +17,7 @@ COPY src/ib_log_filter.py ./src/ib_log_filter.py
 COPY src/broker_runner ./src/broker_runner
 COPY src/config.py ./src/config.py
 COPY src/orders ./src/orders
-COPY src/market_data ./src/market_data
-COPY src/server ./src/server
 COPY src/ib ./src/ib
-RUN rm -rf ./src/server/routes
 
 RUN mkdir -p ./config
 COPY .env.example ./.env.example

@@ -500,6 +500,7 @@ echo "Publishing public images: ${current_version} -> ${next_version}"
 set_release_stage "build_images"
 "$BUILD_SCRIPT" --owner "$OWNER" --version "$next_version"
 
+set_release_stage "image_validation"
 # Import the exact immutable tag before it is allowed to replace the runtime.
 # These checks catch missing COPY directives and mismatched Shared SDK builds.
 validate_image_import \
@@ -514,6 +515,18 @@ validate_image_import \
 validate_image_import \
   "ghcr.io/${OWNER}/algo-trader/audit-service:${next_version}" \
   "from src.audit_service.application import create_app; assert callable(create_app)"
+
+for service_module in \
+  "broker-runner-service|broker_runner" \
+  "account-service|account" \
+  "orders-service|orders" \
+  "market-data-service|market_data" \
+  "risk-service|risk_service" \
+  "screeners-service|screeners"; do
+  validate_image_import \
+    "ghcr.io/${OWNER}/algo-trader/${service_module%%|*}:${next_version}" \
+    "from src.${service_module##*|}.application import create_app; assert callable(create_app)"
+done
 
 echo "Updating the existing public installation non-interactively..."
 set_release_stage "installer"

@@ -11,6 +11,7 @@ import re
 from typing import Any, Iterable, Mapping
 
 from ati_shared_sdk.common.env_shared import parse_env_file
+from ati_shared_sdk.common.market_data.timeframes import normalise_bar_timeframe as _normalise_bar_timeframe, coerce_supported_bar_timeframe as _coerce_supported_bar_timeframe
 
 __all__ = [
     "MarketDataApiSettings",
@@ -1900,13 +1901,6 @@ _DURATION_LOOKBACK_PATTERN = re.compile(
 )
 
 
-def _coerce_supported_bar_timeframe(value: str | None) -> str | None:
-    if value is None:
-        return None
-    try:
-        return _normalise_bar_timeframe(value)
-    except ValueError:
-        return None
 
 
 def _resolve_metadata_bar_timeframe(metadata: Mapping[str, Any] | None) -> str | None:
@@ -2058,61 +2052,6 @@ def _coerce_bar_lookback_duration(raw: str | None, timeframe: str | None) -> str
     return f"{max(1, total_years)} Y"
 
 
-def _normalise_bar_timeframe(value: str | None) -> str:
-    if value is None:
-        raise ValueError("timeframe must be provided")
-    value = value.strip()
-    if not value:
-        raise ValueError("timeframe must be a non-empty string")
-    if value.lower().startswith("bar_"):
-        value = value[4:].strip()
-
-    match = _TIMEFRAME_ALIAS_PATTERN.match(value)
-    if not match:
-        raise ValueError(f"Unsupported timeframe format: {value}")
-
-    unit_token = match.group("unit")
-    if unit_token == "M":
-        unit = "mo"
-    else:
-        unit_alias = unit_token.lower()
-        unit_map = {
-            "s": "s",
-            "sec": "s",
-            "secs": "s",
-            "second": "s",
-            "seconds": "s",
-            "m": "m",
-            "min": "m",
-            "mins": "m",
-            "minute": "m",
-            "minutes": "m",
-            "h": "h",
-            "hr": "h",
-            "hrs": "h",
-            "hour": "h",
-            "hours": "h",
-            "d": "d",
-            "day": "d",
-            "days": "d",
-            "w": "w",
-            "week": "w",
-            "weeks": "w",
-            "mo": "mo",
-            "mon": "mo",
-            "month": "mo",
-            "months": "mo",
-            "y": "y",
-            "yr": "y",
-            "year": "y",
-            "years": "y",
-        }
-        unit = unit_map.get(unit_alias)
-        if unit is None:
-            raise ValueError(f"Unsupported timeframe unit: {unit_alias}")
-
-    numeric = match.group("value")
-    return f"bar_{numeric}{unit}"
 
 
 def load_market_data_settings(env: Mapping[str, str] | None = None) -> MarketDataServiceSettings:

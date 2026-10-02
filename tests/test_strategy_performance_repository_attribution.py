@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from src.strategy.performance_repository import StrategyPerformanceRepository
+from src.orders.strategy_performance import OrdersStrategyPerformanceRepository as StrategyPerformanceRepository
 
 
 class _FakeOrders:

@@ -21,15 +21,15 @@ from .market_data import (
 LOGGER = logging.getLogger(__name__)
 
 if TYPE_CHECKING:  # pragma: no cover - used for type hints only
-    from src.market_data.storage import HistoricalDataProvider as HistoricalDataProviderType
+    from ati_shared_sdk.common.market_data.storage import HistoricalDataProvider as HistoricalDataProviderType
 else:  # pragma: no cover - avoid importing heavy dependency eagerly
     HistoricalDataProviderType = Any
 
 try:  # pragma: no cover - optional dependency at runtime
-    from market_data.storage import HistoricalDataProvider as _RuntimeHistoricalDataProvider
+    from ati_shared_sdk.common.market_data.storage import HistoricalDataProvider as _RuntimeHistoricalDataProvider
 except Exception:  # pragma: no cover - fallback or missing dependency
     try:
-        from src.market_data.storage import HistoricalDataProvider as _RuntimeHistoricalDataProvider  # type: ignore
+        from ati_shared_sdk.common.market_data.storage import HistoricalDataProvider as _RuntimeHistoricalDataProvider  # type: ignore
     except Exception:  # pragma: no cover - pyarrow missing or incompatible
         _RuntimeHistoricalDataProvider = None  # type: ignore[assignment]
 

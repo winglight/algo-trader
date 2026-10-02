@@ -41,3 +41,20 @@ bash algo-trader/scripts/deploy/weekly_public_release.sh --install-cron
 状态文件还写着 running，`--status` 会显示 `status=interrupted`。检查日志后
 可重跑默认命令；它重新同步源码并执行完整发布，复用现有 Docker 构建缓存，
 不是从任意阶段续跑。版本文件仍只在所有运行镜像和健康检查通过后更新。
+
+构建前先执行 `scripts/deploy/check_service_imports.py` 检查服务导入边界。
+服务间调用使用 HTTP/消息接口；共享枚举、协议、算法及工具统一放在同级
+`ati-shared-sdk/src/ati_shared_sdk/common/`。旧导入路径仅作兼容，不得作为
+其他服务的新依赖，也不得通过复制其他服务目录补齐镜像依赖。
+
+构建后进入独立的 `image_validation` 阶段，验证全部十个公开 Python 应用
+镜像的入口导入，通过后才执行安装更新。源码布局回归检查可运行：
+
+```bash
+python -m pytest tests/test_service_import_boundaries.py
+```
+
+2026-10-02 的修复同时修改了 Algo Trader 与 Shared SDK；发布前需同步两者。
+策略绩效的数据库查询由 Orders 执行，Strategy 通过
+`POST /orders/strategy-performance/query` 查询，因此这两个运行服务应使用
+同一发布版本。

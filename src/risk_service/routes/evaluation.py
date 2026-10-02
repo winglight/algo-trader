@@ -7,9 +7,9 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException, Request, status
 
 from ati_shared_sdk.common.orders import OrderSide
-from src.risk.engine import RiskDecision
-from src.risk.pre_entry import evaluate_pre_entry_trend_risk
-from src.risk.models import RiskAction, RiskActionType, RiskEvent, RiskEventLevel
+from ati_shared_sdk.common.risk.engine import RiskDecision
+from ati_shared_sdk.common.risk.pre_entry import evaluate_pre_entry_trend_risk
+from ati_shared_sdk.common.risk.models import RiskAction, RiskActionType, RiskEvent, RiskEventLevel
 from src.risk_service.global_state import GlobalRiskCache
 from src.risk_service.schemas import (
     OrderEvaluationPayload,

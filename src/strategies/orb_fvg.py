@@ -16,7 +16,7 @@ except Exception:  # pragma: no cover - fallback for systems without zoneinfo
 from .candle import CandleSubscriptionStrategy
 from .liquidity_tool import LiquidityFilterConfig, LiquidityFilterMetrics, LiquidityStrategyTool
 from .templates import StrategyTemplate
-from src.strategy.exit import ExitMode
+from ati_shared_sdk.common.strategy.exit import ExitMode
 from ati_shared_sdk.data_layer import DataSubscriptionRequest
 from ati_shared_sdk.common.market_data.aggregation import MinuteBarAggregator, floor_timestamp as _floor_timestamp
 
