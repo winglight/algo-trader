@@ -87,7 +87,7 @@ from ati_shared_sdk.common.market_data.aggregation import (
     normalize_interval_token,
     resolve_interval_spec,
 )
-from src.orders.models import OrderSide
+from ati_shared_sdk.common.orders import OrderSide
 from ati_shared_sdk.common.market_data.api import MarketDataServiceClient
 from src.strategy.exit import ExitMode
 from src.strategies.mean_reversion_strategy import MeanReversionStrategy
@@ -96,7 +96,7 @@ from src.strategies.orb_dynamic import DynamicORBStrategy
 from src.strategies.brr_strategy import BRRStrategy
 from src.strategies.five_minute_momentum import FiveMinuteMomentumStrategy
 from src.strategies.buy_the_dip import BuyTheDipStrategy
-from src.market_data.storage import HistoricalDataProvider, DataUnavailableError
+from ati_shared_sdk.common.market_data.storage import HistoricalDataProvider, DataUnavailableError
 from src.strategy.repository import StrategyRepository
 
 _DEFAULT_TIMEOUT = 20.0

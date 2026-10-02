@@ -25,7 +25,7 @@ from scripts.env._env_shared import (
     render_env_template,
     set_value_from_template,
 )
-from src.risk.config import load_risk_settings
+from ati_shared_sdk.common.risk.config import load_risk_settings
 from src.risk_service.config import (
     load_risk_example_defaults,
     load_risk_service_settings,
