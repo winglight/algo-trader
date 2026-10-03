@@ -15,23 +15,17 @@ LOG_DIR="${DEPLOY_LOG_DIR:-$HOME/deploy-logs}"
 LOCK_FILE="${DEPLOY_LOCK_FILE:-$HOME/.deploy_update.lock}"
 SDK_IMAGE_REVISION_FILE="${SDK_IMAGE_REVISION_FILE:-$HOME/.local/state/ati-cloud-deploy/shared-sdk-image-revision}"
 STRATEGY_STUDIO_IMAGE_FINGERPRINT_FILE="${STRATEGY_STUDIO_IMAGE_FINGERPRINT_FILE:-$HOME/.local/state/ati-cloud-deploy/strategy-studio-image-fingerprint}"
+PRODUCT_SITES_REVISION_FILE="${PRODUCT_SITES_REVISION_FILE:-$HOME/.local/state/ati-cloud-deploy/product-sites-revisions}"
+PRODUCT_SITE_NAMES=(broyustudio edge-under-test setup-atlas)
+PRODUCT_FRONTEND_SERVICES=(cloud-broyustudio-site cloud-edge-site cloud-setup-site)
+PRODUCT_SITES_ONLY=0
+PRODUCT_SITES_CHANGED=0
+PRODUCT_SERVICES_CHANGED=0
+PRODUCT_SITES_REVISIONS=""
 DRY_RUN=0
 FORCE_DEPLOY=0
 SKIP_GIT=0
 KNOWN_PUBLIC_RELEASE_DRIFT=0
-
-# Scoped product release: obtain approved Cloud code through Git, then let
-# Cloud own its product services. Do not restart the trading/ATI core stacks.
-if [[ "${1:-}" == "--product-sites" ]]; then
-  [[ $# -eq 1 ]] || { echo '--product-sites accepts no additional arguments' >&2; exit 1; }
-  exec 9>"$LOCK_FILE"
-  flock -n 9 || { echo 'Another Cloud deployment is active' >&2; exit 1; }
-  [[ "$(git -C "$CLOUD_DIR" branch --show-current)" == main ]] || { echo 'Cloud must be on main' >&2; exit 1; }
-  [[ -z "$(git -C "$CLOUD_DIR" status --porcelain --untracked-files=normal)" ]] || { echo 'Cloud checkout must be clean' >&2; exit 1; }
-  git -C "$CLOUD_DIR" fetch origin main
-  git -C "$CLOUD_DIR" merge --ff-only origin/main
-  exec "$CLOUD_DIR/scripts/product_sites/deploy_vps.sh"
-fi
 
 export COMPOSE_IGNORE_ORPHANS=true
 
@@ -41,11 +35,13 @@ die() { log "ERROR: $*"; exit 1; }
 usage() {
   cat <<'USAGE'
 Usage: deploy_update_cloud.sh [--dry-run] [--force-deploy] [--skip-git]
-       deploy_update_cloud.sh --product-sites
+       deploy_update_cloud.sh --product-sites [--dry-run] [--skip-git] [--force-deploy]
 
 Fast-forwards the root, cloud, shared SDK and IB repositories on main and the
 official website on V2, verifies their workspace layout, then redeploys the cloud
 platform, official website and edge proxy when a deployment dependency changed.
+Also updates BroYu Studio, Edge Under Test and SetupAtlas from their main branches.
+Frontend-only changes rebuild only the three product website containers.
 It never restarts the public/local trading
 installation; use the public installer's --update mode for that stack.
 
@@ -53,7 +49,7 @@ Options:
   --dry-run       Show planned git and Docker actions.
   --force-deploy  Redeploy cloud services even if no repository changed.
   --skip-git      Skip repository updates and only evaluate deployment.
-  --product-sites Deploy approved BroYu/Edge/Setup release without core restarts.
+  --product-sites Update only BroYu/Edge/Setup and their Cloud adapters; no core restarts.
 USAGE
 }
 
@@ -62,6 +58,7 @@ while (($# > 0)); do
     --dry-run) DRY_RUN=1 ;;
     --force-deploy) FORCE_DEPLOY=1 ;;
     --skip-git) SKIP_GIT=1 ;;
+    --product-sites) PRODUCT_SITES_ONLY=1 ;;
     --help|-h) usage; exit 0 ;;
     *) die "Unknown argument: $1" ;;
   esac
@@ -210,6 +207,134 @@ update_repo() {
   after="$(repo_head "$path")"
   log "$name head: ${before:0:12} -> ${after:0:12}"
   printf '%s\n' "$after"
+}
+
+# Product source locks describe the initial release. Routine updates follow the
+# frontend repositories' main branches without editing Cloud's tracked lock.
+update_product_sites() {
+  [[ -f "$CLOUD_DIR/docker/docker-compose.product-sites.yml" ]] \
+    || die "Cloud main does not contain the product website deployment configuration"
+  exec 8>"${PRODUCT_DEPLOY_LOCK:-/tmp/ati-product-sites.lock}"
+  flock -n 8 || die "Another product-site deployment is active"
+
+  local name path branch before revision local_main recorded_cloud
+  local cloud_revision="${1:-$(repo_head "$CLOUD_DIR")}"
+  PRODUCT_SITES_REVISIONS="cloud $cloud_revision"
+  for name in "${PRODUCT_SITE_NAMES[@]}"; do
+    path="$WORKSPACE_DIR/$name"
+    if [[ ! -e "$path" ]]; then
+      [[ "$SKIP_GIT" -eq 0 ]] || die "$name is missing; cannot use --skip-git"
+      if [[ "$DRY_RUN" -eq 1 ]]; then
+        revision="$(remote_branch_head "git@github.com:winglight/$name.git" main)"
+        [[ -n "$revision" ]] || die "Unable to resolve main for $name"
+        log "$name would be cloned on main at ${revision:0:12}"
+        PRODUCT_SITES_REVISIONS+=$'\n'"$name $revision"
+        continue
+      fi
+      run git clone --branch main --single-branch "git@github.com:winglight/$name.git" "$path"
+    fi
+    [[ -d "$path/.git" || -f "$path/.git" ]] || die "$name is not a Git checkout: $path"
+    [[ -z "$(git -C "$path" status --porcelain --untracked-files=all)" ]] \
+      || die "Refusing to overwrite dirty $name checkout"
+    branch="$(git -C "$path" branch --show-current)"
+    [[ -z "$branch" || "$branch" == main ]] || die "$name must be on main or its detached release revision"
+    before="$(repo_head "$path")"
+    revision="$before"
+    if [[ "$SKIP_GIT" -eq 0 ]]; then
+      if [[ "$DRY_RUN" -eq 1 ]]; then
+        revision="$(git -C "$path" ls-remote origin refs/heads/main | awk 'NR == 1 {print $1}')"
+        [[ -n "$revision" ]] || die "Unable to resolve origin/main for $name"
+        log "$name would fast-forward ${before:0:12} -> ${revision:0:12} on main"
+      else
+        run git -C "$path" fetch --no-recurse-submodules --prune origin main
+        revision="$(git -C "$path" rev-parse origin/main)"
+        git -C "$path" merge-base --is-ancestor "$before" "$revision" \
+          || die "$name contains commits outside origin/main; refusing to replace them"
+        if [[ -z "$branch" ]]; then
+          if local_main="$(git -C "$path" rev-parse --verify refs/heads/main 2>/dev/null)"; then
+            git -C "$path" merge-base --is-ancestor "$local_main" "$revision" \
+              || die "$name local main contains unpublished commits"
+            run git -C "$path" checkout main
+          else
+            run git -C "$path" checkout -b main --track origin/main
+          fi
+        fi
+        run git -C "$path" merge --ff-only origin/main
+      fi
+    fi
+    log "$name release: ${before:0:12} -> ${revision:0:12}"
+    PRODUCT_SITES_REVISIONS+=$'\n'"$name $revision"
+  done
+  # Record successful releases, rather than checkout changes: a failed build or
+  # health check must be retried even though Git already advanced on that run.
+  if [[ ! -f "$PRODUCT_SITES_REVISION_FILE" ]] \
+    || [[ "$(cat "$PRODUCT_SITES_REVISION_FILE")" != "$PRODUCT_SITES_REVISIONS" ]]; then
+    PRODUCT_SITES_CHANGED=1
+  fi
+  recorded_cloud="$(sed -n 's/^cloud //p' "$PRODUCT_SITES_REVISION_FILE" 2>/dev/null || true)"
+  [[ "$recorded_cloud" == "$cloud_revision" ]] || PRODUCT_SERVICES_CHANGED=1
+}
+
+deploy_product_sites() {
+  local -a compose=(docker compose -p ati-product-sites -f "$CLOUD_DIR/docker/docker-compose.product-sites.yml")
+  local -a caddy=(docker compose -p docker -f "$CLOUD_DIR/docker/docker-compose.caddy.yml")
+  local service port attempt healthy
+  # Cloud owns all business code, Dockerfiles and routing; this entrypoint only
+  # orchestrates those definitions against the updated sibling repositories.
+  if [[ "$PRODUCT_SERVICES_CHANGED" -eq 1 || ! -f "$CLOUD_DIR/config/product_sites_gateway.env" ]]; then
+    run install -m 0600 "$CLOUD_DIR/config/cloud_gateway_service.env" "$CLOUD_DIR/config/product_sites_gateway.env"
+  fi
+  run "${compose[@]}" config --quiet
+  run "${compose[@]}" build "${PRODUCT_FRONTEND_SERVICES[@]}"
+  if [[ "$PRODUCT_SERVICES_CHANGED" -eq 1 || "$FORCE_DEPLOY" -eq 1 ]]; then
+    # Backend sources are bind-mounted: recreate adapters when Cloud changes.
+    run "${compose[@]}" up -d --force-recreate \
+      cloud-edge-under-test cloud-setup-atlas cloud-product-gateway "${PRODUCT_FRONTEND_SERVICES[@]}"
+  else
+    run "${compose[@]}" up -d --no-deps "${PRODUCT_FRONTEND_SERVICES[@]}"
+  fi
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    log "Would verify three website responses and product adapter health before recording this release"
+  else
+    for service in cloud-edge-under-test cloud-setup-atlas cloud-product-gateway; do
+      case "$service" in
+        cloud-edge-under-test) port=8118 ;;
+        cloud-setup-atlas) port=8119 ;;
+        *) port=8120 ;;
+      esac
+      healthy=0
+      for attempt in {1..30}; do
+        if docker exec "$service" python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:$port/healthz', timeout=3).read()" >/dev/null 2>&1; then
+          healthy=1; break
+        fi
+        sleep 2
+      done
+      [[ "$healthy" -eq 1 ]] || { docker logs --tail 40 "$service"; die "$service failed its health check"; }
+    done
+    for service in "${PRODUCT_FRONTEND_SERVICES[@]}"; do
+      run docker exec "$service" nginx -t
+      run docker exec "$service" wget -q -O /dev/null http://127.0.0.1/
+    done
+  fi
+  if [[ "$PRODUCT_SERVICES_CHANGED" -eq 1 || "$FORCE_DEPLOY" -eq 1 ]]; then
+    run "${caddy[@]}" run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+    run "${caddy[@]}" up -d --force-recreate caddy
+  fi
+  if [[ "$DRY_RUN" -eq 0 ]]; then
+    mkdir -p "$(dirname "$PRODUCT_SITES_REVISION_FILE")"
+    printf '%s\n' "$PRODUCT_SITES_REVISIONS" >"$PRODUCT_SITES_REVISION_FILE.tmp"
+    mv "$PRODUCT_SITES_REVISION_FILE.tmp" "$PRODUCT_SITES_REVISION_FILE"
+  fi
+  log "BroYu Studio, Edge Under Test and SetupAtlas deployment finished"
+}
+
+update_product_sites_only() {
+  local cloud_revision
+  cloud_revision="$(update_repo cloud "$CLOUD_DIR" main | tail -n 1)"
+  update_product_sites "$cloud_revision"
+  # Explicit scoped runs rebuild even when the last deployed revisions match.
+  deploy_product_sites
+  log "Product-only update finished. log=$LOG_FILE"
 }
 
 repair_known_public_release_drift() {
@@ -574,11 +699,8 @@ deploy_cloud() {
     cloud-frontend-studio \
     cloud-official-site \
     cloud-service-watchdog
-  if [[ -x "$CLOUD_DIR/scripts/product_sites/deploy_vps.sh" ]]; then
-    run "$CLOUD_DIR/scripts/product_sites/deploy_vps.sh"
-  else
-    run docker compose -f "$CLOUD_DIR/docker/docker-compose.caddy.yml" up -d --force-recreate
-  fi
+  # Product deployment below also applies Caddy on every full Cloud update.
+  PRODUCT_SERVICES_CHANGED=1
   verify_strategy_studio_service
   verify_waffo_payment_adapter
   verify_production_frontend "Cloud Platform frontend" "http://127.0.0.1:5273/"
@@ -598,6 +720,10 @@ prune_docker_system() {
 }
 
 main() {
+  if [[ "$PRODUCT_SITES_ONLY" -eq 1 ]]; then
+    update_product_sites_only
+    return
+  fi
   local root_before cloud_before sdk_before ib_before website_before
   local root_after cloud_after sdk_after ib_after website_after
   local sdk_image_revision="" strategy_studio_image_fingerprint=""
@@ -620,6 +746,7 @@ main() {
   update_root_submodules
   sdk_after="$(update_repo shared-sdk "$SDK_DIR" main | tail -n 1)"
   cloud_after="$(update_repo cloud "$CLOUD_DIR" main | tail -n 1)"
+  update_product_sites "$cloud_after"
   repair_known_public_release_drift
   ib_after="$(update_repo public-ib "$IB_DIR" main | tail -n 1)"
   if [[ "$website_present" -eq 1 ]]; then
@@ -663,9 +790,16 @@ main() {
   if [[ "$FORCE_DEPLOY" -eq 1 || "$changed" -eq 1 ]]; then
     deploy_cloud "$strategy_studio_image_changed" "$sdk_changed" "$sdk_after" \
       "$strategy_studio_image_fingerprint_after"
-    prune_docker_system
   else
     log "No cloud repository change; cloud containers were not redeployed."
+  fi
+  if [[ "$PRODUCT_SITES_CHANGED" -eq 1 || "$PRODUCT_SERVICES_CHANGED" -eq 1 || "$FORCE_DEPLOY" -eq 1 ]]; then
+    deploy_product_sites
+  else
+    log "No product website change; the three product sites were not redeployed."
+  fi
+  if [[ "$FORCE_DEPLOY" -eq 1 || "$changed" -eq 1 ]]; then
+    prune_docker_system
   fi
   run docker ps --format "table {{.Names}}\t{{.Status}}"
   log "Cloud deployment finished. log=$LOG_FILE"

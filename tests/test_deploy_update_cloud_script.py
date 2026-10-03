@@ -34,7 +34,7 @@ def test_cloud_deploy_script_recreates_and_verifies_waffo_payment_adapter() -> N
     deploy_block = source[source.index("deploy_cloud()") : source.index("main()")]
     recreate_block = deploy_block[
         deploy_block.index('run docker compose -f "$compose_file" up')
-        : deploy_block.index('run docker compose -f "$CLOUD_DIR/docker/docker-compose.caddy.yml"')
+        : deploy_block.index("verify_strategy_studio_service")
     ]
 
     assert "cloud-waffo-payment" in recreate_block
