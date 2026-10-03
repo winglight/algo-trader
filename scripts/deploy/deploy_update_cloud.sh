@@ -20,6 +20,17 @@ FORCE_DEPLOY=0
 SKIP_GIT=0
 KNOWN_PUBLIC_RELEASE_DRIFT=0
 
+# Scoped product release: obtain approved Cloud code through Git, then let
+# Cloud own its product services. Do not restart the trading/ATI core stacks.
+if [[ "${1:-}" == "--product-sites" ]]; then
+  [[ $# -eq 1 ]] || { echo '--product-sites accepts no additional arguments' >&2; exit 1; }
+  [[ "$(git -C "$CLOUD_DIR" branch --show-current)" == main ]] || { echo 'Cloud must be on main' >&2; exit 1; }
+  [[ -z "$(git -C "$CLOUD_DIR" status --porcelain --untracked-files=normal)" ]] || { echo 'Cloud checkout must be clean' >&2; exit 1; }
+  git -C "$CLOUD_DIR" fetch origin main
+  git -C "$CLOUD_DIR" merge --ff-only origin/main
+  exec "$CLOUD_DIR/scripts/product_sites/deploy_vps.sh"
+fi
+
 export COMPOSE_IGNORE_ORPHANS=true
 
 log() { printf '[%s] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2; }
@@ -28,6 +39,7 @@ die() { log "ERROR: $*"; exit 1; }
 usage() {
   cat <<'USAGE'
 Usage: deploy_update_cloud.sh [--dry-run] [--force-deploy] [--skip-git]
+       deploy_update_cloud.sh --product-sites
 
 Fast-forwards the root, cloud, shared SDK and IB repositories on main and the
 official website on V2, verifies their workspace layout, then redeploys the cloud
@@ -39,6 +51,7 @@ Options:
   --dry-run       Show planned git and Docker actions.
   --force-deploy  Redeploy cloud services even if no repository changed.
   --skip-git      Skip repository updates and only evaluate deployment.
+  --product-sites Deploy approved BroYu/Edge/Setup release without core restarts.
 USAGE
 }
 
@@ -559,7 +572,11 @@ deploy_cloud() {
     cloud-frontend-studio \
     cloud-official-site \
     cloud-service-watchdog
-  run docker compose -f "$CLOUD_DIR/docker/docker-compose.caddy.yml" up -d --force-recreate
+  if [[ -x "$CLOUD_DIR/scripts/product_sites/deploy_vps.sh" ]]; then
+    run "$CLOUD_DIR/scripts/product_sites/deploy_vps.sh"
+  else
+    run docker compose -f "$CLOUD_DIR/docker/docker-compose.caddy.yml" up -d --force-recreate
+  fi
   verify_strategy_studio_service
   verify_waffo_payment_adapter
   verify_production_frontend "Cloud Platform frontend" "http://127.0.0.1:5273/"
