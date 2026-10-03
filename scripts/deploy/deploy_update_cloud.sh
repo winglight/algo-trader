@@ -24,6 +24,8 @@ KNOWN_PUBLIC_RELEASE_DRIFT=0
 # Cloud own its product services. Do not restart the trading/ATI core stacks.
 if [[ "${1:-}" == "--product-sites" ]]; then
   [[ $# -eq 1 ]] || { echo '--product-sites accepts no additional arguments' >&2; exit 1; }
+  exec 9>"$LOCK_FILE"
+  flock -n 9 || { echo 'Another Cloud deployment is active' >&2; exit 1; }
   [[ "$(git -C "$CLOUD_DIR" branch --show-current)" == main ]] || { echo 'Cloud must be on main' >&2; exit 1; }
   [[ -z "$(git -C "$CLOUD_DIR" status --porcelain --untracked-files=normal)" ]] || { echo 'Cloud checkout must be clean' >&2; exit 1; }
   git -C "$CLOUD_DIR" fetch origin main
