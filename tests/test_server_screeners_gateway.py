@@ -26,6 +26,19 @@ from src.server.websocket import WebSocketHub, _resolve_event_targets
 from tests.license_redis import make_license_manager
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_member_screeners_deployment_flag_overrides_legacy_preview_flag(enabled: bool) -> None:
+    from src.server.config import load_app_settings
+    from src.screeners.settings import load_screeners_settings
+
+    env = {
+        "SCREENERS_ENABLED": str(enabled).lower(),
+        "SCREENERS_ADMIN_PREVIEW_ENABLED": str(not enabled).lower(),
+    }
+    assert load_app_settings(env).screeners_admin_preview_enabled is enabled
+    assert load_screeners_settings(env).admin_preview_enabled is enabled
+
+
 class FakeScreenersClient:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, dict[str, str]]] = []
@@ -103,13 +116,15 @@ def _app(*, enabled: bool, admin: bool, service: bool, entitlement: bool):
     ("enabled", "admin", "service", "entitlement", "expected"),
     [
         (False, True, True, True, 404),
-        (True, False, True, True, 403),
+        (True, False, True, True, 200),
         (True, True, False, True, 403),
+        (True, False, False, True, 403),
+        (True, False, True, False, 403),
         (True, True, True, False, 403),
         (True, True, True, True, 200),
     ],
 )
-def test_screeners_gateway_enforces_all_preview_gates(
+def test_screeners_gateway_enforces_membership_grants(
     enabled: bool,
     admin: bool,
     service: bool,
@@ -127,7 +142,7 @@ def test_screeners_gateway_enforces_all_preview_gates(
     assert response.status_code == expected
     if expected == 200:
         assert fake.calls[0][1] == "/screeners/definitions"
-        assert fake.calls[0][2]["X-Actor-ID"] == "cloud-admin"
+        assert fake.calls[0][2]["X-Actor-ID"] == ("cloud-admin" if admin else "cloud-member")
     else:
         assert fake.calls == []
 
@@ -225,8 +240,8 @@ def test_inactive_runtime_cannot_reuse_cached_admin_role(license_state: str) -> 
     assert response.status_code == 403
 
 
-@pytest.mark.parametrize("admin", [False, True])
-def test_screeners_websocket_subscription_uses_same_admin_gate(admin: bool) -> None:
+@pytest.mark.parametrize("admin,entitlement", [(False, True), (True, True), (False, False), (True, False)])
+def test_screeners_websocket_subscription_uses_same_membership_gate(admin: bool, entitlement: bool) -> None:
     settings = AppSettings(
         jwt_secret="screeners-ws-test",
         screeners_admin_preview_enabled=True,
@@ -236,7 +251,7 @@ def test_screeners_websocket_subscription_uses_same_admin_gate(admin: bool) -> N
     app.state.license_manager = _manager(
         admin=admin,
         service=True,
-        entitlement=True,
+        entitlement=entitlement,
     )
     app.state.websocket_hub = WebSocketHub(
         allowed_topics={
@@ -266,9 +281,9 @@ def test_screeners_websocket_subscription_uses_same_admin_gate(admin: bool) -> N
                 }
             )
             response = websocket.receive_json()
-            if not admin:
+            if not entitlement:
                 assert response["type"] == "error"
-                assert response["code"] == "screeners_admin_preview_forbidden"
+                assert response["code"] == "screeners_access_forbidden"
             else:
                 assert response == {
                     "type": "ack",

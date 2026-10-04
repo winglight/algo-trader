@@ -30,7 +30,7 @@ from ati_shared_sdk.common.notification_localization import (
     attach_localized_content,
     build_ib_gateway_restart_content,
 )
-from src.server.license import screeners_admin_preview_allowed
+from src.server.license import screeners_access_allowed
 
 router = APIRouter(prefix="/system", tags=["system"])
 LOGGER = logging.getLogger(__name__)
@@ -461,7 +461,7 @@ async def build_system_info_payload(app, request_id: str | None = None) -> dict[
         if image_tag:
             display_version = image_tag
     app_env = os.environ.get("APP_ENV", "").strip()
-    screeners_enabled = screeners_admin_preview_allowed(app)
+    screeners_enabled = screeners_access_allowed(app)
     return {
         "name": settings.app_name,
         "version": settings.version,

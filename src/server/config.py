@@ -781,7 +781,7 @@ def load_app_settings(
         defaults.strategy_spec_long_request_timeout,
     )
     screeners_admin_preview_enabled = _coerce_bool(
-        env.get("SCREENERS_ADMIN_PREVIEW_ENABLED"),
+        env.get("SCREENERS_ENABLED", env.get("SCREENERS_ADMIN_PREVIEW_ENABLED")),
         defaults.screeners_admin_preview_enabled,
     )
     screeners_request_timeout = _coerce_float(
