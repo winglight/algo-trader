@@ -7,7 +7,6 @@ services:
     volumes:
       - ../data:/app/data
       - ../logs:/app/logs
-      - ../src/strategies:/app/src/strategies
       - ../config:/app/config
       - ../.env:/app/.env:ro
     env_file:
@@ -27,7 +26,6 @@ services:
     volumes:
       - ../data:/app/data
       - ../logs:/app/logs
-      - ../src/strategies:/app/src/strategies
       - ../config:/app/config
       - ../.env:/app/.env:ro
     env_file:
@@ -47,7 +45,6 @@ services:
     volumes:
       - ../data:/app/data
       - ../logs:/app/logs
-      - ../src/strategies:/app/src/strategies
       - ../config:/app/config
       - ../.env:/app/.env:ro
     env_file:
@@ -67,7 +64,6 @@ services:
     volumes:
       - ../data:/app/data
       - ../logs:/app/logs
-      - ../src/strategies:/app/src/strategies
       - ../config:/app/config
       - ../.env:/app/.env:ro
     env_file:
@@ -87,7 +83,6 @@ services:
     volumes:
       - ../data:/app/data
       - ../logs:/app/logs
-      - ../src/strategies:/app/src/strategies
       - ../config:/app/config
       - ../.env:/app/.env:ro
     env_file:

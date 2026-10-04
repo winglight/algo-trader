@@ -1,6 +1,6 @@
 # ATI Local Runtime
 
-ATI Local Runtime 是 algo-trader 的本地交易、研究验证和运行时主仓库。它通过统一的 Broker Runner 接入模拟、Paper/Demo 和受控只读 broker profile，并由 Account、Orders、Market Data、Risk、Strategy、Simulation、Audit 等服务共同提供本地执行能力。
+ATI Local Runtime 是 algo-trader 的本地交易与 SPEC 策略运行时主仓库。它通过统一的 Broker Runner 接入模拟、Paper/Demo 和受控只读 broker profile，并由 Account、Orders、Market Data、Risk、Strategy Spec、Audit 等服务共同提供本地执行能力。
 
 面向普通用户的一键安装和升级入口位于 [`winglight/algo-trader-ib`](https://github.com/winglight/algo-trader-ib)。本仓库是完整源码和开发仓库，不是 public 安装脚本的替代品。
 
@@ -19,12 +19,18 @@ Audit 不直接写入 Local Runtime，不自动连接 broker，也不自动开�
 
 - 统一 Broker Runner：Account、Orders 和 Market Data 通过一个 adapter contract 访问当前活动 profile；配置错误、能力不匹配或连接失败时 fail closed，不自动回退到 Sim 或其他 broker。
 - Adapter 管理：支持已安装 profile 的校验、受控切换、唯一活动身份、能力投影、订单/账户归属和风险作用域隔离。
-- 策略运行：Strategy、Strategy Spec、Risk、Orders 和 Market Data 共同执行版本化策略，记录明确的 adapter、account、spec 和运行状态。
-- 研究验证：提供本地 Backtest、Simulation、Audit、风险/退出模板、费用模型、报告和运行日志。
+- 策略运行：Strategy Spec、Risk、Orders 和 Market Data 共同执行版本化策略，记录明确的 adapter、account、spec 和运行状态。
+- 运行诊断：提供 SPEC 绩效与评估报告、Audit、风险/退出规则和运行日志。策略研究、回测及独立模拟在 Cloud/SDK/Worker 中维护。
 - 本地控制台：React + TypeScript 前端展示策略、运行状态、账户、订单、风险、报告、通知、日志和 Broker Adapter Selector。
 - 运维边界：服务注册、Redis/MariaDB、结构化日志、watchdog、健康/就绪检查以及显式环境文件生成。
 
 详细行为契约以 [`docs/specification.md`](docs/specification.md) 为准。
+
+## 本地服务边界
+
+旧 `strategy`、AI Model Ops、News、Optimizer 和独立 Simulation 已移除。`strategy_spec_service` 是本地唯一策略服务；其 AI Provider、ML 推理侧车和绩效报告保留。Broker Runner 内置 `sim` adapter 用于本地行情与成交，继续保留。Cloud Strategy Studio、共享 SDK 和 Worker 调度器独立维护。
+
+新安装 SQL 不再创建旧模块表；清理不执行现有数据库的 DROP 操作。
 
 ## Broker profiles
 
@@ -72,8 +78,8 @@ bash algo-trader/scripts/deploy/weekly_public_release.sh --follow
 
 ### 环境
 
-- Python 3.11 推荐；依赖定义位于 `requirements.txt` 和 `requirements/`。
-- Node.js/npm 用于 `frontend/` 与其他前端工作区。
+- Python 3.11 推荐；依赖定义位于 `requirements.txt`。
+- Node.js/npm 用于 `frontend/`。
 - Redis、MariaDB 及 broker/provider 连接只在对应集成环境需要；单元/契约测试不得依赖真实交易凭据。
 
 创建 Python 环境并生成本地配置：
@@ -132,3 +138,14 @@ tests/                  单元、契约和集成测试
 ## 风险声明
 
 本项目用于软件开发、研究、教育以及模拟/Paper/Demo 交易，不构成投资建议、经纪服务或收益保证。自动化交易可能因策略、软件、配置、行情、延迟、连接、第三方服务或操作错误造成重大损失。用户必须独立验证策略、adapter、账户、订单、权限和风险控制，并遵守 broker、数据供应商、交易所及适用法律的要求。
+
+## 清理验证（2026-10-04）
+
+本地旧 Strategy、AI/News、Optimizer、独立 Simulation 与相关安装资源已删除。SPEC、其 Provider/ML 侧车、Broker Runner 的 `sim` adapter，以及独立 Cloud/SDK/Worker 功能保留。已有数据库、行情缓存、活动服务配置与用户偏好不执行破坏性迁移。
+
+- 清理相关后端测试：163 passed；SQL/public 镜像及代理合同补充检查：10 passed。
+- 前端 `npm run check`：lint、类型检查、生产构建与 84 个测试文件通过；筛选器事件补快照回归测试另行通过。
+- 服务导入边界、Python 未定义引用、Shell 语法、三个 Compose 和初始化 SQL 外键引用检查通过。
+- 一次后端全量检查记录为 2319 passed、64 failed、5 skipped。随后已修复旧 watchdog 停止数量和退役 public 镜像的测试断言；相关检查通过。保留模块中 15 项失败已在清理前 HEAD 源码复现；其他失败包括 Redis/MariaDB 不可达、沙箱禁止本地端口及既有安装/测试合同漂移。全量测试未宣称全部通过。
+
+所有改动保留在本地工作区，未提交、发布或执行在线 DROP TABLE。

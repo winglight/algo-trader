@@ -48,33 +48,14 @@ def test_account_watchlist_does_not_package_strategy_source() -> None:
         assert "src.strategy" not in source_path.read_text(encoding="utf-8")
 
 
-def test_legacy_watchlist_gateway_paths_use_account_handlers() -> None:
-    from src.server.routes.account import router
-
-    endpoints = {route.path: route.endpoint for route in router.routes}
-    for suffix in (
-        "",
-        "/groups",
-        "/groups/reorder",
-        "/groups/{group_id:int}/items",
-        "/groups/{group_id:int}",
-        "/items/{item_id:int}",
-        "/items/move",
-    ):
-        assert endpoints[f"/strategies/watchlist{suffix}"] is endpoints[f"/account/watchlist{suffix}"]
-
-
 def test_images_with_current_shared_sdk_also_use_current_broker_sdk() -> None:
     dockerfile_names = (
         "Dockerfile",
         "Dockerfile.account",
-        "Dockerfile.ai-model-ops",
         "Dockerfile.audit-service",
         "Dockerfile.market_data",
-        "Dockerfile.news-service",
         "Dockerfile.orders",
         "Dockerfile.risk",
-        "Dockerfile.strategy",
         "Dockerfile.strategy-spec-service",
     )
 
@@ -105,33 +86,12 @@ def test_backend_image_includes_indicator_library_imported_by_application() -> N
     assert "COPY src/indicator_library ./src/indicator_library" in dockerfile
 
 
-def test_images_importing_strategy_spec_llm_gateway_package_the_module() -> None:
-    importers = {
-        "Dockerfile.strategy": PROJECT_ROOT / "src/strategy_service/application.py",
-        "Dockerfile.news-service": PROJECT_ROOT / "src/news_service/dependencies.py",
-    }
-
-    for dockerfile_name, importer_path in importers.items():
-        assert (
-            "from src.strategy_spec_llm_gateway import StrategySpecLlmGateway"
-            in importer_path.read_text(encoding="utf-8")
-        ), importer_path
-        dockerfile = (PROJECT_ROOT / "docker" / dockerfile_name).read_text(
-            encoding="utf-8"
-        )
-        assert (
-            "COPY src/strategy_spec_llm_gateway.py ./src/strategy_spec_llm_gateway.py"
-            in dockerfile
-        ), dockerfile_name
-
-
 def test_shared_sdk_pythonpath_is_available_to_build_time_env_generators() -> None:
     generators = {
         "Dockerfile.account": "generate_account_env.py",
         "Dockerfile.orders": "generate_orders_env.py",
         "Dockerfile.market_data": "generate_market_data_env.py",
         "Dockerfile.risk": "generate_risk_env.py",
-        "Dockerfile.strategy": "generate_strategy_env.py",
     }
 
     for dockerfile_name, generator_name in generators.items():

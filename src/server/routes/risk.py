@@ -131,18 +131,6 @@ def _is_disabled_legacy_global_rule(rule: RiskRulePayload) -> bool:
     return (rule.rule_type or "").strip().lower() != "exit_template"
 
 
-async def _maybe_fetch_guardrails(request: Request) -> dict[str, object] | None:
-    strategy_client = getattr(request.app.state, "strategy_client", None)
-    if strategy_client is None or not hasattr(strategy_client, "get_guardrails_config"):
-        return None
-    try:
-        payload = await strategy_client.get_guardrails_config()
-    except Exception:
-        LOGGER.warning("Failed to fetch guardrails config while building risk Spec summary", exc_info=True)
-        return None
-    return dict(payload) if isinstance(payload, dict) else None
-
-
 @router.get(
     "/rules",
     response_model=RiskRuleListResponse,
@@ -441,12 +429,7 @@ async def get_risk_spec_summary(
     except RiskServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
 
-    guardrails = await _maybe_fetch_guardrails(request)
-    if guardrails is None:
-        return summary
-    payload = summary.model_dump(mode="json", by_alias=True)
-    payload["guardrails"] = guardrails.get("config") if isinstance(guardrails.get("config"), dict) else guardrails
-    return RiskSpecSummaryResponse.model_validate(payload)
+    return summary
 
 
 @router.get("/spec-counts", summary="Get compact risk Spec rule counts")
@@ -456,16 +439,13 @@ async def get_risk_spec_counts(
 ) -> JSONResponse:
     client = _get_risk_client(request)
     try:
-        counts, guardrails = await asyncio.gather(
-            client.get_spec_counts(),
-            _maybe_fetch_guardrails(request),
-        )
+        counts = await client.get_spec_counts()
     except RiskServiceUnavailable as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     except RiskServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
     payload = dict(counts)
-    payload["guardrails_loaded"] = guardrails is not None
+    payload["guardrails_loaded"] = False
     return JSONResponse(content=payload)
 
 
@@ -578,13 +558,12 @@ async def get_exit_page_overview(
     if end is not None:
         order_params["end"] = end.isoformat()
     try:
-        overview, exit_orders, guardrails = await asyncio.gather(
+        overview, exit_orders = await asyncio.gather(
             risk_client.exit_page_overview(
                 start=start.isoformat() if start else None,
                 end=end.isoformat() if end else None,
             ),
             orders_client.list_orders(order_params),
-            _maybe_fetch_guardrails(request),
         )
     except RiskServiceUnavailable as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
@@ -600,7 +579,7 @@ async def get_exit_page_overview(
     metrics["triggered_orders"] = exit_orders.total
     payload["metrics"] = metrics
     spec = dict(payload.get("spec") or {})
-    spec["guardrails_loaded"] = guardrails is not None
+    spec["guardrails_loaded"] = False
     payload["spec"] = spec
     return JSONResponse(content=payload)
 
@@ -697,21 +676,6 @@ async def get_exit_orders(
             "has_next": result.has_next,
         }
     )
-
-
-@router.get("/exit/simulation-overview", summary="Get compact Exit Simulation console metrics")
-async def get_exit_simulation_overview(
-    request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> JSONResponse:
-    client = _get_risk_client(request)
-    try:
-        payload = await client.exit_simulation_overview()
-    except RiskServiceUnavailable as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
-    except RiskServiceResponseError as exc:
-        raise _handle_response_error(exc) from exc
-    return JSONResponse(content=dict(payload))
 
 
 @router.get(

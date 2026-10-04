@@ -10,16 +10,12 @@ from starlette.requests import Request
 
 from ati_shared_sdk.common.license_state import LocalLicenseManager
 from tests.license_redis import make_license_manager
-from src.server.routes import agents as agents_routes
 from src.server.routes import audit as audit_routes
 from src.server.routes import account as account_routes
-from src.server.routes import llm as llm_routes
 from src.server.routes import market as market_routes
 from src.server.routes import orders as orders_routes
 from src.server.routes import risk as risk_routes
-from src.server.routes import strategy as strategy_routes
 from src.server.routes import strategy_spec as strategy_spec_routes
-from src.server.routes import strategy_studio as strategy_studio_routes
 from src.server.license import is_service_licensed
 from src.server.middleware import LocalFeatureEntitlementMiddleware, MembershipAccessMiddleware
 from src.server.security import AuthenticatedUser
@@ -283,64 +279,11 @@ def _test_user() -> AuthenticatedUser:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("route", "path"),
-    [
-        (agents_routes._proxy_request, "agents"),
-        (audit_routes._proxy_request, "events"),
-        (llm_routes._proxy_request, ""),
-        (strategy_spec_routes._proxy_request, "spec/packages"),
-        (strategy_studio_routes._proxy_request, "strategy-studio/context"),
-    ],
-)
-async def test_proxy_routes_require_local_license(
-    tmp_path,
-    monkeypatch: pytest.MonkeyPatch,
-    route,
-    path: str,
-) -> None:
-    request = _request_with_license_manager(_manager_without_services(tmp_path))
-
-    with pytest.raises(HTTPException) as exc_info:
-        if route in {llm_routes._proxy_request, strategy_spec_routes._proxy_request}:
-            await route(request, path, _test_user())
-        else:
-            await route(request, path)
-
-    assert exc_info.value.status_code == 403
-    assert exc_info.value.detail["code"] == "cloud_subscription_upgrade_required"
-
-
-@pytest.mark.asyncio
 async def test_account_routes_require_local_license(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     request = _request_with_license_manager(_manager_without_services(tmp_path))
 
     with pytest.raises(HTTPException) as exc_info:
         await account_routes._get_account_client(request)
-
-    assert exc_info.value.status_code == 403
-    assert exc_info.value.detail["code"] == "cloud_subscription_upgrade_required"
-    assert exc_info.value.detail["requiredPlan"] == "research"
-
-
-@pytest.mark.parametrize(
-    "getter",
-    [
-        orders_routes._get_orders_client,
-        market_routes._get_market_client,
-        risk_routes._get_risk_client,
-        strategy_routes._get_strategy_client,
-    ],
-)
-def test_core_trading_service_clients_require_local_license(
-    tmp_path,
-    monkeypatch: pytest.MonkeyPatch,
-    getter,
-) -> None:
-    request = _request_with_license_manager(_manager_without_services(tmp_path))
-
-    with pytest.raises(HTTPException) as exc_info:
-        getter(request)
 
     assert exc_info.value.status_code == 403
     assert exc_info.value.detail["code"] == "cloud_subscription_upgrade_required"

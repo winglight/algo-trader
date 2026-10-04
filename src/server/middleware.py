@@ -2,12 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
-import traceback
-import uuid
 from datetime import datetime, timezone
-from importlib.util import find_spec
 import os
 from typing import Mapping, Sequence
 
@@ -15,10 +11,6 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp
 
-if find_spec("app_logging") is not None:
-    from ati_shared_sdk.app_logging.context import ContextRequestIdManager
-else:  # pragma: no cover - fallback when executed as part of the src package
-    from ati_shared_sdk.app_logging.context import ContextRequestIdManager
 from .license import subscription_upgrade_detail
 from .security import (
     AuthenticatedUser,
@@ -99,16 +91,12 @@ class DemoModeMiddleware(BaseHTTPMiddleware):
         "/license/onboarding",
         "/license/unbind",
         "/market",
-        "/news-service/news-llm",
         "/notifications",
         "/orders",
         "/risk",
         "/services",
-        "/sim/templates",
         "/spec",
         "/specs",
-        "/strategies",
-        "/strategy",
         "/system/runtime",
         "/trade_logs",
     )

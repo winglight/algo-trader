@@ -6,23 +6,29 @@ import ast
 import os
 from pathlib import Path
 
-# Strategy execution's package, templates and DOM helpers belong to one service;
-# AI training workers and their model/data packages belong to AI Model Ops.
 SERVICE_OWNERS = {
     "server": "backend", "indicator_library": "backend",
     "account": "account", "orders": "orders", "market_data": "market-data",
     "risk_service": "risk", "strategy_spec_service": "strategy-spec",
-    "strategy_service": "strategy", "strategy": "strategy", "strategies": "strategy", "dom": "strategy",
-    "audit_service": "audit", "screeners": "screeners", "news_service": "news",
+    "audit_service": "audit", "screeners": "screeners",
+    "ml_inference_runtime": "ml-inference-runtime",
     "broker_runner": "broker-runner", "broker_adapters": "broker-runner", "ib": "broker-runner",
-    "ai_model_ops": "ai-model-ops", "ai": "ai-model-ops",
 }
+
+
+RETIRED_PACKAGES = frozenset({
+    "ai", "ai_model_ops", "news_service", "strategy_service", "strategy", "strategies",
+    "dom", "sim_service", "optimizer_service", "strategy_studio_service", "agents_service", "llm",
+})
+
+def is_retired_import(module: str) -> bool:
+    return module.startswith("src.") and module.split(".")[1] in RETIRED_PACKAGES
 
 
 ENV_GENERATOR_OWNERS = {
     "generate_account_env.py": "account", "generate_orders_env.py": "orders",
     "generate_market_data_env.py": "market-data", "generate_risk_env.py": "risk",
-    "generate_strategy_env.py": "strategy", "generate_strategy_spec_service_env.py": "strategy-spec",
+    "generate_strategy_spec_service_env.py": "strategy-spec",
     "generate_audit_service_env.py": "audit", "generate_screeners_env.py": "screeners",
     "generate_broker_runner_env.py": "broker-runner",
 }
@@ -55,6 +61,9 @@ def violations(source_root: Path, sdk_root: Path) -> list[str]:
         package = path.relative_to(source_root).parts[0]
         owner = SERVICE_OWNERS.get(package)
         for line, module in imported_modules(path):
+            if is_retired_import(module):
+                problems.append(f"{path}:{line}: imports retired local module: {module}")
+                continue
             target = SERVICE_OWNERS.get(module.removeprefix("src.").split(".")[0])
             if owner and target and owner != target:
                 problems.append(f"{path.relative_to(source_root)}:{line}: {owner} imports {target}: {module}")
@@ -63,6 +72,9 @@ def violations(source_root: Path, sdk_root: Path) -> list[str]:
     for path in sorted(scripts_root.rglob("*.py")):
         owner = ENV_GENERATOR_OWNERS.get(path.name) if path.parent.name == "env" else None
         for line, module in imported_modules(path):
+            if is_retired_import(module):
+                problems.append(f"{path}:{line}: imports retired local module: {module}")
+                continue
             if any(module == legacy or module.startswith(legacy + ".") for legacy in LEGACY_SHARED_MODULES):
                 problems.append(f"{path.relative_to(source_root.parent)}:{line}: script imports moved shared code: {module}")
                 continue

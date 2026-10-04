@@ -92,12 +92,8 @@ generate_service_envs() {
     generate_orders_env.py
     generate_market_data_env.py
     generate_risk_env.py
-    generate_strategy_env.py
     generate_service_watchdog_env.py
     generate_strategy_spec_service_env.py
-    generate_ai_model_ops_env.py
-    generate_news_service_env.py
-    generate_optimizer_env.py
   )
   if command -v conda >/dev/null 2>&1 \
     && conda run -n py311 python -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1; then
@@ -127,16 +123,12 @@ generate_service_envs() {
   mkdir -p "${LOCAL_CONFIG_DIR}"
   local examples=(
     broker_runner_service.env
-    ai_model_ops_service.env
-    news_service.env
     audit_service.env
     account_service.env
     orders_service.env
     market_data_service.env
     risk_service.env
-    strategy_service.env
     strategy_spec_service.env
-    optimizer_service.env
     service_watchdog.env
   )
   for name in "${examples[@]}"; do
@@ -217,7 +209,6 @@ docker exec algo-trader-risk /bin/sh -lc \
    fi' >/dev/null 2>&1 || true
 wait_container "algo-trader-strategy" || true
 copy_or_warn "${LOCAL_ENV}" "algo-trader-strategy" "/app/.env"
-copy_or_warn "${LOCAL_CONFIG_DIR}/strategy_service.env" "algo-trader-strategy" "/app/config/strategy_service.env"
 wait_container "algo-trader-audit" || true
 copy_or_warn "${LOCAL_ENV}" "algo-trader-audit" "/app/.env"
 copy_or_warn "${LOCAL_CONFIG_DIR}/audit_service.env" "algo-trader-audit" "/app/config/audit_service.env"

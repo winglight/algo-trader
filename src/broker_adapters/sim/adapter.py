@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import math
 import random
-import time
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, time as dt_time, timedelta, timezone

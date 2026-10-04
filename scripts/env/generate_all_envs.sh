@@ -25,18 +25,13 @@ from scripts.env._env_shared import (  # noqa: E402
 
 DEFAULT_GENERATORS: tuple[str, ...] = (
     "generate_root_env.py",
-    "generate_ai_model_ops_env.py",
-    "generate_news_service_env.py",
     "generate_audit_service_env.py",
     "generate_broker_runner_env.py",
     "generate_account_env.py",
     "generate_market_data_env.py",
-    "generate_optimizer_env.py",
     "generate_orders_env.py",
     "generate_risk_env.py",
     "generate_screeners_env.py",
-    "generate_sim_env.py",
-    "generate_strategy_env.py",
     "generate_strategy_spec_service_env.py",
     "generate_service_watchdog_env.py",
 )
@@ -44,18 +39,13 @@ DEFAULT_GENERATORS: tuple[str, ...] = (
 
 GENERATOR_OUTPUTS: dict[str, str] = {
     "generate_root_env.py": ".env",
-    "generate_ai_model_ops_env.py": "config/ai_model_ops_service.env",
-    "generate_news_service_env.py": "config/news_service.env",
     "generate_audit_service_env.py": "config/audit_service.env",
     "generate_broker_runner_env.py": "config/broker_runner_service.env",
     "generate_account_env.py": "config/account_service.env",
     "generate_market_data_env.py": "config/market_data_service.env",
-    "generate_optimizer_env.py": "config/optimizer_service.env",
     "generate_orders_env.py": "config/orders_service.env",
     "generate_risk_env.py": "config/risk_service.env",
     "generate_screeners_env.py": "config/screeners_service.env",
-    "generate_sim_env.py": "config/sim_service.env",
-    "generate_strategy_env.py": "config/strategy_service.env",
     "generate_strategy_spec_service_env.py": "config/strategy_spec_service.env",
     "generate_service_watchdog_env.py": "config/service_watchdog.env",
 }

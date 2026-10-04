@@ -16,31 +16,23 @@ Scripts for building, pushing, and deploying Docker images and services.
 - `update_dockerfiles.py`: Update Dockerfiles with new base image versions.
 
 ### 3. Execution (`scripts/run/`)
-Scripts for running services locally, in simulations, or specific modes.
+Scripts for running services locally or in specific modes.
 - `backend.sh`: Control script for backend services (start, stop, restart).
 - `frontend.sh`: Frontend development and build script.
 - `run_local_compose.sh`: Run the full stack locally using Docker Compose.
 
-### 4. AI Operations (`scripts/ai/`)
-Scripts for AI model lifecycle management: training, validation, and pipeline execution.
-- `train_*.py`: Train specific models (news, trend).
-- `run_model_pipeline.py`: Execute the model training/inference pipeline.
-- `bootstrap_models.sh`: Initialize model artifacts.
-
-### 5. Data Operations (`scripts/data/`)
+### 4. Data Operations (`scripts/data/`)
 Scripts for data management, backfilling, and verification.
 - `run_backfill.py`: Backfill historical data.
 - `verify_*.py`: Verify data integrity and coverage.
 - `check_mariadb_connection.py`: Check database connectivity.
 
-### 6. Debug & Test (`scripts/debug/`)
+### 5. Debug & Test (`scripts/debug/`)
 Scripts for debugging, testing, and benchmarking.
 - `debug_*.py`: Debugging helpers for contracts, paths, etc.
-- `loadtest_integration.py`: Integration load testing.
-- `run_optimizer_benchmark.py`: Benchmark optimizer performance.
 - `pubsub_channels.py`: Redis Pub/Sub channel configuration helpers.
 
-### 7. Maintenance (`scripts/maintenance/`)
+### 6. Maintenance (`scripts/maintenance/`)
 Scripts for system maintenance, cleanup, and migration.
 - `cleanup_old_logs.sh`: Rotate and clean logs.
 - `migrate_*.py`: Database or configuration migration scripts.

@@ -64,7 +64,7 @@ def test_maintenance_acquire_persists_and_blocks_restart(tmp_path: Path, monkeyp
     )
 
     assert result["succeeded"] is True
-    assert [action for _, action in _Controller.calls] == ["stop"] * 6
+    assert [action for _, action in _Controller.calls] == ["stop"] * 5
     assert service_watchdog._maintenance_blocks_service("orders") is True
     assert "maintenance-secret" not in state_path.read_text()
 

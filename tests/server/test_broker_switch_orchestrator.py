@@ -837,7 +837,7 @@ async def test_dependent_refresh_waits_for_service_startup() -> None:
         broker_runner_url="http://runner",
         watchdog_url="http://watchdog",
         service_urls={service: f"http://{service}" for service in (
-            "account", "orders", "market-data", "risk", "strategy", "strategy-spec"
+            "account", "orders", "market-data", "risk", "strategy-spec"
         )},
     )
     restarts: list[str] = []
@@ -858,7 +858,7 @@ async def test_dependent_refresh_waits_for_service_startup() -> None:
     await control.refresh_dependents()
 
     assert restarts == [
-        "account", "orders", "market-data", "risk", "strategy", "strategy-spec"
+        "account", "orders", "market-data", "risk", "strategy-spec"
     ]
     assert all(value == 2 for value in attempts.values())
 

@@ -7,8 +7,8 @@ usage() {
 Usage: scripts/run/backend.sh [--reload|--no-reload] <command> [service...] [uvicorn-args...]
 
 Commands:
-  start [service...]    Start selected services: broker_runner, market_data, account, orders, risk, strategy, audit, strategy_spec, screeners, api
-  main                  Start only core services: broker_runner, market_data, account, strategy, audit, strategy_spec, screeners, orders, risk, api
+  start [service...]    Start selected services: broker_runner, market_data, account, orders, risk, audit, strategy_spec, screeners, api
+  main                  Start only core services: broker_runner, market_data, account, audit, strategy_spec, screeners, orders, risk, api
   stop                  Stop all backend microservices started via this script
   restart [service]     Stop then start selected services (or a single service)
   api                   Run only the API gateway
@@ -16,10 +16,6 @@ Commands:
   orders                Run only the orders service
   market-data           Run only the market data service
   risk                  Run only the risk service
-  strategy              Run only the strategy service
-  optimizer             Run only the optimizer service
-  ai-model-ops          Run only the AI Model Ops service (alias: ai_model_ops)
-  news                  Run only the News service (alias: news_service)
   audit                 Run only the Audit service (alias: audit_service)
   strategy_spec         Run only the Strategy Spec service (alias: strategy-spec-service)
   screeners             Run only the local Screeners service
@@ -40,33 +36,11 @@ Environment overrides:
   BACKEND_<SERVICE>_HOST      Override bind host for a specific service
   BACKEND_<SERVICE>_PORT      Override listen port for a specific service
   BACKEND_<SERVICE>_ENV       Override env file for a specific service
-  BACKEND_AI_MODEL_OPS_PORT   Override port for the AI Model Ops service (default: 8106)
-  BACKEND_NEWS_PORT           Override port for the News service (default: 8107)
   BACKEND_AUDIT_PORT          Override port for the Audit service (default: 8109)
   BACKEND_STRATEGY_SPEC_PORT  Override port for the Strategy Spec service (default: 8114)
   BACKEND_SCREENERS_PORT      Override port for the Screeners service (default: 8116)
   BACKEND_WATCHDOG_ENABLED    Enable watchdog stack (default: 1)
-  STRATEGY_WATCHDOG_ENABLED   Enable standalone strategy watchdog (default: 1)
-  STRATEGY_WATCHDOG_STANDALONE
-                              When service watchdog is enabled, also start standalone
-                              strategy watchdog process (default: 0)
   SERVICE_WATCHDOG_ENABLED    Enable service /healthz watchdog (default: 1)
-  SERVICE_WATCHDOG_STRATEGY_STREAM_ENABLED
-                              Run strategy stream probe inside service watchdog (default: 1)
-  SERVICE_WATCHDOG_STRATEGY_STREAM_INTERVAL
-                              Strategy stream probe interval in seconds (default: 300)
-  SERVICE_WATCHDOG_STRATEGY_STREAM_RESTART_MODE
-                              Strategy stream probe restart mode: auto/api/local/docker/disabled
-                              (default: auto)
-  SERVICE_WATCHDOG_STRATEGY_STREAM_RESTART_COMMAND
-                              Restart command used when strategy stream probe uses local mode
-                              (default: ./scripts/run/backend.sh restart strategy)
-  SERVICE_WATCHDOG_STRATEGY_STREAM_RESTART_COOLDOWN
-                              Minimum seconds between strategy stream probe restarts
-                              (default: WATCHDOG_RESTART_COOLDOWN or 600)
-  SERVICE_WATCHDOG_STRATEGY_STREAM_POST_RESTART_GRACE
-                              Grace seconds after strategy stream probe restarts before stale checks
-                              resume (default: WATCHDOG_POST_RESTART_GRACE or 180)
   SERVICE_WATCHDOG_STARTUP_MAX_WAIT
                               Max seconds to wait for startup readiness before
                               enabling failure counting (default: 300)
@@ -91,7 +65,7 @@ Environment overrides:
                               name|health_url|restart_command;...
 
 <SERVICE> placeholders correspond to: API, BROKER_RUNNER, ACCOUNT, ORDERS,
-MARKET_DATA, RISK, STRATEGY, OPTIMIZER, AI_MODEL_OPS, NEWS, AUDIT, SIM,
+MARKET_DATA, RISK, AUDIT,
 STRATEGY_SPEC, SCREENERS. Example: BACKEND_ACCOUNT_PORT=8200.
 USAGE
 }
@@ -126,10 +100,6 @@ SERVICE_ORDER=(
   account
   orders
   risk
-  strategy
-  optimizer
-  ai_model_ops
-  news
   audit
   strategy_spec
   screeners
@@ -157,14 +127,9 @@ display_name_to_service_key() {
     "Orders Service") echo "orders" ;;
     "Market Data Service") echo "market_data" ;;
     "Risk Service") echo "risk" ;;
-    "Strategy Service") echo "strategy" ;;
-    "Optimizer Service") echo "optimizer" ;;
-    "AI Model Ops Service") echo "ai_model_ops" ;;
-    "News Service") echo "news" ;;
     "Audit Service") echo "audit" ;;
     "Strategy Spec Service") echo "strategy_spec" ;;
     "Screeners Service") echo "screeners" ;;
-    "Strategy Watchdog") echo "strategy_watchdog" ;;
     "Service Watchdog") echo "service_watchdog" ;;
     *) echo "" ;;
   esac
@@ -218,7 +183,7 @@ next_service_restart_backoff_seconds() {
 
 is_service_key() {
   case "$1" in
-    api|broker_runner|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|strategy_spec|screeners) return 0 ;;
+    api|broker_runner|account|orders|market_data|risk|audit|strategy_spec|screeners) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -227,23 +192,14 @@ canonical_service_key() {
   local candidate
   candidate="$(normalise_service_name "$1")"
   case "$candidate" in
-    news_service)
-      candidate="news"
-      ;;
     audit_service)
       candidate="audit"
-      ;;
-    strategy_service)
-      candidate="strategy"
       ;;
     strategy_spec_service)
       candidate="strategy_spec"
       ;;
     screeners_service|screener_service)
       candidate="screeners"
-      ;;
-    ai_model_ops_service)
-      candidate="ai_model_ops"
       ;;
     broker_runner_service)
       candidate="broker_runner"
@@ -321,7 +277,7 @@ add_pid() {
   if ! [[ "$pid" =~ ^[0-9]+$ ]]; then
     return 0
   fi
-  
+
   # Check if pid is already in running_pids (dynamic scoping)
   for existing in "${running_pids[@]:-}"; do
     if [ "$existing" = "$pid" ]; then
@@ -383,10 +339,6 @@ get_service_module() {
     orders) echo "src.orders.application:create_app" ;;
     market_data) echo "src.market_data.application:create_app" ;;
     risk) echo "src.risk_service.application:create_app" ;;
-    strategy) echo "src.strategy_service.application:create_app" ;;
-    optimizer) echo "src.optimizer_service.application:create_app" ;;
-    ai_model_ops) echo "src.ai_model_ops.main:create_app" ;;
-    news) echo "src.news_service.main:create_app" ;;
     audit) echo "src.audit_service.main:create_app" ;;
     strategy_spec) echo "src.strategy_spec_service.application:create_app" ;;
     screeners) echo "src.screeners.application:create_app" ;;
@@ -402,10 +354,6 @@ get_service_default_port() {
     orders) echo 8101 ;;
     market_data) echo 8102 ;;
     risk) echo 8103 ;;
-    strategy) echo 8104 ;;
-    optimizer) echo 8105 ;;
-    ai_model_ops) echo 8106 ;;
-    news) echo 8107 ;;
     audit) echo 8109 ;;
     strategy_spec) echo 8114 ;;
     screeners) echo 8116 ;;
@@ -421,10 +369,6 @@ get_service_display_name() {
     orders) echo "Orders Service" ;;
     market_data) echo "Market Data Service" ;;
     risk) echo "Risk Service" ;;
-    strategy) echo "Strategy Service" ;;
-    optimizer) echo "Optimizer Service" ;;
-    ai_model_ops) echo "AI Model Ops Service" ;;
-    news) echo "News Service" ;;
     audit) echo "Audit Service" ;;
     strategy_spec) echo "Strategy Spec Service" ;;
     screeners) echo "Screeners Service" ;;
@@ -441,10 +385,6 @@ get_service_default_env() {
     orders) echo "${project_root}/config/orders_service.env" ;;
     market_data) echo "${project_root}/config/market_data_service.env" ;;
     risk) echo "${project_root}/config/risk_service.env" ;;
-    strategy) echo "${project_root}/config/strategy_service.env" ;;
-    optimizer) echo "${project_root}/config/optimizer_service.env" ;;
-    ai_model_ops) echo "${project_root}/config/ai_model_ops_service.env" ;;
-    news) echo "${project_root}/config/news_service.env" ;;
     audit) echo "${project_root}/config/audit_service.env" ;;
     strategy_spec) echo "${project_root}/config/strategy_spec_service.env" ;;
     screeners) echo "${project_root}/config/screeners_service.env" ;;
@@ -461,10 +401,6 @@ get_service_fallback_env() {
     orders) echo "${project_root}/config/orders_service.env.example" ;;
     market_data) echo "${project_root}/config/market_data_service.env.example" ;;
     risk) echo "${project_root}/config/risk_service.env.example" ;;
-    strategy) echo "${project_root}/config/strategy_service.env.example" ;;
-    optimizer) echo "${project_root}/config/optimizer_service.env.example" ;;
-    ai_model_ops) echo "${project_root}/config/ai_model_ops_service.env.example" ;;
-    news) echo "${project_root}/config/news_service.env.example" ;;
     audit) echo "${project_root}/config/audit_service.env.example" ;;
     strategy_spec) echo "${project_root}/config/strategy_spec_service.env.example" ;;
     screeners) echo "${project_root}/config/screeners_service.env.example" ;;
@@ -491,10 +427,6 @@ get_service_default_log() {
     orders) log_path="${project_root}/logs/orders_service/orders_service.log" ;;
     market_data) log_path="${project_root}/logs/market_data_service/market_data_service.log" ;;
     risk) log_path="${project_root}/logs/risk_service/risk_service.log" ;;
-    strategy) log_path="${project_root}/logs/strategy_service/strategy_service.log" ;;
-    optimizer) log_path="${project_root}/logs/optimizer_service/optimizer_service.log" ;;
-    ai_model_ops) log_path="${project_root}/logs/ai_model_ops_service/ai_model_ops_service.log" ;;
-    news) log_path="${project_root}/logs/news_service/news_service.log" ;;
     audit) log_path="${project_root}/logs/audit_service/audit_service.log" ;;
     strategy_spec) log_path="${project_root}/logs/strategy_spec_service/strategy_spec_service.log" ;;
     screeners) log_path="${project_root}/logs/screeners_service/screeners_service.log" ;;
@@ -725,10 +657,6 @@ apply_service_runtime_defaults() {
             ;;
         esac
       fi
-      ;;
-    ai_model_ops)
-      ;;
-    news)
       ;;
     audit)
       ;;
@@ -976,7 +904,6 @@ stop_watchdog_by_logs() {
   local stopped_any=0
   local log_file
   for log_file in \
-    "${project_root}/logs/strategy_watchdog.log" \
     "${project_root}/logs/service_watchdog.log"; do
     if [ ! -f "$log_file" ]; then
       continue
@@ -1388,18 +1315,6 @@ run_service() {
       risk)
         "$PYTHON_BIN" ./scripts/env/generate_risk_env.py --overwrite >/dev/null 2>&1 || true
         ;;
-      strategy)
-        "$PYTHON_BIN" ./scripts/env/generate_strategy_env.py --overwrite >/dev/null 2>&1 || true
-        ;;
-      optimizer)
-        "$PYTHON_BIN" ./scripts/env/generate_optimizer_env.py --overwrite >/dev/null 2>&1 || true
-        ;;
-      ai_model_ops)
-        "$PYTHON_BIN" ./scripts/env/generate_ai_model_ops_env.py --overwrite >/dev/null 2>&1 || true
-        ;;
-      news)
-        "$PYTHON_BIN" ./scripts/env/generate_news_service_env.py --overwrite >/dev/null 2>&1 || true
-        ;;
       audit)
         "$PYTHON_BIN" ./scripts/env/generate_audit_service_env.py --overwrite >/dev/null 2>&1 || true
         ;;
@@ -1428,7 +1343,7 @@ run_service() {
       market_data)
         grep -Eq '^(MARKET_DATA_IB_|IB_GATEWAY_|IB_CLIENT_ID=|IB_MARKET_DATA_)' "$stale_path"
         ;;
-      risk|strategy|ai_model_ops|news|audit|screeners)
+      risk|audit|screeners)
         grep -Eq '^IB_GATEWAY_' "$stale_path"
         ;;
       broker_runner)
@@ -1592,7 +1507,7 @@ start_selected_services_in_background() {
   for key in "${SERVICE_ORDER[@]}"; do
     local should_start=0
     case "$key" in
-      api|broker_runner|account|orders|market_data|risk|strategy|audit|strategy_spec|screeners)
+      api|broker_runner|account|orders|market_data|risk|audit|strategy_spec|screeners)
         if [ "${#requested_services[@]}" -eq 0 ]; then
           should_start=1
         else
@@ -1627,7 +1542,6 @@ start_main_services_in_background() {
     broker_runner
     market_data
     account
-    strategy
     audit
     strategy_spec
     screeners
@@ -1655,7 +1569,6 @@ build_service_watchdog_targets() {
   local orders_port
   local market_data_port
   local risk_port
-  local strategy_port
   local audit_port
   local screeners_port
   api_port="$(get_service_port "api")"
@@ -1663,7 +1576,6 @@ build_service_watchdog_targets() {
   orders_port="$(get_service_port "orders")"
   market_data_port="$(get_service_port "market_data")"
   risk_port="$(get_service_port "risk")"
-  strategy_port="$(get_service_port "strategy")"
   audit_port="$(get_service_port "audit")"
   screeners_port="$(get_service_port "screeners")"
 
@@ -1673,50 +1585,10 @@ account|http://127.0.0.1:${account_port}/healthz|./scripts/run/backend.sh restar
 orders|http://127.0.0.1:${orders_port}/healthz|./scripts/run/backend.sh restart orders;\
 market-data|http://127.0.0.1:${market_data_port}/healthz|./scripts/run/backend.sh restart market-data;\
 risk|http://127.0.0.1:${risk_port}/healthz|./scripts/run/backend.sh restart risk;\
-strategy|http://127.0.0.1:${strategy_port}/healthz|./scripts/run/backend.sh restart strategy;\
 audit|http://127.0.0.1:${audit_port}/healthz|./scripts/run/backend.sh restart audit;\
 screeners|http://127.0.0.1:${screeners_port}/healthz|./scripts/run/backend.sh restart screeners"
 }
 
-start_strategy_watchdog() {
-  local enabled="${STRATEGY_WATCHDOG_ENABLED:-1}"
-  case "$(printf '%s' "$enabled" | tr '[:upper:]' '[:lower:]')" in
-    0|false|no|off)
-      info "Strategy watchdog disabled by STRATEGY_WATCHDOG_ENABLED=${enabled}"
-      return 0
-      ;;
-  esac
-
-  local delay="${WATCHDOG_STARTUP_DELAY:-15}"
-  local interval="${WATCHDOG_INTERVAL:-60}"
-  local dom_threshold="${WATCHDOG_DOM_THRESHOLD:-120}"
-  local bar_threshold="${WATCHDOG_BAR_THRESHOLD:-120}"
-  local restart_cooldown="${WATCHDOG_RESTART_COOLDOWN:-600}"
-  local post_restart_grace="${WATCHDOG_POST_RESTART_GRACE:-180}"
-  local log_file="${project_root}/logs/strategy_watchdog.log"
-
-  mkdir -p "${project_root}/logs"
-
-  info "Starting strategy watchdog (delay=${delay}s, interval=${interval}s)..."
-
-  BACKEND_PYTHON="$PYTHON_BIN" "$PYTHON_BIN" tools/strategy_watchdog.py \
-    --dom-threshold "$dom_threshold" \
-    --bar-threshold "$bar_threshold" \
-    --restart-mode "${WATCHDOG_RESTART_MODE:-auto}" \
-    --max-failures "${WATCHDOG_MAX_FAILURES:-3}" \
-    --restart-cooldown "$restart_cooldown" \
-    --post-restart-grace "$post_restart_grace" \
-    --interval "$interval" \
-    --startup-delay "$delay" >>"$log_file" 2>&1 &
-
-  local pid=$!
-  if kill -0 "$pid" >/dev/null 2>&1; then
-    pids+=("$pid")
-    pid_names+=("Strategy Watchdog")
-    pid_keys+=("strategy_watchdog")
-    append_pid_entry "$pid" "Strategy Watchdog"
-  fi
-}
 
 start_service_watchdog() {
   "$PYTHON_BIN" ./scripts/env/generate_service_watchdog_env.py --overwrite >/dev/null 2>&1 || true
@@ -1747,15 +1619,6 @@ start_service_watchdog() {
   local restart_cooldown="${SERVICE_WATCHDOG_RESTART_COOLDOWN:-180}"
   local min_uptime_before_restart="${SERVICE_WATCHDOG_MIN_UPTIME_BEFORE_RESTART:-120}"
   local min_unhealthy_duration="${SERVICE_WATCHDOG_MIN_UNHEALTHY_DURATION:-60}"
-  local strategy_stream_enabled="${SERVICE_WATCHDOG_STRATEGY_STREAM_ENABLED:-1}"
-  local strategy_stream_interval="${SERVICE_WATCHDOG_STRATEGY_STREAM_INTERVAL:-60}"
-  local strategy_stream_dom_threshold="${WATCHDOG_DOM_THRESHOLD:-120}"
-  local strategy_stream_bar_threshold="${WATCHDOG_BAR_THRESHOLD:-120}"
-  local strategy_stream_max_failures="${WATCHDOG_MAX_FAILURES:-3}"
-  local strategy_stream_restart_mode="${SERVICE_WATCHDOG_STRATEGY_STREAM_RESTART_MODE:-auto}"
-  local strategy_stream_restart_command="${SERVICE_WATCHDOG_STRATEGY_STREAM_RESTART_COMMAND:-./scripts/run/backend.sh restart strategy}"
-  local strategy_stream_restart_cooldown="${SERVICE_WATCHDOG_STRATEGY_STREAM_RESTART_COOLDOWN:-${WATCHDOG_RESTART_COOLDOWN:-600}}"
-  local strategy_stream_post_restart_grace="${SERVICE_WATCHDOG_STRATEGY_STREAM_POST_RESTART_GRACE:-${WATCHDOG_POST_RESTART_GRACE:-180}}"
   local targets="${SERVICE_WATCHDOG_SERVICES:-$(build_service_watchdog_targets)}"
   local log_file="${project_root}/logs/service_watchdog.log"
 
@@ -1774,15 +1637,7 @@ start_service_watchdog() {
     --restart-cooldown "$restart_cooldown" \
     --min-uptime-before-restart "$min_uptime_before_restart" \
     --min-unhealthy-duration "$min_unhealthy_duration" \
-    --strategy-stream-enabled "$strategy_stream_enabled" \
-    --strategy-stream-interval "$strategy_stream_interval" \
-    --strategy-stream-dom-threshold "$strategy_stream_dom_threshold" \
-    --strategy-stream-bar-threshold "$strategy_stream_bar_threshold" \
-    --strategy-stream-max-failures "$strategy_stream_max_failures" \
-    --strategy-stream-restart-mode "$strategy_stream_restart_mode" \
-    --strategy-stream-restart-command "$strategy_stream_restart_command" \
-    --strategy-stream-restart-cooldown "$strategy_stream_restart_cooldown" \
-    --strategy-stream-post-restart-grace "$strategy_stream_post_restart_grace" >>"$log_file" 2>&1 &
+    >>"$log_file" 2>&1 &
 
   local pid=$!
   if kill -0 "$pid" >/dev/null 2>&1; then
@@ -1794,33 +1649,10 @@ start_service_watchdog() {
 }
 
 start_watchdog() {
-  local enabled="${BACKEND_WATCHDOG_ENABLED:-1}"
-  case "$(printf '%s' "$enabled" | tr '[:upper:]' '[:lower:]')" in
-    0|false|no|off)
-      info "Watchdogs disabled by BACKEND_WATCHDOG_ENABLED=${enabled}"
-      return 0
-      ;;
+  case "${BACKEND_WATCHDOG_ENABLED:-1}:${SERVICE_WATCHDOG_ENABLED:-1}" in
+    0:*|false:*|no:*|off:*|*:0|*:false|*:no|*:off) return 0 ;;
   esac
-
-  local service_enabled="${SERVICE_WATCHDOG_ENABLED:-1}"
-  local strategy_standalone="${STRATEGY_WATCHDOG_STANDALONE:-0}"
-
-  case "$(printf '%s' "$service_enabled" | tr '[:upper:]' '[:lower:]')" in
-    0|false|no|off)
-      start_strategy_watchdog
-      ;;
-    *)
-      start_service_watchdog
-      case "$(printf '%s' "$strategy_standalone" | tr '[:upper:]' '[:lower:]')" in
-        1|true|yes|on)
-          warn "STRATEGY_WATCHDOG_STANDALONE=${strategy_standalone} is ignored; strategy stream probing is merged into service watchdog"
-          ;;
-        *)
-          info "Strategy stream checks are merged into service watchdog; skip standalone strategy watchdog"
-          ;;
-      esac
-      ;;
-  esac
+  start_service_watchdog
 }
 
 sync_pids_from_pid_file() {
@@ -2111,9 +1943,6 @@ if [ "$requested_command" = "start" ]; then
 fi
 
 case "$command" in
-  news_service)
-    command="news"
-    ;;
   audit_service)
     command="audit"
     ;;
@@ -2167,7 +1996,7 @@ fi
 
 need_runtime_tools=1
 case "$command" in
-  api|broker_runner|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|strategy_spec|screeners)
+  api|broker_runner|account|orders|market_data|risk|audit|strategy_spec|screeners)
     if [ "${1:-}" = "status" ]; then
       need_runtime_tools=0
     fi
@@ -2228,7 +2057,7 @@ case "$command" in
     monitor_services
     exit $?
     ;;
-  api|broker_runner|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|strategy_spec|screeners)
+  api|broker_runner|account|orders|market_data|risk|audit|strategy_spec|screeners)
     if [ "${1:-}" = "status" ]; then
       service_status "$command"
       exit $?
@@ -2248,12 +2077,6 @@ case "$command" in
     ;;
   market-data)
     run_service "market_data" foreground "$@"
-    ;;
-  strategy-service)
-    run_service "strategy" foreground "$@"
-    ;;
-  ai-model-ops)
-    run_service "ai_model_ops" foreground "$@"
     ;;
   audit-service)
     run_service "audit" foreground "$@"

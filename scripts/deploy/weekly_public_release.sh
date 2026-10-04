@@ -331,7 +331,6 @@ APPLICATION_SERVICES=(
   market-data-service
   risk-service
   strategy-spec-service
-  strategy-service
   audit-service
   screeners-service
   service-watchdog
@@ -345,7 +344,6 @@ declare -A SERVICE_CONTAINERS=(
   [market-data-service]=algo-trader-market-data
   [risk-service]=algo-trader-risk
   [strategy-spec-service]=algo-trader-strategy-spec
-  [strategy-service]=algo-trader-strategy
   [audit-service]=algo-trader-audit
   [screeners-service]=algo-trader-screeners
   [service-watchdog]=algo-trader-service-watchdog
@@ -359,7 +357,6 @@ declare -A SERVICE_PACKAGES=(
   [market-data-service]=market-data-service
   [risk-service]=risk-service
   [strategy-spec-service]=strategy-spec-service
-  [strategy-service]=strategy-service
   [audit-service]=audit-service
   [screeners-service]=screeners-service
   [service-watchdog]=backend
@@ -373,7 +370,6 @@ declare -A SERVICE_PORTS=(
   [market-data-service]=8102
   [risk-service]=8103
   [strategy-spec-service]=8114
-  [strategy-service]=8104
   [audit-service]=8109
   [screeners-service]=8116
   [service-watchdog]=8110
@@ -509,9 +505,6 @@ validate_image_import \
 validate_image_import \
   "ghcr.io/${OWNER}/algo-trader/strategy-spec-service:${next_version}" \
   "from src.strategy_spec_service.application import create_app; assert callable(create_app)"
-validate_image_import \
-  "ghcr.io/${OWNER}/algo-trader/strategy-service:${next_version}" \
-  "from src.strategy_service.application import create_app; assert callable(create_app)"
 validate_image_import \
   "ghcr.io/${OWNER}/algo-trader/audit-service:${next_version}" \
   "from src.audit_service.application import create_app; assert callable(create_app)"

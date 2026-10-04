@@ -73,14 +73,7 @@ def test_funnel_explain_includes_route_and_fanout(monkeypatch) -> None:
         assert strategy_top[0]["route"] == "/strategies/1/runtime"
         assert strategy_top[0]["total"] == 2
 
-        fanout = body["subscription_fanout"]
-        assert fanout["available"] is True
-        assert fanout["strategy_count"] == 2
-        assert fanout["unique_symbol_count"] == 3
-        assert fanout["subscription_links"] == 4
-        assert fanout["avg_strategies_per_symbol"] > 1.0
-        assert fanout["max_symbol"] == "MNQ"
-        assert fanout["max_symbol_strategies"] == 2
+        assert body["subscription_fanout"] is None
 
 
 def test_funnel_explain_empty_range_skips_strategy_fanout(monkeypatch) -> None:

@@ -56,6 +56,6 @@ def test_public_frontend_build_runs_natively_with_progress_heartbeat() -> None:
 
 
 def test_common_broker_contracts_do_not_import_src_ib() -> None:
-    source = Path("src/common/broker/contracts.py").read_text(encoding="utf-8")
+    source = Path("packages/ati-shared-sdk/src/ati_shared_sdk/common/broker/contracts.py").read_text(encoding="utf-8")
 
     assert "src.ib" not in source

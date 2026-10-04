@@ -53,24 +53,14 @@ DEFAULT_SERVICES = (
     "orders|http://127.0.0.1:8101/healthz|./scripts/run/backend.sh restart orders;"
     "market_data|http://127.0.0.1:8102/healthz|./scripts/run/backend.sh restart market_data;"
     "risk|http://127.0.0.1:8103/healthz|./scripts/run/backend.sh restart risk;"
-    "strategy|http://127.0.0.1:8104/healthz|./scripts/run/backend.sh restart strategy"
 )
 
 _LICENSE_SERVICE_NAME_MAP = {
-    "strategy-studio": "strategy_studio",
-    "strategy_studio": "strategy_studio",
-    "sim": "simulation",
-    "simulation-service": "simulation",
-    "agents-service": "agents",
     "audit-service": "audit",
     "market-data": "market_data",
     "broker-runner": "broker_runner",
     "broker-runner-service": "broker_runner",
 }
-
-_strategy_stream_watchdog_module: Any | None = None
-_strategy_stream_watchdog_import_error: str | None = None
-_strategy_stream_watchdog_import_reported = False
 
 
 def _utc_now() -> datetime:
@@ -178,7 +168,6 @@ def _save_state(payload: Mapping[str, Any]) -> None:
 
 
 PHASE1_MAINTENANCE_SERVICES = (
-    "strategy",
     "strategy-spec",
     "risk",
     "account",
@@ -191,7 +180,6 @@ PHASE1_MAINTENANCE_RELEASE_ORDER = (
     "account",
     "risk",
     "strategy-spec",
-    "strategy",
 )
 
 
@@ -965,17 +953,11 @@ class EventCollector:
                 raise
             orders_evidence = self._maintenance_offline_orders_preflight(exc)
             local_order_count = int(orders_evidence["active_orders"])
-        strategies = self._payload_items(
-            self._maintenance_get_json("strategy", "/strategies?compact=true"),
-            "strategies",
-            "items",
-        )
         deployments = self._payload_items(
             self._maintenance_get_json("strategy-spec", "/spec/deployments"),
             "items",
             "deployments",
         )
-        active_strategies = [item for item in strategies if isinstance(item, Mapping) and item.get("enabled") is True]
         running_deployments = [
             item
             for item in deployments
@@ -991,7 +973,6 @@ class EventCollector:
             "broker_open_orders": len(open_orders),
             "local_active_orders": local_order_count,
             "nonzero_positions": len(nonzero_positions),
-            "enabled_strategies": len(active_strategies),
             "running_spec_deployments": len(running_deployments),
         }
         if any(value != 0 for value in blockers.values()):
@@ -2198,83 +2179,6 @@ def _restore_states(
     return states, reset_count
 
 
-async def _run_strategy_stream_probe(
-    *,
-    enabled: bool,
-    dom_threshold: float,
-    bar_threshold: float,
-    max_failures: int,
-    restart_mode: str = "disabled",
-    restart_command: str | None = None,
-    restart_cooldown: float = 0.0,
-    post_restart_grace: float = 0.0,
-) -> None:
-    global _strategy_stream_watchdog_import_reported
-    if not enabled:
-        return
-    strategy_stream_watchdog = _load_strategy_stream_watchdog()
-    if strategy_stream_watchdog is None:
-        if (
-            not _strategy_stream_watchdog_import_reported
-            and _strategy_stream_watchdog_import_error is not None
-        ):
-            _log(
-                "strategy stream probe disabled: failed to import strategy_watchdog "
-                f"({_strategy_stream_watchdog_import_error})"
-            )
-            _strategy_stream_watchdog_import_reported = True
-        return
-
-    try:
-        await strategy_stream_watchdog.run_once(
-            dom_threshold=max(1.0, float(dom_threshold)),
-            bar_threshold=max(1.0, float(bar_threshold)),
-            restart_mode=restart_mode,
-            restart_command=restart_command,
-            max_failures=max(1, int(max_failures)),
-            restart_cooldown=max(0.0, float(restart_cooldown)),
-            post_restart_grace=max(0.0, float(post_restart_grace)),
-        )
-    except Exception as exc:
-        _log(f"strategy stream probe failed: {exc}")
-
-
-def _load_strategy_stream_watchdog() -> Any | None:
-    global _strategy_stream_watchdog_module
-    global _strategy_stream_watchdog_import_error
-
-    if _strategy_stream_watchdog_module is not None:
-        return _strategy_stream_watchdog_module
-    if _strategy_stream_watchdog_import_error is not None:
-        return None
-
-    module_path = Path(__file__).with_name("strategy_watchdog.py")
-    project_root = str(module_path.parent.parent.resolve())
-    if project_root not in sys.path:
-        sys.path.insert(0, project_root)
-
-    try:
-        _strategy_stream_watchdog_module = importlib.import_module("tools.strategy_watchdog")
-        return _strategy_stream_watchdog_module
-    except Exception as exc:
-        import_error = exc
-
-    try:
-        spec = importlib.util.spec_from_file_location("tools.strategy_watchdog", module_path)
-        if spec is None or spec.loader is None:
-            raise ImportError(f"unable to load spec from {module_path}")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules.setdefault(spec.name, module)
-        spec.loader.exec_module(module)
-        _strategy_stream_watchdog_module = module
-        return module
-    except Exception as fallback_exc:
-        _strategy_stream_watchdog_import_error = (
-            f"{import_error}; fallback={fallback_exc}"
-        )
-        return None
-
-
 def _normalize_restart_mode(value: str | None) -> str | None:
     if value is None:
         return None
@@ -3172,73 +3076,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
-        "--strategy-stream-enabled",
-        type=str,
-        default=os.getenv("SERVICE_WATCHDOG_STRATEGY_STREAM_ENABLED", "1"),
-        help="Run strategy stream resync probe in-process (default: 1).",
-    )
-    parser.add_argument(
-        "--strategy-stream-dom-threshold",
-        type=float,
-        default=float(os.getenv("WATCHDOG_DOM_THRESHOLD", "120")),
-        help="DOM inactivity threshold for strategy stream probe.",
-    )
-    parser.add_argument(
-        "--strategy-stream-bar-threshold",
-        type=float,
-        default=float(os.getenv("WATCHDOG_BAR_THRESHOLD", "120")),
-        help="Bar inactivity threshold for strategy stream probe.",
-    )
-    parser.add_argument(
-        "--strategy-stream-max-failures",
-        type=int,
-        default=int(os.getenv("WATCHDOG_MAX_FAILURES", "3")),
-        help="Resync probe failure window for strategy stream probe.",
-    )
-    parser.add_argument(
-        "--strategy-stream-interval",
-        type=float,
-        default=float(os.getenv("SERVICE_WATCHDOG_STRATEGY_STREAM_INTERVAL", "300")),
-        help="Run strategy stream probe at this interval in seconds (default: 300).",
-    )
-    parser.add_argument(
-        "--strategy-stream-restart-mode",
-        type=str,
-        default=os.getenv("SERVICE_WATCHDOG_STRATEGY_STREAM_RESTART_MODE", "auto"),
-        help="Restart mode for strategy stream probe: auto/api/local/docker/disabled.",
-    )
-    parser.add_argument(
-        "--strategy-stream-restart-command",
-        type=str,
-        default=os.getenv(
-            "SERVICE_WATCHDOG_STRATEGY_STREAM_RESTART_COMMAND",
-            "./scripts/run/backend.sh restart strategy",
-        ),
-        help="Restart command used when strategy stream restart mode resolves to local/command.",
-    )
-    parser.add_argument(
-        "--strategy-stream-restart-cooldown",
-        type=float,
-        default=float(
-            os.getenv(
-                "SERVICE_WATCHDOG_STRATEGY_STREAM_RESTART_COOLDOWN",
-                os.getenv("WATCHDOG_RESTART_COOLDOWN", "600"),
-            )
-        ),
-        help="Minimum seconds between strategy stream probe restarts.",
-    )
-    parser.add_argument(
-        "--strategy-stream-post-restart-grace",
-        type=float,
-        default=float(
-            os.getenv(
-                "SERVICE_WATCHDOG_STRATEGY_STREAM_POST_RESTART_GRACE",
-                os.getenv("WATCHDOG_POST_RESTART_GRACE", "180"),
-            )
-        ),
-        help="Grace period after strategy stream probe restart where stale checks are skipped.",
-    )
-    parser.add_argument(
         "--collector-enabled",
         type=str,
         default=os.getenv("SERVICE_WATCHDOG_COLLECTOR_ENABLED", "0"),
@@ -3316,21 +3153,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     post_restart_grace = max(0.0, float(args.post_restart_grace))
     min_uptime_before_restart = max(0.0, float(args.min_uptime_before_restart))
     min_unhealthy_duration = max(0.0, float(args.min_unhealthy_duration))
-    strategy_stream_enabled = _env_truthy(str(args.strategy_stream_enabled))
-    strategy_stream_dom_threshold = max(1.0, float(args.strategy_stream_dom_threshold))
-    strategy_stream_bar_threshold = max(1.0, float(args.strategy_stream_bar_threshold))
-    strategy_stream_max_failures = max(1, int(args.strategy_stream_max_failures))
-    strategy_stream_interval = max(1.0, float(args.strategy_stream_interval))
-    strategy_stream_restart_mode = str(args.strategy_stream_restart_mode or "auto").strip()
-    strategy_stream_restart_command = (
-        str(args.strategy_stream_restart_command).strip()
-        if args.strategy_stream_restart_command is not None
-        else None
-    )
-    strategy_stream_restart_cooldown = max(0.0, float(args.strategy_stream_restart_cooldown))
-    strategy_stream_post_restart_grace = max(
-        0.0, float(args.strategy_stream_post_restart_grace)
-    )
     interval = float(args.interval)
     startup_delay = max(0.0, float(args.startup_delay))
     startup_max_wait = max(0.0, float(args.startup_max_wait))
@@ -3390,16 +3212,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         "watching targets: "
         + ", ".join(f"{target.name}={target.health_url}" for target in targets)
     )
-    if strategy_stream_enabled:
-        _log(
-            "strategy stream probe enabled "
-            f"(dom_threshold={strategy_stream_dom_threshold:.1f}s, "
-            f"bar_threshold={strategy_stream_bar_threshold:.1f}s, "
-            f"max_failures={strategy_stream_max_failures}, "
-            f"interval={strategy_stream_interval:.1f}s, "
-            f"restart_mode={strategy_stream_restart_mode}, "
-            f"restart_cooldown={strategy_stream_restart_cooldown:.1f}s)"
-        )
     if ib_gateway_watchdog.enabled:
         _log(
             "ib gateway watchdog enabled "
@@ -3430,7 +3242,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     async def _loop() -> None:
         active_scheduled_jobs = list(scheduled_jobs)
-        next_strategy_stream_probe_at: float = 0.0
         next_studio_worker_pool_reconcile_at: float = 0.0
         studio_worker_pool_reconcile_task: asyncio.Task[dict[str, Any]] | None = None
         studio_worker_pool_last_result: dict[str, Any] | None = None
@@ -3571,25 +3382,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 min_uptime_before_restart=min_uptime_before_restart,
                 min_unhealthy_duration=min_unhealthy_duration,
             )
-            if strategy_stream_enabled:
-                now_monotonic = time.monotonic()
-                should_run_probe = (
-                    interval <= 0
-                    or next_strategy_stream_probe_at <= 0.0
-                    or now_monotonic >= next_strategy_stream_probe_at
-                )
-                if should_run_probe:
-                    await _run_strategy_stream_probe(
-                        enabled=strategy_stream_enabled,
-                        dom_threshold=strategy_stream_dom_threshold,
-                        bar_threshold=strategy_stream_bar_threshold,
-                        max_failures=strategy_stream_max_failures,
-                        restart_mode=strategy_stream_restart_mode,
-                        restart_command=strategy_stream_restart_command,
-                        restart_cooldown=strategy_stream_restart_cooldown,
-                        post_restart_grace=strategy_stream_post_restart_grace,
-                    )
-                    next_strategy_stream_probe_at = now_monotonic + strategy_stream_interval
             if ib_gateway_watchdog.enabled:
                 ib_result = await _run_ib_gateway_watchdog_once(
                     ib_gateway_watchdog,
@@ -3641,15 +3433,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "post_restart_grace": post_restart_grace,
                         "min_uptime_before_restart": min_uptime_before_restart,
                         "min_unhealthy_duration": min_unhealthy_duration,
-                        "strategy_stream_enabled": strategy_stream_enabled,
-                        "strategy_stream_dom_threshold": strategy_stream_dom_threshold,
-                        "strategy_stream_bar_threshold": strategy_stream_bar_threshold,
-                        "strategy_stream_max_failures": strategy_stream_max_failures,
-                        "strategy_stream_interval": strategy_stream_interval,
-                        "strategy_stream_restart_mode": strategy_stream_restart_mode,
-                        "strategy_stream_restart_command": strategy_stream_restart_command,
-                        "strategy_stream_restart_cooldown": strategy_stream_restart_cooldown,
-                        "strategy_stream_post_restart_grace": strategy_stream_post_restart_grace,
                         "collector_enabled": collector is not None and collector.enabled,
                         "collector_host": collector_config.host,
                         "collector_port": collector_config.port,

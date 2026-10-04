@@ -277,7 +277,7 @@ services:
       backend:
         condition: service_started
 
-  # Unified watchdog (service health + strategy stream probe)
+  # Unified service health watchdog
   service-watchdog:
     build:
       context: ..
@@ -285,9 +285,7 @@ services:
       additional_contexts: *ati-shared-sdk-build-contexts
     container_name: algo-trader-service-watchdog
     env_file:
-      - path: ../config/service_watchdog.env.example
       - path: ../config/service_watchdog.env
-        required: false
     command: ["python3", "tools/service_watchdog.py"]
     ports:
       - "8110:8110"

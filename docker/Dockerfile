@@ -15,9 +15,6 @@ COPY src/ib_log_filter.py ./src/ib_log_filter.py
 COPY src/config.py ./src/config.py
 COPY src/indicator_library ./src/indicator_library
 COPY src/server ./src/server
-# Compatibility contracts for existing Python strategy plugins; no service implementation.
-COPY src/strategy/__init__.py src/strategy/base.py src/strategy/exit.py src/strategy/types.py src/strategy/schedule.py src/strategy/runtime.py src/strategy/code_validation.py src/strategy/discovery.py src/strategy/validation_worker.py ./src/strategy/
-COPY src/strategies ./src/strategies
 
 # Copy only required configuration
 
@@ -44,7 +41,6 @@ RUN chmod +x ./scripts/run/backend.sh
 
 # Copy shared env helpers used by config modules
 COPY scripts/env/_env_shared.py ./scripts/env/_env_shared.py
-COPY tools/strategy_watchdog.py ./tools/strategy_watchdog.py
 COPY tools/service_watchdog.py ./tools/service_watchdog.py
 COPY tools/service_scheduler.py ./tools/service_scheduler.py
 COPY scripts/maintenance/cleanup_old_logs.sh ./scripts/maintenance/cleanup_old_logs.sh

@@ -651,6 +651,16 @@ class StrategySpecService:
                     with contextlib.suppress(Exception):
                         await listener.aclose()
 
+    async def publish_report_update(self, report_id: str, report_type: str) -> None:
+        if self._event_publisher is None:
+            return
+        try:
+            await self._event_publisher.publish("strategy_spec.reports", {
+                "reportId": report_id, "reportType": report_type,
+            })
+        except Exception:
+            LOGGER.exception("Failed to publish SPEC report update for %s", report_id)
+
     def update_runtime_clients(
         self,
         *,

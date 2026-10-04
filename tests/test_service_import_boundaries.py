@@ -40,7 +40,7 @@ IMAGES = [
     ("Dockerfile.account", "account"), ("Dockerfile.market_data", "market_data"),
     ("Dockerfile.broker_runner", "broker_runner"), ("Dockerfile.risk", "risk_service"),
     ("Dockerfile.strategy-spec-service", "strategy_spec_service"),
-    ("Dockerfile.strategy", "strategy_service"), ("Dockerfile.audit-service", "audit_service"),
+    ("Dockerfile.audit-service", "audit_service"),
     ("Dockerfile.screeners", "screeners"),
 ]
 
@@ -102,9 +102,6 @@ def test_image_build_steps_and_application_import_with_only_packaged_source(tmp_
     if package == "risk_service":
         assert not (tmp_path / "src/risk").exists()
         assert (tmp_path / "config/risk_service.env").is_file()
-    if package == "strategy_service":
-        assert not (tmp_path / "src/market_data").exists()
-        assert (tmp_path / "config/strategy_service.env").is_file()
     run_python(["-c", f"from src.{package}.application import create_app; assert callable(create_app)"], "application import")
 
 
@@ -114,11 +111,8 @@ def test_compatibility_imports_preserve_shared_class_identity():
     from ati_shared_sdk.common.risk.models import RiskAction
     from src.orders.models import OrderType as legacy_order_type
     from ati_shared_sdk.common.orders import OrderType
-    from src.strategy.base import BaseStrategy as legacy_base
-    from ati_shared_sdk.common.strategy.base import BaseStrategy
     assert legacy_action is legacy_export is RiskAction
     assert legacy_order_type is OrderType
-    assert legacy_base is BaseStrategy
 
 
 def test_boundary_check_includes_build_and_startup_env_generators(tmp_path):
@@ -127,8 +121,18 @@ def test_boundary_check_includes_build_and_startup_env_generators(tmp_path):
     scripts = tmp_path / "scripts/env"
     scripts.mkdir(parents=True)
     (scripts / "generate_risk_env.py").write_text("from src.risk.config import load_risk_settings\n")
-    (scripts / "generate_strategy_env.py").write_text("from src.market_data.config import load_market_data_example_defaults\n")
+    (scripts / "generate_strategy_spec_service_env.py").write_text("from src.market_data.config import load_market_data_example_defaults\n")
     failures = _check.violations(source, tmp_path / "sdk")
     assert len(failures) == 2
     assert any("moved shared code: src.risk.config" in failure for failure in failures)
-    assert any("strategy env generator imports market-data" in failure for failure in failures)
+    assert any("strategy-spec env generator imports market-data" in failure for failure in failures)
+
+
+@pytest.mark.parametrize("module", ["src.strategy_service.client", "src.news_service.api", "src.ai.inference", "src.sim_service.application"])
+def test_boundary_check_rejects_retired_modules_from_helpers(tmp_path, module):
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "helper.py").write_text(f"import {module}\n")
+    failures = _check.violations(source, tmp_path / "sdk")
+    assert len(failures) == 1
+    assert "retired local module" in failures[0]

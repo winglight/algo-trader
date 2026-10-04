@@ -9,6 +9,7 @@ import re
 import statistics
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Protocol
+from collections.abc import Awaitable, Callable
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -80,10 +81,12 @@ class StrategySpecRuntimeEvaluationService:
         *,
         spec_service: StrategySpecService,
         llm_service: RuntimeEvaluationLlmService | None = None,
+        on_report_updated: Callable[[str, str], Awaitable[None]] | None = None,
     ) -> None:
         self._repository = repository
         self._spec_service = spec_service
         self._llm_service = llm_service
+        self._on_report_updated = on_report_updated
         self._period_llm_tasks: dict[str, asyncio.Task[None]] = {}
         self._report_llm_tasks: dict[str, asyncio.Task[None]] = {}
 
@@ -688,6 +691,8 @@ class StrategySpecRuntimeEvaluationService:
                 report_id,
             )
             await self._persist_period_llm_task_failure(report_id, exc)
+        if self._on_report_updated is not None:
+            await self._on_report_updated(report_id, "period")
 
     async def _run_report_llm_evaluation(self, report_id: str) -> None:
         try:
@@ -704,6 +709,8 @@ class StrategySpecRuntimeEvaluationService:
                 report_id,
             )
             await self._persist_report_llm_task_failure(report_id, exc)
+        if self._on_report_updated is not None:
+            await self._on_report_updated(report_id, "evaluation")
 
     async def _update_report_llm_pending_status(
         self,

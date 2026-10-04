@@ -8,20 +8,13 @@ from collections import deque
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from importlib.util import find_spec
 from typing import Any, Iterable, Mapping, Sequence, TYPE_CHECKING
 from uuid import uuid4
 from .notification_localization import infer_legacy_localized_content
 
-if find_spec("database") is not None:  # pragma: no cover - optional package layout
-    from ati_shared_sdk.database import BaseRepository
-else:  # pragma: no cover - fallback when executed as part of the src package
-    from ati_shared_sdk.database import BaseRepository
+from ati_shared_sdk.database import BaseRepository
 
-if find_spec("redis_client") is not None:  # pragma: no cover - optional package layout
-    from ati_shared_sdk.redis_client.manager import RedisClientManager
-else:  # pragma: no cover - fallback when executed as part of the src package
-    from ati_shared_sdk.redis_client.manager import RedisClientManager
+from ati_shared_sdk.redis_client.manager import RedisClientManager
 
 __all__ = [
     "Notification",

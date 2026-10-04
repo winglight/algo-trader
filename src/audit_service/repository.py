@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-import uuid
 from collections import Counter
 from datetime import datetime
 from typing import Iterable
 
-from .analysis import detect_issues, format_ai_summary
-from .schemas import AuditAiReport, AuditEvent, AuditFunnelResponse, AuditFunnelStage, AuditIssue
+from .analysis import detect_issues
+from .schemas import AuditEvent, AuditFunnelResponse, AuditFunnelStage, AuditIssue
 
 _STAGE_ORDER = [
     "infra",
@@ -182,7 +181,6 @@ class AuditRepository:
         self._retention_limit = max(1000, int(retention_limit))
         self._events: list[AuditEvent] = []
         self._issues: dict[str, AuditIssue] = {}
-        self._reports: list[AuditAiReport] = []
         self._lock = asyncio.Lock()
         self._event_generation = 0
         self._query_cache: dict[
@@ -467,55 +465,3 @@ class AuditRepository:
                 self._issues[issue.id] = issue
                 resolved.append(issue)
             return resolved
-
-    async def create_ai_report(
-        self,
-        *,
-        from_time: datetime | None,
-        to_time: datetime | None,
-        strategy_id: str | None,
-        max_events: int,
-        summary: str | None = None,
-        suggestions: list[str] | None = None,
-    ) -> AuditAiReport:
-        events = await self.query_events(from_time=from_time, to_time=to_time, strategy_id=strategy_id)
-        if len(events) > max_events:
-            events = events[-max_events:]
-        total_errors = sum(1 for item in events if item.level.lower() in {"error", "warn"})
-        open_issues = len([issue for issue in await self.list_issues(status="open", severity=None, stage=None)])
-        if not summary or suggestions is None:
-            summary, suggestions = format_ai_summary(
-                from_time=from_time,
-                to_time=to_time,
-                strategy_id=strategy_id,
-                total_events=len(events),
-                total_errors=total_errors,
-                open_issues=open_issues,
-            )
-
-        report = AuditAiReport(
-            id=f"report:{uuid.uuid4().hex[:12]}",
-            created_at=datetime.utcnow(),
-            **{
-                "from": from_time,
-                "to": to_time,
-                "strategy_id": strategy_id,
-                "summary": summary,
-                "suggestions": suggestions,
-            },
-        )
-        async with self._lock:
-            self._reports.append(report)
-        return report
-
-    async def list_reports(self) -> list[AuditAiReport]:
-        async with self._lock:
-            reports = list(self._reports)
-        reports.sort(key=lambda item: item.created_at, reverse=True)
-        return reports
-
-    async def delete_report(self, report_id: str) -> bool:
-        async with self._lock:
-            before = len(self._reports)
-            self._reports = [item for item in self._reports if item.id != report_id]
-            return len(self._reports) != before

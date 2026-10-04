@@ -3,7 +3,7 @@
 ## 目标
 
 - 由 `watchdog collector` 统一采集各服务埋点事件，转发给 `audit-service`。
-- `audit-service` 专注统计分析：漏斗、问题识别、AI 审计报告。
+- `audit-service` 专注统计分析：漏斗、问题识别与诊断工具。
 - 主前端集成 Audit 页面用于跨服务诊断。
 
 ## 模块划分

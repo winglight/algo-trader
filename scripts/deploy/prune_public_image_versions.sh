@@ -346,9 +346,8 @@ services=(
   "orders-service"
   "market-data-service"
   "risk-service"
-  "sim-service"
+  "audit-service"
   "strategy-spec-service"
-  "strategy-service"
   "screeners-service"
   "frontend"
 )

@@ -48,7 +48,6 @@ from .query import MarketDataQueryService
 from .resources import MarketDataApiResources
 from .service import MarketDataService
 from .history_cache import HistoryCacheManager
-from .news import MarketNewsService
 from .routes import include_routes
 
 __all__ = ["create_app"]
@@ -448,13 +447,6 @@ def create_app(
         )
         resources.market_data_service = market_service
         app.state.market_data_service = market_service
-        market_news_service = MarketNewsService(
-            Path(resources.base_path) / "news",
-            publisher=publisher,
-            channel_prefix=market_settings.redis_channel_prefix,
-        )
-        app.state.market_news_service = market_news_service
-        await market_news_service.start()
         app.state.ib_client_supervisor = resources.ib_client_supervisor
         history_cache_manager = resources.history_cache_manager
         if history_cache_manager is None:
@@ -493,12 +485,6 @@ def create_app(
         except asyncio.CancelledError:
             LOGGER.info("Market data service lifespan cancelled; shutting down")
         finally:
-            market_news_service = getattr(app.state, "market_news_service", None)
-            if isinstance(market_news_service, MarketNewsService):
-                try:
-                    await market_news_service.close()
-                except Exception:  # pragma: no cover - defensive cleanup
-                    LOGGER.exception("Failed to shut down market news service")
             if registrar is not None:
                 try:
                     await registrar.stop()

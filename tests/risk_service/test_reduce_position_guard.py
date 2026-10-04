@@ -16,7 +16,7 @@ from src.risk_service.service import (
     _ReduceOrderGuard,
 )
 from src.risk_service.state import RiskStateStore
-from src.strategy.orders_client import OrderSubmissionRequest
+from ati_shared_sdk.common.strategy_orders_api import OrderSubmissionRequest
 
 
 @pytest.fixture(autouse=True)

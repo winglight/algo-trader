@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,6 +14,7 @@ from urllib.parse import urljoin
 from anyio import to_thread
 from fastapi import APIRouter, HTTPException, Query, Request, status
 import httpx
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from ati_shared_sdk.common.env_shared import load_env_file
@@ -592,7 +594,6 @@ async def read_logs(
     }
 
 
-@router.get("/logs/stream", summary="Long-poll for incremental log entries")
 async def stream_logs(
     request: Request,
     after_sequence: int | None = Query(None, ge=0),
@@ -684,6 +685,36 @@ async def stream_logs(
         "source": source_payload,
         "generated_at": generated_at,
     }
+
+
+@router.get("/logs/events", summary="Subscribe to incremental log entries")
+async def log_events(
+    request: Request,
+    after_sequence: int | None = Query(None, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+    levels: list[str] = Query(default_factory=list, alias="level"),
+    start: datetime | None = Query(None),
+    end: datetime | None = Query(None),
+    search: str | None = Query(None, min_length=1, max_length=200),
+    module: str | None = Query(None),
+) -> StreamingResponse:
+    # Validate before sending SSE headers so configuration errors remain HTTP errors.
+    initial = await stream_logs(request, after_sequence, None, limit, levels, start, end, search, module)
+
+    async def events():
+        payload = initial
+        cursor = after_sequence
+        while not await request.is_disconnected():
+            yield "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
+            cursor = payload.get("latest_sequence") or cursor
+            if not payload.get("has_more"):
+                await asyncio.sleep(2)
+            payload = await stream_logs(request, cursor, None, limit, levels, start, end, search, module)
+
+    return StreamingResponse(
+        events(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.get("/runtime/status", summary="Fetch runtime container status")

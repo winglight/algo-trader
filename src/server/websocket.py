@@ -13,14 +13,12 @@ import uuid
 from collections import defaultdict
 from datetime import date, datetime, time as datetime_time, timezone
 from decimal import Decimal
-from importlib.util import find_spec
 from typing import Any, Awaitable, Callable, Iterable, Mapping, MutableMapping, Sequence, TYPE_CHECKING
 
 from fastapi import status
 from fastapi.websockets import WebSocket
 from starlette.websockets import WebSocketState, WebSocketDisconnect
 
-from .ai_model_ops_store import JobEventStore
 from .market_subscriptions import MARKET_SYMBOL_TOPICS, parse_market_topic
 
 LOGGER = logging.getLogger(__name__)
@@ -625,7 +623,6 @@ async def forward_redis_events(
     channel_prefix: str = "",
     listen_timeout: float = 1.0,
     channel_mappings: Mapping[str, Any] | None = None,
-    event_store: JobEventStore | None = None,
     event_hook: Callable[
         [str, Any], Awaitable[bool | None] | bool | None
     ] | None = None,
@@ -763,13 +760,6 @@ async def forward_redis_events(
                         continue
 
                     payload = _decode_payload(data_raw)
-                    if event_store is not None:
-                        try:
-                            event_store.append_event(raw_event_type, payload)
-                        except Exception:  # pragma: no cover - defensive persistence guard
-                            LOGGER.debug(
-                                "Failed to persist job event for channel %s", raw_event_type
-                            )
                     for target in targets:
                         LOGGER.debug(
                             "Forwarding Redis event %s (pattern %s) to WebSocket topic %s",
@@ -834,13 +824,6 @@ async def forward_redis_events(
                         continue
 
                     payload = _decode_payload(data_raw)
-                    if event_store is not None:
-                        try:
-                            event_store.append_event(raw_event_type, payload)
-                        except Exception:  # pragma: no cover - defensive persistence guard
-                            LOGGER.debug(
-                                "Failed to persist job event for channel %s", raw_event_type
-                            )
                     for target in targets:
                         LOGGER.debug(
                             "Forwarding Redis event %s (pattern %s) to WebSocket topic %s",
@@ -1322,7 +1305,4 @@ def _filter_unsubscribed_market_targets(
     return tuple(filtered)
 
 if TYPE_CHECKING:  # pragma: no cover - used only for type checking
-    if find_spec("redis_client") is not None:
-        from ati_shared_sdk.redis_client.manager import RedisClientManager
-    else:  # pragma: no cover - fallback when executed as part of the src package
-        from ati_shared_sdk.redis_client.manager import RedisClientManager
+    from ati_shared_sdk.redis_client.manager import RedisClientManager

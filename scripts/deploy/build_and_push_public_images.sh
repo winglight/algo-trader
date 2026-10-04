@@ -199,7 +199,6 @@ services=(
   "market-data-service|docker/Dockerfile.market_data"
   "risk-service|docker/Dockerfile.risk"
   "strategy-spec-service|docker/Dockerfile.strategy-spec-service"
-  "strategy-service|docker/Dockerfile.strategy"
   "audit-service|docker/Dockerfile.audit-service"
   "screeners-service|docker/Dockerfile.screeners"
   "frontend|docker/Dockerfile.frontend"

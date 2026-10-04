@@ -40,7 +40,6 @@ def _default_content() -> str:
         "AUDIT_API_PREFIX": settings.api_prefix,
         "AUDIT_EVENTS_RETENTION_LIMIT": settings.events_retention_limit,
         "AUDIT_MAX_INGEST_BATCH": settings.max_ingest_batch,
-        "AUDIT_AI_REPORT_MAX_EVENTS": settings.ai_report_max_events,
         "AUDIT_COLLECTOR_URL": resolve_service_base_url(
             settings.collector_url or "",
             "service-watchdog",
@@ -67,7 +66,6 @@ def _default_content() -> str:
         or "",
         "AUDIT_COLLECTOR_TIMEOUT_SECONDS": settings.collector_timeout_seconds,
         "AUDIT_API_TIMEOUT_SECONDS": settings.api_timeout_seconds,
-        "AUDIT_LLM_API_TIMEOUT_SECONDS": settings.llm_api_timeout_seconds,
         "AUDIT_API_AUTH_TOKEN": settings.api_auth_token or "",
         "AUDIT_SERVICE_REGISTRY_ENABLED": settings.service_registry_enabled,
         "AUDIT_SERVICE_REGISTRY_NAME": settings.service_registry_name,

@@ -17,24 +17,9 @@ PUBLIC_CONFIG_EXAMPLES=(
   orders_service.env.example
   risk_service.env.example
   service_watchdog_public.env.example
-  strategy_service.env.example
   strategy_spec_service.env.example
 )
 
-PUBLIC_STRATEGY_SYNC_FILES=(
-  adaptive_threshold.py
-  brr_strategy.py
-  buy_the_dip.py
-  candle.py
-  five_minute_momentum.py
-  indicator_utils.py
-  liquidity_tool.py
-  mean_reversion_strategy.py
-  orb_dynamic.py
-  orb_fvg.py
-  templates.py
-  vwap_mean_reversion_strategy.py
-)
 
 # 1. Update .env.example
 echo "Updating public/.env.example from .env.example..."
@@ -166,15 +151,13 @@ for file in "${FILES_TO_PROCESS[@]}"; do
     sedi 's|localhost:8101|orders-service:8101|g' "$file"
     sedi 's|localhost:8102|market-data-service:8102|g' "$file"
     sedi 's|localhost:8103|risk-service:8103|g' "$file"
-    sedi 's|localhost:8104|strategy-service:8104|g' "$file"
     sedi 's|localhost:8115|broker-runner-service:8115|g' "$file"
-    
+
     sedi 's|127.0.0.1:8000|backend:8000|g' "$file"
     sedi 's|127.0.0.1:8100|account-service:8100|g' "$file"
     sedi 's|127.0.0.1:8101|orders-service:8101|g' "$file"
     sedi 's|127.0.0.1:8102|market-data-service:8102|g' "$file"
     sedi 's|127.0.0.1:8103|risk-service:8103|g' "$file"
-    sedi 's|127.0.0.1:8104|strategy-service:8104|g' "$file"
     sedi 's|127.0.0.1:8115|broker-runner-service:8115|g' "$file"
 
     # Infrastructure
@@ -182,7 +165,7 @@ for file in "${FILES_TO_PROCESS[@]}"; do
     sedi 's|localhost:3306|mariadb:3306|g' "$file"
     sedi 's|localhost:4003|ib-gateway:4003|g' "$file"
     sedi 's|localhost:4004|ib-gateway:4004|g' "$file"
-    
+
     sedi 's|127.0.0.1:6379|redis:6379|g' "$file"
     sedi 's|127.0.0.1:3306|mariadb:3306|g' "$file"
     sedi 's|127.0.0.1:4003|ib-gateway:4003|g' "$file"
@@ -205,7 +188,6 @@ for file in "${FILES_TO_PROCESS[@]}"; do
     sedi 's|^ORDERS_SERVICE_REGISTRY_HOST=.*|ORDERS_SERVICE_REGISTRY_HOST=orders-service|g' "$file"
     sedi 's|^MARKET_DATA_SERVICE_REGISTRY_HOST=.*|MARKET_DATA_SERVICE_REGISTRY_HOST=market-data-service|g' "$file"
     sedi 's|^RISK_SERVICE_REGISTRY_HOST=.*|RISK_SERVICE_REGISTRY_HOST=risk-service|g' "$file"
-    sedi 's|^STRATEGY_SERVICE_REGISTRY_HOST=.*|STRATEGY_SERVICE_REGISTRY_HOST=strategy-service|g' "$file"
 
     # Public package does not expose API docs or cloud gateway overrides.
     sedi '/^[A-Z_]*DOCS_URL=/d' "$file"
@@ -229,35 +211,5 @@ for file in "${FILES_TO_PROCESS[@]}"; do
     sedi '/^GA_API_SECRET=/d' "$file"
   fi
 done
-
-# 5. Update strategies required by the public runtime.
-echo "Updating public/strategies from src/strategies..."
-SRC_STRATEGIES="${PROJECT_ROOT}/src/strategies"
-PUBLIC_STRATEGIES="${PUBLIC_DIR}/strategies"
-
-if [ -d "$PUBLIC_STRATEGIES" ] && [ -d "$SRC_STRATEGIES" ]; then
-  mkdir -p "$PUBLIC_STRATEGIES"
-
-  # Remove files that are no longer part of the public runtime package.
-  find "$PUBLIC_STRATEGIES" -type d -name '__pycache__' -prune -exec rm -rf {} +
-  find "$PUBLIC_STRATEGIES" -type f \
-    -not -name '__init__.py' \
-    -not -name '.DS_Store' \
-    -delete
-
-  # Only copy the curated public strategy subset plus the helper modules they
-  # depend on. Do not widen this list from src/strategies automatically.
-  for strategy_file in "${PUBLIC_STRATEGY_SYNC_FILES[@]}"; do
-    src_file="${SRC_STRATEGIES}/${strategy_file}"
-    if [ -f "$src_file" ]; then
-      echo "Updating strategies/${strategy_file}..."
-      cp "$src_file" "${PUBLIC_STRATEGIES}/${strategy_file}"
-    else
-      echo "Warning: Source file for strategies/${strategy_file} not found."
-    fi
-  done
-else
-  echo "Warning: Strategies directory not found in public or src."
-fi
 
 echo "Public directory update complete."

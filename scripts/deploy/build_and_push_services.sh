@@ -143,7 +143,6 @@ services=(
   orders-service
   market-data-service
   risk-service
-  strategy-service
   audit-service
   screeners-service
 )
@@ -154,7 +153,6 @@ dockerfiles=(
   docker/Dockerfile.orders
   docker/Dockerfile.market_data
   docker/Dockerfile.risk
-  docker/Dockerfile.strategy
   docker/Dockerfile.audit-service
   docker/Dockerfile.screeners
 )

@@ -324,9 +324,7 @@ def test_all_public_application_images_are_published_by_the_ghcr_release() -> No
         "orders-service",
         "market-data-service",
         "risk-service",
-        "sim-service",
         "strategy-spec-service",
-        "strategy-service",
         "screeners-service",
         "frontend",
     }

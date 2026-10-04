@@ -1,6 +1,0 @@
-torch
-pytorch-lightning
-einops
-pandas
-numpy
-scikit-learn

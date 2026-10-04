@@ -1079,33 +1079,6 @@ def test_run_once_restarts_after_service_seen_healthy(monkeypatch) -> None:
     assert restart_calls["count"] == 1
 
 
-def test_strategy_stream_probe_runs_without_restart(monkeypatch) -> None:
-    calls: dict[str, object] = {}
-
-    async def _fake_run_once(**kwargs):  # type: ignore[no-untyped-def]
-        calls.update(kwargs)
-        return 0
-
-    fake_module = ModuleType("tools.strategy_watchdog")
-    fake_module.run_once = _fake_run_once  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "tools.strategy_watchdog", fake_module)
-    monkeypatch.setattr(tools_pkg, "strategy_watchdog", fake_module, raising=False)
-
-    asyncio.run(
-        service_watchdog._run_strategy_stream_probe(
-            enabled=True,
-            dom_threshold=120.0,
-            bar_threshold=180.0,
-            max_failures=5,
-        )
-    )
-
-    assert calls["restart_mode"] == "disabled"
-    assert calls["dom_threshold"] == 120.0
-    assert calls["bar_threshold"] == 180.0
-    assert calls["max_failures"] == 5
-
-
 def test_run_once_defers_restart_during_min_uptime(monkeypatch) -> None:
     target = service_watchdog.ServiceTarget(
         name="strategy",

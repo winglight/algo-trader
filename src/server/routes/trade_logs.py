@@ -23,7 +23,6 @@ from pydantic import BaseModel, Field
 from ati_shared_sdk.common.orders_api import OrderServiceClient, OrderServiceResponseError, OrderServiceUnavailable
 from src.server.routes.strategy_spec import _resolve_service_url as _resolve_strategy_spec_service_url
 from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
-from src.server.strategy import StrategyServiceClient
 
 __all__ = ["router", "compat_router"]
 
@@ -69,17 +68,8 @@ _ORDER_REVIEW_FIELDS: tuple[str, ...] = (
     "notes",
 )
 _STRATEGY_REVIEW_FIELDS: tuple[str, ...] = (
-    "id",
-    "name",
-    "title",
-    "description",
-    "enabled",
-    "active",
-    "strategy_type",
-    "primary_symbol",
-    "data_source",
-    "strategy_origin",
-    "parameters",
+    "deploymentId", "packageName", "packageKey", "versionLabel", "versionId",
+    "symbol", "status", "runtimeProfileKey", "runId", "deploymentType",
 )
 
 _ORDERS_SCHEMA_WITH_COMMENT = [
@@ -136,11 +126,6 @@ def _get_orders_client(request: Request) -> OrderServiceClient:
             detail="Orders service client is not configured",
         )
     return client
-
-
-def _get_strategy_client(request: Request) -> StrategyServiceClient | None:
-    client = getattr(request.app.state, "strategy_client", None)
-    return client if isinstance(client, StrategyServiceClient) else None
 
 
 async def _fetch_pnl_review_credit_estimate(request: Request) -> dict[str, Any] | None:
@@ -607,7 +592,6 @@ async def generate_trade_log_by_ai(
     request_id = f"pnl-review-{uuid4()}"
 
     orders_client = _get_orders_client(request)
-    strategy_client = _get_strategy_client(request)
     headers = _extract_identity_headers(request, user)
 
     user_scope = headers.get("X-User-Id", "anon-user")
@@ -680,33 +664,16 @@ async def generate_trade_log_by_ai(
                 trade_logs_client_payload = []
 
             strategies_payload: list[dict[str, Any]] = []
-            if strategy_client is not None:
+            spec_url, spec_timeout, _ = await _resolve_strategy_spec_service_url(request)
+            if spec_url:
                 try:
-                    listing = await strategy_client.list_strategies(compact=True)
-                    raw_strategies = [entry.model_dump(mode="json") for entry in listing.strategies]
-                    all_strategies_payload = [
-                        _compact_strategy_for_review(item) for item in raw_strategies
-                    ]
-                    referenced_strategy_ids = {
-                        str(item.get("strategy") or "").strip()
-                        for item in compact_orders
-                        if str(item.get("strategy") or "").strip()
-                    }
-                    referenced_strategy_names = {
-                        str(item.get("strategy_name") or "").strip()
-                        for item in compact_orders
-                        if str(item.get("strategy_name") or "").strip()
-                    }
-                    strategies_payload = [
-                        item
-                        for item in all_strategies_payload
-                        if (
-                            str(item.get("id") or "").strip() in referenced_strategy_ids
-                            or str(item.get("name") or "").strip() in referenced_strategy_names
-                        )
-                    ]
-                except Exception:
-                    strategies_payload = []
+                    async with httpx.AsyncClient(base_url=spec_url, timeout=spec_timeout) as spec_client:
+                        response = await spec_client.get("/spec/deployments", headers=headers)
+                        response.raise_for_status()
+                        deployment_items = response.json().get("items", [])
+                        strategies_payload = [item for item in deployment_items if isinstance(item, dict)]
+                except (httpx.HTTPError, ValueError, AttributeError):
+                    LOGGER.warning("Failed to load SPEC deployment context for PnL review", exc_info=True)
             strategies_csv = _rows_to_csv(strategies_payload, _STRATEGY_REVIEW_FIELDS)
             yield _build_stream_event(
                 "processing",

@@ -3080,48 +3080,6 @@ class RiskService:
             "has_next": offset + page_size < total,
         }
 
-    async def exit_simulation_overview(self) -> Mapping[str, Any]:
-        """Return simulation-console counters and its small comparison sample."""
-        summary = await self.exit_engine_summary(include_details=False)
-        async with self._lock:
-            intents = list(self._exit_intents)
-
-        def is_dry_run(item: Mapping[str, Any]) -> bool:
-            simulation = item.get("simulation")
-            return bool(
-                isinstance(simulation, Mapping)
-                and (
-                    simulation.get("dry_run")
-                    or simulation.get("dryRun")
-                    or simulation.get("mode") == "dry_run"
-                )
-            )
-
-        def has_order(item: Mapping[str, Any]) -> bool:
-            order = item.get("order")
-            return isinstance(order, Mapping) and bool(order)
-
-        recent_intents = list(reversed(intents[-12:]))
-        symbols = {
-            str(item.get("symbol") or "").strip().upper()
-            for item in summary.get("items", [])
-            if str(item.get("symbol") or "").strip()
-        }
-        symbols.update(
-            str(item.get("symbol") or "").strip().upper()
-            for item in intents
-            if str(item.get("symbol") or "").strip()
-        )
-        return {
-            "active_symbols": sorted(symbols),
-            "metrics": {
-                "dry_run_intents": sum(1 for item in intents if is_dry_run(item)),
-                "executed_intents": sum(1 for item in intents if has_order(item)),
-                "exec_plan_ready": sum(1 for item in intents if item.get("exec_plan_id")),
-            },
-            "recent_intents": recent_intents,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        }
 
     def _order_runner_audit_summary_for_symbol(
         self,

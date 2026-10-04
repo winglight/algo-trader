@@ -21,7 +21,7 @@ def test_weekly_release_script_has_image_and_runtime_health_gates() -> None:
     assert "submodule status --recursive | grep -Eq '^[-+U]'" in source
     assert "from src.server.application import create_app" in source
     assert "from src.strategy_spec_service.application import create_app" in source
-    assert "from src.strategy_service.application import create_app" in source
+    assert "from src.strategy_service.application import create_app" not in source
     assert "from src.audit_service.application import create_app" in source
     assert 'ATI_UPDATE_IMAGE_TAG="$next_version"' in source
     assert 'sync_repository "$PUBLIC_SOURCE_DIR" "Algo Trader public installer"' in source
@@ -327,7 +327,7 @@ fi
     )
     assert result.returncode == 0, result.stderr
     builds = calls.read_text().splitlines()
-    assert len(builds) == 13  # Base + 11 services + one frontend retry.
+    assert len(builds) == 12  # Base + 10 services + one frontend retry.
     assert sum("-f docker/Dockerfile.base " in line for line in builds) == 1
     assert sum("-f docker/Dockerfile " in line for line in builds) == 1
     assert sum("-f docker/Dockerfile.frontend " in line for line in builds) == 2

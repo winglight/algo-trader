@@ -73,7 +73,6 @@ def test_app_bootstrap_starts_orders_snapshot_broadcaster(monkeypatch) -> None:
         "src.server.application.OrdersSnapshotBroadcaster",
         _FakeOrdersSnapshotBroadcaster,
     )
-    monkeypatch.setattr("src.server.application.PubSubChannel", _FakePubSubChannel)
     monkeypatch.setattr("src.server.application.forward_redis_events", _fake_forward_redis_events)
 
     settings = AppSettings(

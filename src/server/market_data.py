@@ -9,7 +9,6 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone, timedelta
 import calendar
-from importlib.util import find_spec
 import logging
 import math
 import time
@@ -35,10 +34,7 @@ from pydantic import (
     model_validator,
 )
 
-if find_spec("queue_manager") is not None:
-    from ati_shared_sdk.queue_manager.queue import TaskQueue
-else:  # pragma: no cover - fallback when executed as part of the src package
-    from ati_shared_sdk.queue_manager.queue import TaskQueue
+from ati_shared_sdk.queue_manager.queue import TaskQueue
 
 if TYPE_CHECKING:  # pragma: no cover - used for type hints only
     from .websocket import WebSocketHub
@@ -90,8 +86,6 @@ __all__ = [
     "MarketLatestDOMResponse",
     "MarketLatestTickerResponse",
 ]
-
-
 
 
 try:  # pragma: no cover - optional dependency at runtime
@@ -208,7 +202,7 @@ class MarketDataCatalog:
             self._index = index
             self._loaded = True
             self._last_refreshed = refreshed_at
-    
+
     async def refresh_catalog_for(
         self,
         symbol: str | None = None,
@@ -379,13 +373,13 @@ class MarketDataCatalog:
                     if not file_path.is_file():
                         continue
                     start, end = _infer_time_range(file_path, base_path)
-                    
+
                     # If we can't infer from filename and we're in quick scan mode (read_counts=False),
                     # assume we can't get it without opening the file, so leave as None
                     # to prevent costly file reads.
                     # However, _infer_time_range currently doesn't have a flag to prevent fallback.
                     # We should probably trust _infer_time_range only if it parses filename.
-                    
+
                     stat = file_path.stat()
                     record_count = (
                         _read_parquet_record_count(file_path)
@@ -2897,32 +2891,6 @@ class MarketDataServiceClient:
             )
         )
 
-    async def get_market_news(self, *, symbol: str, limit: int = 10) -> dict[str, Any]:
-        return dict(
-            await self._request(
-                "GET",
-                "/market/news",
-                params={"symbol": symbol, "limit": limit},
-            )
-        )
-
-    async def get_market_news_detail(self, news_id: str) -> dict[str, Any]:
-        return dict(await self._request("GET", f"/market/news/{news_id}"))
-
-    async def get_financialjuice_settings(self) -> dict[str, Any]:
-        return dict(await self._request("GET", "/market/news/settings"))
-
-    async def update_financialjuice_settings(
-        self,
-        payload: Mapping[str, Any],
-    ) -> dict[str, Any]:
-        return dict(await self._request("PUT", "/market/news/settings", json=payload))
-
-    async def delete_financialjuice_credential(self) -> dict[str, Any]:
-        return dict(await self._request("DELETE", "/market/news/settings/credential"))
-
-    async def test_financialjuice_connection(self) -> dict[str, Any]:
-        return dict(await self._request("POST", "/market/news/settings/test", json={}))
 
     @property
     def has_base_url_resolver(self) -> bool:

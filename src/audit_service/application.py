@@ -28,9 +28,8 @@ from ati_shared_sdk.redis_client.service_registry import (
 from ati_shared_sdk.redis_client.settings import RedisSettings
 from ati_shared_sdk.common.request_id_middleware import RequestIdMiddleware
 
-from .ai import AuditAiService
 from .api import router
-from .config import load_audit_service_settings
+from .config import AuditServiceSettings, load_audit_service_settings
 from .repository import AuditRepository
 
 
@@ -152,7 +151,6 @@ def create_app() -> FastAPI:
     )
 
     repository = AuditRepository(retention_limit=settings.events_retention_limit)
-    ai_service: AuditAiService | None = None
     engine = None
     redis_manager: RedisClientManager | None = None
     if _should_auto_configure_redis(env_map):
@@ -176,23 +174,13 @@ def create_app() -> FastAPI:
         except Exception as exc:
             LOGGER.warning("Failed to initialize audit database engine: %s", exc)
 
-        nonlocal ai_service
-        ai_service = AuditAiService(
-            repository,
-            settings.api_service_url,
-            settings.api_auth_token,
-            max_events=settings.ai_report_max_events,
-            timeout_seconds=settings.llm_api_timeout_seconds,
-        )
         app.state.logger = logger
         app.state.audit_repository = repository
-        app.state.audit_ai_service = ai_service
         app.state.audit_collector_url = settings.collector_url
         app.state.audit_collector_timeout_seconds = settings.collector_timeout_seconds
         app.state.audit_api_service_url = settings.api_service_url
         app.state.audit_api_timeout_seconds = settings.api_timeout_seconds
         app.state.audit_api_auth_token = settings.api_auth_token
-        app.state.audit_llm_api_timeout_seconds = settings.llm_api_timeout_seconds
         app.state.audit_orders_service_url = settings.orders_service_url
         app.state.audit_account_service_url = settings.account_service_url
         app.state.audit_session_factory = session_factory
