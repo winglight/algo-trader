@@ -31,7 +31,7 @@
 10. 创建向导中每个已有可执行条件的筛选 Stage 都可无保存 Preview，并保存输入、输出、逐 Symbol 判断和错误 Trace；业务 Trace 与服务日志保留 7 天。详情 Actions 不属于 Preview。
 11. 筛选结果是 Symbol/Event，不是交易 Signal。Deployment 仍经过 Strategy SPEC、幂等、Paper-only 和风险门禁。
 12. 自动交易采用与普通 Deployment 平级的 `SCREENER_ONE_SHOT` 类型：创建时绑定 Screener、延迟领取一个 Symbol，完成一次开仓和平仓后自动停止；不修改运行中的普通 Deployment Symbol，也不创建父级 Deployment。详细设计见 [SCREENER_ONE_SHOT Deployment](./screener-one-shot-deployment-design.md)。
-13. 首页在 Strategies 面板下增加统一 Screeners 面板，每个 Screener 独占一行；移动端显示精简摘要。普通用户完全隐藏，public 版本不安装或运行服务。
+13. 首页在 Strategies 面板下增加统一 Screeners 面板，每个 Screener 独占一行；移动端显示精简摘要。云会员持有有效 Runtime 授权、Screeners service 和筛选器权益时可见；未获授权时隐藏。服务安装与启用仍由本地部署配置决定。
 14. `screeners` 不导入 vendor SDK 或 Adapter 实现；所有 broker/data 调用只能经 Broker Runner REST/Redis contract。
 15. V1 IB Adapter 新增长期 Scanner stream、完整 snapshot、严格参数映射、错误归一化和能力明细；IB Scan Code/Native Field 每日同源原子更新。
 
@@ -57,3 +57,14 @@ IB Primary Scan Code: TOP_PERC_GAIN
 ```
 
 所有数值均为可编辑参数；IB Catalog 中不存在或当前权限不可用的精确字段必须在 Preflight/Preview 阶段明确阻断，不能用近似字段静默替代。
+
+## 会员授权
+
+Cloud 套餐可授予 `local_trading.screeners.enabled` 与 `screeners` service。
+本地 Gateway 的页面投影、REST 与 WebSocket 统一校验有效的云端 Runtime lease、
+service grant 和筛选器权益，不再要求平台管理员身份。撤销或过期授权不能复用
+本地角色绕过访问检查。
+
+Gateway 与 Screeners 服务均支持 `SCREENERS_ENABLED=true` 作为部署开关；
+旧的 `SCREENERS_ADMIN_PREVIEW_ENABLED` 配置名仍可读取。开启服务不直接授予
+会员权益，服务端口继续要求 Gateway shared secret。

@@ -14,8 +14,8 @@ __all__ = [
     "is_service_licensed",
     "require_service_license",
     "require_runtime_entitlement",
-    "require_screeners_admin_preview",
-    "screeners_admin_preview_allowed",
+    "require_screeners_access",
+    "screeners_access_allowed",
     "subscription_upgrade_detail",
 ]
 
@@ -109,8 +109,8 @@ def require_runtime_entitlement(request: Request, entitlement: str, *, label: st
     )
 
 
-def screeners_admin_preview_allowed(app: Any) -> bool:
-    """Return true only for a current cloud-issued platform-admin lease."""
+def screeners_access_allowed(app: Any) -> bool:
+    """Return true for a current cloud-issued service and entitlement grant."""
 
     settings = getattr(app.state, "settings", None)
     if getattr(settings, "screeners_admin_preview_enabled", False) is not True:
@@ -120,7 +120,7 @@ def screeners_admin_preview_allowed(app: Any) -> bool:
         return False
     snapshot = manager.snapshot()
     lease = snapshot.get("runtime_lease")
-    if not isinstance(lease, dict) or lease.get("is_admin") is not True:
+    if not isinstance(lease, dict):
         return False
     entitlements = lease.get("entitlements")
     return (
@@ -130,8 +130,8 @@ def screeners_admin_preview_allowed(app: Any) -> bool:
     )
 
 
-def require_screeners_admin_preview(request: Request) -> None:
-    """Enforce deployment flag, service grant, entitlement, and platform admin."""
+def require_screeners_access(request: Request) -> None:
+    """Enforce deployment availability and the active cloud-issued membership grant."""
 
     settings = getattr(request.app.state, "settings", None)
     if getattr(settings, "screeners_admin_preview_enabled", False) is not True:
@@ -139,12 +139,12 @@ def require_screeners_admin_preview(request: Request) -> None:
     manager = get_license_manager(request)
     snapshot = manager.snapshot()
     lease = snapshot.get("runtime_lease")
-    if not isinstance(lease, dict) or lease.get("is_admin") is not True:
+    if not isinstance(lease, dict):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail={"code": "screeners_platform_admin_required"},
+            detail={"code": "screeners_runtime_lease_required"},
         )
-    require_service_license(request, "screeners", label="Screeners admin preview")
+    require_service_license(request, "screeners", label="Screeners")
     entitlements = lease.get("entitlements")
     if not isinstance(entitlements, dict) or entitlements.get(
         "local_trading.screeners.enabled"

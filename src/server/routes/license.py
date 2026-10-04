@@ -15,7 +15,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
-from src.server.license import get_license_manager, screeners_admin_preview_allowed
+from src.server.license import get_license_manager, screeners_access_allowed
 from src.server.cloud_runtime_config import normalize_pnl_review_credit_estimate
 from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
 
@@ -101,7 +101,7 @@ def _require_admin(user: AuthenticatedUser) -> None:
 def _snapshot_payload(request: Request) -> dict[str, Any]:
     manager = get_license_manager(request)
     snapshot = manager.snapshot()
-    screeners_enabled = screeners_admin_preview_allowed(request.app)
+    screeners_enabled = screeners_access_allowed(request.app)
     return {
         **snapshot,
         "features": {

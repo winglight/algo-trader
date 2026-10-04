@@ -1,4 +1,4 @@
-"""Admin-preview Gateway routes for the discovery-only Screeners service."""
+"""Membership-authorized Gateway routes for the discovery-only Screeners service."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 
 from ati_shared_sdk.shared.service_config import ServiceConfigResolver
 
-from src.server.license import require_screeners_admin_preview
+from src.server.license import require_screeners_access
 from src.server.screeners import (
     ScreenersServiceClient,
     ScreenersServiceResponseError,
@@ -74,7 +74,7 @@ async def _proxy(
     request: Request,
     user: AuthenticatedUser,
 ) -> Response:
-    require_screeners_admin_preview(request)
+    require_screeners_access(request)
     upstream_path = "/screeners"
     normalized = path.strip("/")
     if normalized:
@@ -106,7 +106,7 @@ async def _proxy(
 async def _dashboard_summary(request: Request) -> Response:
     """Return definitions and optional runtime state through one browser call."""
 
-    require_screeners_admin_preview(request)
+    require_screeners_access(request)
     try:
         items = await screeners_client_for_app(request.app).summary_items()
     except ScreenersServiceResponseError as exc:
@@ -127,7 +127,7 @@ async def _dashboard_summary(request: Request) -> Response:
 
 @router.get(
     "/screeners/summary",
-    summary="Load the platform-admin Screeners dashboard summary",
+    summary="Load the licensed Screeners dashboard summary",
 )
 async def screeners_dashboard_summary(
     request: Request,
@@ -139,7 +139,7 @@ async def screeners_dashboard_summary(
 @router.api_route(
     "/screeners/{path:path}",
     methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-    summary="Access the platform-admin Screeners preview",
+    summary="Access the licensed Screeners service",
 )
 async def proxy_screeners(
     path: str,
@@ -152,7 +152,7 @@ async def proxy_screeners(
 @router.api_route(
     "/screeners",
     methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-    summary="Access the platform-admin Screeners preview root",
+    summary="Access the licensed Screeners service root",
 )
 async def proxy_screeners_root(
     request: Request,

@@ -1036,9 +1036,9 @@ def create_app(
             # license projection.  Omitting feature flags here causes clients
             # to replace a complete snapshot with a partial one and hide
             # licensed UI while the cloud monitor is running.
-            from .license import screeners_admin_preview_allowed
+            from .license import screeners_access_allowed
 
-            screeners_enabled = screeners_admin_preview_allowed(app)
+            screeners_enabled = screeners_access_allowed(app)
             payload = {
                 **license_manager.snapshot(),
                 "features": {
@@ -1449,9 +1449,9 @@ def create_app(
                     "screener.runtime.event",
                     "screener.preview.event",
                 }:
-                    from src.server.license import screeners_admin_preview_allowed
+                    from src.server.license import screeners_access_allowed
 
-                    if not screeners_admin_preview_allowed(app):
+                    if not screeners_access_allowed(app):
                         return False
                 parsed = parse_market_topic(topic)
                 if parsed is not None and parsed.base == "strategy.market_data":

@@ -432,7 +432,7 @@ def load_screeners_settings(env: Mapping[str, object] | None = None) -> Screener
             ),
         ),
         admin_preview_enabled=_bool(
-            values.get("SCREENERS_ADMIN_PREVIEW_ENABLED"),
+            values.get("SCREENERS_ENABLED", values.get("SCREENERS_ADMIN_PREVIEW_ENABLED")),
             defaults.admin_preview_enabled,
         ),
         gateway_shared_secret=_optional(values.get("SCREENERS_GATEWAY_SHARED_SECRET")),

@@ -29,7 +29,7 @@ from src.server.market_data import (
 )
 from src.server.routes.license import LICENSE_RECOVERY_TOPIC, publish_license_snapshot
 from src.server.routes.auth import build_current_user_payload
-from src.server.license import screeners_admin_preview_allowed
+from src.server.license import screeners_access_allowed
 from src.server.routes.screeners import screeners_client_for_app
 from src.server.routes.strategy_spec import _resolve_service_url
 from src.server.routes.system import build_system_info_payload
@@ -392,14 +392,14 @@ async def websocket_events(websocket: WebSocket) -> None:
             if action in {"subscribe", "unsubscribe"} and SCREENERS_TOPICS.intersection(
                 _requested_topics(payload)
             ):
-                if not screeners_admin_preview_allowed(app):
+                if not screeners_access_allowed(app):
                     await _send_json_safe(
                         websocket,
                         {
                             "type": "error",
                             "action": action,
-                            "code": "screeners_admin_preview_forbidden",
-                            "message": "Screeners admin preview is unavailable",
+                            "code": "screeners_access_forbidden",
+                            "message": "Screeners is not included in the active local runtime authorization",
                         },
                     )
                     continue
