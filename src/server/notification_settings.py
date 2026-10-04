@@ -7,16 +7,12 @@ import copy
 import json
 import logging
 from dataclasses import dataclass, field
-from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, Mapping, MutableMapping, Sequence
 
 import httpx
 
-if find_spec("database") is not None:  # pragma: no cover - optional package layout
-    from ati_shared_sdk.database import BaseRepository
-else:  # pragma: no cover - fallback when executed as part of the src package
-    from ati_shared_sdk.database import BaseRepository
+from ati_shared_sdk.database import BaseRepository
 
 __all__ = [
     "ChannelPreferences",

@@ -73,7 +73,6 @@ from ati_shared_sdk.common.schemas import InstrumentRefV1
 from .persistence import ParquetPersistenceWorker
 from .perpetual import PerpetualMarketDataCache, PerpetualMarketDataError
 from ati_shared_sdk.common.market_data.history_chunks import (
-    DEFAULT_HISTORY_MAX_SPAN,
     is_index_future_symbol,
     iter_chunk_ranges,
     iter_future_chunk_ranges,
@@ -494,7 +493,6 @@ def _config_signature(config: MarketDataSubscription) -> tuple[Any, ...]:
         config.restart_delay_seconds,
         config.bar_timeframe,
     )
-
 
 
 def _normalise_string(value: Any) -> str | None:
@@ -1667,8 +1665,6 @@ class SubscriptionFeatureState:
             return None
         return self._references[-1]
 
-    
-
 
 @dataclass(slots=True)
 class _PassiveSubscriptionRecord:
@@ -2235,7 +2231,7 @@ class _SubscriptionHandle:
                             raise MarketDataServiceError(
                                 f"IB client unavailable for DOM stream {self.config.subscription_id}"
                             )
-                    
+
                     contract = await self.ensure_contract()
                     async with self.service._claim_live_request(
                         stream="dom",
@@ -2363,7 +2359,7 @@ class _SubscriptionHandle:
                     competing_session_failures = 0
                     if not self.config.should_auto_restart(self.service.settings):
                         break
-                    
+
                     # If the stream closed without yielding any data, it might indicate
                     # a contract issue or temporary exchange disconnection.
                     # Force re-qualification to potentially pick up a fallback exchange.
@@ -5842,7 +5838,7 @@ class MarketDataService:
                         raise MarketDataServiceError(
                             f"IB client unavailable and contract qualification required for {config.subscription_id}"
                         )
-                
+
                 qualifier = getattr(client, "qualify_contract", None)
                 if qualifier is None:
                     LOGGER.debug(
@@ -6363,7 +6359,7 @@ class MarketDataService:
         await self._prepare_ccxt_crypto_snapshot_contract(snapshot_config)
         contract = await self._resolve_contract(snapshot_config)
         client = await self._ensure_ib_client()
-        
+
         if client is None:
             if self.settings.allow_degraded_mode:
                 LOGGER.warning(
@@ -6568,7 +6564,7 @@ class MarketDataService:
         is_index_future = is_index_future_symbol(symbol)
         chunks: list[tuple[datetime, datetime]] = []
         max_chunk_span = _historical_chunk_max_span(interval_td)
-        
+
         if is_index_future:
             chunks = list(
                 iter_future_chunk_ranges(
@@ -6811,7 +6807,7 @@ class MarketDataService:
             return placeholder
         contract = await self._resolve_contract(snapshot_config)
         client = await self._ensure_ib_client()
-        
+
         if client is None:
             if self.settings.allow_degraded_mode:
                 LOGGER.warning(
@@ -6833,7 +6829,7 @@ class MarketDataService:
                     "IB client unavailable for DOM snapshot",
                     reason="ib_unavailable",
                 )
-        
+
         try:
             async with self._live_request_lock(
                 stream="dom",
@@ -6999,7 +6995,7 @@ class MarketDataService:
                 **log_extra,
                 "ib_connection": dict(connection_snapshot),
             }
-        
+
         if client is None:
             if self.settings.allow_degraded_mode:
                 LOGGER.warning(
@@ -7026,7 +7022,7 @@ class MarketDataService:
                     "IB client unavailable for ticker snapshot",
                     reason="ib_unavailable",
                 )
-        
+
         async with self._live_request_lock(
             stream="ticker",
             symbol=snapshot_config.symbol,

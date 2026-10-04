@@ -146,8 +146,6 @@ python scripts/deploy/update_dockerfiles.py
 - `docker/Dockerfile.market_data`
 - `docker/Dockerfile.orders`
 - `docker/Dockerfile.risk`
-- `docker/Dockerfile.strategy`
-- `docker/Dockerfile.optimizer`
 
 将：
 ```dockerfile
@@ -207,7 +205,7 @@ FROM algo-trader-base:latest
    # 重新认证
    gh auth logout
    gh auth login --scopes "write:packages,repo"
-   
+
    # 检查认证状态
    gh auth status
    ```
@@ -216,7 +214,7 @@ FROM algo-trader-base:latest
    ```bash
    # 手动测试登录
    gh auth token | docker login ghcr.io -u $(gh api user --jq '.login') --password-stdin
-   
+
    # 检查 token 权限
    gh auth status --show-token
    ```
@@ -240,10 +238,10 @@ FROM algo-trader-base:latest
    ```bash
    # macOS
    brew install gh
-   
+
    # Ubuntu/Debian
    sudo apt install gh
-   
+
    # 其他系统访问: https://cli.github.com/
    ```
 

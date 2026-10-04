@@ -84,7 +84,7 @@ def test_services_healthz_check_accepts_degraded_health_and_service_specific_pat
         assert headers == {}
         responses: dict[str, object] = {
             "http://api.test/healthz": {"status": "degraded"},
-            "http://api.test/strategies?limit=1": {"strategies": []},
+            "http://api.test/spec/deployments": {"deployments": []},
             "http://account.test:8100/healthz": {"status": "degraded"},
             "http://account.test:8100/positions": {"positions": []},
             "http://market.test:8102/healthz": {"status": "degraded"},

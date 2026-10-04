@@ -40,7 +40,11 @@ _CLOUD_ONLY_MANAGED_SERVICE_NAMES = {
 }
 
 
-_RETIRED_MANAGED_SERVICE_NAMES = {"simulation", "simulation-service", "sim", "sim-service"}
+_RETIRED_MANAGED_SERVICE_NAMES = {
+    "simulation", "simulation-service", "sim", "sim-service",
+    "strategy", "strategy-service", "ai", "ai-model-ops", "ai-model-ops-service",
+    "news", "news-service", "optimizer", "optimizer-service",
+}
 
 def _normalize_managed_service_name(name: str | None) -> str:
     return str(name or "").strip().lower().replace("_", "-")
@@ -134,27 +138,14 @@ class AppSettings:
     market_data_poll_recovery: float = 0.5
     risk_service_url: str | None = None
     risk_request_timeout: float = 5.0
-    strategy_service_url: str | None = None
-    strategy_request_timeout: float = 5.0
-    strategy_long_request_timeout: float = 30.0
-    strategy_studio_service_url: str | None = None
-    strategy_studio_request_timeout: float = 10.0
     strategy_spec_service_url: str | None = None
     strategy_spec_request_timeout: float = 10.0
     strategy_spec_long_request_timeout: float = 60.0
     screeners_admin_preview_enabled: bool = False
     screeners_request_timeout: float = 10.0
     screeners_gateway_shared_secret: str | None = None
-    optimizer_service_url: str | None = None
-    optimizer_request_timeout: float = 5.0
-    ai_model_ops_service_url: str | None = None
-    ai_model_ops_request_timeout: float = 5.0
-    news_service_url: str | None = None
-    news_service_request_timeout: float = 5.0
     audit_service_url: str | None = None
     audit_request_timeout: float = 20.0
-    agents_service_url: str | None = None
-    agents_request_timeout: float = 10.0
     price_normalization_rules: Mapping[str, float] = field(
         default_factory=lambda: dict(DEFAULT_PRICE_NORMALIZATION_RULES)
     )
@@ -215,7 +206,6 @@ class AppSettings:
             "market.depth",
             "market.bar",
             "market.indicators",
-            "market.news",
         }
         websocket_channels.update(default_market_topics)
         websocket_channels.add(MARKET_DATA_BACKFILL_TOPIC_PREFIX)
@@ -236,7 +226,6 @@ class AppSettings:
         channel_mappings.setdefault("market.depth", "market.depth")
         channel_mappings.setdefault("market.bar", "market.bar")
         channel_mappings.setdefault("market.indicators", "market.indicators")
-        channel_mappings.setdefault("market.news", "market.news")
 
         if self.risk_service_url:
             base_url = self.risk_service_url.rstrip("/")
@@ -253,34 +242,22 @@ class AppSettings:
         channel_mappings.setdefault("risk.status", "risk.status")
         channel_mappings.setdefault("risk.exit.summary", "risk.exit.summary")
 
-        if self.strategy_service_url:
-            base_url = self.strategy_service_url.rstrip("/")
-            if base_url:
-                openapi_url = f"{base_url}/openapi.json"
-                if not any(doc.name == "strategy" for doc in docs):
-                    docs.append(
-                        ServiceDocConfig(name="strategy", openapi_url=openapi_url)
-                    )
-        websocket_channels.add("strategy.status")
-        websocket_channels.add("strategy.metric")
-        websocket_channels.add("strategy.market_data")
         websocket_channels.add("market_data.cache_coverage")
         websocket_channels.add("market_data.cache_scan")
         websocket_channels.add("market_data.backfill_log")
         websocket_channels.add("strategy_spec.runtime")
         websocket_channels.add("strategy_spec.subscription_status")
         websocket_channels.add("strategy_spec.metrics")
+        websocket_channels.add("strategy_spec.reports")
         websocket_channels.add("screeners:runtime:summaries")
         websocket_channels.add("screeners:runtime:*:events")
         websocket_channels.add("screeners:preview:*:events")
-        channel_mappings.setdefault("strategy.status", "strategy.status")
-        channel_mappings.setdefault("strategy.metric", "strategy.metric")
-        channel_mappings.setdefault("strategy.market_data", "strategy.market_data")
         channel_mappings.setdefault("market_data.cache_coverage", "market_data.cache_coverage")
         channel_mappings.setdefault("market_data.cache_scan", "market_data.cache_scan")
         channel_mappings.setdefault("market_data.backfill_log", "market_data.backfill_log")
         channel_mappings.setdefault("strategy_spec.runtime", "strategy_spec.runtime")
         channel_mappings.setdefault("strategy_spec.metrics", "strategy_spec.metrics")
+        channel_mappings.setdefault("strategy_spec.reports", "strategy_spec.reports")
         channel_mappings.setdefault(
             "screeners:runtime:summaries", "screener.runtime.summary"
         )
@@ -294,66 +271,10 @@ class AppSettings:
             "strategy_spec.subscription_status",
             "strategy_spec.subscription_status",
         )
-        if self.strategy_studio_service_url:
-            base_url = self.strategy_studio_service_url.rstrip("/")
-            if base_url:
-                openapi_url = f"{base_url}/openapi.json"
-                if not any(doc.name == "strategy-studio" for doc in docs):
-                    docs.append(
-                        ServiceDocConfig(name="strategy-studio", openapi_url=openapi_url)
-                    )
-        websocket_channels.add("strategy_studio.job")
-        channel_mappings.setdefault("strategy_studio.job", "strategy_studio.job")
-        websocket_channels.add("strategy_studio.run")
-        channel_mappings.setdefault("strategy_studio.run", "strategy_studio.run")
-        websocket_channels.add("strategy_studio.research")
-        channel_mappings.setdefault("strategy_studio.research", "strategy_studio.research")
 
         websocket_channels.add("services.status")
         channel_mappings.setdefault("services.status", "services.status")
 
-        if self.optimizer_service_url:
-            base_url = self.optimizer_service_url.rstrip("/")
-            if base_url:
-                openapi_url = f"{base_url}/openapi.json"
-                if not any(doc.name == "optimizer" for doc in docs):
-                    docs.append(
-                        ServiceDocConfig(name="optimizer", openapi_url=openapi_url)
-                    )
-        websocket_channels.add("optimizer.progress")
-        websocket_channels.add("optimizer.result")
-        channel_mappings.setdefault("optimizer.progress", "optimizer.progress")
-        channel_mappings.setdefault("optimizer.result", "optimizer.result")
-
-        if self.ai_model_ops_service_url:
-            base_url = self.ai_model_ops_service_url.rstrip("/")
-            if base_url:
-                openapi_url = f"{base_url}/openapi.json"
-                if not any(doc.name == "ai-model-ops" for doc in docs):
-                    docs.append(
-                        ServiceDocConfig(name="ai-model-ops", openapi_url=openapi_url)
-                    )
-        websocket_channels.add("ai_model_ops.progress")
-        websocket_channels.add("ai_model_ops.result")
-        channel_mappings.setdefault("ai_model_ops.progress", "ai_model_ops.progress")
-        channel_mappings.setdefault("ai_model_ops.result", "ai_model_ops.result")
-
-        if self.news_service_url:
-            base_url = self.news_service_url.rstrip("/")
-            if base_url:
-                openapi_url = f"{base_url}/openapi.json"
-                if not any(doc.name == "news-service" for doc in docs):
-                    docs.append(
-                        ServiceDocConfig(name="news-service", openapi_url=openapi_url)
-                    )
-        websocket_channels.add("news_service.signals")
-        websocket_channels.add("news_service.model.activated")
-        websocket_channels.add("news_service.jobs")
-        channel_mappings.setdefault("news_service.signals", "news_service.signals")
-        channel_mappings.setdefault(
-            "news_service.model.activated", "news_service.model.activated"
-        )
-        channel_mappings.setdefault("news_service.jobs", "news_service.jobs")
 
         if self.audit_service_url:
             base_url = self.audit_service_url.rstrip("/")
@@ -361,19 +282,7 @@ class AppSettings:
                 openapi_url = f"{base_url}/openapi.json"
                 if not any(doc.name == "audit" for doc in docs):
                     docs.append(ServiceDocConfig(name="audit", openapi_url=openapi_url))
-        websocket_channels.add("audit.signal_monitor")
-        channel_mappings.setdefault("audit.signal_monitor", "audit.signal_monitor")
 
-        if self.agents_service_url:
-            base_url = self.agents_service_url.rstrip("/")
-            if base_url:
-                openapi_url = f"{base_url}/openapi.json"
-                if not any(doc.name == "agents" for doc in docs):
-                    docs.append(ServiceDocConfig(name="agents", openapi_url=openapi_url))
-        websocket_channels.add("agents.session")
-        websocket_channels.add("agents.run")
-        channel_mappings.setdefault("agents.session", "agents.session")
-        channel_mappings.setdefault("agents.run", "agents.run")
 
         object.__setattr__(self, "service_docs", tuple(docs))
         object.__setattr__(self, "websocket_channels", tuple(sorted(websocket_channels)))
@@ -859,26 +768,6 @@ def load_app_settings(
         env.get("RISK_SERVICE_TIMEOUT"),
         defaults.risk_request_timeout,
     )
-    strategy_fallback = env.get("STRATEGY_SERVICE_URL") or None
-    strategy_service_url = _service_url_from_discovery(
-        "strategy", discovered_services, strategy_fallback
-    )
-    strategy_request_timeout = _coerce_float(
-        env.get("STRATEGY_SERVICE_TIMEOUT"),
-        defaults.strategy_request_timeout,
-    )
-    strategy_long_request_timeout = _coerce_float(
-        env.get("STRATEGY_SERVICE_LONG_TIMEOUT"),
-        defaults.strategy_long_request_timeout,
-    )
-    strategy_studio_fallback = env.get("STRATEGY_STUDIO_SERVICE_URL") or None
-    strategy_studio_service_url = _service_url_from_discovery(
-        "strategy-studio", discovered_services, strategy_studio_fallback
-    )
-    strategy_studio_request_timeout = _coerce_float(
-        env.get("STRATEGY_STUDIO_SERVICE_TIMEOUT"),
-        defaults.strategy_studio_request_timeout,
-    )
     strategy_spec_fallback = env.get("STRATEGY_SPEC_SERVICE_URL") or None
     strategy_spec_service_url = _service_url_from_discovery(
         "strategy-spec", discovered_services, strategy_spec_fallback
@@ -902,30 +791,6 @@ def load_app_settings(
     screeners_gateway_shared_secret = _coerce_str(
         env.get("SCREENERS_GATEWAY_SHARED_SECRET"), ""
     ) or None
-    optimizer_fallback = env.get("OPTIMIZER_SERVICE_URL") or None
-    optimizer_service_url = _service_url_from_discovery(
-        "optimizer", discovered_services, optimizer_fallback
-    )
-    optimizer_request_timeout = _coerce_float(
-        env.get("OPTIMIZER_SERVICE_TIMEOUT"),
-        defaults.optimizer_request_timeout,
-    )
-    ai_model_ops_fallback = env.get("AI_MODEL_OPS_SERVICE_URL") or None
-    ai_model_ops_service_url = _service_url_from_discovery(
-        "ai-model-ops", discovered_services, ai_model_ops_fallback
-    )
-    ai_model_ops_request_timeout = _coerce_float(
-        env.get("AI_MODEL_OPS_SERVICE_TIMEOUT"),
-        defaults.ai_model_ops_request_timeout,
-    )
-    news_service_fallback = env.get("NEWS_SERVICE_URL") or None
-    news_service_url = _service_url_from_discovery(
-        "news-service", discovered_services, news_service_fallback
-    )
-    news_service_request_timeout = _coerce_float(
-        env.get("NEWS_SERVICE_TIMEOUT"),
-        defaults.news_service_request_timeout,
-    )
     audit_fallback = env.get("AUDIT_SERVICE_URL") or None
     audit_service_url = _service_url_from_discovery(
         "audit", discovered_services, audit_fallback
@@ -933,14 +798,6 @@ def load_app_settings(
     audit_request_timeout = _coerce_float(
         env.get("AUDIT_SERVICE_TIMEOUT"),
         defaults.audit_request_timeout,
-    )
-    agents_fallback = env.get("AGENTS_SERVICE_URL") or None
-    agents_service_url = _service_url_from_discovery(
-        "agents", discovered_services, agents_fallback
-    )
-    agents_request_timeout = _coerce_float(
-        env.get("AGENTS_SERVICE_TIMEOUT"),
-        defaults.agents_request_timeout,
     )
 
     price_normalization_rules = _parse_price_normalization_rules(
@@ -1004,26 +861,13 @@ def load_app_settings(
         market_data_poll_recovery=market_data_poll_recovery,
         risk_service_url=risk_service_url,
         risk_request_timeout=risk_request_timeout,
-        strategy_service_url=strategy_service_url,
-        strategy_request_timeout=strategy_request_timeout,
-        strategy_long_request_timeout=strategy_long_request_timeout,
-        strategy_studio_service_url=strategy_studio_service_url,
-        strategy_studio_request_timeout=strategy_studio_request_timeout,
         strategy_spec_service_url=strategy_spec_service_url,
         strategy_spec_request_timeout=strategy_spec_request_timeout,
         strategy_spec_long_request_timeout=strategy_spec_long_request_timeout,
         screeners_admin_preview_enabled=screeners_admin_preview_enabled,
         screeners_request_timeout=screeners_request_timeout,
         screeners_gateway_shared_secret=screeners_gateway_shared_secret,
-        optimizer_service_url=optimizer_service_url,
-        optimizer_request_timeout=optimizer_request_timeout,
-        ai_model_ops_service_url=ai_model_ops_service_url,
-        ai_model_ops_request_timeout=ai_model_ops_request_timeout,
-        news_service_url=news_service_url,
-        news_service_request_timeout=news_service_request_timeout,
         audit_service_url=audit_service_url,
         audit_request_timeout=audit_request_timeout,
-        agents_service_url=agents_service_url,
-        agents_request_timeout=agents_request_timeout,
         price_normalization_rules=price_normalization_rules,
     )

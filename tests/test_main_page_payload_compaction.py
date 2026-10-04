@@ -18,7 +18,6 @@ from src.server.risk import (
 from src.server.routes import orders as orders_routes
 from src.server.routes import risk as risk_routes
 from src.server.security import AuthenticatedUser, get_current_user
-from src.strategy.routes import _compact_strategy_payload
 from src.strategy_spec_service.schemas import StrategySpecDeploymentListItem
 
 
@@ -325,24 +324,6 @@ def test_exit_orders_endpoint_filters_in_database_and_returns_only_page_fields()
     assert item["reason"] == "take_profit"
     assert "adapter_metadata" not in item
     assert "large_hidden_blob" not in response.text
-
-
-def test_compact_strategy_payload_omits_parameters() -> None:
-    payload = {
-        "id": 7,
-        "name": "mnq-candle",
-        "parameters": [
-            {"name": "symbol", "value": "MNQ"},
-            {"name": "slow_lookback", "value": 200},
-        ],
-        "metrics": {"trades": 3},
-    }
-
-    compact = _compact_strategy_payload(payload, sections={"metrics"})
-
-    assert compact["id"] == 7
-    assert "parameters" not in compact
-    assert compact["metrics"] == {"trades": 3}
 
 
 def test_spec_deployment_list_item_omits_card_hidden_fields() -> None:

@@ -59,7 +59,6 @@ def test_broker_switch_gates_have_one_cross_service_source_of_truth() -> None:
     root_config = (ROOT / ".env.example").read_text(encoding="utf-8")
     service_examples = [
         ROOT / "config" / "orders_service.env.example",
-        ROOT / "config" / "strategy_service.env.example",
         ROOT / "config" / "strategy_spec_service.env.example",
     ]
 

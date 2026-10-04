@@ -17,13 +17,11 @@ class AuditServiceSettings:
     api_prefix: str = ""
     events_retention_limit: int = 200000
     max_ingest_batch: int = 1000
-    ai_report_max_events: int = 5000
     collector_url: str | None = None
     collector_timeout_seconds: float = 2.0
     api_service_url: str | None = None
     api_timeout_seconds: float = 2.0
     api_auth_token: str | None = None
-    llm_api_timeout_seconds: float = 120.0
     orders_service_url: str | None = None
     account_service_url: str | None = None
     service_registry_enabled: bool = True
@@ -135,9 +133,6 @@ def load_audit_service_settings(env: Mapping[str, str] | None = None) -> AuditSe
         max_ingest_batch=_coerce_int(
             env_map.get("AUDIT_MAX_INGEST_BATCH"), defaults.max_ingest_batch
         ),
-        ai_report_max_events=_coerce_int(
-            env_map.get("AUDIT_AI_REPORT_MAX_EVENTS"), defaults.ai_report_max_events
-        ),
         collector_url=collector_url,
         collector_timeout_seconds=_coerce_float(
             env_map.get("AUDIT_COLLECTOR_TIMEOUT_SECONDS"),
@@ -149,10 +144,6 @@ def load_audit_service_settings(env: Mapping[str, str] | None = None) -> AuditSe
             defaults.api_timeout_seconds,
         ),
         api_auth_token=api_auth_token or None,
-        llm_api_timeout_seconds=_coerce_float(
-            env_map.get("AUDIT_LLM_API_TIMEOUT_SECONDS"),
-            defaults.llm_api_timeout_seconds,
-        ),
         orders_service_url=orders_service_url or None,
         account_service_url=account_service_url or None,
         service_registry_enabled=_coerce_bool(

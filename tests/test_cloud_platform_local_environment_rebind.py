@@ -7,7 +7,7 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CLOUD_SRC = ROOT / "cloud" / "backend" / "src"
+CLOUD_SRC = ROOT.parent / "cloud" / "backend" / "src"
 if str(CLOUD_SRC) not in sys.path:
     sys.path.insert(0, str(CLOUD_SRC))
 

@@ -26,7 +26,6 @@ DEPENDENT_SERVICES = (
     "orders",
     "market-data",
     "risk",
-    "strategy",
     "strategy-spec",
 )
 ACTIVE_ORDER_STATUSES = (
@@ -362,7 +361,6 @@ class HttpBrokerSwitchControl:
 
         service_checks = (
             self._orders_blockers(),
-            self._strategy_blockers(),
             self._deployment_blockers(),
             self._health_blockers("risk"),
         )
@@ -382,11 +380,6 @@ class HttpBrokerSwitchControl:
         )
         return [_blocker("broker_switch_open_orders_present", "orders", "Orders database contains active orders", {"count": int(payload.get("total") or 0)})] if int(payload.get("total") or 0) else []
 
-    async def _strategy_blockers(self) -> list[BrokerSwitchBlocker]:
-        payload = await self._get(f"{self.service_urls['strategy']}/strategies", params={"compact": "true"})
-        items = payload.get("strategies") or []
-        running = [item for item in items if str(item.get("status") or item.get("runtimeStatus") or "").lower() in RUNNING_STATES]
-        return [_blocker("broker_switch_strategy_running", "strategy", "Legacy strategies are running", {"count": len(running)})] if running else []
 
     async def _deployment_blockers(self) -> list[BrokerSwitchBlocker]:
         payload = await self._get(f"{self.service_urls['strategy-spec']}/spec/deployments")

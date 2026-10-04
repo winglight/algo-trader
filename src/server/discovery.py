@@ -12,12 +12,8 @@ from time import monotonic
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
-from importlib.util import find_spec
 
-if find_spec("redis_client") is not None:  # pragma: no cover - optional dependency
-    from ati_shared_sdk.redis_client.manager import RedisClientManager
-else:  # pragma: no cover - fallback when executed as part of the src package
-    from ati_shared_sdk.redis_client.manager import RedisClientManager
+from ati_shared_sdk.redis_client.manager import RedisClientManager
 
 __all__ = [
     "ServiceDiscovery",

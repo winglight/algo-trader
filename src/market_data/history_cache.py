@@ -29,7 +29,7 @@ _MAX_TTL_SECONDS = 24 * 60 * 60
 class HistoryCacheTarget:
     symbol: str
     timeframe: str
-    owner_id: str = "strategy-service"
+    owner_id: str = "market-data-client"
     source: str | None = None
     strategy_id: str | None = None
     subscription_id: str | None = None

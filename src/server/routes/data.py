@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, date, datetime, timedelta, timezone
-import os
+from datetime import UTC, date, datetime, timezone
 from pathlib import Path
 import re
 from typing import Any, Awaitable
@@ -748,7 +747,7 @@ async def quick_scan_catalog_entries(
     )
 
     total = len(entries)
-    
+
     # Calculate overall date range
     min_date = None
     max_date = None
@@ -759,7 +758,7 @@ async def quick_scan_catalog_entries(
         if entry.end:
             if max_date is None or entry.end > max_date:
                 max_date = entry.end
-    
+
     # Pagination
     start_idx = (payload.page - 1) * payload.page_size
     end_idx = start_idx + payload.page_size

@@ -13,7 +13,6 @@ from ati_shared_sdk.common.risk.models import RiskRule
 from src.risk_service.global_state import GlobalRiskCache
 from src.risk_service.routes.global_settings import (
     _default_global_settings,
-    _get_risk_service,
 )
 from src.risk_service.schemas import (
     RiskRulePayload,

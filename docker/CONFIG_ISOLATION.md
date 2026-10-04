@@ -15,8 +15,6 @@ localhost:8100  → account-service:8100   # 账户服务
 localhost:8101  → orders-service:8101    # 订单服务
 localhost:8102  → market-data-service:8102  # 市场数据服务
 localhost:8103  → risk-service:8103      # 风险服务
-localhost:8104  → strategy-service:8104  # 策略服务
-localhost:8105  → optimizer-service:8105 # 优化器服务
 ```
 
 ### 基础设施服务 (带端口)

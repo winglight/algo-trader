@@ -26,7 +26,7 @@ class HistoryCacheTargetPayload(BaseModel):
 
 
 class HistoryCacheSyncRequest(BaseModel):
-    owner_id: str = Field("strategy-service", min_length=1)
+    owner_id: str = Field("market-data-client", min_length=1)
     remove_missing: bool = True
     wait_for_warm: bool = True
     targets: list[HistoryCacheTargetPayload] = Field(default_factory=list)

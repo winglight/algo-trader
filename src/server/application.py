@@ -7,7 +7,6 @@ import httpx
 import json
 import logging
 import os
-import time
 from contextlib import asynccontextmanager, suppress
 import copy
 from dataclasses import replace
@@ -16,52 +15,28 @@ from collections.abc import Iterable
 from importlib.util import find_spec
 from types import SimpleNamespace
 from typing import Any, Awaitable, Callable, Mapping
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 
-if find_spec("app_logging") is not None:
-    from ati_shared_sdk.app_logging.environment import build_logging_config
-    from ati_shared_sdk.app_logging.setup import setup_logging
-else:  # pragma: no cover - fallback when executed as part of the src package
-    from ati_shared_sdk.app_logging.environment import build_logging_config
-    from ati_shared_sdk.app_logging.setup import setup_logging
+from ati_shared_sdk.app_logging.environment import build_logging_config
+from ati_shared_sdk.app_logging.setup import setup_logging
 
-if find_spec("redis_client") is not None:
-    from ati_shared_sdk.redis_client.manager import RedisClientManager, RedisDependencyError
-    from ati_shared_sdk.redis_client.settings import RedisSettings
-    from ati_shared_sdk.redis_client.pubsub import PubSubChannel
-else:  # pragma: no cover - fallback when executed as part of the src package
-    from ati_shared_sdk.redis_client.manager import RedisClientManager, RedisDependencyError
-    from ati_shared_sdk.redis_client.settings import RedisSettings
-    from ati_shared_sdk.redis_client.pubsub import PubSubChannel
+from ati_shared_sdk.redis_client.manager import RedisClientManager, RedisDependencyError
+from ati_shared_sdk.redis_client.settings import RedisSettings
 
-if find_spec("queue_manager") is not None:
-    from ati_shared_sdk.queue_manager.queue import TaskQueue
-    from ati_shared_sdk.queue_manager.settings import QueueSettings, RetryPolicy
-else:  # pragma: no cover - fallback when executed as part of the src package
-    from ati_shared_sdk.queue_manager.queue import TaskQueue
-    from ati_shared_sdk.queue_manager.settings import QueueSettings, RetryPolicy
+from ati_shared_sdk.queue_manager.queue import TaskQueue
+from ati_shared_sdk.queue_manager.settings import QueueSettings, RetryPolicy
 
 if find_spec("ati_shared_sdk.shared.metrics") is not None:
     from ati_shared_sdk.shared.metrics import ObservabilityMetrics, get_metrics
-elif find_spec("shared.metrics") is not None:  # pragma: no cover - installed package path
-    from ati_shared_sdk.shared.metrics import ObservabilityMetrics, get_metrics
-else:  # pragma: no cover - fallback when executed as part of the src package
-    from ati_shared_sdk.shared.metrics import ObservabilityMetrics, get_metrics
+from ati_shared_sdk.shared.metrics import ObservabilityMetrics, get_metrics
 
 from .account import AccountServiceClient
 from .orders import OrderServiceClient
 from .risk import RiskServiceClient
-from .simulation_archive import SimulationArchiveRepository
-from .strategy import StrategyServiceClient
-from .predictive_inference import PredictiveInferenceClient
-from .ai_model_ops import ModelOpsServiceClient
-from .ai_model_ops_store import JobEventStore
-from .news import NewsServiceClient
 from .discovery import build_service_url, normalize_service_url
 from .config import (
     AppSettings,
@@ -80,25 +55,17 @@ from .middleware import (
     RequestIdMiddleware,
 )
 try:  # pragma: no cover - optional database dependency
-    if find_spec("database") is not None:
-        from ati_shared_sdk.database import (
-            DatabaseSettings,
-            create_async_engine,
-            create_session_factory,
-        )
-    else:  # pragma: no cover - fallback when executed as part of the src package
-        from ati_shared_sdk.database import (
-            DatabaseSettings,
-            create_async_engine,
-            create_session_factory,
-        )
+    from ati_shared_sdk.database import (
+        DatabaseSettings,
+        create_async_engine,
+        create_session_factory,
+    )
 except Exception:  # pragma: no cover - database optional
     DatabaseSettings = None  # type: ignore[assignment]
     create_async_engine = None  # type: ignore[assignment]
     create_session_factory = None  # type: ignore[assignment]
 
 from .notifications import NotificationManager, NotificationRepository
-from .notification_localization import attach_localized_content, build_service_restart_content
 from .notification_settings import (
     NotificationDispatcher,
     NotificationSettingsManager,
@@ -123,12 +90,6 @@ from ati_shared_sdk.common.license_state import (
     _parse_dt,
     cloud_license_sync_enabled,
 )
-from ati_shared_sdk.common.predictive_runtime import (
-    FusionConfig,
-    FusionStrategy,
-    PredictiveModelRepository,
-    PredictiveModelState,
-)
 from ati_shared_sdk.common.service_clients import (
     DiscoveredServiceClientBootstrap,
     DiscoveredServiceClientSpec,
@@ -139,7 +100,6 @@ from .resources import AppResources
 from .docs_ui import configure_docs_ui, configure_redoc_docs
 from .services import (
     ManagedServiceConfig,
-    RestartError,
     ServiceController,
     ServiceHealthChecker,
     ServiceRegistry,
@@ -156,7 +116,6 @@ from .websocket import (
     RedisForwarderStatus,
     MARKET_DATA_BACKFILL_TOPIC_PREFIX,
 )
-from .audit_signal_monitor import AuditSignalMonitor
 from .broker_switch import BrokerAdapterSwitchOrchestrator, HttpBrokerSwitchControl
 from .orders_stream import OrdersSnapshotBroadcaster
 from .telemetry import track_server_start
@@ -173,15 +132,9 @@ _DYNAMIC_TOPIC_BASE_PREFIXES = frozenset({MARKET_DATA_BACKFILL_TOPIC_PREFIX})
 
 _DEFAULT_OPTIONAL_DISCOVERY_SERVICES = frozenset(
     {
-        "agents",
-        "ai-model-ops",
         "broker-runner",
-        "news-service",
         "screeners",
         "strategy-spec",
-        "strategy-studio",
-        "strategy-studio-service",
-        "strategy_studio",
     }
 )
 
@@ -211,11 +164,7 @@ def _resolve_optional_discovery_service_names(settings: AppSettings) -> set[str]
         "orders": settings.orders_service_url,
         "market-data": settings.market_data_service_url,
         "risk": settings.risk_service_url,
-        "strategy-studio": settings.strategy_studio_service_url,
-        "ai-model-ops": settings.ai_model_ops_service_url,
-        "news-service": settings.news_service_url,
         "audit": settings.audit_service_url,
-        "agents": settings.agents_service_url,
     }
     optional_names = {
         name
@@ -252,74 +201,6 @@ async def _wait_for_redis_manager_ready(
                 continue
             return
         await asyncio.sleep(retry_delay)
-
-
-def _predictive_extract_stage(
-    result: Mapping[str, object], stage: str
-) -> Mapping[str, object]:
-    payload = result.get(stage)
-    if isinstance(payload, Mapping):
-        return payload
-    return {}
-
-
-def _predictive_extract_metrics(stage: Mapping[str, object]) -> Mapping[str, float]:
-    metrics: dict[str, float] = {}
-    for key, value in stage.items():
-        if isinstance(value, (int, float)):
-            metrics[key] = float(value)
-    return metrics
-
-
-def _predictive_build_state(
-    payload: Mapping[str, object],
-    defaults: FusionConfig,
-) -> PredictiveModelState | None:
-    status = payload.get("status")
-    if status != "succeeded":
-        return None
-    result = payload.get("result")
-    if not isinstance(result, Mapping):
-        return None
-
-    data_stage = _predictive_extract_stage(result, "data")
-    bnn_stage = _predictive_extract_stage(result, "bnn")
-    rl_stage = _predictive_extract_stage(result, "rl")
-    evaluation_stage = _predictive_extract_stage(result, "evaluation")
-
-    version = evaluation_stage.get("model_version")
-    if not isinstance(version, str) or not version:
-        return None
-
-    enabled = bool(data_stage.get("news_features_enabled", defaults.enable_news_features))
-    strategy_value = data_stage.get("fusion_strategy") or evaluation_stage.get("fusion_strategy")
-    try:
-        fusion_strategy = FusionStrategy(str(strategy_value)) if strategy_value else defaults.strategy
-    except ValueError:
-        fusion_strategy = defaults.strategy
-
-    fusion_config = FusionConfig(
-        enable_news_features=enabled,
-        strategy=fusion_strategy,
-        news_weight=float(data_stage.get("news_weight", defaults.news_weight)),
-        confidence_threshold=float(
-            data_stage.get("news_confidence_threshold", defaults.confidence_threshold)
-        ),
-        news_model_version=(
-            data_stage.get("news_model_version") or defaults.news_model_version
-        ),
-    )
-    if not enabled:
-        fusion_config = FusionConfig()
-
-    return PredictiveModelState(
-        version=version,
-        posterior_mean=float(bnn_stage.get("posterior_mean", 0.0)),
-        posterior_std=max(float(bnn_stage.get("posterior_std", 1.0)), 1e-6),
-        policy_score=float(rl_stage.get("policy_score", 0.0)),
-        fusion_config=fusion_config,
-        metrics=_predictive_extract_metrics(evaluation_stage),
-    )
 
 
 def _should_auto_configure_redis(env: Mapping[str, str]) -> bool:
@@ -700,26 +581,8 @@ def _merge_settings_with_discovery(
         risk_service_url=_pick(
             settings.risk_service_url, discovered_settings.risk_service_url
         ),
-        strategy_service_url=_pick(
-            settings.strategy_service_url,
-            discovered_settings.strategy_service_url,
-        ),
-        strategy_studio_service_url=_pick(
-            settings.strategy_studio_service_url,
-            discovered_settings.strategy_studio_service_url,
-        ),
-        ai_model_ops_service_url=_pick(
-            settings.ai_model_ops_service_url,
-            discovered_settings.ai_model_ops_service_url,
-        ),
-        news_service_url=_pick(
-            settings.news_service_url, discovered_settings.news_service_url
-        ),
         audit_service_url=_pick(
             settings.audit_service_url, discovered_settings.audit_service_url
-        ),
-        agents_service_url=_pick(
-            settings.agents_service_url, discovered_settings.agents_service_url
         ),
         service_docs=tuple(merged_service_docs.values()),
         websocket_channels=_pick(
@@ -772,15 +635,6 @@ def create_app(
     audit_reporter = build_audit_reporter_from_env(os.environ, service="api")
     provided_resources = resources
     resources = resources or AppResources()
-    if resources.ai_model_ops_event_store is None:
-        resources.ai_model_ops_event_store = JobEventStore()
-    if resources.predictive_model_repository is None:
-        resources.predictive_model_repository = PredictiveModelRepository()
-    if resources.predictive_inference_engine is None:
-        if os.environ.get("ENABLE_LOCAL_INFERENCE") == "true":
-            from .predictive_inference_engine import LocalPredictiveInferenceEngine
-
-            resources.predictive_inference_engine = LocalPredictiveInferenceEngine()
     queue_map: dict[str, TaskQueue] = dict(resources.queues)
     metrics: ObservabilityMetrics = resources.metrics or get_metrics()
     resources.metrics = metrics
@@ -815,14 +669,9 @@ def create_app(
             "orders",
             "market-data",
             "risk",
-            "strategy",
-            "strategy-studio",
-            "ai-model-ops",
-            "news-service",
             "audit",
             "strategy-spec",
             "screeners",
-            "agents",
         ),
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
@@ -841,11 +690,7 @@ def create_app(
             "orders": settings.orders_service_url,
             "market-data": settings.market_data_service_url,
             "risk": settings.risk_service_url,
-            "strategy-studio": settings.strategy_studio_service_url,
-            "ai-model-ops": settings.ai_model_ops_service_url,
-            "news-service": settings.news_service_url,
             "audit": settings.audit_service_url,
-            "agents": settings.agents_service_url,
         }
         fallback = fallback_map.get(name)
         resolved_url = build_service_url(instance)
@@ -1274,16 +1119,11 @@ def create_app(
         redis_forward_task = None
         redis_forward_stop: asyncio.Event | None = None
         redis_forward_status: RedisForwarderStatus | None = None
-        strategy_push_task: asyncio.Task | None = None
-        strategy_push_stop: asyncio.Event | None = None
         strategy_spec_subscription_status_task: asyncio.Task | None = None
         strategy_spec_subscription_status_stop: asyncio.Event | None = None
         strategy_spec_subscription_status_listener: Callable[[str], Awaitable[None] | None] | None = None
-        strategy_list_warm_task: asyncio.Task | None = None
         strategy_spec_proxy_warm_task: asyncio.Task | None = None
         orders_snapshot_broadcaster = None
-        predictive_listeners: list[Any] = []
-        predictive_listener_tasks: list[asyncio.Task] = []
         strategy_spec_subscription_status_topic = "strategy_spec.subscription_status"
         strategy_spec_subscription_status_signatures: dict[int, str] = {}
 
@@ -1531,7 +1371,6 @@ def create_app(
                 else:
                     session_factory = None
             if session_factory is not None:
-                app.state.simulation_archive_repository = SimulationArchiveRepository(session_factory)
                 notification_repository = NotificationRepository(session_factory)
                 app.state.notification_repository = notification_repository
                 notification_settings_repository = NotificationSettingsRepository(session_factory)
@@ -1660,137 +1499,11 @@ def create_app(
                     stop_event=redis_forward_stop,
                     channel_prefix=settings.websocket_channel_prefix,
                     channel_mappings=channel_mappings or None,
-                    event_store=resources.ai_model_ops_event_store,
                     event_hook=_handle_forwarded_event,
                     status=redis_forward_status,
                 )
             )
 
-            async def _strategy_push_worker() -> None:
-                interval = max(float(getattr(settings, "service_status_refresh_interval", 30.0)), 5.0)
-                hub = getattr(app.state, "websocket_hub", None)
-                client = getattr(app.state, "strategy_client", None)
-                if hub is None or client is None:
-                    return
-                last_strategy_status_signatures: dict[str, str] = {}
-
-                def _strip_strategy_status_volatility(value: Any) -> Any:
-                    if isinstance(value, Mapping):
-                        volatile_keys = {
-                            "updated_at",
-                            "updatedAt",
-                            "refreshed_at",
-                            "refreshedAt",
-                            "last_heartbeat_at",
-                            "lastHeartbeatAt",
-                            "timestamp",
-                        }
-                        return {
-                            key: _strip_strategy_status_volatility(item)
-                            for key, item in value.items()
-                            if key not in volatile_keys
-                        }
-                    if isinstance(value, list):
-                        return [_strip_strategy_status_volatility(item) for item in value]
-                    if isinstance(value, tuple):
-                        return [_strip_strategy_status_volatility(item) for item in value]
-                    return value
-
-                def _strategy_status_signature(payload: Mapping[str, Any]) -> str:
-                    try:
-                        return json.dumps(
-                            _strip_strategy_status_volatility(payload),
-                            sort_keys=True,
-                            separators=(",", ":"),
-                            default=str,
-                        )
-                    except Exception:
-                        return repr(_strip_strategy_status_volatility(payload))
-
-                def _strategy_status_key(payload: Mapping[str, Any]) -> str:
-                    candidate = (
-                        payload.get("id")
-                        or payload.get("strategy_id")
-                        or payload.get("strategyId")
-                        or payload.get("name")
-                    )
-                    return str(candidate) if candidate is not None else repr(payload)
-
-                try:
-                    try:
-                        await asyncio.wait_for(strategy_push_stop.wait(), timeout=60.0)
-                        return
-                    except asyncio.TimeoutError:
-                        pass
-                    while True:
-                        try:
-                            listing = await client.list_strategies()
-                        except Exception:
-                            pass
-                        else:
-                            records = []
-                            if hasattr(listing, "strategies"):
-                                records = getattr(listing, "strategies", []) or []
-                            elif isinstance(listing, dict):
-                                records = listing.get("strategies") or []
-                            payloads: list[dict[str, object]] = []
-                            for rec in records:
-                                if hasattr(rec, "model_dump"):
-                                    d = rec.model_dump()
-                                elif hasattr(rec, "dict"):
-                                    d = rec.dict()
-                                elif isinstance(rec, dict):
-                                    d = rec
-                                else:
-                                    d = {}
-                                payloads.append(d)
-                            try:
-                                snapshot = getattr(app.state, "strategy_market_data_snapshot", None)
-                                items: list[Mapping[str, Any]] = []
-                                if isinstance(snapshot, Mapping):
-                                    raw_items = snapshot.get("subscriptions") or snapshot.get("items") or []
-                                    if isinstance(raw_items, list):
-                                        items = [it for it in raw_items if isinstance(it, Mapping)]
-                                if items:
-                                    for p in payloads:
-                                        symbol = p.get("symbol")
-                                        if not symbol:
-                                            continue
-                                        sym = str(symbol)
-                                        for si in items:
-                                            s = si.get("symbol") or si.get("id")
-                                            if s and str(s) == sym:
-                                                refreshed = si.get("updatedAt") or si.get("updated_at")
-                                                timeframe = si.get("timeframe") or si.get("interval")
-                                                p["subscription_status"] = [{
-                                                    "symbol": sym,
-                                                    "interval": timeframe if isinstance(timeframe, str) else None,
-                                                    "subscribed_at": si.get("startedAt") or si.get("subscribed_at") or si.get("subscribedAt"),
-                                                    "refreshed_at": refreshed,
-                                                }]
-                                                break
-                            except Exception:
-                                pass
-                            for p in payloads:
-                                try:
-                                    key = _strategy_status_key(p)
-                                    signature = _strategy_status_signature(p)
-                                    if last_strategy_status_signatures.get(key) == signature:
-                                        continue
-                                    await hub.broadcast("strategy.status", p)
-                                    last_strategy_status_signatures[key] = signature
-                                except Exception:
-                                    continue
-                        try:
-                            await asyncio.wait_for(strategy_push_stop.wait(), timeout=interval)
-                        except asyncio.TimeoutError:
-                            continue
-                        break
-                except asyncio.CancelledError:
-                    raise
-
-            strategy_push_stop = asyncio.Event()
-            strategy_push_task = asyncio.create_task(_strategy_push_worker())
 
         if (
             resources.redis_manager is not None
@@ -1890,115 +1603,6 @@ def create_app(
             name="strategy-spec-proxy-cache-warm",
         )
 
-        async def _warm_strategy_list_cache() -> None:
-            try:
-                await asyncio.sleep(2.0)
-                from src.server.routes.strategy import warm_strategy_list_cache
-
-                await warm_strategy_list_cache(app)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                LOGGER.debug("Failed to warm strategy list cache", exc_info=True)
-
-        strategy_list_warm_task = asyncio.create_task(
-            _warm_strategy_list_cache(),
-            name="strategy-list-cache-warm",
-        )
-
-        if resources.redis_manager is not None:
-            predictive_repo = resources.predictive_model_repository
-            if predictive_repo is None:
-                predictive_repo = PredictiveModelRepository()
-                resources.predictive_model_repository = predictive_repo
-            predictive_defaults = FusionConfig()
-            predictive_pubsub = PubSubChannel(resources.redis_manager)
-            prefix = settings.websocket_channel_prefix or ""
-
-            def _resolve_predictive_channel(channel: str) -> str:
-                base = channel.strip()
-                if not prefix:
-                    return base
-                if base.startswith(prefix):
-                    return base
-                return f"{prefix}{base}"
-
-            async def _start_predictive_listener(
-                channel: str,
-                label: str,
-                handler: Callable[[Mapping[str, object]], None],
-            ) -> None:
-                try:
-                    listener = await predictive_pubsub.listen(channel)
-                except Exception:  # pragma: no cover - defensive guard
-                    LOGGER.exception(
-                        "Failed to subscribe to predictive %s channel %s", label, channel
-                    )
-                    return
-                predictive_listeners.append(listener)
-
-                async def _consume() -> None:
-                    try:
-                        async for message in listener:
-                            if isinstance(message, Mapping):
-                                handler(message)
-                    except asyncio.CancelledError:  # pragma: no cover - cooperative cancel
-                        raise
-                    except Exception:  # pragma: no cover - defensive guard
-                        LOGGER.exception(
-                            "Predictive %s listener for channel %s failed", label, channel
-                        )
-                    finally:
-                        close = getattr(listener, "aclose", None)
-                        if callable(close):
-                            with suppress(Exception):
-                                await close()
-
-                predictive_listener_tasks.append(
-                    asyncio.create_task(
-                        _consume(),
-                        name=f"predictive-{label}-listener",
-                    )
-                )
-
-            def _handle_predictive_result(payload: Mapping[str, object]) -> None:
-                state = _predictive_build_state(payload, predictive_defaults)
-                if state is None:
-                    return
-                predictive_repo.upsert(state)
-
-            def _handle_predictive_activation(payload: Mapping[str, object]) -> None:
-                version = payload.get("model_version") or payload.get("version")
-                if not isinstance(version, str) or not version:
-                    return
-                existing = predictive_repo.get(version)
-                if existing is None:
-                    predictive_repo.upsert(
-                        PredictiveModelState(
-                            version=version,
-                            posterior_mean=0.0,
-                            posterior_std=1.0,
-                            policy_score=0.0,
-                            fusion_config=FusionConfig(),
-                            metrics={},
-                        )
-                    )
-                try:
-                    predictive_repo.activate(version)
-                except KeyError:
-                    return
-
-            await _start_predictive_listener(
-                _resolve_predictive_channel("ai_model_ops.result"),
-                "result",
-                _handle_predictive_result,
-            )
-            for activation_channel in ("ai_model_ops.model.activated", "model.activated"):
-                await _start_predictive_listener(
-                    _resolve_predictive_channel(activation_channel),
-                    "activation",
-                    _handle_predictive_activation,
-                )
 
         # Start analytics telemetry
         asyncio.create_task(track_server_start())
@@ -2048,10 +1652,6 @@ def create_app(
                 strategy_spec_proxy_warm_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await strategy_spec_proxy_warm_task
-            if strategy_list_warm_task is not None:
-                strategy_list_warm_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await strategy_list_warm_task
             if strategy_spec_subscription_status_listener is not None:
                 hub.remove_subscription_listener(strategy_spec_subscription_status_listener)
             await _stop_strategy_spec_subscription_status_worker()
@@ -2059,7 +1659,6 @@ def create_app(
                 dispose = getattr(database_engine, "dispose", None)
                 if callable(dispose):
                     await dispose()
-            app.state.simulation_archive_repository = None
             await stop_discovered_service_clients(
                 getattr(app.state, "service_client_bootstrap_task", None),
                 getattr(app.state, "service_client_bootstrap", None),
@@ -2076,19 +1675,6 @@ def create_app(
             current_risk_client = getattr(app.state, "risk_client", None)
             if current_risk_client is not None:
                 await current_risk_client.aclose()
-            current_strategy_client = getattr(app.state, "strategy_client", None)
-            if current_strategy_client is not None:
-                await current_strategy_client.aclose()
-            current_ai_model_ops_client = getattr(
-                app.state, "ai_model_ops_client", None
-            )
-            if current_ai_model_ops_client is not None:
-                await current_ai_model_ops_client.aclose()
-            current_news_service_client = getattr(
-                app.state, "news_service_client", None
-            )
-            if current_news_service_client is not None:
-                await current_news_service_client.aclose()
             for queue in app.state.queues.values():
                 await queue.requeue_inflight()
             snapshot_broadcaster = getattr(
@@ -2104,24 +1690,6 @@ def create_app(
                 redis_forward_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await redis_forward_task
-            if predictive_listener_tasks:
-                for task in predictive_listener_tasks:
-                    task.cancel()
-                for task in predictive_listener_tasks:
-                    with suppress(asyncio.CancelledError):
-                        await task
-            if predictive_listeners:
-                for listener in predictive_listeners:
-                    close = getattr(listener, "aclose", None)
-                    if callable(close):
-                        with suppress(Exception):
-                            await close()
-            if strategy_push_stop is not None:
-                strategy_push_stop.set()
-            if strategy_push_task is not None:
-                strategy_push_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await strategy_push_task
             if screener_notification_bridge is not None:
                 await screener_notification_bridge.close()
                 app.state.screener_notification_bridge = None
@@ -2141,11 +1709,6 @@ def create_app(
             if audit_reporter is not None:
                 await audit_reporter.aclose()
             app.state.audit_reporter = None
-            audit_signal_monitor = getattr(app.state, "audit_signal_monitor", None)
-            if audit_signal_monitor is not None:
-                with suppress(Exception):
-                    await audit_signal_monitor.close()
-            app.state.audit_signal_monitor = None
 
     app = FastAPI(
         title=settings.app_name,
@@ -2163,8 +1726,6 @@ def create_app(
     app.state.resources = resources
     app.state.service_discovery_snapshot = discovery_snapshot
     app.state.metrics = metrics
-    app.state.predictive_model_repository = resources.predictive_model_repository
-    app.state.predictive_inference_engine = resources.predictive_inference_engine
 
     hub = resources.websocket_hub or WebSocketHub()
 
@@ -2212,7 +1773,6 @@ def create_app(
     _configure_auth_state()
     app.state.websocket_hub = hub
     resources.websocket_hub = hub
-    app.state.audit_signal_monitor = AuditSignalMonitor(app, hub)
     app.state.broker_switch_orchestrator = None
     if resources.redis_manager is not None:
         async def _publish_broker_switch(event: str, payload: Mapping[str, Any]) -> None:
@@ -2285,8 +1845,6 @@ def create_app(
         redis_manager=resources.redis_manager,
     )
     app.state.notifications = notifications
-    app.state.ai_model_ops_event_store = resources.ai_model_ops_event_store
-    app.state.simulation_archive_repository = None
     app.state.notification_repository = None
     app.state.notification_settings_repository = None
     app.state.cloud_runtime_config_repository = None
@@ -2541,233 +2099,7 @@ def create_app(
         restart_timeout=settings.service_restart_timeout,
     )
     app.state.service_controller = service_controller
-    
-    async def _publish_restart_notification(
-        *,
-        service_name: str,
-        succeeded: bool,
-        reason: str,
-        error: str | None = None,
-        source: str = "auto",
-    ) -> None:
-        manager = getattr(app.state, "notifications", None)
-        if manager is None:
-            return
-        occurred_at = datetime.now(timezone.utc)
-        localized_content = build_service_restart_content(
-            service_name=service_name, succeeded=succeeded, occurred_at=occurred_at, reason=reason, error=error
-        )
-        try:
-            notification = await manager.push(
-                localized_content["zh"]["message"],
-                level="warning" if not succeeded else "info",
-                category="system",
-                title="服务重启通知",
-                metadata=attach_localized_content({
-                    "service": service_name,
-                    "status": "succeeded" if succeeded else "failed",
-                    "reason": reason,
-                    "error": error if not succeeded else None,
-                    "source": source,
-                    "timestamp": occurred_at.isoformat(),
-                }, localized_content),
-            )
-            hub = getattr(app.state, "websocket_hub", None)
-            if hub is not None:
-                await hub.broadcast("notifications", notification.to_dict())
-        except Exception:
-            LOGGER.warning(
-                "Failed to publish restart notification for service=%s",
-                service_name,
-                exc_info=True,
-            )
 
-    auto_restart_enabled_raw = os.getenv("STRATEGY_CLIENT_AUTO_RESTART_ENABLED", "0")
-    strategy_client_auto_restart_enabled = auto_restart_enabled_raw.strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
-    try:
-        strategy_client_auto_restart_min_failures = max(
-            1, int(os.getenv("STRATEGY_CLIENT_AUTO_RESTART_MIN_FAILURES", "6"))
-        )
-    except (TypeError, ValueError):
-        strategy_client_auto_restart_min_failures = 6
-    try:
-        strategy_client_auto_restart_min_unavailable_seconds = max(
-            0.0,
-            float(
-                os.getenv(
-                    "STRATEGY_CLIENT_AUTO_RESTART_MIN_UNAVAILABLE_SECONDS",
-                    "180",
-                )
-            ),
-        )
-    except (TypeError, ValueError):
-        strategy_client_auto_restart_min_unavailable_seconds = 180.0
-    try:
-        strategy_client_auto_restart_success_cooldown = max(
-            5.0,
-            float(
-                os.getenv(
-                    "STRATEGY_CLIENT_AUTO_RESTART_SUCCESS_COOLDOWN_SECONDS",
-                    "300",
-                )
-            ),
-        )
-    except (TypeError, ValueError):
-        strategy_client_auto_restart_success_cooldown = 300.0
-
-    strategy_restart_state = getattr(app.state, "strategy_restart_state", None)
-    if not isinstance(strategy_restart_state, dict):
-        strategy_restart_state = {
-            "next_attempt_after": 0.0,
-            "failure_count": 0,
-            "first_failure_at": 0.0,
-            "in_flight": False,
-        }
-        app.state.strategy_restart_state = strategy_restart_state
-
-    async def _handle_strategy_unavailable(
-        method: str, path: str, exc: Exception
-    ) -> None:
-        if not strategy_client_auto_restart_enabled:
-            return
-        state = getattr(app.state, "strategy_restart_state", None)
-        if not isinstance(state, dict):
-            return
-        now = time.monotonic()
-        next_attempt_after = float(state.get("next_attempt_after", 0.0) or 0.0)
-        if state.get("in_flight") or now < next_attempt_after:
-            return
-        failure_count = int(state.get("failure_count", 0) or 0) + 1
-        state["failure_count"] = failure_count
-        first_failure_at = float(state.get("first_failure_at", 0.0) or 0.0)
-        if first_failure_at <= 0.0:
-            first_failure_at = now
-            state["first_failure_at"] = first_failure_at
-        unavailable_seconds = max(0.0, now - first_failure_at)
-        if (
-            failure_count < strategy_client_auto_restart_min_failures
-            or unavailable_seconds < strategy_client_auto_restart_min_unavailable_seconds
-        ):
-            gate_delay = min(
-                30.0,
-                max(
-                    5.0,
-                    strategy_client_auto_restart_min_unavailable_seconds
-                    / max(1, strategy_client_auto_restart_min_failures),
-                ),
-            )
-            state["next_attempt_after"] = now + gate_delay
-            LOGGER.warning(
-                "strategy.client.restart_deferred method=%s path=%s error=%s "
-                "failures=%d/%d unavailable_for=%.1fs/%.1fs retry_in=%.1fs",
-                method,
-                path,
-                type(exc).__name__,
-                failure_count,
-                strategy_client_auto_restart_min_failures,
-                unavailable_seconds,
-                strategy_client_auto_restart_min_unavailable_seconds,
-                gate_delay,
-            )
-            return
-        state["in_flight"] = True
-        try:
-            watchdog_url = str(getattr(settings, "service_watchdog_url", "") or "").strip()
-            if not watchdog_url:
-                raise RestartError("Service watchdog URL is not configured")
-            if "://" not in watchdog_url:
-                watchdog_url = f"http://{watchdog_url}"
-            restart_reason = (
-                f"strategy client unavailable: {type(exc).__name__}"
-            )
-            async with httpx.AsyncClient(
-                timeout=max(1.0, float(settings.service_restart_timeout))
-            ) as client:
-                response = await client.post(
-                    f"{watchdog_url.rstrip('/')}/watchdog/actions/services/{quote('strategy', safe='')}/restart",
-                    json={
-                        "reason": restart_reason,
-                        "source": "api:auto-recovery",
-                    },
-                )
-            if response.status_code >= 400:
-                detail = response.text.strip() or f"status={response.status_code}"
-                raise RestartError(f"Service watchdog restart failed: {detail}")
-            state["failure_count"] = 0
-            state["first_failure_at"] = 0.0
-            state["next_attempt_after"] = (
-                now + strategy_client_auto_restart_success_cooldown
-            )
-            await _publish_restart_notification(
-                service_name="strategy",
-                succeeded=True,
-                reason=restart_reason,
-                source="api:auto-recovery",
-            )
-            LOGGER.warning(
-                "strategy.client.restart_triggered method=%s path=%s error=%s",
-                method,
-                path,
-                type(exc).__name__,
-            )
-        except RestartError as restart_exc:
-            backoff_delay = min(300.0, 5.0 * (2 ** max(0, failure_count - 1)))
-            state["next_attempt_after"] = now + backoff_delay
-            restart_reason = (
-                f"strategy client unavailable: {type(exc).__name__}"
-            )
-            await _publish_restart_notification(
-                service_name="strategy",
-                succeeded=False,
-                reason=restart_reason,
-                error=str(restart_exc),
-                source="api:auto-recovery",
-            )
-            try:
-                LOGGER.warning(
-                    "strategy.client.restart_failed method=%s path=%s error=%s "
-                    "retry_in=%.1fs attempts=%d reason=%s",
-                    method,
-                    path,
-                    type(exc).__name__,
-                    backoff_delay,
-                    failure_count,
-                    str(restart_exc),
-                )
-            except Exception:
-                pass
-        except Exception:
-            backoff_delay = min(300.0, 5.0 * (2 ** max(0, failure_count - 1)))
-            state["next_attempt_after"] = now + backoff_delay
-            restart_reason = (
-                f"strategy client unavailable: {type(exc).__name__}"
-            )
-            await _publish_restart_notification(
-                service_name="strategy",
-                succeeded=False,
-                reason=restart_reason,
-                error=str(exc),
-                source="api:auto-recovery",
-            )
-            LOGGER.warning(
-                "strategy.client.restart_failed method=%s path=%s error=%s "
-                "retry_in=%.1fs attempts=%d",
-                method,
-                path,
-                type(exc).__name__,
-                backoff_delay,
-                failure_count,
-                exc_info=True,
-            )
-        finally:
-            state["in_flight"] = False
-
-    app.state.strategy_client_unavailable_handler = _handle_strategy_unavailable
 
     service_discovery: ServiceDiscovery | None = resources.service_discovery
     if (
@@ -2865,11 +2197,6 @@ def create_app(
 
         _ensure_runtime_dependencies()
 
-        strategy_client = clients.get("strategy_client")
-        if strategy_client is not None and hasattr(strategy_client, "set_unavailable_handler"):
-            strategy_client.set_unavailable_handler(
-                getattr(app.state, "strategy_client_unavailable_handler", None)
-            )
 
         for state_attr, resolver in resolvers.items():
             setattr(app.state, f"{state_attr}_resolver", resolver)
@@ -2906,34 +2233,6 @@ def create_app(
                 base_url_resolver=_base_url_resolver(resolver),
             )
 
-        def _strategy_client(resolver: ServiceConfigResolver) -> StrategyServiceClient:
-            return StrategyServiceClient(
-                "",
-                timeout=settings.strategy_request_timeout,
-                long_request_timeout=settings.strategy_long_request_timeout,
-                base_url_resolver=_base_url_resolver(resolver),
-                unavailable_handler=getattr(
-                    app.state, "strategy_client_unavailable_handler", None
-                ),
-            )
-
-        def _ai_model_ops_client(
-            resolver: ServiceConfigResolver,
-        ) -> ModelOpsServiceClient:
-            return ModelOpsServiceClient(
-                "",
-                timeout=settings.ai_model_ops_request_timeout,
-                base_url_resolver=_base_url_resolver(resolver),
-            )
-
-        def _news_service_client(
-            resolver: ServiceConfigResolver,
-        ) -> NewsServiceClient:
-            return NewsServiceClient(
-                "",
-                timeout=settings.news_service_request_timeout,
-                base_url_resolver=_base_url_resolver(resolver),
-            )
 
         specs = [
             DiscoveredServiceClientSpec("account", "account_client", _account_client),
@@ -2942,12 +2241,6 @@ def create_app(
                 "market-data", "market_data_client", _market_data_client
             ),
             DiscoveredServiceClientSpec("risk", "risk_client", _risk_client),
-            DiscoveredServiceClientSpec(
-                "ai-model-ops", "ai_model_ops_client", _ai_model_ops_client
-            ),
-            DiscoveredServiceClientSpec(
-                "news-service", "news_service_client", _news_service_client
-            ),
         ]
         return specs
 
@@ -2981,17 +2274,6 @@ def create_app(
         if current_settings is not settings:
             settings = current_settings
 
-        def _close_async_client(client: Any) -> None:
-            async def _close() -> None:
-                with suppress(Exception):
-                    await client.aclose()
-
-            try:
-                loop = asyncio.get_running_loop()
-            except RuntimeError:
-                asyncio.run(_close())
-            else:
-                loop.create_task(_close())
 
         account_client = resources.account_client
         account_resolver_available = (
@@ -3156,242 +2438,6 @@ def create_app(
             LOGGER.warning("Risk client not initialized because discovery resolver is unavailable")
         app.state.risk_client = risk_client
 
-        strategy_client = resources.strategy_client
-        legacy_strategy_service_enabled = str(
-            os.environ.get("LEGACY_STRATEGY_SERVICE_ENABLED", "false")
-        ).strip().lower() in {"1", "true", "yes", "on"}
-        normalized_strategy_url = ""
-        try:
-            LOGGER.info(
-                "strategy.client.init.begin configured_url=%s discovery_enabled=%s resources_client_type=%s has_request=%s current_url=%s",
-                "",
-                settings.service_discovery_enabled,
-                type(strategy_client).__name__ if strategy_client is not None else None,
-                bool(hasattr(strategy_client, "_request")) if strategy_client is not None else False,
-                getattr(strategy_client, "_base_url", None) if isinstance(strategy_client, StrategyServiceClient) else None,
-            )
-        except Exception:
-            pass
-        async def _resolve_strategy_base_url() -> str | None:
-            return await _resolve_discovered_service_url("strategy")
-        try:
-            LOGGER.info("strategy.client.init.normalized_url url=%s", normalized_strategy_url)
-        except Exception:
-            pass
-        if not legacy_strategy_service_enabled:
-            if isinstance(strategy_client, StrategyServiceClient):
-                _close_async_client(strategy_client)
-            strategy_client = None
-            resources.strategy_client = None
-        elif not normalized_strategy_url:
-            if settings.service_discovery_enabled and resources.service_discovery is not None:
-                try:
-                    LOGGER.info(
-                        "strategy.client.init.deferred discovery_enabled=%s",
-                        settings.service_discovery_enabled,
-                    )
-                except Exception:
-                    pass
-                strategy_client = StrategyServiceClient(
-                    "",
-                    timeout=settings.strategy_request_timeout,
-                    long_request_timeout=settings.strategy_long_request_timeout,
-                    unavailable_handler=getattr(
-                        app.state, "strategy_client_unavailable_handler", None
-                    ),
-                )
-                if hasattr(strategy_client, "set_base_url_resolver"):
-                    strategy_client.set_base_url_resolver(_resolve_strategy_base_url)
-                if hasattr(strategy_client, "set_unavailable_handler"):
-                    strategy_client.set_unavailable_handler(
-                        getattr(app.state, "strategy_client_unavailable_handler", None)
-                    )
-                resources.strategy_client = strategy_client
-            else:
-                if isinstance(strategy_client, StrategyServiceClient):
-                    _close_async_client(strategy_client)
-                strategy_client = None
-                resources.strategy_client = None
-                try:
-                    LOGGER.warning("strategy.client.init.disabled reason=no_url")
-                except Exception:
-                    pass
-        else:
-            if strategy_client is None:
-                try:
-                    LOGGER.info(
-                        "strategy.client.init.build_new target_url=%s timeout=%s long_timeout=%s",
-                        normalized_strategy_url,
-                        settings.strategy_request_timeout,
-                        settings.strategy_long_request_timeout,
-                    )
-                except Exception:
-                    pass
-                strategy_client = StrategyServiceClient(
-                    normalized_strategy_url,
-                    timeout=settings.strategy_request_timeout,
-                    long_request_timeout=settings.strategy_long_request_timeout,
-                    unavailable_handler=getattr(
-                        app.state, "strategy_client_unavailable_handler", None
-                    ),
-                )
-                if resources.service_discovery is not None and settings.service_discovery_enabled:
-                    if hasattr(strategy_client, "set_base_url_resolver"):
-                        strategy_client.set_base_url_resolver(_resolve_strategy_base_url)
-                if hasattr(strategy_client, "set_unavailable_handler"):
-                    strategy_client.set_unavailable_handler(
-                        getattr(app.state, "strategy_client_unavailable_handler", None)
-                    )
-                resources.strategy_client = strategy_client
-                try:
-                    LOGGER.info(
-                        "strategy.client.initialized base_url=%s timeout=%s",
-                        normalized_strategy_url,
-                        settings.strategy_request_timeout,
-                    )
-                except Exception:
-                    pass
-            else:
-                current_strategy_url = (
-                    getattr(strategy_client, "_base_url", None)
-                    if isinstance(strategy_client, StrategyServiceClient)
-                    else None
-                )
-                missing_method = not hasattr(strategy_client, "_request")
-                url_changed = current_strategy_url != normalized_strategy_url
-                if missing_method or url_changed:
-                    try:
-                        LOGGER.warning(
-                            "strategy.client.rebuild url_changed=%s missing_method=%s current_url=%s target_url=%s",
-                            url_changed,
-                            missing_method,
-                            current_strategy_url,
-                            normalized_strategy_url,
-                        )
-                    except Exception:
-                        pass
-                    if isinstance(strategy_client, StrategyServiceClient):
-                        _close_async_client(strategy_client)
-                    try:
-                        LOGGER.info(
-                            "strategy.client.init.rebuild_new target_url=%s timeout=%s long_timeout=%s",
-                            normalized_strategy_url,
-                            settings.strategy_request_timeout,
-                            settings.strategy_long_request_timeout,
-                        )
-                    except Exception:
-                        pass
-                    strategy_client = StrategyServiceClient(
-                        normalized_strategy_url,
-                        timeout=settings.strategy_request_timeout,
-                        long_request_timeout=settings.strategy_long_request_timeout,
-                        unavailable_handler=getattr(
-                            app.state, "strategy_client_unavailable_handler", None
-                        ),
-                    )
-                    if resources.service_discovery is not None and settings.service_discovery_enabled:
-                        if hasattr(strategy_client, "set_base_url_resolver"):
-                            strategy_client.set_base_url_resolver(_resolve_strategy_base_url)
-                    if hasattr(strategy_client, "set_unavailable_handler"):
-                        strategy_client.set_unavailable_handler(
-                            getattr(app.state, "strategy_client_unavailable_handler", None)
-                        )
-                    resources.strategy_client = strategy_client
-                else:
-                    if resources.service_discovery is not None and settings.service_discovery_enabled:
-                        if hasattr(strategy_client, "set_base_url_resolver"):
-                            strategy_client.set_base_url_resolver(_resolve_strategy_base_url)
-                    if hasattr(strategy_client, "set_unavailable_handler"):
-                        strategy_client.set_unavailable_handler(
-                            getattr(app.state, "strategy_client_unavailable_handler", None)
-                        )
-                    resources.strategy_client = strategy_client
-        app.state.strategy_client = strategy_client
-        if strategy_client is not None:
-            app.state.strategy_client_url = getattr(strategy_client, "_base_url", None)
-            app.state.strategy_client_timeout = getattr(
-                strategy_client,
-                "_timeout",
-                settings.strategy_request_timeout,
-            )
-            app.state.strategy_client_long_timeout = getattr(
-                strategy_client,
-                "_long_request_timeout",
-                settings.strategy_long_request_timeout,
-            )
-            try:
-                LOGGER.info(
-                    "strategy.client.injected base_url=%s timeout=%s has_request=%s type=%s",
-                    app.state.strategy_client_url,
-                    app.state.strategy_client_timeout,
-                    bool(hasattr(strategy_client, "_request")),
-                    type(strategy_client).__name__ if strategy_client is not None else None,
-                )
-            except Exception:
-                pass
-        else:
-            app.state.strategy_client_url = None
-            app.state.strategy_client_timeout = None
-            app.state.strategy_client_long_timeout = None
-
-        ai_model_ops_client = resources.ai_model_ops_client
-        app.state.ai_model_ops_client = ai_model_ops_client
-        if ai_model_ops_client is not None:
-            app.state.ai_model_ops_client_url = ai_model_ops_client.base_url
-            app.state.ai_model_ops_client_timeout = getattr(
-                ai_model_ops_client,
-                "_timeout",
-                settings.ai_model_ops_request_timeout,
-            )
-        else:
-            app.state.ai_model_ops_client_url = None
-            app.state.ai_model_ops_client_timeout = None
-
-        news_service_client = resources.news_service_client
-        app.state.news_service_client = news_service_client
-        if news_service_client is not None:
-            app.state.news_service_client_url = news_service_client.base_url
-            app.state.news_service_client_timeout = getattr(
-                news_service_client,
-                "_timeout",
-                settings.news_service_request_timeout,
-            )
-        else:
-            app.state.news_service_client_url = None
-            app.state.news_service_client_timeout = None
-
-        predictive_repository = resources.predictive_model_repository
-        if predictive_repository is None:
-            predictive_repository = PredictiveModelRepository()
-            resources.predictive_model_repository = predictive_repository
-        app.state.predictive_model_repository = predictive_repository
-
-        inference_engine = resources.predictive_inference_engine
-        if inference_engine is None:
-            if os.environ.get("ENABLE_LOCAL_INFERENCE") == "true":
-                from .predictive_inference_engine import LocalPredictiveInferenceEngine
-
-                inference_engine = LocalPredictiveInferenceEngine()
-                resources.predictive_inference_engine = inference_engine
-        app.state.predictive_inference_engine = inference_engine
-
-        predictive_inference_client = None
-        if ai_model_ops_client is not None and inference_engine is not None:
-            predictive_inference_client = PredictiveInferenceClient(
-                ai_model_ops_client,
-                inference_engine,
-            )
-        app.state.predictive_inference_client = predictive_inference_client
-
-        runtime_dependencies = getattr(app.state, "strategy_runtime_dependencies", None)
-        if runtime_dependencies is None:
-            runtime_dependencies = {}
-            app.state.strategy_runtime_dependencies = runtime_dependencies
-        runtime_dependencies["predictive_model_repository"] = predictive_repository
-        if predictive_inference_client is not None:
-            runtime_dependencies["predictive_inference_client"] = predictive_inference_client
-        else:
-            runtime_dependencies.pop("predictive_inference_client", None)
 
     app.state.ensure_runtime_dependencies = _ensure_runtime_dependencies
     _ensure_runtime_dependencies()
@@ -3461,11 +2507,6 @@ def create_app(
             allow_methods=allow_methods,
             allow_headers=allow_headers,
         )
-
-    # Mount reports directory for static access (e.g. for viewing simulation results)
-    reports_dir = os.path.join(os.getcwd(), "reports")
-    if os.path.isdir(reports_dir):
-        app.mount("/reports", StaticFiles(directory=reports_dir), name="reports")
 
     include_routes(app)
 

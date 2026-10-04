@@ -36,7 +36,7 @@ _RELEVANT_TOPICS = {
     "market.indicators",
 }
 
-MARKET_SYMBOL_TOPICS = frozenset((*_RELEVANT_TOPICS, "market.news"))
+MARKET_SYMBOL_TOPICS = frozenset(_RELEVANT_TOPICS)
 
 _TOPIC_FEATURE = {
     "market.dom": "dom",

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -979,7 +980,7 @@ class GlobalRiskRuntime:
                     if isinstance(symbol, str) and symbol.strip():
                         latest[symbol.strip().upper()] = pos
                 self._latest_positions = latest
-                
+
                 settings = (
                     await self._cache.load_settings(
                         adapter_id, broker_account_id=broker_account_id
@@ -989,7 +990,7 @@ class GlobalRiskRuntime:
                 )
                 if not settings or settings.single_trade_max_loss is None:
                     continue
-                
+
                 limit = abs(float(settings.single_trade_max_loss))
                 if limit <= 1e-9:
                     continue
@@ -1002,7 +1003,7 @@ class GlobalRiskRuntime:
                         pnl_val = float(unrealized_pnl) if unrealized_pnl is not None else 0.0
                     except (TypeError, ValueError):
                         continue
-                    
+
                     if pnl_val < -limit:
                         await self._force_close_position(pos, "risk_single_trade_loss")
         except asyncio.CancelledError:
@@ -1034,10 +1035,10 @@ class GlobalRiskRuntime:
             qty_val = float(qty) if qty is not None else 0.0
         except (TypeError, ValueError):
             return
-        
+
         if abs(qty_val) < 1e-9 or not symbol:
             return
-            
+
         side = "SELL" if qty_val > 0 else "BUY"
         entry_price_hint = None
         avg_cost = pos.get("avg_cost") or pos.get("avgCost")
@@ -1060,7 +1061,7 @@ class GlobalRiskRuntime:
         try:
             await self._orders_client.submit_order(order)
         except Exception:
-            pass 
+            pass
 
     async def _poll_orders_pnl(self) -> None:
         interval = max(1.0, float(self._settings.orders_poll_interval_seconds or 10.0))
@@ -1094,7 +1095,7 @@ class GlobalRiskRuntime:
                 settings = await self._cache.load_settings()
                 if not settings or not settings.weekend_force_close:
                     continue
-                
+
                 now = datetime.now(self._tz)
                 # 4 = Friday
                 if now.weekday() == 4:
@@ -1106,13 +1107,13 @@ class GlobalRiskRuntime:
                         if last_token == token:
                             continue
                         # Only trigger once per weekend window.
-                        
+
                         # Check if already halted
                         if await self._cache.is_daily_halt():
                              # If already halted, maybe check if we need to extend it?
                              # But simpler to just ensure halt is set.
                              pass
-                        
+
                         # Weekend force-close pauses trading only until the next
                         # actual futures session reopen, not until midnight Monday.
                         until = self._next_weekend_resume_utc().isoformat()
@@ -1127,7 +1128,7 @@ class GlobalRiskRuntime:
                             until_iso=until,
                             reason_override="周末强制平仓后暂停交易",
                         )
-                        
+
                         if self._orders_client:
                             await self._orders_client.cancel_all(reason="weekend_force_close")
                             await self._force_close_all_cached_positions("weekend_force_close")
@@ -1161,19 +1162,19 @@ class GlobalRiskRuntime:
         settings = await self._cache.load_settings()
         if settings is None:
             settings = GlobalRiskSettings(0.05, 3, 2, 1)
-        
+
         should_halt = False
-        
+
         # 1. Drawdown Check
         ratio = await self._cache.get_drawdown_ratio()
         if ratio >= settings.max_drawdown_ratio:
             should_halt = True
-            
+
         # 2. Loss Streak Trades Check
         loss_trades = await self._cache.get_loss_streak_trades()
         if loss_trades >= settings.max_loss_streak_trades:
             should_halt = True
-            
+
         # 3. Daily Max Loss Check
         if not should_halt and settings.daily_max_loss is not None:
             daily_pnl = await self._calculate_daily_pnl()
@@ -1576,7 +1577,7 @@ class GlobalRiskRuntime:
                 )
             except Exception:
                 # A notification persistence/forwarding failure must not hide the risk.alert.
-                logger.warning(
+                logging.getLogger(__name__).warning(
                     "Failed to publish global halt notification",
                     exc_info=True,
                 )

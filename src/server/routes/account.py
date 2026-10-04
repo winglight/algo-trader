@@ -66,55 +66,46 @@ async def _account_watchlist_request(
         raise _handle_response_error(exc) from exc
 
 
-@router.get("/strategies/watchlist", include_in_schema=False)
 @router.get("/account/watchlist")
 async def list_account_watchlist(request: Request, user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, object]:
     return await _account_watchlist_request(request, "GET", "/account/watchlist")
 
 
-@router.post("/strategies/watchlist/groups", status_code=201, include_in_schema=False)
 @router.post("/account/watchlist/groups", status_code=201)
 async def create_account_watchlist_group(payload: WatchlistNamePayload, request: Request, user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, object]:
     return await _account_watchlist_request(request, "POST", "/account/watchlist/groups", payload.model_dump())
 
 
-@router.patch("/strategies/watchlist/groups/{group_id:int}", include_in_schema=False)
 @router.patch("/account/watchlist/groups/{group_id:int}")
 async def update_account_watchlist_group(group_id: int, payload: WatchlistNamePayload, request: Request, user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, object]:
     return await _account_watchlist_request(request, "PATCH", f"/account/watchlist/groups/{group_id}", payload.model_dump())
 
 
-@router.delete("/strategies/watchlist/groups/{group_id:int}", include_in_schema=False)
 @router.delete("/account/watchlist/groups/{group_id:int}")
 async def delete_account_watchlist_group(group_id: int, request: Request, user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, object]:
     return await _account_watchlist_request(request, "DELETE", f"/account/watchlist/groups/{group_id}")
 
 
-@router.post("/strategies/watchlist/groups/reorder", include_in_schema=False)
 @router.post("/account/watchlist/groups/reorder")
 async def reorder_account_watchlist_groups(payload: WatchlistReorderPayload, request: Request, user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, object]:
     return await _account_watchlist_request(request, "POST", "/account/watchlist/groups/reorder", payload.model_dump())
 
 
-@router.post("/strategies/watchlist/groups/{group_id:int}/items", status_code=201, include_in_schema=False)
 @router.post("/account/watchlist/groups/{group_id:int}/items", status_code=201)
 async def create_account_watchlist_item(group_id: int, payload: WatchlistSymbolPayload, request: Request, user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, object]:
     return await _account_watchlist_request(request, "POST", f"/account/watchlist/groups/{group_id}/items", payload.model_dump())
 
 
-@router.patch("/strategies/watchlist/items/{item_id:int}", include_in_schema=False)
 @router.patch("/account/watchlist/items/{item_id:int}")
 async def update_account_watchlist_item(item_id: int, payload: WatchlistSymbolPayload, request: Request, user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, object]:
     return await _account_watchlist_request(request, "PATCH", f"/account/watchlist/items/{item_id}", payload.model_dump())
 
 
-@router.delete("/strategies/watchlist/items/{item_id:int}", include_in_schema=False)
 @router.delete("/account/watchlist/items/{item_id:int}")
 async def delete_account_watchlist_item(item_id: int, request: Request, user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, object]:
     return await _account_watchlist_request(request, "DELETE", f"/account/watchlist/items/{item_id}")
 
 
-@router.post("/strategies/watchlist/items/move", include_in_schema=False)
 @router.post("/account/watchlist/items/move")
 async def move_account_watchlist_item(payload: WatchlistMovePayload, request: Request, user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, object]:
     return await _account_watchlist_request(request, "POST", "/account/watchlist/items/move", payload.model_dump())

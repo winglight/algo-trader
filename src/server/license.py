@@ -78,7 +78,7 @@ def require_service_license(request: Request, service_name: str, *, label: str |
     if is_service_licensed(request, service_name):
         return
     feature = label or service_name.replace("_", " ")
-    required_plan = "pro" if service_name in {"audit", "simulation", "strategy_spec"} else "research"
+    required_plan = "pro" if service_name in {"audit", "strategy_spec"} else "research"
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
         detail=subscription_upgrade_detail(

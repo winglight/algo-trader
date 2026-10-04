@@ -171,3 +171,17 @@ async def test_pending_period_llm_work_is_resumed_after_service_start() -> None:
     await asyncio.gather(*service._period_llm_tasks.values())  # noqa: SLF001
     assert repository.summary["llmStatus"] == "evaluated"
     await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_completed_period_evaluation_notifies_report_subscribers():
+    repository = _Repository()
+    updates = []
+    async def notify(report_id, report_type):
+        updates.append((report_id, report_type))
+    service = StrategySpecRuntimeEvaluationService(repository, spec_service=SimpleNamespace(), on_report_updated=notify)
+    async def evaluate(report_id):
+        return repository.payload
+    service.evaluate_period_report_with_llm = evaluate
+    await service._run_period_llm_evaluation(repository.summary["reportId"])
+    assert updates == [(repository.summary["reportId"], "period")]

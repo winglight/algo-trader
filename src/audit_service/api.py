@@ -4,30 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import json
-import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from collections import Counter, defaultdict
 from inspect import isawaitable
 from typing import Any, Mapping, Sequence
 from urllib import request as urllib_request
-from urllib.parse import urlencode, urlparse
+from urllib.parse import urlparse
 
-import httpx
 from fastapi import APIRouter, HTTPException, Query, Request, status
 
 from src.config import load_project_env
 
-from .ai import AUDIT_LLM_MODULE, AuditAiService
 from .repository import AuditRepository
 from .schemas import (
-    AuditAiAnalyzeRequest,
-    AuditAiReport,
-    AuditAiReportsResponse,
-    AuditAiReportDeleteResponse,
-    AuditAiPromptTemplate,
-    AuditAiPromptTemplateListResponse,
-    AuditAiPromptTemplateUpdateRequest,
-    AuditAiLogsResponse,
     AuditFunnelResponse,
     AuditFunnelExplainResponse,
     AuditIngestRequest,
@@ -43,9 +32,6 @@ from .schemas import (
     AuditIssueResolveResponse,
     AuditIssueBulkResolveResponse,
     AuditEventListResponse,
-    AuditCounterfactualJobCreateRequest,
-    AuditCounterfactualJobSummary,
-    AuditCounterfactualJobResult,
 )
 
 router = APIRouter(tags=["audit"])
@@ -92,11 +78,6 @@ def _fetch_json(url: str, timeout_seconds: float) -> Mapping[str, Any]:
     if not isinstance(decoded, Mapping):
         raise RuntimeError("collector response must be an object")
     return decoded
-
-
-def _build_strategy_fanout_url(api_url: str) -> str:
-    query = urlencode({"compact": "true"})
-    return f"{api_url.rstrip('/')}/strategies?{query}"
 
 
 def _fetch_json_request(
@@ -174,13 +155,6 @@ def _service_base_url(service: Mapping[str, Any], default_base: str) -> str:
 
 _AUDIT_TOOLBOX_DEFINITIONS: list[AuditToolDefinition] = [
     AuditToolDefinition(
-        id="strategy_subscription_runtime_check",
-        title="策略订阅运行态自检",
-        description="检查所有策略 runtime 的订阅目标、流状态和潜在重连异常。",
-        category="diagnostics",
-        default_params={"only_active": True, "runtime_refresh": False},
-    ),
-    AuditToolDefinition(
         id="services_healthz_check",
         title="服务健康自检",
         description="检查 managed services 健康状态，并补充核心功能接口可用性检查。",
@@ -210,97 +184,6 @@ def _coerce_route(value: Any) -> str:
         if route:
             return route
     return "(unknown)"
-
-
-def _coerce_symbols(value: Any) -> list[str]:
-    if isinstance(value, str):
-        token = value.strip()
-        return [token] if token else []
-    if isinstance(value, list):
-        result: list[str] = []
-        for item in value:
-            if isinstance(item, str) and item.strip():
-                result.append(item.strip())
-        return result
-    return []
-
-
-def _extract_symbols_from_strategy(payload: Mapping[str, Any]) -> list[str]:
-    symbols: set[str] = set()
-    direct_candidates = (
-        payload.get("symbol"),
-        payload.get("primary_symbol"),
-        payload.get("secondary_symbol"),
-    )
-    for candidate in direct_candidates:
-        for symbol in _coerce_symbols(candidate):
-            if symbol not in {"--"}:
-                symbols.add(symbol)
-
-    parameters = payload.get("parameters")
-    if isinstance(parameters, list):
-        for item in parameters:
-            if not isinstance(item, Mapping):
-                continue
-            name = str(item.get("name") or "").strip().lower()
-            if name not in {"symbol", "symbol2", "symbols"}:
-                continue
-            for symbol in _coerce_symbols(item.get("value")):
-                if symbol not in {"--"}:
-                    symbols.add(symbol)
-    return sorted(symbols)
-
-
-def _build_subscription_fanout(
-    strategies_payload: Mapping[str, Any],
-) -> AuditSubscriptionFanout:
-    raw_items = strategies_payload.get("strategies")
-    if not isinstance(raw_items, list):
-        return AuditSubscriptionFanout(
-            available=False,
-            detail="策略列表返回格式不正确",
-        )
-
-    symbol_to_strategies: dict[str, set[str]] = defaultdict(set)
-    strategy_count = 0
-    for item in raw_items:
-        if not isinstance(item, Mapping):
-            continue
-        strategy_id = str(item.get("id") or item.get("name") or "").strip()
-        if not strategy_id:
-            continue
-        strategy_count += 1
-        for symbol in _extract_symbols_from_strategy(item):
-            symbol_to_strategies[symbol].add(strategy_id)
-
-    if not symbol_to_strategies:
-        return AuditSubscriptionFanout(
-            available=False,
-            strategy_count=strategy_count,
-            detail="未解析到策略订阅 symbol",
-        )
-
-    unique_symbol_count = len(symbol_to_strategies)
-    subscription_links = sum(len(strategy_ids) for strategy_ids in symbol_to_strategies.values())
-    avg = round(subscription_links / unique_symbol_count, 6) if unique_symbol_count > 0 else None
-
-    max_symbol = None
-    max_symbol_strategies = 0
-    for symbol, strategy_ids in symbol_to_strategies.items():
-        size = len(strategy_ids)
-        if size > max_symbol_strategies:
-            max_symbol = symbol
-            max_symbol_strategies = size
-
-    return AuditSubscriptionFanout(
-        available=True,
-        strategy_count=strategy_count,
-        unique_symbol_count=unique_symbol_count,
-        subscription_links=subscription_links,
-        avg_strategies_per_symbol=avg,
-        max_symbol=max_symbol,
-        max_symbol_strategies=max_symbol_strategies,
-    )
 
 
 def _candidate_collector_bases(configured_url: str) -> list[str]:
@@ -338,13 +221,6 @@ def _get_repository(request: Request) -> AuditRepository:
     return repository
 
 
-def _get_ai_service(request: Request) -> AuditAiService:
-    service = getattr(request.app.state, "audit_ai_service", None)
-    if service is None:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Audit AI service unavailable")
-    return service
-
-
 def _get_api_service_url(request: Request) -> str:
     base_url = str(getattr(request.app.state, "audit_api_service_url", "") or "").strip().rstrip("/")
     if not base_url:
@@ -372,62 +248,6 @@ def _build_api_headers(request: Request) -> dict[str, str]:
     if authorization:
         headers["Authorization"] = authorization
     return headers
-
-
-async def _call_llm_api(
-    request: Request,
-    *,
-    method: str,
-    path: str,
-    params: Mapping[str, Any] | None = None,
-    payload: Mapping[str, Any] | None = None,
-) -> Mapping[str, Any]:
-    base_url = _get_api_service_url(request)
-    timeout = getattr(request.app.state, "audit_llm_api_timeout_seconds", 120.0)
-    headers = _build_api_headers(request)
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        response = await client.request(
-            method.upper(),
-            f"{base_url}{path}",
-            params=params,
-            json=payload,
-            headers=headers or None,
-        )
-    if response.status_code >= 400:
-        detail = ""
-        try:
-            body = response.json()
-            if isinstance(body, Mapping):
-                detail = str(body.get("detail") or body.get("error") or "").strip()
-        except Exception:
-            detail = ""
-        if not detail:
-            detail = response.text.strip()
-        raise HTTPException(
-            status_code=response.status_code,
-            detail=detail or "LLM API request failed",
-        )
-    body = response.json()
-    if isinstance(body, Mapping):
-        return body
-    return {}
-
-
-def _map_llm_template(payload: Mapping[str, Any]) -> AuditAiPromptTemplate | None:
-    template_id = str(payload.get("id") or "").strip()
-    name = str(payload.get("name") or "").strip()
-    template = str(payload.get("template") or "").strip()
-    if not template_id or not name or not template:
-        return None
-    return AuditAiPromptTemplate(
-        id=template_id,
-        name=name,
-        template=template,
-        description=str(payload.get("description") or "") or None,
-        output_schema_hint=str(payload.get("output_schema_hint") or payload.get("outputSchemaHint") or "") or None,
-        enabled=bool(payload.get("enabled", True)),
-        updated_at=str(payload.get("updated_at") or payload.get("updatedAt") or "") or None,
-    )
 
 
 def _get_audit_session_factory(request: Request):
@@ -499,51 +319,8 @@ async def _db_fetch_one(
     return rows[0] if rows else None
 
 
-async def _ensure_counterfactual_tables(request: Request) -> None:
-    await _db_execute(
-        request,
-        """
-        CREATE TABLE IF NOT EXISTS audit_counterfactual_jobs (
-            job_id VARCHAR(191) PRIMARY KEY,
-            status VARCHAR(32) NOT NULL,
-            scenario VARCHAR(64) NOT NULL,
-            request_json TEXT NULL,
-            result_json TEXT NULL,
-            rows_count INT NOT NULL DEFAULT 0,
-            requested_by VARCHAR(191) NULL,
-            error TEXT NULL,
-            created_at DATETIME NOT NULL,
-            started_at DATETIME NULL,
-            finished_at DATETIME NULL,
-            updated_at DATETIME NOT NULL
-        )
-        """,
-    )
-
-
 def _iso_utc_now() -> str:
     return datetime.now(timezone.utc).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
-
-
-def _map_llm_log(payload: Mapping[str, Any]) -> AuditAiLogEntry | None:
-    entry_id = str(payload.get("id") or "").strip()
-    timestamp = payload.get("timestamp")
-    module = str(payload.get("module") or "").strip()
-    if not entry_id or not timestamp or not module:
-        return None
-    return AuditAiLogEntry(
-        id=entry_id,
-        timestamp=timestamp,
-        module=module,
-        template_id=str(payload.get("template_id") or "").strip() or None,
-        status=str(payload.get("status") or "unknown"),
-        duration_ms=payload.get("duration_ms"),
-        request_payload=payload.get("request_payload") if isinstance(payload.get("request_payload"), Mapping) else None,
-        response_payload=payload.get("response_payload") if isinstance(payload.get("response_payload"), Mapping) else None,
-        error=str(payload.get("error") or "") or None,
-        model=str(payload.get("model") or "") or None,
-        request_id=str(payload.get("request_id") or "") or None,
-    )
 
 
 def _state_service_url(request: Request, attr_name: str, fallback: str) -> str:
@@ -659,108 +436,6 @@ def _tool_api_headers(request: Request) -> dict[str, str]:
     return _build_api_headers(request)
 
 
-async def _run_strategy_subscription_runtime_check(
-    request: Request,
-    params: Mapping[str, Any],
-) -> tuple[bool, str, list[str], dict[str, Any]]:
-    output: list[str] = []
-    api_base = _state_service_url(request, "audit_api_service_url", "http://algo-trader-backend:8000")
-    timeout = _toolbox_timeout_seconds(request)
-    headers = _tool_api_headers(request)
-    only_active = _coerce_bool_value(params.get("only_active"), default=True)
-    refresh = _coerce_bool_value(params.get("runtime_refresh"), default=False)
-    output.append(f"[start] strategy_subscription_runtime_check api={api_base} only_active={only_active} refresh={refresh}")
-    try:
-        strategies_payload = await asyncio.to_thread(
-            _fetch_json_request,
-            f"{api_base}/strategies",
-            timeout_seconds=timeout,
-            method="GET",
-            headers=headers,
-        )
-    except Exception as exc:
-        output.append(f"[strategies] fetch failed: {exc}")
-        return False, "策略列表获取失败", output, {"findings": ["策略列表获取失败"]}
-
-    strategies_raw = strategies_payload.get("strategies")
-    if not isinstance(strategies_raw, list):
-        return False, "策略列表返回格式异常", output, {"findings": ["策略列表返回格式异常"]}
-
-    findings: list[str] = []
-    checked_items: list[dict[str, Any]] = []
-    for item in strategies_raw:
-        if not isinstance(item, Mapping):
-            continue
-        strategy_id = _to_text(item.get("id"))
-        strategy_name = _to_text(item.get("name") or item.get("title") or item.get("runtime_name")) or strategy_id
-        strategy_type = _to_text(item.get("strategy_type")).lower()
-        active = bool(item.get("active"))
-        enabled = bool(item.get("enabled", True))
-        if only_active and (not active or not enabled):
-            continue
-        if not strategy_id:
-            continue
-        runtime_url = f"{api_base}/strategies/{strategy_id}/runtime"
-        if refresh:
-            runtime_url = f"{runtime_url}?refresh=true"
-        try:
-            runtime_payload = await asyncio.to_thread(
-                _fetch_json_request,
-                runtime_url,
-                timeout_seconds=timeout,
-                method="GET",
-                headers=headers,
-            )
-        except Exception as exc:
-            msg = f"{strategy_name}({strategy_id}) runtime 获取失败: {exc}"
-            findings.append(msg)
-            output.append(f"[runtime] {msg}")
-            checked_items.append(
-                {
-                    "id": strategy_id,
-                    "name": strategy_name,
-                    "active": active,
-                    "enabled": enabled,
-                    "runtime_ok": False,
-                    "error": str(exc),
-                    "subscription_targets": [],
-                }
-            )
-            continue
-
-        targets = _extract_subscription_targets(runtime_payload)
-        symbols = sorted({target["symbol"] for target in targets if target["symbol"]})
-        unhealthy_targets = [target for target in targets if _is_unhealthy_subscription_state(target.get("state", ""))]
-        output.append(
-            f"[runtime] {strategy_name}({strategy_id}) targets={len(targets)} symbols={','.join(symbols) or '-'} unhealthy={len(unhealthy_targets)}"
-        )
-        if active and len(targets) == 0:
-            findings.append(f"{strategy_name}({strategy_id}) 运行中但未发现订阅目标")
-        if unhealthy_targets:
-            findings.append(f"{strategy_name}({strategy_id}) 存在 {len(unhealthy_targets)} 个异常订阅状态")
-        if ("pair" in strategy_name.lower() or "pair" in strategy_type) and len(symbols) < 2:
-            findings.append(f"{strategy_name}({strategy_id}) 疑似 Pair 策略但订阅 symbol 少于 2 个")
-
-        checked_items.append(
-            {
-                "id": strategy_id,
-                "name": strategy_name,
-                "active": active,
-                "enabled": enabled,
-                "runtime_ok": True,
-                "symbols": symbols,
-                "subscription_targets": targets,
-                "unhealthy_targets": unhealthy_targets,
-            }
-        )
-
-    success = len(findings) == 0
-    summary = "策略订阅运行态检查通过" if success else f"发现 {len(findings)} 个订阅/runtime 问题"
-    for finding in findings[:50]:
-        output.append(f"[finding] {finding}")
-    return success, summary, output, {"checked": checked_items, "findings": findings}
-
-
 async def _run_services_healthz_check(
     request: Request,
     params: Mapping[str, Any],
@@ -822,7 +497,7 @@ async def _run_services_healthz_check(
             functional_checks = {
                 "api": [
                     ("/healthz", "health"),
-                    ("/strategies?limit=1", "object"),
+                    ("/spec/deployments", "object"),
                 ],
                 "account": [
                     ("/healthz", "health"),
@@ -839,17 +514,6 @@ async def _run_services_healthz_check(
                 "risk": [
                     ("/healthz", "health"),
                     ("/risk/exit/summary?limit=1", "object"),
-                ],
-                "strategy": [
-                    ("/healthz", "health"),
-                    ("/strategies?limit=1", "object"),
-                ],
-                "simulation": [
-                    ("/healthz", "health"),
-                    ("/readyz", "health"),
-                ],
-                "strategy-studio": [
-                    ("/healthz", "health"),
                 ],
                 "strategy-spec": [
                     ("/healthz", "health"),
@@ -1738,8 +1402,6 @@ async def _run_toolbox_task(
     tool_id: str,
     params: Mapping[str, Any],
 ) -> tuple[bool, str, list[str], dict[str, Any]]:
-    if tool_id == "strategy_subscription_runtime_check":
-        return await _run_strategy_subscription_runtime_check(request, params)
 
     if tool_id == "services_healthz_check":
         return await _run_services_healthz_check(request, params)
@@ -1832,15 +1494,6 @@ async def explain_funnel(
         api_timeout = 2.0
 
     fanout: AuditSubscriptionFanout | None = None
-    if api_url and (strategy_total > 0 or market_total > 0):
-        try:
-            payload = await asyncio.to_thread(_fetch_json, _build_strategy_fanout_url(api_url), api_timeout)
-            fanout = _build_subscription_fanout(payload)
-        except Exception as exc:
-            fanout = AuditSubscriptionFanout(
-                available=False,
-                detail=f"获取策略订阅信息失败: {exc}",
-            )
 
     insight = None
     if market_total > 0 and strategy_total > market_total:
@@ -1946,137 +1599,6 @@ async def list_events(
     return AuditEventListResponse(items=items, total=len(items))
 
 
-@router.post("/audit/ai/analyze", response_model=AuditAiReport)
-async def analyze(payload: AuditAiAnalyzeRequest, request: Request) -> AuditAiReport:
-    ai_service = _get_ai_service(request)
-    try:
-        return await ai_service.analyze(
-            from_time=payload.from_time,
-            to_time=payload.to_time,
-            strategy_id=payload.strategy_id,
-            prompt_id=payload.prompt_id,
-        )
-    except RuntimeError as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-
-
-@router.get("/audit/ai/reports", response_model=AuditAiReportsResponse)
-async def list_reports(request: Request) -> AuditAiReportsResponse:
-    repository = _get_repository(request)
-    items = await repository.list_reports()
-    return AuditAiReportsResponse(items=items, total=len(items))
-
-
-@router.delete("/audit/ai/reports/{report_id}", response_model=AuditAiReportDeleteResponse)
-async def delete_report(report_id: str, request: Request) -> AuditAiReportDeleteResponse:
-    repository = _get_repository(request)
-    deleted = await repository.delete_report(report_id)
-    if not deleted:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found")
-    return AuditAiReportDeleteResponse(deleted=True)
-
-
-@router.get("/audit/ai/templates", response_model=AuditAiPromptTemplateListResponse)
-async def list_ai_templates(request: Request) -> AuditAiPromptTemplateListResponse:
-    payload = await _call_llm_api(request, method="GET", path="/llm/templates")
-    items = payload.get("templates")
-    templates = []
-    if isinstance(items, Sequence):
-        for item in items:
-            if not isinstance(item, Mapping) or item.get("module") != AUDIT_LLM_MODULE:
-                continue
-            mapped = _map_llm_template(item)
-            if mapped is not None:
-                templates.append(mapped)
-    return AuditAiPromptTemplateListResponse(
-        templates=templates,
-        updated_at=str(payload.get("updated_at") or payload.get("updatedAt") or "") or None,
-    )
-
-
-@router.put("/audit/ai/templates", response_model=AuditAiPromptTemplateListResponse)
-async def update_ai_templates(
-    payload: AuditAiPromptTemplateUpdateRequest,
-    request: Request,
-) -> AuditAiPromptTemplateListResponse:
-    existing_payload = await _call_llm_api(request, method="GET", path="/llm/templates")
-    existing_items = existing_payload.get("templates")
-    preserved: list[dict[str, Any]] = []
-    if isinstance(existing_items, Sequence):
-        for item in existing_items:
-            if not isinstance(item, Mapping):
-                continue
-            if str(item.get("module") or "") != AUDIT_LLM_MODULE:
-                preserved.append(dict(item))
-    now = datetime.now(timezone.utc).isoformat()
-    audit_templates = [
-        {
-            "id": entry.id.strip(),
-            "module": AUDIT_LLM_MODULE,
-            "name": entry.name.strip(),
-            "template": entry.template,
-            "description": entry.description,
-            "output_schema_hint": entry.output_schema_hint,
-            "enabled": bool(entry.enabled),
-            "updated_at": entry.updated_at or now,
-        }
-        for entry in payload.templates
-    ]
-    saved_payload = await _call_llm_api(
-        request,
-        method="PUT",
-        path="/llm/templates",
-        payload={"templates": [*preserved, *audit_templates]},
-    )
-    saved_items = saved_payload.get("templates")
-    filtered: list[AuditAiPromptTemplate] = []
-    if isinstance(saved_items, Sequence):
-        for item in saved_items:
-            if not isinstance(item, Mapping) or item.get("module") != AUDIT_LLM_MODULE:
-                continue
-            mapped = _map_llm_template(item)
-            if mapped is not None:
-                filtered.append(mapped)
-    return AuditAiPromptTemplateListResponse(
-        templates=filtered,
-        updated_at=str(saved_payload.get("updated_at") or saved_payload.get("updatedAt") or "") or None,
-    )
-
-
-@router.get("/audit/ai/logs", response_model=AuditAiLogsResponse)
-async def list_ai_logs(
-    request: Request,
-    limit: int = Query(30, ge=1, le=200),
-    day: date | None = Query(None),
-    template_id: str | None = Query(None),
-) -> AuditAiLogsResponse:
-    selected_day = day or datetime.now().astimezone().date()
-    params: dict[str, Any] = {
-        "limit": limit,
-        "day": selected_day.isoformat(),
-        "module": AUDIT_LLM_MODULE,
-    }
-    if template_id:
-        params["template_id"] = template_id
-    payload = await _call_llm_api(request, method="GET", path="/llm/logs", params=params)
-    items = payload.get("items")
-    entries: list[AuditAiLogEntry] = []
-    if isinstance(items, Sequence):
-        for item in items:
-            if not isinstance(item, Mapping):
-                continue
-            mapped = _map_llm_log(item)
-            if mapped is not None:
-                entries.append(mapped)
-    return AuditAiLogsResponse(
-        items=entries,
-        total=int(payload.get("total") or len(entries)),
-        day=selected_day.isoformat(),
-    )
-
-
 @router.get("/audit/collector/stats", response_model=AuditCollectorStatsResponse)
 async def get_collector_stats(request: Request) -> AuditCollectorStatsResponse:
     collector_url = str(getattr(request.app.state, "audit_collector_url", "") or "").strip()
@@ -2179,251 +1701,11 @@ def _load_json_text(value: Any) -> dict[str, Any]:
     return dict(decoded) if isinstance(decoded, Mapping) else {}
 
 
-def _normalise_counterfactual_job(row: Mapping[str, Any]) -> AuditCounterfactualJobSummary:
-    return AuditCounterfactualJobSummary(
-        job_id=str(row.get("job_id") or ""),
-        status=str(row.get("status") or "unknown"),
-        scenario=str(row.get("scenario") or "default"),
-        created_at=row.get("created_at"),
-        started_at=row.get("started_at"),
-        finished_at=row.get("finished_at"),
-        requested_by=str(row.get("requested_by") or "") or None,
-        rows_count=int(row.get("rows_count") or 0),
-        error=str(row.get("error") or "") or None,
-    )
-
-
-def _build_counterfactual_result_rows(
-    sim_rows: Sequence[Mapping[str, Any]],
-    *,
-    symbol_filter: str | None,
-    strategy_filter: str | None,
-    limit: int,
-) -> list[dict[str, Any]]:
-    symbol_text = (symbol_filter or "").strip().upper()
-    strategy_text = (strategy_filter or "").strip()
-    items: list[dict[str, Any]] = []
-    for row in sim_rows:
-        trade_candidate = _load_json_text(row.get("trade_candidate_json"))
-        summary = _load_json_text(row.get("summary_json"))
-        recommendations = _load_json_text(row.get("recommendations_json"))
-        fallback = recommendations.get("suggested_exec_plan", {})
-        if not isinstance(fallback, Mapping):
-            fallback = {}
-        fallback_node = fallback.get("fallback", {})
-        if not isinstance(fallback_node, Mapping):
-            fallback_node = {}
-        symbol = str(trade_candidate.get("symbol") or "-").strip().upper()
-        strategy_id = str(trade_candidate.get("strategy_id") or "").strip()
-        if symbol_text and symbol != symbol_text:
-            continue
-        if strategy_text and strategy_id != strategy_text:
-            continue
-        items.append(
-            {
-                "id": str(row.get("sim_run_id") or ""),
-                "sim_run_id": str(row.get("sim_run_id") or ""),
-                "decision_trace_id": str(row.get("decision_trace_id") or "-"),
-                "symbol": symbol or "-",
-                "strategy_id": strategy_id or "-",
-                "delta_expected_pnl": summary.get("ev_pnl", summary.get("expected_value")),
-                "delta_expected_slippage": summary.get("expected_slippage"),
-                "delta_fill_prob": summary.get("fill_prob_30s", summary.get("fill_prob")),
-                "delta_p_loss": summary.get("p_loss"),
-                "market_fallback": str(fallback_node.get("order_type") or "").upper() == "MARKET",
-                "created_at": row.get("created_at"),
-            }
-        )
-        if len(items) >= limit:
-            break
-    return items
-
-
-def _build_counterfactual_summary(items: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    def _avg(key: str) -> float | None:
-        values: list[float] = []
-        for row in items:
-            value = row.get(key)
-            if value is None:
-                continue
-            try:
-                values.append(float(value))
-            except (TypeError, ValueError):
-                continue
-        return (sum(values) / len(values)) if values else None
-
-    return {
-        "total": len(items),
-        "avg_delta_expected_pnl": _avg("delta_expected_pnl"),
-        "avg_delta_expected_slippage": _avg("delta_expected_slippage"),
-        "avg_delta_fill_prob": _avg("delta_fill_prob"),
-        "avg_delta_p_loss": _avg("delta_p_loss"),
-        "market_fallback_ratio": (
-            sum(1 for row in items if bool(row.get("market_fallback"))) / len(items)
-            if items
-            else None
-        ),
-    }
-
-
-@router.post("/audit/counterfactual/jobs", response_model=AuditCounterfactualJobSummary)
-async def create_counterfactual_job(
-    payload: AuditCounterfactualJobCreateRequest,
-    request: Request,
-) -> AuditCounterfactualJobSummary:
-    await _ensure_counterfactual_tables(request)
-    now = _iso_utc_now()
-    job_id = f"cfj_{uuid.uuid4().hex[:12]}"
-    scenario = (payload.scenario or "default").strip() or "default"
-    requested_by = request.headers.get("x-user-id") or request.headers.get("x-request-id")
-    await _db_execute(
-        request,
-        """
-        INSERT INTO audit_counterfactual_jobs (
-            job_id, status, scenario, request_json, requested_by, created_at, started_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            job_id,
-            "running",
-            scenario,
-            json.dumps(payload.model_dump(mode="json", by_alias=True), ensure_ascii=False),
-            requested_by,
-            now,
-            now,
-            now,
-        ),
-    )
-    try:
-        where_clauses: list[str] = []
-        params: list[Any] = []
-        if payload.from_time is not None:
-            where_clauses.append("r.created_at >= ?")
-            params.append(payload.from_time.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S"))
-        if payload.to_time is not None:
-            where_clauses.append("r.created_at <= ?")
-            params.append(payload.to_time.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S"))
-        where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
-        raw_rows = await _db_fetch_all(
-            request,
-            f"""
-            SELECT
-                r.sim_run_id,
-                r.decision_trace_id,
-                r.trade_candidate_json,
-                r.created_at,
-                s.summary_json,
-                s.recommendations_json
-            FROM sim_runs r
-            LEFT JOIN sim_results s ON s.sim_run_id = r.sim_run_id
-            {where_sql}
-            ORDER BY r.created_at DESC, r.sim_run_id DESC
-            LIMIT ?
-            """,
-            [*params, max(int(payload.limit or 200) * 3, 200)],
-        )
-        items = _build_counterfactual_result_rows(
-            raw_rows,
-            symbol_filter=payload.symbol,
-            strategy_filter=payload.strategy_id,
-            limit=payload.limit,
-        )
-        summary = _build_counterfactual_summary(items)
-        result_payload = {
-            "summary": summary,
-            "items": items,
-        }
-        await _db_execute(
-            request,
-            """
-            UPDATE audit_counterfactual_jobs
-            SET status = ?, result_json = ?, rows_count = ?, error = NULL, finished_at = ?, updated_at = ?
-            WHERE job_id = ?
-            """,
-            (
-                "completed",
-                json.dumps(result_payload, ensure_ascii=False, default=str),
-                len(items),
-                now,
-                now,
-                job_id,
-            ),
-        )
-    except Exception as exc:
-        error_text = str(exc)
-        await _db_execute(
-            request,
-            """
-            UPDATE audit_counterfactual_jobs
-            SET status = ?, error = ?, finished_at = ?, updated_at = ?
-            WHERE job_id = ?
-            """,
-            ("failed", error_text, now, now, job_id),
-        )
-    row = await _db_fetch_one(
-        request,
-        """
-        SELECT job_id, status, scenario, created_at, started_at, finished_at, requested_by, rows_count, error
-        FROM audit_counterfactual_jobs
-        WHERE job_id = ?
-        """,
-        (job_id,),
-    )
-    if row is None:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Counterfactual job not found after creation")
-    return _normalise_counterfactual_job(row)
-
-
-@router.get("/audit/counterfactual/jobs/{job_id}", response_model=AuditCounterfactualJobSummary)
-async def get_counterfactual_job(job_id: str, request: Request) -> AuditCounterfactualJobSummary:
-    await _ensure_counterfactual_tables(request)
-    row = await _db_fetch_one(
-        request,
-        """
-        SELECT job_id, status, scenario, created_at, started_at, finished_at, requested_by, rows_count, error
-        FROM audit_counterfactual_jobs
-        WHERE job_id = ?
-        """,
-        (job_id,),
-    )
-    if row is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Counterfactual job not found")
-    return _normalise_counterfactual_job(row)
-
-
-@router.get("/audit/counterfactual/jobs/{job_id}/result", response_model=AuditCounterfactualJobResult)
-async def get_counterfactual_job_result(job_id: str, request: Request) -> AuditCounterfactualJobResult:
-    await _ensure_counterfactual_tables(request)
-    row = await _db_fetch_one(
-        request,
-        """
-        SELECT
-            job_id, status, scenario, created_at, started_at, finished_at,
-            requested_by, rows_count, error, result_json
-        FROM audit_counterfactual_jobs
-        WHERE job_id = ?
-        """,
-        (job_id,),
-    )
-    if row is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Counterfactual job not found")
-    payload = _load_json_text(row.get("result_json"))
-    items = payload.get("items")
-    summary = payload.get("summary")
-    return AuditCounterfactualJobResult(
-        job=_normalise_counterfactual_job(row),
-        summary=dict(summary) if isinstance(summary, Mapping) else {},
-        items=[dict(item) for item in items if isinstance(item, Mapping)] if isinstance(items, list) else [],
-    )
-
-
 @router.get("/healthz", summary="Health check")
 async def health(request: Request) -> dict[str, object]:
     repository = getattr(request.app.state, "audit_repository", None)
-    ai_service = getattr(request.app.state, "audit_ai_service", None)
     dependencies = {
         "repository": repository is not None,
-        "ai": ai_service is not None,
     }
     return {
         "status": "ok" if all(dependencies.values()) else "degraded",

@@ -4,12 +4,11 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
 import logging
 import json
 from dataclasses import replace
 from datetime import datetime, timezone
-from typing import Any, Mapping
+from typing import Mapping
 
 from ati_shared_sdk.common.market_data.aggregation import normalize_interval_token
 from ati_shared_sdk.common.risk.models import PositionLimit, RiskRule
@@ -522,12 +521,6 @@ async def list_logs(
             end=end,
         )
     )
-
-
-@router.get("/simulation-overview", summary="Get compact Exit Simulation console metrics")
-async def simulation_overview(request: Request) -> dict[str, object]:
-    service = _get_service(request)
-    return dict(await service.exit_simulation_overview())
 
 
 @router.get("/templates", summary="List exit templates")

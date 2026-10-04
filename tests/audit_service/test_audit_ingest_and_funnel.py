@@ -65,27 +65,3 @@ def test_audit_ingest_and_funnel_flow() -> None:
         assert stages["strategy"]["total"] == 1
         assert stages["risk"]["errors"] == 1
         assert stages["order"]["total"] == 1
-
-
-def test_audit_ai_analyze_and_reports() -> None:
-    app = create_app()
-
-    with TestClient(app) as client:
-        ingest_response = client.post(
-            "/audit/events/ingest",
-            json={
-                "events": [
-                    _build_event(event_id="evt-ai-1", stage="order", level="error"),
-                    _build_event(event_id="evt-ai-2", stage="order", level="info"),
-                ]
-            },
-        )
-        assert ingest_response.status_code == 200
-
-        analyze_response = client.post("/audit/ai/analyze", json={})
-        assert analyze_response.status_code == 503
-
-        reports_response = client.get("/audit/ai/reports")
-        assert reports_response.status_code == 200
-        reports = reports_response.json()
-        assert reports["total"] >= 0

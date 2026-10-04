@@ -13,7 +13,7 @@ from src.server.market_data import (
     MarketDataServiceUnavailable,
 )
 from src.server.orders import OrderServiceClient, OrderServiceUnavailable
-from src.strategy.orders_client import (
+from ati_shared_sdk.common.strategy_orders_api import (
     AsyncOrdersClient,
     OrderSubmissionRequest,
     OrdersClientUnavailable,

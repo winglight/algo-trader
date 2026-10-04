@@ -10,10 +10,7 @@ from fastapi.responses import PlainTextResponse
 
 if find_spec("ati_shared_sdk.shared.metrics") is not None:
     from ati_shared_sdk.shared.metrics import ObservabilityMetrics
-elif find_spec("shared.metrics") is not None:  # pragma: no cover
-    from ati_shared_sdk.shared.metrics import ObservabilityMetrics
-else:  # pragma: no cover - fallback when executed within the src package
-    from ati_shared_sdk.shared.metrics import ObservabilityMetrics
+from ati_shared_sdk.shared.metrics import ObservabilityMetrics
 
 router = APIRouter(tags=["health"])
 

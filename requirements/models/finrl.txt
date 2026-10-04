@@ -1,4 +1,0 @@
-finrl
-gymnasium
-numpy
-pandas

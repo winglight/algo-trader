@@ -580,6 +580,7 @@ def create_app(
                     runtime_evaluation_repository,
                     spec_service=app.state.strategy_spec_service,
                     llm_service=local_llm_service,
+                    on_report_updated=app.state.strategy_spec_service.publish_report_update,
                 )
             )
             app.state.resume_pending_llm_evaluations_task = asyncio.create_task(
