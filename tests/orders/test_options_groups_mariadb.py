@@ -1,0 +1,438 @@
+"""Atomic option group intake and exact owned quantities in real MariaDB.
+
+The checked-in contract fixture is synthetic. Financial events use a declared
+native source only to exercise persistence; no broker is called or certified.
+"""
+
+import asyncio
+from contextlib import asynccontextmanager
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import re
+from urllib.parse import urlparse
+from uuid import uuid4
+
+import pytest
+
+from ati_shared_sdk.common.options.account_evidence import account_key
+from ati_shared_sdk.common.options.canonical import utc_string
+from ati_shared_sdk.common.options.contract import content_hash
+from ati_shared_sdk.common.options.errors import OptionDomainError
+from ati_shared_sdk.common.options.models import ClosePermit, ExecutionTarget, FeeRevision, Fill, OptionExecutionSpec, OptionOrderGroupCommand
+from ati_shared_sdk.common.options.orders_control import WriterLeaseClaim
+from ati_shared_sdk.common.options.ownership import owned_lot_id
+from ati_shared_sdk.database import DatabaseSettings, create_async_engine
+from src.orders.options_fills import OptionFillRepository
+from src.orders.options_groups import OptionOrderGroupRepository
+from src.orders.options_leases import OptionWriterLeaseRepository
+from src.orders.options_ownership import payload, rows
+from src.orders.options_store import row
+from src.orders.models import OrderRecord, OrderSource
+
+ROOT = Path(__file__).resolve().parents[2]
+FIXTURE = json.loads((Path(__file__).parent / "fixtures/options-journal.json").read_text())
+pytestmark = pytest.mark.integration
+
+
+@asynccontextmanager
+async def database():
+    url = os.getenv("ATI_OPTIONS_TEST_DB_URL")
+    if not url:
+        pytest.skip("Explicit isolated MariaDB test URL required")
+    assert urlparse(url).path.lstrip("/").startswith("ati_options_test")
+    engine = create_async_engine(DatabaseSettings(url))
+    sessions = engine.session_factory()
+    target = ExecutionTarget(account_id="test-" + str(uuid4()), broker="ALPACA", environment="PAPER", profile_id="fixture", expected_generation=1)
+    sql = (ROOT / "data/algo_trader.sql").read_text()
+    installed = False
+    try:
+        async with sessions() as session:
+            for table in ("orders", "order_fills"):
+                await session.execute(re.search(r"CREATE TABLE IF NOT EXISTS " + table + r" \([\s\S]*?\n\);", sql).group())
+            for suffix in ("ORDERS_FILLS", "WRITER_LEASES", "ORDER_GROUPS"):
+                block = sql.split(f"-- ATI_OPTIONS_V9_{suffix}_BEGIN", 1)[1].split(f"-- ATI_OPTIONS_V9_{suffix}_END", 1)[0]
+                block = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("--"))
+                for statement in block.split(";"):
+                    if statement.strip(): await session.execute(statement)
+        installed = True
+        yield OptionOrderGroupRepository(sessions), OptionFillRepository(sessions), sessions, target
+    finally:
+        try:
+            if installed:
+                async with sessions() as session:
+                    params = {"key": account_key(target)}
+                    for table in ("option_order_outbox",):
+                        await session.execute(f"DELETE FROM {table} WHERE account_key=:key", params)
+                    await session.execute("DELETE FROM option_close_allocation WHERE group_id IN (SELECT group_id FROM option_order_group WHERE account_key=:key)", params)
+                    await session.execute("DELETE FROM option_owned_lot WHERE account_key=:key", params)
+                    await session.execute("DELETE FROM option_order_leg WHERE group_id IN (SELECT group_id FROM option_order_group WHERE account_key=:key)", params)
+                    await session.execute("DELETE FROM option_order_group WHERE account_key=:key", params)
+                    for table in ("option_fill_outbox", "option_fee_revision", "option_execution_identity"):
+                        await session.execute(f"DELETE FROM {table} WHERE account_key=:key", params)
+                    await session.execute("DELETE FROM order_fills WHERE order_id IN (SELECT id FROM orders WHERE execution_target_id=:key)", params)
+                    await session.execute("DELETE FROM orders WHERE execution_target_id=:key", params)
+                    for table in ("option_writer_command", "option_writer_outbox", "option_writer_lease", "option_order_account"):
+                        await session.execute(f"DELETE FROM {table} WHERE account_key=:key", params)
+        finally:
+            await engine.dispose()
+
+
+def inputs(target, suffix="main"):
+    spec = deepcopy(FIXTURE["spec"])
+    spec["execution_target"] = target.model_dump(mode="json")
+    spec["basket_id"] = target.account_id + suffix
+    for binding in spec["bindings"]:
+        binding.update(profile_id=target.profile_id, generation=target.expected_generation)
+    spec = OptionExecutionSpec.model_validate(spec)
+    command = deepcopy(FIXTURE["commands"][0])
+    command["bindings"] = spec.model_dump(mode="json")["bindings"]
+    command["order_group"].update(order_group_id=target.account_id + "-open-" + suffix,
+        command_id="open-" + suffix, intent_id="intent-" + suffix, basket_id=spec.basket_id,
+        round_id=target.account_id + "-round-" + suffix, protection_session_id=target.account_id + "-session-" + suffix,
+        execution_target=target.model_dump(mode="json"), plan_hash=content_hash("OptionExecutionSpec", spec.model_dump(mode="json")), guardian_epoch=1)
+    command["expires_at"] = utc_string(datetime.now(timezone.utc) + timedelta(minutes=2))
+    return spec, rehash(command)
+
+
+def rehash(value):
+    value = deepcopy(value)
+    value["payload_hash"] = content_hash("OptionOrderGroupCommand", value)
+    return OptionOrderGroupCommand.model_validate(value)
+
+
+async def prepare(repo, sessions, spec, command):
+    await OptionWriterLeaseRepository(sessions).claim(command.order_group.protection_session_id,
+        WriterLeaseClaim(context=spec.execution_target, guardian_instance_id="guardian", command_id="lease-" + command.order_group.command_id))
+    return await repo.accept(command, spec, issuer="options", guardian_instance_id="guardian")
+
+
+def execution(command, leg_index=0, *, fill_id=None, native=None, revision=1, quantity=2, bust=False):
+    group = command.order_group
+    leg = group.legs[leg_index]
+    identity = fill_id or group.action.lower() + "-" + leg.leg_id
+    return Fill(fill_id=identity, broker_execution_id=native or "fixture-" + identity, revision=revision,
+        order_group_id=group.order_group_id, leg_id=leg.leg_id, contract_id=leg.contract_id, side=leg.side,
+        contracts=quantity, price="1.123456789012", multiplier=100, effective_at="2026-10-05T14:00:00Z", source="ALPACA", is_bust=bust)
+
+
+async def record(repo, fills, target, command, leg_index=0, **kwargs):
+    details = await repo.details(target, command.order_group.order_group_id)
+    leg_id = command.order_group.legs[leg_index].leg_id
+    order_id = next(leg["order_id"] for leg in details["leg_progress"] if leg["leg_id"] == leg_id)
+    return await fills.record_fill(target, order_id=order_id, fill=execution(command, leg_index, **kwargs), raw_ref="raw-fixture")
+
+
+async def lots(sessions, target):
+    async with sessions() as session:
+        return await rows(session, "SELECT * FROM option_owned_lot WHERE account_key=:key ORDER BY leg_id,lot_id", {"key": account_key(target)})
+
+
+def closing(opening, target, *, quantity=2, suffix="close", epoch=1, allocations=None):
+    command = opening.model_dump(mode="json")
+    command["order_group"].update(order_group_id=target.account_id + "-" + suffix, command_id=suffix, intent_id="intent-" + suffix,
+        action="CLOSE", groups=quantity, reservation_id=None, close_permit_id="permit-" + suffix, signed_limit="-1.7", guardian_epoch=epoch)
+    for leg in command["order_group"]["legs"]:
+        leg["side"] = "SELL" if leg["side"] == "BUY" else "BUY"
+        leg["position_intent"] = leg["side"] + "_TO_CLOSE"
+    command["closing_lot_allocations"] = allocations or [{"lot_id": owned_lot_id(target, "open-" + leg["leg_id"]),
+        "leg_id": leg["leg_id"], "contracts": quantity} for leg in command["order_group"]["legs"]]
+    command = rehash(command)
+    return command, permit(command)
+
+
+def permit(command):
+    group = command.order_group
+    return ClosePermit(permit_id=group.close_permit_id, protection_session_id=group.protection_session_id,
+        round_id=group.round_id, order_group_id=group.order_group_id, guardian_epoch=group.guardian_epoch,
+        execution_target=group.execution_target, closing_lot_allocations=command.closing_lot_allocations,
+        payload_hash=command.payload_hash, expires_at=utc_string(datetime.now(timezone.utc) + timedelta(seconds=9)))
+
+
+async def close(repo, spec, command, evidence, owner="guardian"):
+    return await repo.accept(command, spec, issuer="risk", guardian_instance_id=owner, close_permit=evidence)
+
+
+def test_eight_duplicate_commands_create_one_pending_group_exact_leg_orders_and_saga_event():
+    async def scenario():
+        async with database() as (repo, fills, sessions, target):
+            spec, command = inputs(target)
+            first = await prepare(repo, sessions, spec, command)
+            receipts = await asyncio.gather(*(repo.accept(command, spec, issuer="options", guardian_instance_id="guardian") for _ in range(8)))
+            assert all(receipt == first for receipt in receipts)
+            state = await OptionOrderGroupRepository(sessions).details(target, command.order_group.order_group_id)
+            assert state["order_group"]["status"] == "PENDING" and state["admission_phase"] == "PENDING"
+            assert len(state["leg_progress"]) == 2 and all(leg["filled_contracts"] == 0 for leg in state["leg_progress"])
+            async with sessions() as session:
+                events = await rows(session, "SELECT * FROM option_order_outbox WHERE account_key=:key", {"key": account_key(target)})
+                records = await rows(session, "SELECT * FROM orders WHERE execution_target_id=:key", {"key": account_key(target)})
+            assert [event["event_kind"] for event in events] == ["CLAIM_RESERVATION"]
+            assert len(records) == 2 and all(record["quantity_decimal"] == 2 and record["quantity"] is None for record in records)
+            assert all(OrderRecord.from_row(record).order_source is OrderSource.OPTIONS for record in records)
+            assert all(record["price_decimal"] is None and record["adapter_order_id"] is None for record in records)
+            assert await lots(sessions, target) == []
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("case", ["different-price", "same-group-new-command", "same-round-new-group", "binding", "owner", "issuer", "expired"])
+def test_changed_command_or_wrong_authority_never_creates_another_open(case):
+    async def scenario():
+        async with database() as (repo, fills, sessions, target):
+            spec, command = inputs(target)
+            await prepare(repo, sessions, spec, command)
+            change = command.model_dump(mode="json")
+            if case == "different-price": change["order_group"]["signed_limit"] = "1.2"
+            if case == "same-group-new-command": change["order_group"]["command_id"] = "other"
+            if case == "same-round-new-group": change["order_group"].update(command_id="other", order_group_id="other")
+            if case == "binding": change["bindings"][0]["provider_contract_id"] = "different-contract"
+            if case in ("owner", "expired"):
+                change["order_group"].update(command_id="other", order_group_id="other")
+            if case == "expired": change["expires_at"] = "2000-01-01T00:00:00Z"
+            with pytest.raises(OptionDomainError):
+                await repo.accept(rehash(change), spec, issuer="risk" if case == "issuer" else "options",
+                    guardian_instance_id="other" if case == "owner" else "guardian")
+            async with sessions() as session:
+                assert (await row(session, "SELECT COUNT(*) AS n FROM option_order_group WHERE account_key=:key", {"key": account_key(target)}))["n"] == 1
+    asyncio.run(scenario())
+
+
+def test_partial_execution_and_fee_revisions_produce_only_actual_owned_lots():
+    async def scenario():
+        async with database() as (repo, fills, sessions, target):
+            spec, command = inputs(target)
+            await prepare(repo, sessions, spec, command)
+            first = await record(repo, fills, target, command, quantity=1)
+            await record(repo, fills, target, command, quantity=1)
+            current = await lots(sessions, target)
+            assert len(current) == 1 and current[0]["open_contracts"] == 1
+            assert current[0]["order_fill_id"] == first["order_fill_id"]
+            await fills.record_fee(target, fee=FeeRevision(fill_id=first["fill"]["fill_id"], revision=1, fee_cash="0.650000000001",
+                currency="USD", status="FINAL", effective_at="2026-10-05T14:00:00Z"), raw_ref="fee-fixture")
+            assert (await lots(sessions, target))[0]["row_version"] == current[0]["row_version"]
+            detail = await repo.details(target, command.order_group.order_group_id)
+            assert {leg["leg_id"]: (leg["target_contracts"], leg["filled_contracts"]) for leg in detail["leg_progress"]} == {"long600": (2, 1), "short605": (2, 0)}
+            assert detail["ownership_sequence"] == 2
+    asyncio.run(scenario())
+
+
+def test_close_locks_exact_owned_quantities_and_second_group_cannot_take_over_slot_after_epoch_change():
+    async def scenario():
+        async with database() as (repo, fills, sessions, target):
+            spec, opening = inputs(target)
+            await prepare(repo, sessions, spec, opening)
+            for index in range(2): await record(repo, fills, target, opening, index)
+            command, evidence = closing(opening, target)
+            await close(repo, spec, command, evidence)
+            assert [lot["reserved_close_contracts"] for lot in await lots(sessions, target)] == [2, 2]
+            async with sessions() as session:
+                await session.execute("UPDATE option_writer_lease SET expires_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE session_id=:id", {"id": opening.order_group.protection_session_id})
+            await OptionWriterLeaseRepository(sessions).claim(opening.order_group.protection_session_id,
+                WriterLeaseClaim(context=target, guardian_instance_id="replacement", command_id="takeover", expected_epoch=1))
+            other, proof = closing(opening, target, suffix="second-close", epoch=2)
+            with pytest.raises(OptionDomainError, match="ACTIVE_CLOSE_EXISTS"):
+                await close(repo, spec, other, proof, owner="replacement")
+            assert (await repo.details(target, command.order_group.order_group_id))["active_close_key"] == opening.order_group.protection_session_id
+    asyncio.run(scenario())
+
+
+def test_opening_correction_bust_and_close_overfill_are_persisted_without_clipping_opposite_exposure():
+    async def scenario():
+        async with database() as (repo, fills, sessions, target):
+            spec, opening = inputs(target)
+            await prepare(repo, sessions, spec, opening)
+            for index in range(2): await record(repo, fills, target, opening, index)
+            command, evidence = closing(opening, target)
+            await close(repo, spec, command, evidence)
+            await record(repo, fills, target, command, 0, quantity=1)
+            await record(repo, fills, target, opening, 0, revision=2, quantity=1)
+            current = (await lots(sessions, target))[0]
+            assert (current["open_contracts"], current["closed_contracts"], current["reserved_close_contracts"]) == (1, 1, 1)
+            assert "CLOSE_RESERVATION_DEFICIT" in (await repo.details(target, command.order_group.order_group_id))["quality_reasons"]
+            busted = await record(repo, fills, target, opening, 0, revision=3, quantity=1, bust=True)
+            assert busted["quantity_decimal"] == "0"
+            assert (await lots(sessions, target))[0]["signed_remaining_contracts"] == -1
+            over = await record(repo, fills, target, command, 0, revision=2, quantity=3)
+            assert over["quantity_decimal"] == "3"
+            assert (await lots(sessions, target))[0]["signed_remaining_contracts"] == -3
+            reasons = (await repo.details(target, opening.order_group.order_group_id))["quality_reasons"]
+            assert "ORDER_OVERFILLED" in reasons and "OWNED_LOT_OVERCLOSED" in reasons
+            # Replayed/late lower revisions cannot undo the correction.
+            await record(repo, fills, target, opening, 0, quantity=2)
+            assert (await lots(sessions, target))[0]["signed_remaining_contracts"] == -3
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("case", ["insufficient", "missing-permit", "wrong-permit", "expired-permit", "unowned-lot", "overlong-permit"])
+def test_close_requires_exact_unreserved_ownership_and_current_risk_permit(case):
+    async def scenario():
+        async with database() as (repo, fills, sessions, target):
+            spec, opening = inputs(target)
+            await prepare(repo, sessions, spec, opening)
+            for index in range(2): await record(repo, fills, target, opening, index, quantity=1 if case == "insufficient" else 2)
+            command, proof = closing(opening, target)
+            if case == "missing-permit": proof = None
+            if case == "wrong-permit": proof = ClosePermit.model_validate({**proof.model_dump(mode="json"), "payload_hash": "f" * 64})
+            if case == "expired-permit": proof = ClosePermit.model_validate({**proof.model_dump(mode="json"), "expires_at": "2000-01-01T00:00:00Z"})
+            if case == "overlong-permit": proof = ClosePermit.model_validate({**proof.model_dump(mode="json"), "expires_at": utc_string(datetime.now(timezone.utc) + timedelta(minutes=1))})
+            if case == "unowned-lot":
+                wire = command.model_dump(mode="json"); wire["closing_lot_allocations"][0]["lot_id"] = "unknown"
+                command = rehash(wire); proof = permit(command)
+            with pytest.raises(OptionDomainError): await close(repo, spec, command, proof)
+            assert all(lot["reserved_close_contracts"] == 0 for lot in await lots(sessions, target))
+    asyncio.run(scenario())
+
+
+def test_atomic_intake_outbox_failure_leaves_no_group_no_leg_and_no_close_reservation():
+    async def scenario():
+        async with database() as (repo, fills, sessions, target):
+            spec, opening = inputs(target)
+            await prepare(repo, sessions, spec, opening)
+            for index in range(2): await record(repo, fills, target, opening, index)
+            command, proof = closing(opening, target)
+            failing = OptionOrderGroupRepository(sessions)
+            async def fail(*args): raise RuntimeError("fixture outbox failure")
+            failing._event = fail
+            with pytest.raises(RuntimeError): await close(failing, spec, command, proof)
+            assert all(lot["reserved_close_contracts"] == 0 for lot in await lots(sessions, target))
+            with pytest.raises(OptionDomainError, match="ORDER_GROUP_NOT_FOUND"):
+                await repo.details(target, command.order_group.order_group_id)
+            await close(repo, spec, command, proof)  # identical request can recover a rolled-back transaction
+    asyncio.run(scenario())
+
+
+def test_lot_projection_outbox_failure_rolls_back_the_same_financial_execution(monkeypatch):
+    from src.orders import options_ownership
+    async def scenario():
+        async with database() as (repo, fills, sessions, target):
+            spec, command = inputs(target)
+            await prepare(repo, sessions, spec, command)
+            async def fail(*args): raise RuntimeError("fixture projection outbox failure")
+            monkeypatch.setattr(options_ownership, "group_event", fail)
+            with pytest.raises(RuntimeError): await record(repo, fills, target, command)
+            assert await lots(sessions, target) == []
+            assert await fills.get_fill(target, "open-long600") is None
+            detail = await repo.details(target, command.order_group.order_group_id)
+            assert detail["ownership_sequence"] == 0 and all(leg["filled_contracts"] == 0 for leg in detail["leg_progress"])
+    asyncio.run(scenario())
+
+
+def test_closing_bust_restores_reservation_and_restart_retains_exact_remaining_lots():
+    async def scenario():
+        async with database() as (repo, fills, sessions, target):
+            spec, opening = inputs(target)
+            await prepare(repo, sessions, spec, opening)
+            for index in range(2): await record(repo, fills, target, opening, index)
+            command, proof = closing(opening, target)
+            await close(repo, spec, command, proof)
+            for index in range(2): await record(repo, fills, target, command, index)
+            assert all(lot["signed_remaining_contracts"] == 0 for lot in await lots(sessions, target))
+            await record(repo, fills, target, command, 0, revision=2, quantity=2, bust=True)
+            lot = (await lots(sessions, target))[0]
+            assert (lot["signed_remaining_contracts"], lot["reserved_close_contracts"], lot["closed_contracts"]) == (2, 2, 0)
+            restarted = OptionOrderGroupRepository(sessions)
+            assert await restarted.details(target, command.order_group.order_group_id) == await repo.details(target, command.order_group.order_group_id)
+            assert (await restarted.details(target, command.order_group.order_group_id))["active_close_key"] is not None
+    asyncio.run(scenario())
+
+
+def test_partial_positions_cannot_close_protective_long_before_short():
+    async def scenario():
+        async with database() as (repo, fills, sessions, target):
+            spec, opening = inputs(target)
+            await prepare(repo, sessions, spec, opening)
+            for index in range(2): await record(repo, fills, target, opening, index)
+            command, proof = closing(opening, target)
+            wire = command.model_dump(mode="json")
+            wire["order_group"]["action"] = "REDUCE_RESIDUAL"
+            wire["order_group"]["legs"] = wire["order_group"]["legs"][:1]
+            wire["bindings"] = wire["bindings"][:1]
+            wire["closing_lot_allocations"] = wire["closing_lot_allocations"][:1]
+            long_only = rehash(wire)
+            with pytest.raises(OptionDomainError, match="RESIDUAL_CLOSE_WOULD_UNCOVER_SHORT"):
+                await close(repo, spec, long_only, permit(long_only))
+            wire = command.model_dump(mode="json")
+            wire["order_group"]["action"] = "REDUCE_RESIDUAL"
+            wire["order_group"]["legs"] = wire["order_group"]["legs"][1:]
+            wire["bindings"] = wire["bindings"][1:]
+            wire["closing_lot_allocations"] = wire["closing_lot_allocations"][1:]
+            short_only = rehash(wire)
+            await close(repo, spec, short_only, permit(short_only))
+            assert [lot["reserved_close_contracts"] for lot in await lots(sessions, target)] == [0, 2]
+    asyncio.run(scenario())
+
+
+def test_concurrent_close_commands_have_one_slot_one_reservation_and_one_saga_event():
+    async def scenario():
+        async with database() as (repo, fills, sessions, target):
+            spec, opening = inputs(target)
+            await prepare(repo, sessions, spec, opening)
+            for index in range(2): await record(repo, fills, target, opening, index)
+            commands = [closing(opening, target, suffix="close-" + str(index)) for index in range(6)]
+            results = await asyncio.gather(*(close(repo, spec, command, proof) for command, proof in commands), return_exceptions=True)
+            assert sum(not isinstance(value, Exception) for value in results) == 1
+            assert all(value.code == "ACTIVE_CLOSE_EXISTS" for value in results if isinstance(value, Exception))
+            assert [lot["reserved_close_contracts"] for lot in await lots(sessions, target)] == [2, 2]
+            async with sessions() as session:
+                assert (await row(session, "SELECT COUNT(*) AS n FROM option_order_outbox WHERE account_key=:key AND event_kind='VERIFY_CLOSE_PERMIT'", {"key": account_key(target)}))["n"] == 1
+    asyncio.run(scenario())
+
+
+def test_session_cannot_be_reused_for_a_second_round_and_old_receipt_does_not_extend_authority():
+    async def scenario():
+        async with database() as (repo, fills, sessions, target):
+            spec, command = inputs(target)
+            first = await prepare(repo, sessions, spec, command)
+            wire = command.model_dump(mode="json")
+            wire["order_group"].update(order_group_id="different-group", command_id="different-command", round_id="different-round")
+            with pytest.raises(OptionDomainError, match="PROTECTION_SESSION_CONFLICT"):
+                await repo.accept(rehash(wire), spec, issuer="options", guardian_instance_id="guardian")
+            async with sessions() as session:
+                await session.execute("UPDATE option_writer_lease SET expires_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE session_id=:id", {"id": command.order_group.protection_session_id})
+            assert await repo.accept(command, spec, issuer="options", guardian_instance_id="guardian") == first
+            assert (await repo.details(target, command.order_group.order_group_id))["admission_phase"] == "PENDING"
+    asyncio.run(scenario())
+
+
+def test_corrupted_lot_projection_cannot_authorize_more_close_than_financial_facts():
+    async def scenario():
+        async with database() as (repo, fills, sessions, target):
+            spec, opening = inputs(target)
+            await prepare(repo, sessions, spec, opening)
+            for index in range(2): await record(repo, fills, target, opening, index, quantity=1)
+            async with sessions() as session:
+                await session.execute("UPDATE option_owned_lot SET open_contracts=200 WHERE account_key=:key", {"key": account_key(target)})
+            command, proof = closing(opening, target)
+            with pytest.raises(OptionDomainError, match="CLOSE_QUANTITY_EXCEEDED"):
+                await close(repo, spec, command, proof)
+            with pytest.raises(OptionDomainError, match="ORDER_GROUP_NOT_FOUND"):
+                await repo.details(target, command.order_group.order_group_id)
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("authority", ["allocation", "leg", "lot-owner"])
+def test_corrupt_immutable_attribution_is_detected_before_publishing_new_ownership(authority):
+    async def scenario():
+        async with database() as (repo, fills, sessions, target):
+            spec, opening = inputs(target)
+            await prepare(repo, sessions, spec, opening)
+            for index in range(2): await record(repo, fills, target, opening, index)
+            command, proof = closing(opening, target)
+            await close(repo, spec, command, proof)
+            async with sessions() as session:
+                if authority == "allocation":
+                    await session.execute("UPDATE option_close_allocation SET contracts=2.5 WHERE group_id=:id", {"id": command.order_group.order_group_id})
+                elif authority == "leg":
+                    await session.execute("UPDATE option_order_leg SET target_contracts=3 WHERE group_id=:id", {"id": opening.order_group.order_group_id})
+                else:
+                    await session.execute("UPDATE option_owned_lot SET basket_id='changed' WHERE account_key=:key", {"key": account_key(target)})
+            with pytest.raises(OptionDomainError, match="AUTHORITY_CONFLICT"):
+                await record(repo, fills, target, opening, revision=2, quantity=1)
+            assert (await fills.get_fill(target, "open-long600"))["quantity_decimal"] == "2"
+    asyncio.run(scenario())
+
+
+def test_public_installer_has_identical_group_and_lot_schema():
+    def block(path): return path.read_text().split("-- ATI_OPTIONS_V9_ORDER_GROUPS_BEGIN", 1)[1].split("-- ATI_OPTIONS_V9_ORDER_GROUPS_END", 1)[0]
+    assert block(ROOT / "data/algo_trader.sql") == block(ROOT.parent / "algo-trader-ib/algo_trader.sql")

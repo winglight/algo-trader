@@ -67,6 +67,8 @@ async def database():
         profile_id="profile", expected_generation=1) for _ in range(2)]
     sql = (ROOT / "data/algo_trader.sql").read_text()
     block = sql.split("-- ATI_OPTIONS_V9_ORDERS_FILLS_BEGIN", 1)[1].split("-- ATI_OPTIONS_V9_ORDERS_FILLS_END", 1)[0]
+    for suffix in ("WRITER_LEASES", "ORDER_GROUPS"):
+        block += sql.split(f"-- ATI_OPTIONS_V9_{suffix}_BEGIN", 1)[1].split(f"-- ATI_OPTIONS_V9_{suffix}_END", 1)[0]
     block = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("--"))
     installed = False
     try:

@@ -70,6 +70,7 @@ from .models import (
     OrderStatus,
     OrderType,
     PositionEffect,
+    is_option_journal_order,
 )
 from .repository import OrderRepository
 from ati_shared_sdk.common.performance_attribution import entry_links
@@ -217,6 +218,11 @@ class OrderNotFoundError(OrderExecutionError):
 
 class OrderIdentifierUnavailableError(OrderExecutionError):
     """Raised when a broker-side identifier is unavailable for cancellation."""
+
+
+def _require_legacy_order(order):
+    if is_option_journal_order(order):
+        raise OrderExecutionError("Independent option order group legs require the group journal and exact event pipeline")
 
 
 def _is_auto_inactive_zombie_reason(reason: str | None) -> bool:
@@ -3196,6 +3202,7 @@ class OrderExecutionService:
         )
         if order is None:
             raise OrderNotFoundError("order not found for stop modification")
+        _require_legacy_order(order)
         if order.id is None:
             raise OrderNotFoundError("order is missing a primary key identifier")
         if order.status in _TERMINAL_STATUSES:
@@ -5615,6 +5622,8 @@ class OrderExecutionService:
         context: _TradeMatchContext,
         prefer_non_terminal: bool,
     ) -> bool:
+        if is_option_journal_order(candidate):
+            return True
         if not prefer_non_terminal:
             return False
 
@@ -5886,6 +5895,7 @@ class OrderExecutionService:
         *,
         parent_had_prior_fill: bool = False,
     ) -> tuple[bool, datetime | None, bool, bool]:
+        _require_legacy_order(order)
         if order.id is None:
             return False, None, False, False
         fill = self._extract_execution_fill(update)
@@ -6321,6 +6331,7 @@ class OrderExecutionService:
         order: OrderRecord,
         update: TradeUpdate,
     ) -> tuple[bool, datetime | None]:
+        _require_legacy_order(order)
         if order.id is None:
             return False, None
 
@@ -9025,6 +9036,7 @@ class OrderExecutionService:
     async def _apply_trade_update(
         self, order: OrderRecord, update: TradeUpdate
     ) -> OrderRecord:
+        _require_legacy_order(order)
         updates: dict[str, Any] = {}
         incoming_metadata = validate_adapter_metadata(update.adapter_metadata)
         incoming_extensions = incoming_metadata.get("extensions")
@@ -10213,6 +10225,7 @@ class OrderExecutionService:
         *,
         wait_for_identifier: bool = True,
     ) -> OrderRecord:
+        _require_legacy_order(order)
         if order.id is None:
             raise OrderExecutionError("order is missing a primary key identifier")
         if order.status in _TERMINAL_STATUSES:

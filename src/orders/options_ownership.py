@@ -1,0 +1,131 @@
+"""Owned lots derived transactionally from the existing exact fill authority."""
+
+from decimal import Decimal
+
+from ati_shared_sdk.common.options.account_evidence import account_key
+from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads
+from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.options.models import ClosingLotAllocation, Fill, OptionOrderGroupCommand
+from ati_shared_sdk.common.options.ownership import project_owned_lots
+
+from .options_store import row
+
+
+def payload(value):
+    return strict_json_loads(value) if isinstance(value, (str, bytes)) else value
+
+
+async def rows(session, sql, params):
+    return [dict(value) for value in (await session.execute(sql, params)).mappings().all()]
+
+
+async def group_event(session, state, kind, value):
+    await session.execute("""INSERT INTO option_order_outbox
+        (event_id,account_key,group_id,resource_version,event_kind,payload,created_at)
+        VALUES (:id,:key,:group,:version,:kind,:payload,UTC_TIMESTAMP(6))""",
+        {"id": digest([state["group_id"], state["resource_version"], kind]), "key": state["account_key"],
+         "group": state["group_id"], "version": state["resource_version"], "kind": kind,
+         "payload": canonical_bytes(value).decode()})
+
+
+async def project_ownership(session, target):
+    """Caller holds the account lock; projection and financial effect commit together.
+
+    This may flag inconsistent quantities, but never rejects a genuine financial
+    correction merely because it exceeds a previous target or reservation.
+    """
+    key = account_key(target)
+    account = await row(session, "SELECT * FROM option_order_account WHERE account_key=:key", {"key": key})
+    states = await rows(session, "SELECT * FROM option_order_group WHERE account_key=:key", {"key": key})
+    commands = {state["group_id"]: OptionOrderGroupCommand.model_validate(payload(state["request"])) for state in states}
+    groups = {identity: command.order_group for identity, command in commands.items()}
+    facts = await rows(session, """SELECT e.payload,e.fill_id,e.order_fill_id,f.order_id,f.adapter_execution_id,
+        f.quantity_decimal,f.price_decimal,f.price_multiplier_decimal,l.group_id AS linked_group,l.leg_id AS linked_leg
+        FROM option_execution_identity e JOIN order_fills f ON f.id=e.order_fill_id
+        LEFT JOIN option_order_leg l ON l.order_id=f.order_id
+        WHERE e.account_key=:key AND NOT EXISTS
+        (SELECT 1 FROM option_execution_identity newer WHERE newer.order_fill_id=e.order_fill_id AND newer.revision>e.revision)""", {"key": key})
+    fills, by_fill = [], {}
+    for fact in facts:
+        fill = Fill.model_validate(payload(fact["payload"]))
+        require(fact["quantity_decimal"] == Decimal(0 if fill.is_bust else fill.contracts) and
+                fact["price_decimal"] == Decimal(fill.price) and fact["price_multiplier_decimal"] == Decimal(fill.multiplier),
+                "FILL_AUTHORITY_CONFLICT", "Current financial row differs from its exact revision.")
+        if fill.order_group_id in groups:
+            require((fact["linked_group"], fact["linked_leg"]) == (fill.order_group_id, fill.leg_id),
+                    "FILL_IDENTITY_CONFLICT", "Financial order is not the journal's immutable leg.")
+        fills.append(fill)
+        by_fill[fill.fill_id] = fact
+    allocation_rows = await rows(session, """SELECT a.* FROM option_close_allocation a
+        JOIN option_order_group g ON g.group_id=a.group_id WHERE g.account_key=:key""", {"key": key})
+    allocations, released = {}, set()
+    expected_allocations = {(identity, value.lot_id): value for identity, command in commands.items() for value in command.closing_lot_allocations}
+    require({(value["group_id"], value["lot_id"]) for value in allocation_rows} == set(expected_allocations),
+            "ALLOCATION_AUTHORITY_CONFLICT", "Stored close allocations differ from the immutable command.")
+    for allocation in allocation_rows:
+        expected = expected_allocations[(allocation["group_id"], allocation["lot_id"])]
+        require((allocation["leg_id"], allocation["contracts"]) == (expected.leg_id, Decimal(expected.contracts)),
+                "ALLOCATION_AUTHORITY_CONFLICT", "Stored close quantity differs from the immutable command.")
+        allocations.setdefault(allocation["group_id"], []).append(expected)
+        if allocation["released"]:
+            released.add(allocation["group_id"])
+    projection = project_owned_lots(target, groups, fills, allocations=allocations, released_groups=frozenset(released))
+    dirty = set()
+    for state in states:
+        legs = await rows(session, "SELECT * FROM option_order_leg WHERE group_id=:id", {"id": state["group_id"]})
+        expected_legs = {leg.leg_id: leg for leg in groups[state["group_id"]].legs}
+        require({leg["leg_id"] for leg in legs} == set(expected_legs), "GROUP_LEG_AUTHORITY_CONFLICT", "Journal legs differ from the immutable command.")
+        for leg in legs:
+            expected_leg = expected_legs[leg["leg_id"]]
+            require((leg["contract_id"], leg["side"], leg["ratio_qty"], leg["target_contracts"]) ==
+                    (expected_leg.contract_id, expected_leg.side, expected_leg.ratio_qty,
+                     groups[state["group_id"]].groups * expected_leg.ratio_qty),
+                    "GROUP_LEG_AUTHORITY_CONFLICT", "Journal target quantities or economic identity changed.")
+            actual = projection.leg_fills.get((leg["group_id"], leg["leg_id"]), 0)
+            if leg["filled_contracts"] != actual:
+                await session.execute("UPDATE option_order_leg SET filled_contracts=:quantity WHERE group_id=:group AND leg_id=:leg",
+                    {"quantity": Decimal(actual), "group": leg["group_id"], "leg": leg["leg_id"]})
+                dirty.add(leg["group_id"])
+    for lot in projection.lots.values():
+        fact = by_fill[lot.fill_id]
+        previous = await row(session, "SELECT * FROM option_owned_lot WHERE lot_id=:id", {"id": lot.lot_id})
+        values = dict(open_contracts=lot.open_contracts, signed_open_contracts=lot.direction * lot.open_contracts,
+            closed_contracts=lot.closed_contracts, reserved_close_contracts=lot.reserved_contracts,
+            signed_remaining_contracts=lot.signed_remaining)
+        if previous is None:
+            await session.execute("""INSERT INTO option_owned_lot
+                (lot_id,account_key,group_id,leg_id,order_fill_id,fill_id,basket_id,round_id,contract_id,direction,
+                 open_contracts,signed_open_contracts,closed_contracts,reserved_close_contracts,signed_remaining_contracts,source_ref,updated_at)
+                VALUES (:id,:key,:group,:leg,:financial,:fill,:basket,:round,:contract,:direction,
+                 :open_contracts,:signed_open_contracts,:closed_contracts,:reserved_close_contracts,:signed_remaining_contracts,:source,UTC_TIMESTAMP(6))""",
+                {"id": lot.lot_id, "key": key, "group": lot.order_group_id, "leg": lot.leg_id, "financial": fact["order_fill_id"],
+                 "fill": lot.fill_id, "basket": lot.basket_id, "round": lot.round_id, "contract": lot.contract_id,
+                 "direction": lot.direction, "source": fact["adapter_execution_id"], **{k: Decimal(v) for k, v in values.items()}})
+            dirty.add(lot.order_group_id)
+        else:
+            require((previous["account_key"], previous["group_id"], previous["leg_id"], previous["order_fill_id"], previous["fill_id"],
+                previous["basket_id"], previous["round_id"], previous["contract_id"], previous["direction"], previous["source_ref"]) ==
+                (key, lot.order_group_id, lot.leg_id, fact["order_fill_id"], lot.fill_id, lot.basket_id, lot.round_id,
+                 lot.contract_id, lot.direction, fact["adapter_execution_id"]), "OWNERSHIP_AUTHORITY_CONFLICT", "Owned-lot attribution differs from its execution authority.")
+        if previous is not None and any(previous[name] != value for name, value in values.items()):
+            await session.execute("""UPDATE option_owned_lot SET open_contracts=:open_contracts,signed_open_contracts=:signed_open_contracts,
+                closed_contracts=:closed_contracts,reserved_close_contracts=:reserved_close_contracts,
+                signed_remaining_contracts=:signed_remaining_contracts,row_version=row_version+1,updated_at=UTC_TIMESTAMP(6) WHERE lot_id=:id""",
+                {"id": lot.lot_id, **{k: Decimal(v) for k, v in values.items()}})
+            dirty.add(lot.order_group_id)
+    for allocation in allocation_rows:
+        consumed = projection.consumed.get((allocation["group_id"], allocation["lot_id"]), 0)
+        await session.execute("UPDATE option_close_allocation SET consumed_contracts=:quantity WHERE group_id=:group AND lot_id=:lot",
+            {"quantity": Decimal(consumed), "group": allocation["group_id"], "lot": allocation["lot_id"]})
+    for state in states:
+        if state["group_id"] in dirty:
+            require(state["resource_version"] < 2**53 - 1, "SEQUENCE_EXHAUSTED", "Group event version exhausted.")
+            state["resource_version"] += 1
+            await session.execute("UPDATE option_order_group SET resource_version=:version,updated_at=UTC_TIMESTAMP(6) WHERE group_id=:id",
+                {"version": state["resource_version"], "id": state["group_id"]})
+            await group_event(session, state, "OWNERSHIP_UPDATED", {"financial_sequence": account["account_sequence"],
+                "group_id": state["group_id"], "quality_reasons": sorted(projection.reasons),
+                "leg_fills": {leg.leg_id: str(projection.leg_fills.get((state["group_id"], leg.leg_id), 0)) for leg in groups[state["group_id"]].legs}})
+    await session.execute("UPDATE option_order_account SET ownership_sequence=:sequence,ownership_reasons=:reasons WHERE account_key=:key",
+        {"key": key, "sequence": account["account_sequence"], "reasons": canonical_bytes(sorted(projection.reasons)).decode()})
+    return projection

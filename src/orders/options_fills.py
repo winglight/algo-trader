@@ -16,6 +16,7 @@ from ati_shared_sdk.common.options.execution_identity import option_execution_ke
 from ati_shared_sdk.common.options.models import ExecutionTarget, FeeRevision, Fill
 
 from .options_store import lock_account, row
+from .options_ownership import project_ownership
 
 
 ADAPTERS = {"ALPACA": "alpaca_paper", "IBKR": "ibkr_paper"}
@@ -127,6 +128,7 @@ class OptionFillRepository:
                 {"id": current["id"], "key": key, "fill": fill.fill_id})
             await self._project_fee(session, key, fill.fill_id, current["id"])
             await self._outbox(session, account, "FILL_REVISION", payload)
+            await project_ownership(session, target)
             return await self._view(session, key, current["id"])
 
     async def _project_fee(self, session, key, fill_id, row_id):
@@ -159,6 +161,7 @@ class OptionFillRepository:
                 if row_id is not None:
                     await self._project_fee(session, key, fee.fill_id, row_id)
                 await self._outbox(session, account, "FEE_REVISION", payload)
+                await project_ownership(session, target)
             return {"fill_id": fee.fill_id, "revision": fee.revision, "linked": row_id is not None, "order_fill_id": row_id}
 
     async def _view(self, session, key, row_id):
