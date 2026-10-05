@@ -16,6 +16,7 @@ from ati_shared_sdk.common.broker.options_validation import nested, scope_of, va
 from ati_shared_sdk.common.options.canonical import strict_json_loads
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.broker_journal import JournalQuery
+from ati_shared_sdk.common.options.models import ExecutionTarget
 from pydantic import ValidationError
 from .options_context import RunnerOptionContext
 
@@ -61,6 +62,13 @@ async def _invoke(request, request_type, response_type, method, *, allowed=READE
         except BrokerContractError as exc:
             raise OptionDomainError("BROKER_OPTIONS_RESPONSE_INVALID", "Broker returned an invalid options response.", status=502) from exc
         validate_read_response(parsed, result, adapter_id=active.adapter_id)
+        normalizer = getattr(runtime, "normalizer", None)
+        if isinstance(result, QualificationBatch) and normalizer is not None:
+            target = ExecutionTarget(broker=verified.broker, environment=scope.environment.upper(), account_id=scope.account,
+                profile_id=scope.profile_id, expected_generation=scope.expected_generation)
+            await normalizer.save_qualifications(target, parsed, result, active.adapter_id)
+            await normalizer.replay(active, target)
+            await runtime.guard(scope)
         return dataclass_to_payload(result)
     except BrokerCapabilityError as exc:
         raise OptionDomainError(exc.code, str(exc), status=409) from exc
@@ -157,6 +165,9 @@ async def journal_events(request: Request):
     scope = RunnerOptionContext.scope(query.context)
     try:
         active, _ = await runtime.guard(scope)
+        normalizer = getattr(runtime, "normalizer", None)
+        if normalizer is not None:
+            await normalizer.replay(active, query.context, limit=query.limit)
         result = await journal.page(query)
         checked, _ = await runtime.guard(scope)
         require(checked is active, "EXECUTION_TARGET_CHANGED", "Broker changed while reading the journal.")

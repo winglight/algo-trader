@@ -6,9 +6,9 @@ Neither delivery nor an empty queue proves reconciliation complete.
 """
 
 from dataclasses import dataclass, field
-from typing import Awaitable, Callable
+from typing import Awaitable, Callable, Literal
 
-from .options import OptionScope, check
+from .options import OptionDTO, OptionScope, QualificationResult, check, decimal_wire, positive, timestamp
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,3 +30,68 @@ class OptionRawEvent:
 
 
 OptionEventHandler = Callable[[OptionRawEvent], Awaitable[None]]
+
+# Resolver is Runner-owned and reads retained qualification evidence, never a
+# symbol heuristic or an implicit current account. Decoders perform no I/O to
+# the broker and may interpret historical scopes after reconnect.
+OptionContractResolver = Callable[[str, str], Awaitable[QualificationResult]]
+
+
+@dataclass(frozen=True, slots=True)
+class OptionNativeLeg(OptionDTO):
+    order_id: str
+    contract_id: str
+    side: Literal["BUY", "SELL"]
+    multiplier: int
+
+    def __post_init__(self):
+        OptionDTO.__post_init__(self)
+        check(0 < len(self.order_id) <= 128 and self.order_id.strip() == self.order_id, "Invalid native order ID")
+        import re
+        check(bool(re.fullmatch(r"opt_[0-9a-f]{64}", self.contract_id)), "Invalid economic identity")
+        positive(self.multiplier, "multiplier")
+
+
+@dataclass(frozen=True, slots=True)
+class OptionNativeExecution(OptionDTO):
+    order_id: str
+    execution_id: str
+    contracts: int
+    price: str
+    effective_at: str
+
+    def __post_init__(self):
+        OptionDTO.__post_init__(self)
+        check(all(0 < len(value) <= 128 and value.strip() == value for value in (self.order_id, self.execution_id)), "Invalid native execution reference")
+        positive(self.contracts, "contracts")
+        decimal_wire(self.price, nonnegative=True)
+        timestamp(self.effective_at)
+
+
+@dataclass(frozen=True, slots=True)
+class OptionNativeInterpretation(OptionDTO):
+    scope: OptionScope
+    order_id: str
+    client_order_ref: str | None
+    session_key: str
+    status: Literal["ACKNOWLEDGED", "PARTIALLY_FILLED", "FILLED", "CANCEL_PENDING", "CANCELED", "REJECTED", "EXPIRED"] | None
+    effective_at: str
+    legs: tuple[OptionNativeLeg, ...]
+    executions: tuple[OptionNativeExecution, ...]
+    status_contract_id: str | None = None
+
+    def __post_init__(self):
+        OptionDTO.__post_init__(self)
+        check(all(0 < len(value) <= 128 and value.strip() == value for value in (self.order_id, self.session_key)), "Invalid native order namespace")
+        check(self.client_order_ref is None or (0 < len(self.client_order_ref) <= 48 and self.client_order_ref.strip() == self.client_order_ref), "Invalid native client reference")
+        timestamp(self.effective_at)
+        check(len(self.legs) <= 4 and len(self.executions) <= 4, "Native frame exceeds option leg bound")
+        check(len({leg.order_id for leg in self.legs}) == len(self.legs), "Duplicate native leg order")
+        check(len({leg.contract_id for leg in self.legs}) == len(self.legs), "Duplicate native economic leg")
+        ids = {leg.order_id for leg in self.legs}
+        check(all(execution.order_id in ids for execution in self.executions), "Execution lacks a proven native leg")
+        check(len({(execution.order_id, execution.execution_id) for execution in self.executions}) == len(self.executions), "Duplicate native execution component")
+        check(self.status is not None or bool(self.executions), "Native frame has no supported fact")
+        check(self.status_contract_id is None or (self.status is not None and any(
+            leg.order_id == self.order_id and leg.contract_id == self.status_contract_id for leg in self.legs)),
+            "Child status requires its exact native order and economic contract")
