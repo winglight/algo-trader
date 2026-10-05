@@ -19,6 +19,7 @@ from .options_fills import OptionFillRepository
 from .options_ownership import payload, project_ownership, rows
 from .options_progress import ensure_client_reference
 from .options_store import lock_account, row
+from .options_execution_alias import resolve_execution_alias
 
 
 def _reference(value, *, nullable=False):
@@ -172,6 +173,8 @@ class OptionEventInbox:
         require((fact.leg_id is None or fact.leg_id == leg["leg_id"]) and
                 (native is None or native["leg_id"] is None or native["leg_id"] == leg["leg_id"]),
                 "BROKER_CORRELATION_CONFLICT", "Native execution leg differs from the immutable order link.")
+        if fact.kind == "EXECUTION":
+            fact = await resolve_execution_alias(session, target, account, record, fact, state, leg)
         prior = await row(session, """SELECT * FROM option_execution_identity WHERE account_key=:key
             AND broker_execution_id=:native AND contract_id=:contract ORDER BY revision DESC LIMIT 1""",
             {"key": account["account_key"], "native": fact.broker_execution_id, "contract": fact.contract_id})

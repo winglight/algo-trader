@@ -52,7 +52,7 @@ async def database(target_override=None):
         async with sessions() as session:
             for table in ("orders", "order_fills"):
                 await session.execute(re.search(r"CREATE TABLE IF NOT EXISTS " + table + r" \([\s\S]*?\n\);", sql).group())
-            for suffix in ("ORDERS_FILLS", "WRITER_LEASES", "ORDER_GROUPS", "ORDER_INBOX", "ORDERS_CONSUMER"):
+            for suffix in ("ORDERS_FILLS", "WRITER_LEASES", "ORDER_GROUPS", "ORDER_INBOX", "EXECUTION_ALIASES", "ORDERS_CONSUMER"):
                 block = sql.split(f"-- ATI_OPTIONS_V9_{suffix}_BEGIN", 1)[1].split(f"-- ATI_OPTIONS_V9_{suffix}_END", 1)[0]
                 block = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("--"))
                 for statement in block.split(";"):
@@ -67,7 +67,7 @@ async def database(target_override=None):
                     for table in ("option_broker_feed_event", "option_broker_feed_cursor"):
                         await session.execute(f"DELETE FROM {table} WHERE account_key=:key", params)
                     await session.execute("DELETE FROM option_order_status_fact WHERE group_id IN (SELECT group_id FROM option_order_group WHERE account_key=:key)", params)
-                    for table in ("option_broker_order_link", "option_order_effect_owner", "option_order_client_ref", "option_order_raw_inbox", "option_order_outbox"):
+                    for table in ("option_execution_alias_source", "option_execution_alias", "option_broker_order_link", "option_order_effect_owner", "option_order_client_ref", "option_order_raw_inbox", "option_order_outbox"):
                         await session.execute(f"DELETE FROM {table} WHERE account_key=:key", params)
                     await session.execute("DELETE FROM option_close_allocation WHERE group_id IN (SELECT group_id FROM option_order_group WHERE account_key=:key)", params)
                     await session.execute("DELETE FROM option_owned_lot WHERE account_key=:key", params)

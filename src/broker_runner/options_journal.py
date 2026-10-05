@@ -73,26 +73,32 @@ class RunnerOptionJournal:
 
     async def receive(self, target: ExecutionTarget, *, source: str, raw_payload: bytes, native_event_id: str | None = None):
         target = ExecutionTarget.model_validate(target.model_dump(mode="json"))
+        async with self.sessions() as session:
+            account = await self._lock(session, target)
+            return await self.receive_in_transaction(session, target, account, source=source, raw_payload=raw_payload, native_event_id=native_event_id)
+
+    async def receive_in_transaction(self, session, target, account, *, source, raw_payload, native_event_id=None):
+        """Caller holds the stable account lock; used for retained page promotion."""
+        require(account["account_key"] == account_key(target), "EXECUTION_TARGET_CHANGED", "Raw promotion changed its account.")
         require(type(raw_payload) is bytes and 0 < len(raw_payload) <= 8 * 1024 * 1024,
                 "RAW_PAYLOAD_INVALID", "An original bounded redacted byte payload is required.")
         require(type(source) is str and source == source.strip() and 0 < len(source) <= 128 and
                 (native_event_id is None or (type(native_event_id) is str and native_event_id == native_event_id.strip() and 0 < len(native_event_id) <= 128)),
                 "RAW_REFERENCE_INVALID", "Raw source references must be exact bounded strings.")
-        async with self.sessions() as session:
-            account = await self._lock(session, target)
-            receipt_id, raw_hash = "br_" + uuid4().hex, sha256(raw_payload).hexdigest()
-            await session.execute("""INSERT INTO broker_option_raw_event
-                (receipt_id,account_key,source,native_event_id,observed_target,raw_payload,raw_hash,received_at)
-                VALUES (:id,:key,:source,:native,:target,:raw,:hash,UTC_TIMESTAMP(6))""",
-                {"id": receipt_id, "key": account_key(target), "source": source, "native": native_event_id,
-                 "target": canonical_bytes(target.model_dump(mode="json")).decode(), "raw": raw_payload, "hash": raw_hash})
-            event = await self._append(session, target, account, {"kind": "RAW", "raw": {
-                "receipt_id": receipt_id, "source": source, "native_event_id": native_event_id,
-                "observed_target": target.model_dump(mode="json"), "raw_payload_base64": b64encode(raw_payload).decode("ascii"), "raw_hash": raw_hash}})
-            await session.execute("""INSERT INTO broker_option_normalization_attempt
-                (receipt_id,account_key,source_sequence,reason) VALUES (:id,:key,:sequence,'UNPROCESSED')""",
-                {"id": receipt_id, "key": account_key(target), "sequence": event.sequence})
-            return event
+        await self._verify_observed_scope(session, target)
+        receipt_id, raw_hash = "br_" + uuid4().hex, sha256(raw_payload).hexdigest()
+        await session.execute("""INSERT INTO broker_option_raw_event
+            (receipt_id,account_key,source,native_event_id,observed_target,raw_payload,raw_hash,received_at)
+            VALUES (:id,:key,:source,:native,:target,:raw,:hash,UTC_TIMESTAMP(6))""",
+            {"id": receipt_id, "key": account_key(target), "source": source, "native": native_event_id,
+             "target": canonical_bytes(target.model_dump(mode="json")).decode(), "raw": raw_payload, "hash": raw_hash})
+        event = await self._append(session, target, account, {"kind": "RAW", "raw": {
+            "receipt_id": receipt_id, "source": source, "native_event_id": native_event_id,
+            "observed_target": target.model_dump(mode="json"), "raw_payload_base64": b64encode(raw_payload).decode("ascii"), "raw_hash": raw_hash}})
+        await session.execute("""INSERT INTO broker_option_normalization_attempt
+            (receipt_id,account_key,source_sequence,reason) VALUES (:id,:key,:sequence,'UNPROCESSED')""",
+            {"id": receipt_id, "key": account_key(target), "sequence": event.sequence})
+        return event
 
     async def normalize(self, target, receipt_id, fact):
         async with self.sessions() as session:

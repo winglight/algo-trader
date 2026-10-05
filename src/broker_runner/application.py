@@ -36,6 +36,7 @@ from src.broker_runner.options_routes import router as broker_options_router
 from src.broker_runner.options_context import RunnerOptionContext
 from src.broker_runner.options_normalization import RunnerOptionNormalizer
 from src.broker_runner.options_backfill import RunnerOptionActivityBackfill
+from src.broker_runner.options_activity_interpretation import RunnerOptionActivityInterpreter
 from src.broker_runner.options_context_repository import OptionContextRepository
 from src.broker_runner.options_journal import RunnerOptionJournal
 from ati_shared_sdk.common.options.errors import OptionDomainError
@@ -711,6 +712,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         if database_engine is not None:
             app.state.option_journal = RunnerOptionJournal(create_session_factory(database_engine))
             app.state.option_activity_backfill = RunnerOptionActivityBackfill(app.state.option_journal)
+            app.state.option_activity_interpreter = RunnerOptionActivityInterpreter(app.state.option_journal)
         if database_engine is not None and broker_account_profile_service is not None:
             option_selection = RedisActiveAdapterSelectionStore(redis_manager, settings.active_adapter_redis_key)
             option_gate = BrokerSwitchGateReader(redis_manager, enabled=True)
@@ -775,6 +777,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         finally:
             app.state.option_journal = None
             app.state.option_activity_backfill = None
+            app.state.option_activity_interpreter = None
             if app.state.option_context is not None:
                 try:
                     await app.state.option_context.close()
@@ -824,6 +827,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     app.state.option_context = None
     app.state.option_journal = None
     app.state.option_activity_backfill = None
+    app.state.option_activity_interpreter = None
     app.state.options_service_auth = OptionServiceAuth.from_json(env_map.get("ATI_OPTIONS_SERVICE_TOKENS"))
     app.add_exception_handler(OptionDomainError, option_error_response)
     configure_redoc_docs(

@@ -35,6 +35,28 @@ OptionEventHandler = Callable[[OptionRawEvent], Awaitable[None]]
 # symbol heuristic or an implicit current account. Decoders perform no I/O to
 # the broker and may interpret historical scopes after reconnect.
 OptionContractResolver = Callable[[str, str], Awaitable[QualificationResult]]
+OptionOrderResolver = Callable[[str], Awaitable[OptionRawEvent]]
+
+
+@dataclass(frozen=True, slots=True)
+class OptionNativeOrderQuery(OptionScope):
+    order_id: str
+
+    def __post_init__(self):
+        OptionScope.__post_init__(self)
+        check(0 < len(self.order_id) <= 128 and self.order_id.strip() == self.order_id, "Invalid native order query")
+
+
+@dataclass(frozen=True, slots=True)
+class OptionNonOptionActivity(OptionDTO):
+    scope: OptionScope
+    order_id: str
+    local_symbol: str
+    asset_class: Literal["us_equity"]
+
+    def __post_init__(self):
+        OptionDTO.__post_init__(self)
+        check(all(0 < len(value) <= 128 and value.strip() == value for value in (self.order_id, self.local_symbol)), "Invalid non-option proof")
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,12 +75,32 @@ class OptionNativeLeg(OptionDTO):
 
 
 @dataclass(frozen=True, slots=True)
+class OptionExecutionOrigin(OptionDTO):
+    source: Literal["ALPACA_TRADE_UPDATES", "ALPACA_ACTIVITY_FILL"]
+    order_id: str
+    native_contract_id: str
+    local_symbol: str
+
+    def __post_init__(self):
+        OptionDTO.__post_init__(self)
+        from uuid import UUID
+        for value in (self.order_id, self.native_contract_id):
+            try:
+                check(str(UUID(value)) == value, "Alpaca native identity must be a canonical UUID")
+            except ValueError as exc:
+                from .errors import BrokerContractError
+                raise BrokerContractError("Invalid Alpaca native identity") from exc
+        check(0 < len(self.local_symbol) <= 128 and self.local_symbol.strip() == self.local_symbol, "Invalid execution symbol")
+
+
+@dataclass(frozen=True, slots=True)
 class OptionNativeExecution(OptionDTO):
     order_id: str
     execution_id: str
     contracts: int
     price: str
     effective_at: str
+    origin: OptionExecutionOrigin | None = None
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)
@@ -66,6 +108,7 @@ class OptionNativeExecution(OptionDTO):
         positive(self.contracts, "contracts")
         decimal_wire(self.price, nonnegative=True)
         timestamp(self.effective_at)
+        check(self.origin is None or self.origin.order_id == self.order_id, "Execution origin changed its native leg")
 
 
 @dataclass(frozen=True, slots=True)
