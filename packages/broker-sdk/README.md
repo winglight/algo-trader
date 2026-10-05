@@ -27,3 +27,11 @@ certification. `IMPLEMENTED` and `FIXTURE_VERIFIED` cannot authorize Paper/Live
 entry. Evidence, exact scope, validity and environment-specific certification
 are required; adapters and the runner must also revalidate live state at dispatch.
 
+Native acquisition is separate from financial interpretation. The extension's
+`read_option_activity_page(OptionActivityScanPage)` returns an immutable
+`OptionRawActivityPage` with its captured scope/query and original bytes; the
+host persists it before calling `index_option_activity_page`. The latter returns
+at most 100 `OptionActivitySpan` entries and the full last ID as continuation.
+Spans are UTF-8 byte offsets into the retained response, not reserialized JSON.
+Only an empty page ends pagination, and pagination alone is not reconciliation.
+The host owns durable cursors, overlap scheduling and source-completeness policy.
