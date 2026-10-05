@@ -963,6 +963,8 @@ class OrderRepository(BaseRepository):
         return [OrderFillRecord.from_row(row) for row in rows]
 
     async def insert_fill(self, fill: OrderFillRecord) -> tuple[OrderFillRecord, bool]:
+        if isinstance(fill.adapter_execution_id, str) and fill.adapter_execution_id.startswith("opt:"):
+            raise ValueError("Option executions require the exact revision-aware fill repository")
         if not fill.adapter_execution_id:
             raise ValueError("adapter_execution_id is required for order fill persistence")
         if not fill.adapter_id:
@@ -1071,6 +1073,10 @@ class OrderRepository(BaseRepository):
             (order_id,),
         )
         if not rows:
+            return None
+        if any(str(row.get("adapter_execution_id") or "").startswith("opt:") for row in rows):
+            # Option rows have a separate exact projection. Missing legacy
+            # DOUBLE values must not be interpreted as zero cash or quantity.
             return None
 
         def _f(value: Any) -> float:
@@ -1939,6 +1945,9 @@ class OrderRepository(BaseRepository):
     ) -> OrderFillRecord | None:
         """Update mutable fields on an existing fill identified by ``adapter_execution_id``."""
 
+        if isinstance(adapter_execution_id, str) and adapter_execution_id.startswith("opt:"):
+            raise ValueError("Option execution revisions cannot be overwritten through the legacy fill API")
+
         if not adapter_execution_id:
             raise ValueError("adapter_execution_id is required for updating fill details")
         if not adapter_id:
@@ -1995,6 +2004,8 @@ class OrderRepository(BaseRepository):
         Returns a tuple of the previous fill snapshot and the updated record.
         """
 
+        if isinstance(adapter_execution_id, str) and adapter_execution_id.startswith("opt:"):
+            raise ValueError("Option execution ownership is immutable")
         current = await self.get_fill_by_adapter_execution_id(
             adapter_id, adapter_execution_id
         )
