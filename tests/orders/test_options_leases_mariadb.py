@@ -373,6 +373,8 @@ def test_orders_application_lifecycle_uses_existing_database_and_closes_its_scop
                 assert app.state.option_writer_service.repository.sessions is sessions
                 assert app.state.option_journal_collector.sessions is sessions
                 assert app.state.option_journal_collector.client is broker
+                assert app.state.option_ownership_service.repository.sessions is sessions
+                assert app.state.option_ownership_service.runner is broker
                 broker.guard_option_context.assert_not_awaited()
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://orders") as http:
                     client = OptionOrdersClient("http://orders", service_token="r" * 32, client=http)
@@ -381,6 +383,7 @@ def test_orders_application_lifecycle_uses_existing_database_and_closes_its_scop
                 assert broker.guard_option_context.await_count == 2
             broker.close.assert_awaited_once()
             assert app.state.option_journal_collector is None
+            assert app.state.option_ownership_service is None
             old_service.shutdown.assert_awaited_once()
     asyncio.run(scenario())
 

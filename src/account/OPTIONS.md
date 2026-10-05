@@ -12,8 +12,14 @@
 
 Runner `/account/permissions` 和 `/account/state` 使用精确 typed account DTO，保留原生购买力字段、完整合约、绑定、原始成本值/单位、raw ref/hash、逐持仓时间和活动 correction lineage。Account 归一化成本并比较 Orders 已归属证据；无法精确表示的均价不舍入，调整/非支持合约转为 unresolved 并保留数量与原始引用。开放订单必须出现在认证 Orders ownership 的 `owned_order_refs` 中，否则返回 `unowned_order_refs` 并阻断；broker 本身不能声明策略归属。
 
-目前生产 collector 与 Runner 运输层已接线，两家 adapter 的真实账户映射和 Orders ownership HTTP 来源仍待完成；缺失能力或来源会明确拒绝，不退回旧浮点账户 API，也不合成空仓。尚未实现异步 `POST reconciliations` 任务入口，其任务 journal 随后续 Orders/runner 接线交付。
+Account 通过既有 Redis 服务发现的 `orders` 注册项装配共享 `OptionOrdersClient`，使用显式 account 凭据调用 `GET /internal/options/v1/ownership`。保留注入端口优先级；启动和发现仅绑定客户端，用户调用新期权 API 后才查询归属。发现不可用不会回退到静态地址或合成空归属，关闭应用时释放自建客户端。Orders 在稳定账户锁内核验唯一成交、lots、关闭分配和原生订单原始关联证据，并比较 Runner 当前 journal head；运输积压、未处理/隔离事件及未知订单会进入 quality reasons，继续阻断 Account 对账。
+
+原生开放订单使用共享 `native_order_reference(target, session_key, native_id)`：`order_ + SHA256(JCS([stable_account_key,native_session_key,full_native_order_id]))`。未来两家账户映射必须返回同样引用；IB 原生会话属于订单身份，profile/generation 不参与金融订单引用。单独 client reference 或裸订单号不能证明归属。Orders 当前不分配 lifecycle revisions，相关数组保持空，因此指派与交割继续进入审核。
+
+两家 adapter 的真实账户映射仍待完成；缺失能力或来源会明确拒绝，不退回旧浮点账户 API，也不合成空仓。尚未实现异步 `POST reconciliations` 任务入口，其任务 journal 随后续 Orders/runner 接线交付。
 
 证据表及 SQL 升级入口在 `data/algo_trader.sql`；公共安装仓库同步相同 schema。快照、活动修订、checkpoint 和 outbox 在同一事务中提交。活动金融身份排除 profile/generation，乱序更正会阻断完整性直至前序到齐，外部 lot 和交割不会自动分配给组合。
+
+新增 `option_account_broker_observation` 保存未合并生命周期历史的原始 typed broker 观察与 hash，观察身份绑定完整执行 context 和 broker snapshot ID。同一原始观察可配合更新的 Orders 归属或权限形成新的 Account collection；collection ID 为全部输入 hash，完全相同的重放仍返回原 checkpoint。同一 scoped broker ID 改变内容仍拒绝。旧安装的 checkpoint 与完全相同重放继续可读；旧行未单独保存原始观察，重新组合新归属时要求新的 broker snapshot ID，不猜测历史原始输入。
 
 开发验证使用显式 `ATI_OPTIONS_TEST_DB_URL`，数据库名必须以 `ati_options_test` 开头。API fixture 与 MariaDB 验证不属于券商 Paper/Live 认证。

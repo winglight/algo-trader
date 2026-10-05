@@ -1,0 +1,166 @@
+"""Consistent, bounded Orders evidence for Account; never repair data on reads."""
+
+from datetime import timezone
+from hashlib import sha256
+from pydantic import ValidationError
+
+from ati_shared_sdk.common.options.account_evidence import OrdersOwnershipEvidence, OwnedLotEvidence, account_key
+from ati_shared_sdk.common.options.broker_journal import JournalPage, JournalQuery
+from ati_shared_sdk.common.options.canonical import digest, utc_string
+from ati_shared_sdk.common.options.contract import content_hash
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
+from ati_shared_sdk.common.options.models import ExecutionTarget, OptionExecutionSpec
+from ati_shared_sdk.common.options.order_events import BROKER_FACT, client_order_reference, native_order_reference
+
+from .options_ownership import check_lot_identity, lot_values, ownership_projection, payload, rows
+from .options_store import lock_account, row
+
+
+MAX_EVIDENCE_ROWS = 10000
+
+
+class OptionOwnershipRepository:
+    def __init__(self, session_factory):
+        self.sessions = session_factory
+
+    @staticmethod
+    async def _cursor(session, key):
+        cursor = await row(session, "SELECT consumed_sequence FROM option_broker_feed_cursor WHERE account_key=:key", {"key": key})
+        return cursor["consumed_sequence"] if cursor else 0
+
+    async def delivery_cursor(self, target):
+        async with self.sessions() as session:
+            await lock_account(session, target)
+            return await self._cursor(session, account_key(target))
+
+    @staticmethod
+    async def _bounds(session, key):
+        # Read all evidence or explicitly fail. No truncated snapshot can claim
+        # completeness. Historical evidence also has a bounded work budget.
+        for table in ("option_order_group", "option_execution_identity", "option_owned_lot", "option_broker_order_link"):
+            count = await row(session, f"SELECT COUNT(*) AS n FROM {table} WHERE account_key=:key", {"key": key})
+            require(count["n"] <= MAX_EVIDENCE_ROWS, "OWNERSHIP_EVIDENCE_LIMIT", "Account ownership requires a larger snapshot workflow.")
+
+    @staticmethod
+    async def _native_refs(session, key, groups):
+        links = await rows(session, """SELECT l.*,r.account_key AS raw_account,r.raw_payload,r.raw_hash,
+            r.normalized,r.normalized_hash,r.processing_state FROM option_broker_order_link l
+            JOIN option_order_raw_inbox r ON r.receipt_id=l.evidence_receipt_id
+            WHERE l.account_key=:key ORDER BY l.link_key""", {"key": key})
+        result = []
+        for link in links:
+            group = groups.get(link["group_id"])
+            require(group is not None and link["raw_account"] == key and link["processing_state"] == "APPLIED" and
+                    link["link_key"] == digest([key, link["broker_order_session_key"], link["broker_order_id"]]) and
+                    link["client_order_ref"] == client_order_reference(group.execution_target, group.order_group_id),
+                    "BROKER_CORRELATION_CONFLICT", "Native ownership link differs from the retained group authority.")
+            wire = payload(link["normalized"])
+            require(sha256(bytes(link["raw_payload"])).hexdigest() == link["raw_hash"] and digest(wire) == link["normalized_hash"],
+                    "RAW_AUTHORITY_CONFLICT", "Native order ownership requires intact original evidence.")
+            fact = BROKER_FACT.validate_python(wire)
+            components = fact.facts if fact.kind == "BATCH" else [fact]
+            proven = False
+            for component in components:
+                if component.kind not in {"LINK", "LEG_LINK"}:
+                    continue
+                correlation = component.correlation
+                leg = (next((item.leg_id for item in group.legs if item.contract_id == component.contract_id), None)
+                       if component.kind == "LEG_LINK" else component.leg_id)
+                if (correlation.client_order_ref, correlation.broker_order_id, correlation.broker_order_session_key, leg) == (
+                        link["client_order_ref"], link["broker_order_id"], link["broker_order_session_key"], link["leg_id"]):
+                    proven = True
+            require(proven, "BROKER_CORRELATION_CONFLICT", "Native order link has no exact retained linkage fact.")
+            result.append(native_order_reference(group.execution_target, link["broker_order_session_key"], link["broker_order_id"]))
+        return sorted(result)
+
+    async def snapshot(self, target, *, observed_runner_head):
+        try:
+            return await self._snapshot(target, observed_runner_head=observed_runner_head)
+        except ValidationError as exc:
+            raise OptionDomainError("OWNERSHIP_AUTHORITY_CONFLICT", "Stored ownership evidence is malformed.", status=409) from exc
+
+    async def _snapshot(self, target, *, observed_runner_head):
+        target = ExecutionTarget.model_validate(target.model_dump(mode="json"))
+        require(type(observed_runner_head) is int and 0 <= observed_runner_head <= 2**53 - 1,
+                "JOURNAL_CURSOR_INVALID", "A server-observed Runner head is required.")
+        key = account_key(target)
+        async with self.sessions() as session:
+            await lock_account(session, target)
+            now = (await row(session, "SELECT UTC_TIMESTAMP(6) AS now", {}))["now"].replace(tzinfo=timezone.utc)
+            await self._bounds(session, key)
+            account, states, groups, projection, facts, allocations = await ownership_projection(session, target)
+            for state in states:
+                group = groups[state["group_id"]]
+                request, frozen = payload(state["request"]), payload(state["frozen_spec"])
+                OptionExecutionSpec.model_validate(frozen)
+                require(content_hash("OptionOrderGroupCommand", request) == state["payload_hash"] == request["payload_hash"] and
+                        content_hash("OptionExecutionSpec", frozen) == state["plan_hash"] == group.plan_hash and
+                        (state["group_id"], state["basket_id"], state["round_id"], state["action"], state["session_id"]) ==
+                        (group.order_group_id, group.basket_id, group.round_id, group.action, group.protection_session_id),
+                        "GROUP_AUTHORITY_CONFLICT", "Owned group identity differs from its immutable command or plan.")
+            stored = {item["lot_id"]: item for item in await rows(session,
+                "SELECT * FROM option_owned_lot WHERE account_key=:key", {"key": key})}
+            require(set(stored) == set(projection.lots), "OWNERSHIP_AUTHORITY_CONFLICT", "Owned lot inventory differs from unique executions.")
+            lots = []
+            for identity, lot in sorted(projection.lots.items()):
+                current = stored[identity]
+                check_lot_identity(current, key, lot, facts[lot.fill_id])
+                require(all(current[name] == value for name, value in lot_values(lot).items()),
+                        "OWNERSHIP_AUTHORITY_CONFLICT", "Owned quantity differs from exact executions and allocations.")
+                # Keep zero and negative corrected remainders. Expiry and a
+                # close reservation cannot erase an actual holding.
+                lots.append(OwnedLotEvidence(lot_id=identity, basket_id=lot.basket_id, round_id=lot.round_id,
+                    contract_id=lot.contract_id, signed_remaining_contracts=lot.signed_remaining, source_ref=current["source_ref"]))
+            for allocation in allocations:
+                require(allocation["consumed_contracts"] == projection.consumed.get((allocation["group_id"], allocation["lot_id"]), 0),
+                        "ALLOCATION_AUTHORITY_CONFLICT", "Consumed close allocation differs from executions.")
+            require(account["ownership_sequence"] == account["account_sequence"] and
+                    set(payload(account["ownership_reasons"]) or []) == projection.reasons,
+                    "OWNERSHIP_AUTHORITY_CONFLICT", "Stored ownership checkpoint differs from its financial authority.")
+            owned = await self._native_refs(session, key, groups)
+            pending = await rows(session, """SELECT receipt_id FROM option_order_raw_inbox
+                WHERE account_key=:key AND processing_state<>'APPLIED' ORDER BY receipt_id LIMIT :limit""",
+                {"key": key, "limit": MAX_EVIDENCE_ROWS + 1})
+            unresolved = {item["receipt_id"] for item in pending}
+            reasons = set(projection.reasons)
+            if pending: reasons.add("ORDER_EVENTS_UNRESOLVED")
+            for state in states:
+                progress = payload(state["progress_reasons"]) or []
+                if progress or state["status"] in {"SENDING", "SUBMISSION_UNKNOWN", "CANCEL_PENDING"}:
+                    unresolved.add(state["group_id"])
+                    reasons.update(progress)
+                    if state["status"] in {"SENDING", "SUBMISSION_UNKNOWN", "CANCEL_PENDING"}:
+                        reasons.add("ORDER_STATE_UNRESOLVED")
+            require(len(unresolved) <= MAX_EVIDENCE_ROWS, "OWNERSHIP_EVIDENCE_LIMIT", "Unresolved evidence exceeds the snapshot budget.")
+            consumed = await self._cursor(session, key)
+            if consumed < observed_runner_head: reasons.add("BROKER_JOURNAL_LAG")
+            wire = dict(execution_target=target.model_dump(mode="json"), as_of=utc_string(now), complete=not reasons,
+                lots=[lot.model_dump(mode="json") for lot in lots], allocated_lifecycle_refs=[],
+                unresolved_order_refs=sorted(unresolved), owned_order_refs=owned, quality_reasons=sorted(reasons))
+            # Account persists this entire evidence object with its checkpoint.
+            # Delivery progress proves neither source completeness nor lifecycle allocation.
+            checkpoint = digest({"evidence": wire, "financial_sequence": account["account_sequence"],
+                "raw_sequence": account["raw_sequence"], "consumed_sequence": consumed, "runner_head": observed_runner_head})
+            return OrdersOwnershipEvidence(checkpoint=checkpoint, **wire)
+
+
+class OptionOwnershipService:
+    def __init__(self, repository, guard, runner):
+        self.repository, self.guard, self.runner = repository, guard, runner
+
+    async def option_ownership(self, target):
+        if self.guard is None or self.runner is None:
+            raise OptionDomainError("ORDERS_CONTEXT_UNAVAILABLE", "Ownership requires a scoped Runner guard and journal source.", status=503)
+        await self.guard.guard(target)
+        cursor = await self.repository.delivery_cursor(target)
+        query = JournalQuery(context=target, after_sequence=cursor, limit=1)
+        page = await self.runner.option_journal_events(query)
+        try:
+            page = JournalPage.model_validate(page.model_dump(mode="json"))
+        except ValidationError as exc:
+            raise OptionDomainError("BROKER_OPTIONS_RESPONSE_INVALID", "Runner returned malformed journal evidence.", status=502) from exc
+        require(page.context == target and page.after_sequence == cursor and len(page.events) <= 1,
+                "BROKER_OPTIONS_RESPONSE_INVALID", "Runner ownership observation changed scope or delivery cursor.")
+        result = await self.repository.snapshot(target, observed_runner_head=page.head_sequence)
+        await self.guard.guard(target)
+        return result

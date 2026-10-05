@@ -335,7 +335,7 @@ def test_adapter_swap_with_same_reported_timestamp_needs_new_generation():
     asyncio.run(scenario())
 
 
-def test_application_lifespan_wires_registry_connection_listener_and_switch_gate(monkeypatch):
+def test_application_lifespan_wires_registry_connection_listener_and_switch_gate(monkeypatch, tmp_path):
     """Actual runner application + MariaDB; profile/Redis/vendor are synthetic."""
     from base64 import b64encode
     import json
@@ -343,6 +343,8 @@ def test_application_lifespan_wires_registry_connection_listener_and_switch_gate
     from src.broker_runner import application
     from src.broker_runner.settings import BrokerRunnerSettings
     from ati_shared_sdk.common.options.models import ExecutionTarget
+
+    monkeypatch.setenv("LOG_DIRECTORY", str(tmp_path / "runner-logs"))
 
     async def scenario():
         async with database() as (repo, native_hash, sessions):
@@ -484,6 +486,6 @@ def test_account_projection_through_runner_http_persists_exact_reconciliation_an
                         assert adapter.option_account_permissions.await_count == 1
                 finally:
                     async with sessions() as session:
-                        for table in ("option_account_outbox", "option_account_lifecycle", "option_account_snapshot", "option_account_cursor"):
+                        for table in ("option_account_outbox", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):
                             await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": account_key(target)})
     asyncio.run(scenario())

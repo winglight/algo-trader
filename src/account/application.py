@@ -58,6 +58,7 @@ from .options_service import OptionAccountEvidenceService
 from ati_shared_sdk.common.options.http_errors import option_error_response
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
+from ati_shared_sdk.common.options.orders_client import OptionOrdersClient
 from src.account.watchlist_repository import WatchlistRepository
 
 __all__ = ["create_app"]
@@ -290,6 +291,7 @@ def create_app(
     option_auth = (OptionServiceAuth(resources.options_service_tokens) if resources.options_service_tokens is not None
                    else OptionServiceAuth.from_json(env_map.get("ATI_OPTIONS_SERVICE_TOKENS")))
     option_runner_client = None
+    discover_option_ownership = resources.option_orders_ownership is None and bool(option_auth.outbound_token("account"))
     if resources.option_broker_evidence is None and option_auth.outbound_token("account"):
         option_runner_client = _build_broker_runner_client_factory(env_map, None,
             options_service_token=option_auth.outbound_token("account"))()
@@ -471,6 +473,11 @@ def create_app(
             resolvers: Mapping[str, ServiceConfigResolver],
         ) -> None:
             nonlocal market_data_helper, market_data_config_resolver
+            ownership = clients.get("option_orders_client")
+            if discover_option_ownership and ownership is not None:
+                resources.option_orders_ownership = ownership
+                if app.state.option_account_service is not None:
+                    app.state.option_account_service.orders = ownership
             resolver = resolvers.get("market_data_helper")
             if resolver is not None:
                 market_data_config_resolver = resolver
@@ -520,6 +527,14 @@ def create_app(
                 latest_price_channel=latest_price_channel_base,
             )
 
+        ownership_specs = ()
+        if discover_option_ownership:
+            def ownership_factory(resolver):
+                return OptionOrdersClient("", service_token=option_auth.outbound_token("account"),
+                    base_url_resolver=resolver.endpoint.resolve)
+            ownership_specs = (DiscoveredServiceClientSpec(service_name="orders", state_attr="option_orders_client",
+                factory=ownership_factory),)
+
         client_bootstrap = DiscoveredServiceClientBootstrap(
             redis_manager=resources.redis_manager,
             app_state=app.state,
@@ -542,7 +557,7 @@ def create_app(
                     channel_prefix=settings.market_data_channel_prefix,
                     channels=market_data_channels,
                 ),
-            ),
+            ) + ownership_specs,
             on_update=_bind_discovered_clients,
             logger=LOGGER,
         )

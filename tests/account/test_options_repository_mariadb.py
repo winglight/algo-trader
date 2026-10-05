@@ -78,7 +78,7 @@ async def database():
         try:
             if installed:
                 async with sessions() as session:
-                    for table in ("option_account_outbox", "option_account_lifecycle", "option_account_snapshot", "option_account_cursor"):
+                    for table in ("option_account_outbox", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):
                         await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": account_key(target)})
         finally:
             await engine.dispose()
@@ -113,6 +113,46 @@ def activity(observation, **values):
         correction_of_revision=None, raw_ref="raw-activity-1")
     payload.update(values)
     return LifecycleEvidence(**payload)
+
+
+def test_same_broker_snapshot_allows_new_ownership_without_changing_raw_broker_evidence():
+    async def scenario():
+        async with database() as (repo, target, now, sessions):
+            obs, owned, caps = evidence(target, now[0])
+            first = await repo.record(obs, owned, caps)
+            changed = copy(owned, checkpoint="orders-2", complete=False, unresolved_order_refs=["late-execution"],
+                           quality_reasons=["ORDER_EVENTS_UNRESOLVED"])
+            second = await repo.record(obs, changed, caps)
+            assert second["account_sequence"] == 2 and not second["complete"]
+            assert second["observation"] == first["observation"]
+            assert await repo.record(obs, changed, caps) == second
+            assert await repo.by_checkpoint(target, first["checkpoint"]) == first
+            async with sessions() as session:
+                originals = await session.execute("SELECT payload FROM option_account_broker_observation WHERE account_key=:key", {"key": account_key(target)})
+                originals = list(originals.mappings().all())
+                assert len(originals) == 1 and repo._payload(originals[0]["payload"]) == obs.model_dump(mode="json")
+            with pytest.raises(OptionDomainError, match="IDEMPOTENCY_CONFLICT"):
+                await repo.record(copy(obs, cash_available="9001"), changed, caps)
+            assert (await repo.latest(target))["account_sequence"] == 2
+    asyncio.run(scenario())
+
+
+def test_pre_upgrade_checkpoint_and_exact_replay_remain_readable_but_are_not_reinterpreted():
+    async def scenario():
+        async with database() as (repo, target, now, sessions):
+            args = evidence(target, now[0])
+            first = await repo.record(*args)
+            # Earlier installer retained only the enriched account collection.
+            async with sessions() as session:
+                await session.execute("DELETE FROM option_account_broker_observation WHERE account_key=:key", {"key": account_key(target)})
+                await session.execute("UPDATE option_account_snapshot SET snapshot_id=:id WHERE account_key=:key",
+                    {"id": args[0].snapshot_id, "key": account_key(target)})
+            assert await repo.record(*args) == first
+            assert await repo.by_checkpoint(target, first["checkpoint"]) == first
+            with pytest.raises(OptionDomainError, match="IDEMPOTENCY_CONFLICT"):
+                await repo.record(args[0], copy(args[1], checkpoint="other"), args[2])
+            assert (await repo.record(copy(args[0], snapshot_id="fresh"), args[1], args[2]))["account_sequence"] == 2
+    asyncio.run(scenario())
 
 
 def test_assignment_retained_on_empty_pages_and_profile_switch_then_explicitly_owned():
@@ -172,7 +212,7 @@ def test_outbox_failure_rolls_back_snapshot_and_lifecycle(monkeypatch):
             with pytest.raises(RuntimeError, match="injected"):
                 await repo.record(copy(obs, lifecycle_events=[activity(obs)]), owned, caps)
             async with sessions() as session:
-                for table in ("option_account_cursor", "option_account_snapshot", "option_account_lifecycle"):
+                for table in ("option_account_cursor", "option_account_snapshot", "option_account_lifecycle", "option_account_broker_observation"):
                     result = await session.execute(f"SELECT COUNT(*) AS n FROM {table} WHERE account_key=:key", {"key": account_key(target)})
                     assert result.mappings().first()["n"] == 0
     asyncio.run(scenario())
