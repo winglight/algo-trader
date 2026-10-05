@@ -12,6 +12,8 @@ from .repository import OrderRepository, TradeLogRepository
 if TYPE_CHECKING:  # pragma: no cover - for typing only
     from ati_shared_sdk.database.engine import AsyncEngine
     from ati_shared_sdk.redis_client.pubsub import PubSubChannel
+    from .options_leases import OptionWriterLeaseRepository
+    from .options_lease_service import OptionContextGuard
 
 __all__ = ["OrdersServiceResources"]
 
@@ -28,3 +30,6 @@ class OrdersServiceResources:
     repository: OrderRepository | None = None
     trade_log_repository: TradeLogRepository | None = None
     publisher: Optional["PubSubChannel"] = None
+    options_service_tokens: dict[str, str] | None = None
+    option_writer_repository: "OptionWriterLeaseRepository | None" = None
+    option_context_guard: "OptionContextGuard | None" = None

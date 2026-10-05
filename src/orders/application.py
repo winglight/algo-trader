@@ -47,6 +47,11 @@ from .repository import OrderRepository, TradeLogRepository
 from .resources import OrdersServiceResources
 from .routes import include_routes
 from .service import OrderExecutionService
+from .options_leases import OptionWriterLeaseRepository
+from .options_lease_service import OptionWriterLeaseService, RunnerOptionContextGuard
+from ati_shared_sdk.common.options.errors import OptionDomainError
+from ati_shared_sdk.common.options.http_errors import option_error_response
+from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
 
 __all__ = ["create_app"]
 
@@ -84,6 +89,7 @@ def _build_database_factory_from_env(env: Mapping[str, str]) -> Callable[[], Asy
 def _build_broker_runner_client_factory(
     env: Mapping[str, str],
     redis_manager: RedisClientManager | None,
+    *, options_service_token: str | None = None,
 ) -> Callable[[], BrokerRunnerClient]:
     base_url = (
         env.get("ORDERS_BROKER_RUNNER_URL")
@@ -103,7 +109,7 @@ def _build_broker_runner_client_factory(
     )
 
     def factory() -> BrokerRunnerClient:
-        return BrokerRunnerClient(resolver, redis_manager=redis_manager)
+        return BrokerRunnerClient(resolver, redis_manager=redis_manager, options_service_token=options_service_token)
 
     return factory
 
@@ -276,6 +282,13 @@ def create_app(
         settings = load_orders_settings(env_map)
     provided_resources = resources
     resources = resources or OrdersServiceResources()
+    option_auth = (OptionServiceAuth(resources.options_service_tokens) if resources.options_service_tokens is not None
+                   else OptionServiceAuth.from_json(env_map.get("ATI_OPTIONS_SERVICE_TOKENS")))
+    option_runner_client = None
+    if resources.option_context_guard is None and option_auth.outbound_token("orders"):
+        option_runner_client = _build_broker_runner_client_factory(env_map, None,
+            options_service_token=option_auth.outbound_token("orders"))()
+        resources.option_context_guard = RunnerOptionContextGuard(option_runner_client)
 
     if provided_resources is None and resources.logging_config is None:
         resources.logging_config = build_logging_config(
@@ -437,6 +450,11 @@ def create_app(
         else:
             repository_obj = repository
 
+        writer_repository = resources.option_writer_repository
+        if writer_repository is None:
+            writer_repository = OptionWriterLeaseRepository(repository_obj.session_factory)
+        app.state.option_writer_service = OptionWriterLeaseService(writer_repository, resources.option_context_guard)
+
         trade_log_repository = resources.trade_log_repository
         if trade_log_repository is None:
             trade_log_repository = TradeLogRepository(repository_obj.session_factory)
@@ -509,6 +527,8 @@ def create_app(
             if background_tasks:
                 await asyncio.gather(*background_tasks, return_exceptions=True)
             await service.shutdown()
+            if option_runner_client is not None:
+                await option_runner_client.close()
             if registrar is not None:
                 try:
                     await registrar.stop()
@@ -538,6 +558,10 @@ def create_app(
 
     app.state.settings = settings
     app.state.resources = resources
+    app.state.options_service_auth = option_auth
+    app.state.option_writer_service = (OptionWriterLeaseService(resources.option_writer_repository, resources.option_context_guard)
+                                      if resources.option_writer_repository is not None else None)
+    app.add_exception_handler(OptionDomainError, option_error_response)
 
     app.add_middleware(RequestIdMiddleware, header_name=settings.request_id_header)
     install_audit_http_middleware(app, service="orders", reporter=audit_reporter)
