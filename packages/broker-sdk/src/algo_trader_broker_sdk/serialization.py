@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, fields, is_dataclass
+from dataclasses import fields, is_dataclass
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
@@ -11,7 +11,11 @@ from .dto import ScreenerSnapshot, ScreenerSymbolRow, TradeUpdate
 
 def dataclass_to_payload(value: Any) -> Any:
     if is_dataclass(value):
-        return {key: dataclass_to_payload(item) for key, item in asdict(value).items()}
+        return {
+            item.name: dataclass_to_payload(getattr(value, item.name))
+            for item in fields(value)
+            if not (item.metadata.get("omit_if_none") and getattr(value, item.name) is None)
+        }
     if isinstance(value, datetime):
         moment = value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
         return moment.isoformat()
