@@ -1,0 +1,188 @@
+"""Orders' atomic intake journal and owned closing-quantity reservations.
+
+This repository accepts already authenticated, server-fetched plan/permit
+evidence. It never submits to a broker. Durable outbox workers must separately
+claim Risk and pass all live gates before transitioning to SENDING.
+"""
+
+from decimal import Decimal
+from datetime import timedelta
+from urllib.parse import quote
+from uuid import uuid4
+
+from algo_trader_broker_sdk.metadata import empty_adapter_metadata
+from ati_shared_sdk.common.options.account_evidence import account_key
+from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_value, digest, utc_datetime
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
+from ati_shared_sdk.common.options.models import ClosePermit, CommandAccepted, OptionExecutionSpec, OptionOrderGroupCommand
+from ati_shared_sdk.common.options.semantics import P0_STRUCTURES, structure_family, validate_command_for_spec
+
+from .options_fills import ADAPTERS
+from .options_leases import OptionWriterLeaseRepository
+from .options_ownership import group_event, payload, project_ownership, rows
+from .options_store import lock_account, row
+
+
+class OptionOrderGroupRepository:
+    def __init__(self, session_factory):
+        self.sessions = session_factory
+        self.leases = OptionWriterLeaseRepository(session_factory)
+
+    async def _event(self, session, state, kind, data):
+        await group_event(session, state, kind, data)
+
+    @staticmethod
+    def _validate(command, spec, issuer, permit):
+        command = OptionOrderGroupCommand.model_validate(command)
+        spec = OptionExecutionSpec.model_validate(spec)
+        wire, plan = command.model_dump(mode="json"), spec.model_dump(mode="json")
+        validate_command_for_spec(wire, plan)
+        require(structure_family(plan["legs"]) in P0_STRUCTURES, "UNSUPPORTED_STRUCTURE", "Order intake currently supports the P0 structures.")
+        group = command.order_group
+        require(issuer == ("options" if group.action == "OPEN" else "risk"), "SERVICE_SCOPE_DENIED", "Only the action's service may author this group.")
+        require(all(value == value.strip() for value in (group.order_group_id, group.command_id, group.intent_id,
+            group.basket_id, group.round_id, group.protection_session_id, *(leg.leg_id for leg in group.legs))),
+            "GROUP_ID_INVALID", "Journal identifiers cannot contain surrounding whitespace.")
+        expected = {binding.leg_id: binding for binding in spec.bindings}
+        require(all(binding == expected.get(binding.leg_id) for binding in command.bindings),
+                "CONTRACT_MISMATCH", "Command bindings differ from the frozen plan.")
+        require(all(group.groups * leg.ratio_qty <= 2**53 - 1 for leg in group.legs), "QUANTITY_EXCEEDED", "Leg target exceeds exact wire range.")
+        if group.action == "OPEN":
+            require(permit is None, "ORDER_AUTHORITY_INVALID", "An opening group cannot consume a close permit.")
+            require(decimal_value(group.signed_limit) <= decimal_value(spec.order_policy.entry_signed_limit),
+                    "PRICE_POLICY_EXCEEDED", "Opening limit is worse than the confirmed entry limit.")
+        else:
+            require(permit is not None, "CLOSE_PERMIT_REQUIRED", "Closing requires Risk-fetched permit evidence.")
+            permit = ClosePermit.model_validate(permit)
+            require((permit.permit_id, permit.protection_session_id, permit.round_id, permit.order_group_id,
+                     permit.guardian_epoch, permit.execution_target, permit.closing_lot_allocations, permit.payload_hash) ==
+                    (group.close_permit_id, group.protection_session_id, group.round_id, group.order_group_id,
+                     group.guardian_epoch, group.execution_target, command.closing_lot_allocations, command.payload_hash),
+                    "CLOSE_PERMIT_MISMATCH", "Close permit is bound to another exact command.")
+        return command, spec, permit
+
+    async def accept(self, command: OptionOrderGroupCommand, spec: OptionExecutionSpec, *, issuer: str,
+                     guardian_instance_id: str, close_permit: ClosePermit | None = None) -> CommandAccepted:
+        command, spec, close_permit = self._validate(command, spec, issuer, close_permit)
+        require(type(guardian_instance_id) is str and 0 < len(guardian_instance_id) <= 128 and guardian_instance_id == guardian_instance_id.strip(),
+                "WRITER_REQUEST_INVALID", "A verified current Guardian instance is required.")
+        group, target = command.order_group, command.order_group.execution_target
+        key, identity = account_key(target), group.order_group_id
+        async with self.sessions() as session:
+            await lock_account(session, target)
+            prior = await row(session, "SELECT * FROM option_order_group WHERE account_key=:key AND command_id=:command",
+                {"key": key, "command": group.command_id})
+            if prior:
+                require(prior["payload_hash"] == command.payload_hash, "IDEMPOTENCY_CONFLICT", "Command ID has different group contents.")
+                return CommandAccepted.model_validate(payload(prior["accepted_receipt"]))
+            await self.leases.assert_writer(session, target, group.protection_session_id, group.guardian_epoch, owner=guardian_instance_id)
+            now = await self.leases._now(session)
+            require(now < utc_datetime(command.expires_at).replace(tzinfo=None), "QUOTE_EXPIRED", "Order command's quote validity expired.")
+            if close_permit:
+                permit_expiry = utc_datetime(close_permit.expires_at).replace(tzinfo=None)
+                require(now < permit_expiry, "CLOSE_PERMIT_EXPIRED", "Risk close permit expired.")
+                require(permit_expiry <= now + timedelta(seconds=10), "CLOSE_PERMIT_INVALID", "Normal close permits cannot exceed a ten-second validity window.")
+            existing_session = await row(session, "SELECT basket_id,round_id,plan_hash FROM option_order_group WHERE session_id=:id LIMIT 1",
+                {"id": group.protection_session_id})
+            require(existing_session is None or (existing_session["basket_id"], existing_session["round_id"], existing_session["plan_hash"]) ==
+                    (group.basket_id, group.round_id, group.plan_hash), "PROTECTION_SESSION_CONFLICT", "Protection session is bound to another frozen round.")
+            projection = await project_ownership(session, target)
+            require(not projection.reasons, "OWNERSHIP_REVIEW_REQUIRED", "Financial ownership requires reconciliation before new groups.")
+            if group.action == "OPEN":
+                occupied = await row(session, "SELECT group_id FROM option_order_group WHERE open_round_key=:round",
+                    {"round": digest([key, group.round_id])})
+                require(occupied is None, "ROUND_OPEN_ALREADY_ACCEPTED", "A new command cannot open the same round again.")
+                for leg in group.legs:
+                    require(not any(lot.basket_id != group.basket_id and lot.contract_id == leg.contract_id and
+                        lot.signed_remaining * (1 if leg.side == "BUY" else -1) < 0 for lot in projection.lots.values()),
+                        "CROSS_BASKET_OPPOSITE_EXPOSURE", "Opening would offset another basket's owned exposure.")
+                    opposite = await row(session, """SELECT l.group_id FROM option_order_leg l JOIN option_order_group g ON g.group_id=l.group_id
+                        WHERE g.account_key=:key AND g.basket_id<>:basket AND g.action='OPEN'
+                        AND g.status NOT IN ('FILLED','CANCELED','REJECTED','EXPIRED') AND l.contract_id=:contract AND l.side<>:side LIMIT 1""",
+                        {"key": key, "basket": group.basket_id, "contract": leg.contract_id, "side": leg.side})
+                    require(opposite is None, "CROSS_BASKET_OPPOSITE_EXPOSURE", "Another basket has an opposite opening order in flight.")
+            else:
+                occupied = await row(session, "SELECT group_id FROM option_order_group WHERE active_close_key=:id", {"id": group.protection_session_id})
+                require(occupied is None, "ACTIVE_CLOSE_EXISTS", "An existing closing group still holds this session's slot.")
+                for allocation in command.closing_lot_allocations:
+                    lot = await row(session, """SELECT l.*,g.session_id,g.plan_hash FROM option_owned_lot l
+                        JOIN option_order_group g ON g.group_id=l.group_id WHERE l.lot_id=:id""", {"id": allocation.lot_id})
+                    leg = next(leg for leg in group.legs if leg.leg_id == allocation.leg_id)
+                    require(lot is not None and (lot["account_key"], lot["basket_id"], lot["round_id"], lot["leg_id"],
+                        lot["contract_id"], lot["session_id"], lot["plan_hash"], lot["direction"]) ==
+                        (key, group.basket_id, group.round_id, leg.leg_id, leg.contract_id, group.protection_session_id,
+                         group.plan_hash, 1 if leg.side == "SELL" else -1), "CLOSE_OWNERSHIP_CONFLICT", "Closing lot belongs to another frozen leg or owner.")
+                    require(int(lot["open_contracts"]) - int(lot["closed_contracts"]) - int(lot["reserved_close_contracts"]) >= allocation.contracts,
+                            "CLOSE_QUANTITY_EXCEEDED", "Requested close exceeds the unreserved owned quantity.")
+                if group.action == "REDUCE_RESIDUAL":
+                    long_close = sum(group.groups * leg.ratio_qty for leg in group.legs if leg.side == "SELL")
+                    short_close = sum(group.groups * leg.ratio_qty for leg in group.legs if leg.side == "BUY")
+                    owned = [lot for lot in projection.lots.values() if (lot.basket_id, lot.round_id) == (group.basket_id, group.round_id)]
+                    # P0 same-expiry single-leg/vertical scope. Never sell a
+                    # protective long while leaving an uncovered owned short.
+                    longs = sum(max(0, lot.signed_remaining) for lot in owned)
+                    shorts = sum(max(0, -lot.signed_remaining) for lot in owned)
+                    require(not long_close or longs - long_close >= shorts - short_close,
+                            "RESIDUAL_CLOSE_WOULD_UNCOVER_SHORT", "Close the short exposure before removing its protective long.")
+            receipt = CommandAccepted(command_id=group.command_id, status="ACCEPTED", resource_id=identity, resource_version=1,
+                status_url="/internal/options/v1/order-groups/" + quote(identity, safe=""), correlation_id=digest([key, group.command_id]))
+            creation = uuid4().hex
+            await session.execute("""INSERT INTO option_order_group
+                (group_id,creation_token,account_key,command_id,intent_id,basket_id,round_id,session_id,plan_hash,payload_hash,action,
+                 active_close_key,open_round_key,request,frozen_spec,close_permit,accepted_receipt,expires_at,created_at,updated_at)
+                VALUES (:id,:creation,:key,:command,:intent,:basket,:round,:session,:plan,:hash,:action,:close_key,:open_key,
+                 :request,:spec,:permit,:receipt,:expires,:now,:now) ON DUPLICATE KEY UPDATE group_id=group_id""",
+                {"id": identity, "creation": creation, "key": key, "command": group.command_id, "intent": group.intent_id,
+                 "basket": group.basket_id, "round": group.round_id, "session": group.protection_session_id,
+                 "plan": group.plan_hash, "hash": command.payload_hash, "action": group.action,
+                 "close_key": group.protection_session_id if group.action != "OPEN" else None,
+                 "open_key": digest([key, group.round_id]) if group.action == "OPEN" else None,
+                 "request": canonical_bytes(command.model_dump(mode="json")).decode(), "spec": canonical_bytes(spec.model_dump(mode="json")).decode(),
+                 "permit": canonical_bytes(close_permit.model_dump(mode="json")).decode() if close_permit else None,
+                 "receipt": canonical_bytes(receipt.model_dump(mode="json")).decode(),
+                 "expires": utc_datetime(command.expires_at).replace(tzinfo=None), "now": now})
+            state = await row(session, "SELECT * FROM option_order_group WHERE group_id=:id", {"id": identity})
+            require(state is not None and state["creation_token"] == creation, "GROUP_ID_CONFLICT", "Group ID is permanently bound to an earlier command.")
+            contracts = {leg.leg_id: leg.contract for leg in spec.legs}
+            bindings = {binding.leg_id: binding for binding in command.bindings}
+            for leg in group.legs:
+                contract, binding = contracts[leg.leg_id], bindings[leg.leg_id]
+                metadata = empty_adapter_metadata()
+                metadata["extensions"]["options_v9"] = {"order_group_id": identity, "leg_id": leg.leg_id, "multiplier": contract.multiplier, "journal_version": 1}
+                inserted = await session.execute("""INSERT INTO orders
+                    (command_id,adapter_id,adapter_metadata,instrument_id,asset_class,execution_target_id,account,symbol,sec_type,
+                     side,quantity_decimal,order_type,status,position_effect,local_symbol,underlying_symbol,order_source)
+                    VALUES (:command,:adapter,:metadata,:contract,'US_OPTION',:key,:account,:symbol,'OPT',:side,:quantity,'LMT',
+                     'PendingSubmit',:effect,:local,:symbol,'options')""",
+                    {"command": group.command_id, "adapter": ADAPTERS[target.broker], "metadata": canonical_bytes(metadata).decode(),
+                     "contract": leg.contract_id, "key": key, "account": target.account_id, "symbol": contract.underlying,
+                     "side": leg.side, "quantity": Decimal(group.groups * leg.ratio_qty),
+                     "effect": "OPEN" if group.action == "OPEN" else "CLOSE", "local": binding.local_symbol})
+                await session.execute("""INSERT INTO option_order_leg
+                    (group_id,leg_id,order_id,contract_id,side,ratio_qty,target_contracts,binding)
+                    VALUES (:group,:leg,:order,:contract,:side,:ratio,:quantity,:binding)""",
+                    {"group": identity, "leg": leg.leg_id, "order": inserted.lastrowid, "contract": leg.contract_id,
+                     "side": leg.side, "ratio": leg.ratio_qty, "quantity": Decimal(group.groups * leg.ratio_qty),
+                     "binding": canonical_bytes(binding.model_dump(mode="json")).decode()})
+            for allocation in command.closing_lot_allocations:
+                await session.execute("INSERT INTO option_close_allocation (group_id,lot_id,leg_id,contracts) VALUES (:group,:lot,:leg,:quantity)",
+                    {"group": identity, "lot": allocation.lot_id, "leg": allocation.leg_id, "quantity": Decimal(allocation.contracts)})
+            await project_ownership(session, target)
+            await self._event(session, state, "CLAIM_RESERVATION" if group.action == "OPEN" else "VERIFY_CLOSE_PERMIT",
+                {"command": command.model_dump(mode="json"), "guardian_instance_id": guardian_instance_id})
+            return receipt
+
+    async def details(self, target, identity):
+        async with self.sessions() as session:
+            account = await row(session, "SELECT * FROM option_order_account WHERE account_key=:key FOR UPDATE", {"key": account_key(target)})
+            state = await row(session, "SELECT * FROM option_order_group WHERE group_id=:id AND account_key=:key",
+                {"id": identity, "key": account_key(target)}) if account else None
+            if state is None:
+                raise OptionDomainError("ORDER_GROUP_NOT_FOUND", "Order group was not found in this account.", status=404)
+            command = payload(state["request"])
+            legs = await rows(session, "SELECT * FROM option_order_leg WHERE group_id=:id ORDER BY leg_id", {"id": identity})
+            return {"order_group": {**command["order_group"], "status": state["status"]}, "admission_phase": state["admission_phase"],
+                "resource_version": state["resource_version"], "active_close_key": state["active_close_key"],
+                "leg_progress": [{"leg_id": leg["leg_id"], "order_id": leg["order_id"], "target_contracts": int(leg["target_contracts"]),
+                    "filled_contracts": int(leg["filled_contracts"])} for leg in legs],
+                "ownership_sequence": account["ownership_sequence"], "quality_reasons": payload(account["ownership_reasons"]) or []}

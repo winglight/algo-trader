@@ -11,6 +11,16 @@ from ati_shared_sdk.common.schemas import canonical_decimal_string
 from algo_trader_broker_sdk.metadata import empty_adapter_metadata
 
 
+def is_option_journal_order(order) -> bool:
+    """Independent option-group legs must not enter legacy float/write flows."""
+    if getattr(order, "order_source", None) == OrderSource.OPTIONS:
+        return True
+    metadata = getattr(order, "adapter_metadata", None)
+    extensions = metadata.get("extensions", {}) if isinstance(metadata, Mapping) else {}
+    option = extensions.get("options_v9", {}) if isinstance(extensions, Mapping) else {}
+    return isinstance(option, Mapping) and option.get("journal_version") == 1
+
+
 
 
 
