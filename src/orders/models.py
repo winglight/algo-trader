@@ -1,6 +1,7 @@
 import json
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
+from decimal import Decimal
 from enum import Enum
 from typing import Any, ClassVar, Mapping, MutableMapping, Sequence, Optional
 
@@ -457,6 +458,10 @@ class OrderFillRecord(BaseModel):
     commission_currency: str | None = None
     pnl_currency: str | None = None
     price_multiplier: float | None = None
+    quantity_decimal: str | None = None
+    price_decimal: str | None = None
+    commission_decimal: str | None = None
+    price_multiplier_decimal: str | None = None
     source_hash: str | None = None
     created_at: datetime | None = None
 
@@ -474,6 +479,10 @@ class OrderFillRecord(BaseModel):
         "commission_currency": "commission_currency",
         "pnl_currency": "pnl_currency",
         "price_multiplier": "price_multiplier",
+        "quantity_decimal": "quantity_decimal",
+        "price_decimal": "price_decimal",
+        "commission_decimal": "commission_decimal",
+        "price_multiplier_decimal": "price_multiplier_decimal",
         "source_hash": "source_hash",
         "created_at": "created_at",
     }
@@ -488,6 +497,10 @@ class OrderFillRecord(BaseModel):
                 data[field_name] = _parse_datetime(value)
             elif field_name == "adapter_metadata":
                 data[field_name] = _load_json(value) or empty_adapter_metadata()
+            elif field_name.endswith("_decimal") and value is not None:
+                from ati_shared_sdk.common.options.canonical import decimal_string, decimal_value
+                # Existing float columns must never be used to backfill these.
+                data[field_name] = decimal_string(value if isinstance(value, Decimal) else decimal_value(value))
             else:
                 data[field_name] = value
         if "id" in row_map:
@@ -502,6 +515,8 @@ class OrderFillRecord(BaseModel):
                 payload[column] = _format_datetime(value)
             elif field_name == "adapter_metadata":
                 payload[column] = json.loads(json.dumps(value))
+            elif field_name.endswith("_decimal") and value is None:
+                payload.pop(column, None)
             else:
                 payload[column] = value
         return payload
