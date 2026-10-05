@@ -1,0 +1,311 @@
+"""One durable account admission ledger for legacy, manual and option entries.
+
+All mutations lock the same stable broker/environment/account row. No lock is
+held across service or broker calls. This repository is internal to Risk;
+Account/Orders evidence must be authenticated before calling it.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, localcontext
+from typing import Callable, Literal
+from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_string, decimal_value, digest
+from ati_shared_sdk.common.options.errors import require
+
+
+class AdmissionModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+
+class AccountScope(AdmissionModel):
+    broker: str = Field(min_length=1, max_length=64, pattern=r"^[A-Z][A-Z0-9_]*$")
+    environment: Literal["PAPER", "LIVE"]
+    account_id: str = Field(min_length=1, max_length=128)
+
+    @property
+    def key(self) -> str:
+        return digest([self.broker, self.environment, self.account_id])
+
+
+class ExposureRequest(AdmissionModel):
+    account: AccountScope
+    profile_id: str = Field(min_length=1, max_length=128)
+    expected_generation: int = Field(ge=1)
+    command_id: str = Field(min_length=1, max_length=128)
+    owner_domain: Literal["LEGACY", "OPTIONS", "MANUAL"]
+    owner_id: str = Field(min_length=1, max_length=128)
+    order_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    required_bp_cash: str
+    required_cash: str
+    incremental_risk_cash: str
+    estimation_source: str = Field(min_length=1, max_length=128)
+    snapshot_id: str = Field(min_length=1, max_length=128)
+    account_checkpoint: str = Field(min_length=1, max_length=128)
+
+    @field_validator("required_bp_cash", "required_cash", "incremental_risk_cash")
+    @classmethod
+    def exact_cash(cls, value):
+        decimal = decimal_value(value)
+        require(decimal >= 0, "EXPOSURE_ESTIMATE_INVALID", "Exposure estimates cannot be negative.")
+        return decimal_string(decimal)
+
+    @model_validator(mode="after")
+    def nonzero_estimate(self):
+        require(any(decimal_value(getattr(self, name)) > 0 for name in
+                    ("required_bp_cash", "required_cash", "incremental_risk_cash")),
+                "EXPOSURE_ESTIMATE_UNAVAILABLE", "Opening exposure cannot use an all-zero estimate.")
+        return self
+
+
+class AccountBudgetSnapshot(AdmissionModel):
+    account: AccountScope
+    profile_id: str = Field(min_length=1, max_length=128)
+    generation: int = Field(ge=1)
+    snapshot_id: str = Field(min_length=1, max_length=128)
+    checkpoint: str = Field(min_length=1, max_length=128)
+    as_of: datetime
+    free_bp_cash: str
+    cash_available: str
+    open_risk_cash: str
+    max_open_risk_cash: str
+    bp_limit_cash: str
+    complete: bool
+    unresolved_orders: int = Field(ge=0)
+    unallocated_positions: int = Field(ge=0)
+    all_order_writers_admission_version: int = Field(ge=0)
+    options_enabled: bool
+    global_halt: bool
+
+    @field_validator("free_bp_cash", "cash_available", "open_risk_cash", "max_open_risk_cash", "bp_limit_cash")
+    @classmethod
+    def exact_cash(cls, value):
+        decimal = decimal_value(value)
+        require(decimal >= 0, "ACCOUNT_SNAPSHOT_INVALID", "Budget fields must be nonnegative.")
+        return decimal_string(decimal)
+
+    @field_validator("as_of")
+    @classmethod
+    def aware_time(cls, value):
+        require(value.tzinfo is not None, "TIME_INVALID", "Account time must be timezone aware.")
+        return value.astimezone(timezone.utc)
+
+
+class ExposureRepository:
+    def __init__(self, session_factory: Callable, *, clock: Callable[[], datetime] | None = None):
+        self.sessions = session_factory
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+
+    def _now(self) -> datetime:
+        now = self.clock()
+        require(now.tzinfo is not None, "TIME_INVALID", "Admission clock must be timezone aware.")
+        return now.astimezone(timezone.utc).replace(tzinfo=None)
+
+    @staticmethod
+    async def _row(session, sql, params):
+        result = await session.execute(sql, params)
+        row = result.mappings().first()
+        return dict(row) if row is not None else None
+
+    async def _lock(self, session, account_key):
+        budget = await self._row(session, "SELECT * FROM account_exposure_budget WHERE account_key=:key FOR UPDATE", {"key": account_key})
+        require(budget is not None, "ACCOUNT_ADMISSION_UNAVAILABLE", "Account budget has not been reconciled.")
+        return budget
+
+    async def _event(self, session, account_key, aggregate_id, event_type, payload):
+        await session.execute("""INSERT INTO risk_exposure_outbox
+            (event_id,account_key,aggregate_id,event_type,payload_hash,payload,created_at)
+            VALUES (:id,:key,:aggregate,:kind,:hash,:payload,:now)""",
+            {"id": str(uuid4()), "key": account_key, "aggregate": aggregate_id, "kind": event_type,
+             "hash": digest(payload), "payload": canonical_bytes(payload).decode(), "now": self._now()})
+
+    @staticmethod
+    def _read(row):
+        result = dict(row)
+        for key in ("held_bp_cash", "held_cash", "held_risk_cash", "remaining_bp_cash", "remaining_cash"):
+            result[key] = decimal_string(Decimal(str(result[key])))
+        for key in ("created_at", "expires_at"):
+            if isinstance(result[key], datetime):
+                result[key] = result[key].replace(tzinfo=timezone.utc).isoformat().replace("+00:00", "Z")
+        return result
+
+    async def install_snapshot(self, snapshot: AccountBudgetSnapshot) -> None:
+        """Apply verified Account + policy evidence, never browser-provided balances."""
+        key = snapshot.account.key
+        async with self.sessions() as session:
+            # Concurrent first installs also serialize on the unique account row.
+            await session.execute("""INSERT INTO account_exposure_budget (account_key,broker,environment,account_id)
+                VALUES (:key,:broker,:environment,:account_id) ON DUPLICATE KEY UPDATE account_key=VALUES(account_key)""",
+                {"key": key, **snapshot.account.model_dump()})
+            current = await self._lock(session, key)
+            as_of = snapshot.as_of.replace(tzinfo=None)
+            require(as_of <= self._now(), "ACCOUNT_SNAPSHOT_INVALID", "Account snapshot is in the future.")
+            require(current["as_of"] is None or as_of >= current["as_of"], "ACCOUNT_SNAPSHOT_STALE", "Account checkpoint cannot move backwards.")
+            require(current["generation"] <= snapshot.generation, "GENERATION_MISMATCH", "Account generation cannot move backwards.")
+            if current["options_enabled"] and (not snapshot.options_enabled or snapshot.all_order_writers_admission_version < 1):
+                active = await self._row(session, """SELECT COUNT(*) AS total FROM account_exposure_claims
+                    WHERE account_key=:key AND status IN ('HELD','COMMITTED','REFLECTED')""", {"key": key})
+                require(active["total"] == 0, "ACTIVE_EXPOSURE_REQUIRES_ADMISSION",
+                        "Coordinated admission must remain enabled while claims or positions are active.")
+            if current["snapshot_id"] == snapshot.snapshot_id:
+                require(current["snapshot_hash"] == digest(snapshot.model_dump(mode="json")), "CONTENT_HASH_CONFLICT", "Snapshot ID has different contents.")
+                return
+            await session.execute("""UPDATE account_exposure_budget SET
+                profile_id=:profile_id,generation=:generation,snapshot_id=:snapshot_id,snapshot_hash=:snapshot_hash,
+                account_checkpoint=:checkpoint,as_of=:as_of,free_bp_cash=:free_bp_cash,cash_available=:cash_available,
+                open_risk_cash=:open_risk_cash,max_open_risk_cash=:max_open_risk_cash,bp_limit_cash=:bp_limit_cash,
+                complete=:complete,unresolved_orders=:unresolved_orders,unallocated_positions=:unallocated_positions,
+                all_order_writers_admission_version=:all_order_writers_admission_version,
+                options_enabled=:options_enabled,global_halt=:global_halt,revision=revision+1 WHERE account_key=:key""",
+                {**snapshot.model_dump(exclude={"account"}), "key": key, "as_of": as_of,
+                 "snapshot_hash": digest(snapshot.model_dump(mode="json"))})
+            await self._event(session, key, key, "ACCOUNT_CHECKPOINT", {"snapshot_id": snapshot.snapshot_id, "checkpoint": snapshot.checkpoint})
+
+    @staticmethod
+    def _ready(budget, now):
+        require(budget["options_enabled"], "ACCOUNT_OPTIONS_DISABLED", "Coordinated admission is not enabled for this account.")
+        require(budget["all_order_writers_admission_version"] >= 1, "ADMISSION_WRITERS_INCOMPLETE", "Not all account order writers use admission.")
+        require(budget["complete"] and budget["unresolved_orders"] == 0 and budget["unallocated_positions"] == 0,
+                "ACCOUNT_RECONCILIATION_REQUIRED", "Unresolved account risk blocks new entry.")
+        require(not budget["global_halt"], "ACCOUNT_HALTED", "Account has halted new exposure.")
+        require(budget["as_of"] is not None and timedelta(0) <= now - budget["as_of"] <= timedelta(seconds=5),
+                "ACCOUNT_SNAPSHOT_STALE", "Account snapshot must be at most five seconds old.")
+
+    async def reserve(self, request: ExposureRequest) -> dict:
+        key = request.account.key
+        payload_hash = digest(request.model_dump(mode="json"))
+        async with self.sessions() as session:
+            budget = await self._lock(session, key)
+            existing = await self._row(session, "SELECT * FROM account_exposure_claims WHERE account_key=:key AND command_id=:command",
+                                       {"key": key, "command": request.command_id})
+            if existing is not None:
+                require(existing["request_hash"] == payload_hash, "IDEMPOTENCY_CONFLICT", "Command ID already has different admission input.")
+                return self._read(existing)
+            now = self._now()
+            self._ready(budget, now)
+            require(budget["profile_id"] == request.profile_id and budget["generation"] == request.expected_generation,
+                    "EXECUTION_TARGET_CHANGED", "Admission target changed.")
+            require(budget["snapshot_id"] == request.snapshot_id and budget["account_checkpoint"] == request.account_checkpoint,
+                    "ACCOUNT_CHECKPOINT_CHANGED", "Re-evaluate against the current Account checkpoint.")
+            # Only HELD, provably unclaimed rows can expire. COMMITTED/REFLECTED never do.
+            result = await session.execute("""SELECT * FROM account_exposure_claims
+                WHERE account_key=:key AND status='HELD' AND expires_at<=:now""", {"key": key, "now": now})
+            for row in result.mappings().all():
+                await session.execute("""UPDATE account_exposure_claims SET status='EXPIRED',remaining_bp_cash=0,
+                    remaining_cash=0,resource_version=resource_version+1 WHERE reservation_id=:id""", {"id": row["reservation_id"]})
+                await self._event(session, key, row["reservation_id"], "RESERVATION_EXPIRED", {"reservation_id": row["reservation_id"]})
+            totals = await self._row(session, """SELECT COALESCE(SUM(remaining_bp_cash),0) AS bp,
+                COALESCE(SUM(remaining_cash),0) AS cash, COALESCE(SUM(held_risk_cash),0) AS risk
+                FROM account_exposure_claims WHERE account_key=:key AND status IN ('HELD','COMMITTED','REFLECTED')""", {"key": key})
+            with localcontext() as context:
+                context.prec = 160
+                bp, cash, risk = (decimal_value(getattr(request, field)) for field in
+                                  ("required_bp_cash", "required_cash", "incremental_risk_cash"))
+                require(totals["bp"] + bp <= min(budget["free_bp_cash"], budget["bp_limit_cash"]), "ACCOUNT_BP_EXCEEDED", "Shared account buying power is insufficient.")
+                require(totals["cash"] + cash <= budget["cash_available"], "ACCOUNT_CASH_EXCEEDED", "Shared account cash is insufficient.")
+                require(totals["risk"] + risk + budget["open_risk_cash"] <= budget["max_open_risk_cash"], "ACCOUNT_RISK_EXCEEDED", "Shared account risk budget is insufficient.")
+            reservation_id = str(uuid4())
+            await session.execute("""INSERT INTO account_exposure_claims
+                (reservation_id,account_key,command_id,request_hash,order_payload_hash,owner_domain,owner_id,
+                 profile_id,generation,status,held_bp_cash,held_cash,held_risk_cash,remaining_bp_cash,remaining_cash,
+                 account_checkpoint,created_at,expires_at,resource_version)
+                VALUES (:id,:key,:command_id,:request_hash,:order_payload_hash,:owner_domain,:owner_id,
+                 :profile_id,:expected_generation,'HELD',:required_bp_cash,:required_cash,:incremental_risk_cash,
+                 :required_bp_cash,:required_cash,:account_checkpoint,:now,:expiry,1)""",
+                {**request.model_dump(exclude={"account"}), "id": reservation_id, "key": key,
+                 "request_hash": payload_hash, "now": now, "expiry": now + timedelta(seconds=30)})
+            await self._event(session, key, reservation_id, "RESERVATION_HELD", {"reservation_id": reservation_id, "owner_domain": request.owner_domain, "command_id": request.command_id})
+            row = await self._row(session, "SELECT * FROM account_exposure_claims WHERE reservation_id=:id", {"id": reservation_id})
+            return self._read(row)
+
+    async def get(self, account: AccountScope, reservation_id: str) -> dict | None:
+        async with self.sessions() as session:
+            row = await self._row(session, "SELECT * FROM account_exposure_claims WHERE account_key=:key AND reservation_id=:id",
+                                  {"key": account.key, "id": reservation_id})
+            return self._read(row) if row is not None else None
+
+    async def claim(self, account: AccountScope, reservation_id: str, *, expected_version: int,
+                    order_id: str, order_payload_hash: str, profile_id: str, generation: int,
+                    protection_ready: bool = False) -> dict:
+        """Bind once before any send. OPTIONS requires authenticated PREPARED evidence."""
+        require(type(expected_version) is int and expected_version >= 1, "VERSION_CONFLICT", "Expected version must be positive.")
+        require(bool(order_id), "ORDER_AUTHORITY_INVALID", "Order identity is required.")
+        async with self.sessions() as session:
+            budget = await self._lock(session, account.key)
+            row = await self._row(session, "SELECT * FROM account_exposure_claims WHERE account_key=:key AND reservation_id=:id",
+                                  {"key": account.key, "id": reservation_id})
+            require(row is not None, "RESERVATION_NOT_FOUND", "Reservation is not in this account.")
+            require(row["order_payload_hash"] == order_payload_hash, "CONTENT_HASH_CONFLICT", "Order differs from risk-approved payload.")
+            require(row["profile_id"] == profile_id and row["generation"] == generation,
+                    "EXECUTION_TARGET_CHANGED", "Claim differs from the reserved execution target.")
+            column = "bound_order_group_id" if row["owner_domain"] == "OPTIONS" else "bound_legacy_order_id"
+            if row["status"] in ("COMMITTED", "REFLECTED"):
+                require(row[column] == order_id, "ORDER_AUTHORITY_INVALID", "Reservation is bound to another order.")
+                return self._read(row)
+            require(row["resource_version"] == expected_version, "VERSION_CONFLICT", "Reservation version changed.")
+            require(row["status"] == "HELD" and row["expires_at"] > self._now(), "RESERVATION_EXPIRED", "Only an unexpired HELD claim can be committed.")
+            self._ready(budget, self._now())
+            require(budget["profile_id"] == profile_id and budget["generation"] == generation, "EXECUTION_TARGET_CHANGED", "Account changed before claim.")
+            require(row["owner_domain"] != "OPTIONS" or protection_ready is True,
+                    "PROTECTION_NOT_READY", "Option entry requires PREPARED Guardian evidence.")
+            await session.execute(f"""UPDATE account_exposure_claims SET status='COMMITTED', {column}=:order_id,
+                expires_at=NULL,resource_version=resource_version+1 WHERE reservation_id=:id""", {"order_id": order_id, "id": reservation_id})
+            await self._event(session, account.key, reservation_id, "RESERVATION_COMMITTED", {"reservation_id": reservation_id, "order_id": order_id})
+            row = await self._row(session, "SELECT * FROM account_exposure_claims WHERE reservation_id=:id", {"id": reservation_id})
+            return self._read(row)
+
+    async def mark_reflected(self, account: AccountScope, reservation_id: str, *, expected_version: int,
+                             account_checkpoint: str, evidence_ref: str) -> dict:
+        """Reduce duplicate BP/cash only with proof tied to the installed checkpoint.
+
+        The held risk remains until terminal reconciliation. Counting it in
+        addition to Account's risk is intentionally conservative.
+        """
+        require(type(expected_version) is int and expected_version >= 1, "VERSION_CONFLICT", "Expected version must be positive.")
+        require(bool(evidence_ref), "RECONCILIATION_EVIDENCE_REQUIRED", "Reflection needs durable broker evidence.")
+        async with self.sessions() as session:
+            budget = await self._lock(session, account.key)
+            row = await self._row(session, "SELECT * FROM account_exposure_claims WHERE account_key=:key AND reservation_id=:id",
+                                  {"key": account.key, "id": reservation_id})
+            require(row is not None, "RESERVATION_NOT_FOUND", "Reservation is not in this account.")
+            if row["status"] == "REFLECTED":
+                require(row["reflection_evidence_ref"] == evidence_ref, "CONTENT_HASH_CONFLICT", "Reflection evidence differs.")
+                return self._read(row)
+            require(row["resource_version"] == expected_version, "VERSION_CONFLICT", "Reservation version changed.")
+            require(row["status"] == "COMMITTED", "RESERVATION_STATE_INVALID", "Only a committed claim can be reflected.")
+            require(budget["complete"] and budget["account_checkpoint"] == account_checkpoint and
+                    budget["as_of"] >= row["created_at"], "ACCOUNT_CHECKPOINT_CHANGED", "Proof must match the complete installed Account checkpoint.")
+            await session.execute("""UPDATE account_exposure_claims SET status='REFLECTED',remaining_bp_cash=0,
+                remaining_cash=0,account_checkpoint=:checkpoint,reflection_evidence_ref=:evidence,
+                resource_version=resource_version+1 WHERE reservation_id=:id""",
+                {"checkpoint": account_checkpoint, "evidence": evidence_ref, "id": reservation_id})
+            await self._event(session, account.key, reservation_id, "RESERVATION_REFLECTED",
+                              {"reservation_id": reservation_id, "account_checkpoint": account_checkpoint, "evidence_ref": evidence_ref})
+            row = await self._row(session, "SELECT * FROM account_exposure_claims WHERE reservation_id=:id", {"id": reservation_id})
+            return self._read(row)
+
+    async def release(self, account: AccountScope, reservation_id: str, *, expected_version: int,
+                      orders_evidence_ref: str | None = None, confirmed_no_exposure: bool = False) -> dict:
+        """Trusted Orders reconciliation may release claims; a timeout is not evidence."""
+        require(type(expected_version) is int and expected_version >= 1, "VERSION_CONFLICT", "Expected version must be positive.")
+        async with self.sessions() as session:
+            await self._lock(session, account.key)
+            row = await self._row(session, "SELECT * FROM account_exposure_claims WHERE account_key=:key AND reservation_id=:id",
+                                  {"key": account.key, "id": reservation_id})
+            require(row is not None, "RESERVATION_NOT_FOUND", "Reservation is not in this account.")
+            if row["status"] in ("RELEASED", "EXPIRED"):
+                return self._read(row)
+            require(row["resource_version"] == expected_version, "VERSION_CONFLICT", "Reservation version changed.")
+            require(row["status"] == "HELD" or (confirmed_no_exposure is True and bool(orders_evidence_ref)),
+                    "EXPOSURE_UNRESOLVED", "Claimed exposure needs durable no-send or terminal-flat reconciliation evidence.")
+            await session.execute("""UPDATE account_exposure_claims SET status='RELEASED',remaining_bp_cash=0,
+                remaining_cash=0,resource_version=resource_version+1,release_evidence_ref=:evidence
+                WHERE reservation_id=:id""", {"evidence": orders_evidence_ref, "id": reservation_id})
+            await self._event(session, account.key, reservation_id, "RESERVATION_RELEASED",
+                              {"reservation_id": reservation_id, "orders_evidence_ref": orders_evidence_ref})
+            row = await self._row(session, "SELECT * FROM account_exposure_claims WHERE reservation_id=:id", {"id": reservation_id})
+            return self._read(row)

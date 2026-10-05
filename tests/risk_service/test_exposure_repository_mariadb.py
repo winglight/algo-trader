@@ -1,0 +1,268 @@
+"""Real InnoDB transaction tests, opt in with an isolated test database URL.
+
+Never reads service configuration or production credentials. The database name
+must start with ati_options_test. Each scenario owns a fresh random account.
+"""
+
+import asyncio
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+import os
+from pathlib import Path
+from urllib.parse import urlparse
+from uuid import uuid4
+
+import pytest
+
+from ati_shared_sdk.common.options.errors import OptionDomainError
+from ati_shared_sdk.database.engine import create_async_engine
+from ati_shared_sdk.database.settings import DatabaseSettings
+from src.risk_service.exposure_repository import AccountBudgetSnapshot, AccountScope, ExposureRepository, ExposureRequest
+
+pytestmark = pytest.mark.integration
+
+
+@asynccontextmanager
+async def database():
+    url = os.getenv("ATI_OPTIONS_TEST_DB_URL")
+    if not url:
+        pytest.skip("ATI_OPTIONS_TEST_DB_URL is required for real MariaDB admission tests")
+    parsed = urlparse(url)
+    assert parsed.path.lstrip("/").startswith("ati_options_test"), "Use an isolated options test database"
+    engine = create_async_engine(DatabaseSettings(url))
+    sessions = engine.session_factory()
+    scope = AccountScope(broker="ALPACA", environment="PAPER", account_id="test-" + str(uuid4()))
+    now = [datetime(2026, 10, 5, 14, 0, 0, tzinfo=timezone.utc)]
+    repository = ExposureRepository(sessions, clock=lambda: now[0])
+    sql = (Path(__file__).resolve().parents[2] / "data/algo_trader.sql").read_text()
+    block = sql.split("-- ATI_OPTIONS_V9_EXPOSURE_BEGIN", 1)[1].split("-- ATI_OPTIONS_V9_EXPOSURE_END", 1)[0]
+    try:
+        async with sessions() as session:
+            for statement in block.split(";"):
+                if statement.strip():
+                    await session.execute(statement)
+        await repository.install_snapshot(snapshot(scope, now[0]))
+        yield repository, scope, now, sessions
+    finally:
+        async with sessions() as session:
+            for table in ("risk_exposure_outbox", "account_exposure_claims", "account_exposure_budget"):
+                await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": scope.key})
+        await engine.dispose()
+
+
+def snapshot(scope, now, **overrides):
+    values = dict(account=scope, profile_id="profile", generation=7, snapshot_id="snapshot-1",
+        checkpoint="checkpoint-1", as_of=now, free_bp_cash="100", cash_available="1000",
+        open_risk_cash="0", max_open_risk_cash="100", bp_limit_cash="100", complete=True,
+        unresolved_orders=0, unallocated_positions=0, all_order_writers_admission_version=1,
+        options_enabled=True, global_halt=False)
+    values.update(overrides)
+    return AccountBudgetSnapshot(**values)
+
+
+def request(scope, *, command=None, owner="OPTIONS", **overrides):
+    values = dict(account=scope, profile_id="profile", expected_generation=7, command_id=command or str(uuid4()),
+        owner_domain=owner, owner_id="round" if owner == "OPTIONS" else "legacy-order",
+        order_payload_hash="a" * 64, required_bp_cash="70", required_cash="0", incremental_risk_cash="20",
+        estimation_source="certified-estimate-1", snapshot_id="snapshot-1", account_checkpoint="checkpoint-1")
+    values.update(overrides)
+    return ExposureRequest(**values)
+
+
+def test_stocks_and_options_compete_for_one_transactionally_locked_budget():
+    async def scenario():
+        async with database() as (repo, scope, now, sessions):
+            results = await asyncio.gather(repo.reserve(request(scope, owner="LEGACY")), repo.reserve(request(scope)), return_exceptions=True)
+            assert sum(isinstance(result, dict) for result in results) == 1
+            denied = next(result for result in results if isinstance(result, OptionDomainError))
+            assert denied.code == "ACCOUNT_BP_EXCEEDED"
+            async with sessions() as session:
+                result = await session.execute("SELECT SUM(remaining_bp_cash) AS total FROM account_exposure_claims WHERE account_key=:key", {"key": scope.key})
+                assert result.mappings().first()["total"] == 70
+    asyncio.run(scenario())
+
+
+def test_concurrent_same_command_returns_one_claim_and_one_outbox_event():
+    async def scenario():
+        async with database() as (repo, scope, now, sessions):
+            req = request(scope)
+            results = await asyncio.gather(*(repo.reserve(req) for _ in range(8)))
+            assert len({row["reservation_id"] for row in results}) == 1
+            async with sessions() as session:
+                result = await session.execute("SELECT COUNT(*) AS total FROM risk_exposure_outbox WHERE account_key=:key AND event_type='RESERVATION_HELD'", {"key": scope.key})
+                assert result.mappings().first()["total"] == 1
+            with pytest.raises(OptionDomainError, match="IDEMPOTENCY_CONFLICT"):
+                await repo.reserve(request(scope, command=req.command_id, required_bp_cash="71"))
+    asyncio.run(scenario())
+
+
+def test_unknown_committed_order_does_not_expire_or_release_after_restart():
+    async def scenario():
+        async with database() as (repo, scope, now, sessions):
+            held = await repo.reserve(request(scope))
+            committed = await repo.claim(scope, held["reservation_id"], expected_version=1, order_id="group-1",
+                order_payload_hash="a"*64, profile_id="profile", generation=7, protection_ready=True)
+            assert committed["status"] == "COMMITTED" and committed["expires_at"] is None
+            now[0] += timedelta(days=2)
+            restarted = ExposureRepository(sessions, clock=lambda: now[0])
+            await restarted.install_snapshot(snapshot(scope, now[0], snapshot_id="snapshot-2"))
+            with pytest.raises(OptionDomainError, match="ACCOUNT_BP_EXCEEDED"):
+                await restarted.reserve(request(scope, snapshot_id="snapshot-2"))
+            with pytest.raises(OptionDomainError, match="EXPOSURE_UNRESOLVED"):
+                await restarted.release(scope, held["reservation_id"], expected_version=2)
+            actual = await restarted.get(scope, held["reservation_id"])
+            assert actual["status"] == "COMMITTED" and actual["remaining_bp_cash"] == "70"
+    asyncio.run(scenario())
+
+
+def test_held_expiry_and_proven_flat_release_are_distinct():
+    async def scenario():
+        async with database() as (repo, scope, now, sessions):
+            old = await repo.reserve(request(scope))
+            now[0] += timedelta(seconds=31)
+            await repo.install_snapshot(snapshot(scope, now[0], snapshot_id="snapshot-2"))
+            new = await repo.reserve(request(scope, snapshot_id="snapshot-2"))
+            assert (await repo.get(scope, old["reservation_id"]))["status"] == "EXPIRED"
+            committed = await repo.claim(scope, new["reservation_id"], expected_version=1, order_id="group-2",
+                order_payload_hash="a"*64, profile_id="profile", generation=7, protection_ready=True)
+            released = await repo.release(scope, new["reservation_id"], expected_version=committed["resource_version"],
+                confirmed_no_exposure=True, orders_evidence_ref="terminal-flat-checkpoint")
+            assert released["status"] == "RELEASED" and released["remaining_bp_cash"] == "0"
+            assert released["release_evidence_ref"] == "terminal-flat-checkpoint"
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("overrides,code", [
+    ({"global_halt": True}, "ACCOUNT_HALTED"), ({"complete": False}, "ACCOUNT_RECONCILIATION_REQUIRED"),
+    ({"unresolved_orders": 1}, "ACCOUNT_RECONCILIATION_REQUIRED"),
+    ({"unallocated_positions": 1}, "ACCOUNT_RECONCILIATION_REQUIRED"),
+    ({"all_order_writers_admission_version": 0}, "ADMISSION_WRITERS_INCOMPLETE"),
+    ({"options_enabled": False}, "ACCOUNT_OPTIONS_DISABLED"),
+    ({"cash_available": "0"}, "ACCOUNT_CASH_EXCEEDED"),
+    ({"max_open_risk_cash": "10"}, "ACCOUNT_RISK_EXCEEDED"),
+])
+def test_unready_account_rejects_all_new_exposure(overrides, code):
+    async def scenario():
+        async with database() as (repo, scope, now, sessions):
+            await repo.install_snapshot(snapshot(scope, now[0], snapshot_id="snapshot-2", **overrides))
+            with pytest.raises(OptionDomainError, match=code):
+                await repo.reserve(request(scope, snapshot_id="snapshot-2", required_cash="1"))
+            async with sessions() as session:
+                result = await session.execute("SELECT COUNT(*) AS total FROM account_exposure_claims WHERE account_key=:key", {"key": scope.key})
+                assert result.mappings().first()["total"] == 0
+    asyncio.run(scenario())
+
+
+def test_claim_rechecks_guardian_payload_generation_version_and_global_halt():
+    async def scenario():
+        async with database() as (repo, scope, now, sessions):
+            held = await repo.reserve(request(scope))
+            args = dict(expected_version=1, order_id="group-1", order_payload_hash="a"*64,
+                        profile_id="profile", generation=7, protection_ready=True)
+            for overrides, code in [({"expected_version": 2}, "VERSION_CONFLICT"),
+                ({"order_payload_hash": "b"*64}, "CONTENT_HASH_CONFLICT"),
+                ({"generation": 8}, "EXECUTION_TARGET_CHANGED"),
+                ({"protection_ready": False}, "PROTECTION_NOT_READY")]:
+                with pytest.raises(OptionDomainError, match=code):
+                    await repo.claim(scope, held["reservation_id"], **{**args, **overrides})
+            await repo.install_snapshot(snapshot(scope, now[0], snapshot_id="halt", global_halt=True))
+            with pytest.raises(OptionDomainError, match="ACCOUNT_HALTED"):
+                await repo.claim(scope, held["reservation_id"], **args)
+    asyncio.run(scenario())
+
+
+def test_snapshot_and_account_scope_conflicts_do_not_overwrite_authority():
+    async def scenario():
+        async with database() as (repo, scope, now, sessions):
+            with pytest.raises(OptionDomainError, match="CONTENT_HASH_CONFLICT"):
+                await repo.install_snapshot(snapshot(scope, now[0], free_bp_cash="1000000"))
+            held = await repo.reserve(request(scope, owner="LEGACY"))
+            alien = AccountScope(broker="IBKR", environment="PAPER", account_id=scope.account_id)
+            assert await repo.get(alien, held["reservation_id"]) is None
+            result = await repo.claim(scope, held["reservation_id"], expected_version=1, order_id="old-order",
+                order_payload_hash="a"*64, profile_id="profile", generation=7)
+            assert result["bound_legacy_order_id"] == "old-order" and result["bound_order_group_id"] is None
+            repeat = await repo.claim(scope, held["reservation_id"], expected_version=1, order_id="old-order",
+                order_payload_hash="a"*64, profile_id="profile", generation=7)
+            assert repeat == result
+    asyncio.run(scenario())
+
+
+def test_account_freshness_is_server_enforced():
+    async def scenario():
+        async with database() as (repo, scope, now, sessions):
+            now[0] += timedelta(seconds=6)
+            with pytest.raises(OptionDomainError, match="ACCOUNT_SNAPSHOT_STALE"):
+                await repo.reserve(request(scope))
+    asyncio.run(scenario())
+
+
+def test_installer_and_runtime_use_identical_exposure_schema():
+    root = Path(__file__).resolve().parents[3]
+    def block(path):
+        return path.read_text().split("-- ATI_OPTIONS_V9_EXPOSURE_BEGIN", 1)[1].split("-- ATI_OPTIONS_V9_EXPOSURE_END", 1)[0]
+    assert block(root / "algo-trader/data/algo_trader.sql") == block(root / "algo-trader-ib/algo_trader.sql")
+
+
+def test_checkpoint_reflection_frees_duplicate_bp_but_keeps_actual_risk():
+    async def scenario():
+        async with database() as (repo, scope, now, sessions):
+            held = await repo.reserve(request(scope, incremental_risk_cash="90"))
+            committed = await repo.claim(scope, held["reservation_id"], expected_version=1, order_id="group-1",
+                order_payload_hash="a"*64, profile_id="profile", generation=7, protection_ready=True)
+            with pytest.raises(OptionDomainError, match="ACCOUNT_CHECKPOINT_CHANGED"):
+                await repo.mark_reflected(scope, held["reservation_id"], expected_version=2,
+                                         account_checkpoint="not-installed", evidence_ref="proof")
+            now[0] += timedelta(seconds=1)
+            await repo.install_snapshot(snapshot(scope, now[0], snapshot_id="snapshot-2", checkpoint="checkpoint-2", free_bp_cash="30"))
+            reflected = await repo.mark_reflected(scope, held["reservation_id"], expected_version=2,
+                                                 account_checkpoint="checkpoint-2", evidence_ref="broker-matched-proof")
+            assert reflected["remaining_bp_cash"] == "0" and reflected["held_risk_cash"] == "90"
+            with pytest.raises(OptionDomainError, match="ACCOUNT_RISK_EXCEEDED"):
+                await repo.reserve(request(scope, required_bp_cash="10", incremental_risk_cash="20",
+                                           snapshot_id="snapshot-2", account_checkpoint="checkpoint-2"))
+            next_claim = await repo.reserve(request(scope, required_bp_cash="10", incremental_risk_cash="5",
+                                                   snapshot_id="snapshot-2", account_checkpoint="checkpoint-2"))
+            assert next_claim["status"] == "HELD"
+    asyncio.run(scenario())
+
+
+def test_new_profile_cannot_create_a_second_budget_for_same_account():
+    async def scenario():
+        async with database() as (repo, scope, now, sessions):
+            held = await repo.reserve(request(scope))
+            await repo.claim(scope, held["reservation_id"], expected_version=1, order_id="group-1",
+                order_payload_hash="a"*64, profile_id="profile", generation=7, protection_ready=True)
+            await repo.install_snapshot(snapshot(scope, now[0], snapshot_id="new-profile", profile_id="profile-2", generation=8))
+            with pytest.raises(OptionDomainError, match="ACCOUNT_BP_EXCEEDED"):
+                await repo.reserve(request(scope, snapshot_id="new-profile", profile_id="profile-2", expected_generation=8))
+            assert (await repo.get(scope, held["reservation_id"]))["remaining_bp_cash"] == "70"
+    asyncio.run(scenario())
+
+
+def test_failure_before_outbox_commit_rolls_back_claim_and_reuses_same_command():
+    async def scenario():
+        async with database() as (repo, scope, now, sessions):
+            req = request(scope)
+            original = repo._event
+            async def fail(*args, **kwargs):
+                raise RuntimeError("injected outbox failure")
+            repo._event = fail
+            with pytest.raises(RuntimeError, match="injected"):
+                await repo.reserve(req)
+            repo._event = original
+            async with sessions() as session:
+                result = await session.execute("SELECT COUNT(*) AS total FROM account_exposure_claims WHERE account_key=:key", {"key": scope.key})
+                assert result.mappings().first()["total"] == 0
+            assert (await repo.reserve(req))["status"] == "HELD"
+    asyncio.run(scenario())
+
+
+def test_active_claim_prevents_disabling_account_admission():
+    async def scenario():
+        async with database() as (repo, scope, now, sessions):
+            await repo.reserve(request(scope))
+            for overrides in ({"options_enabled": False}, {"all_order_writers_admission_version": 0}):
+                with pytest.raises(OptionDomainError, match="ACTIVE_EXPOSURE_REQUIRES_ADMISSION"):
+                    await repo.install_snapshot(snapshot(scope, now[0], snapshot_id="disabled", **overrides))
+    asyncio.run(scenario())
