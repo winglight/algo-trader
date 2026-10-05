@@ -1,0 +1,144 @@
+"""Verify real adapter/profile identity before acquiring a durable option fence."""
+
+import asyncio
+from datetime import datetime, timezone
+from typing import Callable
+from uuid import uuid4
+
+from algo_trader_broker_sdk.options import OptionConnectionContext, OptionContextRequest, OptionScope, OptionVerifiedAccount
+from algo_trader_broker_sdk.options_capabilities import require_options_extension
+from ati_shared_sdk.common.options.account_evidence import account_key
+from ati_shared_sdk.common.options.canonical import utc_string
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
+from ati_shared_sdk.common.options.models import ExecutionTarget
+
+from .options_context_repository import OptionContextRepository, VerifiedOptionConnection
+
+
+_BROKERS = {"ibkr_paper": "IBKR", "alpaca_paper": "ALPACA"}
+
+
+class RunnerOptionContext:
+    def __init__(self, repository: OptionContextRepository, *, profile_service,
+                 active_adapter: Callable, active_profile: Callable, selected_profile: Callable,
+                 switch_guard: Callable, stable_identity_key_configured: bool,
+                 runner_instance_id: str | None = None):
+        self.repository = repository
+        self.profiles = profile_service
+        self.active_adapter, self.active_profile = active_adapter, active_profile
+        self.selected_profile, self.switch_guard = selected_profile, switch_guard
+        self.stable_identity_key_configured = stable_identity_key_configured
+        self.instance = runner_instance_id or str(uuid4())
+        self._nonce = str(uuid4())
+        self._bound: tuple[VerifiedOptionConnection, ExecutionTarget, str] | None = None
+        self._bound_adapter = None
+        self._lock = asyncio.Lock()
+
+    def connection_changed(self):
+        # Called synchronously by the runner connection listener. In-flight
+        # awaits cannot hide a disconnect/reconnect that reused a timestamp.
+        self._nonce = str(uuid4())
+
+    async def _current(self, profile_id):
+        require(self.stable_identity_key_configured, "STABLE_ACCOUNT_KEY_UNCONFIGURED", "Options requires an explicit stable account HMAC key.")
+        require(self.profiles is not None, "ACCOUNT_REGISTRY_UNAVAILABLE", "Verified account registry is required.")
+        await self.switch_guard()
+        require(self.active_profile() == profile_id and await self.selected_profile() == profile_id,
+                "EXECUTION_TARGET_CHANGED", "The selected broker profile changed.")
+        active = self.active_adapter()
+        require_options_extension(active)
+        profile = await self.profiles.repository.get_profile(profile_id)
+        require(profile is not None and profile.enabled and profile.current_broker_account_id and profile.deleted_at is None,
+                "ACCOUNT_REGISTRY_UNAVAILABLE", "The selected profile has no enabled verified account.")
+        require(profile.configuration_status == "valid", "ACCOUNT_PROFILE_UNREADY", "Broker profile configuration is not verified.")
+        manifest = active.manifest()
+        broker = _BROKERS.get(profile.adapter_type)
+        require(broker is not None and active.adapter_id == profile.adapter_type and manifest.adapter_id == profile.adapter_type,
+                "EXECUTION_TARGET_CHANGED", "Active adapter does not match the verified profile.")
+        require(manifest.environment == profile.environment and manifest.environment in {"PAPER", "LIVE"},
+                "EXECUTION_TARGET_CHANGED", "Broker and profile environments differ.")
+        account = await self.profiles.repository.account_view(profile.current_broker_account_id)
+        require(account is not None and account["status"] == "verified" and account["profile_id"] == profile.id,
+                "ACCOUNT_REGISTRY_UNAVAILABLE", "The selected profile account binding is not verified.")
+        state = active.connection_state_snapshot()
+        require(state.connected and state.connected_since is not None and state.connected_since.tzinfo is not None,
+                "BROKER_CONNECTION_UNAVAILABLE", "An observed live broker connection is required.")
+        require(state.connected_since <= datetime.now(timezone.utc), "BROKER_CONNECTION_UNAVAILABLE", "Broker connection timestamp is in the future.")
+        require(self.active_adapter() is active and self.active_profile() == profile_id,
+                "EXECUTION_TARGET_CHANGED", "Broker profile changed while checking identity.")
+        return active, profile, account, broker, utc_string(state.connected_since), self._nonce
+
+    @staticmethod
+    def _matches(proof, current):
+        _, profile, account, broker, connected, nonce = current
+        return (proof.profile_id, proof.profile_account_id, proof.profile_revision, proof.broker,
+                proof.environment, proof.connected_at, proof.connection_nonce) == (
+                profile.profile_id, profile.current_broker_account_id, profile.revision, broker,
+                profile.environment, connected, nonce)
+
+    async def establish(self, request: OptionContextRequest) -> OptionConnectionContext:
+        async with self._lock:
+            current = await self._current(request.profile_id)
+            if self._bound is not None and current[0] is not self._bound_adapter:
+                self.connection_changed()
+                current = await self._current(request.profile_id)
+            active, profile, account, broker, connected, nonce = current
+            require((request.broker, request.environment.upper(), request.profile_account_id, request.profile_revision) ==
+                    (broker, profile.environment, profile.current_broker_account_id, profile.revision),
+                    "EXECUTION_TARGET_CHANGED", "Explicit profile/account selection is no longer current.")
+            if self._bound is not None and self._bound_adapter is active and self._matches(self._bound[0], current):
+                proof, target, _ = self._bound
+                await self.repository.guard(target, proof.connection_id)
+            else:
+                # Match a fresh account identity reported by this adapter to
+                # the profile's verified HMAC. Never choose its first account.
+                summaries = await active.get_account_summary(None)
+                candidates = {str(item.account).strip() for item in summaries if item.account}
+                matches = [native for native in candidates if self.profiles.cipher.account_ref_hash(profile.adapter_type, native)
+                           == account["broker_account_ref_hash"]]
+                require(len(matches) == 1, "BROKER_ACCOUNT_IDENTITY_MISMATCH", "Connected broker account does not match the verified profile binding.")
+                native = matches[0]
+                proof = VerifiedOptionConnection(broker=broker, environment=profile.environment,
+                    native_identity_hash=self.profiles.cipher.account_ref_hash(f"options:{broker}:{profile.environment}", native),
+                    profile_id=profile.profile_id, profile_account_id=profile.current_broker_account_id,
+                    profile_revision=profile.revision, runner_instance_id=self.instance,
+                    connected_at=connected, connection_nonce=nonce)
+                checked = await self._current(request.profile_id)
+                require(checked[0] is active and self._matches(proof, checked), "EXECUTION_TARGET_CHANGED", "Connection changed during broker account verification.")
+                target = await self.repository.activate(proof)
+                self._bound = proof, target, native
+                self._bound_adapter = active
+            checked = await self._current(request.profile_id)
+            require(checked[0] is active and self._matches(proof, checked), "EXECUTION_TARGET_CHANGED", "Connection changed while acquiring generation.")
+            await self.repository.guard(target, proof.connection_id)
+            require(self._nonce == proof.connection_nonce and self.active_adapter() is active,
+                    "EXECUTION_TARGET_CHANGED", "Connection changed while checking its durable generation.")
+            return OptionConnectionContext(scope=self.scope(target), broker=target.broker,
+                profile_account_id=proof.profile_account_id, profile_revision=proof.profile_revision,
+                connection_id=proof.connection_id, observed_at=utc_string(datetime.now(timezone.utc)))
+
+    @staticmethod
+    def scope(target: ExecutionTarget) -> OptionScope:
+        return OptionScope(protocol_version="options/1.0", execution_target=account_key(target), profile_id=target.profile_id,
+            expected_generation=target.expected_generation, account=target.account_id, environment=target.environment.lower())
+
+    async def guard(self, scope: OptionScope):
+        if self._bound is None:
+            raise OptionDomainError("OPTION_CONTEXT_REQUIRED", "Establish an explicit verified option connection first.", status=409)
+        proof, target, native = self._bound
+        require(scope == self.scope(target), "EXECUTION_TARGET_CHANGED", "Request context differs from the active verified option connection.")
+        current = await self._current(scope.profile_id)
+        require(self._bound_adapter is current[0] and self._matches(proof, current), "EXECUTION_TARGET_CHANGED", "Connection or profile revision changed.")
+        await self.repository.guard(target, proof.connection_id)
+        require(self._nonce == proof.connection_nonce and self.active_adapter() is current[0],
+                "EXECUTION_TARGET_CHANGED", "Connection changed while checking its durable generation.")
+        return current[0], native
+
+    async def verified_account(self, scope: OptionScope):
+        active, native = await self.guard(scope)
+        return active, OptionVerifiedAccount(scope, self._bound[1].broker, native)
+
+    async def close(self):
+        self.connection_changed()
+        if self._bound is not None:
+            await self.repository.invalidate(self._bound[0].connection_id)

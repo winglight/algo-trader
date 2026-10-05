@@ -6,7 +6,7 @@ domain. Only Orders' BrokerRunnerClient converts a domain command into it.
 
 from __future__ import annotations
 
-from dataclasses import MISSING, dataclass, fields, is_dataclass
+from dataclasses import MISSING, dataclass, field, fields, is_dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from functools import lru_cache, reduce
@@ -110,6 +110,51 @@ class OptionScope(OptionDTO):
         check(bool(re.fullmatch(r"[0-9a-f]{64}", self.execution_target)), "execution_target must be a stable account hash")
         check(bool(self.profile_id.strip()) and bool(self.account.strip()), "Explicit profile and account are required")
         positive(self.expected_generation, "expected_generation")
+
+
+@dataclass(frozen=True, slots=True)
+class OptionContextRequest(OptionDTO):
+    """Explicit control-plane selection used to obtain the current scope."""
+    protocol_version: Literal["options/1.0"]
+    broker: Literal["ALPACA", "IBKR"]
+    environment: Literal["paper", "live"]
+    profile_id: str
+    profile_account_id: str
+    profile_revision: int
+
+    def __post_init__(self):
+        OptionDTO.__post_init__(self)
+        check(bool(self.profile_id.strip()) and bool(self.profile_account_id.strip()), "Context discovery requires explicit verified profile and account selection")
+        positive(self.profile_revision, "profile_revision")
+
+
+@dataclass(frozen=True, slots=True)
+class OptionConnectionContext(OptionDTO):
+    scope: OptionScope
+    broker: Literal["ALPACA", "IBKR"]
+    profile_account_id: str
+    profile_revision: int
+    connection_id: str
+    observed_at: str
+
+    def __post_init__(self):
+        OptionDTO.__post_init__(self)
+        positive(self.profile_revision, "profile_revision")
+        check(bool(self.profile_account_id.strip()), "Verified profile account is required")
+        check(bool(re.fullmatch(r"[0-9a-f]{64}", self.connection_id)), "Connection ID must be a hash")
+        timestamp(self.observed_at)
+
+
+@dataclass(frozen=True, slots=True)
+class OptionVerifiedAccount(OptionDTO):
+    """Runner-to-adapter binding only; never accepted as an HTTP request body."""
+    scope: OptionScope
+    broker: Literal["ALPACA", "IBKR"]
+    native_account_ref: str = field(repr=False)
+
+    def __post_init__(self):
+        OptionDTO.__post_init__(self)
+        check(bool(self.native_account_ref.strip()), "Native account must be independently verified by Runner")
 
 
 @dataclass(frozen=True, slots=True)

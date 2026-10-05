@@ -20,7 +20,7 @@ from .options import (
     OptionHistoryRequest, OptionMarketSnapshot, OptionOrderState, OptionQuote,
     OptionReconciliation, OptionReplaceRequest, OptionScope, OrderPreview,
     QualificationBatch, QualificationRequest, QuoteSubscription, ReconcileOptionsRequest,
-    SnapshotRequest,
+    SnapshotRequest, OptionVerifiedAccount,
 )
 from .options_capabilities import OptionCapabilities
 
@@ -91,6 +91,7 @@ class BrokerAdapterV2Extension(Protocol):
 class BrokerOptionsExtension(Protocol):
     """Optional additive surface; legacy BrokerAdapter implementations stay valid."""
 
+    def bind_option_account(self, context: OptionVerifiedAccount) -> None: ...
     async def option_capabilities(self, request: OptionScope) -> OptionCapabilities: ...
     async def list_option_contracts(self, request: OptionContractQuery) -> ContractPage: ...
     async def qualify_option_contracts(self, request: QualificationRequest) -> QualificationBatch: ...

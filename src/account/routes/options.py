@@ -1,16 +1,15 @@
 """Private option evidence API. Browser bodies cannot supply financial facts."""
 
 from typing import Literal
-from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Query, Request
-from fastapi.responses import JSONResponse
 from pydantic import Field, ValidationError, field_validator
 
 from ati_shared_sdk.common.options.account_evidence import EvidenceModel, account_key
 from ati_shared_sdk.common.options.canonical import digest, strict_json_loads
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import ExecutionTarget
+from ati_shared_sdk.common.options.http_errors import option_error_response
 
 
 async def authenticate(request: Request):
@@ -119,14 +118,3 @@ async def lifecycle_events(request: Request, target: ExecutionTarget = Depends(q
 @router.get("/reconciliations/{checkpoint}")
 async def reconciliation(checkpoint: str, request: Request, target: ExecutionTarget = Depends(query_target)):
     return await service(request).checkpoint(target, checkpoint)
-
-
-async def option_error_response(request: Request, exc: OptionDomainError):
-    status = exc.status
-    if status == 422 and (exc.code.endswith("_STALE") or exc.code.endswith("_EXPIRED") or exc.code in {
-            "EXECUTION_TARGET_CHANGED", "IDEMPOTENCY_CONFLICT", "LIFECYCLE_REVISION_CONFLICT", "LIFECYCLE_CAPABILITY_UNAVAILABLE"}):
-        status = 409
-    if status == 422 and exc.code.endswith("_UNAVAILABLE"):
-        status = 503
-    correlation_id = getattr(request.state, "request_id", None) or str(uuid4())
-    return JSONResponse(exc.response(correlation_id), status_code=status)

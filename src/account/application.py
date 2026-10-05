@@ -54,7 +54,7 @@ from .routes import include_routes
 from .service import AccountDataService
 from .options_repository import OptionAccountRepository
 from .options_service import OptionAccountEvidenceService
-from .routes.options import option_error_response
+from ati_shared_sdk.common.options.http_errors import option_error_response
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
 from src.account.watchlist_repository import WatchlistRepository
