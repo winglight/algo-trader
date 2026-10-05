@@ -52,7 +52,7 @@ async def database():
         async with sessions() as session:
             for table in ("orders", "order_fills"):
                 await session.execute(re.search(r"CREATE TABLE IF NOT EXISTS " + table + r" \([\s\S]*?\n\);", sql).group())
-            for suffix in ("ORDERS_FILLS", "WRITER_LEASES", "ORDER_GROUPS"):
+            for suffix in ("ORDERS_FILLS", "WRITER_LEASES", "ORDER_GROUPS", "ORDER_INBOX"):
                 block = sql.split(f"-- ATI_OPTIONS_V9_{suffix}_BEGIN", 1)[1].split(f"-- ATI_OPTIONS_V9_{suffix}_END", 1)[0]
                 block = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("--"))
                 for statement in block.split(";"):
@@ -64,7 +64,8 @@ async def database():
             if installed:
                 async with sessions() as session:
                     params = {"key": account_key(target)}
-                    for table in ("option_order_outbox",):
+                    await session.execute("DELETE FROM option_order_status_fact WHERE group_id IN (SELECT group_id FROM option_order_group WHERE account_key=:key)", params)
+                    for table in ("option_broker_order_link", "option_order_effect_owner", "option_order_client_ref", "option_order_raw_inbox", "option_order_outbox"):
                         await session.execute(f"DELETE FROM {table} WHERE account_key=:key", params)
                     await session.execute("DELETE FROM option_close_allocation WHERE group_id IN (SELECT group_id FROM option_order_group WHERE account_key=:key)", params)
                     await session.execute("DELETE FROM option_owned_lot WHERE account_key=:key", params)

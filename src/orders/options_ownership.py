@@ -9,6 +9,7 @@ from ati_shared_sdk.common.options.models import ClosingLotAllocation, Fill, Opt
 from ati_shared_sdk.common.options.ownership import project_owned_lots
 
 from .options_store import row
+from .options_progress import project_progress
 
 
 def payload(value):
@@ -128,4 +129,5 @@ async def project_ownership(session, target):
                 "leg_fills": {leg.leg_id: str(projection.leg_fills.get((state["group_id"], leg.leg_id), 0)) for leg in groups[state["group_id"]].legs}})
     await session.execute("UPDATE option_order_account SET ownership_sequence=:sequence,ownership_reasons=:reasons WHERE account_key=:key",
         {"key": key, "sequence": account["account_sequence"], "reasons": canonical_bytes(sorted(projection.reasons)).decode()})
+    await project_progress(session, target)
     return projection
