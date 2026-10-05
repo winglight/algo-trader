@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ati_shared_sdk.common.options.classification import is_contract_position
+
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -237,6 +239,9 @@ class RiskStateStore:
             for item in positions_field:
                 if not isinstance(item, Mapping):
                     continue
+                if is_contract_position(item):
+                    # The legacy EE cache must never acquire an option lot.
+                    continue
                 item_account = _coerce_str(item.get("account"))
                 if (
                     envelope_account is not None
@@ -335,6 +340,8 @@ class RiskStateStore:
     async def update_price(self, payload: Mapping[str, object]) -> PriceState | None:
         """Update the cached price for a symbol from a market data payload."""
 
+        if is_contract_position(payload):
+            return None
         symbol = _coerce_str(payload.get("symbol"))
         if symbol is None:
             return None
@@ -550,6 +557,8 @@ class RiskStateStore:
         async with self._lock:
             for item in positions_field:
                 if not isinstance(item, Mapping):
+                    continue
+                if is_contract_position(item):
                     continue
                 symbol = _coerce_str(item.get("symbol"))
                 if symbol is None:

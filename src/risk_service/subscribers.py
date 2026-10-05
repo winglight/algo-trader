@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from ati_shared_sdk.common.options.classification import (
+    is_contract_position,
+    requires_contract_accounting,
+)
+
 import asyncio
 from datetime import datetime, timezone
 import logging
@@ -300,6 +305,8 @@ class RiskDataMonitor:
             LOGGER.exception("Order fill subscription task failed for channel %s", channel)
 
     async def _recover_positions_after_fill(self, payload: Mapping[str, object]) -> None:
+        if is_contract_position(payload):
+            return
         fill_delta = _coerce_float(payload.get("fill_delta"))
         if fill_delta is None or fill_delta <= 0:
             fill_delta = _coerce_float(payload.get("last_fill_quantity"))
@@ -406,6 +413,8 @@ class RiskDataMonitor:
     async def _evaluate_position(
         self, position: PositionState, price: PriceState | None
     ) -> None:
+        if requires_contract_accounting(position.sec_type):
+            return
         if self._service.is_symbol_disabled(position.symbol):
             LOGGER.info(
                 "Skipping risk evaluation for disabled symbol %s",
@@ -837,6 +846,8 @@ def _extract_flat_position_symbols(payload: Mapping[str, object]) -> set[str]:
     flat: set[str] = set()
     for item in positions:
         if not isinstance(item, Mapping):
+            continue
+        if is_contract_position(item):
             continue
         symbol = item.get("symbol")
         if not symbol:

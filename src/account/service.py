@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ati_shared_sdk.common.options.classification import is_contract_position, requires_contract_accounting
+
 import asyncio
 from contextlib import suppress
 import json
@@ -346,6 +348,8 @@ class PositionSnapshot:
         updated_at: datetime | None = None,
     ) -> "PositionSnapshot":
         ctx = context or PriceNormalizationContext(scale=1.0, source="default")
+        if requires_contract_accounting(item.sec_type):
+            ctx = PriceNormalizationContext(scale=1.0, source="raw_cost_unit_unknown")
         raw_cost = float(getattr(item, "avg_cost", 0.0) or 0.0)
         normalized_cost = ctx.apply(raw_cost)
         effective_scale = float(ctx.scale)
@@ -357,7 +361,7 @@ class PositionSnapshot:
             sec_key = (item.sec_type or "").upper()
         except Exception:
             sec_key = ""
-        if (normalized_cost <= 0.0 and raw_cost > 0.0) and sec_key in {"FUT", "FOP"}:
+        if (normalized_cost <= 0.0 and raw_cost > 0.0) and sec_key == "FUT":
             point_value = resolve_index_future_point_value(item.symbol)
             if point_value and point_value > 0.0:
                 normalized_cost = raw_cost / point_value
@@ -760,6 +764,8 @@ class AccountDataService:
         return f"symbol:{symbol_key}"
 
     def _price_cache_keys_for_snapshot(self, snapshot: PositionSnapshot) -> tuple[str, ...]:
+        if requires_contract_accounting(snapshot.sec_type):
+            return ()
         keys: list[str] = []
         exact_key = self._price_cache_key(
             snapshot.symbol,
@@ -781,6 +787,8 @@ class AccountDataService:
         *,
         allow_symbol_fallback: bool = False,
     ) -> bool:
+        if requires_contract_accounting(snapshot.sec_type):
+            return False
         payload_contract_id = self._coerce_contract_id(
             payload.get("contract_id")
             or payload.get("contractId")
@@ -882,6 +890,13 @@ class AccountDataService:
     def _update_position_metrics(
         self, snapshot: PositionSnapshot, *, timestamp: datetime | None = None
     ) -> None:
+        if requires_contract_accounting(snapshot.sec_type):
+            # Legacy avg_cost has no declared option unit. The independent
+            # account evidence projection owns contract valuation and PnL.
+            snapshot.unrealized_pnl = None
+            snapshot.loss_started_at = None
+            snapshot.loss_duration = 0.0
+            return
         key = self._position_loss_key(snapshot)
         state = self._loss_tracker.get(key) if key is not None else None
         now = timestamp or _now()
@@ -2420,6 +2435,8 @@ class AccountDataService:
         symbol_map: dict[str, list[PositionSnapshot]] = {}
         active_keys: set[tuple[str, int | None, str | None, str | None]] = set()
         for snapshot in positions:
+            if requires_contract_accounting(snapshot.sec_type):
+                continue
             symbol_key = self._normalise_symbol(snapshot.symbol)
             if symbol_key is None:
                 continue
@@ -2455,6 +2472,8 @@ class AccountDataService:
             return
         seen: set[str] = set()
         for snapshot in positions:
+            if requires_contract_accounting(snapshot.sec_type):
+                continue
             symbol = self._normalise_symbol(snapshot.symbol)
             if symbol is None or symbol in seen:
                 continue
@@ -2581,6 +2600,8 @@ class AccountDataService:
     async def _apply_price_update(
         self, symbol: str, payload: Mapping[str, Any]
     ) -> None:
+        if is_contract_position(payload):
+            return
         symbol_key = self._normalise_symbol(symbol)
         if symbol_key is None:
             return
