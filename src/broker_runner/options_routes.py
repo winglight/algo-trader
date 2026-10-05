@@ -11,6 +11,7 @@ from algo_trader_broker_sdk.options import (
     ReconcileOptionsRequest, SnapshotRequest, option_from_payload,
 )
 from algo_trader_broker_sdk.options_capabilities import OptionCapabilities
+from algo_trader_broker_sdk.options_account import OptionAccountPermissions, OptionAccountState
 from ati_shared_sdk.common.broker.options_validation import nested, scope_of, validate_read_response
 from ati_shared_sdk.common.options.canonical import strict_json_loads
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
@@ -103,6 +104,16 @@ async def capabilities(request: Request):
 @router.post("/contracts/query")
 async def contracts(request: Request):
     return await _invoke(request, OptionContractQuery, ContractPage, "list_option_contracts", allowed=frozenset({"market"}))
+
+
+@router.post("/account/permissions")
+async def account_permissions(request: Request):
+    return await _invoke(request, OptionScope, OptionAccountPermissions, "option_account_permissions", allowed=frozenset({"account"}))
+
+
+@router.post("/account/state")
+async def account_state(request: Request):
+    return await _invoke(request, OptionScope, OptionAccountState, "option_account_state", allowed=frozenset({"account"}))
 
 
 @router.post("/contracts/qualify")
