@@ -102,17 +102,7 @@ class RunnerOptionNormalizer:
             facts = native_event_facts(interpretation)
             async with self.sessions() as session:
                 account = await self.journal._lock(session, observed)
-                for (native, symbol), value in resolutions.items():
-                    identities = (await session.execute("""SELECT DISTINCT canonical_id FROM broker_option_qualification
-                        WHERE account_key=:key AND adapter_id=:adapter AND native_contract_id=:native AND local_symbol=:symbol LIMIT 2""",
-                        {"key": account_key(observed), "adapter": adapter.adapter_id, "native": native, "symbol": symbol})).mappings().all()
-                    require(len(identities) == 1 and identities[0]["canonical_id"] == value.canonical_id,
-                            "QUALIFICATION_AMBIGUOUS", "Qualification changed while decoding the native frame.")
-                    content = digest(dataclass_to_payload(value))
-                    proof = await _row(session, "SELECT payload,payload_hash FROM broker_option_qualification WHERE evidence_id=:id",
-                        {"id": digest([account_key(observed), adapter.adapter_id, content])})
-                    require(proof is not None and proof["payload_hash"] == content == digest(_payload(proof["payload"])),
-                            "QUALIFICATION_CONFLICT", "Used qualification changed before normalization commit.")
+                await self.recheck_qualifications(session, observed, adapter.adapter_id, resolutions)
                 await self.journal.normalize_in_transaction(session, observed, account, receipt_id, facts)
             return True
         except (BrokerContractError, OptionDomainError, ValidationError) as exc:
@@ -123,6 +113,19 @@ class RunnerOptionNormalizer:
                 SET a.reason=:reason,a.observed_at=UTC_TIMESTAMP(6) WHERE a.receipt_id=:id AND r.normalized_hash IS NULL""",
                 {"id": receipt_id, "reason": reason})
         return False
+
+    async def recheck_qualifications(self, session, target, adapter_id, resolutions):
+        for (native, symbol), value in resolutions.items():
+            identities = (await session.execute("""SELECT DISTINCT canonical_id FROM broker_option_qualification
+                WHERE account_key=:key AND adapter_id=:adapter AND native_contract_id=:native AND local_symbol=:symbol LIMIT 2""",
+                {"key": account_key(target), "adapter": adapter_id, "native": native, "symbol": symbol})).mappings().all()
+            require(len(identities) == 1 and identities[0]["canonical_id"] == value.canonical_id,
+                    "QUALIFICATION_AMBIGUOUS", "Qualification changed while decoding the native frame.")
+            content = digest(dataclass_to_payload(value))
+            proof = await _row(session, "SELECT payload,payload_hash FROM broker_option_qualification WHERE evidence_id=:id",
+                {"id": digest([account_key(target), adapter_id, content])})
+            require(proof is not None and proof["payload_hash"] == content == digest(_payload(proof["payload"])),
+                    "QUALIFICATION_CONFLICT", "Used qualification changed before normalization commit.")
 
     async def replay(self, adapter, target, *, limit=100):
         require(type(limit) is int and 1 <= limit <= 100, "PAGE_INVALID", "Normalization replay must be bounded.")

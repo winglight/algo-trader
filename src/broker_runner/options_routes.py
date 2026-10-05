@@ -16,7 +16,7 @@ from ati_shared_sdk.common.broker.options_validation import nested, scope_of, va
 from ati_shared_sdk.common.options.canonical import strict_json_loads
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.broker_journal import JournalQuery
-from ati_shared_sdk.common.options.activity_backfill import ActivityBackfillRequest
+from ati_shared_sdk.common.options.activity_backfill import ActivityBackfillRequest, ActivityInterpretRequest
 from ati_shared_sdk.common.options.models import ExecutionTarget
 from pydantic import ValidationError
 from .options_context import RunnerOptionContext
@@ -193,6 +193,26 @@ async def activity_backfill(request: Request):
         raise OptionDomainError("OPTION_JOURNAL_UNAVAILABLE", "Durable activity acquisition is unavailable.", status=503)
     try:
         return (await collector.collect(parsed, runtime)).model_dump(mode="json")
+    except BrokerCapabilityError as exc:
+        raise OptionDomainError(exc.code, str(exc), status=409) from exc
+    except BrokerConnectionError as exc:
+        raise OptionDomainError("BROKER_CONNECTION_UNAVAILABLE", "Broker activity source is unavailable.", status=503) from exc
+    except BrokerContractError as exc:
+        raise OptionDomainError("BROKER_OPTIONS_CONTRACT_INVALID", str(exc), status=502) from exc
+
+
+@router.post("/activities/interpret")
+async def activity_interpret(request: Request):
+    runtime = _authorize(request, frozenset({"orders", "account"}))
+    try:
+        parsed = ActivityInterpretRequest.model_validate(strict_json_loads(await request.body()))
+    except ValidationError as exc:
+        raise OptionDomainError("OPTIONS_CONTRACT_INVALID", "A complete bounded activity replay is required.") from exc
+    interpreter = getattr(request.app.state, "option_activity_interpreter", None)
+    if interpreter is None:
+        raise OptionDomainError("OPTION_JOURNAL_UNAVAILABLE", "Durable activity interpretation is unavailable.", status=503)
+    try:
+        return (await interpreter.replay(parsed, runtime)).model_dump(mode="json")
     except BrokerCapabilityError as exc:
         raise OptionDomainError(exc.code, str(exc), status=409) from exc
     except BrokerConnectionError as exc:

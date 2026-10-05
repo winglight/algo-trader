@@ -40,7 +40,7 @@ async def database():
     async with context_database() as (repository, native_hash, sessions):
         source = (ROOT / "data/algo_trader.sql").read_text()
         sql = "\n".join(source.split(f"-- ATI_OPTIONS_V9_{name}_BEGIN", 1)[1].split(f"-- ATI_OPTIONS_V9_{name}_END", 1)[0]
-                        for name in ("RUNNER_JOURNAL", "RUNNER_NORMALIZATION", "RUNNER_ACTIVITIES"))
+                        for name in ("RUNNER_JOURNAL", "RUNNER_NORMALIZATION", "RUNNER_ACTIVITIES", "ACTIVITY_INTERPRETATION"))
         sql = "\n".join(line for line in sql.splitlines() if not line.lstrip().startswith("--"))
         async with sessions() as session:
             for statement in sql.split(";"):
@@ -51,7 +51,7 @@ async def database():
             yield RunnerOptionJournal(sessions), target, sessions, context, request
         finally:
             async with sessions() as session:
-                for table in ("broker_option_activity_item", "broker_option_activity_page", "broker_option_activity_scan", "broker_option_normalization_attempt", "broker_option_normalization_cursor", "broker_option_qualification",
+                for table in ("broker_option_activity_work", "broker_option_activity_replay_cursor", "broker_option_native_order_evidence", "broker_option_activity_item", "broker_option_activity_page", "broker_option_activity_scan", "broker_option_normalization_attempt", "broker_option_normalization_cursor", "broker_option_qualification",
                               "broker_option_event_outbox", "broker_option_watermark", "broker_option_raw_event", "broker_option_journal_account"):
                     await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": account_key(target)})
 
@@ -338,7 +338,7 @@ def test_byte_limited_pages_are_contiguous_and_do_not_load_an_unbounded_blob_bat
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("suffix", ["RUNNER_JOURNAL", "RUNNER_NORMALIZATION", "RUNNER_ACTIVITIES", "ORDERS_CONSUMER"])
+@pytest.mark.parametrize("suffix", ["RUNNER_JOURNAL", "RUNNER_NORMALIZATION", "RUNNER_ACTIVITIES", "ACTIVITY_INTERPRETATION", "EXECUTION_ALIASES", "ORDERS_CONSUMER"])
 def test_installers_match_for_both_service_owned_journals(suffix):
     def block(path): return path.read_text().split(f"-- ATI_OPTIONS_V9_{suffix}_BEGIN", 1)[1].split(f"-- ATI_OPTIONS_V9_{suffix}_END", 1)[0]
     assert block(ROOT / "data/algo_trader.sql") == block(ROOT.parent / "algo-trader-ib/algo_trader.sql")

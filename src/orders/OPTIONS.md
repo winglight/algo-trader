@@ -72,6 +72,16 @@ Replay uses a separate durable scan position and wraps through pending receipts,
 
 The HTTP collection path is wired. A running-round poller, native Runner callback/backfill producers, source completeness/review policy and full ownership evidence remain required; this endpoint does not activate any broker writer.
 
+## Alpaca original execution aliases
+
+Apply `ATI_OPTIONS_V9_EXECUTION_ALIASES` after the raw inbox block. Original Alpaca WS/FILL facts may carry strict `native_evidence` with source, actual leg order UUID, native asset UUID and symbol. This optional field is omitted when absent, preserving previously retained fact hashes. It is not accepted through a caller-supplied HTTP ingress.
+
+`resolve_execution_alias` runs inside the same account lock and transaction as the financial fill, ownership, outbox and inbox APPLIED marker. A FILL suffix is only a match candidate. Before linking sources, Orders checks stable account, exact native order namespace/leg, canonical contract, frozen qualified binding, side, whole contracts, exact premium, multiplier and group ownership. An equal UUID with different economics or attribution is quarantined. Different complete FILL IDs within the same source cannot collapse merely because their suffixes agree. The same UUID across different canonical contracts remains distinct.
+
+Whichever valid source is first retains its full ID and first financial timestamp as the canonical existing fill identity; the other source records its own full ID and timestamp as provenance. Different cross-source timestamp precision does not rewrite the published revision, while a changed timestamp within one source is rejected. Before this feature, WS UUID fills may already exist: reuse requires their exact retained financial revision and native-order raw/normalized proof. No existing financial rows are mass-renamed. Reconnect/profile/generation changes do not affect financial aliases.
+
+Alias identity/source hashes protect retained mappings, and all new mappings roll back with a failed fill/outbox or later failed batch component. Raw originals remain reviewable. This implementation only handles original executions. Native fee association and correction/bust codecs must resolve through this authority when implemented; an unproven lifecycle/FEE ID is never treated as an execution alias.
+
 ## Exit writer leases
 
 Apply `ATI_OPTIONS_V9_WRITER_LEASES` after the exact-fill expansion. `OptionWriterLeaseRepository` owns a durable lease per protection session, plus immutable command receipts and a transactional control outbox. It shares the stable account lock with financial changes, but does not advance the financial event sequence. Lease mutations never change positions, fills or budget reservations.

@@ -35,3 +35,12 @@ at most 100 `OptionActivitySpan` entries and the full last ID as continuation.
 Spans are UTF-8 byte offsets into the retained response, not reserialized JSON.
 Only an empty page ends pagination, and pagination alone is not reconciliation.
 The host owns durable cursors, overlap scheduling and source-completeness policy.
+
+`read_option_order_evidence(OptionNativeOrderQuery)` returns original scoped order
+bytes for independently checking a retained activity. A decoder may request that
+proof through its optional `OptionOrderResolver`; it must not fabricate a native
+order from a symbol. Explicit non-option classification uses
+`OptionNonOptionActivity`. `OptionNativeExecution.origin`, when available, carries
+the actual native order/asset/symbol/source for the Orders financial authority to
+verify cross-source references. The adapter preserves the complete native
+execution ID and never chooses a replacement financial identity itself.

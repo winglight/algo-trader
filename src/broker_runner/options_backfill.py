@@ -157,6 +157,9 @@ class RunnerOptionActivityBackfill:
                     {"page": record["page_id"], "key": account_key(target), "ordinal": ordinal, "id": item.activity_id,
                      "type": item.activity_type, "start": item.start, "end": item.end,
                      "hash": sha256(page.raw_payload[item.start:item.end]).hexdigest()})
+                if item.activity_type == "FILL":
+                    await session.execute("INSERT INTO broker_option_activity_work (page_id,ordinal,account_key) VALUES (:page,:ordinal,:key)",
+                        {"page": record["page_id"], "ordinal": ordinal, "key": account_key(target)})
             await session.execute("""UPDATE broker_option_activity_page SET state='INDEXED',accepted_number=page_number,
                 cursor_out=:cursor,index_payload=:payload,index_hash=:hash,reason='ACTIVITY_NORMALIZATION_PENDING' WHERE page_id=:id""",
                 {"id": record["page_id"], "cursor": index.next_cursor, "payload": canonical_bytes(wire).decode(), "hash": digest(wire)})
