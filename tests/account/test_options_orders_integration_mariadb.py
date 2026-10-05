@@ -1,0 +1,90 @@
+"""Account HTTP -> Orders HTTP -> real financial authority; broker input is synthetic."""
+
+import asyncio
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from ati_shared_sdk.common.options.http_errors import option_error_response
+from ati_shared_sdk.common.options.errors import OptionDomainError
+from ati_shared_sdk.common.options.order_events import native_order_reference
+from ati_shared_sdk.common.options.orders_client import OptionOrdersClient
+from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
+from src.account.options_repository import OptionAccountRepository
+from src.account.options_service import OptionAccountEvidenceService
+from src.account.routes.options import router
+from src.orders.options_inbox import OptionEventInbox
+from tests.account.test_options_repository_mariadb import database as account_database, evidence, copy, activity
+from tests.orders.test_options_groups_mariadb import database as orders_database, inputs, prepare, record
+from tests.orders.test_options_ownership_mariadb import app as orders_app, make_service, native_link
+
+
+pytestmark = pytest.mark.integration
+
+
+def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_block_external_changes():
+    async def scenario():
+        async with account_database() as (account, target, now, account_sessions):
+            account.clock = lambda: datetime.now(timezone.utc)
+            now[0] = account.clock()
+            async with orders_database(target) as (groups, fills, sessions, _):
+                spec, command = inputs(target)
+                await prepare(groups, sessions, spec, command)
+                for index in (0, 1): await record(groups, fills, target, command, leg_index=index)
+                await native_link(OptionEventInbox(sessions), target, command)
+                observed, _, caps = evidence(target, now[0])
+                positions = []
+                for leg in spec.legs:
+                    quantity = 2 if leg.ratio > 0 else -2
+                    positions.append(copy(observed.positions[0], contract=leg.contract.model_dump(mode="json"),
+                        broker_position_ref=leg.leg_id, broker_binding_id=leg.leg_id,
+                        signed_contracts=quantity, cost_basis_cash=str(quantity * 240)))
+                owned_ref = native_order_reference(target, "fixture-session", "17")
+                observed = copy(observed, positions=positions, open_order_refs=[owned_ref])
+                broker = SimpleNamespace(guard_target=AsyncMock(), option_account_observation=AsyncMock(return_value=observed),
+                    option_account_capabilities=AsyncMock(return_value=caps))
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=orders_app(make_service(sessions, target))), base_url="http://orders") as orders_http:
+                    remote = OptionOrdersClient("http://orders", service_token="a" * 32, client=orders_http)
+                    application = FastAPI()
+                    application.add_exception_handler(OptionDomainError, option_error_response)
+                    application.state.options_service_auth = OptionServiceAuth({"risk": "r" * 32})
+                    application.state.option_account_service = OptionAccountEvidenceService(account, broker=broker, orders=remote)
+                    application.include_router(router)
+                    path = f"/internal/options/v1/accounts/{target.account_id}"
+                    body = dict(context=target.model_dump(mode="json"), max_age_ms=5000, refresh=True, include_positions=True, include_open_orders=True)
+                    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://account",
+                            headers={"Authorization": "Bearer " + "r" * 32}) as http:
+                        response = await http.post(path + "/snapshots", json=body)
+                        assert response.status_code == 200, response.text
+                        first = response.json()
+                        assert first["complete"] and len(first["ownership"]["lots"]) == 2
+                        assert first["ownership"]["owned_order_refs"] == [owned_ref]
+                        restored = OptionAccountRepository(account_sessions)
+                        assert await restored.by_checkpoint(target, first["checkpoint"]) == first
+                        refreshed = await http.post(path + "/snapshots", json=body)
+                        assert refreshed.status_code == 200, refreshed.text
+                        assert refreshed.json()["complete"] and refreshed.json()["account_sequence"] == 2
+                        assert refreshed.json()["observation"] == first["observation"]
+                        assert refreshed.json()["checkpoint"] != first["checkpoint"]
+                        # External position changes are differences, never new allocated lots.
+                        external = copy(positions[0], signed_contracts=3, cost_basis_cash="720")
+                        broker.option_account_observation.return_value = copy(observed, snapshot_id="external", positions=[external, positions[1]],
+                            open_order_refs=[owned_ref, "external-order"])
+                        response = await http.post(path + "/snapshots", json=body)
+                        assert response.status_code == 200, response.text
+                        second = response.json()
+                        assert not second["complete"] and {"UNOWNED_ORDERS", "UNALLOCATED_POSITION"} <= set(second["blocking_reasons"])
+                        assert second["ownership"]["lots"] == first["ownership"]["lots"]
+                        # Lifecycle is review-only until Orders explicitly allocates its revision.
+                        event = activity(observed)
+                        broker.option_account_observation.return_value = copy(observed, snapshot_id="assignment", lifecycle_events=[event])
+                        response = await http.post(path + "/snapshots", json=body)
+                        assert response.status_code == 200, response.text
+                        assert "UNALLOCATED_LIFECYCLE" in response.json()["blocking_reasons"]
+                        assert response.json()["ownership"]["allocated_lifecycle_refs"] == []
+                        assert await restored.by_checkpoint(target, first["checkpoint"]) == first
+    asyncio.run(scenario())

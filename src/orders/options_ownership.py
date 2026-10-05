@@ -29,18 +29,14 @@ async def group_event(session, state, kind, value):
          "payload": canonical_bytes(value).decode()})
 
 
-async def project_ownership(session, target):
-    """Caller holds the account lock; projection and financial effect commit together.
-
-    This may flag inconsistent quantities, but never rejects a genuine financial
-    correction merely because it exceeds a previous target or reservation.
-    """
+async def ownership_projection(session, target):
+    """Read the financial authority under the caller's stable account lock."""
     key = account_key(target)
     account = await row(session, "SELECT * FROM option_order_account WHERE account_key=:key", {"key": key})
     states = await rows(session, "SELECT * FROM option_order_group WHERE account_key=:key", {"key": key})
     commands = {state["group_id"]: OptionOrderGroupCommand.model_validate(payload(state["request"])) for state in states}
     groups = {identity: command.order_group for identity, command in commands.items()}
-    facts = await rows(session, """SELECT e.payload,e.fill_id,e.order_fill_id,f.order_id,f.adapter_execution_id,
+    facts = await rows(session, """SELECT e.payload,e.payload_hash,e.fill_id,e.order_fill_id,f.order_id,f.adapter_execution_id,
         f.quantity_decimal,f.price_decimal,f.price_multiplier_decimal,l.group_id AS linked_group,l.leg_id AS linked_leg
         FROM option_execution_identity e JOIN order_fills f ON f.id=e.order_fill_id
         LEFT JOIN option_order_leg l ON l.order_id=f.order_id
@@ -48,7 +44,9 @@ async def project_ownership(session, target):
         (SELECT 1 FROM option_execution_identity newer WHERE newer.order_fill_id=e.order_fill_id AND newer.revision>e.revision)""", {"key": key})
     fills, by_fill = [], {}
     for fact in facts:
-        fill = Fill.model_validate(payload(fact["payload"]))
+        wire = payload(fact["payload"])
+        require(digest(wire) == fact["payload_hash"], "FILL_AUTHORITY_CONFLICT", "Execution revision contents changed.")
+        fill = Fill.model_validate(wire)
         require(fact["quantity_decimal"] == Decimal(0 if fill.is_bust else fill.contracts) and
                 fact["price_decimal"] == Decimal(fill.price) and fact["price_multiplier_decimal"] == Decimal(fill.multiplier),
                 "FILL_AUTHORITY_CONFLICT", "Current financial row differs from its exact revision.")
@@ -71,6 +69,29 @@ async def project_ownership(session, target):
         if allocation["released"]:
             released.add(allocation["group_id"])
     projection = project_owned_lots(target, groups, fills, allocations=allocations, released_groups=frozenset(released))
+    return account, states, groups, projection, by_fill, allocation_rows
+
+
+def lot_values(lot):
+    return dict(open_contracts=lot.open_contracts, signed_open_contracts=lot.direction * lot.open_contracts,
+        closed_contracts=lot.closed_contracts, reserved_close_contracts=lot.reserved_contracts,
+        signed_remaining_contracts=lot.signed_remaining)
+
+
+def check_lot_identity(previous, key, lot, fact):
+    require((previous["account_key"], previous["group_id"], previous["leg_id"], previous["order_fill_id"], previous["fill_id"],
+        previous["basket_id"], previous["round_id"], previous["contract_id"], previous["direction"], previous["source_ref"]) ==
+        (key, lot.order_group_id, lot.leg_id, fact["order_fill_id"], lot.fill_id, lot.basket_id, lot.round_id,
+         lot.contract_id, lot.direction, fact["adapter_execution_id"]), "OWNERSHIP_AUTHORITY_CONFLICT", "Owned-lot attribution differs from its execution authority.")
+
+
+async def project_ownership(session, target):
+    """Caller holds the account lock; projection and financial effect commit together.
+
+    Preserve genuine corrections even when they exceed the previous reservation.
+    """
+    key = account_key(target)
+    account, states, groups, projection, by_fill, allocation_rows = await ownership_projection(session, target)
     dirty = set()
     for state in states:
         legs = await rows(session, "SELECT * FROM option_order_leg WHERE group_id=:id", {"id": state["group_id"]})
@@ -90,9 +111,7 @@ async def project_ownership(session, target):
     for lot in projection.lots.values():
         fact = by_fill[lot.fill_id]
         previous = await row(session, "SELECT * FROM option_owned_lot WHERE lot_id=:id", {"id": lot.lot_id})
-        values = dict(open_contracts=lot.open_contracts, signed_open_contracts=lot.direction * lot.open_contracts,
-            closed_contracts=lot.closed_contracts, reserved_close_contracts=lot.reserved_contracts,
-            signed_remaining_contracts=lot.signed_remaining)
+        values = lot_values(lot)
         if previous is None:
             await session.execute("""INSERT INTO option_owned_lot
                 (lot_id,account_key,group_id,leg_id,order_fill_id,fill_id,basket_id,round_id,contract_id,direction,
@@ -104,10 +123,7 @@ async def project_ownership(session, target):
                  "direction": lot.direction, "source": fact["adapter_execution_id"], **{k: Decimal(v) for k, v in values.items()}})
             dirty.add(lot.order_group_id)
         else:
-            require((previous["account_key"], previous["group_id"], previous["leg_id"], previous["order_fill_id"], previous["fill_id"],
-                previous["basket_id"], previous["round_id"], previous["contract_id"], previous["direction"], previous["source_ref"]) ==
-                (key, lot.order_group_id, lot.leg_id, fact["order_fill_id"], lot.fill_id, lot.basket_id, lot.round_id,
-                 lot.contract_id, lot.direction, fact["adapter_execution_id"]), "OWNERSHIP_AUTHORITY_CONFLICT", "Owned-lot attribution differs from its execution authority.")
+            check_lot_identity(previous, key, lot, fact)
         if previous is not None and any(previous[name] != value for name, value in values.items()):
             await session.execute("""UPDATE option_owned_lot SET open_contracts=:open_contracts,signed_open_contracts=:signed_open_contracts,
                 closed_contracts=:closed_contracts,reserved_close_contracts=:reserved_close_contracts,

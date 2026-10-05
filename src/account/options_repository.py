@@ -59,6 +59,7 @@ class OptionAccountRepository:
             require(utc_datetime(value) <= now, "TIME_INVALID", "Account evidence is in the future.")
         request_hash = digest({"observation": observation.model_dump(mode="json"),
             "ownership": ownership.model_dump(mode="json"), "capabilities": capabilities.model_dump(mode="json")})
+        collection_id = "account_" + request_hash
         key = account_key(target)
         async with self.sessions() as session:
             await session.execute("""INSERT INTO option_account_cursor (account_key,broker,environment,account_id)
@@ -68,8 +69,30 @@ class OptionAccountRepository:
             require(current["generation"] <= target.expected_generation, "EXECUTION_TARGET_CHANGED", "Account generation cannot move backwards.")
             if current["generation"] == target.expected_generation and current["profile_id"] is not None:
                 self._scope(current, target)
+            # Pre-upgrade snapshots used the broker ID as the collection ID.
+            # Exact replay remains readable; new ownership needs a fresh native
+            # observation because old payloads may include merged lifecycle history.
+            legacy = await self._row(session, """SELECT * FROM option_account_snapshot WHERE account_key=:key AND snapshot_id=:id
+                AND snapshot_id<>CONCAT('account_',request_hash)""", {"key": key, "id": observation.snapshot_id})
+            if legacy:
+                require(legacy["request_hash"] == request_hash, "IDEMPOTENCY_CONFLICT", "Legacy collection requires a fresh broker snapshot for new ownership.")
+                self._scope(legacy, target)
+                return self._payload(legacy["payload"])
+            observation_wire = observation.model_dump(mode="json")
+            observation_key = digest([target.model_dump(mode="json"), observation.snapshot_id])
+            original = await self._row(session, """SELECT payload,payload_hash FROM option_account_broker_observation
+                WHERE account_key=:key AND observation_key=:id""", {"key": key, "id": observation_key})
+            if original:
+                require(original["payload_hash"] == digest(self._payload(original["payload"])) == digest(observation_wire),
+                        "IDEMPOTENCY_CONFLICT", "The same scoped broker snapshot cannot change its original contents.")
+            else:
+                await session.execute("""INSERT INTO option_account_broker_observation
+                    (account_key,observation_key,broker_snapshot_id,payload_hash,payload,created_at)
+                    VALUES (:key,:id,:native,:hash,:payload,UTC_TIMESTAMP(6))""",
+                    {"key": key, "id": observation_key, "native": observation.snapshot_id,
+                     "hash": digest(observation_wire), "payload": canonical_bytes(observation_wire).decode()})
             existing = await self._row(session, "SELECT * FROM option_account_snapshot WHERE account_key=:key AND snapshot_id=:id",
-                {"key": key, "id": observation.snapshot_id})
+                {"key": key, "id": collection_id})
             if existing:
                 require(existing["request_hash"] == request_hash, "IDEMPOTENCY_CONFLICT", "Account snapshot ID has different evidence.")
                 self._scope(existing, target)
@@ -137,7 +160,7 @@ class OptionAccountRepository:
                  equity_cash,cash_available,option_buying_power,payload,created_at)
                 VALUES (:key,:id,:sequence,:hash,:profile,:generation,:as_of,:checkpoint,
                  :equity,:cash,:bp,:payload,UTC_TIMESTAMP(6))""",
-                {"key": key, "id": observation.snapshot_id, "sequence": sequence, "hash": request_hash,
+                {"key": key, "id": collection_id, "sequence": sequence, "hash": request_hash,
                  "profile": target.profile_id, "generation": target.expected_generation, "as_of": as_of,
                  "checkpoint": payload["checkpoint"], "equity": observation.equity_cash, "cash": observation.cash_available,
                  "bp": observation.option_buying_power, "payload": canonical_bytes(payload).decode()})
