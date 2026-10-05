@@ -89,7 +89,7 @@ class OptionCapabilities(OptionDTO):
         return shape
 
 
-OPTIONS_METHODS = ("bind_option_account", "option_capabilities", "list_option_contracts", "qualify_option_contracts", "option_snapshot",
+OPTIONS_METHODS = ("bind_option_account", "option_account_permissions", "option_account_state", "option_capabilities", "list_option_contracts", "qualify_option_contracts", "option_snapshot",
                    "stream_option_quotes", "option_history", "preview_option_order", "submit_option_order",
                    "replace_option_order", "reconcile_options", "option_lifecycle_events", "instruct_option_exercise")
 

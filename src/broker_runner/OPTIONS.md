@@ -23,6 +23,8 @@
 | `/context` | `establish_option_context` | Account, Orders, Market |
 | `/guard` | `guard_option_context` | Account, Orders, Market |
 | `/capabilities` | `option_capabilities` | Account, Orders, Market |
+| `/account/permissions` | `option_account_permissions` | Account |
+| `/account/state` | `option_account_state` | Account |
 | `/contracts/query` | `list_option_contracts` | Market |
 | `/contracts/qualify` | `qualify_option_contracts` | Market |
 | `/snapshots` | `option_snapshot` | Market |
@@ -32,4 +34,6 @@
 
 Responses are revalidated at both ends. Contract economic hashes and query filters must match; qualification accounts for every requested contract; snapshots account for each contract exactly once as quoted or missing and preserve the requested feed. History preserves data kind, contract set, time bounds and feed. Missing lifecycle evidence remains incomplete. These checks do not replace Market's executable-price freshness, calendar or entitlement gates.
 
-This slice implements identity, generation and read transport, including application startup/shutdown wiring. Order preview/submission/replacement, stream leases, durable execution/event correlation, Account financial collection and vendor extensions remain separate work packages. Synthetic adapter tests are fixture evidence only; no broker or account is certified by these tests.
+The account evidence routes preserve full contracts, raw carrying-cost units, native buying-power fields and lifecycle correction lineage. Account performs exact normalization and reconciles against Orders ownership. The adapter must retain raw references/hashes and report independent completeness of positions, orders, executions and lifecycle activity.
+
+This slice implements identity, generation and read transport, including application startup/shutdown wiring and Account financial collector integration. Order preview/submission/replacement, stream leases, durable execution/event correlation, Orders ownership HTTP and vendor extensions remain separate work packages. Synthetic adapter tests are fixture evidence only; no broker or account is certified by these tests.

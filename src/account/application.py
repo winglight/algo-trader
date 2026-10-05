@@ -53,6 +53,7 @@ from .resources import AccountServiceResources
 from .routes import include_routes
 from .service import AccountDataService
 from .options_repository import OptionAccountRepository
+from .options_projection import RunnerAccountEvidence
 from .options_service import OptionAccountEvidenceService
 from ati_shared_sdk.common.options.http_errors import option_error_response
 from ati_shared_sdk.common.options.errors import OptionDomainError
@@ -89,6 +90,7 @@ def _should_auto_configure_broker_runner(env: Mapping[str, str]) -> bool:
 def _build_broker_runner_client_factory(
     env: Mapping[str, str],
     redis_manager: RedisClientManager | None,
+    *, options_service_token: str | None = None,
 ) -> Callable[[], BrokerRunnerClient]:
     base_url = (
         env.get("ACCOUNT_BROKER_RUNNER_URL")
@@ -108,7 +110,7 @@ def _build_broker_runner_client_factory(
     )
 
     def factory() -> BrokerRunnerClient:
-        return BrokerRunnerClient(resolver, redis_manager=redis_manager)
+        return BrokerRunnerClient(resolver, redis_manager=redis_manager, options_service_token=options_service_token)
 
     return factory
 
@@ -285,6 +287,13 @@ def create_app(
         settings = load_account_settings(env_map)
     provided_resources = resources
     resources = resources or AccountServiceResources()
+    option_auth = (OptionServiceAuth(resources.options_service_tokens) if resources.options_service_tokens is not None
+                   else OptionServiceAuth.from_json(env_map.get("ATI_OPTIONS_SERVICE_TOKENS")))
+    option_runner_client = None
+    if resources.option_broker_evidence is None and option_auth.outbound_token("account"):
+        option_runner_client = _build_broker_runner_client_factory(env_map, None,
+            options_service_token=option_auth.outbound_token("account"))()
+        resources.option_broker_evidence = RunnerAccountEvidence(option_runner_client)
 
     if provided_resources is None:
         _auto_configure_redis_manager(resources, env_map)
@@ -571,6 +580,8 @@ def create_app(
                 except ServiceRegistrationError:
                     LOGGER.exception("Failed to unregister account service from Redis")
             await account_service.shutdown()
+            if option_runner_client is not None:
+                await option_runner_client.close()
             await stop_discovered_service_clients(client_bootstrap_task, client_bootstrap)
             if resources.redis_manager is not None:
                 await resources.redis_manager.close()
@@ -595,10 +606,7 @@ def create_app(
     )
 
     app.state.settings = settings
-    app.state.options_service_auth = (
-        OptionServiceAuth(resources.options_service_tokens) if resources.options_service_tokens is not None
-        else OptionServiceAuth.from_json(env_map.get("ATI_OPTIONS_SERVICE_TOKENS"))
-    )
+    app.state.options_service_auth = option_auth
     app.state.option_account_service = (
         OptionAccountEvidenceService(resources.option_account_repository,
             broker=resources.option_broker_evidence, orders=resources.option_orders_ownership)

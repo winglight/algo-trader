@@ -577,7 +577,7 @@ class OptionExecutionEvent(OptionDTO):
 @dataclass(frozen=True, slots=True)
 class OptionLifecycleEvent(OptionDTO):
     event_id: str
-    kind: Literal["EXERCISE", "ASSIGNMENT", "EXPIRATION", "CORPORATE_ACTION"]
+    kind: Literal["EXERCISE", "ASSIGNMENT", "EXPIRATION", "DELIVERY", "CASH_ADJUSTMENT", "CORPORATE_ACTION"]
     canonical_id: str
     signed_option_contracts_delta: int
     underlying: str
@@ -588,11 +588,15 @@ class OptionLifecycleEvent(OptionDTO):
     observed_at: str
     source: str
     revision: int
+    correction_of_revision: int | None
+    raw_ref: str
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)
         check(all(value.strip() for value in (self.event_id, self.underlying, self.source)), "Lifecycle identity and source are required")
         positive(self.revision, "revision")
+        check(self.correction_of_revision is None or 0 < self.correction_of_revision < self.revision, "Correction must identify a prior revision")
+        check(bool(self.raw_ref.strip()) and len(self.raw_ref) <= 128, "Lifecycle raw evidence reference is required")
         decimal_wire(self.cash_delta)
         timestamp(self.effective_at)
         timestamp(self.observed_at)

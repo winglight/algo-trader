@@ -8,7 +8,11 @@
 
 `AccountServiceResources` 提供 `option_broker_evidence` 与 `option_orders_ownership` 两个独立端口，均通过服务 HTTP 客户端实施，不导入另一个服务的 repository。前者检查当前执行目标、读取明确的权限和 broker 净持仓；后者读取 Orders 已归属 lots/checkpoint。收集前后都校验当前目标。`POST snapshots` 仅接受 context、refresh 和完整性/时效要求，不能上传余额、持仓或归属事实。
 
-数据库启动时装配 `OptionAccountRepository`。当前 adapter/runner 和 Orders 的生产采集端口仍在开发；端口缺失时返回明确的 503，不退回旧浮点账户 API，也不合成空仓。尚未实现异步 `POST reconciliations` 任务入口，其任务 journal 随后续 Orders/runner 接线交付。
+数据库启动时装配 `OptionAccountRepository`。当 `ATI_OPTIONS_SERVICE_TOKENS` 含显式 `account` 凭据时，应用装配 `RunnerAccountEvidence`，使用已有 Runner URL 配置、独立 HTTP 客户端和该凭据；只在新期权 API 被调用时读取，不增加旧股票后台请求。关闭应用时释放客户端。已注入的 evidence port 保留优先级。
+
+Runner `/account/permissions` 和 `/account/state` 使用精确 typed account DTO，保留原生购买力字段、完整合约、绑定、原始成本值/单位、raw ref/hash、逐持仓时间和活动 correction lineage。Account 归一化成本并比较 Orders 已归属证据；无法精确表示的均价不舍入，调整/非支持合约转为 unresolved 并保留数量与原始引用。开放订单必须出现在认证 Orders ownership 的 `owned_order_refs` 中，否则返回 `unowned_order_refs` 并阻断；broker 本身不能声明策略归属。
+
+目前生产 collector 与 Runner 运输层已接线，两家 adapter 的真实账户映射和 Orders ownership HTTP 来源仍待完成；缺失能力或来源会明确拒绝，不退回旧浮点账户 API，也不合成空仓。尚未实现异步 `POST reconciliations` 任务入口，其任务 journal 随后续 Orders/runner 接线交付。
 
 证据表及 SQL 升级入口在 `data/algo_trader.sql`；公共安装仓库同步相同 schema。快照、活动修订、checkpoint 和 outbox 在同一事务中提交。活动金融身份排除 profile/generation，乱序更正会阻断完整性直至前序到齐，外部 lot 和交割不会自动分配给组合。
 

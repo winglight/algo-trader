@@ -314,7 +314,8 @@ def test_http_auth_and_closed_input_precede_any_account_discovery():
                     assert response.status_code == 422
                 assert adapter.summary_calls == 0
                 current = await client.establish_option_context(request)
-                for suffix, principal in [("reconciliation", "market"), ("lifecycle/query", "orders"), ("contracts/query", "account")]:
+                for suffix, principal in [("reconciliation", "market"), ("lifecycle/query", "orders"), ("contracts/query", "account"),
+                                          ("account/state", "orders"), ("account/permissions", "market")]:
                     response = await http.post("/broker/options/v1/" + suffix, json={}, headers={"Authorization": "Bearer " + tokens[principal]})
                     assert response.status_code == 403
     asyncio.run(scenario())
@@ -400,4 +401,85 @@ def test_application_lifespan_wires_registry_connection_listener_and_switch_gate
                 profile_id=current.scope.profile_id, expected_generation=current.scope.expected_generation)
             with pytest.raises(OptionDomainError, match="EXECUTION_TARGET_UNAVAILABLE"):
                 await repo.guard(target, current.connection_id)
+    asyncio.run(scenario())
+
+
+def test_account_projection_through_runner_http_persists_exact_reconciliation_and_detects_unowned_orders():
+    from unittest.mock import AsyncMock
+    from ati_shared_sdk.common.broker.options import (
+        BrokerOptionBinding, NativeBuyingPower, OptionAccountPermissions, OptionAccountPosition,
+        OptionAccountState, OptionContract, OptionContractKey,
+    )
+    from ati_shared_sdk.common.options.account_evidence import OrdersOwnershipEvidence, OwnedLotEvidence
+    from ati_shared_sdk.common.options.canonical import utc_string
+    from ati_shared_sdk.common.options.models import ExecutionTarget
+    from src.account.options_projection import RunnerAccountEvidence
+    from src.account.options_repository import OptionAccountRepository
+    from src.account.options_service import OptionAccountEvidenceService
+    from src.account.routes.options import router as account_router
+
+    async def scenario():
+        async with database() as (repo, native_hash, sessions):
+            context, selection, adapter, profile, account, selected = runtime(repo, native_hash)
+            async with http_client(context) as (client, http, tokens):
+                connection = await client.establish_option_context(selection)
+                scope = connection.scope
+                target = ExecutionTarget(account_id=scope.account, broker=connection.broker, environment="PAPER",
+                    profile_id=scope.profile_id, expected_generation=scope.expected_generation)
+                key = OptionContractKey("SPY", "2026-10-09", "C", "600", "USD", 100, "AMERICAN", "PHYSICAL", "STANDARD_100_SHARES")
+                contract = OptionContract("opt_" + digest(dataclass_to_payload(key)), key, None, None, None, "ACTIVE")
+                now = datetime.now(timezone.utc)
+                stamp = utc_string(now)
+                binding = BrokerOptionBinding("alpaca_paper", "fixture", "paper", scope.account, contract.canonical_id,
+                    "vendor-fixture", "symbol-fixture", None, stamp, "metadata-fixture")
+                position = OptionAccountPosition(contract, binding, "position", 2, "80.123456789012", "CASH_PER_CONTRACT",
+                    "raw-position", "a" * 64, stamp, stamp)
+                observed = OptionAccountState(scope, "snapshot-http", stamp, stamp, "USD", "10000.123456789012", "9000", "8000",
+                    (NativeBuyingPower("options_buying_power", "8000"),), "OPTIONS_BUYING_POWER", "broker-checkpoint",
+                    (position,), (), ("owned-parent", "external-parent"), (), True, True, True, True, ())
+                permissions = OptionAccountPermissions(scope, "ALLOWED", "fixture", ("LONG_CALL",), "ALLOWED", "ALLOWED",
+                    "SUPPORTED", "OPTIONS_BUYING_POWER", stamp, utc_string(now + timedelta(seconds=5)), "permissions-fixture", ())
+                adapter.option_account_state = AsyncMock(return_value=observed)
+                adapter.option_account_permissions = AsyncMock(return_value=permissions)
+                owned = OrdersOwnershipEvidence(execution_target=target, checkpoint="owned-checkpoint", as_of=stamp, complete=True,
+                    lots=[OwnedLotEvidence(lot_id="owned-lot", basket_id="basket", round_id="round", contract_id=contract.canonical_id,
+                        signed_remaining_contracts=2, source_ref="fill")], allocated_lifecycle_refs=[], unresolved_order_refs=[],
+                    owned_order_refs=["owned-parent"])
+                source = SimpleNamespace(option_ownership=AsyncMock(return_value=owned))
+                sql = (ROOT / "data/algo_trader.sql").read_text().split("-- ATI_OPTIONS_V9_ACCOUNT_BEGIN", 1)[1].split("-- ATI_OPTIONS_V9_ACCOUNT_END", 1)[0]
+                sql = "\n".join(line for line in sql.splitlines() if not line.lstrip().startswith("--"))
+                async with sessions() as session:
+                    for statement in sql.split(";"):
+                        if statement.strip(): await session.execute(statement)
+                try:
+                    account_repository = OptionAccountRepository(sessions, clock=lambda: now)
+                    app = FastAPI()
+                    app.state.options_service_auth = OptionServiceAuth(tokens)
+                    app.state.option_account_service = OptionAccountEvidenceService(account_repository,
+                        broker=RunnerAccountEvidence(client), orders=source)
+                    app.add_exception_handler(OptionDomainError, option_error_response)
+                    app.include_router(account_router)
+                    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://account-fixture") as account_http:
+                        response = await account_http.post(f"/internal/options/v1/accounts/{target.account_id}/snapshots",
+                            headers={"authorization": "Bearer " + tokens["options"]},
+                            json=dict(context=target.model_dump(), max_age_ms=5000, refresh=True, include_positions=True, include_open_orders=True))
+                        assert response.status_code == 200, response.text
+                        body = response.json()
+                        assert body["observation"]["equity_cash"] == "10000.123456789012"
+                        assert body["observation"]["positions"][0]["cost_basis_cash"] == "160.246913578024"
+                        assert body["observation"]["positions"][0]["average_premium_per_unit"] is None
+                        assert body["unowned_order_refs"] == ["external-parent"] and body["blocking_reasons"] == ["UNOWNED_ORDERS"]
+                        recovered = await OptionAccountRepository(sessions, clock=lambda: now).by_checkpoint(target, body["checkpoint"])
+                        assert recovered == body
+                        context.connection_changed()
+                        rejected = await account_http.get(f"/internal/options/v1/accounts/{target.account_id}/capabilities",
+                            params={**target.model_dump(), "execution_target": account_key(target)},
+                            headers={"authorization": "Bearer " + tokens["options"]})
+                        assert rejected.status_code == 409
+                        assert adapter.option_account_state.await_count == 1
+                        assert adapter.option_account_permissions.await_count == 1
+                finally:
+                    async with sessions() as session:
+                        for table in ("option_account_outbox", "option_account_lifecycle", "option_account_snapshot", "option_account_cursor"):
+                            await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": account_key(target)})
     asyncio.run(scenario())
