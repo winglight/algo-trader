@@ -86,29 +86,40 @@ class RunnerOptionJournal:
                 VALUES (:id,:key,:source,:native,:target,:raw,:hash,UTC_TIMESTAMP(6))""",
                 {"id": receipt_id, "key": account_key(target), "source": source, "native": native_event_id,
                  "target": canonical_bytes(target.model_dump(mode="json")).decode(), "raw": raw_payload, "hash": raw_hash})
-            return await self._append(session, target, account, {"kind": "RAW", "raw": {
+            event = await self._append(session, target, account, {"kind": "RAW", "raw": {
                 "receipt_id": receipt_id, "source": source, "native_event_id": native_event_id,
                 "observed_target": target.model_dump(mode="json"), "raw_payload_base64": b64encode(raw_payload).decode("ascii"), "raw_hash": raw_hash}})
+            await session.execute("""INSERT INTO broker_option_normalization_attempt
+                (receipt_id,account_key,source_sequence,reason) VALUES (:id,:key,:sequence,'UNPROCESSED')""",
+                {"id": receipt_id, "key": account_key(target), "sequence": event.sequence})
+            return event
 
     async def normalize(self, target, receipt_id, fact):
-        fact = BROKER_FACT.validate_python(fact.model_dump(mode="json") if hasattr(fact, "model_dump") else fact)
-        wire, content = fact.model_dump(mode="json"), digest(fact.model_dump(mode="json"))
         async with self.sessions() as session:
             account = await self._lock(session, target)
-            raw = await _row(session, "SELECT * FROM broker_option_raw_event WHERE account_key=:key AND receipt_id=:id",
-                {"key": account_key(target), "id": receipt_id})
-            require(raw is not None, "RAW_RECEIPT_NOT_FOUND", "Raw receipt was not found in this account.")
-            require(sha256(raw["raw_payload"]).hexdigest() == raw["raw_hash"], "RAW_AUTHORITY_CONFLICT", "Original broker bytes changed.")
-            if raw["normalized_hash"] is not None:
-                require(raw["normalized_hash"] == content == digest(_payload(raw["normalized"])),
-                        "RAW_NORMALIZATION_CONFLICT", "A retained raw interpretation cannot change.")
-                return
-            await session.execute("""UPDATE broker_option_raw_event SET normalized=:fact,normalized_hash=:hash,
-                correlation_state='NORMALIZED' WHERE receipt_id=:id""", {"id": receipt_id, "fact": canonical_bytes(wire).decode(), "hash": content})
-            # A new delivery event is mandatory even if the RAW record was
-            # consumed hours earlier. Updating only the raw row loses this fact.
-            await self._append(session, target, account, {"kind": "NORMALIZED", "receipt_id": receipt_id,
-                "raw_hash": raw["raw_hash"], "fact": wire})
+            await self.normalize_in_transaction(session, target, account, receipt_id, fact)
+
+    async def normalize_in_transaction(self, session, target, account, receipt_id, fact):
+        """Caller holds the account lock through binding recheck and commit."""
+        require(account["account_key"] == account_key(target), "EXECUTION_TARGET_CHANGED", "Normalization changed its locked account.")
+        fact = BROKER_FACT.validate_python(fact.model_dump(mode="json") if hasattr(fact, "model_dump") else fact)
+        wire, content = fact.model_dump(mode="json"), digest(fact.model_dump(mode="json"))
+        raw = await _row(session, "SELECT * FROM broker_option_raw_event WHERE account_key=:key AND receipt_id=:id",
+            {"key": account_key(target), "id": receipt_id})
+        require(raw is not None, "RAW_RECEIPT_NOT_FOUND", "Raw receipt was not found in this account.")
+        require(sha256(raw["raw_payload"]).hexdigest() == raw["raw_hash"], "RAW_AUTHORITY_CONFLICT", "Original broker bytes changed.")
+        if raw["normalized_hash"] is not None:
+            require(raw["normalized_hash"] == content == digest(_payload(raw["normalized"])),
+                    "RAW_NORMALIZATION_CONFLICT", "A retained raw interpretation cannot change.")
+            return
+        await session.execute("""UPDATE broker_option_raw_event SET normalized=:fact,normalized_hash=:hash,
+            correlation_state='NORMALIZED' WHERE receipt_id=:id""", {"id": receipt_id, "fact": canonical_bytes(wire).decode(), "hash": content})
+        # A new delivery event is mandatory even if the RAW record was
+        # consumed hours earlier. Updating only the raw row loses this fact.
+        await self._append(session, target, account, {"kind": "NORMALIZED", "receipt_id": receipt_id,
+            "raw_hash": raw["raw_hash"], "fact": wire})
+        await session.execute("""UPDATE broker_option_normalization_attempt SET reason='NORMALIZED',observed_at=UTC_TIMESTAMP(6)
+            WHERE receipt_id=:id""", {"id": receipt_id})
 
     async def watermark(self, target, evidence: SourceWatermark):
         evidence = SourceWatermark.model_validate(evidence.model_dump(mode="json"))

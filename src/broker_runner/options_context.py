@@ -23,7 +23,7 @@ class RunnerOptionContext:
     def __init__(self, repository: OptionContextRepository, *, profile_service,
                  active_adapter: Callable, active_profile: Callable, selected_profile: Callable,
                  switch_guard: Callable, stable_identity_key_configured: bool,
-                 runner_instance_id: str | None = None, journal=None):
+                 runner_instance_id: str | None = None, journal=None, normalizer=None):
         self.repository = repository
         self.profiles = profile_service
         self.active_adapter, self.active_profile = active_adapter, active_profile
@@ -35,6 +35,7 @@ class RunnerOptionContext:
         self._bound_adapter = None
         self._lock = asyncio.Lock()
         self.journal = journal
+        self.normalizer = normalizer
         self._event_binding = None
 
     def connection_changed(self):
@@ -142,8 +143,10 @@ class RunnerOptionContext:
             # A delayed callback from a retired connection is historical
             # evidence, not current write authority. Its original target must
             # survive profile switches and asynchronous delivery.
-            await self.journal.receive(target, source=event.source, raw_payload=event.raw_payload,
-                                       native_event_id=event.native_event_id)
+            receipt = await self.journal.receive(target, source=event.source, raw_payload=event.raw_payload,
+                                                 native_event_id=event.native_event_id)
+            if self.normalizer is not None:
+                await self.normalizer.process(active, target, receipt.raw.receipt_id)
 
         active.set_option_event_handler(verified, persist)
         self._event_binding = active, verified

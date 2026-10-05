@@ -13,7 +13,7 @@ from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, utc
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.execution_identity import option_execution_key
 from ati_shared_sdk.common.options.models import ExecutionTarget, FeeRevision, Fill, OptionExecutionSpec
-from ati_shared_sdk.common.options.order_events import BROKER_FACT
+from ati_shared_sdk.common.options.order_events import BROKER_FACT, BrokerOrderLinkFact
 
 from .options_fills import OptionFillRepository
 from .options_ownership import payload, project_ownership, rows
@@ -24,6 +24,10 @@ from .options_store import lock_account, row
 def _reference(value, *, nullable=False):
     require((nullable and value is None) or (type(value) is str and 0 < len(value) <= 128 and value == value.strip()),
             "RAW_REFERENCE_INVALID", "Source references must be exact bounded strings.")
+
+
+class _PendingFact(Exception):
+    pass
 
 
 class OptionEventInbox:
@@ -222,30 +226,29 @@ class OptionEventInbox:
                 wire = payload(record["normalized"])
                 require(record["normalized_hash"] == digest(wire), "RAW_AUTHORITY_CONFLICT", "Normalized evidence changed.")
                 fact = BROKER_FACT.validate_python(wire)
-                state, native = await self._resolve(session, target, fact.correlation)
-                result, reason = None, "BROKER_CORRELATION_PENDING"
-                if state:
-                    if fact.kind == "LINK":
-                        result = await self._link(session, target, record, fact, state, native)
-                    elif fact.kind == "STATUS":
-                        if native and native["leg_id"] is not None:
-                            count = await row(session, "SELECT COUNT(*) AS n FROM option_order_leg WHERE group_id=:id", {"id": state["group_id"]})
-                            require(count["n"] == 1, "BROKER_PARENT_REQUIRED", "One leg's status cannot terminate a combination.")
-                        await session.execute("""INSERT INTO option_order_status_fact (receipt_id,group_id,status,effective_at)
-                            VALUES (:receipt,:group,:status,:time)""",
-                            {"receipt": receipt_id, "group": state["group_id"], "status": fact.status,
-                             "time": utc_datetime(fact.effective_at).replace(tzinfo=None)})
-                        await project_ownership(session, target)
-                        result = {"order_group_id": state["group_id"]}
-                    else:
-                        result, reason = await self._financial(session, target, account, record, fact, state, native)
-                if result is None:
-                    await session.execute("UPDATE option_order_raw_inbox SET reason=:reason WHERE receipt_id=:id", {"id": receipt_id, "reason": reason})
-                else:
-                    await session.execute("""UPDATE option_order_raw_inbox SET processing_state='APPLIED',reason=NULL,
-                        result_ref=:result,applied_at=UTC_TIMESTAMP(6) WHERE receipt_id=:id""",
-                        {"id": receipt_id, "result": canonical_bytes(result).decode()})
+                components = fact.facts if fact.kind == "BATCH" else [fact]
+                results = []
+                for component in components:
+                    result = await self._apply_component(session, target, account, record, component)
+                    require(not results or results[0]["order_group_id"] == result["order_group_id"],
+                            "BROKER_BATCH_CONFLICT", "One native frame cannot change ownership between groups.")
+                    results.append(result)
+                result = {"components": results} if fact.kind == "BATCH" else results[0]
+                await session.execute("""UPDATE option_order_raw_inbox SET processing_state='APPLIED',reason=NULL,
+                    result_ref=:result,applied_at=UTC_TIMESTAMP(6) WHERE receipt_id=:id""",
+                    {"id": receipt_id, "result": canonical_bytes(result).decode()})
                 return self._view(await self._receipt(session, target, receipt_id))
+        except _PendingFact as exc:
+            # Roll back every component (including links and provisional effect
+            # owners) before recording why this original frame still waits.
+            async with self.sessions() as session:
+                await lock_account(session, target)
+                record = await self._receipt(session, target, receipt_id)
+                if record["processing_state"] == "PENDING":
+                    await session.execute("UPDATE option_order_raw_inbox SET reason=:reason WHERE receipt_id=:id",
+                        {"id": receipt_id, "reason": str(exc)})
+                    record["reason"] = str(exc)
+                return self._view(record)
         except OptionDomainError as exc:
             if exc.code == "RAW_RECEIPT_NOT_FOUND":
                 raise
@@ -262,3 +265,36 @@ class OptionEventInbox:
                         {"id": receipt_id, "reason": exc.code})
                     record.update(processing_state="QUARANTINED", reason=exc.code)
                 return self._view(record)
+
+    async def _apply_component(self, session, target, account, record, fact):
+        state, native = await self._resolve(session, target, fact.correlation)
+        if state is None:
+            raise _PendingFact("BROKER_CORRELATION_PENDING")
+        if fact.kind in {"LEG_LINK", "LEG_STATUS"}:
+            leg = await rows(session, "SELECT leg_id FROM option_order_leg WHERE group_id=:id AND contract_id=:contract",
+                {"id": state["group_id"], "contract": fact.contract_id})
+            require(len(leg) == 1, "BROKER_CORRELATION_CONFLICT", "Child link requires one exact canonical journal leg.")
+            if fact.kind == "LEG_STATUS":
+                require(native is None or native["leg_id"] in (None, leg[0]["leg_id"]),
+                        "BROKER_CORRELATION_CONFLICT", "Native child status belongs to a different leg.")
+                # Durable normalized receipt/result retains the observation.
+                # Child status never terminates the parent or invents a fill.
+                return {"order_group_id": state["group_id"], "leg_id": leg[0]["leg_id"],
+                        "native_status": fact.status, "effective_at": fact.effective_at}
+            fact = BrokerOrderLinkFact(kind="LINK", correlation=fact.correlation, leg_id=leg[0]["leg_id"])
+        if fact.kind == "LINK":
+            return await self._link(session, target, record, fact, state, native)
+        if fact.kind == "STATUS":
+            if native and native["leg_id"] is not None:
+                count = await row(session, "SELECT COUNT(*) AS n FROM option_order_leg WHERE group_id=:id", {"id": state["group_id"]})
+                require(count["n"] == 1, "BROKER_PARENT_REQUIRED", "One leg's status cannot terminate a combination.")
+            await session.execute("""INSERT INTO option_order_status_fact (receipt_id,group_id,status,effective_at)
+                VALUES (:receipt,:group,:status,:time)""",
+                {"receipt": record["receipt_id"], "group": state["group_id"], "status": fact.status,
+                 "time": utc_datetime(fact.effective_at).replace(tzinfo=None)})
+            await project_ownership(session, target)
+            return {"order_group_id": state["group_id"]}
+        result, reason = await self._financial(session, target, account, record, fact, state, native)
+        if result is None:
+            raise _PendingFact(reason)
+        return result

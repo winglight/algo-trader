@@ -34,6 +34,7 @@ from src.broker_runner.fund_collector import InactiveProfileFundCollector
 from src.broker_runner.account_routes import router as broker_account_admin_router
 from src.broker_runner.options_routes import router as broker_options_router
 from src.broker_runner.options_context import RunnerOptionContext
+from src.broker_runner.options_normalization import RunnerOptionNormalizer
 from src.broker_runner.options_context_repository import OptionContextRepository
 from src.broker_runner.options_journal import RunnerOptionJournal
 from ati_shared_sdk.common.options.errors import OptionDomainError
@@ -733,6 +734,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 switch_guard=guard_option_switch,
                 stable_identity_key_configured=bool(settings.account_hmac_key_base64),
                 journal=app.state.option_journal,
+                normalizer=RunnerOptionNormalizer(app.state.option_journal),
             )
         # A broker gateway can be temporarily unavailable at process start.
         # Keep the HTTP service alive so health checks and callers can receive
