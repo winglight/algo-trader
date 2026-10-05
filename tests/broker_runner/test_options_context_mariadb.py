@@ -382,6 +382,7 @@ def test_application_lifespan_wires_registry_connection_listener_and_switch_gate
                 assert isinstance(app.state.option_context, RunnerOptionContext)
                 from src.broker_runner.options_journal import RunnerOptionJournal
                 assert isinstance(app.state.option_journal, RunnerOptionJournal)
+                assert app.state.option_context.journal is app.state.option_journal
                 assert len(listeners) == 1
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://fixture") as transport:
                     client = BrokerRunnerClient(object(), options_service_token="a" * 32)

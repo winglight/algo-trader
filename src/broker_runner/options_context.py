@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from algo_trader_broker_sdk.options import OptionConnectionContext, OptionContextRequest, OptionScope, OptionVerifiedAccount
 from algo_trader_broker_sdk.options_capabilities import require_options_extension
+from algo_trader_broker_sdk.options_events import OptionRawEvent
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
@@ -22,7 +23,7 @@ class RunnerOptionContext:
     def __init__(self, repository: OptionContextRepository, *, profile_service,
                  active_adapter: Callable, active_profile: Callable, selected_profile: Callable,
                  switch_guard: Callable, stable_identity_key_configured: bool,
-                 runner_instance_id: str | None = None):
+                 runner_instance_id: str | None = None, journal=None):
         self.repository = repository
         self.profiles = profile_service
         self.active_adapter, self.active_profile = active_adapter, active_profile
@@ -33,11 +34,17 @@ class RunnerOptionContext:
         self._bound: tuple[VerifiedOptionConnection, ExecutionTarget, str] | None = None
         self._bound_adapter = None
         self._lock = asyncio.Lock()
+        self.journal = journal
+        self._event_binding = None
 
     def connection_changed(self):
         # Called synchronously by the runner connection listener. In-flight
         # awaits cannot hide a disconnect/reconnect that reused a timestamp.
         self._nonce = str(uuid4())
+        if self._event_binding is not None:
+            adapter, verified = self._event_binding
+            self._event_binding = None
+            adapter.set_option_event_handler(verified, None)
 
     async def _current(self, profile_id):
         require(self.stable_identity_key_configured, "STABLE_ACCOUNT_KEY_UNCONFIGURED", "Options requires an explicit stable account HMAC key.")
@@ -87,7 +94,7 @@ class RunnerOptionContext:
                     (broker, profile.environment, profile.current_broker_account_id, profile.revision),
                     "EXECUTION_TARGET_CHANGED", "Explicit profile/account selection is no longer current.")
             if self._bound is not None and self._bound_adapter is active and self._matches(self._bound[0], current):
-                proof, target, _ = self._bound
+                proof, target, native = self._bound
                 await self.repository.guard(target, proof.connection_id)
             else:
                 # Match a fresh account identity reported by this adapter to
@@ -113,9 +120,33 @@ class RunnerOptionContext:
             await self.repository.guard(target, proof.connection_id)
             require(self._nonce == proof.connection_nonce and self.active_adapter() is active,
                     "EXECUTION_TARGET_CHANGED", "Connection changed while checking its durable generation.")
+            self._attach_events(active, target, native)
             return OptionConnectionContext(scope=self.scope(target), broker=target.broker,
                 profile_account_id=proof.profile_account_id, profile_revision=proof.profile_revision,
                 connection_id=proof.connection_id, observed_at=utc_string(datetime.now(timezone.utc)))
+
+    def _attach_events(self, active, target, native):
+        if self.journal is None:
+            return
+        verified = OptionVerifiedAccount(self.scope(target), target.broker, native)
+        if self._event_binding == (active, verified):
+            return
+        if self._event_binding is not None:
+            previous, old = self._event_binding
+            self._event_binding = None
+            previous.set_option_event_handler(old, None)
+
+        async def persist(event):
+            require(type(event) is OptionRawEvent and event.scope == verified.scope,
+                    "BROKER_EVIDENCE_SCOPE_MISMATCH", "Native event differs from its captured verified scope.")
+            # A delayed callback from a retired connection is historical
+            # evidence, not current write authority. Its original target must
+            # survive profile switches and asynchronous delivery.
+            await self.journal.receive(target, source=event.source, raw_payload=event.raw_payload,
+                                       native_event_id=event.native_event_id)
+
+        active.set_option_event_handler(verified, persist)
+        self._event_binding = active, verified
 
     @staticmethod
     def scope(target: ExecutionTarget) -> OptionScope:
