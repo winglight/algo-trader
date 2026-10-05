@@ -1,0 +1,263 @@
+"""Real Account transactions against an explicitly isolated MariaDB database."""
+
+import asyncio
+from contextlib import asynccontextmanager
+from datetime import timedelta
+import os
+from pathlib import Path
+from urllib.parse import urlparse
+from uuid import uuid4
+
+import pytest
+
+from ati_shared_sdk.common.options.account_evidence import (
+    BrokerAccountObservation, BrokerPositionEvidence, LifecycleEvidence, OptionAccountCapabilities,
+    OrdersOwnershipEvidence, OwnedLotEvidence, account_key,
+)
+from ati_shared_sdk.common.options.canonical import digest, utc_datetime, utc_string
+from ati_shared_sdk.common.options.contract import content_hash
+from ati_shared_sdk.common.options.errors import OptionDomainError
+from ati_shared_sdk.common.options.models import CanonicalContract, ExecutionTarget
+from ati_shared_sdk.database.engine import create_async_engine
+from ati_shared_sdk.database.settings import DatabaseSettings
+from src.account.options_repository import OptionAccountRepository
+
+pytestmark = pytest.mark.integration
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def copy(model, **values):
+    return type(model).model_validate({**model.model_dump(mode="json"), **values})
+
+
+def evidence(target, now, *, events=None):
+    contract = dict(contract_id="opt_" + "0" * 64, underlying="SPY", expiry="2026-10-16", right="C", strike="600", currency="USD",
+        multiplier=100, exercise_style="AMERICAN", settlement="PHYSICAL", deliverable_id="STANDARD_100_SHARES")
+    contract["contract_id"] = "opt_" + content_hash("CanonicalContract", contract)
+    position = BrokerPositionEvidence(contract=CanonicalContract.model_validate(contract), broker_binding_id="binding",
+        broker_position_ref="position", signed_contracts=2, cost_basis_cash="480.000000000002", cost_basis_unit="CASH_TOTAL",
+        average_premium_per_unit=None, deliverable_hash=digest("standard"), raw_cost_ref="raw-position",
+        broker_as_of=utc_string(now), received_at=utc_string(now))
+    observed = BrokerAccountObservation(execution_target=target, snapshot_id="snapshot-1", as_of=utc_string(now), received_at=utc_string(now),
+        currency="USD", equity_cash="10000.000000000001", cash_available="9000", option_buying_power="8000.123456789012",
+        raw_broker_buying_power={"options_buying_power": "8000.123456789012"}, bp_semantics="OPTIONS_BUYING_POWER",
+        source_checkpoint="broker-1", positions=[position], unresolved_positions=[], open_order_refs=[], unowned_order_refs=[], lifecycle_events=events or [],
+        positions_complete=True, orders_complete=True, executions_complete=True, lifecycle_complete=True, quality_reasons=[])
+    owned = OrdersOwnershipEvidence(execution_target=target, checkpoint="orders-1", as_of=utc_string(now), complete=True,
+        lots=[OwnedLotEvidence(lot_id="lot", basket_id="basket", round_id="round", contract_id=contract["contract_id"],
+            signed_remaining_contracts=2, source_ref="order-fill")], allocated_lifecycle_refs=[], unresolved_order_refs=[])
+    capabilities = OptionAccountCapabilities(execution_target=target, approval_status="ALLOWED", approval_level="3",
+        permitted_structures=["LONG_CALL"], trading_entitlement="ALLOWED", data_entitlement="ALLOWED", lifecycle_support="SUPPORTED",
+        bp_semantics="OPTIONS_BUYING_POWER", snapshot_at=utc_string(now), valid_until=utc_string(now + timedelta(seconds=60)),
+        source_ref="permission-1", readiness_reasons=[])
+    return observed, owned, capabilities
+
+
+@asynccontextmanager
+async def database():
+    url = os.getenv("ATI_OPTIONS_TEST_DB_URL")
+    if not url:
+        pytest.skip("ATI_OPTIONS_TEST_DB_URL required; no service database fallback")
+    assert urlparse(url).path.lstrip("/").startswith("ati_options_test")
+    engine = create_async_engine(DatabaseSettings(url))
+    sessions = engine.session_factory()
+    target = ExecutionTarget(account_id="test-" + str(uuid4()), broker="ALPACA", environment="PAPER", profile_id="profile", expected_generation=1)
+    now = [utc_datetime("2026-10-05T14:00:00Z")]
+    repository = OptionAccountRepository(sessions, clock=lambda: now[0])
+    sql = (ROOT / "data/algo_trader.sql").read_text().split("-- ATI_OPTIONS_V9_ACCOUNT_BEGIN", 1)[1].split("-- ATI_OPTIONS_V9_ACCOUNT_END", 1)[0]
+    sql = "\n".join(line for line in sql.splitlines() if not line.lstrip().startswith("--"))
+    installed = False
+    try:
+        async with sessions() as session:
+            for statement in sql.split(";"):
+                if statement.strip():
+                    await session.execute(statement)
+        installed = True
+        yield repository, target, now, sessions
+    finally:
+        try:
+            if installed:
+                async with sessions() as session:
+                    for table in ("option_account_outbox", "option_account_lifecycle", "option_account_snapshot", "option_account_cursor"):
+                        await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": account_key(target)})
+        finally:
+            await engine.dispose()
+
+
+def test_concurrent_same_snapshot_one_checkpoint_outbox_and_exact_decimal_after_restart():
+    async def scenario():
+        async with database() as (repo, target, now, sessions):
+            args = evidence(target, now[0])
+            results = await asyncio.gather(*(repo.record(*args) for _ in range(6)))
+            assert {r["account_sequence"] for r in results} == {1}
+            assert len({r["checkpoint"] for r in results}) == 1
+            assert results[0]["complete"]
+            restarted = OptionAccountRepository(sessions, clock=lambda: now[0])
+            assert await restarted.latest(target) == results[0]
+            async with sessions() as session:
+                result = await session.execute("SELECT option_buying_power,equity_cash FROM option_account_snapshot WHERE account_key=:key", {"key": account_key(target)})
+                row = result.mappings().first()
+                assert str(row["option_buying_power"]) == "8000.123456789012"
+                assert str(row["equity_cash"]) == "10000.000000000001"
+                count = await session.execute("SELECT COUNT(*) AS n FROM option_account_outbox WHERE account_key=:key", {"key": account_key(target)})
+                assert count.mappings().first()["n"] == 1
+            with pytest.raises(OptionDomainError, match="IDEMPOTENCY_CONFLICT"):
+                await repo.record(copy(args[0], cash_available="8999"), *args[1:])
+    asyncio.run(scenario())
+
+
+def activity(observation, **values):
+    payload = dict(source="broker-activities", activity_id="assign-1", revision=1, kind="ASSIGNMENT",
+        contract_id=observation.positions[0].contract.contract_id, signed_option_contracts_delta=1,
+        underlying="SPY", delivered_shares=-100, cash_delta="60000", currency="USD", effective_at=observation.as_of,
+        correction_of_revision=None, raw_ref="raw-activity-1")
+    payload.update(values)
+    return LifecycleEvidence(**payload)
+
+
+def test_assignment_retained_on_empty_pages_and_profile_switch_then_explicitly_owned():
+    async def scenario():
+        async with database() as (repo, target, now, sessions):
+            obs, owned, caps = evidence(target, now[0])
+            event = activity(obs)
+            first = await repo.record(copy(obs, lifecycle_events=[event]), owned, caps)
+            assert not first["complete"] and first["unallocated_lifecycle"] == [event.revision_ref]
+            changed = copy(target, profile_id="another-profile", expected_generation=2)
+            second_obs = copy(obs, execution_target=changed, snapshot_id="snapshot-2")
+            second_owned = copy(owned, execution_target=changed)
+            second_caps = copy(caps, execution_target=changed)
+            second = await repo.record(second_obs, second_owned, second_caps)
+            assert second["account_sequence"] == 2
+            assert second["unallocated_lifecycle"] == [event.revision_ref]
+            assert second["observation"]["positions"][0]["signed_contracts"] == 2
+            with pytest.raises(OptionDomainError, match="EXECUTION_TARGET_CHANGED"):
+                await repo.latest(target)
+            page = await repo.lifecycle_events(changed)
+            assert len(page["events"]) == 1 and page["source_complete"]
+            assert page["events"][0]["event"]["delivered_shares"] == -100
+            final = await repo.record(copy(second_obs, snapshot_id="snapshot-3"),
+                copy(second_owned, allocated_lifecycle_refs=[event.revision_ref]), second_caps)
+            assert final["complete"]
+    asyncio.run(scenario())
+
+
+def test_revision_financial_conflicts_rollback_and_correction_needs_new_ownership():
+    async def scenario():
+        async with database() as (repo, target, now, sessions):
+            obs, owned, caps = evidence(target, now[0])
+            event = activity(obs)
+            first = await repo.record(copy(obs, lifecycle_events=[event]), copy(owned, allocated_lifecycle_refs=[event.revision_ref]), caps)
+            assert first["complete"]
+            with pytest.raises(OptionDomainError, match="LIFECYCLE_REVISION_CONFLICT"):
+                await repo.record(copy(obs, snapshot_id="conflict", lifecycle_events=[copy(event, cash_delta="59999")]), owned, caps)
+            assert (await repo.latest(target))["account_sequence"] == 1
+            revised = copy(event, revision=2, cash_delta="59999", correction_of_revision=1, raw_ref="raw-2")
+            second = await repo.record(copy(obs, snapshot_id="snapshot-2", lifecycle_events=[revised]),
+                copy(owned, allocated_lifecycle_refs=[event.revision_ref]), caps)
+            assert second["unallocated_lifecycle"] == [revised.revision_ref]
+            page1 = await repo.lifecycle_events(target, limit=1)
+            page2 = await repo.lifecycle_events(target, after_cursor=page1["next_cursor"], limit=1)
+            assert page1["has_more"] and not page2["has_more"]
+            assert [p["events"][0]["event"]["revision"] for p in (page1, page2)] == [1, 2]
+    asyncio.run(scenario())
+
+
+def test_outbox_failure_rolls_back_snapshot_and_lifecycle(monkeypatch):
+    async def scenario():
+        async with database() as (repo, target, now, sessions):
+            obs, owned, caps = evidence(target, now[0])
+            async def fail(*args):
+                raise RuntimeError("injected outbox failure")
+            monkeypatch.setattr(repo, "_event", fail)
+            with pytest.raises(RuntimeError, match="injected"):
+                await repo.record(copy(obs, lifecycle_events=[activity(obs)]), owned, caps)
+            async with sessions() as session:
+                for table in ("option_account_cursor", "option_account_snapshot", "option_account_lifecycle"):
+                    result = await session.execute(f"SELECT COUNT(*) AS n FROM {table} WHERE account_key=:key", {"key": account_key(target)})
+                    assert result.mappings().first()["n"] == 0
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("field,code", [("positions_complete", "POSITIONS_INCOMPLETE"),
+    ("orders_complete", "ORDERS_INCOMPLETE"), ("executions_complete", "EXECUTIONS_INCOMPLETE"), ("lifecycle_complete", "LIFECYCLE_INCOMPLETE")])
+def test_incomplete_source_is_durable_blocking_evidence(field, code):
+    async def scenario():
+        async with database() as (repo, target, now, sessions):
+            obs, owned, caps = evidence(target, now[0])
+            result = await repo.record(copy(obs, **{field: False}), owned, caps)
+            assert not result["complete"] and code in result["blocking_reasons"]
+    asyncio.run(scenario())
+
+
+def test_unknown_permission_or_activity_support_never_looks_like_empty_success():
+    async def scenario():
+        async with database() as (repo, target, now, sessions):
+            obs, owned, caps = evidence(target, now[0])
+            caps = copy(caps, approval_status="UNKNOWN", permitted_structures=[], lifecycle_support="UNSUPPORTED")
+            result = await repo.record(obs, owned, caps)
+            assert {"OPTIONS_APPROVAL_UNKNOWN", "LIFECYCLE_UNSUPPORTED"} <= set(result["blocking_reasons"])
+            with pytest.raises(OptionDomainError, match="LIFECYCLE_CAPABILITY_UNAVAILABLE"):
+                await repo.lifecycle_events(target)
+    asyncio.run(scenario())
+
+
+def test_stale_evidence_remains_auditable_but_cannot_admit_entry():
+    async def scenario():
+        async with database() as (repo, target, now, sessions):
+            obs, owned, caps = evidence(target, now[0])
+            recorded = await repo.record(obs, owned, caps)
+            now[0] += timedelta(seconds=6)
+            with pytest.raises(OptionDomainError, match="ACCOUNT_SNAPSHOT_STALE"):
+                await repo.latest(target)
+            assert await repo.by_checkpoint(target, recorded["checkpoint"]) == recorded
+            other = copy(target, account_id="other-account")
+            assert await repo.by_checkpoint(other, recorded["checkpoint"]) is None
+            assert not (await repo.record(copy(obs, snapshot_id="stale"), owned, caps))["complete"]
+    asyncio.run(scenario())
+
+
+def test_installer_schema_matches_account_authority():
+    def block(path):
+        return path.read_text().split("-- ATI_OPTIONS_V9_ACCOUNT_BEGIN", 1)[1].split("-- ATI_OPTIONS_V9_ACCOUNT_END", 1)[0]
+    assert block(ROOT / "data/algo_trader.sql") == block(ROOT.parent / "algo-trader-ib/algo_trader.sql")
+
+
+def test_out_of_order_lifecycle_revision_is_retained_and_blocks_until_predecessor_arrives():
+    async def scenario():
+        async with database() as (repo, target, now, sessions):
+            obs, owned, caps = evidence(target, now[0])
+            first = activity(obs)
+            corrected = copy(first, revision=2, correction_of_revision=1, raw_ref="raw-2", cash_delta="59999")
+            owned = copy(owned, allocated_lifecycle_refs=[corrected.revision_ref])
+            result = await repo.record(copy(obs, lifecycle_events=[corrected]), owned, caps)
+            assert "LIFECYCLE_LINEAGE_UNRESOLVED" in result["blocking_reasons"]
+            assert (await repo.lifecycle_events(target))["events"][0]["event"]["revision"] == 2
+            resolved = await repo.record(copy(obs, snapshot_id="snapshot-2", lifecycle_events=[first]), owned, caps)
+            assert resolved["complete"]
+            assert resolved["observation"]["lifecycle_events"][0]["revision"] == 2
+    asyncio.run(scenario())
+
+
+def test_old_position_cannot_be_refreshed_by_relabeling_account_timestamp():
+    async def scenario():
+        async with database() as (repo, target, now, sessions):
+            obs, owned, caps = evidence(target, now[0])
+            old = copy(obs.positions[0], broker_as_of=utc_string(now[0] - timedelta(seconds=10)))
+            result = await repo.record(copy(obs, positions=[old]), owned, caps)
+            assert "POSITION_SNAPSHOT_STALE" in result["blocking_reasons"]
+            with pytest.raises(OptionDomainError, match="POSITION_SNAPSHOT_STALE"):
+                await repo.latest(target)
+    asyncio.run(scenario())
+
+
+def test_unsupported_contract_preserves_raw_evidence_and_blocks_entry():
+    async def scenario():
+        async with database() as (repo, target, now, sessions):
+            obs, owned, caps = evidence(target, now[0])
+            unresolved = dict(broker_position_ref="adjusted-position", provider_contract_id="adjusted-contract",
+                asset_type="OPT", signed_quantity="-1", raw_ref="broker-raw-42", raw_payload_hash="a"*64,
+                reason_codes=["UNSUPPORTED_DELIVERABLE"])
+            result = await repo.record(copy(obs, unresolved_positions=[unresolved]), owned, caps)
+            assert "UNRESOLVED_POSITION_IDENTITY" in result["blocking_reasons"]
+            assert result["observation"]["unresolved_positions"] == [unresolved]
+    asyncio.run(scenario())
