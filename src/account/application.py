@@ -52,6 +52,11 @@ from .environment import ensure_account_env_loaded
 from .resources import AccountServiceResources
 from .routes import include_routes
 from .service import AccountDataService
+from .options_repository import OptionAccountRepository
+from .options_service import OptionAccountEvidenceService
+from .routes.options import option_error_response
+from ati_shared_sdk.common.options.errors import OptionDomainError
+from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
 from src.account.watchlist_repository import WatchlistRepository
 
 __all__ = ["create_app"]
@@ -423,6 +428,12 @@ def create_app(
             app.state.watchlist_repository = WatchlistRepository(
                 create_session_factory(database_engine)
             )
+            if resources.option_account_repository is None:
+                app.state.option_account_service = OptionAccountEvidenceService(
+                    OptionAccountRepository(database_engine.session_factory()),
+                    broker=resources.option_broker_evidence,
+                    orders=resources.option_orders_ownership,
+                )
 
         app.state.account_service = account_service
 
@@ -584,6 +595,16 @@ def create_app(
     )
 
     app.state.settings = settings
+    app.state.options_service_auth = (
+        OptionServiceAuth(resources.options_service_tokens) if resources.options_service_tokens is not None
+        else OptionServiceAuth.from_json(env_map.get("ATI_OPTIONS_SERVICE_TOKENS"))
+    )
+    app.state.option_account_service = (
+        OptionAccountEvidenceService(resources.option_account_repository,
+            broker=resources.option_broker_evidence, orders=resources.option_orders_ownership)
+        if resources.option_account_repository is not None else None
+    )
+    app.add_exception_handler(OptionDomainError, option_error_response)
     app.state.resources = resources
     app.state.redis_manager = resources.redis_manager
     app.state.database_factory = resources.database_factory
