@@ -732,6 +732,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 active_profile=lambda: app.state.active_profile_id, selected_profile=selected_option_profile,
                 switch_guard=guard_option_switch,
                 stable_identity_key_configured=bool(settings.account_hmac_key_base64),
+                journal=app.state.option_journal,
             )
         # A broker gateway can be temporarily unavailable at process start.
         # Keep the HTTP service alive so health checks and callers can receive
