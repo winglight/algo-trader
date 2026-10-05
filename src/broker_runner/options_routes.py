@@ -1,0 +1,130 @@
+"""Strict, scoped read transport for the optional broker options extension."""
+
+from fastapi import APIRouter, Request
+
+from algo_trader_broker_sdk import dataclass_to_payload
+from algo_trader_broker_sdk.errors import BrokerCapabilityError, BrokerConnectionError, BrokerContractError
+from algo_trader_broker_sdk.options import (
+    ActivityQuery, BrokerOptionBinding, ContractPage, OptionActivityPage, OptionContextRequest,
+    OptionContractQuery, OptionHistoryPage, OptionHistoryRequest, OptionMarketSnapshot,
+    OptionReconciliation, OptionScope, QualificationBatch, QualificationRequest,
+    ReconcileOptionsRequest, SnapshotRequest, option_from_payload,
+)
+from algo_trader_broker_sdk.options_capabilities import OptionCapabilities
+from ati_shared_sdk.common.broker.options_validation import nested, scope_of, validate_read_response
+from ati_shared_sdk.common.options.canonical import strict_json_loads
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
+
+router = APIRouter(prefix="/broker/options/v1", tags=["broker-options"])
+READERS = frozenset({"account", "orders", "market"})
+
+
+def _authorize(request, allowed):
+    auth = getattr(request.app.state, "options_service_auth", None)
+    if auth is None:
+        raise OptionDomainError("SERVICE_AUTH_UNCONFIGURED", "Options service authentication is unavailable.", status=503)
+    auth.authenticate(request.headers.get("authorization"), allowed=allowed)
+    runtime = getattr(request.app.state, "option_context", None)
+    if runtime is None:
+        raise OptionDomainError("OPTION_CONTEXT_UNAVAILABLE", "Verified option connection registry is unavailable.", status=503)
+    return runtime
+
+
+async def _parse(request, cls):
+    try:
+        return option_from_payload(cls, strict_json_loads(await request.body()))
+    except BrokerContractError as exc:
+        raise OptionDomainError("OPTIONS_CONTRACT_INVALID", str(exc)) from exc
+
+
+async def _invoke(request, request_type, response_type, method, *, allowed=READERS):
+    runtime = _authorize(request, allowed)
+    parsed = await _parse(request, request_type)
+    scope = scope_of(parsed)
+    try:
+        active, verified = await runtime.verified_account(scope)
+        for binding in nested(parsed, BrokerOptionBinding):
+            require(binding.account_scope == scope.account and binding.environment == scope.environment and binding.adapter_id == active.adapter_id,
+                    "EXECUTION_TARGET_CHANGED", "Request binding belongs to another execution target.")
+        # This is an internal call with a registry-verified native reference;
+        # caller JSON is never permitted to supply this binding object.
+        active.bind_option_account(verified)
+        result = await getattr(active, method)(parsed)
+        checked, _ = await runtime.guard(scope)
+        require(checked is active, "EXECUTION_TARGET_CHANGED", "Adapter changed while reading option evidence.")
+        try:
+            result = option_from_payload(response_type, dataclass_to_payload(result))
+        except BrokerContractError as exc:
+            raise OptionDomainError("BROKER_OPTIONS_RESPONSE_INVALID", "Broker returned an invalid options response.", status=502) from exc
+        validate_read_response(parsed, result, adapter_id=active.adapter_id)
+        return dataclass_to_payload(result)
+    except BrokerCapabilityError as exc:
+        raise OptionDomainError(exc.code, str(exc), status=409) from exc
+    except BrokerConnectionError as exc:
+        raise OptionDomainError("BROKER_CONNECTION_UNAVAILABLE", "Broker connection is unavailable.", status=503) from exc
+    except BrokerContractError as exc:
+        raise OptionDomainError("BROKER_OPTIONS_CONTRACT_INVALID", str(exc), status=502) from exc
+
+
+@router.post("/context")
+async def context(request: Request):
+    runtime = _authorize(request, READERS)
+    parsed = await _parse(request, OptionContextRequest)
+    try:
+        return dataclass_to_payload(await runtime.establish(parsed))
+    except BrokerCapabilityError as exc:
+        raise OptionDomainError(exc.code, str(exc), status=409) from exc
+    except BrokerConnectionError as exc:
+        raise OptionDomainError("BROKER_CONNECTION_UNAVAILABLE", "Broker connection is unavailable.", status=503) from exc
+    except BrokerContractError as exc:
+        raise OptionDomainError("BROKER_OPTIONS_CONTRACT_INVALID", str(exc), status=502) from exc
+
+
+@router.post("/guard")
+async def guard(request: Request):
+    runtime = _authorize(request, READERS)
+    scope = await _parse(request, OptionScope)
+    try:
+        await runtime.guard(scope)
+    except BrokerCapabilityError as exc:
+        raise OptionDomainError(exc.code, str(exc), status=409) from exc
+    except BrokerConnectionError as exc:
+        raise OptionDomainError("BROKER_CONNECTION_UNAVAILABLE", "Broker connection is unavailable.", status=503) from exc
+    except BrokerContractError as exc:
+        raise OptionDomainError("BROKER_OPTIONS_CONTRACT_INVALID", str(exc), status=502) from exc
+    return {"scope": dataclass_to_payload(scope), "verified": True}
+
+
+@router.post("/capabilities")
+async def capabilities(request: Request):
+    return await _invoke(request, OptionScope, OptionCapabilities, "option_capabilities")
+
+
+@router.post("/contracts/query")
+async def contracts(request: Request):
+    return await _invoke(request, OptionContractQuery, ContractPage, "list_option_contracts", allowed=frozenset({"market"}))
+
+
+@router.post("/contracts/qualify")
+async def qualify(request: Request):
+    return await _invoke(request, QualificationRequest, QualificationBatch, "qualify_option_contracts", allowed=frozenset({"market"}))
+
+
+@router.post("/snapshots")
+async def snapshots(request: Request):
+    return await _invoke(request, SnapshotRequest, OptionMarketSnapshot, "option_snapshot", allowed=frozenset({"market"}))
+
+
+@router.post("/history")
+async def history(request: Request):
+    return await _invoke(request, OptionHistoryRequest, OptionHistoryPage, "option_history", allowed=frozenset({"market"}))
+
+
+@router.post("/reconciliation")
+async def reconciliation(request: Request):
+    return await _invoke(request, ReconcileOptionsRequest, OptionReconciliation, "reconcile_options", allowed=frozenset({"account", "orders"}))
+
+
+@router.post("/lifecycle/query")
+async def lifecycle(request: Request):
+    return await _invoke(request, ActivityQuery, OptionActivityPage, "option_lifecycle_events", allowed=frozenset({"account"}))

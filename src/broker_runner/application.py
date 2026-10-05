@@ -32,6 +32,13 @@ from src.broker_runner.account_service import (
 from src.broker_runner.database_registry import DatabaseProfileAdapterFactory
 from src.broker_runner.fund_collector import InactiveProfileFundCollector
 from src.broker_runner.account_routes import router as broker_account_admin_router
+from src.broker_runner.options_routes import router as broker_options_router
+from src.broker_runner.options_context import RunnerOptionContext
+from src.broker_runner.options_context_repository import OptionContextRepository
+from ati_shared_sdk.common.options.errors import OptionDomainError
+from ati_shared_sdk.common.options.http_errors import option_error_response
+from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
+from ati_shared_sdk.common.broker_switch.gate import BrokerSwitchGateError, BrokerSwitchGateReader
 from ati_shared_sdk.database import DatabaseSettings, create_async_engine, create_session_factory
 from ati_shared_sdk.common.broker.dto import (
     AccountSummaryItem,
@@ -491,6 +498,9 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             )
 
     def _handle_connection(state: str, payload: Mapping[str, Any]) -> None:
+        option_context = getattr(app.state, "option_context", None)
+        if option_context is not None:
+            option_context.connection_changed()
         identity = {
             key: str(payload.get(key) or "").strip()
             for key in ("executionTargetId", "marketDataTargetId")
@@ -695,6 +705,31 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         app.state.profile_registry = profile_registry
         app.state.broker_account_profile_service = broker_account_profile_service
         app.state.stream_manager = stream_manager
+        if database_engine is not None and broker_account_profile_service is not None:
+            option_selection = RedisActiveAdapterSelectionStore(redis_manager, settings.active_adapter_redis_key)
+            option_gate = BrokerSwitchGateReader(redis_manager, enabled=True)
+
+            async def selected_option_profile():
+                try:
+                    return await option_selection.read_active_profile_id()
+                except AdapterProfileError as exc:
+                    raise OptionDomainError("EXECUTION_SELECTION_UNAVAILABLE", "Active profile selection cannot be verified.", status=503) from exc
+
+            async def guard_option_switch():
+                try:
+                    await option_gate.ensure_side_effect_allowed()
+                except BrokerSwitchGateError as exc:
+                    status = 503 if exc.code.endswith("_unavailable") else 409
+                    raise OptionDomainError("EXECUTION_SWITCH_UNAVAILABLE" if status == 503 else "EXECUTION_SWITCH_GATED",
+                                            "Broker profile switch is active or cannot be verified.", status=status) from exc
+
+            app.state.option_context = RunnerOptionContext(
+                OptionContextRepository(create_session_factory(database_engine)),
+                profile_service=broker_account_profile_service, active_adapter=_active_adapter,
+                active_profile=lambda: app.state.active_profile_id, selected_profile=selected_option_profile,
+                switch_guard=guard_option_switch,
+                stable_identity_key_configured=bool(settings.account_hmac_key_base64),
+            )
         # A broker gateway can be temporarily unavailable at process start.
         # Keep the HTTP service alive so health checks and callers can receive
         # an explicit connection error instead of a restart loop or 500.
@@ -730,6 +765,12 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         try:
             yield
         finally:
+            if app.state.option_context is not None:
+                try:
+                    await app.state.option_context.close()
+                except Exception:
+                    LOGGER.exception("Unable to retire options connection during shutdown")
+                app.state.option_context = None
             if fund_collector is not None:
                 fund_collector.stop()
             if fund_collector_task is not None:
@@ -770,6 +811,9 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.broker_admin_api_token = settings.admin_api_token
+    app.state.option_context = None
+    app.state.options_service_auth = OptionServiceAuth.from_json(env_map.get("ATI_OPTIONS_SERVICE_TOKENS"))
+    app.add_exception_handler(OptionDomainError, option_error_response)
     configure_redoc_docs(
         app,
         docs_url=settings.redoc_url,
@@ -778,6 +822,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     )
     app.add_middleware(RequestIdMiddleware)
     app.include_router(broker_account_admin_router)
+    app.include_router(broker_options_router)
 
     @app.exception_handler(BrokerError)
     async def _broker_error_handler(_request: Request, exc: BrokerError):
