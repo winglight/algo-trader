@@ -15,6 +15,8 @@ from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.execution_identity import option_execution_key
 from ati_shared_sdk.common.options.models import ExecutionTarget, FeeRevision, Fill
 
+from .options_store import lock_account, row
+
 
 ADAPTERS = {"ALPACA": "alpaca_paper", "IBKR": "ibkr_paper"}
 
@@ -32,23 +34,8 @@ class OptionFillRepository:
     def __init__(self, session_factory: Callable):
         self.sessions = session_factory
 
-    @staticmethod
-    async def _row(session, sql, params):
-        result = await session.execute(sql, params)
-        row = result.mappings().first()
-        return dict(row) if row is not None else None
-
-    async def _lock(self, session, target):
-        key = account_key(target)
-        await session.execute("""INSERT INTO option_order_account
-            (account_key,broker,environment,account_id,account_sequence,updated_at)
-            VALUES (:key,:broker,:environment,:account,0,UTC_TIMESTAMP(6))
-            ON DUPLICATE KEY UPDATE account_key=account_key""",
-            {"key": key, "broker": target.broker, "environment": target.environment, "account": target.account_id})
-        row = await self._row(session, "SELECT * FROM option_order_account WHERE account_key=:key FOR UPDATE", {"key": key})
-        require((row["broker"], row["environment"], row["account_id"]) == (target.broker, target.environment, target.account_id),
-                "EXECUTION_TARGET_CHANGED", "Stored financial account identity differs.")
-        return row
+    _row = staticmethod(row)
+    _lock = staticmethod(lock_account)
 
     async def _outbox(self, session, account, kind, payload):
         sequence = account["account_sequence"] + 1

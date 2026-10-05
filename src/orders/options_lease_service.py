@@ -1,0 +1,54 @@
+"""Authenticated lease orchestration with an explicit Runner context guard."""
+
+from typing import Protocol
+
+from algo_trader_broker_sdk.options import OptionScope
+from ati_shared_sdk.common.broker import BrokerRunnerClient
+from ati_shared_sdk.common.options.account_evidence import account_key
+from ati_shared_sdk.common.options.errors import OptionDomainError
+from ati_shared_sdk.common.options.models import ExecutionTarget
+from ati_shared_sdk.common.options.orders_control import WriterLeaseClaim, WriterLeaseRenew
+
+from .options_leases import OptionWriterLeaseRepository
+
+
+class OptionContextGuard(Protocol):
+    async def guard(self, target: ExecutionTarget) -> None: ...
+
+
+class RunnerOptionContextGuard:
+    def __init__(self, client: BrokerRunnerClient):
+        self.client = client
+
+    async def guard(self, target: ExecutionTarget) -> None:
+        await self.client.guard_option_context(OptionScope(protocol_version="options/1.0", execution_target=account_key(target),
+            profile_id=target.profile_id, account=target.account_id,
+            environment=target.environment.lower(), expected_generation=target.expected_generation))
+
+
+class OptionWriterLeaseService:
+    def __init__(self, repository: OptionWriterLeaseRepository, guard: OptionContextGuard | None):
+        self.repository, self.guard = repository, guard
+
+    async def _guard(self, target):
+        if self.guard is None:
+            raise OptionDomainError("ORDERS_CONTEXT_UNAVAILABLE", "A scoped Runner context guard is required.", status=503)
+        await self.guard.guard(target)
+
+    async def claim(self, session_id: str, request: WriterLeaseClaim):
+        await self._guard(request.context)
+        receipt = await self.repository.claim(session_id, request)
+        await self._guard(request.context)
+        return receipt
+
+    async def renew(self, session_id: str, request: WriterLeaseRenew):
+        await self._guard(request.context)
+        receipt = await self.repository.renew(session_id, request)
+        await self._guard(request.context)
+        return receipt
+
+    async def get(self, session_id: str, target: ExecutionTarget):
+        await self._guard(target)
+        receipt = await self.repository.get(target, session_id)
+        await self._guard(target)
+        return receipt
