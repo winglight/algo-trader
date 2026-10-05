@@ -14,6 +14,7 @@ if TYPE_CHECKING:  # pragma: no cover - for typing only
     from ati_shared_sdk.redis_client.pubsub import PubSubChannel
     from .options_leases import OptionWriterLeaseRepository
     from .options_lease_service import OptionContextGuard
+    from .options_collector import OptionJournalCollector
 
 __all__ = ["OrdersServiceResources"]
 
@@ -33,3 +34,4 @@ class OrdersServiceResources:
     options_service_tokens: dict[str, str] | None = None
     option_writer_repository: "OptionWriterLeaseRepository | None" = None
     option_context_guard: "OptionContextGuard | None" = None
+    option_journal_collector: "OptionJournalCollector | None" = None

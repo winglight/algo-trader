@@ -7,6 +7,7 @@ from .orders import router as orders_router
 from .system import router as system_router
 from .trade_logs import router as trade_logs_router
 from .options_leases import router as options_leases_router
+from .options_events import router as options_events_router
 
 __all__ = ["include_routes"]
 
@@ -16,6 +17,7 @@ def include_routes(app: FastAPI) -> None:
 
     # Static protection routes precede future dynamic option group IDs.
     app.include_router(options_leases_router)
+    app.include_router(options_events_router)
     app.include_router(orders_router)
     app.include_router(system_router)
     app.include_router(trade_logs_router)

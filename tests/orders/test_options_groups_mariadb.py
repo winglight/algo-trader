@@ -38,21 +38,21 @@ pytestmark = pytest.mark.integration
 
 
 @asynccontextmanager
-async def database():
+async def database(target_override=None):
     url = os.getenv("ATI_OPTIONS_TEST_DB_URL")
     if not url:
         pytest.skip("Explicit isolated MariaDB test URL required")
     assert urlparse(url).path.lstrip("/").startswith("ati_options_test")
     engine = create_async_engine(DatabaseSettings(url))
     sessions = engine.session_factory()
-    target = ExecutionTarget(account_id="test-" + str(uuid4()), broker="ALPACA", environment="PAPER", profile_id="fixture", expected_generation=1)
+    target = target_override or ExecutionTarget(account_id="test-" + str(uuid4()), broker="ALPACA", environment="PAPER", profile_id="fixture", expected_generation=1)
     sql = (ROOT / "data/algo_trader.sql").read_text()
     installed = False
     try:
         async with sessions() as session:
             for table in ("orders", "order_fills"):
                 await session.execute(re.search(r"CREATE TABLE IF NOT EXISTS " + table + r" \([\s\S]*?\n\);", sql).group())
-            for suffix in ("ORDERS_FILLS", "WRITER_LEASES", "ORDER_GROUPS", "ORDER_INBOX"):
+            for suffix in ("ORDERS_FILLS", "WRITER_LEASES", "ORDER_GROUPS", "ORDER_INBOX", "ORDERS_CONSUMER"):
                 block = sql.split(f"-- ATI_OPTIONS_V9_{suffix}_BEGIN", 1)[1].split(f"-- ATI_OPTIONS_V9_{suffix}_END", 1)[0]
                 block = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("--"))
                 for statement in block.split(";"):
@@ -64,6 +64,8 @@ async def database():
             if installed:
                 async with sessions() as session:
                     params = {"key": account_key(target)}
+                    for table in ("option_broker_feed_event", "option_broker_feed_cursor"):
+                        await session.execute(f"DELETE FROM {table} WHERE account_key=:key", params)
                     await session.execute("DELETE FROM option_order_status_fact WHERE group_id IN (SELECT group_id FROM option_order_group WHERE account_key=:key)", params)
                     for table in ("option_broker_order_link", "option_order_effect_owner", "option_order_client_ref", "option_order_raw_inbox", "option_order_outbox"):
                         await session.execute(f"DELETE FROM {table} WHERE account_key=:key", params)

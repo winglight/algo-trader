@@ -15,6 +15,9 @@ from algo_trader_broker_sdk.options_account import OptionAccountPermissions, Opt
 from ati_shared_sdk.common.broker.options_validation import nested, scope_of, validate_read_response
 from ati_shared_sdk.common.options.canonical import strict_json_loads
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
+from ati_shared_sdk.common.options.broker_journal import JournalQuery
+from pydantic import ValidationError
+from .options_context import RunnerOptionContext
 
 router = APIRouter(prefix="/broker/options/v1", tags=["broker-options"])
 READERS = frozenset({"account", "orders", "market"})
@@ -139,3 +142,28 @@ async def reconciliation(request: Request):
 @router.post("/lifecycle/query")
 async def lifecycle(request: Request):
     return await _invoke(request, ActivityQuery, OptionActivityPage, "option_lifecycle_events", allowed=frozenset({"account"}))
+
+
+@router.post("/events/query")
+async def journal_events(request: Request):
+    runtime = _authorize(request, frozenset({"orders", "account"}))
+    try:
+        query = JournalQuery.model_validate(strict_json_loads(await request.body()))
+    except ValidationError as exc:
+        raise OptionDomainError("OPTIONS_CONTRACT_INVALID", "A complete scoped journal query is required.") from exc
+    journal = getattr(request.app.state, "option_journal", None)
+    if journal is None:
+        raise OptionDomainError("OPTION_JOURNAL_UNAVAILABLE", "Durable broker evidence storage is unavailable.", status=503)
+    scope = RunnerOptionContext.scope(query.context)
+    try:
+        active, _ = await runtime.guard(scope)
+        result = await journal.page(query)
+        checked, _ = await runtime.guard(scope)
+        require(checked is active, "EXECUTION_TARGET_CHANGED", "Broker changed while reading the journal.")
+        return result.model_dump(mode="json")
+    except BrokerCapabilityError as exc:
+        raise OptionDomainError(exc.code, str(exc), status=409) from exc
+    except BrokerConnectionError as exc:
+        raise OptionDomainError("BROKER_CONNECTION_UNAVAILABLE", "Broker connection is unavailable.", status=503) from exc
+    except BrokerContractError as exc:
+        raise OptionDomainError("BROKER_OPTIONS_CONTRACT_INVALID", str(exc), status=502) from exc
