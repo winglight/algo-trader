@@ -1,0 +1,199 @@
+"""Durable option account observations, lifecycle revisions and checkpoints.
+
+Only trusted Account collection code calls record(). Broker observations and
+Orders ownership arrive through separate ports, never from a browser request.
+"""
+
+from datetime import datetime, timezone
+from typing import Callable
+from uuid import uuid4
+
+from ati_shared_sdk.common.options.account_evidence import (
+    BrokerAccountObservation,
+    LifecycleEvidence,
+    OptionAccountCapabilities,
+    OrdersOwnershipEvidence,
+    account_key,
+    reconcile_account,
+)
+from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads, utc_datetime, utc_string
+from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.options.models import ExecutionTarget
+
+
+class OptionAccountRepository:
+    def __init__(self, session_factory: Callable, *, clock: Callable[[], datetime] | None = None):
+        self.sessions = session_factory
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+
+    @staticmethod
+    async def _row(session, sql, params):
+        result = await session.execute(sql, params)
+        row = result.mappings().first()
+        return dict(row) if row is not None else None
+
+    @staticmethod
+    def _payload(value):
+        return strict_json_loads(value)
+
+    @staticmethod
+    def _scope(row, target):
+        require(row is not None, "ACCOUNT_EVIDENCE_UNAVAILABLE", "Account has no option evidence.")
+        require(row["profile_id"] == target.profile_id and row["generation"] == target.expected_generation,
+                "EXECUTION_TARGET_CHANGED", "Account evidence belongs to another connection generation.")
+
+    async def _event(self, session, key, checkpoint, payload):
+        await session.execute("""INSERT INTO option_account_outbox
+            (event_id,account_key,checkpoint,payload,created_at)
+            VALUES (:id,:key,:checkpoint,:payload,UTC_TIMESTAMP(6))""",
+            {"id": str(uuid4()), "key": key, "checkpoint": checkpoint, "payload": canonical_bytes(payload).decode()})
+
+    async def record(self, observation: BrokerAccountObservation, ownership: OrdersOwnershipEvidence,
+                     capabilities: OptionAccountCapabilities) -> dict:
+        target = observation.execution_target
+        require(target == ownership.execution_target == capabilities.execution_target,
+                "EXECUTION_TARGET_CHANGED", "All account evidence must share one exact scope.")
+        now = self.clock()
+        require(now.tzinfo is not None, "TIME_INVALID", "Account clock must be timezone aware.")
+        for value in (observation.received_at, ownership.as_of, capabilities.snapshot_at):
+            require(utc_datetime(value) <= now, "TIME_INVALID", "Account evidence is in the future.")
+        request_hash = digest({"observation": observation.model_dump(mode="json"),
+            "ownership": ownership.model_dump(mode="json"), "capabilities": capabilities.model_dump(mode="json")})
+        key = account_key(target)
+        async with self.sessions() as session:
+            await session.execute("""INSERT INTO option_account_cursor (account_key,broker,environment,account_id)
+                VALUES (:key,:broker,:environment,:account) ON DUPLICATE KEY UPDATE account_key=VALUES(account_key)""",
+                {"key": key, "broker": target.broker, "environment": target.environment, "account": target.account_id})
+            current = await self._row(session, "SELECT * FROM option_account_cursor WHERE account_key=:key FOR UPDATE", {"key": key})
+            require(current["generation"] <= target.expected_generation, "EXECUTION_TARGET_CHANGED", "Account generation cannot move backwards.")
+            if current["generation"] == target.expected_generation and current["profile_id"] is not None:
+                self._scope(current, target)
+            existing = await self._row(session, "SELECT * FROM option_account_snapshot WHERE account_key=:key AND snapshot_id=:id",
+                {"key": key, "id": observation.snapshot_id})
+            if existing:
+                require(existing["request_hash"] == request_hash, "IDEMPOTENCY_CONFLICT", "Account snapshot ID has different evidence.")
+                self._scope(existing, target)
+                return self._payload(existing["payload"])
+            as_of = utc_datetime(observation.as_of).replace(tzinfo=None)
+            require(current["as_of"] is None or as_of >= current["as_of"], "ACCOUNT_SNAPSHOT_STALE", "Account source checkpoint cannot move backwards.")
+            for event in observation.lifecycle_events:
+                payload = event.model_dump(mode="json")
+                params = {"key": key, "activity": digest([event.source, event.activity_id]), "revision": event.revision}
+                prior = await self._row(session, """SELECT payload_hash FROM option_account_lifecycle
+                    WHERE account_key=:key AND activity_key=:activity AND revision=:revision""", params)
+                if prior:
+                    require(prior["payload_hash"] == digest(payload), "LIFECYCLE_REVISION_CONFLICT", "A lifecycle revision cannot change contents.")
+                else:
+                    await session.execute("""INSERT INTO option_account_lifecycle
+                        (account_key,activity_key,revision,payload_hash,payload,effective_at,received_at)
+                        VALUES (:key,:activity,:revision,:hash,:payload,:effective,UTC_TIMESTAMP(6))""",
+                        {**params, "hash": digest(payload), "payload": canonical_bytes(payload).decode(),
+                         "effective": utc_datetime(event.effective_at).replace(tzinfo=None)})
+            # An empty later vendor page must not erase an unresolved assignment.
+            result = await session.execute("""SELECT a.payload FROM option_account_lifecycle a
+                WHERE a.account_key=:key AND NOT EXISTS (SELECT 1 FROM option_account_lifecycle newer
+                WHERE newer.account_key=a.account_key AND newer.activity_key=a.activity_key AND newer.revision>a.revision)
+                ORDER BY a.activity_key""", {"key": key})
+            all_events = [LifecycleEvidence.model_validate(self._payload(row["payload"])) for row in result.mappings().all()]
+            complete_observation = BrokerAccountObservation.model_validate({**observation.model_dump(mode="json"),
+                "lifecycle_events": [event.model_dump(mode="json") for event in all_events]})
+            evidence = reconcile_account(complete_observation, ownership)
+            reasons = set(evidence.blocking_reasons)
+            # Keep corrections even when callbacks arrive out of order. Until
+            # all predecessors arrive they are evidence of unresolved activity.
+            revisions = await session.execute("SELECT activity_key,revision,payload FROM option_account_lifecycle WHERE account_key=:key", {"key": key})
+            revision_rows = list(revisions.mappings().all())
+            known = {(row["activity_key"], row["revision"]) for row in revision_rows}
+            for row in revision_rows:
+                ancestor = self._payload(row["payload"])["correction_of_revision"]
+                if ancestor is not None and (row["activity_key"], ancestor) not in known:
+                    reasons.add("LIFECYCLE_LINEAGE_UNRESOLVED")
+            if (now - utc_datetime(observation.as_of)).total_seconds() > 5:
+                reasons.add("ACCOUNT_SNAPSHOT_STALE")
+            if any((now - utc_datetime(p.broker_as_of)).total_seconds() > 5 for p in observation.positions):
+                reasons.add("POSITION_SNAPSHOT_STALE")
+            if (now - utc_datetime(ownership.as_of)).total_seconds() > 5:
+                reasons.add("OWNERSHIP_STALE")
+            if now >= utc_datetime(capabilities.valid_until):
+                reasons.add("ACCOUNT_CAPABILITIES_EXPIRED")
+            for value, allowed, reason in ((capabilities.approval_status, "ALLOWED", "OPTIONS_APPROVAL_"),
+                    (capabilities.trading_entitlement, "ALLOWED", "TRADING_ENTITLEMENT_"),
+                    (capabilities.data_entitlement, "ALLOWED", "DATA_ENTITLEMENT_"),
+                    (capabilities.lifecycle_support, "SUPPORTED", "LIFECYCLE_")):
+                if value != allowed:
+                    reasons.add(reason + value)
+            if capabilities.bp_semantics != observation.bp_semantics:
+                reasons.add("BP_SEMANTICS_MISMATCH")
+            reasons.update(capabilities.readiness_reasons)
+            sequence = current["account_sequence"] + 1
+            payload = {**evidence.model_dump(mode="json"), "capabilities": capabilities.model_dump(mode="json"),
+                "account_sequence": sequence, "complete": not reasons, "blocking_reasons": sorted(reasons),
+                "recorded_at": utc_string(now)}
+            # Checkpoint includes the permission proof, which is independently versioned.
+            payload["checkpoint"] = digest({"evidence": evidence.checkpoint, "capabilities": capabilities.model_dump(mode="json"),
+                "account_sequence": sequence, "blocking_reasons": sorted(reasons)})
+            await session.execute("""INSERT INTO option_account_snapshot
+                (account_key,snapshot_id,account_sequence,request_hash,profile_id,generation,as_of,checkpoint,
+                 equity_cash,cash_available,option_buying_power,payload,created_at)
+                VALUES (:key,:id,:sequence,:hash,:profile,:generation,:as_of,:checkpoint,
+                 :equity,:cash,:bp,:payload,UTC_TIMESTAMP(6))""",
+                {"key": key, "id": observation.snapshot_id, "sequence": sequence, "hash": request_hash,
+                 "profile": target.profile_id, "generation": target.expected_generation, "as_of": as_of,
+                 "checkpoint": payload["checkpoint"], "equity": observation.equity_cash, "cash": observation.cash_available,
+                 "bp": observation.option_buying_power, "payload": canonical_bytes(payload).decode()})
+            await session.execute("""UPDATE option_account_cursor SET profile_id=:profile,generation=:generation,
+                account_sequence=:sequence,as_of=:as_of,checkpoint=:checkpoint WHERE account_key=:key""",
+                {"key": key, "profile": target.profile_id, "generation": target.expected_generation,
+                 "sequence": sequence, "as_of": as_of, "checkpoint": payload["checkpoint"]})
+            await self._event(session, key, payload["checkpoint"], {"account_sequence": sequence,
+                "execution_target": target.model_dump(mode="json"), "checkpoint": payload["checkpoint"],
+                "snapshot_id": observation.snapshot_id, "complete": not reasons, "blocking_reasons": sorted(reasons)})
+            return payload
+
+    async def latest(self, target: ExecutionTarget, *, max_age_ms: int = 5000) -> dict:
+        require(type(max_age_ms) is int and 0 < max_age_ms <= 5000, "ACCOUNT_FRESHNESS_INVALID", "Account entry evidence age is at most 5000ms.")
+        key = account_key(target)
+        async with self.sessions() as session:
+            row = await self._row(session, """SELECT s.* FROM option_account_snapshot s JOIN option_account_cursor c
+                ON c.account_key=s.account_key AND c.account_sequence=s.account_sequence WHERE s.account_key=:key""", {"key": key})
+            self._scope(row, target)
+            payload = self._payload(row["payload"])
+            now = self.clock()
+            require(0 <= (now - utc_datetime(payload["observation"]["as_of"])).total_seconds() * 1000 <= max_age_ms,
+                    "ACCOUNT_SNAPSHOT_STALE", "Stored account snapshot needs broker refresh.")
+            require(0 <= (now - utc_datetime(payload["ownership"]["as_of"])).total_seconds() * 1000 <= max_age_ms,
+                    "OWNERSHIP_STALE", "Orders ownership checkpoint needs refresh.")
+            require(all(0 <= (now - utc_datetime(p["broker_as_of"])).total_seconds() * 1000 <= max_age_ms
+                        for p in payload["observation"]["positions"]), "POSITION_SNAPSHOT_STALE", "Broker positions need refresh.")
+            require(now < utc_datetime(payload["capabilities"]["valid_until"]), "ACCOUNT_CAPABILITIES_EXPIRED", "Stored account permissions need refresh.")
+            return payload
+
+    async def by_checkpoint(self, target: ExecutionTarget, checkpoint: str) -> dict | None:
+        async with self.sessions() as session:
+            row = await self._row(session, "SELECT * FROM option_account_snapshot WHERE account_key=:key AND checkpoint=:checkpoint",
+                {"key": account_key(target), "checkpoint": checkpoint})
+            if row is None:
+                return None
+            self._scope(row, target)
+            return self._payload(row["payload"])
+
+    async def lifecycle_events(self, target: ExecutionTarget, *, after_cursor: int = 0, limit: int = 100) -> dict:
+        require(type(after_cursor) is int and after_cursor >= 0 and type(limit) is int and 1 <= limit <= 200,
+                "CURSOR_INVALID", "Use a nonnegative activity cursor and a limit from 1 to 200.")
+        async with self.sessions() as session:
+            current = await self._row(session, """SELECT s.* FROM option_account_snapshot s JOIN option_account_cursor c
+                ON c.account_key=s.account_key AND c.account_sequence=s.account_sequence WHERE s.account_key=:key""", {"key": account_key(target)})
+            self._scope(current, target)
+            evidence = self._payload(current["payload"])
+            capability = evidence["capabilities"]
+            require(capability["lifecycle_support"] == "SUPPORTED", "LIFECYCLE_CAPABILITY_UNAVAILABLE", "No supported lifecycle source; an empty page is not evidence of no activity.")
+            require(self.clock() < utc_datetime(capability["valid_until"]), "ACCOUNT_CAPABILITIES_EXPIRED", "Lifecycle capability has expired.")
+            result = await session.execute("""SELECT sequence,payload FROM option_account_lifecycle
+                WHERE account_key=:key AND sequence>:cursor ORDER BY sequence LIMIT :limit""",
+                {"key": account_key(target), "cursor": after_cursor, "limit": limit + 1})
+            rows = list(result.mappings().all())
+            page = rows[:limit]
+            return {"events": [{"cursor": row["sequence"], "event": self._payload(row["payload"])} for row in page],
+                "next_cursor": page[-1]["sequence"] if page else after_cursor,
+                "has_more": len(rows) > limit, "source_complete": evidence["observation"]["lifecycle_complete"],
+                "checkpoint": evidence["checkpoint"], "execution_target": target.model_dump(mode="json")}
