@@ -261,3 +261,101 @@ def test_unsupported_contract_preserves_raw_evidence_and_blocks_entry():
             assert "UNRESOLVED_POSITION_IDENTITY" in result["blocking_reasons"]
             assert result["observation"]["unresolved_positions"] == [unresolved]
     asyncio.run(scenario())
+
+
+def test_http_refresh_collects_separate_ports_persists_and_reads_same_checkpoint():
+    from fastapi import FastAPI
+    import httpx
+    from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
+    from src.account.options_service import OptionAccountEvidenceService
+    from src.account.routes.options import router, option_error_response
+
+    async def scenario():
+        async with database() as (repo, target, now, sessions):
+            obs, owned, caps = evidence(target, now[0])
+            class Broker:
+                async def guard_target(self, requested):
+                    if requested != target:
+                        raise OptionDomainError("EXECUTION_TARGET_CHANGED", "Fixture target changed")
+                async def option_account_observation(self, requested):
+                    return obs
+                async def option_account_capabilities(self, requested):
+                    return caps
+            class Orders:
+                async def option_ownership(self, requested):
+                    return owned
+            app = FastAPI()
+            app.state.option_account_service = OptionAccountEvidenceService(repo, broker=Broker(), orders=Orders())
+            app.state.options_service_auth = OptionServiceAuth({"risk": "r" * 32})
+            app.add_exception_handler(OptionDomainError, option_error_response)
+            app.include_router(router)
+            query = {**target.model_dump(), "execution_target": account_key(target)}
+            base = f"/internal/options/v1/accounts/{target.account_id}"
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
+                    headers={"authorization": "Bearer " + "r" * 32}) as client:
+                response = await client.post(base + "/snapshots", json={"context": target.model_dump(), "max_age_ms": 5000,
+                    "refresh": True, "include_positions": True, "include_open_orders": True})
+                assert response.status_code == 200, response.text
+                snapshot = response.json()
+                assert snapshot["complete"] and snapshot["account_sequence"] == 1
+                assert snapshot == await repo.latest(target)
+                positions = await client.get(base + "/positions", params=query)
+                assert positions.status_code == 200, positions.text
+                position = positions.json()["positions"][0]
+                assert position["contract"]["contract_id"] == obs.positions[0].contract.contract_id
+                assert position["ownership_refs"][0]["source_ref"] == "order-fill"
+                assert position["cost_basis_cash"] == "480.000000000002"
+                assert positions.json()["checkpoint"] == snapshot["checkpoint"]
+                historical = await client.get(base + "/reconciliations/" + snapshot["checkpoint"], params=query)
+                assert historical.status_code == 200 and historical.json() == snapshot
+                capability = await client.get(base + "/capabilities", params=query)
+                assert capability.status_code == 200 and capability.json() == caps.model_dump(mode="json")
+                unknown = await client.get(base + "/reconciliations/" + "0" * 64, params=query)
+                assert unknown.status_code == 404
+                activities = await client.get(base + "/lifecycle-events", params=query)
+                assert activities.status_code == 200 and activities.json()["source_complete"]
+                second_contract = {**obs.positions[0].contract.model_dump(), "strike": "605"}
+                second_contract["contract_id"] = "opt_" + content_hash("CanonicalContract", second_contract)
+                second_position = copy(obs.positions[0], contract=second_contract, broker_position_ref="position-2", broker_binding_id="binding-2")
+                obs = copy(obs, snapshot_id="snapshot-2", positions=[obs.positions[0], second_position])
+                owned = copy(owned, lots=[owned.lots[0], copy(owned.lots[0], lot_id="lot-2", basket_id="basket-2", contract_id=second_contract["contract_id"])])
+                assert (await client.post(base + "/snapshots", json={"context": target.model_dump(), "max_age_ms": 5000,
+                    "refresh": True, "include_positions": True, "include_open_orders": True})).status_code == 200
+                page1 = (await client.get(base + "/positions", params={**query, "limit": 1})).json()
+                page2 = (await client.get(base + "/positions", params={**query, "limit": 1, "cursor": page1["next_cursor"]})).json()
+                assert len(page1["positions"]) == len(page2["positions"]) == 1
+                assert page1["positions"][0]["contract"] != page2["positions"][0]["contract"]
+                assert page2["next_cursor"] is None
+                bad_cursor = await client.get(base + "/positions", params={**query, "cursor": page1["next_cursor"], "basket_id": "basket-2"})
+                assert bad_cursor.status_code == 409
+                now[0] += timedelta(seconds=6)
+                stale = await client.get(base + "/positions", params=query)
+                assert stale.status_code == 409 and stale.json()["error"]["code"] == "ACCOUNT_SNAPSHOT_STALE"
+                assert (await client.get(base + "/reconciliations/" + snapshot["checkpoint"], params=query)).status_code == 200
+    asyncio.run(scenario())
+
+
+def test_scope_change_during_collection_never_commits_foreign_evidence():
+    from src.account.options_service import OptionAccountEvidenceService
+    async def scenario():
+        async with database() as (repo, target, now, sessions):
+            obs, owned, caps = evidence(target, now[0])
+            class Broker:
+                checks = 0
+                async def guard_target(self, requested):
+                    self.checks += 1
+                    if self.checks > 1:
+                        raise OptionDomainError("EXECUTION_TARGET_CHANGED", "Fixture connection switched")
+                async def option_account_observation(self, requested):
+                    return obs
+                async def option_account_capabilities(self, requested):
+                    return caps
+            class Orders:
+                async def option_ownership(self, requested):
+                    return owned
+            service = OptionAccountEvidenceService(repo, broker=Broker(), orders=Orders())
+            with pytest.raises(OptionDomainError, match="EXECUTION_TARGET_CHANGED"):
+                await service.snapshot(target, refresh=True)
+            with pytest.raises(OptionDomainError, match="ACCOUNT_EVIDENCE_UNAVAILABLE"):
+                await repo.latest(target)
+    asyncio.run(scenario())

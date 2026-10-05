@@ -13,6 +13,8 @@ from ati_shared_sdk.redis_client.manager import RedisClientManager
 if TYPE_CHECKING:  # pragma: no cover - for type hints only
     from ati_shared_sdk.database.engine import AsyncEngine
     from ati_shared_sdk.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
+    from .options_repository import OptionAccountRepository
+    from .options_service import BrokerAccountEvidencePort, OrdersOwnershipPort
 
 __all__ = ["AccountServiceResources"]
 
@@ -28,3 +30,7 @@ class AccountServiceResources:
     ib_client_factory: Callable[[], BrokerRunnerClient] | None = None
     ib_client_supervisor: BrokerClientSupervisor | None = None
     market_data_helper: "MarketDataSubscriptionBootstrapper | None" = None
+    option_account_repository: "OptionAccountRepository | None" = None
+    option_broker_evidence: "BrokerAccountEvidencePort | None" = None
+    option_orders_ownership: "OrdersOwnershipPort | None" = None
+    options_service_tokens: dict[str, str] | None = None
