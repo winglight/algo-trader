@@ -122,25 +122,30 @@ class RunnerOptionJournal:
             WHERE receipt_id=:id""", {"id": receipt_id})
 
     async def watermark(self, target, evidence: SourceWatermark):
+        async with self.sessions() as session:
+            account = await self._lock(session, target)
+            await self.watermark_in_transaction(session, target, account, evidence)
+
+    async def watermark_in_transaction(self, session, target, account, evidence):
+        """Caller holds the account lock while advancing its native cursor."""
+        require(account["account_key"] == account_key(target), "EXECUTION_TARGET_CHANGED", "Watermark changed its locked account.")
         evidence = SourceWatermark.model_validate(evidence.model_dump(mode="json"))
         wire, key = evidence.model_dump(mode="json"), account_key(target)
         identity = digest([key, evidence.source, evidence.dataset, evidence.source_ref])
-        async with self.sessions() as session:
-            account = await self._lock(session, target)
-            clock = await _row(session, "SELECT UTC_TIMESTAMP(6) AS now", {})
-            require(utc_datetime(evidence.reconciled_at).replace(tzinfo=None) <= clock["now"],
-                    "SOURCE_RANGE_INVALID", "A source cannot claim reconciliation from the future.")
-            prior = await _row(session, "SELECT * FROM broker_option_watermark WHERE watermark_id=:id", {"id": identity})
-            if prior:
-                require(prior["payload_hash"] == digest(wire) == digest(_payload(prior["payload"])),
-                        "SOURCE_WATERMARK_CONFLICT", "One source observation cannot change its range or completeness.")
-                return
-            await session.execute("""INSERT INTO broker_option_watermark
-                (watermark_id,account_key,source,dataset,source_ref,payload,payload_hash,captured_through_sequence)
-                VALUES (:id,:key,:source,:dataset,:ref,:payload,:hash,:sequence)""",
-                {"id": identity, "key": key, "source": evidence.source, "dataset": evidence.dataset, "ref": evidence.source_ref,
-                 "payload": canonical_bytes(wire).decode(), "hash": digest(wire), "sequence": account["event_sequence"]})
-            await self._append(session, target, account, {"kind": "WATERMARK", "watermark": wire,
+        clock = await _row(session, "SELECT UTC_TIMESTAMP(6) AS now", {})
+        require(utc_datetime(evidence.reconciled_at).replace(tzinfo=None) <= clock["now"],
+                "SOURCE_RANGE_INVALID", "A source cannot claim reconciliation from the future.")
+        prior = await _row(session, "SELECT * FROM broker_option_watermark WHERE watermark_id=:id", {"id": identity})
+        if prior:
+            require(prior["payload_hash"] == digest(wire) == digest(_payload(prior["payload"])),
+                    "SOURCE_WATERMARK_CONFLICT", "One source observation cannot change its range or completeness.")
+            return
+        await session.execute("""INSERT INTO broker_option_watermark
+            (watermark_id,account_key,source,dataset,source_ref,payload,payload_hash,captured_through_sequence)
+            VALUES (:id,:key,:source,:dataset,:ref,:payload,:hash,:sequence)""",
+            {"id": identity, "key": key, "source": evidence.source, "dataset": evidence.dataset, "ref": evidence.source_ref,
+             "payload": canonical_bytes(wire).decode(), "hash": digest(wire), "sequence": account["event_sequence"]})
+        await self._append(session, target, account, {"kind": "WATERMARK", "watermark": wire,
                 "captured_through_sequence": account["event_sequence"]})
 
     async def page(self, query: JournalQuery) -> JournalPage:
