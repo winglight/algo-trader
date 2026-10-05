@@ -33,29 +33,31 @@ class OptionEventInbox:
 
     async def receive(self, target: ExecutionTarget, *, source: str, raw_payload: bytes,
                       native_event_id: str | None = None) -> dict:
-        """Commit even malformed/unrecognized raw data before normalization.
+        """Commit raw bytes before normalization, retaining repeated native IDs."""
+        async with self.sessions() as session:
+            account = await lock_account(session, target)
+            return await self.receive_in_transaction(session, target, account, source=source, raw_payload=raw_payload, native_event_id=native_event_id)
 
-        No raw deduplication: absent or repeated event IDs cannot erase evidence.
-        Native source clocks/pages are not ordered by this local receive cursor.
-        """
+    async def receive_in_transaction(self, session, target, account, *, source, raw_payload, native_event_id=None):
+        """Caller owns the stable account lock and durable consumer cursor."""
         target = ExecutionTarget.model_validate(target.model_dump(mode="json"))
         _reference(source)
         _reference(native_event_id, nullable=True)
         require(type(raw_payload) is bytes and 0 < len(raw_payload) <= 8 * 1024 * 1024,
                 "RAW_PAYLOAD_INVALID", "A bounded original redacted byte payload is required.")
-        async with self.sessions() as session:
-            account = await lock_account(session, target)
-            sequence = account["raw_sequence"] + 1
-            require(sequence <= 2**53 - 1, "SEQUENCE_EXHAUSTED", "Raw receive sequence exhausted.")
-            receipt = "raw_" + uuid4().hex
-            await session.execute("""INSERT INTO option_order_raw_inbox
-                (receipt_id,account_key,receive_sequence,source,native_event_id,observed_target,raw_payload,raw_hash,received_at)
-                VALUES (:id,:key,:sequence,:source,:native,:target,:raw,:hash,UTC_TIMESTAMP(6))""",
-                {"id": receipt, "key": account["account_key"], "sequence": sequence, "source": source, "native": native_event_id,
-                 "target": canonical_bytes(target.model_dump(mode="json")).decode(), "raw": raw_payload, "hash": sha256(raw_payload).hexdigest()})
-            await session.execute("UPDATE option_order_account SET raw_sequence=:sequence WHERE account_key=:key",
-                {"sequence": sequence, "key": account["account_key"]})
-            return self._view(await self._receipt(session, target, receipt))
+        require(account["account_key"] == account_key(target), "EXECUTION_TARGET_CHANGED", "Raw receipt changed its locked account.")
+        sequence = account["raw_sequence"] + 1
+        require(sequence <= 2**53 - 1, "SEQUENCE_EXHAUSTED", "Raw receive sequence exhausted.")
+        receipt = "raw_" + uuid4().hex
+        await session.execute("""INSERT INTO option_order_raw_inbox
+            (receipt_id,account_key,receive_sequence,source,native_event_id,observed_target,raw_payload,raw_hash,received_at)
+            VALUES (:id,:key,:sequence,:source,:native,:target,:raw,:hash,UTC_TIMESTAMP(6))""",
+            {"id": receipt, "key": account["account_key"], "sequence": sequence, "source": source, "native": native_event_id,
+             "target": canonical_bytes(target.model_dump(mode="json")).decode(), "raw": raw_payload, "hash": sha256(raw_payload).hexdigest()})
+        await session.execute("UPDATE option_order_account SET raw_sequence=:sequence WHERE account_key=:key",
+            {"sequence": sequence, "key": account["account_key"]})
+        account["raw_sequence"] = sequence
+        return self._view(await self._receipt(session, target, receipt))
 
     async def _receipt(self, session, target, identity):
         record = await row(session, "SELECT * FROM option_order_raw_inbox WHERE account_key=:key AND receipt_id=:id",
@@ -92,21 +94,25 @@ class OptionEventInbox:
 
     async def stage(self, target, receipt_id, fact):
         """Bind one immutable normalized interpretation to an already durable raw receipt."""
+        async with self.sessions() as session:
+            await lock_account(session, target)
+            return await self.stage_in_transaction(session, target, receipt_id, fact)
+
+    async def stage_in_transaction(self, session, target, receipt_id, fact):
+        """Caller owns the stable account lock and durable consumer cursor."""
         wire = fact.model_dump(mode="json") if hasattr(fact, "model_dump") else fact
         fact = BROKER_FACT.validate_python(wire)
         wire = fact.model_dump(mode="json")
         content = digest(wire)
-        async with self.sessions() as session:
-            await lock_account(session, target)
-            record = await self._receipt(session, target, receipt_id)
-            if record["normalized_hash"] is not None:
-                require(record["normalized_hash"] == content and digest(payload(record["normalized"])) == content,
-                        "RAW_NORMALIZATION_CONFLICT", "A receipt cannot change its normalized interpretation.")
-                return self._view(record)
-            await session.execute("""UPDATE option_order_raw_inbox SET normalized=:fact,normalized_hash=:hash,
-                processing_state='PENDING',reason=NULL WHERE receipt_id=:id""",
-                {"id": receipt_id, "fact": canonical_bytes(wire).decode(), "hash": content})
-            return self._view(await self._receipt(session, target, receipt_id))
+        record = await self._receipt(session, target, receipt_id)
+        if record["normalized_hash"] is not None:
+            require(record["normalized_hash"] == content and digest(payload(record["normalized"])) == content,
+                    "RAW_NORMALIZATION_CONFLICT", "A receipt cannot change its normalized interpretation.")
+            return self._view(record)
+        await session.execute("""UPDATE option_order_raw_inbox SET normalized=:fact,normalized_hash=:hash,
+            processing_state='PENDING',reason=NULL WHERE receipt_id=:id""",
+            {"id": receipt_id, "fact": canonical_bytes(wire).decode(), "hash": content})
+        return self._view(await self._receipt(session, target, receipt_id))
 
     async def client_reference(self, target, group_id):
         """Also registers older journal groups before a future dispatch can use them."""

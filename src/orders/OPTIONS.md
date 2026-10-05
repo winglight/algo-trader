@@ -56,7 +56,19 @@ Broker status facts are retained without imposing receive-time order on broker t
 
 All non-applied raw receipts and unresolved progress reasons block new group admission. Historical command receipts still replay unchanged. Neither a parent terminal status nor all actual fills releases the active close slot or lot reservation: the subsequent terminal-reconciliation protocol must establish that authority. Late executions are retained and applied even after cancellation.
 
-`pending` returns bounded receipt summaries ordered by the local cursor; explicit `get(..., include_raw=True)` returns evidence. Callers must return to earlier pending pages after links/backfill arrive. An empty queue does not prove all broker pages, fee reports or lifecycle events were received. The production Runner journal/stream/backfill consumer, source watermarks, quarantine review/correction workflow and complete ownership HTTP evidence remain pending.
+`pending` returns bounded receipt summaries ordered by the local cursor; explicit `get(..., include_raw=True)` returns evidence. Callers must return to earlier pending pages after links/backfill arrive. An empty queue does not prove all broker pages, fee reports or lifecycle events were received. The Runner-to-Orders journal consumer and source-watermark transport are described below. Native stream/backfill producers, source reconciliation policy, quarantine review/correction workflow and complete ownership HTTP evidence remain pending.
+
+## Runner journal consumer
+
+Apply `ATI_OPTIONS_V9_ORDERS_CONSUMER` after the inbox migration. The Orders application builds `OptionJournalCollector` with its existing DB session factory and dedicated explicitly authenticated Runner client; it releases its handle and closes its owned client during shutdown.
+
+`POST /internal/options/v1/order-groups/broker-events/sync` is restricted to Options/Risk service credentials and accepts only `{context: ExecutionTarget, limit: 1..100}`. Callers cannot supply financial facts or choose/skip the stored cursor. A bounded call checks Runner context, reads `/broker/options/v1/events/query`, imports that page, replays a bounded pending batch and rechecks context. Missing dependencies are explicit errors, not empty evidence.
+
+A transaction writes the raw copy or normalized interpretation, immutable source event ID/payload, Runner-to-local receipt association and consumer cursor. Gaps and changed duplicate events are rejected. Overlapping pages/concurrent consumers do not duplicate receipts or rewind the cursor. Crash before cursor commit rolls back the whole page; crash afterwards leaves a durable local receipt to replay. Financial application still uses the inbox's separate atomic marker/fill/ownership/outbox transaction. A consumed cursor is delivery progress, not proof every raw event was interpreted or applied.
+
+Replay uses a separate durable scan position and wraps through pending receipts, so unresolved early events do not starve later links or fills. Quarantined and unrecognized raw records remain visible as unresolved. The sync response reports consumed sequence, observed Runner head, backlog, replay count and unresolved count; it does not contain a `complete` claim. Immutable per-source watermarks remain in the source-event history, including incomplete lifecycle/fee windows. A late connection change may reject the HTTP result after financial facts committed; the next generation resumes the same stable-account cursor without repeating effects.
+
+The HTTP collection path is wired. A running-round poller, native Runner callback/backfill producers, source completeness/review policy and full ownership evidence remain required; this endpoint does not activate any broker writer.
 
 ## Exit writer leases
 

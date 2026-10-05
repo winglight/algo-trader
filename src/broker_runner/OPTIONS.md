@@ -1,6 +1,6 @@
 # Options Runner read boundary
 
-`/broker/options/v1` is a private service API, separate from the legacy broker routes. All requests use closed `options/1.0` DTOs from `algo-trader-broker-sdk`; all monetary values are decimal strings. The shared `BrokerRunnerClient` has typed methods for every read route and never falls back to the legacy float/symbol endpoints.
+`/broker/options/v1` is a private service API, separate from the legacy broker routes. Adapter-facing requests use closed `options/1.0` DTOs from `algo-trader-broker-sdk`; the durable feed uses separate strict Shared SDK journal envelopes. All normalized monetary values are decimal strings. The shared `BrokerRunnerClient` has typed methods for every read route and never falls back to the legacy float/symbol endpoints.
 
 ## Identity and deployment prerequisites
 
@@ -31,9 +31,24 @@
 | `/history` | `option_history` | Market |
 | `/reconciliation` | `reconcile_options` | Account, Orders |
 | `/lifecycle/query` | `option_lifecycle_events` | Account |
+| `/events/query` | `option_journal_events` | Account, Orders |
 
 Responses are revalidated at both ends. Contract economic hashes and query filters must match; qualification accounts for every requested contract; snapshots account for each contract exactly once as quoted or missing and preserve the requested feed. History preserves data kind, contract set, time bounds and feed. Missing lifecycle evidence remains incomplete. These checks do not replace Market's executable-price freshness, calendar or entitlement gates.
 
 The account evidence routes preserve full contracts, raw carrying-cost units, native buying-power fields and lifecycle correction lineage. Account performs exact normalization and reconciles against Orders ownership. The adapter must retain raw references/hashes and report independent completeness of positions, orders, executions and lifecycle activity.
 
-This slice implements identity, generation and read transport, including application startup/shutdown wiring and Account financial collector integration. Order preview/submission/replacement, stream leases, durable execution/event correlation, Orders ownership HTTP and vendor extensions remain separate work packages. Synthetic adapter tests are fixture evidence only; no broker or account is certified by these tests.
+## Durable event journal and delivery
+
+Apply `ATI_OPTIONS_V9_RUNNER_JOURNAL` after the connection schema. The application constructs `RunnerOptionJournal` from the existing DB session factory, and clears the handle before closing the DB. There is no second financial ledger: exact cash/quantity authority remains the existing Orders fill rows.
+
+Trusted native collectors must first call `receive` with original redacted byte payloads and an independently verified observed target, then call `normalize` with a supported exact fact. Raw receipts have random IDs, SHA256 and original profile/generation provenance. Repeated or absent native IDs are retained. Unknown/malformed payloads do not disappear because normalization failed. There is no HTTP endpoint allowing callers to inject broker facts.
+
+Every raw receipt appends a `RAW` delivery event. Successful normalization later appends a separate `NORMALIZED` event; modifying the raw row alone would lose events already passed by a consumer cursor. One raw interpretation is immutable, and parallel duplicate normalization appends only one event. Stable-account locking occurs before any consistent-read snapshot, so a waiter sees previously committed normalization. Each stage commits its receipt/update, sequence and outbox atomically. Connection history proves the observed target; valid delayed facts from retired generations may be retained, but cannot authorize current requests.
+
+`/events/query` accepts `JournalQuery {context: ExecutionTarget, after_sequence, limit}` with an explicit full target and a limit of 1–100. It checks current Runner context before and after the DB read. The `JournalPage` contains a contiguous, checksummed sequence, `head_sequence`, `next_sequence` and `has_more`. It caps payload batches near 16 MiB and rejects gaps, altered bytes, cross-account evidence or cursors ahead of the durable head. The shared client performs the same integrity checks and never retries the transport automatically. A new generation can read older observations from the same stable account.
+
+`SourceWatermark` is separate evidence per source, dataset, query hash, bounded range and source observation ID. It preserves the provider cursor, unresolved references, reconciliation time and captured journal boundary. Missing pages/unresolved references cannot claim `source_complete`; future timestamps are rejected. New source observations append history; an existing source observation cannot change its payload. A complete EXECUTIONS window does not imply complete LIFECYCLE, FEES, POSITIONS or ORDER_STREAM evidence. Neither an empty page nor `has_more=false` is a broker-completeness claim.
+
+Orders consumes this feed through its authenticated collector and durable local cursor. The source journal/HTTP/consumer path is implemented and tested. Native adapter callbacks and codecs, overlap-window backfill scheduling, stream-gap recording, command/order-ref execution journal, source reconciliation policy and lifecycle normalization still require implementation before unattended trading.
+
+Current scope implements identity, generation, read transport and durable event delivery, including application startup/shutdown and Account/Orders collector integration. Order preview/submission/replacement, native stream producers and leases, Orders ownership HTTP and vendor extensions remain separate work packages. Synthetic adapter tests are fixture evidence only; no broker or account is certified by these tests.

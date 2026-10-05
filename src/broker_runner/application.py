@@ -35,6 +35,7 @@ from src.broker_runner.account_routes import router as broker_account_admin_rout
 from src.broker_runner.options_routes import router as broker_options_router
 from src.broker_runner.options_context import RunnerOptionContext
 from src.broker_runner.options_context_repository import OptionContextRepository
+from src.broker_runner.options_journal import RunnerOptionJournal
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.http_errors import option_error_response
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
@@ -705,6 +706,8 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         app.state.profile_registry = profile_registry
         app.state.broker_account_profile_service = broker_account_profile_service
         app.state.stream_manager = stream_manager
+        if database_engine is not None:
+            app.state.option_journal = RunnerOptionJournal(create_session_factory(database_engine))
         if database_engine is not None and broker_account_profile_service is not None:
             option_selection = RedisActiveAdapterSelectionStore(redis_manager, settings.active_adapter_redis_key)
             option_gate = BrokerSwitchGateReader(redis_manager, enabled=True)
@@ -765,6 +768,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         try:
             yield
         finally:
+            app.state.option_journal = None
             if app.state.option_context is not None:
                 try:
                     await app.state.option_context.close()
@@ -812,6 +816,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     )
     app.state.broker_admin_api_token = settings.admin_api_token
     app.state.option_context = None
+    app.state.option_journal = None
     app.state.options_service_auth = OptionServiceAuth.from_json(env_map.get("ATI_OPTIONS_SERVICE_TOKENS"))
     app.add_exception_handler(OptionDomainError, option_error_response)
     configure_redoc_docs(

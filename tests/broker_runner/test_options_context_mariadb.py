@@ -380,6 +380,8 @@ def test_application_lifespan_wires_registry_connection_listener_and_switch_gate
             app = application.create_app(settings)
             async with app.router.lifespan_context(app):
                 assert isinstance(app.state.option_context, RunnerOptionContext)
+                from src.broker_runner.options_journal import RunnerOptionJournal
+                assert isinstance(app.state.option_journal, RunnerOptionJournal)
                 assert len(listeners) == 1
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://fixture") as transport:
                     client = BrokerRunnerClient(object(), options_service_token="a" * 32)
@@ -397,6 +399,7 @@ def test_application_lifespan_wires_registry_connection_listener_and_switch_gate
                     redis.gate = None
                     await client.guard_option_context(current.scope)
             assert app.state.option_context is None and not listeners
+            assert app.state.option_journal is None
             target = ExecutionTarget(account_id=current.scope.account, broker=current.broker, environment="PAPER",
                 profile_id=current.scope.profile_id, expected_generation=current.scope.expected_generation)
             with pytest.raises(OptionDomainError, match="EXECUTION_TARGET_UNAVAILABLE"):

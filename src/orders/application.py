@@ -49,6 +49,7 @@ from .routes import include_routes
 from .service import OrderExecutionService
 from .options_leases import OptionWriterLeaseRepository
 from .options_lease_service import OptionWriterLeaseService, RunnerOptionContextGuard
+from .options_collector import OptionJournalCollector
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.http_errors import option_error_response
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
@@ -454,6 +455,9 @@ def create_app(
         if writer_repository is None:
             writer_repository = OptionWriterLeaseRepository(repository_obj.session_factory)
         app.state.option_writer_service = OptionWriterLeaseService(writer_repository, resources.option_context_guard)
+        app.state.option_journal_collector = resources.option_journal_collector or OptionJournalCollector(
+            repository_obj.session_factory, option_runner_client or getattr(resources.option_context_guard, "client", None),
+            resources.option_context_guard)
 
         trade_log_repository = resources.trade_log_repository
         if trade_log_repository is None:
@@ -527,6 +531,7 @@ def create_app(
             if background_tasks:
                 await asyncio.gather(*background_tasks, return_exceptions=True)
             await service.shutdown()
+            app.state.option_journal_collector = None
             if option_runner_client is not None:
                 await option_runner_client.close()
             if registrar is not None:
@@ -559,6 +564,7 @@ def create_app(
     app.state.settings = settings
     app.state.resources = resources
     app.state.options_service_auth = option_auth
+    app.state.option_journal_collector = resources.option_journal_collector
     app.state.option_writer_service = (OptionWriterLeaseService(resources.option_writer_repository, resources.option_context_guard)
                                       if resources.option_writer_repository is not None else None)
     app.add_exception_handler(OptionDomainError, option_error_response)
