@@ -21,6 +21,7 @@ from .options_fills import ADAPTERS
 from .options_leases import OptionWriterLeaseRepository
 from .options_ownership import group_event, payload, project_ownership, rows
 from .options_store import lock_account, row
+from .options_progress import ensure_client_reference
 
 
 class OptionOrderGroupRepository:
@@ -88,6 +89,11 @@ class OptionOrderGroupRepository:
                     (group.basket_id, group.round_id, group.plan_hash), "PROTECTION_SESSION_CONFLICT", "Protection session is bound to another frozen round.")
             projection = await project_ownership(session, target)
             require(not projection.reasons, "OWNERSHIP_REVIEW_REQUIRED", "Financial ownership requires reconciliation before new groups.")
+            unresolved = await row(session, """SELECT receipt_id FROM option_order_raw_inbox
+                WHERE account_key=:key AND processing_state<>'APPLIED' LIMIT 1""", {"key": key})
+            unallocated = await row(session, """SELECT group_id FROM option_order_group WHERE account_key=:key
+                AND progress_reasons IS NOT NULL AND JSON_LENGTH(progress_reasons)>0 LIMIT 1""", {"key": key})
+            require(unresolved is None and unallocated is None, "ORDER_RECONCILIATION_REQUIRED", "Unresolved broker evidence blocks new group admission.")
             if group.action == "OPEN":
                 occupied = await row(session, "SELECT group_id FROM option_order_group WHERE open_round_key=:round",
                     {"round": digest([key, group.round_id])})
@@ -167,6 +173,7 @@ class OptionOrderGroupRepository:
             for allocation in command.closing_lot_allocations:
                 await session.execute("INSERT INTO option_close_allocation (group_id,lot_id,leg_id,contracts) VALUES (:group,:lot,:leg,:quantity)",
                     {"group": identity, "lot": allocation.lot_id, "leg": allocation.leg_id, "quantity": Decimal(allocation.contracts)})
+            await ensure_client_reference(session, target, identity)
             await project_ownership(session, target)
             await self._event(session, state, "CLAIM_RESERVATION" if group.action == "OPEN" else "VERIFY_CLOSE_PERMIT",
                 {"command": command.model_dump(mode="json"), "guardian_instance_id": guardian_instance_id})
@@ -181,7 +188,10 @@ class OptionOrderGroupRepository:
                 raise OptionDomainError("ORDER_GROUP_NOT_FOUND", "Order group was not found in this account.", status=404)
             command = payload(state["request"])
             legs = await rows(session, "SELECT * FROM option_order_leg WHERE group_id=:id ORDER BY leg_id", {"id": identity})
+            reference = await row(session, "SELECT client_order_ref FROM option_order_client_ref WHERE group_id=:id", {"id": identity})
             return {"order_group": {**command["order_group"], "status": state["status"]}, "admission_phase": state["admission_phase"],
+                "client_order_ref": reference["client_order_ref"] if reference else None,
+                "progress_reasons": payload(state["progress_reasons"]) or [],
                 "resource_version": state["resource_version"], "active_close_key": state["active_close_key"],
                 "leg_progress": [{"leg_id": leg["leg_id"], "order_id": leg["order_id"], "target_contracts": int(leg["target_contracts"]),
                     "filled_contracts": int(leg["filled_contracts"])} for leg in legs],
