@@ -525,8 +525,12 @@ def create_app(
         guardian_enabled = resources.option_guardian_enabled or os.getenv("RISK_OPTIONS_GUARDIAN_ENABLED", "").lower() in _TRUTHY
         app.state.option_protection_repository = protection_repository
         app.state.option_guardian = guardian
-        app.state.option_entry_service = OptionEntryService(guardian, policies=resources.option_entry_policy_provider or
-            OptionEntryPolicies.from_json(os.getenv("RISK_OPTIONS_ENTRY_POLICIES")))
+        entry_policies = resources.option_entry_policy_provider
+        if entry_policies is None:
+            entry_policies = OptionEntryPolicies.from_json(os.getenv("RISK_OPTIONS_ENTRY_POLICIES"),
+                os.getenv("RISK_OPTIONS_ENTRY_POLICY_RULES"))
+            await entry_policies.initialize(protection_repository.sessions)
+        app.state.option_entry_service = OptionEntryService(guardian, policies=entry_policies)
 
         state_store = resources.state_store
         if state_store is None:

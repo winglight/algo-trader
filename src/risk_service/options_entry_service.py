@@ -19,29 +19,7 @@ from ati_shared_sdk.common.options.orders_control import WriterLeaseClaim
 
 from .exposure_repository import ExposureRequest
 from .exposure_service import ExposureService
-
-
-class OptionEntryPolicies:
-    """Explicit server configuration; an empty registry never assumes zero fees."""
-    def __init__(self, policies=()):
-        self.policies = {}
-        require(len(policies) <= 1000, "EXPOSURE_POLICY_INVALID", "Policy registry is bounded.")
-        for value in policies:
-            policy = OptionEntryPolicyEvidence.model_validate(value)
-            key = (account_key(policy.context), policy.plan_hash)
-            require(key not in self.policies, "EXPOSURE_POLICY_INVALID", "An exact account/plan has one current policy.")
-            self.policies[key] = policy
-
-    @classmethod
-    def from_json(cls, raw):
-        values = strict_json_loads(raw) if raw else []
-        require(type(values) is list, "EXPOSURE_POLICY_INVALID", "Server policy configuration must be a list.")
-        return cls(values)
-
-    async def policy(self, request):
-        result = self.policies.get((account_key(request.context), content_hash("OptionExecutionSpec", request.spec.model_dump(mode="json"))))
-        require(result is not None, "EXPOSURE_POLICY_UNAVAILABLE", "No certified server policy covers this plan.")
-        return result
+from .options_entry_policies import OptionEntryPolicies
 
 
 class OptionEntryService:

@@ -1,0 +1,155 @@
+"""Risk-owned, versioned coverage rules derive exact plan funding/fee bounds."""
+
+from datetime import date, datetime, timezone
+from decimal import localcontext
+from typing import Literal
+
+from pydantic import Field, field_validator, model_validator
+
+from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Identifier, account_key
+from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_string, decimal_value, digest, strict_json_loads, utc_datetime
+from ati_shared_sdk.common.options.contract import content_hash
+from ati_shared_sdk.common.options.entry_risk import OptionEntryPolicyEvidence
+from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.options.semantics import P0_STRUCTURES, structure_family
+
+from .exposure_repository import AccountScope
+
+
+class OptionEntryPolicyRule(EvidenceModel):
+    account: AccountScope
+    policy_id: Identifier
+    revision: int = Field(ge=1, le=2**53 - 1)
+    source_ref: Identifier
+    certification: Literal["PAPER_CERTIFIED", "LIVE_CERTIFIED"]
+    underlying: Literal["SPY", "QQQ"]
+    structure: str
+    expiry_from: str
+    expiry_through: str
+    strike_min: str
+    strike_max: str
+    max_groups: int = Field(ge=1, le=2**53 - 1)
+    max_attempts: int = Field(ge=1, le=100)
+    max_abs_entry_price: str
+    required_cash_per_group: str
+    required_buying_power_per_group: str
+    incremental_risk_cash_per_group: str
+    assignment_cash_per_group: str
+    opening_fee_fixed_cash: str
+    opening_fee_per_contract: str
+    closing_fee_fixed_cash: str
+    closing_fee_per_contract: str
+    as_of: str
+    expires_at: str
+
+    @field_validator("strike_min", "strike_max", "max_abs_entry_price", "required_cash_per_group",
+        "required_buying_power_per_group", "incremental_risk_cash_per_group", "assignment_cash_per_group",
+        "opening_fee_fixed_cash", "opening_fee_per_contract", "closing_fee_fixed_cash", "closing_fee_per_contract")
+    @classmethod
+    def cash(cls, value):
+        require(decimal_value(value) >= 0, "EXPOSURE_POLICY_INVALID", "Policy bounds cannot be negative.")
+        return decimal_string(decimal_value(value))
+
+    @model_validator(mode="after")
+    def coverage(self):
+        require(self.structure in P0_STRUCTURES, "EXPOSURE_POLICY_INVALID", "Policy needs a supported structure.")
+        require(date.fromisoformat(self.expiry_from).isoformat() == self.expiry_from
+                and date.fromisoformat(self.expiry_through).isoformat() == self.expiry_through
+                and self.expiry_from <= self.expiry_through,
+                "EXPOSURE_POLICY_INVALID", "Policy expiry coverage must be explicit and ordered.")
+        require(0 < decimal_value(self.strike_min) <= decimal_value(self.strike_max)
+                and decimal_value(self.max_abs_entry_price) > 0
+                and utc_datetime(self.as_of) < utc_datetime(self.expires_at),
+                "EXPOSURE_POLICY_INVALID", "Policy needs bounded strike, price and validity ranges.")
+        require(self.certification == ("LIVE_CERTIFIED" if self.account.environment == "LIVE" else "PAPER_CERTIFIED"),
+                "EXPOSURE_POLICY_INVALID", "Policy certification differs from the account environment.")
+        return self
+
+    def covers(self, request, family):
+        spec, target = request.spec, request.context
+        price = decimal_value(request.replacement.conservative_price if request.replacement else spec.order_policy.entry_signed_limit)
+        return (self.account.key == account_key(target) and self.structure == family
+            and spec.groups <= self.max_groups and spec.order_policy.max_attempts <= self.max_attempts
+            and abs(price) <= decimal_value(self.max_abs_entry_price)
+            and all(leg.contract.underlying == self.underlying and leg.contract.currency == "USD"
+                and leg.contract.multiplier == 100 and leg.contract.deliverable_id == "STANDARD_100_SHARES"
+                and leg.contract.exercise_style == "AMERICAN" and leg.contract.settlement == "PHYSICAL"
+                and self.expiry_from <= leg.contract.expiry <= self.expiry_through
+                and decimal_value(self.strike_min) <= decimal_value(leg.contract.strike) <= decimal_value(self.strike_max)
+                and abs(leg.ratio) == 1 for leg in spec.legs))
+
+    def estimate(self, request):
+        # Funding covers the entire round, including a remaining-group reprice.
+        # Existing assessment adds repeat-opening fees and expiry-loss floors.
+        with localcontext() as context:
+            context.prec = 160
+            groups = request.spec.groups
+            contracts = groups * sum(abs(leg.ratio) for leg in request.spec.legs)
+            amounts = {name: decimal_string(decimal_value(getattr(self, source)) * groups) for name, source in (
+                ("required_cash_bound", "required_cash_per_group"),
+                ("required_buying_power_bound", "required_buying_power_per_group"),
+                ("incremental_risk_cash_bound", "incremental_risk_cash_per_group"),
+                ("assignment_cash_requirement", "assignment_cash_per_group"))}
+            for side in ("opening", "closing"):
+                amounts[side + "_fee_cash"] = decimal_string(decimal_value(getattr(self, side + "_fee_fixed_cash"))
+                    + decimal_value(getattr(self, side + "_fee_per_contract")) * contracts)
+        return OptionEntryPolicyEvidence(context=request.context,
+            plan_hash=content_hash("OptionExecutionSpec", request.spec.model_dump(mode="json")),
+            policy_id=self.policy_id, revision=self.revision, source_ref="policy_" + digest(self.model_dump(mode="json")),
+            method="CERTIFIED_CONSERVATIVE", certification=self.certification,
+            as_of=self.as_of, expires_at=self.expires_at, **amounts)
+
+
+class OptionEntryPolicies:
+    """Explicit policies remain supported; reusable rules are never auto-certified."""
+
+    def __init__(self, policies=(), *, rules=()):
+        self.policies = {}
+        require(len(policies) + len(rules) <= 1000, "EXPOSURE_POLICY_INVALID", "Policy registry is bounded.")
+        for value in policies:
+            policy = OptionEntryPolicyEvidence.model_validate(value)
+            key = (account_key(policy.context), policy.plan_hash)
+            require(key not in self.policies, "EXPOSURE_POLICY_INVALID", "An exact account/plan has one current policy.")
+            self.policies[key] = policy
+        self.rules = tuple(OptionEntryPolicyRule.model_validate(value) for value in rules)
+        keys = [(rule.account.key, rule.policy_id) for rule in self.rules]
+        require(len(set(keys)) == len(keys), "EXPOSURE_POLICY_INVALID", "Only one current revision of each policy may be configured.")
+        self.initialized = not self.rules
+
+    @classmethod
+    def from_json(cls, raw, rules_raw=None):
+        values, rules = (strict_json_loads(value) if value else [] for value in (raw, rules_raw))
+        require(type(values) is list and type(rules) is list, "EXPOSURE_POLICY_INVALID", "Server policy configuration must be lists.")
+        return cls(values, rules=rules)
+
+    async def initialize(self, sessions):
+        """Retain immutable definitions at startup; entry evaluation stays read-only."""
+        if not self.rules:
+            return
+        async with sessions() as session:
+            for rule in self.rules:
+                body = rule.model_dump(mode="json")
+                params = dict(key=rule.account.key, id=rule.policy_id, revision=rule.revision,
+                    hash=digest(body), payload=canonical_bytes(body).decode())
+                await session.execute("""INSERT INTO option_entry_policy_definition
+                    (account_key,policy_id,revision,definition_hash,definition)
+                    VALUES (:key,:id,:revision,:hash,:payload)
+                    ON DUPLICATE KEY UPDATE definition_hash=definition_hash""", params)
+                row = (await session.execute("""SELECT definition_hash,definition FROM option_entry_policy_definition
+                    WHERE account_key=:key AND policy_id=:id AND revision=:revision""", params)).mappings().first()
+                require(row is not None and row["definition_hash"] == params["hash"]
+                        and strict_json_loads(row["definition"]) == body,
+                        "EXPOSURE_POLICY_CONFLICT", "A saved policy revision cannot change its definition.")
+        self.initialized = True
+
+    async def policy(self, request):
+        result = self.policies.get((account_key(request.context), content_hash("OptionExecutionSpec", request.spec.model_dump(mode="json"))))
+        if result is not None:
+            return result
+        require(self.initialized, "EXPOSURE_POLICY_UNAVAILABLE", "Policy definitions have not been retained.")
+        family = structure_family([leg.model_dump(mode="json") for leg in request.spec.legs])
+        now = datetime.now(timezone.utc)
+        matches = [rule for rule in self.rules if utc_datetime(rule.as_of) <= now < utc_datetime(rule.expires_at)
+                   and rule.covers(request, family)]
+        require(len(matches) == 1, "EXPOSURE_POLICY_UNAVAILABLE", "Exactly one current certified policy must cover this plan.")
+        return matches[0].estimate(request)

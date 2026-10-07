@@ -81,7 +81,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
             async with orders_database(target) as (groups, fills, order_sessions, _):
                 sql = (ROOT / "data/algo_trader.sql").read_text()
                 async with sessions() as session:
-                    for suffix in ("PROTECTION", "ACCOUNT", "OPTION_DISPATCH", "LIFECYCLE_EVIDENCE"):
+                    for suffix in ("PROTECTION", "ACCOUNT", "OPTION_DISPATCH", "LIFECYCLE_EVIDENCE", "ENTRY_POLICY"):
                         block = sql.split(f"-- ATI_OPTIONS_V9_{suffix}_BEGIN")[1].split(f"-- ATI_OPTIONS_V9_{suffix}_END")[0]
                         block = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("--"))
                         for statement in block.split(";"):
@@ -250,10 +250,17 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     wire["evidence_hash"] = digest({key: value for key, value in wire.items() if key != "evidence_hash"})
                                     return OptionMarketCalendarEvidence.model_validate(wire)
                             guardian.market = EntryMarket()
-                            policy = dict(context=target.model_dump(mode="json"), plan_hash=content_hash("OptionExecutionSpec", spec.model_dump(mode="json")),
-                                policy_id="fixture-entry-bounds", revision=1, source_ref="fixture-certified-funding", method="CERTIFIED_CONSERVATIVE",
-                                certification="PAPER_CERTIFIED", required_cash_bound="320", required_buying_power_bound="320",
-                                incremental_risk_cash_bound="320", assignment_cash_requirement="0", opening_fee_cash="2.6", closing_fee_cash="2.6",
+                            policy = dict(account=scope.model_dump(), policy_id="fixture-entry-bounds", revision=1,
+                                source_ref="fixture-certified-funding", certification="PAPER_CERTIFIED",
+                                underlying="SPY", structure="CALL_DEBIT_VERTICAL",
+                                expiry_from=spec.legs[0].contract.expiry, expiry_through=spec.legs[0].contract.expiry,
+                                strike_min=min((leg.contract.strike for leg in spec.legs)),
+                                strike_max=max((leg.contract.strike for leg in spec.legs)),
+                                max_groups=2, max_attempts=2, max_abs_entry_price="2",
+                                required_cash_per_group="160", required_buying_power_per_group="160",
+                                incremental_risk_cash_per_group="160", assignment_cash_per_group="0",
+                                opening_fee_fixed_cash="0", opening_fee_per_contract="0.65",
+                                closing_fee_fixed_cash="0", closing_fee_per_contract="0.65",
                                 as_of=utc_string(datetime.now(timezone.utc) - timedelta(seconds=1)), expires_at=utc_string(datetime.now(timezone.utc) + timedelta(minutes=5)))
                             class EntryPolicies(OptionEntryPolicies):
                                 refreshed_replacement = None
@@ -264,12 +271,19 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                         await refresh_budget()
                                         self.refreshed_replacement = request.command_id
                                     return await super().policy(request)
-                            risk_app.state.option_entry_service = OptionEntryService(guardian, policies=EntryPolicies([policy]))
+                            policies = EntryPolicies(rules=[policy])
+                            await policies.initialize(sessions)
+                            risk_app.state.option_entry_service = OptionEntryService(guardian, policies=policies)
                             entry_request = OptionEntryRequest(context=target, command_id="entry-" + str(uuid4()), round_id=command.order_group.round_id,
                                 order_group_id=command.order_group.order_group_id, intent_id=command.order_group.intent_id, spec=spec)
                             entry_client = OptionEntryClient("http://risk", service_token=tokens["options"], client=risk_http)
                             decision = await entry_client.evaluate(entry_request)
                             assert decision.allowed, decision.reasons
+                            async with sessions() as session:
+                                definition = (await session.execute("SELECT definition_hash,definition FROM option_entry_policy_definition WHERE account_key=:key",
+                                    {"key": scope.key})).mappings().one()
+                            assert decision.evidence.policy.source_ref == "policy_" + definition["definition_hash"]
+                            assert definition["definition_hash"] == digest(policies.rules[0].model_dump(mode="json"))
                             assert decision.evidence.metrics.max_loss_cash == "305.2" and decision.evidence.metrics.required_buying_power == "320"
                             assert await exposure.get(scope, option_reservation_id(target, entry_request.command_id)) is None
                             # Cancel an accepted opening before its native send,
@@ -724,6 +738,6 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert not any(actual.values()) and len(market.native.submitted) == 11
                 finally:
                     async with sessions() as session:
-                        for table in ("broker_option_cancel", "broker_option_lifecycle_evidence", "broker_option_dispatch", "option_entry_replacement", "option_protection_command", "option_protection_session", "option_account_outbox", "option_account_fee", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):
+                        for table in ("option_entry_policy_definition", "broker_option_cancel", "broker_option_lifecycle_evidence", "broker_option_dispatch", "option_entry_replacement", "option_protection_command", "option_protection_session", "option_account_outbox", "option_account_fee", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):
                             await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": scope.key})
     asyncio.run(scenario())
