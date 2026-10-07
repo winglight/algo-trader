@@ -258,6 +258,16 @@ connection and verified managed Paper account, without reconnect/replay.
 
 This is the native read foundation. The package does not yet declare the full
 options extension, so Runner's production handshake remains closed until the
-remaining account, event/order and reconciliation ports are implemented. The
+remaining account certification, event/order and reconciliation ports are implemented. The
 fixture walkthrough exercises actual ib_async contract/ticker objects without a
 Gateway. No account, Greek units, calendar or trading shape is certified by it.
+
+IB account reads now use native multi-account request IDs scoped to the verified
+Paper account and their end callbacks, not the legacy account cache. The
+existing non-trade evidence archive callback retains decoded account/position/order
+observations before returning a checkpoint. AvailableFunds uses its explicit
+semantics; account position conIds are requalified and native avgCost keeps an
+UNKNOWN unit. Stable permId references project through Account's existing order
+identity hashing. API downloads do not certify manual-order visibility or
+execution/lifecycle/fee coverage. The same native read walkthrough is consumed
+by the real Local Account projection; full Runner handshake remains pending.
