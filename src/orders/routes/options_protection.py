@@ -53,3 +53,39 @@ async def replacement(request: Request):
     service = getattr(request.app.state, "option_terminal_service", None)
     require(service is not None, "TERMINAL_RECONCILIATION_UNAVAILABLE", "Orders reconciliation is unavailable.")
     return await service.replacement(command)
+
+
+async def recovery_request(request, model):
+    auth = getattr(request.app.state, "options_service_auth", None)
+    require(auth is not None, "SERVICE_AUTH_UNCONFIGURED", "Recovery requires service authentication.")
+    auth.authenticate(request.headers.get("authorization"), allowed=frozenset({"risk"}))
+    require(not request.query_params, "PROTECTION_REQUEST_INVALID", "Recovery accepts no query overrides.")
+    try:
+        command = model.model_validate(strict_json_loads(await request.body()))
+    except ValidationError as exc:
+        raise OptionDomainError("PROTECTION_REQUEST_INVALID", "A complete recovery scope is required.") from exc
+    service = getattr(request.app.state, "option_terminal_service", None)
+    require(service is not None, "RECOVERY_UNAVAILABLE", "Orders recovery storage is unavailable.")
+    return service, command
+
+
+@router.post("/protection-recoveries/query")
+async def recoveries(request: Request):
+    from ati_shared_sdk.common.options.recovery import OptionRecoveryQuery
+    from ..options_recovery import pending
+    service, command = await recovery_request(request, OptionRecoveryQuery)
+    return await pending(service, command.context)
+
+
+@router.post("/protection-recoveries/activate")
+async def activate_recovery(request: Request):
+    from ati_shared_sdk.common.options.recovery import OptionRecoveryActivate
+    from ..options_recovery import activate, pending
+    service, command = await recovery_request(request, OptionRecoveryActivate)
+    notices = await pending(service, command.context)
+    notice = next((item for item in notices.items if item.recovery_id == command.recovery_id), None)
+    require(notice is not None, "RECOVERY_NOT_FOUND", "No active recovery exists for this account.")
+    groups = getattr(request.app.state, "option_group_service", None)
+    require(groups is not None and groups.risk is not None, "PROTECTION_UNAVAILABLE", "Orders must independently read Risk recovery state.")
+    details = await groups.risk.get(notice.protection_session_id, command.context)
+    return await activate(service, command, details)

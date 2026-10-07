@@ -318,6 +318,7 @@ class ExposureRepository:
 
     @staticmethod
     def _ready(budget, now):
+        require(not budget.get("option_recovery_required", False), "ACCOUNT_RECOVERY_REQUIRED", "Late option exposure must be reconciled before new entry.")
         require(budget["options_enabled"], "ACCOUNT_OPTIONS_DISABLED", "Coordinated admission is not enabled for this account.")
         require(budget["all_order_writers_admission_version"] >= 1, "ADMISSION_WRITERS_INCOMPLETE", "Not all account order writers use admission.")
         require(budget["complete"] and budget["unresolved_orders"] == 0 and budget["unallocated_positions"] == 0,

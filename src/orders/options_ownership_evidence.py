@@ -124,6 +124,9 @@ class OptionOwnershipRepository:
                 {"key": key, "limit": MAX_EVIDENCE_ROWS + 1})
             unresolved = {item["receipt_id"] for item in pending}
             reasons = set(projection.reasons)
+            recovery = await row(session, "SELECT recovery_id FROM option_protection_recovery WHERE account_key=:key AND phase='PENDING' LIMIT 1", {"key": key})
+            if recovery is not None:
+                reasons.add("TERMINAL_EXPOSURE_RECOVERY_REQUIRED")
             if pending: reasons.add("ORDER_EVENTS_UNRESOLVED")
             for state in states:
                 progress = payload(state["progress_reasons"]) or []

@@ -92,7 +92,9 @@ class OptionOrderGroupRepository:
                 return CommandAccepted.model_validate(payload(prior["accepted_receipt"]))
             terminal = await row(session, "SELECT receipt_hash FROM option_terminal_reconciliation WHERE account_key=:key AND session_id=:id LIMIT 1",
                 {"key": key, "id": group.protection_session_id})
-            require(terminal is None, "PROTECTION_CLOSED", "A terminally reconciled round cannot accept new groups.")
+            if terminal is not None:
+                from .options_recovery import allow_terminal_close
+                await allow_terminal_close(session, group)
             await self.leases.assert_writer(session, target, group.protection_session_id, group.guardian_epoch, owner=guardian_instance_id)
             now = await self.leases._now(session)
             require(now < utc_datetime(command.expires_at).replace(tzinfo=None), "QUOTE_EXPIRED", "Order command's quote validity expired.")
@@ -112,6 +114,8 @@ class OptionOrderGroupRepository:
                 AND progress_reasons IS NOT NULL AND JSON_LENGTH(progress_reasons)>0 LIMIT 1""", {"key": key})
             require(unresolved is None and unallocated is None, "ORDER_RECONCILIATION_REQUIRED", "Unresolved broker evidence blocks new group admission.")
             if group.action == "OPEN":
+                from .options_recovery import require_entry_clear
+                await require_entry_clear(session, target)
                 if replacement_receipt is not None:
                     from .options_replacement import transfer_open_slot
                     await transfer_open_slot(session, command, spec, replacement_receipt)
