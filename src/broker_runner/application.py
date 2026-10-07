@@ -33,6 +33,7 @@ from src.broker_runner.database_registry import DatabaseProfileAdapterFactory
 from src.broker_runner.fund_collector import InactiveProfileFundCollector
 from src.broker_runner.account_routes import router as broker_account_admin_router
 from src.broker_runner.options_routes import router as broker_options_router
+from src.broker_runner.admission_control import RunnerAdmissionControl, ordinary_entry
 from src.broker_runner.options_stream_routes import router as option_stream_router
 from src.broker_runner.options_context import RunnerOptionContext
 from src.broker_runner.options_lifecycle import OptionLifecycleArchive
@@ -782,6 +783,9 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         # A broker gateway can be temporarily unavailable at process start.
         # Keep the HTTP service alive so health checks and callers can receive
         # an explicit connection error instead of a restart loop or 500.
+        if database_engine is not None:
+            app.state.admission_control = RunnerAdmissionControl(app.state.option_context,
+                sessions=create_session_factory(database_engine))
         adapter_start_task = asyncio.create_task(
             _start_adapter_with_recovery(active_adapter),
             name="broker-runner.adapter-start",
@@ -820,6 +824,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                     await option_activity_task
             app.state.stock_dispatch_service = None
             app.state.option_dispatch_service = None
+            app.state.admission_control = None
             await stop_discovered_service_clients(dispatch_bootstrap_task, dispatch_bootstrap)
             app.state.option_journal = None
             app.state.option_lifecycle_archive = None
@@ -872,6 +877,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     )
     app.state.broker_admin_api_token = settings.admin_api_token
     app.state.option_context = None
+    app.state.admission_control = None
     app.state.stock_dispatch_service = None
     app.state.option_dispatch_service = None
     app.include_router(option_dispatch_router)
@@ -1408,7 +1414,8 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
 
     @app.post("/broker/orders/{order_id}/modify")
     async def modify_provider_order(order_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
-        modify = getattr(_active_adapter(), "modify_order", None)
+        adapter = _active_adapter()
+        modify = getattr(adapter, "modify_order", None)
         if not callable(modify):
             raise HTTPException(
                 status_code=409,
@@ -1427,17 +1434,19 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                     "message": f"Unsupported modify fields: {sorted(unknown)}",
                 },
             )
-        await modify(
-            order_id,
-            quantity=payload.get("quantity"),
-            limit_price=payload.get("limit_price"),
-            stop_price=payload.get("stop_price"),
-        )
+        async with ordinary_entry(app, adapter):
+            await modify(
+                order_id,
+                quantity=payload.get("quantity"),
+                limit_price=payload.get("limit_price"),
+                stop_price=payload.get("stop_price"),
+            )
         return {"modified": True, "order_id": order_id}
 
     @app.post("/broker/provider/flatten")
     async def flatten_provider_position(payload: Mapping[str, Any]) -> dict[str, Any]:
-        flatten = getattr(_active_adapter(), "flatten_position", None)
+        adapter = _active_adapter()
+        flatten = getattr(adapter, "flatten_position", None)
         if not callable(flatten):
             raise HTTPException(
                 status_code=409,
@@ -1454,12 +1463,14 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                     "message": "confirm=true is required",
                 },
             )
-        await flatten()
+        async with ordinary_entry(app, adapter):
+            await flatten()
         return {"flatten_requested": True}
 
     @app.post("/broker/provider/partial-close")
     async def partial_close_provider_position(payload: Mapping[str, Any]) -> dict[str, Any]:
-        partial = getattr(_active_adapter(), "partial_close_position", None)
+        adapter = _active_adapter()
+        partial = getattr(adapter, "partial_close_position", None)
         if not callable(partial):
             raise HTTPException(
                 status_code=409,
@@ -1468,7 +1479,8 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                     "message": "The active adapter is not in provider_api mode",
                 },
             )
-        await partial(int(payload.get("quantity") or 0))
+        async with ordinary_entry(app, adapter):
+            await partial(int(payload.get("quantity") or 0))
         return {"partial_close_requested": True, "quantity": int(payload.get("quantity") or 0)}
 
     @app.get("/broker/capabilities")
@@ -1558,9 +1570,10 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         account_id = http_request.headers.get("X-Expected-Account-Id")
         context = {"profileId": profile_id, "accountId": account_id} if profile_id is not None or account_id is not None else None
         await _guard_execution_context(context, adapter)
-        result = await method(
-            request.model_dump(by_alias=True, mode="json")
-        )
+        async with ordinary_entry(app, adapter):
+            result = await method(
+                request.model_dump(by_alias=True, mode="json")
+            )
         return _v2_payload(_parse_v2(BrokerOrderUpdateV2, result))
 
     @app.post("/broker/v2/orders/cancel")
@@ -1579,7 +1592,10 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                     "message": "commandId, executionTargetId, brokerOrderId, and instrumentId are required",
                 },
             )
-        result = await _v2_method("cancel_order_v2")(required)
+        adapter = _active_adapter()
+        method = _v2_method("cancel_order_v2")
+        async with ordinary_entry(app, adapter):
+            result = await method(required)
         return _v2_payload(_parse_v2(BrokerOrderUpdateV2, result))
 
     @app.get("/broker/v2/reconciliation")
@@ -1626,25 +1642,30 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         request = dataclass_from_payload(StockOrderRequest, payload)
         adapter = _active_adapter()
         await _guard_ordinary_request(request, adapter)
-        return _validated_order_payload(await adapter.place_stock_order(request))
+        async with ordinary_entry(app, adapter, request):
+            return _validated_order_payload(await adapter.place_stock_order(request))
 
     @app.post("/broker/orders/future")
     async def future_order(payload: Mapping[str, Any]) -> dict[str, Any]:
         request = dataclass_from_payload(FutureOrderRequest, payload)
         adapter = _active_adapter()
         await _guard_ordinary_request(request, adapter)
-        return _validated_order_payload(await adapter.place_future_order(request))
+        async with ordinary_entry(app, adapter, request):
+            return _validated_order_payload(await adapter.place_future_order(request))
 
     @app.post("/broker/orders/option")
     async def option_order(payload: Mapping[str, Any]) -> dict[str, Any]:
         request = dataclass_from_payload(OptionOrderRequest, payload)
         adapter = _active_adapter()
         await _guard_ordinary_request(request, adapter)
-        return _validated_order_payload(await adapter.place_option_order(request))
+        async with ordinary_entry(app, adapter, request):
+            return _validated_order_payload(await adapter.place_option_order(request))
 
     @app.post("/broker/orders/{order_id}/cancel")
     async def cancel_order(order_id: str) -> dict[str, Any]:
-        await _active_adapter().cancel_order(order_id)
+        adapter = _active_adapter()
+        async with ordinary_entry(app, adapter):
+            await adapter.cancel_order(order_id)
         return {"status": "ok"}
 
     @app.get("/broker/orders/open")

@@ -380,3 +380,12 @@ and corrected premium/commission, then repeats recovery: one financial fill,
 two immutable execution versions and two provisional fee versions remain. Fee
 finality and busts still require explicit native evidence; they are not inferred
 from a completed order, repeated callback or cleared pending-price flag.
+
+
+## Durable account admission enforcement
+
+Risk can call authenticated `POST /broker/options/v1/admission/enforce` with an exact ExecutionTarget. Orders/Risk can read `/admission/status`; Shared exposes `BrokerRunnerClient.admission_fence`. The short-lived response proves the current connection guard and the Runner enforcement version, not Risk account activation or broker certification. Both cash and options writers must expose the existing native submission gate.
+
+Runner persists enforcement in `broker_account_admission_fence`, bound to the verified native account and its profile identity hash. Enabling it drains ordinary writes in this process before committing the fence; no SQL lock spans broker I/O. Legacy stock/future/option, v2, modification, cancellation and provider close routes cross the same control. A coordinated account must use admitted Orders routes; controlled stock and options dispatch retain their independent authorities. No ordinary caller can disable the fence.
+
+The fence survives controller replacement and does not require an in-memory option binding to reject an ordinary coordinated-account write. When another account is coordinated on the same broker/environment, an ordinary stock/future/option request must match the verified selected native account; the Runner pins omitted account selection instead of trusting broker defaults. Other adapter families retain their existing path. Local/Public installer SQL matches. The existing cash dispatch and actual application lifecycle flows exercise enforcement, normal admitted dispatch and persistent status. Orders readiness and Risk budget activation remain separate integration work.
