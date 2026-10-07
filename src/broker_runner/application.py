@@ -39,6 +39,7 @@ from src.broker_runner.options_lifecycle import OptionLifecycleArchive
 from src.broker_runner.options_normalization import RunnerOptionNormalizer
 from src.broker_runner.options_backfill import RunnerOptionActivityBackfill
 from src.broker_runner.options_activity_interpretation import RunnerOptionActivityInterpreter
+from src.broker_runner.options_activity_worker import RunnerOptionActivityWorker
 from src.broker_runner.options_context_repository import OptionContextRepository
 from src.broker_runner.options_journal import RunnerOptionJournal
 from src.broker_runner.dispatch_routes import router as broker_dispatch_router
@@ -539,6 +540,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         nonlocal fund_collector, fund_collector_task
         active_broker_account_id = ""
         dispatch_bootstrap = dispatch_bootstrap_task = None
+        option_activity_task = None
         if redis_manager is not None:
             await redis_manager.init_pool()
         if settings.database_profile_registry_enabled:
@@ -755,6 +757,10 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             app.state.stock_dispatch_service = dispatch
             option_dispatch = GuardedOptionDispatch(OptionDispatchRepository(create_session_factory(database_engine)), app.state.option_context)
             app.state.option_dispatch_service = option_dispatch
+            option_activity_task = asyncio.create_task(RunnerOptionActivityWorker(
+                app.state.option_context, app.state.option_activity_backfill,
+                app.state.option_activity_interpreter, option_dispatch.repository).run(),
+                name="broker-runner.option-activities")
             token = app.state.options_service_auth.outbound_token("broker-runner")
             if token:
                 def bind_dispatch_clients(_discovery, clients, _resolvers):
@@ -808,6 +814,10 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         try:
             yield
         finally:
+            if option_activity_task is not None:
+                option_activity_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await option_activity_task
             app.state.stock_dispatch_service = None
             app.state.option_dispatch_service = None
             await stop_discovered_service_clients(dispatch_bootstrap_task, dispatch_bootstrap)

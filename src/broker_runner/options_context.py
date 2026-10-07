@@ -174,6 +174,14 @@ class RunnerOptionContext:
         active, native = await self.guard(scope)
         return active, OptionVerifiedAccount(scope, self._bound[1].broker, native)
 
+    async def current_target(self):
+        """Background readers may use, but never establish, an explicit context."""
+        if self._bound is None:
+            return None
+        target = self._bound[1]
+        await self.guard(self.scope(target))
+        return target
+
     async def guarded_stock_order(self, scope, request, *, authorize, check_authority=None):
         """Internal dispatch port; the caller must independently prove admission.
 
