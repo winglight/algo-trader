@@ -178,3 +178,31 @@ def test_broker_runner_restart_uses_watchdog_http_action_without_fallback(monkey
         )
     ]
     assert response.json()["mode"] == "watchdog"
+
+
+def test_discovered_service_without_restart_metadata_uses_watchdog_in_status(monkeypatch) -> None:
+    from datetime import datetime, timezone
+    from src.server.services import ServiceDefinition, ServiceStatus
+    app = _create_app()
+    service = ServiceDefinition(name='orders', health_url='http://orders-service:8101/healthz')
+    status_entry = ServiceStatus(service=service, status='online', healthy=True, last_checked=datetime.now(timezone.utc))
+    class Checker:
+        async def check_all(self):
+            return [status_entry]
+    app.state.service_health_checker = Checker()
+    client = TestClient(app)
+    response = client.get('/services')
+    assert response.status_code == 200
+    restart = response.json()['services'][0]['restart']
+    assert restart['available'] is True
+    assert restart['mode'] == 'watchdog'
+    app.state.settings.service_watchdog_url = None
+    assert client.get('/services').json()['services'][0]['restart']['available'] is False
+
+
+def test_watchdog_status_keeps_explicitly_disabled_services_disabled() -> None:
+    from datetime import datetime, timezone
+    from src.server.services import ServiceDefinition, ServiceStatus
+    service = ServiceDefinition(name='orders', restart_mode='disabled')
+    entry = ServiceStatus(service=service, status='offline', healthy=False, last_checked=datetime.now(timezone.utc))
+    assert entry.to_dict(watchdog_available=True)['restart']['available'] is False

@@ -2003,7 +2003,7 @@ def create_app(
             LOGGER.exception("Failed to refresh managed service cache: %s", exc)
             error_message = str(exc)
         else:
-            services_payload = [status.to_dict() for status in results]
+            services_payload = [status.to_dict(watchdog_available=bool(settings.service_watchdog_url)) for status in results]
             success = True
 
         now = datetime.now(timezone.utc)
