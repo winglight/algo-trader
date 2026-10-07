@@ -279,7 +279,7 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
             with patch("alpaca.data.live.websocket.websockets_legacy.connect", connect):
                 try:
                     yield SimpleNamespace(client=OptionMarketClient("http://market", service_token=tokens["risk"], client=market_http), native=native,
-                        orders_runner=orders_runner, account_runner=account_runner, market_runner=runner, manager=manager, sockets=sockets)
+                        orders_runner=orders_runner, account_runner=account_runner, market_runner=runner, manager=manager, sockets=sockets, bus=bus)
                 finally:
                     await manager.stop_all()
                     await native._backend.close()
