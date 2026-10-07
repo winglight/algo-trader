@@ -363,3 +363,20 @@ ends acquisition only, not archive completeness; coverage remains partial.
 with native hours/zone revision evidence and unknown broker cutoff reasons.
 The existing synthetic IB walkthrough and its MariaDB consumer cover these
 ports; no business schema or database migration was required.
+
+
+### IB native execution corrections
+
+Broker SDK observations can now retain explicit `IB_EXECUTION_ID` revision
+metadata alongside the complete delivered ID. Shared's sole conversion boundary
+uses the original `.01` identity and native revision number for existing Orders
+execution/fee facts. Original observations serialize to the same financial facts.
+The same account/order/economic-leg checks apply; no revision can change its
+execution family, and this authority requires the IBKR_PERM_ID namespace.
+
+Native recovery chooses the latest version per family rather than adding each
+correction's quantity. The existing IB MariaDB walkthrough now records original
+and corrected premium/commission, then repeats recovery: one financial fill,
+two immutable execution versions and two provisional fee versions remain. Fee
+finality and busts still require explicit native evidence; they are not inferred
+from a completed order, repeated callback or cleared pending-price flag.
