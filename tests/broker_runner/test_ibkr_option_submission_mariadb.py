@@ -1,39 +1,73 @@
 """Reuse the native IB walkthrough with durable Runner preparation storage."""
 
 import asyncio
+from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import replace
 import importlib.util
 from pathlib import Path
-from uuid import uuid4
 
 import pytest
 
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import digest, strict_json_loads, utc_datetime
 from ati_shared_sdk.common.options.errors import OptionDomainError
-from ati_shared_sdk.common.options.models import ExecutionTarget
+from ati_shared_sdk.common.options.models import OptionExecutionSpec
+from ati_shared_sdk.common.options.contract import content_hash
+from algo_trader_broker_sdk import dataclass_to_payload
+from algo_trader_broker_sdk.options import QualificationBatch, QualificationRequest, QualificationResult
 from ati_shared_sdk.common.options.order_events import client_order_reference
 from src.broker_runner.option_dispatch import OptionDispatchRepository
 from src.broker_runner.options_context import RunnerOptionContext
-from tests.orders.test_options_groups_mariadb import database, FIXTURE, rehash
+from src.broker_runner.options_journal import RunnerOptionJournal
+from src.broker_runner.options_normalization import RunnerOptionNormalizer
+from src.orders.options_collector import OptionJournalCollector
+from tests.orders.test_options_groups_mariadb import database, FIXTURE, rehash, prepare
+from tests.broker_runner.test_options_context_mariadb import database as context_database, proof
+from tests.broker_runner.test_options_journal_mariadb import query
 
 ROOT = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.integration
 
 
+@asynccontextmanager
+async def ib_database():
+    async with context_database() as (contexts, native_hash, _):
+        target = await contexts.activate(proof(native_hash, broker="IBKR", profile_id="fixture-profile"))
+        async with database(target) as (groups, _, sessions, _):
+            source = (ROOT / "data/algo_trader.sql").read_text()
+            async with sessions() as session:
+                for name in ("RUNNER_JOURNAL", "RUNNER_NORMALIZATION", "OPTION_DISPATCH"):
+                    block = source.split(f"-- ATI_OPTIONS_V9_{name}_BEGIN", 1)[1].split(f"-- ATI_OPTIONS_V9_{name}_END", 1)[0]
+                    block = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("--"))
+                    for statement in block.split(";"):
+                        if statement.strip(): await session.execute(statement)
+            try:
+                yield groups, sessions, target
+            finally:
+                async with sessions() as session:
+                    for table in ("broker_option_normalization_attempt", "broker_option_normalization_cursor", "broker_option_qualification",
+                                  "broker_option_event_outbox", "broker_option_watermark", "broker_option_raw_event", "broker_option_journal_account", "broker_option_dispatch"):
+                        await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": account_key(target)})
+
+
 def test_ib_opt_and_bag_retain_native_identity_before_socket_send(monkeypatch):
     async def scenario():
-        target = ExecutionTarget(account_id="ib-send-" + str(uuid4()), broker="IBKR", environment="PAPER",
-                                 profile_id="fixture-profile", expected_generation=1)
-        async with database(target) as (_, _, sessions, _):
-            block = (ROOT / "data/algo_trader.sql").read_text().split("-- ATI_OPTIONS_V9_OPTION_DISPATCH_BEGIN", 1)[1].split("-- ATI_OPTIONS_V9_OPTION_DISPATCH_END", 1)[0]
-            async with sessions() as session:
-                for statement in block.split(";"):
-                    if statement.strip():
-                        await session.execute(statement)
+        async with ib_database() as (groups, sessions, target):
             repository = OptionDispatchRepository(sessions)
-            retained = []
+            journal = RunnerOptionJournal(sessions)
+            normalizer = RunnerOptionNormalizer(journal)
+            retained, opening_groups = [], []
+
+            async def consume_event(adapter, event):
+                values = tuple(QualificationResult(binding.canonical_id, "EXACT", binding, contract, ())
+                    for binding, contract, _ in adapter._option_catalog.values())
+                await normalizer.save_qualifications(target,
+                    QualificationRequest(**dataclass_to_payload(event.scope), contracts=tuple(v.contract for v in values)),
+                    QualificationBatch(values, values[0].binding.qualified_at), adapter.adapter_id)
+                receipt = await journal.receive(target, source=event.source, raw_payload=event.raw_payload,
+                                                native_event_id=event.native_event_id)
+                assert await normalizer.process(adapter, target, receipt.raw.receipt_id)
 
             async def factory(request, shape):
                 wire = deepcopy(FIXTURE["commands"][0])
@@ -53,7 +87,24 @@ def test_ib_opt_and_bag_retain_native_identity_before_socket_send(monkeypatch):
                         qualified_at=leg.binding.qualified_at, metadata_hash=leg.binding.metadata_version) for leg in request.legs],
                     closing_lot_allocations=[] if opening else [dict(lot_id="fixture-" + leg.leg_id,
                         leg_id=leg.leg_id, contracts=request.groups * leg.ratio) for leg in request.legs])
+                if opening:
+                    spec = deepcopy(FIXTURE["spec"])
+                    binding = wire["bindings"][0]
+                    economic = {**spec["legs"][0]["contract"], "contract_id": binding["contract_id"],
+                                "strike": "590", "expiry": "2026-10-16"}
+                    binding["metadata_hash"] = digest(economic)
+                    spec.update(execution_target=target.model_dump(mode="json"), basket_id=target.account_id,
+                        legs=[dict(leg_id="L1", contract=economic, ratio=1)], bindings=wire["bindings"])
+                    spec["order_policy"]["entry_signed_limit"] = request.signed_limit
+                    spec = OptionExecutionSpec.model_validate(spec)
+                    plan_hash = content_hash("OptionExecutionSpec", spec.model_dump(mode="json"))
+                    group.update(basket_id=spec.basket_id, plan_hash=plan_hash,
+                        round_id=target.account_id + "-round", protection_session_id=target.account_id + "-session", guardian_epoch=1)
+                    request = replace(request, plan_hash=plan_hash)
                 command = rehash(wire)
+                if opening:
+                    await prepare(groups, sessions, spec, command)
+                    opening_groups.append(group["order_group_id"])
                 request = replace(request, client_order_id=client_order_reference(target, group["order_group_id"]))
 
                 class FixtureApproval:
@@ -87,8 +138,20 @@ def test_ib_opt_and_bag_retain_native_identity_before_socket_send(monkeypatch):
                 spec = importlib.util.spec_from_file_location("ib_native_submission_walkthrough", path)
                 module = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(module)
-                await module.read_flow(monkeypatch, scope=RunnerOptionContext.scope(target), exercise_orders=True, gate_factory=factory)
+                await module.read_flow(monkeypatch, scope=RunnerOptionContext.scope(target), exercise_orders=True,
+                                       gate_factory=factory, consume_event=consume_event)
                 assert len(retained) == 2 and len({(r["client_id"], r["order_id"]) for r in retained}) == 2
+                collector = OptionJournalCollector(sessions, None, None)
+                await collector.ingest(await journal.page(query(target)))
+                await collector.replay(target)
+                assert (await groups.details(target, opening_groups[0]))["order_group"]["status"] == "FILLED"
+                async with sessions() as session:
+                    rows = (await session.execute("""SELECT f.quantity_decimal,f.price_decimal,f.commission_decimal
+                        FROM order_fills f JOIN orders o ON o.id=f.order_id WHERE o.execution_target_id=:key""",
+                        {"key": account_key(target)})).mappings().all()
+                    assert len(rows) == 1
+                    assert tuple(str(rows[0][name]) for name in ("quantity_decimal", "price_decimal", "commission_decimal")) == (
+                        "2.000000000000", "1.250000000000", "0.650000000000")
             finally:
                 async with sessions() as session:
                     await session.execute("DELETE FROM broker_option_dispatch WHERE account_key=:key", {"key": account_key(target)})

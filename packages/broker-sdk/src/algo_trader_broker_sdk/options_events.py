@@ -112,6 +112,22 @@ class OptionNativeExecution(OptionDTO):
 
 
 @dataclass(frozen=True, slots=True)
+class OptionNativeFee(OptionDTO):
+    order_id: str
+    execution_id: str
+    fee_cash: str
+    currency: Literal["USD"]
+    effective_at: str
+
+    def __post_init__(self):
+        OptionDTO.__post_init__(self)
+        check(all(0 < len(value) <= 128 and value.strip() == value for value in (self.order_id, self.execution_id)),
+              "Invalid native commission reference")
+        decimal_wire(self.fee_cash)
+        timestamp(self.effective_at)
+
+
+@dataclass(frozen=True, slots=True)
 class OptionNativeInterpretation(OptionDTO):
     scope: OptionScope
     order_id: str
@@ -122,6 +138,7 @@ class OptionNativeInterpretation(OptionDTO):
     legs: tuple[OptionNativeLeg, ...]
     executions: tuple[OptionNativeExecution, ...]
     status_contract_id: str | None = None
+    fees: tuple[OptionNativeFee, ...] = ()
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)
@@ -134,7 +151,9 @@ class OptionNativeInterpretation(OptionDTO):
         ids = {leg.order_id for leg in self.legs}
         check(all(execution.order_id in ids for execution in self.executions), "Execution lacks a proven native leg")
         check(len({(execution.order_id, execution.execution_id) for execution in self.executions}) == len(self.executions), "Duplicate native execution component")
-        check(self.status is not None or bool(self.executions), "Native frame has no supported fact")
+        check(len(self.fees) <= 4 and all(fee.order_id in ids for fee in self.fees), "Fee lacks a proven native leg")
+        check(len({(fee.order_id, fee.execution_id) for fee in self.fees}) == len(self.fees), "Duplicate native fee component")
+        check(self.status is not None or bool(self.executions) or bool(self.fees), "Native frame has no supported fact")
         check(self.status_contract_id is None or (self.status is not None and any(
             leg.order_id == self.order_id and leg.contract_id == self.status_contract_id for leg in self.legs)),
             "Child status requires its exact native order and economic contract")
