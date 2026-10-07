@@ -271,3 +271,27 @@ UNKNOWN unit. Stable permId references project through Account's existing order
 identity hashing. API downloads do not certify manual-order visibility or
 execution/lifecycle/fee coverage. The same native read walkthrough is consumed
 by the real Local Account projection; full Runner handshake remains pending.
+
+## IB native order preparation
+
+Apply the updated `ATI_OPTIONS_V9_OPTION_DISPATCH` block before this Runner
+version. The existing broker_option_dispatch row now retains an immutable native
+preparation payload/hash alongside the semantic option request. The IB-specific
+preparation contains current native clientId/orderId, verified account, orderRef,
+exact OPT/BAG objects and original request fingerprint. A second preparation on
+the same SENDING row is rejected. This is an internal gate callback, never a
+caller-supplied HTTP preparation or order ID.
+
+Runner passes its certified execution shape to the IB gate. The adapter validates
+shape limits/tick and decimal-to-double round trips, then persists the preparation
+before consuming the gate and invoking the actual synchronous native transport.
+It waits for a free transport slot and rechecks current authority after waits.
+Native submission never uses the legacy reconnect/retry wrapper.
+
+Missing native acknowledgement makes the existing dispatch row UNKNOWN, retaining
+its reserved ID and payload for read-only recovery. Initial openOrder/error
+observations are retained as IB_OPTION_SUBMISSION. The decoder qualifies each
+leg through retained Runner evidence and uses IBKR_PERM_ID; BAG leg references
+are explicit permId:conId native pairs, not separate broker child orders. These
+facts link orders and project statuses; BAG parent totals do not generate fills.
+Full IB execution/commission/cancel/recovery sources remain the next B02 work.
