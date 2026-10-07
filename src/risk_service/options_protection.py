@@ -103,7 +103,8 @@ class OptionProtectionRepository:
     def session_id(target, round_id):
         return "protection-" + digest([account_key(target), round_id])
 
-    async def prepare(self, estimate: ExposureRequest, spec: OptionExecutionSpec, *, orders_checkpoint: str, lease: WriterLease):
+    async def prepare(self, estimate: ExposureRequest, spec: OptionExecutionSpec, *, orders_checkpoint: str, lease: WriterLease,
+                      entry_authorization=None, account_evidence=None):
         estimate = ExposureRequest.model_validate(estimate.model_dump(mode="json"))
         spec = OptionExecutionSpec.model_validate(spec.model_dump(mode="json"))
         target = spec.execution_target
@@ -111,6 +112,11 @@ class OptionProtectionRepository:
                 and (estimate.profile_id, estimate.expected_generation) == (target.profile_id, target.expected_generation),
                 "PROTECTION_REQUEST_INVALID", "Protection requires the same verified option entry estimate and plan.")
         body = dict(estimate=estimate.model_dump(mode="json"), spec=spec.model_dump(mode="json"), orders_checkpoint=orders_checkpoint)
+        if entry_authorization is not None:
+            from ati_shared_sdk.common.options.entry_authorization import ProtectionEntryAuthorization
+            entry_authorization = ProtectionEntryAuthorization.model_validate(entry_authorization.model_dump(mode="json"))
+            account_evidence = AccountEvidenceSnapshot.model_validate(account_evidence.model_dump(mode="json"))
+            body.update(entry_authorization=entry_authorization.model_dump(mode="json"), account_evidence=account_evidence.model_dump(mode="json"))
         async def apply(session):
             previous = await self.exposure._row(session, "SELECT session_id FROM option_protection_session WHERE round_id=:round", {"round": estimate.owner_id})
             require(previous is None, "ROUND_ALREADY_PROTECTED", "A round already has its frozen protection session.")
@@ -124,6 +130,10 @@ class OptionProtectionRepository:
             require(checked_lease.execution_target == target and checked_lease.protection_session_id == identity
                     and utc_datetime(checked_lease.expires_at) > await self._now(session),
                     "PROTECTION_NOT_READY", "Preparation needs the current Orders writer lease for this session.")
+            if entry_authorization is not None:
+                from .options_entry import validate_preparation
+                validate_preparation(estimate, spec, checked_lease, entry_authorization, account_evidence, await self._now(session))
+                await exposure.verify_account_evidence(account_evidence)
             reservation = await exposure.reserve(estimate)
             details = ProtectionDetails(session=ProtectionSession(protection_session_id=identity, round_id=estimate.owner_id,
                 plan_hash=content_hash("OptionExecutionSpec", spec.model_dump(mode="json")), execution_target=target,
@@ -132,7 +142,8 @@ class OptionProtectionRepository:
                 lease_expires_at=checked_lease.expires_at, active_close_group_id=None,
                 orders_checkpoint=orders_checkpoint, account_checkpoint=estimate.account_checkpoint, resource_version=1),
                 spec=spec, reservation_id=reservation["reservation_id"], health_reasons=["PROTECTION_INPUTS_REQUIRED"],
-                active_close_intent_id=None, close_reason=None, requested_groups=None)
+                active_close_intent_id=None, close_reason=None, requested_groups=None,
+                entry_authorization=entry_authorization, account_evidence=account_evidence)
             await self._save(session, details, "PROTECTION_PREPARED", create=True)
             return {"reservation": reservation, "protection": details.model_dump(mode="json")}
         return await self._command(target, estimate.command_id, "PREPARE", body, apply)

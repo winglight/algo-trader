@@ -1,13 +1,13 @@
 # Options Runner read boundary
 
-## Normal option close dispatch
+## Normal option opening and close dispatch
 
 Orders now uses `/broker/options/v1/orders/submit` with the exact accepted group
 command. Runner queries Orders' independent dispatch authority, including the
 frozen plan and Risk-validated quote/permit, and requalifies native contracts on
 the existing verified adapter connection. The native DTO preserves groups,
-ratios, close intents, signed limit and stable `atiopt_` client reference.
-Slippage is already incorporated in the authorized limit and is not added again.
+ratios, exact open/close intents, signed limit and stable `atiopt_` client reference.
+Slippage is already incorporated in the authorized limit and is not added again. Opening authority references the committed reservation; closing references its separate permit. Orders independently obtains Risk's current authority for either action. The confirmed entry window is checked again at the native boundary, including after queue waits; all existing capability certification and one-use gate requirements remain in force.
 
 The optional adapter send port is `submit_option_order_guarded(request, gate)`
 with `submission_gate_version=1`. It must await `gate.prepare()` after native

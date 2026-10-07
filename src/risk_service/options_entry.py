@@ -1,0 +1,86 @@
+"""Risk entry claim and live dispatch checks over the shared budget ledger."""
+
+from contextlib import asynccontextmanager
+from copy import copy
+from datetime import timedelta
+
+from ati_shared_sdk.common.options.account_evidence import account_key
+from ati_shared_sdk.common.options.canonical import decimal_value, digest, utc_datetime, utc_string
+from ati_shared_sdk.common.options.entry_authorization import option_reservation_id
+from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.options.option_dispatch import OptionDispatchApproval
+from ati_shared_sdk.common.options.semantics import structure_family
+
+from .exposure_repository import AccountScope
+from .exposure_service import ExposureService
+
+
+def check_permissions(spec, account):
+    family = structure_family([leg.model_dump(mode="json") for leg in spec.legs])
+    require(account is not None and account.capabilities.execution_target == spec.execution_target
+            and family in account.capabilities.permitted_structures,
+            "ACCOUNT_PERMISSION_DENIED", "The broker account has not approved this option structure.")
+
+
+def validate_preparation(estimate, spec, lease, authority, account, now):
+    authority.check(spec, now)
+    group, claim = authority.command.order_group, estimate.source_claim
+    require(claim is not None and authority.claim_hash == digest(claim.model_dump(mode="json"))
+            and claim.owner_domain == "OPTIONS" and claim.owner_id == group.round_id
+            and estimate.order_payload_hash == authority.command.payload_hash
+            and group.reservation_id == option_reservation_id(spec.execution_target, estimate.command_id)
+            and group.protection_session_id == lease.protection_session_id and group.guardian_epoch == lease.guardian_epoch
+            and utc_datetime(authority.command.expires_at) <= min(utc_datetime(claim.expires_at), utc_datetime(lease.expires_at)),
+            "ENTRY_COMMAND_MISMATCH", "Verified estimate, reservation, writer and opening command must agree.")
+    expected = {leg.contract_id: group.groups * leg.ratio_qty * (1 if leg.side == "BUY" else -1) for leg in group.legs}
+    require(len(claim.contract_deltas) == len(expected) and all(delta.asset_class == "US_OPTION"
+            and decimal_value(delta.signed_quantity) == expected.get(delta.instrument_id) for delta in claim.contract_deltas),
+            "EXPOSURE_ESTIMATE_INVALID", "Verified option exposure differs from the exact opening quantities.")
+    require(account is not None and account.complete and account.observation.execution_target == spec.execution_target
+            and account.checkpoint == estimate.account_checkpoint and account.observation.snapshot_id == estimate.snapshot_id,
+            "ACCOUNT_CHECKPOINT_CHANGED", "Preparation needs the independently collected account checkpoint.")
+    account.require_fresh(now)
+    check_permissions(spec, account)
+
+
+async def entry_authority(repository, command, account, *, expected_version=None):
+    group, target = command.order_group, command.order_group.execution_target
+    require(group.action == "OPEN", "ENTRY_COMMAND_MISMATCH", "Entry authority accepts only openings.")
+    scope = AccountScope(broker=target.broker, environment=target.environment, account_id=target.account_id)
+    async with repository.sessions() as session:
+        await repository.exposure._lock(session, account_key(target))
+        details = await repository._read(session, group.protection_session_id, target)
+        state, authority = details.session, details.entry_authorization
+        require(authority is not None and authority.command == command and details.reservation_id == group.reservation_id
+                and state.status == "PREPARED" and not any(leg.signed_contracts for leg in state.actual_legs)
+                and details.active_close_intent_id is None and state.active_close_group_id is None,
+                "PROTECTION_NOT_READY", "Opening requires its prepared, unchanged and flat Guardian session.")
+        await repository._writer(session, details, state.guardian_owner, group.guardian_epoch)
+        now = await repository._now(session)
+        authority.check(details.spec, now)
+        check_permissions(details.spec, account)
+        @asynccontextmanager
+        async def bound_session():
+            yield session
+        exposure = copy(repository.exposure)
+        exposure.sessions = bound_session
+        await exposure.verify_account_evidence(account)
+        stored = await exposure.get(scope, group.reservation_id)
+        require(stored is not None and stored["owner_domain"] == "OPTIONS" and stored["owner_id"] == group.round_id
+                and stored["claim_hash"] == authority.claim_hash and stored["order_payload_hash"] == command.payload_hash
+                and stored["account_checkpoint"] == account.checkpoint,
+                "ENTRY_CLAIM_INVALID", "Reservation no longer matches the prepared command and account.")
+        if expected_version is not None:
+            stored = await exposure.claim(scope, group.reservation_id, expected_version=expected_version,
+                order_id=group.order_group_id, order_payload_hash=command.payload_hash,
+                profile_id=target.profile_id, generation=target.expected_generation, protection_ready=True)
+            return ExposureService.wire(stored, target)
+        require(stored["status"] == "COMMITTED" and stored["bound_order_group_id"] == group.order_group_id,
+                "ENTRY_CLAIM_REQUIRED", "Orders must commit the exact reservation before dispatch.")
+        expiry = min(now + timedelta(seconds=2), utc_datetime(command.expires_at), utc_datetime(state.lease_expires_at),
+            utc_datetime(account.observation.as_of) + timedelta(seconds=5), utc_datetime(account.ownership.as_of) + timedelta(seconds=5),
+            utc_datetime(account.capabilities.valid_until))
+        approval = OptionDispatchApproval(command_hash=command.payload_hash, guardian_instance_id=state.guardian_owner,
+            spec=details.spec, market=authority.market, checked_at=utc_string(now), valid_until=utc_string(expiry))
+        approval.check(command, now)
+        return approval

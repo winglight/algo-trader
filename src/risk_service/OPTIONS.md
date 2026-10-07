@@ -41,6 +41,16 @@ records RECOVERING and retains the prior stop and pending close intent; no new
 broker group is created. Neither lease expiry nor process shutdown releases
 money or marks a session CLOSED.
 
+## Opening claims and dispatch authority
+
+The internal verified preparation port can now retain a `ProtectionEntryAuthorization`: the exact opening command, original AccountExposureClaim hash and independently collected Market entry snapshot. It also requires the matching independent Account snapshot. Only this form can authorize opening; older PREPARED sessions without these inputs cannot send. Risk retains the original request, account proof and command with HELD/PREPARED/outbox in one transaction.
+
+For these option claims, reservation identity is `reservation-` plus the digest of stable account, OPTIONS and Risk command ID. This lets the final immutable command include its reservation before preparation, without excluding authority fields from the command hash. Legacy reservations retain their existing IDs. Preparation matches exact contract deltas, plan/bindings/groups/TIF, account permissions, certified native shape/tick, entry window, quote/limit and source estimate validity. Production option estimation/fee/calendar policy provisioning remains a separate integration; the internal port is not a caller-supplied financial estimate API.
+
+Orders alone can GET `/internal/options/v1/reservations/{id}`, POST `/{id}/claim` with `{command,expected_version}`, or POST `/authorize-dispatch` with the full retained command. Claim binds the same shared-account reservation to the unique group. Every claim and fresh send approval checks Account against the current budget under its row lock, including halt, context, permissions, freshness and checkpoint, and requires the same live PREPARED Guardian/epoch without a competing exit. Dispatch additionally requires COMMITTED; its proof lasts at most two seconds and no longer than quote/account/lease validity. Committed exposure has no expiry-based release.
+
+The existing integration now sends a real constructed native opening before its partial-fill/protection/normal-close flow. Broker responses, source certification and the verified risk estimate are explicit fixtures. Full exit readiness, residual/cancel/replace, terminal release, production evaluator/preparation API and account activation remain incomplete; this does not certify a production trading account.
+
 ## Orders and Account consumption
 
 A separate Guardian input loop invokes the existing bounded Orders journal
