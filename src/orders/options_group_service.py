@@ -18,6 +18,14 @@ class OptionGroupService:
         self.dispatches = OptionGroupDispatchRepository(repository.sessions)
         self.cancels = OptionCancelRepository(repository.sessions)
 
+    async def replace(self, group_id, request, *, issuer):
+        from .options_reprice import OptionRepriceRepository
+        require(self.guard is not None and self.risk is not None, "PROTECTION_UNAVAILABLE", "Repricing needs current context and Guardian.")
+        await self.guard.guard(request.context)
+        current = await self.repository.details(request.context, group_id)
+        details = await self.risk.get(current["order_group"]["protection_session_id"], request.context)
+        return await OptionRepriceRepository(self.repository.sessions).request(group_id, request, issuer=issuer, details=details)
+
     async def cancel(self, group_id, request, *, issuer):
         require(self.guard is not None and self.risk is not None, "PROTECTION_UNAVAILABLE", "Cancellation needs current context and Guardian.")
         await self.guard.guard(request.context)

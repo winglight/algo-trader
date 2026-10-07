@@ -169,3 +169,10 @@ The Guardian persists a residual exit intent, cancels remaining working orders t
 The shared selector closes any actual matched groups using the original native combo, then selects remaining single legs with shorts before longs. It never adds a leg or repairs a position through opening orders. Each step obtains a fresh PROTECTION quote, owned-lot allocations, exact permit and the original tick/slippage/attempt-limit checks. The selected market evidence is retained with that authorization, while the frozen execution spec remains unchanged. The Guardian proceeds after each terminal reconciliation until the normal flat closure releases the reservation.
 
 The existing main flow was debugged for a canceled partial opening followed by matched-combo closure and the remaining long sale or short buyback. Broker inputs and capability certification remain explicit fixtures; unknown sends, delivery differences, insufficient quotes or exhausted attempts stay blocked for reconciliation/review. Later financial correction recovery, manual/opening repricing and emergency takeover remain original pending work.
+
+
+## Manual close price control
+
+Options-only `POST /internal/options/v1/protection-sessions/{session}/replace/{group}` accepts `OptionReplaceRequest` and verifies the group belongs to that protection session before forwarding to Orders. Orders atomically retains the new price and cancellation. The existing Guardian replacement loop waits for original terminal/account reconciliation, selects actual remaining quantity, and applies the retained signed limit only if it satisfies the current executable quote, frozen exit slippage and certified tick. There is no new native replace writer or confirmation step.
+
+This completes normal CLOSE repricing in the existing main flow. Residual liquidation retains its own price policy; OPEN repricing still requires fresh entry assessment and account reservation adjustment.

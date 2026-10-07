@@ -58,3 +58,17 @@ async def tighten(request: Request, session_id: str = Depends(identity)):
 @router.post("/{session_id}/close-requests", status_code=202)
 async def close(request: Request, session_id: str = Depends(identity)):
     return await repository(request).change(session_id, await body(request, ProtectionCloseRequest))
+
+
+@router.post("/{session_id}/replace/{group_id}", status_code=202)
+async def replace_close(group_id: str, request: Request, session_id: str = Depends(identity)):
+    from ati_shared_sdk.common.options.reprice import OptionReplaceRequest
+    command = await body(request, OptionReplaceRequest)
+    details = await repository(request).get(session_id, command.context)
+    known = {item.order_group.order_group_id for item in details.orders_evidence.groups} if details.orders_evidence else set()
+    if details.close_authorization is not None:
+        known.add(details.close_authorization.command.order_group.order_group_id)
+    require(group_id in known, "PROTECTION_SCOPE_CONFLICT", "The closing group belongs to another protection session.")
+    guardian = getattr(request.app.state, "option_guardian", None)
+    require(guardian is not None, "PROTECTION_UNAVAILABLE", "Guardian is unavailable.")
+    return await guardian._orders().replace_group(group_id, command)

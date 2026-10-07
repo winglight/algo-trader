@@ -232,3 +232,10 @@ This is a no-intake proof with an empty terminal-group list; it does not create 
 Replacement reconciliation now has a `FLATTEN` purpose in addition to ordinary remaining-quantity replacement. It can prove the terminal opening before the first residual close, or a completed/canceled close before the next reduction. Original native terminal evidence and current Account/financial quantities are still required. A closing predecessor retains its slot until successor intake atomically transfers it, reserves only the actual owned lots and records the unique link; an opening predecessor has no close allocation to release.
 
 Residual single-leg commands retain REDUCE_RESIDUAL and close-only position intent. Existing intake verifies lot ownership, rejects excess quantities and prevents selling protective long quantity while leaving an uncovered owned short. The original native-attempt cap remains enforced. No new tables or broker writer paths were introduced.
+
+
+## Manual close repricing
+
+Options requests a normal CLOSE price change through Risk's `POST /internal/options/v1/protection-sessions/{session}/replace/{group}`; Risk forwards the typed request to Orders `POST /internal/options/v1/order-groups/{group}/replace`. The request binds context, command ID, expected group version, new signed limit and an observed quote hash. Orders saves the immutable instruction and cancellation in the same account transaction. Duplicate command IDs return the original accepted receipt. Apply the updated ORDER_GROUPS SQL block for `option_reprice_request`.
+
+After original terminal reconciliation, the retained instruction accompanies the replacement receipt. Guardian uses a fresh quote and rechecks exit slippage and native tick before issuing the successor permit. Intake marks the instruction REPLACED with the new group; residual liquidation or final closure supersedes unused instructions. The observed quote is an audit reference, not fresh execution authority. The existing main flow now reprices the remaining close quantity to -0.25. Opening repricing and reservation adjustment remain the next original work item.
