@@ -29,7 +29,7 @@ async def authorize_dispatch(request: Request):
 async def create(request: Request):
     auth = getattr(request.app.state, "options_service_auth", None)
     require(auth is not None, "SERVICE_AUTH_UNCONFIGURED", "Group commands require service authentication.")
-    auth.authenticate(request.headers.get("authorization"), allowed=frozenset({"risk"}))
+    issuer = auth.authenticate(request.headers.get("authorization"), allowed=frozenset({"risk", "options"}))
     require(not request.query_params, "ORDER_COMMAND_INVALID", "Commands do not accept query overrides.")
     try:
         command = OptionOrderGroupCommand.model_validate(strict_json_loads(await request.body()))
@@ -37,4 +37,4 @@ async def create(request: Request):
         raise OptionDomainError("ORDER_COMMAND_INVALID", "A complete typed group command is required.") from exc
     service = getattr(request.app.state, "option_group_service", None)
     require(service is not None, "ORDER_STORAGE_UNAVAILABLE", "Group storage is unavailable.")
-    return await service.accept_close(command)
+    return await service.accept_open(command) if issuer == "options" else await service.accept_close(command)

@@ -21,6 +21,7 @@ from ati_shared_sdk.common.options.guarded_dispatch import DispatchAuthorization
 from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.exposure import AccountExposureClaim
 from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
+from ati_shared_sdk.common.options.entry_authorization import option_reservation_id
 
 
 class AdmissionModel(BaseModel):
@@ -363,7 +364,8 @@ class ExposureRepository:
                 require(totals["bp"] + bp <= min(budget["free_bp_cash"], budget["bp_limit_cash"]), "ACCOUNT_BP_EXCEEDED", "Shared account buying power is insufficient.")
                 require(totals["cash"] + cash <= budget["cash_available"], "ACCOUNT_CASH_EXCEEDED", "Shared account cash is insufficient.")
                 require(totals["risk"] + risk + budget["open_risk_cash"] <= budget["max_open_risk_cash"], "ACCOUNT_RISK_EXCEEDED", "Shared account risk budget is insufficient.")
-            reservation_id = str(uuid4())
+            reservation_id = (option_reservation_id(request.source_claim.execution_target, request.command_id)
+                if request.owner_domain == "OPTIONS" and request.source_claim is not None else str(uuid4()))
             await session.execute("""INSERT INTO account_exposure_claims
                 (reservation_id,account_key,command_id,request_hash,order_payload_hash,owner_domain,owner_id,
                  profile_id,generation,status,held_bp_cash,held_cash,held_risk_cash,remaining_bp_cash,remaining_cash,

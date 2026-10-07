@@ -166,8 +166,10 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
         # exact JSON POST and response parser execute their production code.
         assert request.method == "POST" and str(request.url) == "https://paper-api.alpaca.markets/v2/orders"
         payload = json.loads(request.content)
-        assert payload["order_class"] == "mleg" and payload["qty"] == "2" and payload["limit_price"] == "-0.2"
-        assert [item["position_intent"] for item in payload["legs"]] == ["sell_to_close", "buy_to_close"]
+        assert payload["order_class"] == "mleg" and payload["qty"] == "2"
+        opening = payload["legs"][0]["position_intent"].endswith("_open")
+        assert payload["limit_price"] == ("1.5" if opening else "-0.2")
+        assert [item["position_intent"] for item in payload["legs"]] == (["buy_to_open", "sell_to_open"] if opening else ["sell_to_close", "buy_to_close"])
         assert all(item["ratio_qty"] == "1" for item in payload["legs"])
         submitted.append(payload)
         now = utc_string(datetime.now(timezone.utc))

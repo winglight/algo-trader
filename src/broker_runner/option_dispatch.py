@@ -96,7 +96,6 @@ class GuardedOptionDispatch:
             return old
         require(self.orders is not None, "DISPATCH_AUTHORITY_UNAVAILABLE", "Runner needs authenticated Orders authority.")
         group = command.order_group
-        require(group.action != "OPEN", "OPTION_ENTRY_DISPATCH_UNAVAILABLE", "Entry dispatch needs its separate reservation claim.")
         scope = RunnerOptionContext.scope(group.execution_target)
         approval = await self.orders.authorize_option(command)
         active, verified = await self.context.verified_account(scope)
@@ -109,10 +108,10 @@ class GuardedOptionDispatch:
         require(caps.scope == scope and utc_datetime(caps.observed_at) <= now < utc_datetime(caps.expires_at)
             and caps.quotes.status == certified and caps.account_permissions.status == certified and approval.market.feed in caps.feeds
             and len(shapes) == 1 and shapes[0].capability.status == certified and shapes[0].net_tick is not None,
-            "CAPABILITY_NOT_CERTIFIED", "Current quote, account and native closing shape capabilities are required.")
+            "CAPABILITY_NOT_CERTIFIED", "Current quote, account and native execution shape capabilities are required.")
         shape = shapes[0]
         require(caps.revision == approval.market.capability_revision and (len(group.legs) == 1 or shape.native_combo),
-                "CAPABILITY_CHANGED", "Native execution capabilities changed since the closing quote.")
+                "CAPABILITY_CHANGED", "Native execution capabilities changed since the authorized quote.")
         qualified = await active.qualify_option_contracts(QualificationRequest(**dataclass_to_payload(scope), contracts=tuple(
             OptionContract(leg.contract.contract_id, OptionContractKey(**leg.contract.model_dump(exclude={"contract_id"})), None, None, None, "UNKNOWN")
             for leg in approval.spec.legs)))
@@ -126,10 +125,10 @@ class GuardedOptionDispatch:
         require(set(bindings) == {leg.contract_id for leg in group.legs}, "CONTRACT_BINDING_CHANGED", "Native qualification is incomplete.")
         native = OptionExecutionRequest(**dataclass_to_payload(scope), command_id=group.command_id,
             client_order_id=client_order_reference(group.execution_target, group.order_group_id), plan_hash=group.plan_hash,
-            authorization_ref=group.close_permit_id, quote_snapshot_ref=command.quote_snapshot_hash,
+            authorization_ref=group.reservation_id if group.action == "OPEN" else group.close_permit_id, quote_snapshot_ref=command.quote_snapshot_hash,
             valid_until=command.expires_at, capability_revision=caps.revision, groups=group.groups, order_type="LMT",
             signed_limit=group.signed_limit, tif=group.time_in_force, max_slippage="0",
-            legs=tuple(OptionLegIntent(leg.leg_id, bindings[leg.contract_id], leg.side, "CLOSE", leg.ratio_qty) for leg in group.legs))
+            legs=tuple(OptionLegIntent(leg.leg_id, bindings[leg.contract_id], leg.side, leg.position_intent.split("_TO_")[1], leg.ratio_qty) for leg in group.legs))
         started = False
         def check():
             approval.check(command, datetime.now(timezone.utc))

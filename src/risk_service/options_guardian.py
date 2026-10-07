@@ -25,11 +25,18 @@ class OptionGuardian:
         require(self.orders is not None, "GUARDIAN_ORDERS_UNAVAILABLE", "Guardian needs the authenticated Orders client.")
         return self.orders
 
-    async def prepare(self, estimate, spec, *, orders_checkpoint):
+    async def prepare(self, estimate, spec, *, orders_checkpoint, entry_authorization=None, account_evidence=None):
         identity = self.repository.session_id(spec.execution_target, estimate.owner_id)
         lease = await self._orders().claim_writer(identity, WriterLeaseClaim(context=spec.execution_target,
             guardian_instance_id=self.instance_id, command_id="prepare-" + str(uuid4())))
-        return await self.repository.prepare(estimate, spec, orders_checkpoint=orders_checkpoint, lease=lease)
+        return await self.repository.prepare(estimate, spec, orders_checkpoint=orders_checkpoint, lease=lease,
+            entry_authorization=entry_authorization, account_evidence=account_evidence)
+
+    async def entry_authority(self, command, *, expected_version=None):
+        from .options_entry import entry_authority
+        require(self.account is not None, "ACCOUNT_EVIDENCE_UNAVAILABLE", "Opening needs independent Account evidence.")
+        account = await self.account.snapshot(command.order_group.execution_target, refresh=False)
+        return await entry_authority(self.repository, command, account, expected_version=expected_version)
 
     async def heartbeat(self, details):
         state, orders = details.session, self._orders()

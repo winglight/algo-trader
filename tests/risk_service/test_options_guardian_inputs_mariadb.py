@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -19,6 +20,10 @@ from ati_shared_sdk.common.broker.options_events import native_event_facts
 from ati_shared_sdk.common.options.broker_journal import JournalPage
 from ati_shared_sdk.common.options.canonical import utc_string
 from ati_shared_sdk.common.options.contract import content_hash
+from ati_shared_sdk.common.options.canonical import digest
+from ati_shared_sdk.common.options.entry_authorization import ProtectionEntryAuthorization, option_reservation_id
+from ati_shared_sdk.common.options.exposure import AccountExposureClaim
+from ati_shared_sdk.common.options.market import OptionMarketQuery
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.http_errors import option_error_response
 from ati_shared_sdk.common.options.models import ExecutionTarget
@@ -45,10 +50,12 @@ from src.risk_service.options_guardian import OptionGuardian
 from src.risk_service.options_protection import OptionProtectionRepository
 from src.risk_service.routes.options_protection import router as risk_router
 from src.risk_service.routes.options_close_permits import router as permits_router
+from src.risk_service.routes.options_entry import router as entry_router
+from src.risk_service.exposure_service import ExposureService
 from tests.account.test_options_api_security import app_for as account_app
 from tests.account.test_options_repository_mariadb import evidence, copy
 from tests.orders.test_options_groups_mariadb import database as orders_database, inputs, rehash, record
-from tests.risk_service.test_exposure_repository_mariadb import database, request
+from tests.risk_service.test_exposure_repository_mariadb import database, request, snapshot
 from tests.market_data.options_quotes_fixture import market_environment
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -68,6 +75,13 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                         for statement in block.split(";"):
                             if statement.strip(): await session.execute(statement)
                 spec, command = inputs(target)
+                now = datetime.now(timezone.utc)
+                exposure.clock = lambda: datetime.now(timezone.utc)
+                spec = copy(spec, entry_policy=copy(spec.entry_policy,
+                    trade_date=(now - timedelta(minutes=1)).astimezone(ZoneInfo("America/New_York")).date().isoformat(),
+                    valid_from=utc_string(now - timedelta(minutes=1)), entry_deadline=utc_string(now + timedelta(minutes=20))).model_dump(mode="json"),
+                    order_policy=copy(spec.order_policy, entry_signed_limit="1.5").model_dump(mode="json"),
+                    exit_policy=copy(spec.exit_policy, due_at=utc_string(now + timedelta(hours=1))).model_dump(mode="json"))
                 spec = copy(spec, bindings=[copy(item, provider_contract_id=str(uuid4())).model_dump(mode="json") for item in spec.bindings],
                     exit_policy=copy(spec.exit_policy, due_at=utc_string(datetime.now(timezone.utc) + timedelta(hours=1))).model_dump(mode="json"))
                 command_wire = command.model_dump(mode="json")
@@ -95,12 +109,13 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                 risk_app.state.option_protection_repository = repository
                 risk_app.include_router(risk_router)
                 risk_app.include_router(permits_router)
+                risk_app.include_router(entry_router)
                 actual = {leg.leg_id: 0 for leg in spec.legs}
                 class Broker:
                     async def guard_target(self, checked):
                         assert checked == target
                     async def option_account_capabilities(self, checked):
-                        return evidence(checked, datetime.now(timezone.utc))[2]
+                        return copy(evidence(checked, datetime.now(timezone.utc))[2], permitted_structures=["LONG_CALL", "CALL_DEBIT_VERTICAL"])
                     async def option_account_observation(self, checked):
                         reader = RunnerAccountEvidence(market.account_runner)
                         observation = await reader.option_account_observation(checked)
@@ -163,17 +178,56 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             orders_app.state.option_group_service.runner = market.orders_runner
                             account = OptionAccountClient("http://account", service_token=tokens["risk"], client=account_http)
                             guardian = OptionGuardian(repository, orders=orders, account=account, market=market.client, instance_id="guardian")
-                            estimate = request(scope, owner_id=command.order_group.round_id)
-                            receipt = await guardian.prepare(estimate, spec, orders_checkpoint="initial")
-                            identity = receipt["protection"]["session"]["protection_session_id"]
+                            inbox = OptionEventInbox(order_sessions)
+                            async def consume_native_orders():
+                                # This fixture retains raw delivery in memory;
+                                # apply the actual codec and Orders transaction.
+                                for event in market.native.raw_events:
+                                    receipt = await inbox.receive(target, source=event.source,
+                                        raw_payload=event.raw_payload, native_event_id=event.native_event_id)
+                                    facts = native_event_facts(await market.native.decode_option_event(event, market.native.resolve))
+                                    await inbox.stage(target, receipt["receipt_id"], facts)
+                                    result = await inbox.apply(target, receipt["receipt_id"])
+                                    assert result["processing_state"] == "APPLIED"
+                            risk_app.state.option_guardian = guardian
+                            risk_app.state.exposure_service = ExposureService(exposure, account=account, certified_sources={})
+                            independent = await account.snapshot(target, refresh=True)
+                            await exposure.install_snapshot(snapshot(scope, datetime.now(timezone.utc),
+                                snapshot_id=independent.observation.snapshot_id, broker_snapshot_id=independent.observation.snapshot_id,
+                                checkpoint=independent.checkpoint, free_bp_cash=independent.observation.option_buying_power,
+                                cash_available=independent.observation.cash_available, bp_limit_cash="8000", max_open_risk_cash="8000"))
+                            entry_market = await market.client.snapshot(OptionMarketQuery(context=target, legs=list(spec.legs),
+                                bindings=list(spec.bindings), purpose="ENTRY", max_age_ms=spec.entry_policy.max_quote_age_ms,
+                                max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms))
+                            estimate_id = "entry-" + str(uuid4())
+                            identity = repository.session_id(target, command.order_group.round_id)
                             wire = command.model_dump(mode="json")
-                            wire["order_group"].update(protection_session_id=identity, reservation_id=receipt["reservation"]["reservation_id"])
+                            wire["order_group"].update(protection_session_id=identity,
+                                reservation_id=option_reservation_id(target, estimate_id), signed_limit="1.5")
+                            wire.update(quote_snapshot_hash=entry_market.snapshot_hash, expires_at=entry_market.expires_at)
                             command = rehash(wire)
-                            await groups.accept(command, spec, issuer="options", guardian_instance_id="guardian")
+                            claim = AccountExposureClaim(execution_target=target, owner_domain="OPTIONS", owner_id=command.order_group.round_id,
+                                command_id=estimate_id, opening_or_reducing="OPENING", required_cash="320", required_buying_power="320",
+                                incremental_max_loss_cash="320", contract_deltas=[dict(instrument_id=leg.contract_id, asset_class="US_OPTION",
+                                    signed_quantity=str(command.order_group.groups * leg.ratio_qty * (1 if leg.side == "BUY" else -1))) for leg in command.order_group.legs],
+                                estimation_source="certified-estimate-1", estimation_as_of=entry_market.observed_at,
+                                broker_snapshot_id=independent.observation.snapshot_id, expires_at=entry_market.expires_at)
+                            estimate = request(scope, command=estimate_id, owner_id=command.order_group.round_id, source_claim=claim,
+                                order_payload_hash=command.payload_hash, required_bp_cash="320", required_cash="320", incremental_risk_cash="320",
+                                snapshot_id=independent.observation.snapshot_id, account_checkpoint=independent.checkpoint)
+                            receipt = await guardian.prepare(estimate, spec, orders_checkpoint="initial",
+                                entry_authorization=ProtectionEntryAuthorization(command=command, claim_hash=digest(claim.model_dump(mode="json")),
+                                    market=entry_market), account_evidence=independent)
+                            prepared = await repository.get(identity, target)
+                            assert prepared.session.status == "PREPARED" and prepared.account_evidence.complete
+                            options = OptionOrdersClient("http://orders", service_token=tokens["options"], client=orders_http)
+                            await options.submit_group(command)
+                            opening = await orders_app.state.option_group_service.dispatch(command)
+                            assert opening.native["status"] == "ACKNOWLEDGED" and len(market.native.submitted) == 1
+                            assert (await exposure.get(scope, receipt["reservation"]["reservation_id"]))["status"] == "COMMITTED"
+                            await consume_native_orders()
                             async def observe():
                                 return await guardian.observe(await repository.get(identity, target))
-                            prepared = await observe()
-                            assert prepared.session.status == "PREPARED" and prepared.account_evidence.complete
                             await record(groups, fills, target, command, leg_index=0)
                             actual[spec.legs[0].leg_id] = 2 * spec.legs[0].ratio
                             partial = await observe()
@@ -181,6 +235,10 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert {item.leg_id: item.signed_contracts for item in partial.session.actual_legs} == actual
                             await record(groups, fills, target, command, leg_index=1)
                             actual[spec.legs[1].leg_id] = 2 * spec.legs[1].ratio
+                            native_open = market.native.order_records[opening.native["parent_order_ref"]]
+                            native_open["status"] = "filled"
+                            native_open["updated_at"] = utc_string(datetime.now(timezone.utc))
+                            for leg in native_open["legs"]: leg["filled_qty"] = leg["qty"]
                             armed = await observe()
                             assert armed.session.status == "ARMED" and armed.account_evidence.complete
                             held = await guardian.evaluate(armed)
@@ -197,30 +255,19 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert close_command.order_group.signed_limit == "-0.2"
                             assert await guardian.close(authorized) == accepted
                             dispatched = await orders_app.state.option_group_service.dispatch(close_command)
-                            assert dispatched.native["status"] == "ACKNOWLEDGED" and len(market.native.submitted) == 1
-                            assert len(market.native.raw_events) == 1
-                            raw_ack = market.native.raw_events[0]
+                            assert dispatched.native["status"] == "ACKNOWLEDGED" and len(market.native.submitted) == 2
+                            assert len(market.native.raw_events) == 2
+                            raw_ack = market.native.raw_events[-1]
                             decoded = await market.native.decode_option_event(raw_ack, market.native.resolve)
                             assert raw_ack.source == "ALPACA_ORDER_DETAIL" and decoded.status == "ACKNOWLEDGED"
                             assert decoded.order_id == dispatched.native["parent_order_ref"] and len(decoded.legs) == 2 and decoded.executions == ()
                             assert (await groups.details(target, accepted.resource_id))["order_group"]["status"] == "ACKNOWLEDGED"
                             reconcile_query = ReconcileOptionsRequest(**dataclass_to_payload(native_scope), since=None, cursor=None)
                             reconciled = await market.orders_runner.reconcile_options(reconcile_query)
-                            assert reconciled.orders_complete and reconciled.positions_complete and len(reconciled.orders) == 1
-                            assert reconciled.orders[0].command_id == close_command.order_group.command_id
-                            assert reconciled.orders[0].status == "ACKNOWLEDGED" and len(reconciled.positions) == 2
+                            assert reconciled.orders_complete and reconciled.positions_complete and len(reconciled.orders) == 2
+                            closing_state = next(item for item in reconciled.orders if item.command_id == close_command.order_group.command_id)
+                            assert closing_state.status == "ACKNOWLEDGED" and len(reconciled.positions) == 2
                             assert not reconciled.complete and not reconciled.executions and not reconciled.activities
-                            inbox = OptionEventInbox(order_sessions)
-                            async def consume_native_orders():
-                                # This fixture retains raw delivery in memory;
-                                # apply the actual codec and Orders transaction.
-                                for event in market.native.raw_events:
-                                    receipt = await inbox.receive(target, source=event.source,
-                                        raw_payload=event.raw_payload, native_event_id=event.native_event_id)
-                                    facts = native_event_facts(await market.native.decode_option_event(event, market.native.resolve))
-                                    await inbox.stage(target, receipt["receipt_id"], facts)
-                                    result = await inbox.apply(target, receipt["receipt_id"])
-                                    assert result["processing_state"] == "APPLIED"
                             await consume_native_orders()
                             working = await observe()
                             assert working.session.status == "EXIT_WORKING", working.health_reasons
@@ -246,7 +293,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert flat.session.active_close_group_id == close_command.order_group.order_group_id
                             assert all(item.signed_contracts == 0 for item in flat.session.actual_legs)
                             assert flat.orders_evidence.financial_sequence > armed.orders_evidence.financial_sequence
-                            assert (await exposure.get(scope, receipt["reservation"]["reservation_id"]))["status"] == "HELD"
+                            assert (await exposure.get(scope, receipt["reservation"]["reservation_id"]))["status"] == "COMMITTED"
                             fees = await account.fees(target)
                             assert len(fees.fees) == 1 and not fees.source_complete and not fees.has_more
                             entry = fees.fees[0]

@@ -1,4 +1,4 @@
-"""Accept Guardian closes using independent Risk authority and owned-lot locks."""
+"""Accept openings and Guardian closes using independent Risk authority."""
 
 import asyncio
 import logging
@@ -28,8 +28,12 @@ class OptionGroupService:
     async def authorize_dispatch(self, command):
         require(self.guard is not None, "ORDERS_CONTEXT_UNAVAILABLE", "A current Runner guard is required.")
         await self.guard.guard(command.order_group.execution_target)
-        details, permit = await self._authority(command)
-        approval = await self.dispatches.authorize(command, details, permit)
+        if command.order_group.action == "OPEN":
+            require(self.risk is not None, "PROTECTION_UNAVAILABLE", "Risk opening authority is required.")
+            approval = await self.dispatches.authorize_entry(command, await self.risk.authorize_entry(command))
+        else:
+            details, permit = await self._authority(command)
+            approval = await self.dispatches.authorize(command, details, permit)
         await self.guard.guard(command.order_group.execution_target)
         return approval
 
@@ -40,8 +44,16 @@ class OptionGroupService:
         state = await self.repository.details(group.execution_target, group.order_group_id)
         recover = state["order_group"]["status"] in {"SENDING", "SUBMISSION_UNKNOWN"}
         if not recover:
-            details, _ = await self._authority(command)
-            recover = not await self.dispatches.begin(command, details.close_authorization.guardian_instance_id)
+            if group.action == "OPEN":
+                require(self.risk is not None, "PROTECTION_UNAVAILABLE", "Risk opening authority is required.")
+                reservation = await self.risk.entry_reservation(command)
+                await self.risk.claim_entry(command, expected_version=reservation.resource_version)
+                approval = await self.risk.authorize_entry(command)
+                owner = approval.guardian_instance_id
+            else:
+                details, _ = await self._authority(command)
+                owner = details.close_authorization.guardian_instance_id
+            recover = not await self.dispatches.begin(command, owner)
         try:
             receipt = await self.runner.submit_option_group(command, recover=recover)
             await self.dispatches.finish(command, receipt)
@@ -78,5 +90,21 @@ class OptionGroupService:
             authority = details.close_authorization
             receipt = await self.repository.accept(command, details.spec, issuer="risk",
                 guardian_instance_id=authority.guardian_instance_id, close_permit=permit)
+        await self.guard.guard(group.execution_target)
+        return receipt
+
+    async def accept_open(self, command):
+        command = OptionOrderGroupCommand.model_validate(command.model_dump(mode="json"))
+        group = command.order_group
+        require(group.action == "OPEN", "SERVICE_SCOPE_DENIED", "Options may submit only opening commands.")
+        require(self.guard is not None and self.risk is not None, "PROTECTION_UNAVAILABLE", "Runner and Risk authority are required.")
+        await self.guard.guard(group.execution_target)
+        receipt = await self.repository.accepted(command)
+        if receipt is None:
+            details = await self.risk.get(group.protection_session_id, group.execution_target)
+            require(details.entry_authorization is not None and details.entry_authorization.command == command
+                    and details.reservation_id == group.reservation_id, "ENTRY_COMMAND_MISMATCH", "Risk did not prepare this exact opening.")
+            receipt = await self.repository.accept(command, details.spec, issuer="options",
+                guardian_instance_id=details.session.guardian_owner)
         await self.guard.guard(group.execution_target)
         return receipt

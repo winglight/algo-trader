@@ -21,8 +21,8 @@ class OptionGroupDispatchRepository:
 
     async def pending(self):
         async with self.sessions() as session:
-            pending = await rows(session, """SELECT request FROM option_order_group WHERE action<>'OPEN'
-                AND status IN ('PENDING','SENDING','SUBMISSION_UNKNOWN') AND admission_phase<>'ABORTED' AND dispatch_receipt IS NULL
+            pending = await rows(session, """SELECT request FROM option_order_group WHERE
+                status IN ('PENDING','SENDING','SUBMISSION_UNKNOWN') AND admission_phase<>'ABORTED' AND dispatch_receipt IS NULL
                 ORDER BY created_at,group_id LIMIT 100""", {})
             return [OptionOrderGroupCommand.model_validate(payload(item["request"])) for item in pending]
 
@@ -35,11 +35,16 @@ class OptionGroupDispatchRepository:
             {"key": account_key(target), "id": group.order_group_id})
         require(state is not None and state["payload_hash"] == command.payload_hash and payload(state["request"]) == command.model_dump(mode="json"),
                 "DISPATCH_COMMAND_MISMATCH", "Runner command differs from the original Orders command.")
-        require(state["active_close_key"] == group.protection_session_id and not payload(state["progress_reasons"]),
-                "ACTIVE_CLOSE_EXISTS", "This group no longer owns an unambiguous close slot.")
+        require(not payload(state["progress_reasons"]), "ORDER_RECONCILIATION_REQUIRED", "Group facts need reconciliation.")
+        if group.action == "OPEN":
+            require(state["open_round_key"] == digest([account_key(target), group.round_id]),
+                    "ENTRY_COMMAND_MISMATCH", "Opening no longer owns its round.")
+        else:
+            require(state["active_close_key"] == group.protection_session_id,
+                    "ACTIVE_CLOSE_EXISTS", "This group no longer owns the close slot.")
         await self.leases.assert_writer(session, target, group.protection_session_id, group.guardian_epoch, owner=owner)
         now = (await self.leases._now(session)).replace(tzinfo=timezone.utc)
-        require(now < utc_datetime(command.expires_at), "QUOTE_EXPIRED", "The exact closing command expired.")
+        require(now < utc_datetime(command.expires_at), "QUOTE_EXPIRED", "The exact order command expired.")
         for allocation in command.closing_lot_allocations:
             owned = await row(session, """SELECT a.contracts,a.consumed_contracts,a.released,l.open_contracts,l.closed_contracts,l.reserved_close_contracts
                 FROM option_close_allocation a JOIN option_owned_lot l ON l.lot_id=a.lot_id
@@ -82,6 +87,14 @@ class OptionGroupDispatchRepository:
                 checked_at=utc_string(now), valid_until=utc_string(expiry))
             result.check(command, now)
             return result
+
+    async def authorize_entry(self, command, approval):
+        async with self.sessions() as session:
+            state, now = await self._current(session, command, approval.guardian_instance_id)
+            require(command.order_group.action == "OPEN" and state["status"] == "SENDING"
+                    and state["admission_phase"] == "AUTHORIZED", "DISPATCH_NOT_STARTED", "Opening send has not started.")
+            approval.check(command, now)
+            return approval
 
     async def finish(self, command, receipt=None):
         group, target = command.order_group, command.order_group.execution_target

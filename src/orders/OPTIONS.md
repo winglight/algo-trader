@@ -37,13 +37,15 @@ as permission to send again. The Risk client uses service discovery (`risk` by
 default, `ORDERS_RISK_SERVICE_NAME` override) or explicit `ORDERS_RISK_URL` and
 the dedicated Orders credential.
 
-`ORDERS_OPTIONS_DISPATCH_ENABLED=true` starts the normal close dispatcher in the
+`ORDERS_OPTIONS_DISPATCH_ENABLED=true` starts the opening and normal close dispatcher in the
 existing Orders lifecycle (off by default). Before SENDING, it queries Risk's
 current permit and rechecks the original command, writer epoch and exact owned
 allocations under the Orders account lock. Runner independently calls the
 broker-runner-only `POST /internal/options/v1/order-groups/authorize-dispatch` at
 its native send boundary; the proof lasts at most two seconds and cannot outlive
-the original quote or permit. Opening claims use their separate planned path.
+the original quote or permit.
+
+Opening commands use the Options credential on the same create endpoint; each role is restricted to its action. Orders fetches Risk's retained exact entry command and frozen plan before intake. The dispatcher reads and claims its shared reservation, obtains fresh Risk authority, then persists SENDING under the existing account lock and actual writer lease. Runner's boundary query independently repeats the Risk check; a historical reserve/claim receipt cannot substitute for this proof. Opening recovery uses the same stored receipt/UNKNOWN rules as closing. No browser can provide a plan, balance, lease or risk estimate through this Orders API.
 
 Apply `ATI_OPTIONS_V9_OPTION_DISPATCH` to Orders and Runner. Orders keeps the
 immutable Runner receipt and journals its parent status atomically. That status
@@ -167,7 +169,7 @@ Reserve and initial claim use stable command identities across lost replies. A s
 
 An admitted send now passes an `ExposureSendIntent` to the existing order callback. For USD cash-stock buy limit orders, Orders builds its normal native request, retains the complete exact command using `ATI_OPTIONS_V9_NATIVE_DISPATCH`, and calls `BrokerRunnerClient.place_guarded_stock_order` with the explicit Orders service credential. The Runner independently verifies `/internal/exposure/v1/orders/authorize` and Risk's fresh dispatch proof before the native boundary. This proof endpoint permits only the `broker-runner` principal and checks the current Runner context before and after reading the stored command. Other coordinated asset writers remain unavailable until their guarded path is implemented; noncoordinated orders use their existing callback.
 
-The planner and account activation remain explicit resources. Production qualification/fee policy, all-writer activation, option-group dispatch, owned reductions, replacement adjustments and authoritative terminal release remain required before activation. The connected send test uses real Orders/Risk/Account/Runner HTTP and MariaDB with explicit policy/market/native fixtures; it is not Paper or Live certification.
+The planner and account activation remain explicit resources. Production qualification/fee policy, all-writer activation, production option preparation, owned reductions, replacement adjustments and authoritative terminal release remain required before activation. The connected send test uses real Orders/Risk/Account/Runner HTTP and MariaDB with explicit policy/market/native fixtures; it is not Paper or Live certification.
 
 ## Cash-asset estimate planning
 
