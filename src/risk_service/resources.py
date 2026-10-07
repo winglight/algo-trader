@@ -48,3 +48,5 @@ class RiskServiceResources:
     exposure_account_evidence: AccountEvidencePort | None = None
     exposure_certified_sources: dict[str, frozenset[str]] = field(default_factory=dict)
     options_service_tokens: dict[str, str] | None = None
+    option_guardian_orders: object | None = None
+    option_guardian_enabled: bool = False

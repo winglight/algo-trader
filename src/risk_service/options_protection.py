@@ -1,0 +1,194 @@
+"""Risk-owned durable protection state, sharing the account admission lock.
+
+Preparation is an internal boundary for verified Risk estimates. HTTP callers
+cannot install balances, positions, a frozen plan, or writer authority here.
+"""
+
+from contextlib import asynccontextmanager
+from copy import copy
+from datetime import timezone
+from uuid import uuid4
+
+from ati_shared_sdk.common.options.account_evidence import account_key
+from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads, utc_datetime, utc_string
+from ati_shared_sdk.common.options.contract import content_hash
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
+from ati_shared_sdk.common.options.exit_evaluator import ExitState, tighten_stop
+from ati_shared_sdk.common.options.canonical import decimal_string, decimal_value
+from ati_shared_sdk.common.options.models import OptionExecutionSpec, ProtectionSession
+from ati_shared_sdk.common.options.orders_control import WriterLease
+from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionDetails, ProtectionTighten
+
+from .exposure_repository import ExposureRequest
+
+
+class OptionProtectionRepository:
+    def __init__(self, exposure):
+        self.exposure = exposure
+        self.sessions = exposure.sessions
+
+    async def _now(self, session):
+        return (await self.exposure._row(session, "SELECT UTC_TIMESTAMP(6) AS now", {}))["now"].replace(tzinfo=timezone.utc)
+
+    async def _read(self, session, identity, target=None):
+        row = await self.exposure._row(session, "SELECT * FROM option_protection_session WHERE session_id=:id", {"id": identity})
+        if row is None:
+            raise OptionDomainError("PROTECTION_NOT_FOUND", "Protection session does not exist.", status=404)
+        data = strict_json_loads(row["payload"])
+        require(digest(data) == row["payload_hash"], "PROTECTION_STATE_CONFLICT", "Stored protection state changed.")
+        result = ProtectionDetails.model_validate(data)
+        state = result.session
+        require((row["account_key"], row["round_id"], row["resource_version"], row["status"], row["session_id"]) ==
+                (account_key(state.execution_target), state.round_id, state.resource_version, state.status, state.protection_session_id)
+                and result.spec.execution_target == state.execution_target
+                and content_hash("OptionExecutionSpec", result.spec.model_dump(mode="json")) == state.plan_hash,
+                "PROTECTION_STATE_CONFLICT", "Stored protection identity or frozen plan changed.")
+        if target is not None:
+            require(state.execution_target == target, "EXECUTION_TARGET_CHANGED", "Protection belongs to another execution context.")
+        return result
+
+    async def _save(self, session, details, kind, *, create=False):
+        details = ProtectionDetails.model_validate(details.model_dump(mode="json"))
+        state = details.session
+        params = dict(id=state.protection_session_id, key=account_key(state.execution_target), round=state.round_id,
+            version=state.resource_version, status=state.status, payload=canonical_bytes(details.model_dump(mode="json")).decode(),
+            hash=digest(details.model_dump(mode="json")))
+        if create:
+            await session.execute("""INSERT INTO option_protection_session
+                (session_id,account_key,round_id,resource_version,status,payload,payload_hash,updated_at)
+                VALUES (:id,:key,:round,:version,:status,:payload,:hash,UTC_TIMESTAMP(6))""", params)
+        else:
+            await session.execute("""UPDATE option_protection_session SET resource_version=:version,status=:status,
+                payload=:payload,payload_hash=:hash,updated_at=UTC_TIMESTAMP(6) WHERE session_id=:id""", params)
+        await self.exposure._event(session, params["key"], params["id"], kind,
+            {"session_id": params["id"], "resource_version": params["version"], "state": details.model_dump(mode="json")})
+        return details
+
+    @staticmethod
+    def _change(details, **updates):
+        payload = details.model_dump(mode="json")
+        session_updates = updates.pop("session", {})
+        payload.update(updates)
+        payload["session"].update(session_updates)
+        payload["session"]["resource_version"] += 1
+        return ProtectionDetails.model_validate(payload)
+
+    async def _command(self, target, command_id, operation, body, apply):
+        key, hashed = account_key(target), digest(body)
+        async with self.sessions() as session:
+            await self.exposure._lock(session, key)
+            previous = await self.exposure._row(session, """SELECT * FROM option_protection_command
+                WHERE account_key=:key AND command_id=:command""", {"key": key, "command": command_id})
+            if previous:
+                require((previous["operation"], previous["request_hash"]) == (operation, hashed),
+                        "IDEMPOTENCY_CONFLICT", "Protection command already has different contents.")
+                result = strict_json_loads(previous["receipt"])
+                require(digest(result) == previous["receipt_hash"], "PROTECTION_STATE_CONFLICT", "Protection receipt changed.")
+                return result
+            result = await apply(session)
+            await session.execute("""INSERT INTO option_protection_command
+                (account_key,command_id,operation,request_hash,request_payload,receipt_hash,receipt,created_at)
+                VALUES (:key,:command,:operation,:request_hash,:request_payload,:receipt_hash,:receipt,UTC_TIMESTAMP(6))""",
+                dict(key=key, command=command_id, operation=operation, request_hash=hashed,
+                     request_payload=canonical_bytes(body).decode(),
+                     receipt_hash=digest(result), receipt=canonical_bytes(result).decode()))
+            return result
+
+    @staticmethod
+    def session_id(target, round_id):
+        return "protection-" + digest([account_key(target), round_id])
+
+    async def prepare(self, estimate: ExposureRequest, spec: OptionExecutionSpec, *, orders_checkpoint: str, lease: WriterLease):
+        estimate = ExposureRequest.model_validate(estimate.model_dump(mode="json"))
+        spec = OptionExecutionSpec.model_validate(spec.model_dump(mode="json"))
+        target = spec.execution_target
+        require(estimate.owner_domain == "OPTIONS" and estimate.account.key == account_key(target)
+                and (estimate.profile_id, estimate.expected_generation) == (target.profile_id, target.expected_generation),
+                "PROTECTION_REQUEST_INVALID", "Protection requires the same verified option entry estimate and plan.")
+        body = dict(estimate=estimate.model_dump(mode="json"), spec=spec.model_dump(mode="json"), orders_checkpoint=orders_checkpoint)
+        async def apply(session):
+            previous = await self.exposure._row(session, "SELECT session_id FROM option_protection_session WHERE round_id=:round", {"round": estimate.owner_id})
+            require(previous is None, "ROUND_ALREADY_PROTECTED", "A round already has its frozen protection session.")
+            @asynccontextmanager
+            async def bound_session():
+                yield session
+            exposure = copy(self.exposure)
+            exposure.sessions = bound_session
+            identity = self.session_id(target, estimate.owner_id)
+            checked_lease = WriterLease.model_validate(lease.model_dump(mode="json"))
+            require(checked_lease.execution_target == target and checked_lease.protection_session_id == identity
+                    and utc_datetime(checked_lease.expires_at) > await self._now(session),
+                    "PROTECTION_NOT_READY", "Preparation needs the current Orders writer lease for this session.")
+            reservation = await exposure.reserve(estimate)
+            details = ProtectionDetails(session=ProtectionSession(protection_session_id=identity, round_id=estimate.owner_id,
+                plan_hash=content_hash("OptionExecutionSpec", spec.model_dump(mode="json")), execution_target=target,
+                status="PREPARED", actual_legs=[], effective_stop_value=spec.exit_policy.initial_stop_value, highwater_value=None,
+                guardian_owner=checked_lease.guardian_instance_id, guardian_epoch=checked_lease.guardian_epoch,
+                lease_expires_at=checked_lease.expires_at, active_close_group_id=None,
+                orders_checkpoint=orders_checkpoint, account_checkpoint=estimate.account_checkpoint, resource_version=1),
+                spec=spec, reservation_id=reservation["reservation_id"], health_reasons=["PROTECTION_INPUTS_REQUIRED"],
+                active_close_intent_id=None, close_reason=None, requested_groups=None)
+            await self._save(session, details, "PROTECTION_PREPARED", create=True)
+            return {"reservation": reservation, "protection": details.model_dump(mode="json")}
+        return await self._command(target, estimate.command_id, "PREPARE", body, apply)
+
+    async def get(self, identity, target):
+        async with self.sessions() as session:
+            return await self._read(session, identity, target)
+
+    async def change(self, identity, request):
+        model = ProtectionTighten if isinstance(request, ProtectionTighten) else ProtectionCloseRequest
+        request = model.model_validate(request.model_dump(mode="json"))
+        operation = "TIGHTEN" if model is ProtectionTighten else "REQUEST_CLOSE"
+        async def apply(session):
+            details = await self._read(session, identity, request.context)
+            state = details.session
+            require(state.resource_version == request.expected_version, "VERSION_CONFLICT", "Protection version changed.")
+            require(state.status != "CLOSED", "PROTECTION_CLOSED", "Closed protection cannot be changed.")
+            if model is ProtectionTighten:
+                stop = tighten_stop(ExitState(decimal_value(state.effective_stop_value)), request.new_stop_value).effective_stop
+                details = self._change(details, session={"effective_stop_value": decimal_string(stop)})
+            else:
+                require(request.requested_groups is None or request.requested_groups <= details.spec.groups,
+                        "PROTECTION_REQUEST_INVALID", "Close request exceeds the confirmed groups.")
+                # The accepted intent survives retries, competing triggers and owner changes.
+                # It grants no dispatch permission or authority to invent owned quantities.
+                priority = {"ASSIGNMENT": 0, "GLOBAL_HALT": 0, "TIME": 1, "USER": 2, "STOP": 3}
+                reason = request.reason if details.close_reason is None or priority[request.reason] < priority[details.close_reason] else details.close_reason
+                requested = None if details.active_close_intent_id and (details.requested_groups is None or request.requested_groups is None) else max(details.requested_groups or 0, request.requested_groups or 0) or None
+                details = self._change(details, active_close_intent_id=details.active_close_intent_id or "close-" + str(uuid4()),
+                    close_reason=reason, requested_groups=requested,
+                    session={"status": "EXIT_REQUESTED" if state.active_close_group_id is None else state.status},
+                    health_reasons=sorted(set(details.health_reasons + ["EXIT_RECONCILIATION_REQUIRED"])))
+            return (await self._save(session, details, operation)).model_dump(mode="json")
+        result = await self._command(request.context, request.command_id, operation,
+                                     {"session_id": identity, "request": request.model_dump(mode="json")}, apply)
+        return ProtectionDetails.model_validate(result)
+
+    async def record_lease(self, lease: WriterLease):
+        lease = WriterLease.model_validate(lease.model_dump(mode="json"))
+        async with self.sessions() as session:
+            await self.exposure._lock(session, account_key(lease.execution_target))
+            details = await self._read(session, lease.protection_session_id, lease.execution_target)
+            state = details.session
+            require(state.status != "CLOSED" and utc_datetime(lease.expires_at) > await self._now(session),
+                    "WRITER_LEASE_EXPIRED", "Protection needs a live Orders writer lease.")
+            require(lease.guardian_epoch >= state.guardian_epoch and
+                    (lease.guardian_epoch != state.guardian_epoch or state.guardian_owner in {None, lease.guardian_instance_id}),
+                    "WRITER_FENCED", "A previous Guardian cannot restore its authority.")
+            require(lease.guardian_epoch != state.guardian_epoch or state.lease_expires_at is None or
+                    utc_datetime(lease.expires_at) >= utc_datetime(state.lease_expires_at), "WRITER_FENCED", "Lease receipt is stale.")
+            changed_owner = state.guardian_owner is not None and (state.guardian_owner, state.guardian_epoch) != (lease.guardian_instance_id, lease.guardian_epoch)
+            reasons = set(details.health_reasons) - {"GUARDIAN_LEASE_REQUIRED"}
+            if changed_owner:
+                reasons.add("RECOVERY_RECONCILIATION_REQUIRED")
+            details = self._change(details, session=dict(guardian_owner=lease.guardian_instance_id,
+                guardian_epoch=lease.guardian_epoch, lease_expires_at=lease.expires_at,
+                status="RECOVERING" if changed_owner else state.status), health_reasons=sorted(reasons))
+            return await self._save(session, details, "GUARDIAN_LEASE_OBSERVED")
+
+    async def active(self, *, after="", limit=100):
+        async with self.sessions() as session:
+            result = await session.execute("""SELECT session_id FROM option_protection_session
+                WHERE status<>'CLOSED' AND session_id>:after ORDER BY session_id LIMIT :limit""", {"after": after, "limit": limit})
+            return [await self._read(session, row["session_id"]) for row in result.mappings().all()]
