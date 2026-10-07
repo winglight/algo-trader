@@ -25,6 +25,7 @@ from src.broker_runner.option_cancel import GuardedOptionCancel
 from src.broker_runner.options_context import RunnerOptionContext
 from src.broker_runner.options_journal import RunnerOptionJournal
 from src.broker_runner.options_normalization import RunnerOptionNormalizer
+from src.broker_runner.options_activity_worker import RunnerOptionActivityWorker
 from src.orders.options_collector import OptionJournalCollector
 from tests.orders.test_options_groups_mariadb import database, FIXTURE, rehash, prepare
 from tests.broker_runner.test_options_context_mariadb import database as context_database, proof
@@ -63,6 +64,22 @@ def test_ib_opt_and_bag_retain_native_identity_before_socket_send(monkeypatch):
             normalizer = RunnerOptionNormalizer(journal)
             retained, opening_groups = [], []
             commands = {}
+
+            async def recovery(adapter, _request):
+                scope = RunnerOptionContext.scope(target)
+                async def current_target(): return target
+                async def guard(checked):
+                    assert checked == scope
+                    return adapter, "DU-OPTIONS-FIXTURE"
+                async def verified(checked):
+                    await guard(checked)
+                    return adapter, adapter._option_account_binding
+                # The walkthrough already binds an explicit fixture account;
+                # acquisition/replay and retained order lookup are real.
+                runtime = SimpleNamespace(current_target=current_target, scope=RunnerOptionContext.scope,
+                    guard=guard, verified_account=verified, normalizer=normalizer)
+                progress = await RunnerOptionActivityWorker(runtime, None, None, repository).run_once()
+                return progress["reconciliation"]
 
             async def cancel_sender(adapter, original, request, retain):
                 command = OptionCancelCommand(request=OptionCancelRequest(context=target,
@@ -182,7 +199,8 @@ def test_ib_opt_and_bag_retain_native_identity_before_socket_send(monkeypatch):
                 module = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(module)
                 await module.read_flow(monkeypatch, scope=RunnerOptionContext.scope(target), exercise_orders=True,
-                                       gate_factory=factory, consume_event=consume_event, cancel_sender=cancel_sender)
+                                       gate_factory=factory, consume_event=consume_event, cancel_sender=cancel_sender,
+                                       reconcile_reader=recovery)
                 assert len(retained) == 2 and len({(r["client_id"], r["order_id"]) for r in retained}) == 2
                 collector = OptionJournalCollector(sessions, None, None)
                 await collector.ingest(await journal.page(query(target)))
