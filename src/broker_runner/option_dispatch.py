@@ -1,0 +1,136 @@
+"""Durable normal option sends through the existing verified connection."""
+
+import logging
+from datetime import datetime, timezone
+
+from algo_trader_broker_sdk import dataclass_to_payload
+from algo_trader_broker_sdk.options import OptionContract, OptionContractKey, OptionExecutionRequest, OptionLegIntent, QualificationRequest
+from ati_shared_sdk.common.options.account_evidence import account_key
+from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads, utc_datetime
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
+from ati_shared_sdk.common.options.models import OptionOrderGroupCommand
+from ati_shared_sdk.common.options.option_dispatch import OptionDispatchReceipt
+from ati_shared_sdk.common.options.order_events import client_order_reference
+from ati_shared_sdk.common.options.semantics import structure_family
+from .options_context import RunnerOptionContext
+from .options_journal import _row
+
+LOGGER = logging.getLogger(__name__)
+
+
+class OptionDispatchRepository:
+    def __init__(self, sessions):
+        self.sessions = sessions
+
+    async def receipt(self, command):
+        async with self.sessions() as session:
+            stored = await _row(session, "SELECT * FROM broker_option_dispatch WHERE account_key=:key AND group_id=:id",
+                {"key": account_key(command.order_group.execution_target), "id": command.order_group.order_group_id})
+            if stored is None:
+                return None
+            require(stored["command_hash"] == command.payload_hash and strict_json_loads(stored["request_payload"]) == command.model_dump(mode="json"),
+                    "IDEMPOTENCY_CONFLICT", "Native option command cannot be changed.")
+            require(stored["phase"] == "ACKNOWLEDGED", "OPTION_DISPATCH_UNKNOWN", "Native outcome requires reconciliation; the command cannot be resent.")
+            receipt = OptionDispatchReceipt.model_validate(strict_json_loads(stored["receipt_payload"]))
+            require(digest(receipt.model_dump(mode="json")) == stored["receipt_hash"], "DISPATCH_RECEIPT_INVALID", "Stored native receipt changed.")
+            receipt.check(command)
+            return receipt
+
+    async def begin(self, command, approval, native):
+        group = command.order_group
+        async with self.sessions() as session:
+            now = (await _row(session, "SELECT UTC_TIMESTAMP(6) AS now", {}))["now"].replace(tzinfo=timezone.utc)
+            approval.check(command, now)
+            result = await session.execute("""INSERT IGNORE INTO broker_option_dispatch
+                (account_key,group_id,command_id,client_order_id,command_hash,request_payload,native_payload,approval_payload,
+                 phase,created_at,updated_at) VALUES (:key,:id,:command,:client,:hash,:request,:native,:approval,'SENDING',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))""",
+                dict(key=account_key(group.execution_target), id=group.order_group_id, command=group.command_id,
+                    client=native.client_order_id, hash=command.payload_hash, request=canonical_bytes(command.model_dump(mode="json")).decode(),
+                    native=canonical_bytes(dataclass_to_payload(native)).decode(), approval=canonical_bytes(approval.model_dump(mode="json")).decode()))
+            require(result.rowcount == 1, "OPTION_DISPATCH_UNKNOWN", "A previous or concurrent request already owns this native attempt.")
+
+    async def finish(self, command, receipt=None):
+        wire = receipt.model_dump(mode="json") if receipt is not None else None
+        async with self.sessions() as session:
+            await session.execute("""UPDATE broker_option_dispatch SET phase=:phase,receipt_payload=:receipt,receipt_hash=:hash,
+                updated_at=UTC_TIMESTAMP(6) WHERE account_key=:key AND group_id=:id AND command_hash=:command_hash AND phase='SENDING'""",
+                dict(key=account_key(command.order_group.execution_target), id=command.order_group.order_group_id,
+                    command_hash=command.payload_hash, phase="ACKNOWLEDGED" if wire is not None else "UNKNOWN",
+                    receipt=canonical_bytes(wire).decode() if wire else None, hash=digest(wire) if wire else None))
+
+
+class GuardedOptionDispatch:
+    def __init__(self, repository, context, *, orders=None):
+        self.repository, self.context, self.orders = repository, context, orders
+
+    async def recover(self, command):
+        receipt = await self.repository.receipt(command)
+        require(receipt is not None, "OPTION_DISPATCH_NOT_FOUND", "No native attempt is retained for this command.")
+        return receipt
+
+    async def submit(self, command):
+        command = OptionOrderGroupCommand.model_validate(command.model_dump(mode="json"))
+        old = await self.repository.receipt(command)
+        if old is not None:
+            return old
+        require(self.orders is not None, "DISPATCH_AUTHORITY_UNAVAILABLE", "Runner needs authenticated Orders authority.")
+        group = command.order_group
+        require(group.action != "OPEN", "OPTION_ENTRY_DISPATCH_UNAVAILABLE", "Entry dispatch needs its separate reservation claim.")
+        scope = RunnerOptionContext.scope(group.execution_target)
+        approval = await self.orders.authorize_option(command)
+        active, verified = await self.context.verified_account(scope)
+        active.bind_option_account(verified)
+        caps = await active.option_capabilities(scope)
+        certified = "LIVE_CERTIFIED" if scope.environment == "live" else "PAPER_CERTIFIED"
+        now = datetime.now(timezone.utc)
+        family = structure_family([leg.model_dump(mode="json") for leg in approval.spec.legs])
+        shapes = [shape for shape in caps.shapes if shape.structure == family and shape.route == "NATIVE"]
+        require(caps.scope == scope and utc_datetime(caps.observed_at) <= now < utc_datetime(caps.expires_at)
+            and caps.quotes.status == certified and caps.account_permissions.status == certified and approval.market.feed in caps.feeds
+            and len(shapes) == 1 and shapes[0].capability.status == certified and shapes[0].net_tick is not None,
+            "CAPABILITY_NOT_CERTIFIED", "Current quote, account and native closing shape capabilities are required.")
+        shape = shapes[0]
+        require(caps.revision == approval.market.capability_revision and (len(group.legs) == 1 or shape.native_combo),
+                "CAPABILITY_CHANGED", "Native execution capabilities changed since the closing quote.")
+        qualified = await active.qualify_option_contracts(QualificationRequest(**dataclass_to_payload(scope), contracts=tuple(
+            OptionContract(leg.contract.contract_id, OptionContractKey(**leg.contract.model_dump(exclude={"contract_id"})), None, None, None, "UNKNOWN")
+            for leg in approval.spec.legs)))
+        bindings = {}
+        for item in qualified.results:
+            frozen = next((binding for binding in command.bindings if binding.contract_id == item.canonical_id), None)
+            require(item.status == "EXACT" and item.binding is not None and frozen is not None and
+                (item.binding.broker_contract_id, item.binding.local_symbol, item.binding.exchange) ==
+                (frozen.provider_contract_id, frozen.local_symbol, frozen.exchange), "CONTRACT_BINDING_CHANGED", "The frozen native contract binding changed.")
+            bindings[item.canonical_id] = item.binding
+        require(set(bindings) == {leg.contract_id for leg in group.legs}, "CONTRACT_BINDING_CHANGED", "Native qualification is incomplete.")
+        native = OptionExecutionRequest(**dataclass_to_payload(scope), command_id=group.command_id,
+            client_order_id=client_order_reference(group.execution_target, group.order_group_id), plan_hash=group.plan_hash,
+            authorization_ref=group.close_permit_id, quote_snapshot_ref=command.quote_snapshot_hash,
+            valid_until=command.expires_at, capability_revision=caps.revision, groups=group.groups, order_type="LMT",
+            signed_limit=group.signed_limit, tif=group.time_in_force, max_slippage="0",
+            legs=tuple(OptionLegIntent(leg.leg_id, bindings[leg.contract_id], leg.side, "CLOSE", leg.ratio_qty) for leg in group.legs))
+        started = False
+        def check():
+            approval.check(command, datetime.now(timezone.utc))
+            require(datetime.now(timezone.utc) < utc_datetime(caps.expires_at), "CAPABILITY_EXPIRED", "Native capabilities expired before send.")
+        async def authorize():
+            nonlocal approval, started
+            approval = await self.orders.authorize_option(command)
+            check()
+            await self.repository.begin(command, approval, native)
+            started = True
+        try:
+            result = await self.context.guarded_option_order(scope, native, authorize=authorize, check_authority=check)
+            receipt = OptionDispatchReceipt(command_hash=command.payload_hash, native=dataclass_to_payload(result))
+            receipt.check(command)
+            await self.repository.finish(command, receipt)
+            return receipt
+        except BaseException as exc:
+            if started:
+                try:
+                    await self.repository.finish(command)
+                except Exception:
+                    LOGGER.exception("Could not retain unknown option send %s", group.order_group_id)
+                if isinstance(exc, Exception):
+                    raise OptionDomainError("OPTION_DISPATCH_UNKNOWN", "Native outcome requires reconciliation; automatic resend is blocked.", status=503) from exc
+            raise

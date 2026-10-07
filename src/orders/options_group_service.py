@@ -1,12 +1,70 @@
 """Accept Guardian closes using independent Risk authority and owned-lot locks."""
 
-from ati_shared_sdk.common.options.errors import require
+import asyncio
+import logging
+
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import OptionOrderGroupCommand
+from .options_dispatch import OptionGroupDispatchRepository
+
+LOGGER = logging.getLogger(__name__)
 
 
 class OptionGroupService:
-    def __init__(self, repository, *, guard, risk):
+    def __init__(self, repository, *, guard, risk, runner=None):
         self.repository, self.guard, self.risk = repository, guard, risk
+        self.runner = runner
+        self.dispatches = OptionGroupDispatchRepository(repository.sessions)
+
+    async def _authority(self, command):
+        group = command.order_group
+        require(self.risk is not None, "PROTECTION_UNAVAILABLE", "Orders must independently query Risk authority.")
+        details = await self.risk.get(group.protection_session_id, group.execution_target)
+        require(details.close_authorization is not None and details.close_authorization.command == command,
+                "CLOSE_PERMIT_MISMATCH", "Risk has not authorized this exact closing command.")
+        permit = await self.risk.close_permit(group.intent_id, group.close_permit_id, group.execution_target)
+        return details, permit
+
+    async def authorize_dispatch(self, command):
+        require(self.guard is not None, "ORDERS_CONTEXT_UNAVAILABLE", "A current Runner guard is required.")
+        await self.guard.guard(command.order_group.execution_target)
+        details, permit = await self._authority(command)
+        approval = await self.dispatches.authorize(command, details, permit)
+        await self.guard.guard(command.order_group.execution_target)
+        return approval
+
+    async def dispatch(self, command):
+        require(self.runner is not None and self.guard is not None, "OPTION_DISPATCH_UNAVAILABLE", "An authenticated Runner transport is required.")
+        group = command.order_group
+        await self.guard.guard(group.execution_target)
+        state = await self.repository.details(group.execution_target, group.order_group_id)
+        recover = state["order_group"]["status"] in {"SENDING", "SUBMISSION_UNKNOWN"}
+        if not recover:
+            details, _ = await self._authority(command)
+            recover = not await self.dispatches.begin(command, details.close_authorization.guardian_instance_id)
+        try:
+            receipt = await self.runner.submit_option_group(command, recover=recover)
+            await self.dispatches.finish(command, receipt)
+            return receipt
+        except BaseException:
+            if not recover:
+                await self.dispatches.finish(command)
+            raise
+
+    async def run_once(self):
+        for command in await self.dispatches.pending():
+            try:
+                await self.dispatch(command)
+            except OptionDomainError as exc:
+                LOGGER.warning("Option group %s awaits dispatch/reconciliation: %s", command.order_group.order_group_id, exc.code)
+
+    async def run(self):
+        while True:
+            try:
+                await self.run_once()
+            except Exception:
+                LOGGER.exception("Option group dispatch pass failed")
+            await asyncio.sleep(1)
 
     async def accept_close(self, command):
         command = OptionOrderGroupCommand.model_validate(command.model_dump(mode="json"))
@@ -16,12 +74,8 @@ class OptionGroupService:
         await self.guard.guard(group.execution_target)
         receipt = await self.repository.accepted(command)
         if receipt is None:
-            require(self.risk is not None, "PROTECTION_UNAVAILABLE", "Orders must independently query Risk authority.")
-            details = await self.risk.get(group.protection_session_id, group.execution_target)
+            details, permit = await self._authority(command)
             authority = details.close_authorization
-            require(authority is not None and authority.command == command,
-                    "CLOSE_PERMIT_MISMATCH", "Risk has not authorized this exact closing command.")
-            permit = await self.risk.close_permit(group.intent_id, group.close_permit_id, group.execution_target)
             receipt = await self.repository.accept(command, details.spec, issuer="risk",
                 guardian_instance_id=authority.guardian_instance_id, close_permit=permit)
         await self.guard.guard(group.execution_target)

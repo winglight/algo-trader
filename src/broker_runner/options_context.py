@@ -226,3 +226,29 @@ class RunnerOptionContext:
         self.connection_changed()
         if self._bound is not None:
             await self.repository.invalidate(self._bound[0].connection_id)
+
+    async def guarded_option_order(self, scope, request, *, authorize, check_authority):
+        active, verified = await self.verified_account(scope)
+        require(getattr(active, "submission_gate_version", None) == 1 and callable(getattr(active, "submit_option_order_guarded", None)),
+                "BROKER_SUBMISSION_GUARD_UNAVAILABLE", "Adapter needs an explicit native option submission gate.")
+        active.bind_option_account(verified)
+        original, nonce, fingerprint = self._bound, self._nonce, order_fingerprint(request)
+        def current():
+            require(self._bound == original and self._nonce == nonce and self.active_adapter() is active
+                    and self.active_profile() == scope.profile_id and order_fingerprint(request) == fingerprint,
+                    "EXECUTION_TARGET_CHANGED", "Connection or exact native command changed before send.")
+            check_authority()
+        async def validate():
+            checked, account = await self.verified_account(scope)
+            require(checked is active and account == verified, "EXECUTION_TARGET_CHANGED", "Native option account changed.")
+            await authorize()
+            checked, account = await self.verified_account(scope)
+            require(checked is active and account == verified, "EXECUTION_TARGET_CHANGED", "Native option account changed during authorization.")
+            current()
+        gate = SubmissionGate(validate, current)
+        try:
+            result = await active.submit_option_order_guarded(request, gate)
+            require(gate.consumed, "BROKER_SUBMISSION_GUARD_UNAVAILABLE", "Adapter did not consume the option submission gate.")
+            return result
+        finally:
+            gate.cancel()

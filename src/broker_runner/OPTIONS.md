@@ -1,5 +1,28 @@
 # Options Runner read boundary
 
+## Normal option close dispatch
+
+Orders now uses `/broker/options/v1/orders/submit` with the exact accepted group
+command. Runner queries Orders' independent dispatch authority, including the
+frozen plan and Risk-validated quote/permit, and requalifies native contracts on
+the existing verified adapter connection. The native DTO preserves groups,
+ratios, close intents, signed limit and stable `atiopt_` client reference.
+Slippage is already incorporated in the authorized limit and is not added again.
+
+The optional adapter send port is `submit_option_order_guarded(request, gate)`
+with `submission_gate_version=1`. It must await `gate.prepare()` after native
+preparation/queue waits and consume the existing single-use gate immediately
+before the native write. Runner checks connection/generation/payload and obtains
+a fresh Orders proof at that boundary. An old unguarded submission method is
+not a fallback.
+
+`ATI_OPTIONS_V9_OPTION_DISPATCH` stores a unique account/group/command/client
+attempt before native send, including the exact native payload and approval.
+Acknowledgements are retained; exceptions after that boundary remain UNKNOWN.
+`/broker/options/v1/orders/receipt` recovers only a stored acknowledgement and
+never starts a send. The current main-flow check uses synthetic native responses;
+Alpaca/IB native implementations and account certification remain B01/B02 work.
+
 `/broker/options/v1` is a private service API, separate from the legacy broker routes. Adapter-facing requests use closed `options/1.0` DTOs from `algo-trader-broker-sdk`; the durable feed uses separate strict Shared SDK journal envelopes. All normalized monetary values are decimal strings. The shared `BrokerRunnerClient` has typed methods for every read route and never falls back to the legacy float/symbol endpoints.
 
 ## Identity and deployment prerequisites
