@@ -275,3 +275,23 @@ Risk-only `POST /internal/options/v1/order-groups/allocation-reconciliation` tak
 Apply the updated ORDER_GROUPS SQL block. The original `released_consumed_contracts` is preserved. Each immutable `option_allocation_reconciliation` receipt contains the before snapshot, independent Account, terminal references, current fill revisions, old/new consumption and previous proof reference. Mutable allocation projections point to that proof; every ownership read validates the pointer and exact contents before using reconciled consumption. No execution, original allocation, original release quantity or earlier replacement receipt is rewritten.
 
 Guardian and Orders emergency exit stop existing working orders before this reconciliation, then resume the ordinary remaining-quantity exit. Existing slots, native attempt limits, financial sequencing and terminal release rules remain in force. The original main flow now combines a late opening execution with a canceled close's fill bust after closure, retains the old release baseline, reconciles two actual remaining groups and finishes the same recovery/terminal path.
+
+
+### Independent option journal consumption
+
+When the existing `ORDERS_OPTIONS_DISPATCH_ENABLED` switch is enabled, Orders
+also starts `orders.option-events` with its dispatch and emergency workers.
+This read/replay task does not depend on an Options page or a Guardian sync
+request. It selects up to 100 persisted account scopes per pass, uses each
+account's latest retained writer-context generation, and calls the existing
+bounded `collect` method. Runner still verifies the exact current context before
+and after reading; no default account/profile or automatic generation change is
+introduced. An expired writer lease does not discard late financial evidence.
+
+The existing raw receipt, feed cursor, pending replay and unique financial
+transactions remain the authorities. Process restart resumes those durable
+cursors; the in-memory account cursor only controls iteration fairness. Each
+pass reads at most 100 feed events per account. The application cancels and
+awaits this task before closing its Runner client and database resources.
+Native activity acquisition/backfill and account/source certification retain
+their separate original work; this loop does not claim complete broker history.

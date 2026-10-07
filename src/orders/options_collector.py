@@ -1,21 +1,28 @@
 """At-least-once Runner delivery into the Orders raw and financial authority."""
 
+import asyncio
+import logging
 from base64 import b64decode
 
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.broker_journal import JournalPage, JournalQuery
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
+from ati_shared_sdk.common.options.models import ExecutionTarget
 
 from .options_inbox import OptionEventInbox
 from .options_ownership import payload, rows
 from .options_store import lock_account, row
 
 
+LOGGER = logging.getLogger(__name__)
+
+
 class OptionJournalCollector:
     def __init__(self, session_factory, client, guard):
         self.sessions, self.client, self.guard = session_factory, client, guard
         self.inbox = OptionEventInbox(session_factory)
+        self._after_account = ""
 
     async def _cursor(self, session, target):
         await session.execute("""INSERT INTO option_broker_feed_cursor (account_key) VALUES (:key)
@@ -109,3 +116,42 @@ class OptionJournalCollector:
         return {"context": target.model_dump(mode="json"), "consumed_sequence": max(consumed, cursor["consumed_sequence"]),
             "observed_runner_head": page.head_sequence, "has_more": cursor["consumed_sequence"] < page.head_sequence,
             "replayed_receipts": len(applied), "unresolved_receipts": pending["n"], "replay_sequence": cursor["replay_sequence"]}
+
+
+    async def run_once(self):
+        """One bounded pass over persisted account scopes, including late facts.
+
+        Lease expiry ends write authority, not financial evidence consumption.
+        The latest retained generation is only a candidate: collect() still
+        requires the current Runner guard before and after acquiring evidence.
+        """
+        async with self.sessions() as session:
+            accounts = await rows(session, """SELECT a.account_key,a.broker,a.environment,a.account_id,
+                l.profile_id,l.context_generation FROM option_order_account a
+                JOIN option_writer_lease l ON l.session_id=(
+                    SELECT candidate.session_id FROM option_writer_lease candidate
+                    WHERE candidate.account_key=a.account_key
+                    ORDER BY candidate.context_generation DESC,candidate.updated_at DESC,candidate.session_id LIMIT 1)
+                WHERE a.account_key>:after ORDER BY a.account_key LIMIT 100""", {"after": self._after_account})
+        results = []
+        for account in accounts:
+            target = ExecutionTarget(broker=account["broker"], environment=account["environment"],
+                account_id=account["account_id"], profile_id=account["profile_id"],
+                expected_generation=account["context_generation"])
+            try:
+                results.append(await self.collect(target, limit=100))
+            except OptionDomainError as exc:
+                # Inactive/fenced accounts never fall back to another profile.
+                LOGGER.debug("Option journal account %s awaits context/source: %s", account["account_key"], exc.code)
+            except Exception:
+                LOGGER.exception("Option journal account %s collection failed", account["account_key"])
+        self._after_account = accounts[-1]["account_key"] if len(accounts) == 100 else ""
+        return results
+
+    async def run(self):
+        while True:
+            try:
+                await self.run_once()
+            except Exception:
+                LOGGER.exception("Option journal collection pass failed")
+            await asyncio.sleep(1)

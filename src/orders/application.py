@@ -506,6 +506,7 @@ def create_app(
             collector=app.state.option_journal_collector, market=option_market)
         app.state.option_group_service.emergency = app.state.option_emergency_service
         if env_map.get("ORDERS_OPTIONS_DISPATCH_ENABLED", "").lower() in _TRUTHY:
+            background_tasks.append(asyncio.create_task(app.state.option_journal_collector.run(), name="orders.option-events"))
             background_tasks.append(asyncio.create_task(app.state.option_emergency_service.run(), name="orders.option-emergency"))
             background_tasks.append(asyncio.create_task(app.state.option_group_service.run(), name="orders.option-dispatch"))
         from .exposure_dispatch import ExposureDispatchRepository
