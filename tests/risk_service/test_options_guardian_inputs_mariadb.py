@@ -87,7 +87,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                 spec = copy(spec, entry_policy=copy(spec.entry_policy,
                     trade_date=(now - timedelta(minutes=1)).astimezone(ZoneInfo("America/New_York")).date().isoformat(),
                     valid_from=utc_string(now - timedelta(minutes=1)), entry_deadline=utc_string(now + timedelta(minutes=20))).model_dump(mode="json"),
-                    order_policy=copy(spec.order_policy, entry_signed_limit="1.5").model_dump(mode="json"),
+                    order_policy=copy(spec.order_policy, entry_signed_limit="1.5", max_attempts=2).model_dump(mode="json"),
                     risk_policy=copy(spec.risk_policy, max_loss_cash="350", max_bp_claim="350").model_dump(mode="json"),
                     exit_policy=copy(spec.exit_policy, due_at=utc_string(now + timedelta(hours=1))).model_dump(mode="json"))
                 spec = copy(spec, bindings=[copy(item, provider_contract_id=str(uuid4())).model_dump(mode="json") for item in spec.bindings],
@@ -186,6 +186,8 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert permissions.data_entitlement == "UNKNOWN" and permissions.lifecycle_support == "UNKNOWN"
                             orders_app.state.option_group_service.runner = market.orders_runner
                             account = OptionAccountClient("http://account", service_token=tokens["risk"], client=account_http)
+                            orders_app.state.option_terminal_service = OptionTerminalService(orders_app.state.option_ownership_service,
+                                account=OptionAccountClient("http://account", service_token=tokens["orders"], client=account_http))
                             guardian = OptionGuardian(repository, orders=orders, account=account, market=market.client, instance_id="guardian")
                             inbox = OptionEventInbox(order_sessions)
                             async def consume_native_orders():
@@ -321,15 +323,45 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert market.native.cancellations == [dispatched.native["parent_order_ref"]]
                             assert (await groups.details(target, group_id))["order_group"]["status"] == "CANCEL_PENDING"
                             assert (await exposure.get(scope, receipt["reservation"]["reservation_id"]))["status"] == "COMMITTED"
+                            # One group fills before cancellation. Reconcile the
+                            # original terminal facts, then replace only the rest.
                             for index in (0, 1):
-                                await record(groups, fills, target, close_command, leg_index=index)
+                                await record(groups, fills, target, close_command, leg_index=index, quantity=1)
+                                actual[spec.legs[index].leg_id] //= 2
+                            native_order = market.native.order_records[dispatched.native["parent_order_ref"]]
+                            native_order["status"] = "canceled"
+                            native_order["updated_at"] = utc_string(datetime.now(timezone.utc))
+                            for leg in native_order["legs"]: leg["filled_qty"] = "1"
+                            await market.orders_runner.reconcile_options(reconcile_query)
+                            await consume_native_orders()
+                            partially_closed = await observe()
+                            replaced = await guardian.replace_close(partially_closed)
+                            authorized = await repository.get(identity, target)
+                            replacement = authorized.close_authorization
+                            assert replacement.replaces_group_id == group_id
+                            assert replacement.reconciliation_hash == authorized.replacement_receipt.receipt_hash
+                            assert replacement.command.order_group.groups == 1
+                            assert replacement.command.order_group.intent_id == close_command.order_group.intent_id
+                            assert replacement.command.order_group.order_group_id != group_id
+                            close_command = replacement.command
+                            assert replaced.resource_id == close_command.order_group.order_group_id
+                            async with sessions() as session:
+                                slots = (await session.execute("SELECT group_id FROM option_order_group WHERE active_close_key=:id",
+                                    {"id": identity})).mappings().all()
+                                assert [item["group_id"] for item in slots] == [replaced.resource_id]
+                            assert (await groups.details(target, group_id))["order_group"]["status"] == "CANCELED"
+                            dispatched = await orders_app.state.option_group_service.dispatch(close_command)
+                            assert dispatched.native["status"] == "ACKNOWLEDGED" and len(market.native.submitted) == 3
+                            for index in (0, 1):
+                                await record(groups, fills, target, close_command, leg_index=index, quantity=1, fill_id=f"replacement-{index}")
                                 actual[spec.legs[index].leg_id] = 0
                             native_order = market.native.order_records[dispatched.native["parent_order_ref"]]
                             native_order["status"] = "filled"
                             native_order["updated_at"] = utc_string(datetime.now(timezone.utc))
                             for leg in native_order["legs"]: leg["filled_qty"] = leg["qty"]
                             reconciled = await market.orders_runner.reconcile_options(reconcile_query)
-                            assert reconciled.orders[0].status == "FILLED" and reconciled.orders[0].remaining_groups == 0
+                            final_order = next(item for item in reconciled.orders if item.command_id == close_command.order_group.command_id)
+                            assert final_order.status == "FILLED" and final_order.remaining_groups == 0
                             assert reconciled.positions == () and not reconciled.executions
                             await consume_native_orders()
                             guardian.repository = OptionProtectionRepository(exposure)
@@ -350,11 +382,10 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert entry.fee.activity_id == fee_id and entry.fee.effective_date == fee_date
                             assert entry.fee.effective_at is None and entry.fee.broker_execution_id is None
                             assert fees.quality_reasons == ["FEE_SOURCE_RECONCILIATION_REQUIRED"]
-                            orders_app.state.option_terminal_service = OptionTerminalService(orders_app.state.option_ownership_service,
-                                account=OptionAccountClient("http://account", service_token=tokens["orders"], client=account_http))
                             closed = await guardian.finalize(flat)
                             assert closed.session.status == "CLOSED" and closed.session.active_close_group_id is None
                             assert closed.terminal_receipt is not None and not closed.health_reasons
+                            assert len(closed.terminal_receipt.terminal_groups) == 3
                             released = await exposure.get(scope, receipt["reservation"]["reservation_id"])
                             assert released["status"] == "RELEASED" and released["remaining_bp_cash"] == "0"
                             assert released["release_evidence_ref"] == closed.terminal_receipt.receipt_hash

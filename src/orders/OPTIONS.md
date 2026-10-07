@@ -200,3 +200,12 @@ POST `/{group_id}/cancel` accepts strict context, command_id, expected_version a
 The existing dispatch worker sends the cancel through Runner. Runner must independently call the Broker-Runner-only `/authorize-cancel` endpoint for a fresh proof, valid at most two seconds and bounded by the writer lease. Quote expiry and global entry halt do not prevent canceling an existing native order. A dedicated durable cancel attempt blocks duplicate native writes; ACK recovery reads retained evidence only. Pending/unknown cancels stop being scheduled after the order itself reaches terminal status.
 
 The broker acknowledgement is REQUESTED or NOT_CANCELABLE, never a synthetic CANCELED event. Original native order/fill evidence continues through the existing journal and governs terminal reconciliation. Unknown native identity or send outcome remains unresolved. Cancel-before-send, remaining-quantity replacement, residual handling and emergency ownership remain original follow-up work.
+
+
+## Remaining-quantity close replacement
+
+Risk calls `POST /internal/options/v1/order-groups/replacement-reconciliation` after the original CLOSE reaches CANCELED, REJECTED or EXPIRED. Orders requires original native terminal facts for every group, independently refreshed Account evidence and the current Guardian writer. The durable receipt binds the prior group, financial checkpoint and exact consumed allocation quantities. Reconciliation releases only unused reservations; consumed quantities remain in ownership projection. Later changes to that consumption remain visible and require reconciliation.
+
+The old group retains its active close slot until intake of the new Risk-authorized group. That transaction validates the stored receipt, current financial sequence and released allocations, transfers the slot, reserves the remaining owned lots and stores the unique old-to-new link. Each intent counts actual authorized dispatch attempts against the frozen `max_attempts`; unknown sends cannot become a replacement. Apply the updated ORDER_GROUPS SQL block for the allocation consumption baseline and reconciliation/link tables.
+
+The existing main flow now exercises a two-group close with one group filled before cancellation, one remaining-group replacement and final closure/release. It uses real HTTP/MariaDB with synthetic broker responses. Manual reprice orchestration, opening replacements, unsent cancellation and residual liquidation remain separate original work items.

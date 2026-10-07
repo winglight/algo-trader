@@ -157,7 +157,8 @@ class OptionOwnershipRepository:
                         "PROTECTION_SCOPE_CONFLICT", "Protection session differs from the retained Orders plan.")
                 selected.append(dict(order_group={**group.model_dump(mode="json"), "status": state["status"]},
                     resource_version=state["resource_version"], active_close=state["active_close_key"] is not None,
-                    progress_reasons=payload(state["progress_reasons"]) or []))
+                    progress_reasons=payload(state["progress_reasons"]) or [],
+                    **({"dispatch_attempted": True} if state["admission_phase"] == "AUTHORIZED" else {})))
             selected_lots = [dict(lot_id=lot.lot_id, leg_id=lot.leg_id, contract_id=lot.contract_id,
                 signed_remaining_contracts=lot.signed_remaining, reserved_close_contracts=lot.reserved_contracts)
                 for lot in projection.lots.values() if (lot.basket_id, lot.round_id) == (query.basket_id, query.round_id)]

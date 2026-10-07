@@ -9,10 +9,10 @@ from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, utc_datetime, utc_string
 from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.order_events import BROKER_FACT, native_order_reference
-from ati_shared_sdk.common.options.protection import ProtectionTerminalRequest, ProtectionTerminalReceipt, require_terminal_flat
+from ati_shared_sdk.common.options.protection import ProtectionTerminalRequest, ProtectionTerminalReceipt, require_terminal_flat, require_terminal_orders, ProtectionReplacementRequest, ProtectionReplacementReceipt
 
 from .options_leases import OptionWriterLeaseRepository
-from .options_ownership import group_event, payload, rows
+from .options_ownership import group_event, payload, rows, project_ownership
 from .options_store import lock_account, row
 
 
@@ -49,6 +49,62 @@ async def terminal_groups(session, orders, account):
 class OptionTerminalService:
     def __init__(self, ownership, *, account):
         self.ownership, self.account = ownership, account
+
+    async def replacement(self, request):
+        request = ProtectionReplacementRequest.model_validate(request.model_dump(mode="json"))
+        query, ownership = request.query, self.ownership
+        require(self.account is not None, "ACCOUNT_EVIDENCE_UNAVAILABLE", "Replacement requires independent Account evidence.")
+        account = await self.account.snapshot(query.context, refresh=True)
+        current = await ownership.protection_snapshot(query)
+        source, key = ownership.repository, account_key(query.context)
+        async with source.sessions() as session:
+            await lock_account(session, query.context)
+            await OptionWriterLeaseRepository(source.sessions).assert_writer(session, query.context, query.protection_session_id,
+                request.guardian_epoch, owner=request.guardian_instance_id)
+            @asynccontextmanager
+            async def bound_session():
+                yield session
+            repository = copy(source)
+            repository.sessions = bound_session
+            orders = await repository.snapshot(query.context, observed_runner_head=await repository._cursor(session, key), protection_query=query)
+            now = (await row(session, "SELECT UTC_TIMESTAMP(6) AS now", {}))["now"].replace(tzinfo=timezone.utc)
+            require_terminal_orders(current, account, now=now)
+            require_terminal_orders(orders, account, now=now)
+            require((orders.financial_sequence, orders.raw_sequence) == (current.financial_sequence, current.raw_sequence),
+                    "REPLACEMENT_EVIDENCE_CHANGED", "Orders changed during independent reconciliation.")
+            prior = next((item for item in orders.groups if item.order_group.order_group_id == request.order_group_id), None)
+            require(prior is not None and prior.active_close and prior.order_group.action == "CLOSE"
+                    and prior.order_group.status in {"CANCELED", "REJECTED", "EXPIRED"},
+                    "REPLACEMENT_NOT_READY", "The terminal close must retain its original session slot.")
+            terminal = await terminal_groups(session, orders, account)
+            allocations = await rows(session, "SELECT * FROM option_close_allocation WHERE group_id=:id ORDER BY lot_id", {"id": request.order_group_id})
+            retained = [dict(lot_id=item["lot_id"], leg_id=item["leg_id"], contracts=int(item["contracts"]),
+                consumed_contracts=int(item["consumed_contracts"])) for item in allocations]
+            # Keep the quantity already consumed at release. A later correction
+            # is still projected, but cannot silently reuse this replacement proof.
+            for item in allocations:
+                if item["released"]:
+                    require(item["released_consumed_contracts"] == item["consumed_contracts"],
+                            "EXECUTION_AFTER_ALLOCATION_RELEASE", "Consumed quantity changed after cancellation reconciliation.")
+                else:
+                    await session.execute("""UPDATE option_close_allocation SET released=1,released_consumed_contracts=consumed_contracts
+                        WHERE group_id=:id AND lot_id=:lot""", {"id": request.order_group_id, "lot": item["lot_id"]})
+            await project_ownership(session, query.context)
+            orders = await repository.snapshot(query.context, observed_runner_head=await repository._cursor(session, key), protection_query=query)
+            now = (await row(session, "SELECT UTC_TIMESTAMP(6) AS now", {}))["now"].replace(tzinfo=timezone.utc)
+            wire = dict(request=request.model_dump(mode="json"), orders=orders.model_dump(mode="json"), account=account.model_dump(mode="json"),
+                terminal_groups=terminal, allocations=retained, checked_at=utc_string(now))
+            receipt = ProtectionReplacementReceipt.model_validate({**wire, "receipt_hash": digest(wire)})
+            await session.execute("""INSERT INTO option_close_reconciliation (receipt_hash,account_key,group_id,payload,created_at)
+                VALUES (:hash,:key,:group,:payload,UTC_TIMESTAMP(6))""", {"hash": receipt.receipt_hash, "key": key,
+                 "group": request.order_group_id, "payload": canonical_bytes(receipt.model_dump(mode="json")).decode()})
+            state = await row(session, "SELECT * FROM option_order_group WHERE group_id=:id", {"id": request.order_group_id})
+            state["resource_version"] += 1
+            await session.execute("UPDATE option_order_group SET resource_version=:version,updated_at=UTC_TIMESTAMP(6) WHERE group_id=:id",
+                {"id": request.order_group_id, "version": state["resource_version"]})
+            await group_event(session, state, "CLOSE_RECONCILED", {"receipt_hash": receipt.receipt_hash})
+        await ownership.guard.guard(query.context)
+        return receipt
 
     async def reconcile(self, request):
         request = ProtectionTerminalRequest.model_validate(request.model_dump(mode="json"))

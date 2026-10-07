@@ -74,7 +74,7 @@ class OptionOrderGroupRepository:
         return command, spec, permit
 
     async def accept(self, command: OptionOrderGroupCommand, spec: OptionExecutionSpec, *, issuer: str,
-                     guardian_instance_id: str, close_permit: ClosePermit | None = None) -> CommandAccepted:
+                     guardian_instance_id: str, close_permit: ClosePermit | None = None, replacement_receipt=None) -> CommandAccepted:
         command, spec, close_permit = self._validate(command, spec, issuer, close_permit)
         require(type(guardian_instance_id) is str and 0 < len(guardian_instance_id) <= 128 and guardian_instance_id == guardian_instance_id.strip(),
                 "WRITER_REQUEST_INVALID", "A verified current Guardian instance is required.")
@@ -122,6 +122,12 @@ class OptionOrderGroupRepository:
                         {"key": key, "basket": group.basket_id, "contract": leg.contract_id, "side": leg.side})
                     require(opposite is None, "CROSS_BASKET_OPPOSITE_EXPOSURE", "Another basket has an opposite opening order in flight.")
             else:
+                attempts = await row(session, """SELECT COUNT(*) AS n FROM option_order_group
+                    WHERE account_key=:key AND intent_id=:intent AND admission_phase='AUTHORIZED'""", {"key": key, "intent": group.intent_id})
+                require(attempts["n"] < spec.order_policy.max_attempts, "MAX_ORDER_ATTEMPTS", "The exit intent exhausted its native attempt limit.")
+                if replacement_receipt is not None:
+                    from .options_replacement import transfer_close_slot
+                    await transfer_close_slot(session, command, replacement_receipt)
                 occupied = await row(session, "SELECT group_id FROM option_order_group WHERE active_close_key=:id", {"id": group.protection_session_id})
                 require(occupied is None, "ACTIVE_CLOSE_EXISTS", "An existing closing group still holds this session's slot.")
                 for allocation in command.closing_lot_allocations:
@@ -187,6 +193,10 @@ class OptionOrderGroupRepository:
             for allocation in command.closing_lot_allocations:
                 await session.execute("INSERT INTO option_close_allocation (group_id,lot_id,leg_id,contracts) VALUES (:group,:lot,:leg,:quantity)",
                     {"group": identity, "lot": allocation.lot_id, "leg": allocation.leg_id, "quantity": Decimal(allocation.contracts)})
+            if replacement_receipt is not None:
+                await session.execute("""INSERT INTO option_order_replacement (previous_group_id,next_group_id,receipt_hash,created_at)
+                    VALUES (:previous,:next,:hash,UTC_TIMESTAMP(6))""", {"previous": replacement_receipt.request.order_group_id,
+                     "next": identity, "hash": replacement_receipt.receipt_hash})
             await ensure_client_reference(session, target, identity)
             await project_ownership(session, target)
             await self._event(session, state, "CLAIM_RESERVATION" if group.action == "OPEN" else "VERIFY_CLOSE_PERMIT",

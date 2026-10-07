@@ -8,7 +8,7 @@ from uuid import uuid4
 from ati_shared_sdk.common.options.canonical import utc_datetime
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.orders_control import WriterLeaseClaim, WriterLeaseRenew
-from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery, ProtectionTerminalRequest
+from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery, ProtectionTerminalRequest, ProtectionReplacementRequest
 from ati_shared_sdk.common.options.market import OptionMarketQuery
 
 LOGGER = logging.getLogger(__name__)
@@ -118,6 +118,17 @@ class OptionGuardian:
         orders = await self._orders().protection_snapshot(query)
         return await self.repository.finalize(receipt, orders, account, owner=self.instance_id, epoch=state.guardian_epoch)
 
+    async def replace_close(self, details):
+        state = details.session
+        query = ProtectionOrdersQuery(context=state.execution_target, protection_session_id=state.protection_session_id,
+            basket_id=details.spec.basket_id, round_id=state.round_id, plan_hash=state.plan_hash)
+        receipt = await self._orders().reconcile_replacement(ProtectionReplacementRequest(query=query,
+            order_group_id=state.active_close_group_id, guardian_instance_id=self.instance_id, guardian_epoch=state.guardian_epoch))
+        current = await self.observe(details)
+        await self.evaluate(current)
+        authority = await self.repository.authorize_replacement(receipt, owner=self.instance_id, epoch=state.guardian_epoch)
+        return await self._orders().submit_group(authority.command)
+
     async def observe_once(self):
         after = ""
         while True:
@@ -132,6 +143,11 @@ class OptionGuardian:
                         await self.finalize(current)
                         continue
                     current = await self.evaluate(current)
+                    prior = next((item for item in current.orders_evidence.groups
+                        if item.order_group.order_group_id == current.session.active_close_group_id), None) if current.orders_evidence else None
+                    if prior is not None and prior.order_group.action == "CLOSE" and prior.order_group.status in {"CANCELED", "REJECTED", "EXPIRED"}:
+                        await self.replace_close(current)
+                        continue
                     if current.active_close_intent_id and current.session.active_close_group_id is None and any(
                             leg.signed_contracts for leg in current.session.actual_legs):
                         await self.close(current)

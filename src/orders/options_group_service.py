@@ -119,8 +119,12 @@ class OptionGroupService:
         if receipt is None:
             details, permit = await self._authority(command)
             authority = details.close_authorization
+            replacement = details.replacement_receipt if authority.replaces_group_id is not None else None
+            require(authority.replaces_group_id is None or (replacement is not None
+                    and replacement.request.order_group_id == authority.replaces_group_id and replacement.receipt_hash == authority.reconciliation_hash),
+                    "REPLACEMENT_EVIDENCE_INVALID", "Risk replacement authority must retain the exact Orders reconciliation.")
             receipt = await self.repository.accept(command, details.spec, issuer="risk",
-                guardian_instance_id=authority.guardian_instance_id, close_permit=permit)
+                guardian_instance_id=authority.guardian_instance_id, close_permit=permit, replacement_receipt=replacement)
         await self.guard.guard(group.execution_target)
         return receipt
 
