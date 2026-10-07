@@ -94,6 +94,29 @@ class OptionExecutionOrigin(OptionDTO):
 
 
 @dataclass(frozen=True, slots=True)
+class OptionExecutionRevision(OptionDTO):
+    """Native revision authority; the full delivered execution ID stays intact."""
+    source: Literal["IB_EXECUTION_ID"]
+    original_execution_id: str
+    revision: int
+
+    def __post_init__(self):
+        OptionDTO.__post_init__(self)
+        positive(self.revision, "revision")
+        self.check_native_id(self.original_execution_id, original=True)
+
+    def check_native_id(self, native_id, *, original=False):
+        import re
+        check(type(native_id) is str and 0 < len(native_id) <= 128
+              and re.fullmatch(r"[^\s.]+(?:\.[^\s.]+)+\.[0-9]+", native_id) is not None,
+              "Invalid IB execution revision identity")
+        family, _, suffix = native_id.rpartition(".")
+        check(family + ".01" == self.original_execution_id
+              and suffix == f"{1 if original else self.revision:02d}",
+              "IB revision changed its execution family or sequence")
+
+
+@dataclass(frozen=True, slots=True)
 class OptionNativeExecution(OptionDTO):
     order_id: str
     execution_id: str
@@ -101,6 +124,7 @@ class OptionNativeExecution(OptionDTO):
     price: str
     effective_at: str
     origin: OptionExecutionOrigin | None = None
+    revision: OptionExecutionRevision | None = None
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)
@@ -109,6 +133,9 @@ class OptionNativeExecution(OptionDTO):
         decimal_wire(self.price, nonnegative=True)
         timestamp(self.effective_at)
         check(self.origin is None or self.origin.order_id == self.order_id, "Execution origin changed its native leg")
+        check(self.origin is None or self.revision is None, "Execution sources cannot mix revision authorities")
+        if self.revision is not None:
+            self.revision.check_native_id(self.execution_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +145,7 @@ class OptionNativeFee(OptionDTO):
     fee_cash: str
     currency: Literal["USD"]
     effective_at: str
+    revision: OptionExecutionRevision | None = None
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)
@@ -125,6 +153,8 @@ class OptionNativeFee(OptionDTO):
               "Invalid native commission reference")
         decimal_wire(self.fee_cash)
         timestamp(self.effective_at)
+        if self.revision is not None:
+            self.revision.check_native_id(self.execution_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,6 +183,8 @@ class OptionNativeInterpretation(OptionDTO):
         check(len({(execution.order_id, execution.execution_id) for execution in self.executions}) == len(self.executions), "Duplicate native execution component")
         check(len(self.fees) <= 4 and all(fee.order_id in ids for fee in self.fees), "Fee lacks a proven native leg")
         check(len({(fee.order_id, fee.execution_id) for fee in self.fees}) == len(self.fees), "Duplicate native fee component")
+        check(not any(item.revision is not None for item in self.executions + self.fees)
+              or self.session_key == "IBKR_PERM_ID", "IB revision authority requires the IB native order namespace")
         check(self.status is not None or bool(self.executions) or bool(self.fees), "Native frame has no supported fact")
         check(self.status_contract_id is None or (self.status is not None and any(
             leg.order_id == self.order_id and leg.contract_id == self.status_contract_id for leg in self.legs)),

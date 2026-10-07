@@ -194,7 +194,14 @@ def test_ib_opt_and_bag_retain_native_identity_before_socket_send(monkeypatch):
                         {"key": account_key(target)})).mappings().all()
                     assert len(rows) == 1
                     assert tuple(str(rows[0][name]) for name in ("quantity_decimal", "price_decimal", "commission_decimal")) == (
-                        "2.000000000000", "1.250000000000", "0.650000000000")
+                        "2.000000000000", "1.240000000000", "0.600000000000")
+                    revisions = (await session.execute("""SELECT revision,broker_execution_id FROM option_execution_identity
+                        WHERE account_key=:key ORDER BY revision""", {"key": account_key(target)})).mappings().all()
+                    assert [row["revision"] for row in revisions] == [1, 2]
+                    assert len({row["broker_execution_id"] for row in revisions}) == 1
+                    fees = (await session.execute("""SELECT revision,status FROM option_fee_revision
+                        WHERE account_key=:key ORDER BY revision""", {"key": account_key(target)})).mappings().all()
+                    assert [(row["revision"], row["status"]) for row in fees] == [(1, "PROVISIONAL"), (2, "PROVISIONAL")]
             finally:
                 async with sessions() as session:
                     await session.execute("DELETE FROM broker_option_dispatch WHERE account_key=:key", {"key": account_key(target)})
