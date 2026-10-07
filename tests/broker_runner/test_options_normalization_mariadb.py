@@ -78,7 +78,11 @@ def test_late_qualification_http_replay_normalizes_original_frame_and_posts_only
             # bounded feed read reattempts any earlier unresolved frame.
             async with runner_http(journal, context) as (client, _, _):
                 restored = OptionJournalCollector(sessions, client, RunnerOptionContextGuard(client))
-                outcome = await restored.collect(target)
+                # The independent background pass discovers the persisted
+                # scope; no Options/Guardian sync request drives this recovery.
+                outcomes = await restored.run_once()
+                assert len(outcomes) == 1
+                outcome = outcomes[0]
                 assert outcome["unresolved_receipts"] == 0 and outcome["consumed_sequence"] == 2
             assert len(await lots(sessions, target)) == 2
             assert (await groups.details(target, command.order_group.order_group_id))["order_group"]["status"] == "FILLED"
@@ -90,7 +94,22 @@ def test_late_qualification_http_replay_normalizes_original_frame_and_posts_only
             # Duplicate raw delivery remains visible but produces no new fills.
             await adapter._handle_native_trade_update(CapturedTradeFrame(raw, backend.raw_handler))
             async with runner_http(journal, context) as (client, _, _):
-                assert (await OptionJournalCollector(sessions, client, RunnerOptionContextGuard(client)).collect(target))["unresolved_receipts"] == 0
+                worker = OptionJournalCollector(sessions, client, RunnerOptionContextGuard(client))
+                task = asyncio.create_task(worker.run())
+                try:
+                    deadline = asyncio.get_running_loop().time() + 5
+                    while asyncio.get_running_loop().time() < deadline:
+                        async with sessions() as session:
+                            cursor = (await session.execute("SELECT consumed_sequence FROM option_broker_feed_cursor WHERE account_key=:key",
+                                {"key": account_key(target)})).mappings().first()
+                        if cursor["consumed_sequence"] == 4:
+                            break
+                        await asyncio.sleep(0.01)
+                    assert cursor["consumed_sequence"] == 4
+                finally:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                assert task.cancelled()
             assert len(await lots(sessions, target)) == 2
     asyncio.run(scenario())
 
