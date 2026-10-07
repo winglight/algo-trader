@@ -335,6 +335,19 @@ def create_app(
         option_market = OptionMarketClient("", service_token=option_auth.outbound_token("orders"),
             base_url_resolver=market_resolver.endpoint.resolve)
 
+    cash_policies_json = env_map.get("ORDERS_CASH_ADMISSION_POLICIES")
+    exposure_risk = None
+    if cash_policies_json is not None and resources.exposure_admission is None:
+        from ati_shared_sdk.common.options.exposure_client import ExposureClient
+        from ati_shared_sdk.common.options.errors import require
+        require(bool(option_auth.outbound_token("orders")), "SERVICE_AUTH_UNCONFIGURED",
+                "Configured cash admission requires the Orders service credential.")
+        exposure_resolver = ServiceConfigResolver(env_map.get("ORDERS_RISK_SERVICE_NAME", "risk"),
+            discovery=RedisServiceDiscovery(resources.redis_manager) if resources.redis_manager is not None else None,
+            explicit_base_url=env_map.get("ORDERS_RISK_URL"), metadata_keys=("risk_base_url", "rest_base_url", "api_url", "url"))
+        exposure_risk = ExposureClient("", service_token=option_auth.outbound_token("orders"),
+            base_url_resolver=exposure_resolver.endpoint.resolve)
+
     if resources.database_factory is None and _should_auto_configure_database(env_map):
         auto_factory = _build_database_factory_from_env(env_map)
         if auto_factory is not None:
@@ -513,6 +526,13 @@ def create_app(
         app.state.exposure_dispatch_repository = (resources.exposure_admission.repository if resources.exposure_admission is not None
                                                   else ExposureDispatchRepository(repository_obj.session_factory))
         app.state.exposure_dispatch_guard = resources.option_context_guard
+        exposure_admission = resources.exposure_admission
+        if exposure_admission is None and cash_policies_json is not None:
+            from .exposure_providers import build_cash_admission
+            exposure_admission = build_cash_admission(app.state.exposure_dispatch_repository,
+                policies_json=cash_policies_json,
+                runner=option_runner_client or getattr(resources.option_context_guard, "client", None),
+                guard=resources.option_context_guard, account=option_account, risk=exposure_risk)
 
         trade_log_repository = resources.trade_log_repository
         if trade_log_repository is None:
@@ -555,7 +575,7 @@ def create_app(
                 in {"1", "true", "yes", "on"},
             ),
             market_auto_cancel_delay=settings.market_auto_cancel_delay_seconds,
-            exposure_admission=resources.exposure_admission,
+            exposure_admission=exposure_admission,
             guarded_runner_client=option_runner_client or getattr(resources.option_context_guard, "client", None),
         )
 
@@ -603,6 +623,8 @@ def create_app(
                 await option_account.close()
             if owns_option_market:
                 await option_market.close()
+            if exposure_risk is not None:
+                await exposure_risk.close()
             if registrar is not None:
                 try:
                     await registrar.stop()

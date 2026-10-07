@@ -1,15 +1,16 @@
 """The admitted send flow across actual HTTP services and isolated MariaDB.
 
-Account facts, qualification/policy and the final broker are explicit fixtures.
+Account facts, configured fee bounds and the final broker are explicit fixtures.
 The Orders/Risk/Runner services, clients, connection fence and journals are real.
 """
 
 import asyncio
+import json
 from contextlib import AsyncExitStack
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
@@ -17,6 +18,7 @@ import pytest
 from fastapi import FastAPI
 
 from algo_trader_broker_sdk import OrderResult
+from algo_trader_broker_adapter_alpaca_paper.adapter import AlpacaPaperAdapter
 from ati_shared_sdk.common.broker.client import BrokerRunnerClient
 from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
 from ati_shared_sdk.common.options.canonical import digest, utc_string
@@ -30,6 +32,7 @@ from src.broker_runner.options_routes import router as context_router
 from src.broker_runner.stock_dispatch import GuardedStockDispatch, StockDispatchRepository
 from src.orders.config import OrdersServiceSettings
 from src.orders.options_lease_service import RunnerOptionContextGuard
+from src.orders.exposure_providers import build_cash_admission
 from src.orders.routes.exposure_dispatch import router as orders_router
 from src.orders.service import OrderExecutionService
 from src.risk_service.routes.exposure import dispatch_router as risk_router
@@ -76,19 +79,26 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                     return OrderResult(adapter_id="alpaca_paper", adapter_order_id="synthetic-native-order", status="Submitted",
                         filled=0, remaining=1, avg_fill_price=None, contract={"symbol": "SPY", "secType": "STK"})
                 adapter.place_stock_order_guarded = AsyncMock(side_effect=native)
+                adapter._backend = SimpleNamespace(get_asset=AsyncMock(return_value={
+                    "id": "synthetic-SPY-asset", "class": "us_equity", "status": "active",
+                    "tradable": True, "exchange": "ARCA", "fractionable": True}))
+                adapter.qualify_contract = MethodType(AlpacaPaperAdapter.qualify_contract, adapter)
+                adapter.request_contract_details = MethodType(AlpacaPaperAdapter.request_contract_details, adapter)
 
                 # Production proof queries use the actual DB clock. Refresh
                 # this old fixture's observations before starting the flow.
                 env.now[0] = datetime.now(timezone.utc)
+                env.repo.clock = lambda: datetime.now(timezone.utc)
                 end = utc_string(env.now[0] + timedelta(seconds=30))
                 observed, owned, caps = evidence(env.target, env.now[0])
                 observed = copy(observed, snapshot_id="native-flow", source_checkpoint="native-flow")
                 owned = copy(owned, checkpoint="native-flow")
                 env.value = AccountEvidenceSnapshot.model_validate(await env.account.record(observed, owned, caps))
                 await env.repo.install_snapshot(budget(env.value))
-                env.policies.resolve.return_value = copy(env.policy, as_of=utc_string(env.now[0]), expires_at=end,
-                    fees=copy(env.fees, expires_at=end))
-                env.instruments.qualify.return_value = copy(env.instrument, as_of=utc_string(env.now[0]), expires_at=end)
+                fees = copy(env.fees, instrument_id="ALPACA:synthetic-SPY-asset", expires_at=end)
+                policies_json = json.dumps([dict(broker=env.target.broker, environment=env.target.environment,
+                    account_id=env.target.account_id, symbol="SPY", policy_id=env.policy.policy_id,
+                    revision=1, fees=fees.model_dump(mode="json"))])
 
                 runner_app = app(context_router, dispatch_router)
                 runner_app.state.option_context = context
@@ -103,19 +113,26 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 guard = RunnerOptionContextGuard(runner)
                 orders_app.state.exposure_dispatch_repository = env.dispatch_repo
                 orders_app.state.exposure_dispatch_guard = guard
-                env.admission.guard = guard
+                admission = build_cash_admission(env.dispatch_repo, policies_json=policies_json, runner=runner,
+                    guard=guard, account=env.remote, risk=env.client)
+                env.order.adapter_id = "alpaca_paper"
                 runner_app.state.stock_dispatch_service = GuardedStockDispatch(StockDispatchRepository(env.sessions), context,
                     orders=OrdersDispatchClient("http://orders", service_token="b" * 32, client=orders_http),
                     risk=RiskDispatchClient("http://risk", service_token="b" * 32, client=env.client._client))
-                service = OrderExecutionService(SimpleNamespace(), OrdersServiceSettings(), exposure_admission=env.admission,
+                service = OrderExecutionService(SimpleNamespace(), OrdersServiceSettings(), exposure_admission=admission,
                                                 guarded_runner_client=runner)
                 async def send(intent):
                     return await service._submit_to_ib(submission=env.submission, sec_type="STK", exchange="SMART",
                         currency="USD", tif="DAY", admission_intent=intent)
-                result = await env.admission.dispatch(env.order, env.submission, send)
+                result = await admission.dispatch(env.order, env.submission, send)
                 assert result.adapter_order_id == "synthetic-native-order"
                 retained = await env.dispatch_repo.get(env.target, env.order.id)
                 assert retained["phase"] == "ACKNOWLEDGED" and retained["native_dispatch"].stock.quantity == "1"
+                assert retained["estimate"].instrument.instrument_id == fees.instrument_id
+                assert retained["estimate"].instrument.price_step == "0.01" and retained["estimate"].required_cash == "22"
+                adapter._backend.get_asset.assert_awaited_once_with("SPY")
+                env.policies.resolve.assert_not_awaited()
+                env.instruments.qualify.assert_not_awaited()
                 assert (await env.client.get(retained["reservation_id"], env.target)).status == "COMMITTED"
                 # Recover the same HTTP command after a process-level service
                 # replacement; the original acknowledgement needs no new send.
