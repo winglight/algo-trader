@@ -1182,6 +1182,9 @@ def create_app(
 
         try:
             if guardian_enabled:
+                from .exposure_account_collector import ExposureAccountCollector
+                background_tasks.append(asyncio.create_task(ExposureAccountCollector(exposure_service).run(),
+                    name="risk.account-budget"))
                 guardian.start()
             yield
         except asyncio.CancelledError:
