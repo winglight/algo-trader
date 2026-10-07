@@ -10,13 +10,20 @@ from ati_shared_sdk.common.options.canonical import strict_json_loads
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import ExecutionTarget
 from ati_shared_sdk.common.options.orders_control import WriterLeaseClaim, WriterLeaseRenew
+from ati_shared_sdk.common.options.emergency import OptionEmergencyRequest
+from ati_shared_sdk.common.options.recovery import OptionRecoveryQuery
 
 
 async def authenticate(request: Request):
     auth = getattr(request.app.state, "options_service_auth", None)
     if auth is None:
         raise OptionDomainError("SERVICE_AUTH_UNCONFIGURED", "Options service authentication is not configured.", status=503)
-    allowed = frozenset({"risk", "options"}) if request.method == "GET" else frozenset({"risk"})
+    if request.url.path.endswith("/emergency-close"):
+        allowed = frozenset({"options"})
+    elif request.url.path.endswith("/emergency-status") or request.method == "GET":
+        allowed = frozenset({"risk", "options"})
+    else:
+        allowed = frozenset({"risk"})
     return auth.authenticate(request.headers.get("authorization"), allowed=allowed)
 
 
@@ -68,3 +75,24 @@ async def get(session_id: str, request: Request,
         raise OptionDomainError("WRITER_REQUEST_INVALID", "A complete execution target is required.") from exc
     require(execution_target == account_key(target), "EXECUTION_TARGET_CHANGED", "Execution target hash differs.")
     return await service(request).get(session_id, target)
+
+
+def emergency_service(request):
+    result = getattr(request.app.state, "option_emergency_service", None)
+    require(result is not None, "EMERGENCY_UNAVAILABLE", "Orders emergency service is unavailable.")
+    require(not request.query_params, "WRITER_REQUEST_INVALID", "Emergency requests accept no query overrides.")
+    return result
+
+
+@router.post("/{session_id}/emergency-close", status_code=202)
+async def emergency_close(session_id: str, request: Request):
+    return await emergency_service(request).start(session_id, await parse(request, OptionEmergencyRequest))
+
+
+@router.post("/{session_id}/emergency-status")
+async def emergency_status(session_id: str, request: Request):
+    query = await parse(request, OptionRecoveryQuery)
+    require(not request.query_params, "WRITER_REQUEST_INVALID", "Emergency status accepts no query overrides.")
+    writer = service(request)
+    await writer._guard(query.context)
+    return await writer.repository.emergency_status(query.context, session_id)

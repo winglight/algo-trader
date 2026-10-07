@@ -19,6 +19,7 @@ if TYPE_CHECKING:  # pragma: no cover - for typing only
     from .options_groups import OptionOrderGroupRepository
     from ati_shared_sdk.common.options.protection import OptionProtectionClient
     from ati_shared_sdk.common.options.account_client import OptionAccountClient
+    from ati_shared_sdk.common.options.market import OptionMarketClient
     from .exposure_dispatch import LegacyExposureAdmission
 
 __all__ = ["OrdersServiceResources"]
@@ -44,4 +45,5 @@ class OrdersServiceResources:
     option_group_repository: "OptionOrderGroupRepository | None" = None
     option_protection_client: "OptionProtectionClient | None" = None
     option_account_client: "OptionAccountClient | None" = None
+    option_market_client: "OptionMarketClient | None" = None
     exposure_admission: "LegacyExposureAdmission | None" = None

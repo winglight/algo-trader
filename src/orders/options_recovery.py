@@ -56,6 +56,9 @@ async def discover(session, target, account, groups, projection):
 
 
 async def require_entry_clear(session, target):
+    emergency = await row(session, "SELECT command_id FROM option_emergency_exit WHERE account_key=:key AND phase='ACTIVE' LIMIT 1",
+        {"key": account_key(target)})
+    require(emergency is None, "EMERGENCY_ENTRY_FROZEN", "Emergency reconciliation blocks new openings in this account.")
     pending = await row(session, "SELECT recovery_id FROM option_protection_recovery WHERE account_key=:key AND phase<>'CLOSED' LIMIT 1",
         {"key": account_key(target)})
     require(pending is None, "ACCOUNT_RECOVERY_REQUIRED", "Late option exposure blocks new openings.")

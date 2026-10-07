@@ -45,6 +45,9 @@ from src.orders.options_group_service import OptionGroupService
 from ati_shared_sdk.common.options.cancel import OptionCancelClient, OptionCancelRequest
 from ati_shared_sdk.common.options.reprice import OptionReplaceRequest, OptionEntryReplacementRequest
 from src.orders.options_terminal import OptionTerminalService
+from src.orders.options_emergency import OptionEmergencyService
+from ati_shared_sdk.common.options.emergency import OptionEmergencyRequest
+from ati_shared_sdk.common.options.orders_control import WriterLeaseClaim
 from src.orders.options_inbox import OptionEventInbox
 from src.orders.options_lease_service import OptionWriterLeaseService
 from src.orders.options_ownership_evidence import OptionOwnershipRepository, OptionOwnershipService
@@ -189,6 +192,11 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             account = OptionAccountClient("http://account", service_token=tokens["risk"], client=account_http)
                             orders_app.state.option_terminal_service = OptionTerminalService(orders_app.state.option_ownership_service,
                                 account=OptionAccountClient("http://account", service_token=tokens["orders"], client=account_http))
+                            emergency = OptionEmergencyService(orders_app.state.option_group_service,
+                                ownership=orders_app.state.option_ownership_service, terminal=orders_app.state.option_terminal_service,
+                                collector=orders_app.state.option_journal_collector, market=market.client)
+                            orders_app.state.option_emergency_service = emergency
+                            orders_app.state.option_group_service.emergency = emergency
                             guardian = OptionGuardian(repository, orders=orders, account=account, market=market.client, instance_id="guardian")
                             inbox = OptionEventInbox(order_sessions)
                             async def consume_native_orders():
@@ -606,6 +614,88 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert completed_residual.session.status == "CLOSED", completed_residual.health_reasons
                             assert not any(actual.values()) and len(market.native.submitted) == 8
                             assert (await exposure.get(scope, residual_open.order_group.reservation_id))["status"] == "RELEASED"
+                            # Original emergency path: an inherited working close must
+                            # terminate before Orders alone sends the remaining exit.
+                            await refresh_budget(refresh=True)
+                            emergency_request = copy(entry_request, command_id="emergency-entry-" + str(uuid4()),
+                                round_id=entry_request.round_id + "-emergency", order_group_id=entry_request.order_group_id + "-emergency",
+                                intent_id=entry_request.intent_id + "-emergency")
+                            emergency_prepared = await entry_client.prepare(emergency_request)
+                            emergency_open = emergency_prepared.protection.entry_authorization.command
+                            emergency_id = emergency_prepared.protection.session.protection_session_id
+                            await options.submit_group(emergency_open)
+                            emergency_open_ack = await orders_app.state.option_group_service.dispatch(emergency_open)
+                            for index, leg in enumerate(emergency_open.order_group.legs):
+                                await record(groups, fills, target, emergency_open, leg_index=index, quantity=2,
+                                    fill_id=f"emergency-open-{index}")
+                                actual[leg.leg_id] = 2 if leg.side == "BUY" else -2
+                            emergency_native_open = market.native.order_records[emergency_open_ack.native["parent_order_ref"]]
+                            emergency_native_open.update(status="filled", updated_at=utc_string(datetime.now(timezone.utc)))
+                            for leg in emergency_native_open["legs"]: leg["filled_qty"] = leg["qty"]
+                            await market.orders_runner.reconcile_options(reconcile_query)
+                            await consume_native_orders()
+                            await guardian.run_once()
+                            await guardian.observe_once()
+                            old_authority = (await repository.get(emergency_id, target)).close_authorization
+                            assert old_authority is not None
+                            inherited_ack = await orders_app.state.option_group_service.dispatch(old_authority.command)
+                            await consume_native_orders()
+                            lease = await orders.writer_lease(emergency_id, target)
+                            takeover = OptionEmergencyRequest(context=target, command_id="emergency-confirm-" + str(uuid4()),
+                                expected_version=lease.resource_version, audited_reason="Explicit fixture user emergency exit",
+                                user_authorization=dict(subject_id="fixture-user", confirmation_id="confirmed-emergency-action",
+                                    confirmed_at=utc_string(datetime.now(timezone.utc))))
+                            with pytest.raises(OptionDomainError, match="WRITER_LEASE_BUSY"):
+                                await options.emergency_close(emergency_id, takeover)
+                            async with sessions() as session:
+                                await session.execute("UPDATE option_writer_lease SET expires_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE session_id=:id",
+                                    {"id": emergency_id})
+                            original_risk = orders_app.state.option_group_service.risk
+                            orders_app.state.option_group_service.risk = None
+                            taken = await options.emergency_close(emergency_id, takeover)
+                            assert taken.lease.guardian_epoch == lease.guardian_epoch + 1
+                            assert taken.details.session.active_close_group_id == old_authority.command.order_group.order_group_id
+                            assert await options.emergency_close(emergency_id, takeover) == taken
+                            with pytest.raises(OptionDomainError, match="EMERGENCY_WRITER_ACTIVE"):
+                                await orders.claim_writer(emergency_id, WriterLeaseClaim(context=target,
+                                    guardian_instance_id="returning-guardian", command_id="cannot-reclaim-emergency"))
+                            with pytest.raises(OptionDomainError, match="CLOSE_PERMIT_MISMATCH"):
+                                await orders_app.state.option_group_service.authorize_dispatch(old_authority.command)
+                            await emergency.run_once()
+                            await orders_app.state.option_group_service.run_once()
+                            assert market.native.cancellations[-1] == inherited_ack.native["parent_order_ref"]
+                            assert len(market.native.submitted) == 10
+                            inherited_native = market.native.order_records[inherited_ack.native["parent_order_ref"]]
+                            inherited_native.update(status="canceled", updated_at=utc_string(datetime.now(timezone.utc)))
+                            await market.orders_runner.reconcile_options(reconcile_query)
+                            await consume_native_orders()
+                            await emergency.run_once()
+                            exiting = await options.emergency_status(emergency_id, target)
+                            assert exiting.blocking_reason is None, exiting.blocking_reason
+                            emergency_close = exiting.details.close_authorization.command
+                            assert emergency_close.order_group.groups == 2
+                            assert emergency_close.order_group.intent_id == old_authority.command.order_group.intent_id
+                            emergency_ack = await orders_app.state.option_group_service.dispatch(emergency_close)
+                            for index, leg in enumerate(emergency_close.order_group.legs):
+                                await record(groups, fills, target, emergency_close, leg_index=index, quantity=2,
+                                    fill_id=f"emergency-close-{index}")
+                                actual[leg.leg_id] = 0
+                            emergency_native_close = market.native.order_records[emergency_ack.native["parent_order_ref"]]
+                            emergency_native_close.update(status="filled", updated_at=utc_string(datetime.now(timezone.utc)))
+                            for leg in emergency_native_close["legs"]: leg["filled_qty"] = leg["qty"]
+                            await market.orders_runner.reconcile_options(reconcile_query)
+                            await consume_native_orders()
+                            await emergency.run_once()
+                            completed_emergency = await options.emergency_status(emergency_id, target)
+                            assert completed_emergency.phase == "CLOSED", completed_emergency.blocking_reason
+                            assert completed_emergency.details.terminal_receipt is not None
+                            assert (await exposure.get(scope, emergency_open.order_group.reservation_id))["status"] == "COMMITTED"
+                            orders_app.state.option_group_service.risk = original_risk
+                            await guardian.run_once()
+                            await guardian.observe_once()
+                            assert (await repository.get(emergency_id, target)).session.status == "CLOSED"
+                            assert (await exposure.get(scope, emergency_open.order_group.reservation_id))["status"] == "RELEASED"
+                            assert not any(actual.values()) and len(market.native.submitted) == 11
                 finally:
                     async with sessions() as session:
                         for table in ("broker_option_cancel", "broker_option_lifecycle_evidence", "broker_option_dispatch", "option_entry_replacement", "option_protection_command", "option_protection_session", "option_account_outbox", "option_account_fee", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):

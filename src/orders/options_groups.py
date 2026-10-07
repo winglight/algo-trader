@@ -51,7 +51,7 @@ class OptionOrderGroupRepository:
         validate_command_for_spec(wire, plan)
         require(structure_family(plan["legs"]) in P0_STRUCTURES, "UNSUPPORTED_STRUCTURE", "Order intake currently supports the P0 structures.")
         group = command.order_group
-        require(issuer == ("options" if group.action == "OPEN" else "risk"), "SERVICE_SCOPE_DENIED", "Only the action's service may author this group.")
+        require(issuer in ({"options"} if group.action == "OPEN" else {"risk", "EMERGENCY"}), "SERVICE_SCOPE_DENIED", "Only the action's service may author this group.")
         require(all(value == value.strip() for value in (group.order_group_id, group.command_id, group.intent_id,
             group.basket_id, group.round_id, group.protection_session_id, *(leg.leg_id for leg in group.legs))),
             "GROUP_ID_INVALID", "Journal identifiers cannot contain surrounding whitespace.")
@@ -90,6 +90,12 @@ class OptionOrderGroupRepository:
             if prior:
                 require(prior["payload_hash"] == command.payload_hash, "IDEMPOTENCY_CONFLICT", "Command ID has different group contents.")
                 return CommandAccepted.model_validate(payload(prior["accepted_receipt"]))
+            if issuer == "EMERGENCY":
+                from .options_emergency import active
+                emergency = await active(session, target, group.protection_session_id)
+                require(emergency is not None and emergency.details.close_authorization is not None
+                        and emergency.details.close_authorization.command == command and emergency.details.spec == spec,
+                        "EMERGENCY_AUTHORIZATION_REQUIRED", "Only Orders' retained emergency authority may admit this close.")
             terminal = await row(session, "SELECT receipt_hash FROM option_terminal_reconciliation WHERE account_key=:key AND session_id=:id LIMIT 1",
                 {"key": key, "id": group.protection_session_id})
             if terminal is not None:
@@ -215,7 +221,7 @@ class OptionOrderGroupRepository:
             await ensure_client_reference(session, target, identity)
             await project_ownership(session, target)
             await self._event(session, state, "CLAIM_RESERVATION" if group.action == "OPEN" else "VERIFY_CLOSE_PERMIT",
-                {"command": command.model_dump(mode="json"), "guardian_instance_id": guardian_instance_id})
+                {"command": command.model_dump(mode="json"), "guardian_instance_id": guardian_instance_id, "issuer": issuer})
             return receipt
 
     async def details(self, target, identity):

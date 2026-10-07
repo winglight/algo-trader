@@ -55,6 +55,8 @@ from .options_groups import OptionOrderGroupRepository
 from .options_group_service import OptionGroupService
 from ati_shared_sdk.common.options.protection import OptionProtectionClient
 from ati_shared_sdk.common.options.account_client import OptionAccountClient
+from ati_shared_sdk.common.options.market import OptionMarketClient
+from .options_emergency import OptionEmergencyService
 from .options_terminal import OptionTerminalService
 from ati_shared_sdk.common.discovery import RedisServiceDiscovery
 from ati_shared_sdk.common.options.errors import OptionDomainError
@@ -324,6 +326,15 @@ def create_app(
         option_account = OptionAccountClient("", service_token=option_auth.outbound_token("orders"),
             base_url_resolver=account_resolver.endpoint.resolve)
 
+    option_market = resources.option_market_client
+    owns_option_market = option_market is None and bool(option_auth.outbound_token("orders"))
+    if owns_option_market:
+        market_resolver = ServiceConfigResolver(env_map.get("ORDERS_MARKET_SERVICE_NAME", "market-data"),
+            discovery=RedisServiceDiscovery(resources.redis_manager) if resources.redis_manager is not None else None,
+            explicit_base_url=env_map.get("ORDERS_MARKET_URL"), metadata_keys=("market_data_base_url", "rest_base_url", "api_url", "url"))
+        option_market = OptionMarketClient("", service_token=option_auth.outbound_token("orders"),
+            base_url_resolver=market_resolver.endpoint.resolve)
+
     if resources.database_factory is None and _should_auto_configure_database(env_map):
         auto_factory = _build_database_factory_from_env(env_map)
         if auto_factory is not None:
@@ -490,7 +501,12 @@ def create_app(
             resources.option_group_repository or OptionOrderGroupRepository(repository_obj.session_factory),
             guard=resources.option_context_guard, risk=option_risk,
             runner=option_runner_client or getattr(resources.option_context_guard, "client", None))
+        app.state.option_emergency_service = OptionEmergencyService(app.state.option_group_service,
+            ownership=app.state.option_ownership_service, terminal=app.state.option_terminal_service,
+            collector=app.state.option_journal_collector, market=option_market)
+        app.state.option_group_service.emergency = app.state.option_emergency_service
         if env_map.get("ORDERS_OPTIONS_DISPATCH_ENABLED", "").lower() in _TRUTHY:
+            background_tasks.append(asyncio.create_task(app.state.option_emergency_service.run(), name="orders.option-emergency"))
             background_tasks.append(asyncio.create_task(app.state.option_group_service.run(), name="orders.option-dispatch"))
         from .exposure_dispatch import ExposureDispatchRepository
         app.state.exposure_dispatch_repository = (resources.exposure_admission.repository if resources.exposure_admission is not None
@@ -574,6 +590,7 @@ def create_app(
             app.state.option_journal_collector = None
             app.state.option_ownership_service = None
             app.state.option_terminal_service = None
+            app.state.option_emergency_service = None
             app.state.option_group_service = None
             app.state.exposure_dispatch_repository = None
             app.state.exposure_dispatch_guard = None
@@ -583,6 +600,8 @@ def create_app(
                 await option_risk.close()
             if owns_option_account:
                 await option_account.close()
+            if owns_option_market:
+                await option_market.close()
             if registrar is not None:
                 try:
                     await registrar.stop()
@@ -624,6 +643,12 @@ def create_app(
         if resources.option_ownership_repository is not None else None)
     app.state.option_terminal_service = (OptionTerminalService(app.state.option_ownership_service, account=option_account)
         if app.state.option_ownership_service is not None else None)
+    app.state.option_emergency_service = (OptionEmergencyService(app.state.option_group_service,
+        ownership=app.state.option_ownership_service, terminal=app.state.option_terminal_service,
+        collector=app.state.option_journal_collector, market=option_market)
+        if app.state.option_group_service is not None and app.state.option_terminal_service is not None else None)
+    if app.state.option_group_service is not None:
+        app.state.option_group_service.emergency = app.state.option_emergency_service
     app.state.option_writer_service = (OptionWriterLeaseService(resources.option_writer_repository, resources.option_context_guard)
                                       if resources.option_writer_repository is not None else None)
     app.add_exception_handler(OptionDomainError, option_error_response)
