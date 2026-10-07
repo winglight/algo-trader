@@ -12,9 +12,10 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from algo_trader_broker_sdk import dataclass_to_payload
-from algo_trader_broker_sdk.options import OptionContractQuery, OptionHistoryRequest, QualificationRequest, QuoteSubscription
+from algo_trader_broker_sdk.options import OptionContractQuery, OptionHistoryRequest, QualificationRequest, QuoteSubscription, ReconcileOptionsRequest
 
 from ati_shared_sdk.common.options.account_client import OptionAccountClient
+from ati_shared_sdk.common.broker.options_events import native_event_facts
 from ati_shared_sdk.common.options.broker_journal import JournalPage
 from ati_shared_sdk.common.options.canonical import utc_string
 from ati_shared_sdk.common.options.contract import content_hash
@@ -32,6 +33,7 @@ from src.account.options_service import OptionAccountEvidenceService
 from src.orders.options_collector import OptionJournalCollector
 from src.orders.options_leases import OptionWriterLeaseRepository
 from src.orders.options_group_service import OptionGroupService
+from src.orders.options_inbox import OptionEventInbox
 from src.orders.options_lease_service import OptionWriterLeaseService
 from src.orders.options_ownership_evidence import OptionOwnershipRepository, OptionOwnershipService
 from src.orders.routes.options_leases import router as leases_router
@@ -202,12 +204,38 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert raw_ack.source == "ALPACA_ORDER_DETAIL" and decoded.status == "ACKNOWLEDGED"
                             assert decoded.order_id == dispatched.native["parent_order_ref"] and len(decoded.legs) == 2 and decoded.executions == ()
                             assert (await groups.details(target, accepted.resource_id))["order_group"]["status"] == "ACKNOWLEDGED"
+                            reconcile_query = ReconcileOptionsRequest(**dataclass_to_payload(native_scope), since=None, cursor=None)
+                            reconciled = await market.orders_runner.reconcile_options(reconcile_query)
+                            assert reconciled.orders_complete and reconciled.positions_complete and len(reconciled.orders) == 1
+                            assert reconciled.orders[0].command_id == close_command.order_group.command_id
+                            assert reconciled.orders[0].status == "ACKNOWLEDGED" and len(reconciled.positions) == 2
+                            assert not reconciled.complete and not reconciled.executions and not reconciled.activities
+                            inbox = OptionEventInbox(order_sessions)
+                            async def consume_native_orders():
+                                # This fixture retains raw delivery in memory;
+                                # apply the actual codec and Orders transaction.
+                                for event in market.native.raw_events:
+                                    receipt = await inbox.receive(target, source=event.source,
+                                        raw_payload=event.raw_payload, native_event_id=event.native_event_id)
+                                    facts = native_event_facts(await market.native.decode_option_event(event, market.native.resolve))
+                                    await inbox.stage(target, receipt["receipt_id"], facts)
+                                    result = await inbox.apply(target, receipt["receipt_id"])
+                                    assert result["processing_state"] == "APPLIED"
+                            await consume_native_orders()
                             working = await observe()
-                            assert working.session.status == "EXIT_WORKING"
+                            assert working.session.status == "EXIT_WORKING", working.health_reasons
                             assert working.session.active_close_group_id == close_command.order_group.order_group_id
                             for index in (0, 1):
                                 await record(groups, fills, target, close_command, leg_index=index)
                                 actual[spec.legs[index].leg_id] = 0
+                            native_order = market.native.order_records[dispatched.native["parent_order_ref"]]
+                            native_order["status"] = "filled"
+                            native_order["updated_at"] = utc_string(datetime.now(timezone.utc))
+                            for leg in native_order["legs"]: leg["filled_qty"] = leg["qty"]
+                            reconciled = await market.orders_runner.reconcile_options(reconcile_query)
+                            assert reconciled.orders[0].status == "FILLED" and reconciled.orders[0].remaining_groups == 0
+                            assert reconciled.positions == () and not reconciled.executions
+                            await consume_native_orders()
                             guardian.repository = OptionProtectionRepository(exposure)
                             flat = await guardian.observe(await guardian.repository.get(identity, target))
                             assert flat.session.status == "FLAT_PENDING_RECONCILE"

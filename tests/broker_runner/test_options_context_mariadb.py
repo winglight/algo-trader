@@ -413,12 +413,13 @@ def test_application_lifespan_wires_registry_connection_listener_and_switch_gate
 def test_account_projection_through_runner_http_persists_exact_reconciliation_and_detects_unowned_orders():
     from unittest.mock import AsyncMock
     from ati_shared_sdk.common.broker.options import (
-        BrokerOptionBinding, NativeBuyingPower, OptionAccountPermissions, OptionAccountPosition,
+        BrokerOptionBinding, NativeBuyingPower, NativeOrderReference, OptionAccountPermissions, OptionAccountPosition,
         OptionAccountState, OptionContract, OptionContractKey,
     )
     from ati_shared_sdk.common.options.account_evidence import OrdersOwnershipEvidence, OwnedLotEvidence
     from ati_shared_sdk.common.options.canonical import utc_string
     from ati_shared_sdk.common.options.models import ExecutionTarget
+    from ati_shared_sdk.common.options.order_events import native_order_reference
     from src.account.options_projection import RunnerAccountEvidence
     from src.account.options_repository import OptionAccountRepository
     from src.account.options_service import OptionAccountEvidenceService
@@ -442,7 +443,8 @@ def test_account_projection_through_runner_http_persists_exact_reconciliation_an
                     "raw-position", "a" * 64, stamp, stamp)
                 observed = OptionAccountState(scope, "snapshot-http", stamp, stamp, "USD", "10000.123456789012", "9000", "8000",
                     (NativeBuyingPower("options_buying_power", "8000"),), "OPTIONS_BUYING_POWER", "broker-checkpoint",
-                    (position,), (), ("owned-parent", "external-parent"), (), True, True, True, True, ())
+                    (position,), (), tuple(NativeOrderReference("ALPACA_ORDER_UUID", ref) for ref in ("owned-parent", "external-parent")),
+                    (), True, True, True, True, ())
                 permissions = OptionAccountPermissions(scope, "ALLOWED", "fixture", ("LONG_CALL",), "ALLOWED", "ALLOWED",
                     "SUPPORTED", "OPTIONS_BUYING_POWER", stamp, utc_string(now + timedelta(seconds=5)), "permissions-fixture", ())
                 adapter.option_account_state = AsyncMock(return_value=observed)
@@ -450,7 +452,7 @@ def test_account_projection_through_runner_http_persists_exact_reconciliation_an
                 owned = OrdersOwnershipEvidence(execution_target=target, checkpoint="owned-checkpoint", as_of=stamp, complete=True,
                     lots=[OwnedLotEvidence(lot_id="owned-lot", basket_id="basket", round_id="round", contract_id=contract.canonical_id,
                         signed_remaining_contracts=2, source_ref="fill")], allocated_lifecycle_refs=[], unresolved_order_refs=[],
-                    owned_order_refs=["owned-parent"])
+                    owned_order_refs=[native_order_reference(target, "ALPACA_ORDER_UUID", "owned-parent")])
                 source = SimpleNamespace(option_ownership=AsyncMock(return_value=owned))
                 sql = (ROOT / "data/algo_trader.sql").read_text().split("-- ATI_OPTIONS_V9_ACCOUNT_BEGIN", 1)[1].split("-- ATI_OPTIONS_V9_ACCOUNT_END", 1)[0]
                 sql = "\n".join(line for line in sql.splitlines() if not line.lstrip().startswith("--"))
@@ -474,7 +476,8 @@ def test_account_projection_through_runner_http_persists_exact_reconciliation_an
                         assert body["observation"]["equity_cash"] == "10000.123456789012"
                         assert body["observation"]["positions"][0]["cost_basis_cash"] == "160.246913578024"
                         assert body["observation"]["positions"][0]["average_premium_per_unit"] is None
-                        assert body["unowned_order_refs"] == ["external-parent"] and body["blocking_reasons"] == ["UNOWNED_ORDERS"]
+                        assert body["unowned_order_refs"] == [native_order_reference(target, "ALPACA_ORDER_UUID", "external-parent")]
+                        assert body["blocking_reasons"] == ["UNOWNED_ORDERS"]
                         recovered = await OptionAccountRepository(sessions, clock=lambda: now).by_checkpoint(target, body["checkpoint"])
                         assert recovered == body
                         context.connection_changed()

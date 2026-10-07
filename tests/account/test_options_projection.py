@@ -7,13 +7,14 @@ import pytest
 
 from algo_trader_broker_sdk import BrokerContractError, dataclass_to_payload as payload
 from ati_shared_sdk.common.broker.options import (
-    BrokerOptionBinding, NativeBuyingPower, OptionAccountPermissions, OptionAccountPosition,
+    BrokerOptionBinding, NativeBuyingPower, NativeOrderReference, OptionAccountPermissions, OptionAccountPosition,
     OptionAccountState, OptionContract, OptionContractKey, OptionLifecycleEvent, option_from_payload,
 )
 from ati_shared_sdk.common.options.account_evidence import OrdersOwnershipEvidence, OwnedLotEvidence, reconcile_account
 from ati_shared_sdk.common.options.canonical import digest
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.models import ExecutionTarget
+from ati_shared_sdk.common.options.order_events import native_order_reference
 from src.account.options_projection import RunnerAccountEvidence
 
 TIME = "2026-10-05T14:00:00Z"
@@ -31,7 +32,7 @@ def state():
         "raw-position", "f" * 64, TIME, TIME)
     return OptionAccountState(scope, "snapshot-fixture", TIME, TIME, "USD", "10000.123456789012", "9000", "8000",
         (NativeBuyingPower("AvailableFunds", "8000"), NativeBuyingPower("BuyingPower", "20000")), "AVAILABLE_FUNDS",
-        "source-checkpoint", (position,), (), ("open-order",), (), True, True, True, True, ())
+        "source-checkpoint", (position,), (), (NativeOrderReference("ib-session", "open-order"),), (), True, True, True, True, ())
 
 
 def projected(state):
@@ -85,8 +86,9 @@ def test_unowned_open_orders_require_explicit_orders_evidence(state):
         lots=[OwnedLotEvidence(lot_id="lot", basket_id="basket", round_id="round", contract_id=state.positions[0].contract.canonical_id,
             signed_remaining_contracts=2, source_ref="fill")], allocated_lifecycle_refs=[], unresolved_order_refs=[])
     blocked = reconcile_account(observation, ownership)
-    assert blocked.unowned_order_refs == ["open-order"] and "UNOWNED_ORDERS" in blocked.blocking_reasons
-    owned = OrdersOwnershipEvidence.model_validate({**ownership.model_dump(mode="json"), "owned_order_refs": ["open-order"]})
+    reference = native_order_reference(TARGET, "ib-session", "open-order")
+    assert blocked.unowned_order_refs == [reference] and "UNOWNED_ORDERS" in blocked.blocking_reasons
+    owned = OrdersOwnershipEvidence.model_validate({**ownership.model_dump(mode="json"), "owned_order_refs": [reference]})
     assert reconcile_account(observation, owned).complete
     assert not reconcile_account(projected(replace(state, orders_complete=False)), owned).complete
 

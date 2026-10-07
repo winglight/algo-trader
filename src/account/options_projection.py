@@ -12,6 +12,7 @@ from ati_shared_sdk.common.options.account_evidence import (
 from ati_shared_sdk.common.options.canonical import digest
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import CanonicalContract, ExecutionTarget
+from ati_shared_sdk.common.options.order_events import native_order_reference
 
 
 class RunnerAccountEvidence:
@@ -72,7 +73,8 @@ class RunnerAccountEvidence:
             equity_cash=result.equity_cash, cash_available=result.cash_available, option_buying_power=result.option_buying_power,
             raw_broker_buying_power={item.name: item.value for item in result.raw_buying_power}, bp_semantics=result.bp_semantics,
             source_checkpoint=result.source_checkpoint, positions=positions, unresolved_positions=unresolved,
-            open_order_refs=list(result.open_order_refs), unowned_order_refs=[], lifecycle_events=lifecycle,
+            open_order_refs=[native_order_reference(target, item.broker_order_session_key, item.broker_order_id)
+                for item in result.open_order_refs], unowned_order_refs=[], lifecycle_events=lifecycle,
             positions_complete=result.positions_complete, orders_complete=result.orders_complete,
             executions_complete=result.executions_complete, lifecycle_complete=result.lifecycle_complete,
             quality_reasons=sorted(reasons))
