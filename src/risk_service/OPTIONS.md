@@ -49,7 +49,7 @@ For these option claims, reservation identity is `reservation-` plus the digest 
 
 Orders alone can GET `/internal/options/v1/reservations/{id}`, POST `/{id}/claim` with `{command,expected_version}`, or POST `/authorize-dispatch` with the full retained command. Claim binds the same shared-account reservation to the unique group. Every claim and fresh send approval checks Account against the current budget under its row lock, including halt, context, permissions, freshness and checkpoint, and requires the same live PREPARED Guardian/epoch without a competing exit. Dispatch additionally requires COMMITTED; its proof lasts at most two seconds and no longer than quote/account/lease validity. Committed exposure has no expiry-based release.
 
-The existing integration now sends a real constructed native opening before its partial-fill/protection/normal-close flow. Broker responses and source certification are explicit fixtures. Full exit readiness, residual/cancel/replace, terminal release and account activation remain incomplete; this does not certify a production trading account.
+The existing integration now sends a real constructed native opening before its partial-fill/protection/normal-close flow. Broker responses and source certification are explicit fixtures. Full exit readiness, residual/cancel/replace and account activation remain incomplete; this does not certify a production trading account.
 
 ## Entry evaluation and preparation API
 
@@ -122,12 +122,20 @@ allocation, epoch and close-slot checks remain in the existing Orders transactio
 Normal matched-group permit/admission now feeds the Orders/Runner durable send
 boundary. Orders re-reads the current permit for Runner authorization; a stale
 permit cannot become a new send. Native adapter completion/certification,
-residual liquidation, cancel/replacement and terminal reconciliation remain
+residual liquidation and cancel/replacement remain
 subsequent parts of the original R02/O01/B01/B02 work.
 
 Initial preparation records `PROTECTION_INPUTS_REQUIRED`; actual inputs and
 evaluation clear their respective required markers. `EXIT_EXECUTION_REQUIRED`
-remains until dispatch and terminal reconciliation complete R02/O01.
+remains for active sessions until the full residual/cancel/replacement path completes R02/O01. A proven CLOSED session clears its active health reasons.
 This foundation alone is not an entry readiness proof. The reservation endpoint
 and guarded broker writer do not activate a production account. The MariaDB/HTTP flows use
 explicit synthetic broker/context/estimate inputs, not Paper/Live certification.
+
+## Terminal closure and release
+
+When observation reaches `FLAT_PENDING_RECONCILE`, the Guardian input loop calls Orders' terminal reconciliation endpoint. Orders independently reads Account, verifies original native terminal events plus actual owned quantities, persists its receipt and releases the close slot. Risk then refreshes Account and Orders itself; it requires current complete evidence, unchanged financial/raw sequences, the same terminal groups, no active close slot and its current Guardian writer.
+
+Risk records the full typed terminal receipt, CLOSED protection state, RELEASED account reservation and both outbox effects under the existing shared budget lock in one transaction. Source reads happen before that lock. Retry after a committed close returns the retained state. Global halt or an expired entry quote does not prevent release of exposure proven closed. A source gap, unknown order or delivery discrepancy prevents closure; missing fees alone do not.
+
+Normal completed rounds now finish the existing main flow. This does not complete never-opened cancellation, residual/cancel/replacement, later-correction recovery, account activation or broker certification.

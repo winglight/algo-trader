@@ -87,6 +87,9 @@ class OptionOrderGroupRepository:
             if prior:
                 require(prior["payload_hash"] == command.payload_hash, "IDEMPOTENCY_CONFLICT", "Command ID has different group contents.")
                 return CommandAccepted.model_validate(payload(prior["accepted_receipt"]))
+            terminal = await row(session, "SELECT receipt_hash FROM option_terminal_reconciliation WHERE account_key=:key AND session_id=:id LIMIT 1",
+                {"key": key, "id": group.protection_session_id})
+            require(terminal is None, "PROTECTION_CLOSED", "A terminally reconciled round cannot accept new groups.")
             await self.leases.assert_writer(session, target, group.protection_session_id, group.guardian_epoch, owner=guardian_instance_id)
             now = await self.leases._now(session)
             require(now < utc_datetime(command.expires_at).replace(tzinfo=None), "QUOTE_EXPIRED", "Order command's quote validity expired.")

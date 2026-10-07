@@ -17,12 +17,12 @@ from ati_shared_sdk.common.options.exit_evaluator import ExitState, tighten_stop
 from ati_shared_sdk.common.options.canonical import decimal_string, decimal_value
 from ati_shared_sdk.common.options.models import OptionExecutionSpec, ProtectionSession
 from ati_shared_sdk.common.options.orders_control import WriterLease
-from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionDetails, ProtectionTighten, ProtectionOrdersEvidence, ProtectionEvaluation, reconcile_protection, evaluate_protection
+from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionDetails, ProtectionTighten, ProtectionOrdersEvidence, ProtectionEvaluation, ProtectionTerminalReceipt, reconcile_protection, evaluate_protection, require_terminal_flat
 from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
 from ati_shared_sdk.common.options.market import OptionMarketEvidence
 from ati_shared_sdk.common.options.close_authorization import build_close_authorization
 
-from .exposure_repository import ExposureRequest
+from .exposure_repository import ExposureRequest, AccountScope
 
 EXIT_PRIORITY = {"ASSIGNMENT": 0, "GLOBAL_HALT": 0, "TIME": 1, "USER": 2, "STOP": 3, "TAKE_PROFIT": 4}
 
@@ -255,6 +255,49 @@ class OptionProtectionRepository:
             result = self._change(details, session={"status": "RECOVERING"},
                 health_reasons=sorted(set(details.health_reasons + [reason])))
             return await self._save(session, result, "PROTECTION_INPUTS_UNAVAILABLE")
+
+    async def finalize(self, receipt, orders, account, *, owner, epoch):
+        receipt = ProtectionTerminalReceipt.model_validate(receipt.model_dump(mode="json"))
+        orders = ProtectionOrdersEvidence.model_validate(orders.model_dump(mode="json"))
+        account = AccountEvidenceSnapshot.model_validate(account.model_dump(mode="json"))
+        query, target = receipt.request.query, receipt.request.query.context
+        async with self.sessions() as session:
+            await self.exposure._lock(session, account_key(target))
+            details = await self._read(session, query.protection_session_id, target)
+            if details.session.status == "CLOSED":
+                require(details.terminal_receipt is not None, "TERMINAL_EVIDENCE_INVALID", "Closed protection has no terminal receipt.")
+                return details
+            await self._writer(session, details, owner, epoch)
+            state = details.session
+            require((receipt.request.guardian_instance_id, receipt.request.guardian_epoch) == (owner, epoch)
+                    and (query.basket_id, query.round_id, query.plan_hash) == (details.spec.basket_id, state.round_id, state.plan_hash)
+                    and orders.query == query, "TERMINAL_SCOPE_CONFLICT", "Terminal proof differs from the protected round or writer.")
+            now = await self._now(session)
+            require(0 <= (now - utc_datetime(receipt.checked_at)).total_seconds() <= 5,
+                    "TERMINAL_EVIDENCE_STALE", "Terminal reconciliation must still be current.")
+            require_terminal_flat(orders, account, now=now)
+            require(not any(item.active_close for item in orders.groups)
+                    and orders.financial_sequence == receipt.orders.financial_sequence and orders.raw_sequence == receipt.orders.raw_sequence
+                    and {item.order_group.order_group_id for item in orders.groups} == {item.group_id for item in receipt.terminal_groups},
+                    "TERMINAL_EVIDENCE_CHANGED", "Orders must retain the same terminal facts and release every closing slot.")
+            @asynccontextmanager
+            async def bound_session():
+                yield session
+            exposure = copy(self.exposure)
+            exposure.sessions = bound_session
+            scope = AccountScope(broker=target.broker, environment=target.environment, account_id=target.account_id)
+            reservation = await exposure.get(scope, details.reservation_id)
+            require(reservation is not None and reservation["owner_domain"] == "OPTIONS" and reservation["owner_id"] == state.round_id,
+                    "RESERVATION_SCOPE_CONFLICT", "Release must belong to this exact option round.")
+            await exposure.release(scope, details.reservation_id, expected_version=reservation["resource_version"],
+                orders_evidence_ref=receipt.receipt_hash, confirmed_no_exposure=True)
+            result = self._change(details, session=dict(status="CLOSED", active_close_group_id=None,
+                actual_legs=[dict(leg_id=leg.leg_id, signed_contracts=0) for leg in details.spec.legs],
+                orders_checkpoint=orders.checkpoint, account_checkpoint=account.checkpoint), health_reasons=[],
+                active_close_intent_id=None, requested_groups=None, close_authorization=None,
+                orders_evidence=orders.model_dump(mode="json"), account_evidence=account.model_dump(mode="json"),
+                terminal_receipt=receipt.model_dump(mode="json"))
+            return await self._save(session, result, "PROTECTION_CLOSED")
 
     async def evaluate(self, identity, target, *, owner, epoch, market=None, time_only=False):
         market = OptionMarketEvidence.model_validate(market.model_dump(mode="json")) if market is not None else None
