@@ -149,7 +149,11 @@ class OptionGroupService:
             details = await self.risk.get(group.protection_session_id, group.execution_target)
             require(details.entry_authorization is not None and details.entry_authorization.command == command
                     and details.reservation_id == group.reservation_id, "ENTRY_COMMAND_MISMATCH", "Risk did not prepare this exact opening.")
+            terms = details.entry_authorization.risk_evidence.request.replacement if details.entry_authorization.risk_evidence else None
+            replacement = details.replacement_receipt if terms else None
+            require(terms is None or (replacement is not None and terms.reconciliation_hash == replacement.receipt_hash),
+                    "REPLACEMENT_EVIDENCE_INVALID", "Risk must retain the exact opening reconciliation.")
             receipt = await self.repository.accept(command, details.spec, issuer="options",
-                guardian_instance_id=details.session.guardian_owner)
+                guardian_instance_id=details.session.guardian_owner, replacement_receipt=replacement)
         await self.guard.guard(group.execution_target)
         return receipt

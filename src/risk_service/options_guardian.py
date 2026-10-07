@@ -45,7 +45,10 @@ class OptionGuardian:
             current = await self.entry_policy_provider.policy(evidence.request)
             require(current == evidence.policy, "EXPOSURE_POLICY_CHANGED", "The prepared policy was changed or withdrawn.")
         account = await self.account.snapshot(command.order_group.execution_target, refresh=False)
-        return await entry_authority(self.repository, command, account, expected_version=expected_version)
+        orders = None
+        if evidence is not None and evidence.request.replacement is not None:
+            orders = await self._orders().protection_snapshot(details.replacement_receipt.request.query)
+        return await entry_authority(self.repository, command, account, expected_version=expected_version, orders=orders)
 
     async def heartbeat(self, details):
         state, orders = details.session, self._orders()

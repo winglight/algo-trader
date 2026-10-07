@@ -37,6 +37,12 @@ class OptionGroupDispatchRepository:
                 "DISPATCH_COMMAND_MISMATCH", "Runner command differs from the original Orders command.")
         require(not payload(state["progress_reasons"]), "ORDER_RECONCILIATION_REQUIRED", "Group facts need reconciliation.")
         if group.action == "OPEN":
+            link = await row(session, """SELECT c.payload FROM option_order_replacement r
+                JOIN option_close_reconciliation c ON c.receipt_hash=r.receipt_hash WHERE r.next_group_id=:id""", {"id": group.order_group_id})
+            if link is not None:
+                financial = await row(session, "SELECT account_sequence FROM option_order_account WHERE account_key=:key", {"key": account_key(target)})
+                require(financial["account_sequence"] == payload(link["payload"])["orders"]["financial_sequence"],
+                        "REPLACEMENT_EVIDENCE_CHANGED", "Opening fills changed after replacement admission.")
             require(state["open_round_key"] == digest([account_key(target), group.round_id]),
                     "ENTRY_COMMAND_MISMATCH", "Opening no longer owns its round.")
         else:
@@ -65,6 +71,10 @@ class OptionGroupDispatchRepository:
                 return False
             state, _ = await self._current(session, command, owner)
             require(state["status"] == "PENDING" and state["admission_phase"] == "PENDING", "DISPATCH_ALREADY_ATTEMPTED", "Only a pending group may begin a native attempt.")
+            attempts = await row(session, "SELECT COUNT(*) AS n FROM option_order_group WHERE account_key=:key AND intent_id=:intent AND admission_phase='AUTHORIZED'",
+                {"key": account_key(command.order_group.execution_target), "intent": command.order_group.intent_id})
+            require(attempts["n"] < payload(state["frozen_spec"])["order_policy"]["max_attempts"],
+                    "MAX_ORDER_ATTEMPTS", "This intent exhausted its native attempt limit.")
             await session.execute("UPDATE option_order_group SET status='SENDING',admission_phase='AUTHORIZED',resource_version=resource_version+1,updated_at=UTC_TIMESTAMP(6) WHERE group_id=:id", {"id": state["group_id"]})
             state["resource_version"] += 1
             await group_event(session, state, "DISPATCH_STARTED", {"command_hash": command.payload_hash})

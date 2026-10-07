@@ -71,8 +71,13 @@ class OptionEntryService:
             evaluated_at=utc_string(now), expires_at=utc_string(expiry))
         return OptionEntryEvidence.model_validate({**wire, "evidence_hash": digest(wire)})
 
+    async def replace(self, request):
+        from .options_entry_replacement import replace_entry
+        return await replace_entry(self, request)
+
     async def evaluate(self, request):
         request = OptionEntryRequest.model_validate(request.model_dump(mode="json"))
+        require(request.replacement is None, "ENTRY_REPLACEMENT_PROOF_REQUIRED", "Replacement terms are derived by Risk from Orders reconciliation.")
         try:
             evidence = await self.evidence(request)
             await self.repository.exposure.evaluate_requirements(evidence.account, evidence.metrics)
@@ -100,6 +105,7 @@ class OptionEntryService:
 
     async def prepare(self, request):
         request = OptionEntryRequest.model_validate(request.model_dump(mode="json"))
+        require(request.replacement is None, "ENTRY_REPLACEMENT_PROOF_REQUIRED", "Replacement terms are derived by Risk from Orders reconciliation.")
         previous = await self.previous(request)
         if previous is not None:
             return previous

@@ -5,7 +5,7 @@ evidence. It never submits to a broker. Durable outbox workers must separately
 claim Risk and pass all live gates before transitioning to SENDING.
 """
 
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from datetime import timedelta
 from urllib.parse import quote
 from uuid import uuid4
@@ -44,7 +44,7 @@ class OptionOrderGroupRepository:
             return CommandAccepted.model_validate(payload(previous["accepted_receipt"]))
 
     @staticmethod
-    def _validate(command, spec, issuer, permit):
+    def _validate(command, spec, issuer, permit, replacement_receipt=None):
         command = OptionOrderGroupCommand.model_validate(command)
         spec = OptionExecutionSpec.model_validate(spec)
         wire, plan = command.model_dump(mode="json"), spec.model_dump(mode="json")
@@ -61,8 +61,11 @@ class OptionOrderGroupRepository:
         require(all(group.groups * leg.ratio_qty <= 2**53 - 1 for leg in group.legs), "QUANTITY_EXCEEDED", "Leg target exceeds exact wire range.")
         if group.action == "OPEN":
             require(permit is None, "ORDER_AUTHORITY_INVALID", "An opening group cannot consume a close permit.")
-            require(decimal_value(group.signed_limit) <= decimal_value(spec.order_policy.entry_signed_limit),
-                    "PRICE_POLICY_EXCEEDED", "Opening limit is worse than the confirmed entry limit.")
+            with localcontext() as context:
+                context.prec = 160
+                require(decimal_value(group.signed_limit) <= decimal_value(spec.order_policy.entry_signed_limit)
+                        + (decimal_value(spec.order_policy.max_adverse_slippage) if replacement_receipt else 0),
+                        "PRICE_POLICY_EXCEEDED", "Opening limit is worse than the confirmed entry policy.")
         else:
             require(permit is not None, "CLOSE_PERMIT_REQUIRED", "Closing requires Risk-fetched permit evidence.")
             permit = ClosePermit.model_validate(permit)
@@ -75,7 +78,7 @@ class OptionOrderGroupRepository:
 
     async def accept(self, command: OptionOrderGroupCommand, spec: OptionExecutionSpec, *, issuer: str,
                      guardian_instance_id: str, close_permit: ClosePermit | None = None, replacement_receipt=None) -> CommandAccepted:
-        command, spec, close_permit = self._validate(command, spec, issuer, close_permit)
+        command, spec, close_permit = self._validate(command, spec, issuer, close_permit, replacement_receipt)
         require(type(guardian_instance_id) is str and 0 < len(guardian_instance_id) <= 128 and guardian_instance_id == guardian_instance_id.strip(),
                 "WRITER_REQUEST_INVALID", "A verified current Guardian instance is required.")
         group, target = command.order_group, command.order_group.execution_target
@@ -109,6 +112,9 @@ class OptionOrderGroupRepository:
                 AND progress_reasons IS NOT NULL AND JSON_LENGTH(progress_reasons)>0 LIMIT 1""", {"key": key})
             require(unresolved is None and unallocated is None, "ORDER_RECONCILIATION_REQUIRED", "Unresolved broker evidence blocks new group admission.")
             if group.action == "OPEN":
+                if replacement_receipt is not None:
+                    from .options_replacement import transfer_open_slot
+                    await transfer_open_slot(session, command, spec, replacement_receipt)
                 occupied = await row(session, "SELECT group_id FROM option_order_group WHERE open_round_key=:round",
                     {"round": digest([key, group.round_id])})
                 require(occupied is None, "ROUND_OPEN_ALREADY_ACCEPTED", "A new command cannot open the same round again.")

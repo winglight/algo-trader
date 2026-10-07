@@ -41,3 +41,32 @@ async def transfer_close_slot(session, command, receipt):
     await session.execute("UPDATE option_order_group SET active_close_key=NULL,resource_version=:version,updated_at=UTC_TIMESTAMP(6) WHERE group_id=:id",
         {"id": previous.order_group_id, "version": state["resource_version"]})
     await group_event(session, state, "EXIT_SUCCESSOR_ACCEPTED" if flatten else "CLOSE_REPLACED", {"next_group_id": group.order_group_id, "receipt_hash": receipt.receipt_hash})
+
+
+async def transfer_open_slot(session, command, spec, receipt):
+    from ati_shared_sdk.common.options.canonical import digest
+    from ati_shared_sdk.common.options.reprice import opening_terms
+    terms = opening_terms(spec, receipt)
+    group, previous = command.order_group, receipt.previous_group
+    key = account_key(group.execution_target)
+    require(group.action == "OPEN" and (group.execution_target, group.basket_id, group.round_id, group.plan_hash,
+            group.protection_session_id, group.intent_id, group.reservation_id) ==
+            (previous.execution_target, previous.basket_id, previous.round_id, previous.plan_hash,
+            previous.protection_session_id, previous.intent_id, previous.reservation_id)
+            and group.groups == terms.remaining_groups and group.signed_limit == terms.signed_limit,
+            "REPLACEMENT_SCOPE_CONFLICT", "Opening successor differs from the reconciled remaining entry.")
+    proof = await row(session, "SELECT payload FROM option_close_reconciliation WHERE receipt_hash=:hash AND account_key=:key AND group_id=:id",
+        {"hash": receipt.receipt_hash, "key": key, "id": previous.order_group_id})
+    financial = await row(session, "SELECT account_sequence FROM option_order_account WHERE account_key=:key", {"key": key})
+    require(proof is not None and payload(proof["payload"]) == receipt.model_dump(mode="json")
+            and financial["account_sequence"] == receipt.orders.financial_sequence,
+            "REPLACEMENT_EVIDENCE_CHANGED", "Opening quantities changed after retained terminal reconciliation.")
+    state = await row(session, "SELECT * FROM option_order_group WHERE group_id=:id", {"id": previous.order_group_id})
+    linked = await row(session, "SELECT next_group_id FROM option_order_replacement WHERE previous_group_id=:id", {"id": previous.order_group_id})
+    require(state is not None and state["open_round_key"] == digest([key, group.round_id])
+            and state["status"] in {"CANCELED", "REJECTED", "EXPIRED"} and linked is None,
+            "REPLACEMENT_NOT_READY", "The terminal opening must still own the round slot.")
+    state["resource_version"] += 1
+    await session.execute("UPDATE option_order_group SET open_round_key=NULL,resource_version=:version,updated_at=UTC_TIMESTAMP(6) WHERE group_id=:id",
+        {"id": previous.order_group_id, "version": state["resource_version"]})
+    await group_event(session, state, "OPEN_REPLACED", {"next_group_id": group.order_group_id, "receipt_hash": receipt.receipt_hash})
