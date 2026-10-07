@@ -81,8 +81,9 @@ class OptionTerminalService:
                     "REPLACEMENT_EVIDENCE_CHANGED", "Orders changed during independent reconciliation.")
             prior = next((item for item in orders.groups if item.order_group.order_group_id == request.order_group_id), None)
             flatten = request.purpose == "FLATTEN"
-            require(prior is not None and (flatten or prior.order_group.action == "CLOSE")
-                    and (prior.active_close or (flatten and prior.order_group.action == "OPEN" and not any(item.active_close for item in orders.groups)))
+            opening = request.purpose == "OPEN_REPLACE"
+            require(prior is not None and (flatten or prior.order_group.action == ("OPEN" if opening else "CLOSE"))
+                    and (prior.active_close or ((flatten or opening) and prior.order_group.action == "OPEN" and not any(item.active_close for item in orders.groups)))
                     and prior.order_group.status in ({"FILLED", "CANCELED", "REJECTED", "EXPIRED"} if flatten else {"CANCELED", "REJECTED", "EXPIRED"}),
                     "REPLACEMENT_NOT_READY", "The terminal predecessor must retain its original session scope and slot.")
             terminal = await terminal_groups(session, orders, account)
@@ -105,9 +106,9 @@ class OptionTerminalService:
                 terminal_groups=terminal, allocations=retained, checked_at=utc_string(now))
             reprice = await row(session, "SELECT request_payload,request_hash,command_id FROM option_reprice_request WHERE account_key=:key AND group_id=:id AND phase='PENDING'",
                 {"key": key, "id": request.order_group_id})
-            if reprice is not None and request.purpose == "REPLACE":
+            if reprice is not None and request.purpose in {"REPLACE", "OPEN_REPLACE"}:
                 instruction = payload(reprice["request_payload"])
-                require(reprice["request_hash"] == digest([request.order_group_id, "risk", instruction])
+                require(reprice["request_hash"] == digest([request.order_group_id, "options" if opening else "risk", instruction])
                         and instruction["command_id"] == reprice["command_id"],
                         "REPRICE_EVIDENCE_INVALID", "The retained manual price instruction changed.")
                 wire["reprice_request"] = instruction

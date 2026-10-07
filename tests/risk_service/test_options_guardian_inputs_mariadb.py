@@ -43,7 +43,7 @@ from src.orders.options_collector import OptionJournalCollector
 from src.orders.options_leases import OptionWriterLeaseRepository
 from src.orders.options_group_service import OptionGroupService
 from ati_shared_sdk.common.options.cancel import OptionCancelClient, OptionCancelRequest
-from ati_shared_sdk.common.options.reprice import OptionReplaceRequest
+from ati_shared_sdk.common.options.reprice import OptionReplaceRequest, OptionEntryReplacementRequest
 from src.orders.options_terminal import OptionTerminalService
 from src.orders.options_inbox import OptionEventInbox
 from src.orders.options_lease_service import OptionWriterLeaseService
@@ -88,7 +88,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                 spec = copy(spec, entry_policy=copy(spec.entry_policy,
                     trade_date=(now - timedelta(minutes=1)).astimezone(ZoneInfo("America/New_York")).date().isoformat(),
                     valid_from=utc_string(now - timedelta(minutes=1)), entry_deadline=utc_string(now + timedelta(minutes=20))).model_dump(mode="json"),
-                    order_policy=copy(spec.order_policy, entry_signed_limit="1.5", max_attempts=2).model_dump(mode="json"),
+                    order_policy=copy(spec.order_policy, entry_signed_limit="1.5", max_adverse_slippage="0.1", max_attempts=2).model_dump(mode="json"),
                     risk_policy=copy(spec.risk_policy, max_loss_cash="350", max_bp_claim="350").model_dump(mode="json"),
                     exit_policy=copy(spec.exit_policy, due_at=utc_string(now + timedelta(hours=1))).model_dump(mode="json"))
                 spec = copy(spec, bindings=[copy(item, provider_contract_id=str(uuid4())).model_dump(mode="json") for item in spec.bindings],
@@ -244,7 +244,16 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 certification="PAPER_CERTIFIED", required_cash_bound="320", required_buying_power_bound="320",
                                 incremental_risk_cash_bound="320", assignment_cash_requirement="0", opening_fee_cash="2.6", closing_fee_cash="2.6",
                                 as_of=utc_string(datetime.now(timezone.utc) - timedelta(seconds=1)), expires_at=utc_string(datetime.now(timezone.utc) + timedelta(minutes=5)))
-                            risk_app.state.option_entry_service = OptionEntryService(guardian, policies=OptionEntryPolicies([policy]))
+                            class EntryPolicies(OptionEntryPolicies):
+                                refreshed_replacement = None
+
+                                async def policy(self, request):
+                                    if request.replacement is not None and self.refreshed_replacement != request.command_id:
+                                        # The production budget-source integration remains separate.
+                                        await refresh_budget()
+                                        self.refreshed_replacement = request.command_id
+                                    return await super().policy(request)
+                            risk_app.state.option_entry_service = OptionEntryService(guardian, policies=EntryPolicies([policy]))
                             entry_request = OptionEntryRequest(context=target, command_id="entry-" + str(uuid4()), round_id=command.order_group.round_id,
                                 order_group_id=command.order_group.order_group_id, intent_id=command.order_group.intent_id, spec=spec)
                             entry_client = OptionEntryClient("http://risk", service_token=tokens["options"], client=risk_http)
@@ -319,13 +328,45 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             await consume_native_orders()
                             async def observe():
                                 return await guardian.observe(await repository.get(identity, target))
-                            await record(groups, fills, target, command, leg_index=0)
-                            actual[spec.legs[0].leg_id] = 2 * spec.legs[0].ratio
+                            await record(groups, fills, target, command, leg_index=0, quantity=1)
+                            actual[spec.legs[0].leg_id] = spec.legs[0].ratio
                             partial = await observe()
                             assert partial.session.status == "RESIDUAL_EXPOSURE"
                             assert {item.leg_id: item.signed_contracts for item in partial.session.actual_legs} == actual
-                            await record(groups, fills, target, command, leg_index=1)
-                            actual[spec.legs[1].leg_id] = 2 * spec.legs[1].ratio
+                            await record(groups, fills, target, command, leg_index=1, quantity=1)
+                            actual[spec.legs[1].leg_id] = spec.legs[1].ratio
+                            await observe()
+                            original_open = command
+                            current_open = await groups.details(target, command.order_group.order_group_id)
+                            change = OptionReplaceRequest(context=target, command_id="open-reprice-" + str(uuid4()),
+                                expected_version=current_open["resource_version"], new_signed_limit="1.6",
+                                quote_snapshot_hash=command.quote_snapshot_hash)
+                            await options.replace_group(command.order_group.order_group_id, change)
+                            cancellation = next(item for item, _ in await orders_app.state.option_group_service.cancels.pending()
+                                if item.original.order_group.order_group_id == command.order_group.order_group_id)
+                            await orders_app.state.option_group_service.dispatch_cancel(cancellation)
+                            original_native = market.native.order_records[opening.native["parent_order_ref"]]
+                            original_native.update(status="canceled", updated_at=utc_string(datetime.now(timezone.utc)))
+                            for leg in original_native["legs"]: leg["filled_qty"] = "1"
+                            await market.orders_runner.reconcile_options(ReconcileOptionsRequest(**dataclass_to_payload(native_scope), since=None, cursor=None))
+                            await consume_native_orders()
+                            await observe()
+                            replacement_request = OptionEntryReplacementRequest(context=target, command_id="open-successor-" + str(uuid4()),
+                                protection_session_id=identity, previous_group_id=command.order_group.order_group_id)
+                            entry_replacement = await entry_client.replace(replacement_request)
+                            assert await entry_client.replace(replacement_request) == entry_replacement
+                            command = entry_replacement.protection.entry_authorization.command
+                            assert command.order_group.groups == 1 and command.order_group.signed_limit == "1.6"
+                            assert command.order_group.round_id == original_open.order_group.round_id
+                            assert command.order_group.reservation_id == original_open.order_group.reservation_id
+                            assert entry_replacement.reservation.held_bp_cash == "327.8"
+                            assert entry_replacement.reservation.bound_order_group_id == command.order_group.order_group_id
+                            await options.submit_group(command)
+                            opening = await orders_app.state.option_group_service.dispatch(command)
+                            assert opening.native["status"] == "ACKNOWLEDGED" and len(market.native.submitted) == 2
+                            for index in (0, 1):
+                                await record(groups, fills, target, command, leg_index=index, quantity=1, fill_id=f"open-successor-{index}")
+                                actual[spec.legs[index].leg_id] = 2 * spec.legs[index].ratio
                             native_open = market.native.order_records[opening.native["parent_order_ref"]]
                             native_open["status"] = "filled"
                             native_open["updated_at"] = utc_string(datetime.now(timezone.utc))
@@ -346,8 +387,8 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert close_command.order_group.signed_limit == "-0.2"
                             assert await guardian.close(authorized) == accepted
                             dispatched = await orders_app.state.option_group_service.dispatch(close_command)
-                            assert dispatched.native["status"] == "ACKNOWLEDGED" and len(market.native.submitted) == 2
-                            assert len(market.native.raw_events) == 2
+                            assert dispatched.native["status"] == "ACKNOWLEDGED" and len(market.native.submitted) == 3
+                            assert len(market.native.raw_events) == 5
                             raw_ack = market.native.raw_events[-1]
                             decoded = await market.native.decode_option_event(raw_ack, market.native.resolve)
                             assert raw_ack.source == "ALPACA_ORDER_DETAIL" and decoded.status == "ACKNOWLEDGED"
@@ -355,7 +396,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert (await groups.details(target, accepted.resource_id))["order_group"]["status"] == "ACKNOWLEDGED"
                             reconcile_query = ReconcileOptionsRequest(**dataclass_to_payload(native_scope), since=None, cursor=None)
                             reconciled = await market.orders_runner.reconcile_options(reconcile_query)
-                            assert reconciled.orders_complete and reconciled.positions_complete and len(reconciled.orders) == 2
+                            assert reconciled.orders_complete and reconciled.positions_complete and len(reconciled.orders) == 3
                             closing_state = next(item for item in reconciled.orders if item.command_id == close_command.order_group.command_id)
                             assert closing_state.status == "ACKNOWLEDGED" and len(reconciled.positions) == 2
                             assert not reconciled.complete and not reconciled.executions and not reconciled.activities
@@ -376,7 +417,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             cancel_receipt = await orders_app.state.option_group_service.dispatch_cancel(cancel_command)
                             assert cancel_receipt.native["status"] == "REQUESTED"
                             assert await orders_app.state.option_group_service.dispatch_cancel(cancel_command, recover=True) == cancel_receipt
-                            assert market.native.cancellations == [dispatched.native["parent_order_ref"]]
+                            assert market.native.cancellations == [original_native["id"], dispatched.native["parent_order_ref"]]
                             assert (await groups.details(target, group_id))["order_group"]["status"] == "CANCEL_PENDING"
                             assert (await exposure.get(scope, receipt["reservation"]["reservation_id"]))["status"] == "COMMITTED"
                             # One group fills before cancellation. Reconcile the
@@ -412,7 +453,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert instruction["phase"] == "REPLACED" and instruction["successor_group_id"] == replaced.resource_id
                             assert (await groups.details(target, group_id))["order_group"]["status"] == "CANCELED"
                             dispatched = await orders_app.state.option_group_service.dispatch(close_command)
-                            assert dispatched.native["status"] == "ACKNOWLEDGED" and len(market.native.submitted) == 3
+                            assert dispatched.native["status"] == "ACKNOWLEDGED" and len(market.native.submitted) == 4
                             for index in (0, 1):
                                 await record(groups, fills, target, close_command, leg_index=index, quantity=1, fill_id=f"replacement-{index}")
                                 actual[spec.legs[index].leg_id] = 0
@@ -446,7 +487,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             closed = await guardian.finalize(flat)
                             assert closed.session.status == "CLOSED" and closed.session.active_close_group_id is None
                             assert closed.terminal_receipt is not None and not closed.health_reasons
-                            assert len(closed.terminal_receipt.terminal_groups) == 3
+                            assert len(closed.terminal_receipt.terminal_groups) == 4
                             released = await exposure.get(scope, receipt["reservation"]["reservation_id"])
                             assert released["status"] == "RELEASED" and released["remaining_bp_cash"] == "0"
                             assert released["release_evidence_ref"] == closed.terminal_receipt.receipt_hash
@@ -516,10 +557,10 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             await guardian.observe_once()
                             completed_residual = await repository.get(residual_id, target)
                             assert completed_residual.session.status == "CLOSED", completed_residual.health_reasons
-                            assert not any(actual.values()) and len(market.native.submitted) == 6
+                            assert not any(actual.values()) and len(market.native.submitted) == 7
                             assert (await exposure.get(scope, residual_open.order_group.reservation_id))["status"] == "RELEASED"
                 finally:
                     async with sessions() as session:
-                        for table in ("broker_option_cancel", "broker_option_lifecycle_evidence", "broker_option_dispatch", "option_protection_command", "option_protection_session", "option_account_outbox", "option_account_fee", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):
+                        for table in ("broker_option_cancel", "broker_option_lifecycle_evidence", "broker_option_dispatch", "option_entry_replacement", "option_protection_command", "option_protection_session", "option_account_outbox", "option_account_fee", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):
                             await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": scope.key})
     asyncio.run(scenario())

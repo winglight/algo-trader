@@ -49,7 +49,7 @@ def validate_preparation(estimate, spec, lease, authority, account, now):
                 "EXPOSURE_ESTIMATE_INVALID", "Exposure claim differs from the independently calculated entry assessment.")
 
 
-async def entry_authority(repository, command, account, *, expected_version=None):
+async def entry_authority(repository, command, account, *, expected_version=None, orders=None):
     group, target = command.order_group, command.order_group.execution_target
     require(group.action == "OPEN", "ENTRY_COMMAND_MISMATCH", "Entry authority accepts only openings.")
     scope = AccountScope(broker=target.broker, environment=target.environment, account_id=target.account_id)
@@ -57,8 +57,22 @@ async def entry_authority(repository, command, account, *, expected_version=None
         await repository.exposure._lock(session, account_key(target))
         details = await repository._read(session, group.protection_session_id, target)
         state, authority = details.session, details.entry_authorization
+        terms = authority.risk_evidence.request.replacement if authority and authority.risk_evidence else None
+        if terms is not None:
+            from ati_shared_sdk.common.options.reprice import opening_remaining
+            proof = details.replacement_receipt
+            own_send = orders is not None and any(item.order_group.order_group_id == group.order_group_id
+                and item.order_group.status == "SENDING" and not item.progress_reasons for item in orders.groups)
+            ready = orders is not None and (orders.ownership.complete or (own_send
+                and orders.ownership.unresolved_order_refs == [group.order_group_id]
+                and orders.ownership.quality_reasons == ["ORDER_STATE_UNRESOLVED"]))
+            require(proof is not None and proof.receipt_hash == terms.reconciliation_hash and orders is not None
+                    and orders.financial_sequence == proof.orders.financial_sequence and ready
+                    and opening_remaining(details.spec, orders) == group.groups,
+                    "REPLACEMENT_EVIDENCE_CHANGED", "Opening quantities changed after replacement assessment.")
         require(authority is not None and authority.command == command and details.reservation_id == group.reservation_id
-                and state.status == "PREPARED" and not any(leg.signed_contracts for leg in state.actual_legs)
+                and ((terms is None and state.status == "PREPARED" and not any(leg.signed_contracts for leg in state.actual_legs))
+                     or (terms is not None and state.status in {"PREPARED", "ARMED"} and not details.residual_exit))
                 and details.active_close_intent_id is None and state.active_close_group_id is None,
                 "PROTECTION_NOT_READY", "Opening requires its prepared, unchanged and flat Guardian session.")
         await repository._writer(session, details, state.guardian_owner, group.guardian_epoch)

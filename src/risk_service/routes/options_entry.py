@@ -60,3 +60,9 @@ async def evaluate(request: Request):
 @preparation_router.post("/reservations")
 async def prepare(request: Request):
     return await entry_service(request).prepare(await body(request, OptionEntryRequest))
+
+
+@preparation_router.post("/entry-replacements")
+async def replace_entry(request: Request):
+    from ati_shared_sdk.common.options.reprice import OptionEntryReplacementRequest
+    return await entry_service(request).replace(await body(request, OptionEntryReplacementRequest))

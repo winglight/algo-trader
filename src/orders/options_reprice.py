@@ -5,7 +5,8 @@ from urllib.parse import quote
 
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.cancel import OptionCancelRequest
-from ati_shared_sdk.common.options.canonical import canonical_bytes, digest
+from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, decimal_value
+from decimal import localcontext
 from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.models import CommandAccepted, OptionOrderGroupCommand
 from ati_shared_sdk.common.options.reprice import OptionReplaceRequest
@@ -35,7 +36,15 @@ class OptionRepriceRepository:
             require(state is not None, "ORDER_GROUP_NOT_FOUND", "No group exists in this account.")
             command = OptionOrderGroupCommand.model_validate(payload(state["request"]))
             group = command.order_group
-            require(issuer == "risk" and group.action == "CLOSE", "REPRICE_AUTHORITY_UNAVAILABLE", "Normal close repricing requires Guardian authority.")
+            require((issuer, group.action) in {("risk", "CLOSE"), ("options", "OPEN")},
+                    "REPRICE_AUTHORITY_UNAVAILABLE", "Repricing requires the action's owning service.")
+            if group.action == "OPEN":
+                require(details.active_close_intent_id is None, "ENTRY_REPLACEMENT_BLOCKED", "An exit intent prevents entry repricing.")
+                with localcontext() as context:
+                    context.prec = 160
+                    require(decimal_value(request.new_signed_limit) <= decimal_value(details.spec.order_policy.entry_signed_limit)
+                            + decimal_value(details.spec.order_policy.max_adverse_slippage),
+                            "PRICE_POLICY_EXCEEDED", "Entry repricing exceeds the original adverse slippage bound.")
             require(details.session.protection_session_id == group.protection_session_id and details.session.execution_target == target
                     and details.session.status != "CLOSED" and not details.residual_exit,
                     "PROTECTION_SCOPE_CONFLICT", "Price changes belong to the current normal exit intent.")
@@ -56,7 +65,7 @@ class OptionRepriceRepository:
                     yield session
                 await OptionCancelRepository(bound_session).request(group_id, OptionCancelRequest(context=target,
                     command_id="reprice-cancel-" + hashed, expected_version=request.expected_version, reason="REPRICE"),
-                    issuer="risk", details=details)
+                    issuer=issuer, details=details)
                 state = await row(session, "SELECT * FROM option_order_group WHERE group_id=:id", {"id": group_id})
             state["resource_version"] += 1
             accepted = CommandAccepted(command_id=request.command_id, status="ACCEPTED", resource_id=group_id,
