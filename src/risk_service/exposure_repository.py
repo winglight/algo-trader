@@ -316,6 +316,56 @@ class ExposureRepository:
                  "broker_snapshot_id": snapshot.broker_snapshot_id or snapshot.snapshot_id})
             await self._event(session, key, key, "ACCOUNT_CHECKPOINT", {"snapshot_id": snapshot.snapshot_id, "checkpoint": snapshot.checkpoint})
 
+    async def refresh_account(self, evidence: AccountEvidenceSnapshot):
+        """Refresh observed funds without changing account activation or limits."""
+        evidence = AccountEvidenceSnapshot.model_validate(evidence.model_dump(mode="json"))
+        target, observation = evidence.observation.execution_target, evidence.observation
+        scope = AccountScope(broker=target.broker, environment=target.environment, account_id=target.account_id)
+        proof = evidence.model_dump(mode="json")
+        proof_hash = digest(proof)
+        async with self.sessions() as session:
+            current = await self._lock(session, scope.key)
+            require((current["profile_id"], current["generation"]) == (target.profile_id, target.expected_generation),
+                    "EXECUTION_TARGET_CHANGED", "Account budget context changed while collecting evidence.")
+            evidence.require_fresh(self.clock())
+            if current.get("account_evidence") is not None:
+                previous = AccountEvidenceSnapshot.model_validate(strict_json_loads(current["account_evidence"]))
+                require(digest(previous.model_dump(mode="json")) == current["account_evidence_hash"],
+                        "ACCOUNT_BUDGET_EVIDENCE_MISMATCH", "Retained Account proof changed.")
+                require(evidence.account_sequence >= previous.account_sequence,
+                        "ACCOUNT_CHECKPOINT_CHANGED", "Account collection sequence cannot move backwards.")
+                require(evidence.account_sequence != previous.account_sequence or proof_hash == current["account_evidence_hash"],
+                        "ACCOUNT_BUDGET_EVIDENCE_MISMATCH", "One Account sequence cannot change its proof.")
+            # This lock owns both the latest policy fields and the new Account
+            # proof. A concurrent halt, limit edit or recovery cannot be lost.
+            policy = {name: decimal_string(Decimal(str(current[name]))) for name in
+                      ("open_risk_cash", "max_open_risk_cash", "bp_limit_cash")}
+            policy.update(all_order_writers_admission_version=current["all_order_writers_admission_version"],
+                          options_enabled=bool(current["options_enabled"]), global_halt=bool(current["global_halt"]))
+            cash = decimal_value(observation.cash_available)
+            bp = None if observation.option_buying_power is None else decimal_value(observation.option_buying_power)
+            valid_funds = bp is not None and bp >= 0 and cash >= 0
+            observed = min(utc_datetime(value) for value in (observation.as_of, evidence.ownership.as_of,
+                *(position.broker_as_of for position in observation.positions)))
+            snapshot = AccountBudgetSnapshot(account=scope, profile_id=target.profile_id, generation=target.expected_generation,
+                snapshot_id="account_" + digest([proof_hash, policy]), broker_snapshot_id=observation.snapshot_id,
+                checkpoint=evidence.checkpoint, as_of=observed,
+                free_bp_cash=decimal_string(max(Decimal(0), bp)) if bp is not None else "0",
+                cash_available=decimal_string(max(Decimal(0), cash)),
+                complete=evidence.complete and valid_funds,
+                unresolved_orders=len(evidence.unowned_order_refs),
+                unallocated_positions=len(observation.unresolved_positions) + sum(bool(item.blocking_reasons) for item in evidence.position_diffs),
+                **policy)
+            @asynccontextmanager
+            async def same_session():
+                yield session
+            bound = copy(self)
+            bound.sessions = same_session
+            await bound.install_snapshot(snapshot)
+            await session.execute("""UPDATE account_exposure_budget SET account_evidence=:proof,account_evidence_hash=:hash
+                WHERE account_key=:key""", {"key": scope.key, "proof": canonical_bytes(proof).decode(), "hash": proof_hash})
+        return evidence
+
     @staticmethod
     def _ready(budget, now):
         require(not budget.get("option_recovery_required", False), "ACCOUNT_RECOVERY_REQUIRED", "Late option exposure must be reconciled before new entry.")

@@ -63,11 +63,12 @@ from src.risk_service.routes.options_protection import router as risk_router
 from src.risk_service.routes.options_close_permits import router as permits_router
 from src.risk_service.routes.options_entry import router as entry_router, preparation_router
 from src.risk_service.options_entry_service import OptionEntryPolicies, OptionEntryService
+from src.risk_service.exposure_account_collector import ExposureAccountCollector
 from src.risk_service.exposure_service import ExposureService
 from tests.account.test_options_api_security import app_for as account_app
 from tests.account.test_options_repository_mariadb import evidence, copy
 from tests.orders.test_options_groups_mariadb import database as orders_database, inputs, rehash, record
-from tests.risk_service.test_exposure_repository_mariadb import database, snapshot
+from tests.risk_service.test_exposure_repository_mariadb import database
 from tests.market_data.options_quotes_fixture import market_environment
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -214,13 +215,19 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     assert result["processing_state"] == "APPLIED"
                             risk_app.state.option_guardian = guardian
                             risk_app.state.exposure_service = ExposureService(exposure, account=account, certified_sources={})
+                            collector = ExposureAccountCollector(risk_app.state.exposure_service)
+                            # Account activation/limits remain explicit fixtures;
+                            # the production collector now supplies all funds and checkpoints.
+                            async with sessions() as session:
+                                await session.execute("UPDATE account_exposure_budget SET bp_limit_cash=8000,max_open_risk_cash=8000 WHERE account_key=:key",
+                                    {"key": scope.key})
                             async def refresh_budget(*, refresh=False):
-                                independent = await account.snapshot(target, refresh=refresh)
-                                await exposure.install_snapshot(snapshot(scope, datetime.now(timezone.utc),
-                                    snapshot_id=independent.observation.snapshot_id, broker_snapshot_id=independent.observation.snapshot_id,
-                                    checkpoint=independent.checkpoint, free_bp_cash=independent.observation.option_buying_power,
-                                    cash_available=independent.observation.cash_available, bp_limit_cash="8000", max_open_risk_cash="8000"))
-                            await refresh_budget(refresh=True)
+                                await collector.collect(target, refresh=refresh)
+                            assert await collector.run_once() == 1
+                            async with sessions() as session:
+                                budget_proof = (await session.execute("SELECT * FROM account_exposure_budget WHERE account_key=:key",
+                                    {"key": scope.key})).mappings().one()
+                            assert budget_proof["account_evidence_hash"] and budget_proof["snapshot_id"] != budget_proof["broker_snapshot_id"]
                             # Greeks, session clock and certified capital/fee bounds
                             # remain explicit source fixtures. Risk computes the
                             # decision and creates the claim through real HTTP.
