@@ -5,7 +5,7 @@ from pydantic import ValidationError
 
 from ati_shared_sdk.common.options.canonical import strict_json_loads
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
-from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery
+from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery, ProtectionTerminalRequest
 
 router = APIRouter(prefix="/internal/options/v1/order-groups", tags=["option-protection-evidence"])
 
@@ -23,3 +23,18 @@ async def snapshot(request: Request):
     service = getattr(request.app.state, "option_ownership_service", None)
     require(service is not None, "OWNERSHIP_STORAGE_UNAVAILABLE", "Orders ownership service is unavailable.")
     return await service.protection_snapshot(query)
+
+
+@router.post("/terminal-reconciliation")
+async def reconcile(request: Request):
+    auth = getattr(request.app.state, "options_service_auth", None)
+    require(auth is not None, "SERVICE_AUTH_UNCONFIGURED", "Terminal reconciliation requires service authentication.")
+    auth.authenticate(request.headers.get("authorization"), allowed=frozenset({"risk"}))
+    require(not request.query_params, "PROTECTION_REQUEST_INVALID", "Reconciliation accepts no query overrides.")
+    try:
+        command = ProtectionTerminalRequest.model_validate(strict_json_loads(await request.body()))
+    except ValidationError as exc:
+        raise OptionDomainError("PROTECTION_REQUEST_INVALID", "A complete protection scope and writer are required.") from exc
+    service = getattr(request.app.state, "option_terminal_service", None)
+    require(service is not None, "TERMINAL_RECONCILIATION_UNAVAILABLE", "Orders terminal reconciliation is unavailable.")
+    return await service.reconcile(command)

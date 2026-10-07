@@ -54,6 +54,8 @@ from .options_ownership_evidence import OptionOwnershipRepository, OptionOwnersh
 from .options_groups import OptionOrderGroupRepository
 from .options_group_service import OptionGroupService
 from ati_shared_sdk.common.options.protection import OptionProtectionClient
+from ati_shared_sdk.common.options.account_client import OptionAccountClient
+from .options_terminal import OptionTerminalService
 from ati_shared_sdk.common.discovery import RedisServiceDiscovery
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.http_errors import option_error_response
@@ -313,6 +315,15 @@ def create_app(
         option_risk = OptionProtectionClient("", service_token=option_auth.outbound_token("orders"),
             base_url_resolver=risk_resolver.endpoint.resolve)
 
+    option_account = resources.option_account_client
+    owns_option_account = option_account is None and bool(option_auth.outbound_token("orders"))
+    if owns_option_account:
+        account_resolver = ServiceConfigResolver(env_map.get("ORDERS_ACCOUNT_SERVICE_NAME", "account"),
+            discovery=RedisServiceDiscovery(resources.redis_manager) if resources.redis_manager is not None else None,
+            explicit_base_url=env_map.get("ORDERS_ACCOUNT_URL"), metadata_keys=("account_base_url", "rest_base_url", "api_url", "url"))
+        option_account = OptionAccountClient("", service_token=option_auth.outbound_token("orders"),
+            base_url_resolver=account_resolver.endpoint.resolve)
+
     if resources.database_factory is None and _should_auto_configure_database(env_map):
         auto_factory = _build_database_factory_from_env(env_map)
         if auto_factory is not None:
@@ -474,6 +485,7 @@ def create_app(
         app.state.option_ownership_service = OptionOwnershipService(
             resources.option_ownership_repository or OptionOwnershipRepository(repository_obj.session_factory),
             resources.option_context_guard, option_runner_client or getattr(resources.option_context_guard, "client", None))
+        app.state.option_terminal_service = OptionTerminalService(app.state.option_ownership_service, account=option_account)
         app.state.option_group_service = OptionGroupService(
             resources.option_group_repository or OptionOrderGroupRepository(repository_obj.session_factory),
             guard=resources.option_context_guard, risk=option_risk,
@@ -561,6 +573,7 @@ def create_app(
             await service.shutdown()
             app.state.option_journal_collector = None
             app.state.option_ownership_service = None
+            app.state.option_terminal_service = None
             app.state.option_group_service = None
             app.state.exposure_dispatch_repository = None
             app.state.exposure_dispatch_guard = None
@@ -568,6 +581,8 @@ def create_app(
                 await option_runner_client.close()
             if owns_option_risk:
                 await option_risk.close()
+            if owns_option_account:
+                await option_account.close()
             if registrar is not None:
                 try:
                     await registrar.stop()
@@ -607,6 +622,8 @@ def create_app(
     app.state.option_ownership_service = (OptionOwnershipService(resources.option_ownership_repository,
         resources.option_context_guard, option_runner_client or getattr(resources.option_context_guard, "client", None))
         if resources.option_ownership_repository is not None else None)
+    app.state.option_terminal_service = (OptionTerminalService(app.state.option_ownership_service, account=option_account)
+        if app.state.option_ownership_service is not None else None)
     app.state.option_writer_service = (OptionWriterLeaseService(resources.option_writer_repository, resources.option_context_guard)
                                       if resources.option_writer_repository is not None else None)
     app.add_exception_handler(OptionDomainError, option_error_response)

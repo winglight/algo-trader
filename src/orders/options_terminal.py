@@ -1,0 +1,101 @@
+"""Terminal reconciliation using original broker facts and independent Account."""
+
+from contextlib import asynccontextmanager
+from copy import copy
+from datetime import timezone
+from hashlib import sha256
+
+from ati_shared_sdk.common.options.account_evidence import account_key
+from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, utc_datetime, utc_string
+from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.options.order_events import BROKER_FACT, native_order_reference
+from ati_shared_sdk.common.options.protection import ProtectionTerminalRequest, ProtectionTerminalReceipt, require_terminal_flat
+
+from .options_leases import OptionWriterLeaseRepository
+from .options_ownership import group_event, payload, rows
+from .options_store import lock_account, row
+
+
+async def terminal_groups(session, orders, account):
+    result = []
+    for item in sorted(orders.groups, key=lambda item: item.order_group.order_group_id):
+        identity = item.order_group.order_group_id
+        fact = await row(session, """SELECT s.*,r.raw_payload,r.raw_hash,r.normalized,r.normalized_hash,r.processing_state
+            FROM option_order_status_fact s JOIN option_order_raw_inbox r ON r.receipt_id=s.receipt_id
+            WHERE s.group_id=:id AND s.status IN ('FILLED','CANCELED','REJECTED','EXPIRED')
+            ORDER BY s.effective_at DESC,s.receipt_id DESC LIMIT 1""", {"id": identity})
+        require(fact is not None and fact["processing_state"] == "APPLIED", "BROKER_TERMINAL_REQUIRED",
+                "Actual fills alone do not prove that the broker order is terminal.")
+        wire = payload(fact["normalized"])
+        require(sha256(bytes(fact["raw_payload"])).hexdigest() == fact["raw_hash"] and digest(wire) == fact["normalized_hash"],
+                "RAW_AUTHORITY_CONFLICT", "Terminal order evidence must retain its original bytes.")
+        decoded = BROKER_FACT.validate_python(wire)
+        components = decoded.facts if decoded.kind == "BATCH" else [decoded]
+        status = next((part for part in components if part.kind == "STATUS" and part.status == fact["status"]
+            and utc_datetime(part.effective_at).replace(tzinfo=None) == fact["effective_at"]), None)
+        require(status is not None and status.correlation.broker_order_id is not None,
+                "BROKER_TERMINAL_REQUIRED", "A terminal parent must have an exact native order identity.")
+        link = await row(session, """SELECT group_id FROM option_broker_order_link
+            WHERE account_key=:key AND broker_order_session_key=:namespace AND broker_order_id=:native""",
+            {"key": account_key(orders.query.context), "namespace": status.correlation.broker_order_session_key,
+             "native": status.correlation.broker_order_id})
+        reference = native_order_reference(orders.query.context, status.correlation.broker_order_session_key, status.correlation.broker_order_id)
+        require(link is not None and link["group_id"] == identity and reference not in account.observation.open_order_refs,
+                "BROKER_ORDER_STILL_OPEN", "Account must independently confirm this native order is no longer open.")
+        result.append(dict(group_id=identity, status=fact["status"], effective_at=status.effective_at, raw_receipt_id=fact["receipt_id"]))
+    return result
+
+
+class OptionTerminalService:
+    def __init__(self, ownership, *, account):
+        self.ownership, self.account = ownership, account
+
+    async def reconcile(self, request):
+        request = ProtectionTerminalRequest.model_validate(request.model_dump(mode="json"))
+        query, ownership = request.query, self.ownership
+        require(self.account is not None, "ACCOUNT_EVIDENCE_UNAVAILABLE", "Terminal reconciliation needs an independent Account client.")
+        # All remote reads precede the financial lock. The locked snapshot below
+        # rechecks the observed Runner head and the complete ownership inventory.
+        before = await ownership.protection_snapshot(query)
+        account = await self.account.snapshot(query.context, refresh=True)
+        current = await ownership.protection_snapshot(query)
+        require(current.financial_sequence >= before.financial_sequence, "TERMINAL_EVIDENCE_STALE", "Orders evidence moved backwards.")
+        source = ownership.repository
+        async with source.sessions() as session:
+            await lock_account(session, query.context)
+            await OptionWriterLeaseRepository(source.sessions).assert_writer(session, query.context, query.protection_session_id,
+                request.guardian_epoch, owner=request.guardian_instance_id)
+            @asynccontextmanager
+            async def bound_session():
+                yield session
+            repository = copy(source)
+            repository.sessions = bound_session
+            orders = await repository.snapshot(query.context, observed_runner_head=await repository._cursor(session, account_key(query.context)),
+                protection_query=query)
+            require(orders.financial_sequence == current.financial_sequence and orders.raw_sequence == current.raw_sequence,
+                    "TERMINAL_EVIDENCE_CHANGED", "Orders changed while independent evidence was collected.")
+            now = (await row(session, "SELECT UTC_TIMESTAMP(6) AS now", {}))["now"].replace(tzinfo=timezone.utc)
+            require_terminal_flat(current, account, now=now)
+            require_terminal_flat(orders, account, now=now)
+            terminal = await terminal_groups(session, orders, account)
+            wire = dict(request=request.model_dump(mode="json"), orders=orders.model_dump(mode="json"),
+                account=account.model_dump(mode="json"), terminal_groups=terminal, checked_at=utc_string(now))
+            receipt = ProtectionTerminalReceipt.model_validate({**wire, "receipt_hash": digest(wire)})
+            # Completed allocations remain attached to their real fills. Only
+            # the session's active close slot is released; no execution is erased.
+            states = await rows(session, "SELECT * FROM option_order_group WHERE account_key=:key AND session_id=:id",
+                {"key": account_key(query.context), "id": query.protection_session_id})
+            for state in states:
+                if state["active_close_key"] is None:
+                    continue
+                require(state["resource_version"] < 2**53 - 1, "SEQUENCE_EXHAUSTED", "Group version exhausted.")
+                state["resource_version"] += 1
+                await session.execute("""UPDATE option_order_group SET active_close_key=NULL,resource_version=:version,
+                    updated_at=UTC_TIMESTAMP(6) WHERE group_id=:id""", {"id": state["group_id"], "version": state["resource_version"]})
+                await group_event(session, state, "TERMINAL_RECONCILED", {"receipt_hash": receipt.receipt_hash})
+            await session.execute("""INSERT INTO option_terminal_reconciliation (receipt_hash,account_key,session_id,payload,created_at)
+                VALUES (:hash,:key,:session,:payload,UTC_TIMESTAMP(6))""",
+                {"hash": receipt.receipt_hash, "key": account_key(query.context), "session": query.protection_session_id,
+                 "payload": canonical_bytes(receipt.model_dump(mode="json")).decode()})
+        await ownership.guard.guard(query.context)
+        return receipt

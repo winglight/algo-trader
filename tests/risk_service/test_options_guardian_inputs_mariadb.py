@@ -42,6 +42,7 @@ from src.account.options_service import OptionAccountEvidenceService
 from src.orders.options_collector import OptionJournalCollector
 from src.orders.options_leases import OptionWriterLeaseRepository
 from src.orders.options_group_service import OptionGroupService
+from src.orders.options_terminal import OptionTerminalService
 from src.orders.options_inbox import OptionEventInbox
 from src.orders.options_lease_service import OptionWriterLeaseService
 from src.orders.options_ownership_evidence import OptionOwnershipRepository, OptionOwnershipService
@@ -333,7 +334,22 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert entry.fee.activity_id == fee_id and entry.fee.effective_date == fee_date
                             assert entry.fee.effective_at is None and entry.fee.broker_execution_id is None
                             assert fees.quality_reasons == ["FEE_SOURCE_RECONCILIATION_REQUIRED"]
+                            orders_app.state.option_terminal_service = OptionTerminalService(orders_app.state.option_ownership_service,
+                                account=OptionAccountClient("http://account", service_token=tokens["orders"], client=account_http))
+                            closed = await guardian.finalize(flat)
+                            assert closed.session.status == "CLOSED" and closed.session.active_close_group_id is None
+                            assert closed.terminal_receipt is not None and not closed.health_reasons
+                            released = await exposure.get(scope, receipt["reservation"]["reservation_id"])
+                            assert released["status"] == "RELEASED" and released["remaining_bp_cash"] == "0"
+                            assert released["release_evidence_ref"] == closed.terminal_receipt.receipt_hash
+                            assert await guardian.finalize(closed) == closed
                             async with sessions() as session:
+                                terminal = (await session.execute("SELECT payload FROM option_terminal_reconciliation WHERE receipt_hash=:hash",
+                                    {"hash": closed.terminal_receipt.receipt_hash})).mappings().first()
+                                assert terminal is not None
+                                slots = (await session.execute("SELECT COUNT(*) AS n FROM option_order_group WHERE active_close_key=:id",
+                                    {"id": identity})).mappings().first()
+                                assert slots["n"] == 0
                                 raw = (await session.execute("""SELECT raw_payload FROM broker_option_lifecycle_evidence
                                     WHERE account_key=:key AND raw_hash=:hash""",
                                     {"key": scope.key, "hash": entry.fee.raw_ref})).mappings().first()

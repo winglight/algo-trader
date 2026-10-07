@@ -8,7 +8,7 @@ from uuid import uuid4
 from ati_shared_sdk.common.options.canonical import utc_datetime
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.orders_control import WriterLeaseClaim, WriterLeaseRenew
-from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery
+from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery, ProtectionTerminalRequest
 from ati_shared_sdk.common.options.market import OptionMarketQuery
 
 LOGGER = logging.getLogger(__name__)
@@ -105,6 +105,19 @@ class OptionGuardian:
             owner=self.instance_id, epoch=state.guardian_epoch)
         return await self._orders().submit_group(authority.command)
 
+    async def finalize(self, details):
+        state = details.session
+        if state.status == "CLOSED":
+            return details
+        require(self.account is not None, "ACCOUNT_EVIDENCE_UNAVAILABLE", "Closure needs independent Account evidence.")
+        query = ProtectionOrdersQuery(context=state.execution_target, protection_session_id=state.protection_session_id,
+            basket_id=details.spec.basket_id, round_id=state.round_id, plan_hash=state.plan_hash)
+        receipt = await self._orders().reconcile_protection(ProtectionTerminalRequest(query=query,
+            guardian_instance_id=self.instance_id, guardian_epoch=state.guardian_epoch))
+        account = await self.account.snapshot(state.execution_target, refresh=True)
+        orders = await self._orders().protection_snapshot(query)
+        return await self.repository.finalize(receipt, orders, account, owner=self.instance_id, epoch=state.guardian_epoch)
+
     async def observe_once(self):
         after = ""
         while True:
@@ -115,6 +128,9 @@ class OptionGuardian:
                     continue
                 try:
                     current = await self.observe(details)
+                    if current.session.status == "FLAT_PENDING_RECONCILE":
+                        await self.finalize(current)
+                        continue
                     current = await self.evaluate(current)
                     if current.active_close_intent_id and current.session.active_close_group_id is None and any(
                             leg.signed_contracts for leg in current.session.actual_legs):
