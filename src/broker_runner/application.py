@@ -33,6 +33,7 @@ from src.broker_runner.database_registry import DatabaseProfileAdapterFactory
 from src.broker_runner.fund_collector import InactiveProfileFundCollector
 from src.broker_runner.account_routes import router as broker_account_admin_router
 from src.broker_runner.options_routes import router as broker_options_router
+from src.broker_runner.options_stream_routes import router as option_stream_router
 from src.broker_runner.options_context import RunnerOptionContext
 from src.broker_runner.options_normalization import RunnerOptionNormalizer
 from src.broker_runner.options_backfill import RunnerOptionActivityBackfill
@@ -875,6 +876,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     app.add_middleware(RequestIdMiddleware)
     app.include_router(broker_account_admin_router)
     app.include_router(broker_options_router)
+    app.include_router(option_stream_router)
     app.include_router(broker_dispatch_router)
 
     @app.exception_handler(BrokerError)
@@ -1691,6 +1693,8 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
 
     @app.post("/broker/streams/{stream_id}/heartbeat")
     async def stream_heartbeat(stream_id: str, payload: _StreamHeartbeatBody) -> dict[str, Any]:
+        if _stream_manager(app).stream_metadata(stream_id) is not None:
+            raise HTTPException(status_code=404, detail="Use the scoped option subscription API")
         owner_id = payload.owner_id.strip()
         accepted = _stream_manager(app).heartbeat(stream_id, owner_id)
         if not accepted:
@@ -1835,6 +1839,8 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
 
     @app.delete("/broker/streams/{stream_id}")
     async def stop_stream(stream_id: str) -> dict[str, Any]:
+        if _stream_manager(app).stream_metadata(stream_id) is not None:
+            raise HTTPException(status_code=404, detail="Use the scoped option subscription API")
         stopped = await _stream_manager(app).stop_stream(stream_id)
         return {"stopped": stopped}
 

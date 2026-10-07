@@ -12,7 +12,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from algo_trader_broker_sdk import dataclass_to_payload
-from algo_trader_broker_sdk.options import OptionContractQuery, OptionHistoryRequest, QualificationRequest
+from algo_trader_broker_sdk.options import OptionContractQuery, OptionHistoryRequest, QualificationRequest, QuoteSubscription
 
 from ati_shared_sdk.common.options.account_client import OptionAccountClient
 from ati_shared_sdk.common.options.broker_journal import JournalPage
@@ -124,6 +124,20 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 right="C", strike_min=None, strike_max=None, cursor=None, limit=100))
                             assert catalog.complete and {item.canonical_id for item in catalog.contracts} == {leg.contract.contract_id for leg in spec.legs}
                             qualified = await market.market_runner.qualify_option_contracts(QualificationRequest(**dataclass_to_payload(native_scope), contracts=catalog.contracts))
+                            quotes = await market.market_runner.stream_option_quotes(QuoteSubscription(**dataclass_to_payload(native_scope),
+                                bindings=tuple(item.binding for item in qualified.results), feed="OPRA", purpose="PROTECTION",
+                                max_age_ms=1000, max_leg_skew_ms=1000, owner_id="fixture-market", lease_seconds=15))
+                            try:
+                                received = {}
+                                while len(received) < len(spec.legs):
+                                    quote = await asyncio.wait_for(anext(quotes), 5)
+                                    assert quote.quality == "EXECUTABLE" and quote.entitlement_scope == target.account_id
+                                    received[quote.canonical_id] = quote
+                                assert {quote.bid for quote in received.values()} == {"2.5", "1.1"}
+                            finally:
+                                await quotes.aclose()
+                            assert market.manager.active_stream_count == 0
+                            assert len(market.sockets) == 1 and market.sockets[0].closed and not market.sockets[0].symbols
                             history_query = OptionHistoryRequest(**dataclass_to_payload(native_scope), bindings=tuple(item.binding for item in qualified.results),
                                 feed="provider_native", purpose="RESEARCH", max_age_ms=1000, max_leg_skew_ms=1000, data_kind="BAR",
                                 time_from="2026-10-06T14:00:00Z", time_to="2026-10-06T14:01:00Z", adjustment="raw", cursor=None, limit=1)
