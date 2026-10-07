@@ -295,3 +295,8 @@ pass reads at most 100 feed events per account. The application cancels and
 awaits this task before closing its Runner client and database resources.
 Native activity acquisition/backfill and account/source certification retain
 their separate original work; this loop does not claim complete broker history.
+
+
+## Account writer coverage evidence
+
+Risk alone can POST an ExecutionTarget to `/internal/exposure/v1/orders/readiness`. Orders checks the running OrderExecutionService's actual cash admission, configured policy and native qualification providers, shared dispatch repository and guarded Runner; option group entry must use that same Runner with its guard and Risk authority. Current account fee coverage is hashed into a response valid for at most five seconds. It proves admission coverage; it is not an option execution permit or a caller-set health flag. Risk combines it with the Runner fence and independently refreshed Account evidence before account activation.

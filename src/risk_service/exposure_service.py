@@ -21,6 +21,7 @@ class ExposureService:
         # Server-owned certification, never copied from a request or enabled by
         # the presence of a generic adapter. Empty means no certified estimator.
         self.certified_sources = {key: frozenset(assets) for key, assets in certified_sources.items()}
+        self.admission_policies = None
 
     @staticmethod
     def scope(target):
@@ -32,6 +33,9 @@ class ExposureService:
         require(claim.opening_or_reducing == "OPENING", "EXPOSURE_REDUCTION_REQUIRES_OWNERSHIP",
                 "A reduction requires verified owned quantities and closing allocation.")
         allowed = self.certified_sources.get(claim.estimation_source, frozenset())
+        if claim.estimation_source == "cash-limit-v1" and "US_EQUITY" not in allowed and self.admission_policies is not None:
+            self.admission_policies.resolve(claim.execution_target, self.repository.clock())
+            allowed = allowed | {"US_EQUITY"}
         require(all(delta.asset_class in allowed for delta in claim.contract_deltas),
                 "EXPOSURE_ESTIMATE_UNAVAILABLE", "No certified estimator covers these assets.")
 

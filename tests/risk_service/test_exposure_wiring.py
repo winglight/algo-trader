@@ -1,4 +1,5 @@
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -6,6 +7,8 @@ import pytest
 
 from ati_shared_sdk.common.discovery import ServiceDiscovery, ServiceInstance
 from ati_shared_sdk.common.options.account_client import OptionAccountClient
+from ati_shared_sdk.common.options.orders_client import OptionOrdersClient
+from ati_shared_sdk.common.broker.client import BrokerRunnerClient
 from ati_shared_sdk.common.service_clients import DiscoveredServiceClientBootstrap
 from src.risk_service import application
 from src.risk_service.config import RiskServiceSettings
@@ -14,6 +17,12 @@ from src.risk_service.resources import RiskServiceResources
 
 @pytest.mark.parametrize("mode", ["discovered", "no-token", "injected", "database-factory"])
 def test_account_client_discovery_is_lazy_and_lifetime_ownership_is_explicit(monkeypatch, mode):
+    if mode in {"discovered", "database-factory"}:
+        monkeypatch.setenv("RISK_OPTIONS_ACCOUNT_POLICIES", json.dumps([dict(
+            account=dict(broker="ALPACA", environment="PAPER", account_id="configured-account"),
+            policy_id="configured-account-policy", revision=1, source_ref="fixture-risk-policy",
+            cash_estimator_certification="PAPER_CERTIFIED", baseline_open_risk_cash="0",
+            max_open_risk_cash="100", bp_limit_cash="100", as_of="2026-10-01T00:00:00Z", expires_at="2026-10-09T00:00:00Z")]))
     monkeypatch.setattr(application, "build_audit_reporter_from_env", lambda *args, **kwargs: None)
     legacy = MagicMock(startup=AsyncMock(), shutdown=AsyncMock())
     monkeypatch.setattr(application, "RiskService", lambda *args, **kwargs: legacy)
@@ -56,7 +65,12 @@ def test_account_client_discovery_is_lazy_and_lifetime_ownership_is_explicit(mon
                 assert clients[0]._token == "r" * 32
                 assert await clients[0]._path("/internal/options/v1/accounts/paper/snapshots") == "http://account/internal/options/v1/accounts/paper/snapshots"
                 clients[0].snapshot.assert_not_awaited()
-                assert len(bootstraps[0].clients) == 5
+                assert len(bootstraps[0].clients) == 7
+                activation = instance.state.account_admission_activation
+                assert isinstance(activation.orders, OptionOrdersClient)
+                assert isinstance(activation.runner, BrokerRunnerClient)
+                assert activation.exposure is service and activation.policies.rules[0].account.account_id == "configured-account"
+                assert service.admission_policies is activation.policies
             else:
                 assert not clients and service.account is injected
                 assert len(bootstraps[0].clients) == 4

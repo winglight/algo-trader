@@ -368,6 +368,12 @@ class ExposureRepository:
 
     @staticmethod
     def _ready(budget, now):
+        if budget.get("admission_evidence") is not None:
+            proof = strict_json_loads(budget["admission_evidence"])
+            require(digest(proof) == budget["admission_evidence_hash"], "ADMISSION_EVIDENCE_INVALID", "Account activation proof changed.")
+            policy = proof["policy"]
+            require(utc_datetime(policy["as_of"]).replace(tzinfo=None) <= now < utc_datetime(policy["expires_at"]).replace(tzinfo=None),
+                    "ADMISSION_POLICY_UNAVAILABLE", "Account risk policy needs renewal before new exposure.")
         require(not budget.get("option_recovery_required", False), "ACCOUNT_RECOVERY_REQUIRED", "Late option exposure must be reconciled before new entry.")
         require(budget["options_enabled"], "ACCOUNT_OPTIONS_DISABLED", "Coordinated admission is not enabled for this account.")
         require(budget["all_order_writers_admission_version"] >= 1, "ADMISSION_WRITERS_INCOMPLETE", "Not all account order writers use admission.")

@@ -22,6 +22,18 @@ async def authenticate(request: Request):
 
 router = APIRouter(prefix="/internal/exposure/v1/reservations", tags=["account-exposure"], dependencies=[Depends(authenticate)])
 dispatch_router = APIRouter(prefix="/internal/exposure/v1/dispatch", tags=["account-exposure-dispatch"])
+activation_router = APIRouter(prefix="/internal/exposure/v1/accounts", tags=["account-admission"])
+
+
+@activation_router.post("/activate")
+async def activate_account(request: Request):
+    from ati_shared_sdk.common.options.admission_activation import AccountAdmissionActivate
+    auth = getattr(request.app.state, "options_service_auth", None)
+    require(auth is not None, "SERVICE_AUTH_UNCONFIGURED", "Explicit service authentication is required.")
+    auth.authenticate(request.headers.get("authorization"), allowed=frozenset({"options"}))
+    activation = getattr(request.app.state, "account_admission_activation", None)
+    require(activation is not None, "ADMISSION_WRITERS_INCOMPLETE", "Risk account activation is not configured.")
+    return (await activation.activate(await body(request, AccountAdmissionActivate))).model_dump(mode="json")
 
 
 @dispatch_router.post("/authorize")

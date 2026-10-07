@@ -52,6 +52,7 @@ from ati_shared_sdk.common.account_api import (
     AccountServiceUnavailable,
 )
 from ati_shared_sdk.common.options.account_client import OptionAccountClient
+from ati_shared_sdk.common.broker.client import BrokerRunnerClient
 from ati_shared_sdk.common.options.orders_client import OptionOrdersClient
 from ati_shared_sdk.common.options.market import OptionMarketClient
 from ati_shared_sdk.common.options.errors import OptionDomainError
@@ -70,6 +71,7 @@ from .config import (
 from .resources import RiskServiceResources
 from .exposure_repository import ExposureRepository
 from .exposure_service import ExposureService
+from .exposure_activation import AccountAdmissionActivation, AccountAdmissionPolicies
 from .options_protection import OptionProtectionRepository
 from .options_guardian import OptionGuardian
 from .options_entry_service import OptionEntryPolicies, OptionEntryService
@@ -531,6 +533,10 @@ def create_app(
                 os.getenv("RISK_OPTIONS_ENTRY_POLICY_RULES"))
             await entry_policies.initialize(protection_repository.sessions)
         app.state.option_entry_service = OptionEntryService(guardian, policies=entry_policies)
+        admission_policies = AccountAdmissionPolicies(os.getenv("RISK_OPTIONS_ACCOUNT_POLICIES"))
+        admission_activation = AccountAdmissionActivation(exposure_service, policies=admission_policies,
+            orders=resources.option_guardian_orders, runner=resources.account_admission_runner)
+        app.state.account_admission_activation = admission_activation
 
         state_store = resources.state_store
         if state_store is None:
@@ -610,6 +616,9 @@ def create_app(
                 guardian.account = exposure_service.account
             if resources.option_guardian_orders is None:
                 guardian.orders = clients.get("option_guardian_orders")
+                admission_activation.orders = guardian.orders
+            if resources.account_admission_runner is None:
+                admission_activation.runner = clients.get("account_admission_runner")
             if resources.option_guardian_market is None:
                 guardian.market = clients.get("option_guardian_market")
             orders_candidate = clients.get("orders_client")
@@ -654,12 +663,18 @@ def create_app(
                     timeout=settings.account_rest_timeout, base_url_resolver=resolver.endpoint.resolve),
                 metadata_keys=("account_base_url", "rest_base_url", "api_url", "url"),
             ),)
-        if guardian_enabled and risk_token and resources.option_guardian_orders is None:
+        if (guardian_enabled or admission_policies.rules) and risk_token and resources.option_guardian_orders is None:
             exposure_specs += (DiscoveredServiceClientSpec(
                 service_name=settings.orders_service_name, state_attr="option_guardian_orders",
                 factory=lambda resolver: OptionOrdersClient("", service_token=risk_token,
                     timeout=settings.orders_rest_timeout, base_url_resolver=resolver.endpoint.resolve),
                 metadata_keys=("orders_base_url", "rest_base_url", "api_url", "url"),
+            ),)
+        if admission_policies.rules and risk_token and resources.account_admission_runner is None:
+            exposure_specs += (DiscoveredServiceClientSpec(
+                service_name=os.getenv("RISK_BROKER_RUNNER_SERVICE_NAME", "broker-runner"), state_attr="account_admission_runner",
+                factory=lambda resolver: BrokerRunnerClient(resolver, options_service_token=risk_token),
+                metadata_keys=("broker_runner_base_url", "rest_base_url", "api_url", "url"),
             ),)
         if guardian_enabled and risk_token and resources.option_guardian_market is None:
             exposure_specs += (DiscoveredServiceClientSpec(
@@ -1232,6 +1247,7 @@ def create_app(
                         )
             await stop_discovered_service_clients(client_bootstrap_task, client_bootstrap)
             app.state.exposure_service = None
+            app.state.account_admission_activation = None
             app.state.exposure_account_evidence = None
             await risk_service.shutdown()
             if registrar is not None:
@@ -1267,6 +1283,7 @@ def create_app(
     app.state.resources = resources
     app.state.options_service_auth = exposure_auth
     app.state.exposure_service = None
+    app.state.account_admission_activation = None
     app.state.option_protection_repository = None
     app.state.option_guardian = None
     app.state.option_entry_service = None
