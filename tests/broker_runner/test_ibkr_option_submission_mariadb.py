@@ -29,7 +29,7 @@ from src.broker_runner.options_activity_worker import RunnerOptionActivityWorker
 from src.orders.options_collector import OptionJournalCollector
 from tests.orders.test_options_groups_mariadb import database, FIXTURE, rehash, prepare
 from tests.broker_runner.test_options_context_mariadb import database as context_database, proof
-from tests.broker_runner.test_options_journal_mariadb import query
+from tests.broker_runner.test_options_journal_mariadb import query, runner_http
 
 ROOT = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.integration
@@ -64,6 +64,18 @@ def test_ib_opt_and_bag_retain_native_identity_before_socket_send(monkeypatch):
             normalizer = RunnerOptionNormalizer(journal)
             retained, opening_groups = [], []
             commands = {}
+
+            async def preview(adapter, request):
+                scope = RunnerOptionContext.scope(target)
+                async def guard(checked):
+                    assert checked == scope
+                    return adapter, "DU-OPTIONS-FIXTURE"
+                async def verified(checked):
+                    await guard(checked)
+                    return adapter, adapter._option_account_binding
+                runtime = SimpleNamespace(guard=guard, verified_account=verified)
+                async with runner_http(journal, runtime, role="risk") as (client, _, _):
+                    return await client.preview_option_order(request)
 
             async def recovery(adapter, _request):
                 scope = RunnerOptionContext.scope(target)
@@ -200,7 +212,7 @@ def test_ib_opt_and_bag_retain_native_identity_before_socket_send(monkeypatch):
                 spec.loader.exec_module(module)
                 await module.read_flow(monkeypatch, scope=RunnerOptionContext.scope(target), exercise_orders=True,
                                        gate_factory=factory, consume_event=consume_event, cancel_sender=cancel_sender,
-                                       reconcile_reader=recovery)
+                                       reconcile_reader=recovery, preview_reader=preview)
                 assert len(retained) == 2 and len({(r["client_id"], r["order_id"]) for r in retained}) == 2
                 collector = OptionJournalCollector(sessions, None, None)
                 await collector.ingest(await journal.page(query(target)))
