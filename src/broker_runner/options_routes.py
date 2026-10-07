@@ -8,7 +8,7 @@ from algo_trader_broker_sdk.options import (
     ActivityQuery, BrokerOptionBinding, ContractPage, OptionActivityPage, OptionContextRequest,
     OptionContractQuery, OptionHistoryPage, OptionHistoryRequest, OptionMarketSnapshot,
     OptionReconciliation, OptionScope, QualificationBatch, QualificationRequest,
-    ReconcileOptionsRequest, SnapshotRequest, option_from_payload,
+    ReconcileOptionsRequest, SnapshotRequest, OptionExecutionRequest, OrderPreview, option_from_payload,
 )
 from algo_trader_broker_sdk.options_capabilities import OptionCapabilities
 from algo_trader_broker_sdk.options_account import OptionAccountPermissions, OptionAccountState
@@ -165,6 +165,11 @@ async def calendar(request: Request):
 @router.post("/reconciliation")
 async def reconciliation(request: Request):
     return await _invoke(request, ReconcileOptionsRequest, OptionReconciliation, "reconcile_options", allowed=frozenset({"account", "orders"}))
+
+
+@router.post("/orders/preview")
+async def preview_order(request: Request):
+    return await _invoke(request, OptionExecutionRequest, OrderPreview, "preview_option_order", allowed=frozenset({"risk", "orders"}))
 
 
 @router.post("/lifecycle/query")
