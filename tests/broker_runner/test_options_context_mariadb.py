@@ -489,6 +489,6 @@ def test_account_projection_through_runner_http_persists_exact_reconciliation_an
                         assert adapter.option_account_permissions.await_count == 1
                 finally:
                     async with sessions() as session:
-                        for table in ("option_account_outbox", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):
+                        for table in ("option_account_outbox", "option_account_fee", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):
                             await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": account_key(target)})
     asyncio.run(scenario())

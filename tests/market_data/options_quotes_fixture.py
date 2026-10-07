@@ -113,7 +113,7 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
             path, params = request.url.path, request.url.params
             if path == "/v2/account/activities":
                 assert params["direction"] == "desc"
-                rows = [row for row in native.lifecycle_records if row["activity_type"] in params["activity_types"].split(",")]
+                rows = [row for row in native.lifecycle_records + native.fee_records if row["activity_type"] in params["activity_types"].split(",")]
                 if "page_token" in params:
                     rows = rows[next(index for index, row in enumerate(rows) if row["id"] == params["page_token"]) + 1:]
                 return httpx.Response(200, json=rows[:int(params["page_size"])])
@@ -191,6 +191,7 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
             self.raw_events = []
             self.order_records = {}
             self.lifecycle_records = []
+            self.fee_records = []
             self.actual = {leg.leg_id: 0 for leg in spec.legs}
         async def retain(self, event):
             self.raw_events.append(event)
