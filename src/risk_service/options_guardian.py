@@ -85,6 +85,12 @@ class OptionGuardian:
         return await self.repository.evaluate(state.protection_session_id, state.execution_target,
             owner=self.instance_id, epoch=state.guardian_epoch, market=market)
 
+    async def close(self, details):
+        state = details.session
+        authority = await self.repository.authorize_close(state.protection_session_id, state.execution_target,
+            owner=self.instance_id, epoch=state.guardian_epoch)
+        return await self._orders().submit_group(authority.command)
+
     async def observe_once(self):
         after = ""
         while True:
@@ -95,7 +101,10 @@ class OptionGuardian:
                     continue
                 try:
                     current = await self.observe(details)
-                    await self.evaluate(current)
+                    current = await self.evaluate(current)
+                    if current.active_close_intent_id and current.session.active_close_group_id is None and any(
+                            leg.signed_contracts for leg in current.session.actual_legs):
+                        await self.close(current)
                 except OptionDomainError as exc:
                     LOGGER.warning("Guardian inputs for %s unavailable: %s", state.protection_session_id, exc.code)
                     try:

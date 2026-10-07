@@ -20,6 +20,7 @@ from ati_shared_sdk.common.options.orders_control import WriterLease
 from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionDetails, ProtectionTighten, ProtectionOrdersEvidence, ProtectionEvaluation, reconcile_protection, evaluate_protection
 from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
 from ati_shared_sdk.common.options.market import OptionMarketEvidence
+from ati_shared_sdk.common.options.close_authorization import build_close_authorization
 
 from .exposure_repository import ExposureRequest
 
@@ -278,3 +279,35 @@ class OptionProtectionRepository:
                 requested_groups=payload["requested_groups"], trailing_active=decision.state.trailing_active,
                 market_evidence=market.model_dump(mode="json") if market else None, last_evaluation=evaluation.model_dump(mode="json"))
             return await self._save(session, result, "PROTECTION_EVALUATED")
+
+    async def authorize_close(self, identity, target, *, owner, epoch):
+        async with self.sessions() as session:
+            await self.exposure._lock(session, account_key(target))
+            details = await self._read(session, identity, target)
+            await self._writer(session, details, owner, epoch)
+            # Retain the exact command across retries/restarts. An expired or
+            # unknown command requires Orders reconciliation, never a new ID.
+            if details.close_authorization is not None:
+                return details.close_authorization
+            authorization = build_close_authorization(details, now=await self._now(session),
+                group_id="group-" + str(uuid4()), command_id="command-" + str(uuid4()), permit_id="permit-" + str(uuid4()))
+            await self._save(session, self._change(details, close_authorization=authorization.model_dump(mode="json")), "CLOSE_PERMIT_ISSUED")
+            return authorization
+
+    async def close_permit(self, intent_id, permit_id, target):
+        async with self.sessions() as session:
+            await self.exposure._lock(session, account_key(target))
+            selected = await self.exposure._row(session, """SELECT session_id FROM option_protection_session
+                WHERE account_key=:key AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.active_close_intent_id'))=:intent""",
+                {"key": account_key(target), "intent": intent_id})
+            require(selected is not None, "CLOSE_PERMIT_NOT_FOUND", "No active close intent exists in this account.")
+            details = await self._read(session, selected["session_id"], target)
+            authorization = details.close_authorization
+            require(authorization is not None and authorization.permit.permit_id == permit_id,
+                    "CLOSE_PERMIT_NOT_FOUND", "This intent does not have that close permit.")
+            await self._writer(session, details, authorization.guardian_instance_id, authorization.permit.guardian_epoch)
+            now = await self._now(session)
+            require(now < utc_datetime(authorization.permit.expires_at), "CLOSE_PERMIT_EXPIRED", "The close permit expired.")
+            require(details.session.active_close_group_id in {None, authorization.command.order_group.order_group_id},
+                    "ACTIVE_CLOSE_EXISTS", "Another closing group holds this session.")
+            return authorization.permit

@@ -16,6 +16,8 @@ if TYPE_CHECKING:  # pragma: no cover - for typing only
     from .options_lease_service import OptionContextGuard
     from .options_collector import OptionJournalCollector
     from .options_ownership_evidence import OptionOwnershipRepository
+    from .options_groups import OptionOrderGroupRepository
+    from ati_shared_sdk.common.options.protection import OptionProtectionClient
     from .exposure_dispatch import LegacyExposureAdmission
 
 __all__ = ["OrdersServiceResources"]
@@ -38,4 +40,6 @@ class OrdersServiceResources:
     option_context_guard: "OptionContextGuard | None" = None
     option_journal_collector: "OptionJournalCollector | None" = None
     option_ownership_repository: "OptionOwnershipRepository | None" = None
+    option_group_repository: "OptionOrderGroupRepository | None" = None
+    option_protection_client: "OptionProtectionClient | None" = None
     exposure_admission: "LegacyExposureAdmission | None" = None

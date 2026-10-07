@@ -78,12 +78,36 @@ The independent lease loop also checks the deadline and global halt without
 waiting for Market or Account I/O. Triggers preserve a single close intent and
 the existing reason priority. Missing or stale prices record `EXIT_BLOCKED_PRICE`;
 they do not convert a limit exit into a market order. Residual quantities are
-not evaluated as a complete spread. This stage records the intent and does not
-dispatch it.
+not evaluated as a complete spread. Evaluation records the intent; the input
+loop then attempts the normal close admission described below.
+
+## Normal close authorization
+
+For reconciled matched groups, Guardian constructs the actual opposite closing
+legs and allocates only unreserved Orders-owned lots. Native shape/tick evidence
+comes from Local Market's current Runner capability response. The signed close
+limit is `-liquidation_value + max_exit_slippage`, conservatively rounded using
+the existing C04 tick rule. An active prior close, unresolved original order,
+residual quantity, missing permission or unavailable quote blocks this normal
+path and retains the intent.
+
+Risk atomically retains the exact command and `ClosePermit` in the protection
+session/outbox. Validity is bounded by ten seconds, the quote, writer lease and
+Orders observation. Retries/restarts retain the same command; expiry or unknown
+admission does not create a replacement automatically. Orders independently
+reads `GET /internal/options/v1/close-intents/{id}/permit` with full context and
+`close_permit_id`; only its credential is allowed. Risk rechecks current writer,
+expiry and active group. A receipt is not dispatch authority.
+
+The Guardian submits through the real Orders HTTP admission path. Owned-lot
+allocation, epoch and close-slot checks remain in the existing Orders transaction.
+This completes normal matched-group permit/admission. Native dispatch, residual
+liquidation, cancel/replacement and terminal reconciliation remain subsequent
+parts of the original R02/O01 work.
 
 Initial preparation records `PROTECTION_INPUTS_REQUIRED`; actual inputs and
 evaluation clear their respective required markers. `EXIT_EXECUTION_REQUIRED`
-remains until permit/dispatch and terminal reconciliation complete R02/O01.
+remains until dispatch and terminal reconciliation complete R02/O01.
 This foundation alone is not an entry readiness proof. No production reservation
 endpoint or broker writer is enabled by this stage. The MariaDB/HTTP flows use
 explicit synthetic broker/context/estimate inputs, not Paper/Live certification.

@@ -10,6 +10,7 @@ from .options_leases import router as options_leases_router
 from .options_events import router as options_events_router
 from .options_ownership import router as options_ownership_router
 from .options_protection import router as options_protection_router
+from .options_groups import router as options_groups_router
 from .exposure_dispatch import router as exposure_dispatch_router
 
 __all__ = ["include_routes"]
@@ -23,6 +24,7 @@ def include_routes(app: FastAPI) -> None:
     app.include_router(options_events_router)
     app.include_router(options_ownership_router)
     app.include_router(options_protection_router)
+    app.include_router(options_groups_router)
     app.include_router(exposure_dispatch_router)
     app.include_router(orders_router)
     app.include_router(system_router)

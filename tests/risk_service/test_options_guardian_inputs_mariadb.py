@@ -20,22 +20,27 @@ from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.http_errors import option_error_response
 from ati_shared_sdk.common.options.models import ExecutionTarget
 from ati_shared_sdk.common.options.orders_client import OptionOrdersClient
+from ati_shared_sdk.common.options.protection import OptionProtectionClient
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
 from src.account.options_repository import OptionAccountRepository
 from src.account.options_service import OptionAccountEvidenceService
 from src.orders.options_collector import OptionJournalCollector
 from src.orders.options_leases import OptionWriterLeaseRepository
+from src.orders.options_group_service import OptionGroupService
 from src.orders.options_lease_service import OptionWriterLeaseService
 from src.orders.options_ownership_evidence import OptionOwnershipRepository, OptionOwnershipService
 from src.orders.routes.options_leases import router as leases_router
 from src.orders.routes.options_protection import router as inputs_router
 from src.orders.routes.options_ownership import router as ownership_router
 from src.orders.routes.options_events import router as events_router
+from src.orders.routes.options_groups import router as groups_router
 from src.risk_service.options_guardian import OptionGuardian
 from src.risk_service.options_protection import OptionProtectionRepository
+from src.risk_service.routes.options_protection import router as risk_router
+from src.risk_service.routes.options_close_permits import router as permits_router
 from tests.account.test_options_api_security import app_for as account_app
 from tests.account.test_options_repository_mariadb import evidence, copy
-from tests.orders.test_options_groups_mariadb import database as orders_database, inputs, rehash, record, closing, close
+from tests.orders.test_options_groups_mariadb import database as orders_database, inputs, rehash, record
 from tests.risk_service.test_exposure_repository_mariadb import database, request
 from tests.market_data.options_quotes_fixture import market_environment
 
@@ -60,7 +65,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                 command_wire = command.model_dump(mode="json")
                 command_wire["order_group"]["plan_hash"] = content_hash("OptionExecutionSpec", spec.model_dump(mode="json"))
                 command = rehash(command_wire)
-                tokens = {"risk": "r" * 32, "account": "a" * 32, "options": "p" * 32}
+                tokens = {"risk": "r" * 32, "account": "a" * 32, "options": "p" * 32, "orders": "o" * 32}
                 guard = SimpleNamespace(guard=AsyncMock())
                 async def journal(query):
                     return JournalPage(context=query.context, after_sequence=query.after_sequence, head_sequence=query.after_sequence,
@@ -72,8 +77,15 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                 orders_app.state.option_writer_service = OptionWriterLeaseService(OptionWriterLeaseRepository(order_sessions), guard)
                 orders_app.state.option_ownership_service = OptionOwnershipService(OptionOwnershipRepository(order_sessions), guard, runner)
                 orders_app.state.option_journal_collector = OptionJournalCollector(order_sessions, runner, guard)
-                for router in (leases_router, inputs_router, ownership_router, events_router):
+                for router in (leases_router, inputs_router, ownership_router, events_router, groups_router):
                     orders_app.include_router(router)
+                repository = OptionProtectionRepository(exposure)
+                risk_app = FastAPI()
+                risk_app.state.options_service_auth = OptionServiceAuth(tokens)
+                risk_app.add_exception_handler(OptionDomainError, option_error_response)
+                risk_app.state.option_protection_repository = repository
+                risk_app.include_router(risk_router)
+                risk_app.include_router(permits_router)
                 actual = {leg.leg_id: 0 for leg in spec.legs}
                 class Broker:
                     async def guard_target(self, checked):
@@ -90,13 +102,14 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             for leg in spec.legs if actual[leg.leg_id]]
                         return copy(observation, positions=[item.model_dump(mode="json") for item in positions], snapshot_id=str(uuid4()))
                 try:
-                    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=orders_app), base_url="http://orders") as orders_http:
+                    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=orders_app), base_url="http://orders") as orders_http, httpx.AsyncClient(transport=httpx.ASGITransport(app=risk_app), base_url="http://risk") as risk_http:
                         orders = OptionOrdersClient("http://orders", service_token=tokens["risk"], client=orders_http)
+                        orders_app.state.option_group_service = OptionGroupService(groups, guard=guard,
+                            risk=OptionProtectionClient("http://risk", service_token=tokens["orders"], client=risk_http))
                         account_orders = OptionOrdersClient("http://orders", service_token=tokens["account"], client=orders_http)
                         account_source = OptionAccountEvidenceService(OptionAccountRepository(sessions), broker=Broker(), orders=account_orders)
                         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=account_app(account_source, tokens)), base_url="http://account") as account_http, market_environment(spec, tokens) as market:
                             account = OptionAccountClient("http://account", service_token=tokens["risk"], client=account_http)
-                            repository = OptionProtectionRepository(exposure)
                             guardian = OptionGuardian(repository, orders=orders, account=account, market=market.client, instance_id="guardian")
                             estimate = request(scope, owner_id=command.order_group.round_id)
                             receipt = await guardian.prepare(estimate, spec, orders_checkpoint="initial")
@@ -125,8 +138,12 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             triggered = await guardian.evaluate(held)
                             assert triggered.last_evaluation.reason == "STOP" and triggered.close_reason == "STOP"
                             assert triggered.session.status == "EXIT_REQUESTED" and triggered.active_close_intent_id
-                            close_command, permit = closing(command, target)
-                            await close(groups, spec, close_command, permit)
+                            accepted = await guardian.close(triggered)
+                            authorized = await repository.get(identity, target)
+                            close_command = authorized.close_authorization.command
+                            assert accepted.resource_id == close_command.order_group.order_group_id
+                            assert close_command.order_group.signed_limit == "-0.2"
+                            assert await guardian.close(authorized) == accepted
                             working = await observe()
                             assert working.session.status == "EXIT_WORKING"
                             assert working.session.active_close_group_id == close_command.order_group.order_group_id

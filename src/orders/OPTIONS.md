@@ -28,6 +28,15 @@ The full native ID is retained, including prefixes and revision suffixes. Accoun
 
 ## Group intake and owned closing quantities
 
+Normal matched-group closes now enter `POST /internal/options/v1/order-groups`
+with the Risk credential. `OptionGroupService` fetches the frozen plan and exact
+authorized command from Risk, then reads the live close permit before calling
+the existing repository. It checks Runner context on both sides. Previous
+accepted commands return their immutable receipt without treating that receipt
+as permission to send again. The Risk client uses service discovery (`risk` by
+default, `ORDERS_RISK_SERVICE_NAME` override) or explicit `ORDERS_RISK_URL` and
+the dedicated Orders credential. Native dispatch remains a separate step.
+
 Apply `ATI_OPTIONS_V9_ORDER_GROUPS` after the exact-fill and writer-lease blocks. `OptionOrderGroupRepository.accept` is an internal transaction boundary for an authenticated caller and server-fetched frozen `OptionExecutionSpec` / Risk `ClosePermit`; it is not a browser endpoint or a broker submission method.
 
 - Admission validates the full immutable command hash, plan hash, economic legs, exact frozen bindings, P0 structure, confirmed quantity/entry limit, action's service role, current Guardian owner/epoch and database-time expiry. A protection session becomes bound to its first basket/round/plan. A normal close permit must bind the exact command, allocations, session, round, target and epoch and have at most ten seconds left.
