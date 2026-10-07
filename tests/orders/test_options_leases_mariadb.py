@@ -350,18 +350,30 @@ def test_http_client_and_restarted_repository_share_the_same_writer_authority():
 
 
 def test_orders_application_lifecycle_uses_existing_database_and_closes_its_scoped_client(monkeypatch):
+    import json
     from src.orders import application
     from src.orders.config import OrdersServiceSettings
     from src.orders.resources import OrdersServiceResources
+    from src.orders.exposure_providers import ConfiguredCashPolicies, RunnerCashInstruments
     monkeypatch.setenv("ORDERS_AUTO_CONFIGURE_BROKER_RUNNER", "false")
     monkeypatch.setattr(application, "_auto_configure_redis_manager", lambda *args: None)
     monkeypatch.setattr(application, "build_audit_reporter_from_env", lambda *args, **kwargs: None)
     broker = SimpleNamespace(guard_option_context=AsyncMock(), close=AsyncMock())
     monkeypatch.setattr(application, "_build_broker_runner_client_factory", lambda *args, **kwargs: lambda: broker)
     old_service = SimpleNamespace(startup=AsyncMock(), shutdown=AsyncMock(), backfill_missing_trade_attributions=AsyncMock(return_value=0))
-    monkeypatch.setattr(application, "OrderExecutionService", lambda *args, **kwargs: old_service)
+    assembled = {}
+    def execution_service(*args, **kwargs):
+        assembled.update(kwargs)
+        return old_service
+    monkeypatch.setattr(application, "OrderExecutionService", execution_service)
     async def scenario():
         async with database() as (repo, sessions, targets, identity):
+            target = targets[0]
+            monkeypatch.setenv("ORDERS_CASH_ADMISSION_POLICIES", json.dumps([dict(broker=target.broker,
+                environment=target.environment, account_id=target.account_id, symbol="SPY", policy_id="cash-policy", revision=1,
+                fees=dict(policy_id="fee-v1", source_ref="configured-test-bound", instrument_id="ALPACA:synthetic-SPY-asset",
+                    currency="USD", max_quantity="100", max_notional_cash="10000", opening_fee_cash="1", closing_fee_cash="1",
+                    as_of="2026-10-01T00:00:00Z", expires_at="2026-10-09T00:00:00Z"))]))
             legacy = SimpleNamespace(session_factory=sessions, **{name: AsyncMock() for name in (
                 "ensure_sim_persistence_columns", "ensure_broker_neutral_columns", "ensure_trade_attribution_columns",
                 "ensure_option_contract_columns", "validate_adapter_schema")})
@@ -370,6 +382,12 @@ def test_orders_application_lifecycle_uses_existing_database_and_closes_its_scop
             app = application.create_app(OrdersServiceSettings(service_registry_enabled=False), resources)
             assert app.state.option_writer_service is None
             async with app.router.lifespan_context(app):
+                admission = assembled["exposure_admission"]
+                assert admission.repository is app.state.exposure_dispatch_repository
+                assert isinstance(admission.planner.policies, ConfiguredCashPolicies)
+                assert isinstance(admission.planner.instruments, RunnerCashInstruments)
+                assert admission.planner.instruments.runner is broker
+                assert admission.risk._token == "o" * 32
                 assert app.state.option_writer_service.repository.sessions is sessions
                 assert app.state.option_journal_collector.sessions is sessions
                 assert app.state.option_journal_collector.client is broker

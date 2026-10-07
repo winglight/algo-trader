@@ -1,0 +1,72 @@
+"""Configured cash fee policies and authenticated Runner qualification."""
+
+from datetime import datetime, timezone
+from typing import Literal
+
+from pydantic import Field
+
+from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Identifier
+from ati_shared_sdk.common.options.canonical import strict_json_loads, utc_datetime
+from ati_shared_sdk.common.options.cash_exposure import CashAdmissionPolicy, CashFeeBound, CashQualificationRequest
+from ati_shared_sdk.common.options.errors import require
+
+from .exposure_dispatch import LegacyExposureAdmission, _wire
+from .exposure_planner import CashExposurePlanner
+
+
+class CashPolicyRule(EvidenceModel):
+    """Operator-owned coverage, bound to stable account and native instrument."""
+    broker: Literal["ALPACA", "IBKR"]
+    environment: Literal["PAPER", "LIVE"]
+    account_id: Identifier
+    symbol: Identifier
+    policy_id: Identifier
+    revision: int = Field(ge=1, le=2**53 - 1)
+    fees: CashFeeBound
+
+
+class ConfiguredCashPolicies:
+    def __init__(self, raw, runner):
+        values = strict_json_loads(raw)
+        require(isinstance(values, list) and 0 < len(values) <= 1000,
+                "EXPOSURE_POLICY_UNAVAILABLE", "Configured cash admission requires explicit bounded policies.")
+        self.rules = tuple(CashPolicyRule.model_validate(value) for value in values)
+        keys = [(rule.broker, rule.environment, rule.account_id, rule.symbol) for rule in self.rules]
+        require(len(set(keys)) == len(keys), "EXPOSURE_POLICY_UNAVAILABLE", "Configure one current cash policy per account and symbol.")
+        self.runner = runner
+
+    async def resolve(self, order, submission):
+        target = await self.runner.current_option_context()
+        require(submission.account in {None, "", target.account_id}, "EXECUTION_TARGET_CHANGED", "Order account differs from the established context.")
+        expected_adapter = {"ALPACA": "alpaca_paper", "IBKR": "ibkr_paper"}[target.broker]
+        require(order.adapter_id == expected_adapter, "EXECUTION_TARGET_CHANGED", "Order adapter differs from the established context.")
+        require(submission.sec_type == "STK", "EXPOSURE_ESTIMATE_UNAVAILABLE", "Configured cash policies cover stocks only.")
+        matches = [rule for rule in self.rules if (rule.broker, rule.environment, rule.account_id, rule.symbol) ==
+                   (target.broker, target.environment, target.account_id, submission.symbol)]
+        require(len(matches) == 1, "EXPOSURE_POLICY_UNAVAILABLE", "No cash policy covers this account and instrument.")
+        rule = matches[0]
+        now = datetime.now(timezone.utc)
+        require(utc_datetime(rule.fees.as_of) <= now < utc_datetime(rule.fees.expires_at),
+                "EXPOSURE_POLICY_UNAVAILABLE", "Configured cash fee policy is not current.")
+        return CashAdmissionPolicy(context=target, policy_id=rule.policy_id, revision=rule.revision, enabled=True,
+            as_of=rule.fees.as_of, expires_at=rule.fees.expires_at, fees=rule.fees)
+
+
+class RunnerCashInstruments:
+    def __init__(self, runner):
+        self.runner = runner
+
+    async def qualify(self, target, submission):
+        require(submission.sec_type == "STK" and submission.limit_price is not None,
+                "EXPOSURE_ESTIMATE_UNAVAILABLE", "A stock limit order is required for cash qualification.")
+        return await self.runner.qualify_cash_stock(CashQualificationRequest(context=target,
+            symbol=submission.symbol, exchange=submission.exchange or "SMART", currency=submission.currency,
+            limit_price=str(_wire(submission.limit_price))))
+
+
+def build_cash_admission(repository, *, policies_json, runner, guard, account, risk):
+    require(all(value is not None for value in (runner, guard, account, risk)),
+            "EXPOSURE_POLICY_UNAVAILABLE", "Configured admission requires Runner, Account and Risk service clients.")
+    planner = CashExposurePlanner(repository, policies=ConfiguredCashPolicies(policies_json, runner),
+        instruments=RunnerCashInstruments(runner), account=account)
+    return LegacyExposureAdmission(repository, planner=planner, risk=risk, guard=guard)

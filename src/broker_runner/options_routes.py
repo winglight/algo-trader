@@ -122,6 +122,33 @@ async def guard(request: Request):
     return {"scope": dataclass_to_payload(scope), "verified": True}
 
 
+@router.post("/context/current")
+async def current_context(request: Request):
+    runtime = _authorize(request, frozenset({"orders"}))
+    require(not request.query_params and strict_json_loads(await request.body()) == {},
+            "OPTIONS_CONTRACT_INVALID", "Current context does not accept selection overrides.")
+    target = await runtime.current_target()
+    require(target is not None, "OPTION_CONTEXT_REQUIRED", "Establish an explicit verified connection first.")
+    return target.model_dump(mode="json")
+
+
+@router.post("/cash/qualify")
+async def cash_qualification(request: Request):
+    from ati_shared_sdk.common.options.cash_exposure import CashQualificationRequest
+    from .cash_qualification import qualify_cash_stock
+    runtime = _authorize(request, frozenset({"orders"}))
+    require(not request.query_params, "OPTIONS_CONTRACT_INVALID", "Qualification does not accept query overrides.")
+    try:
+        parsed = CashQualificationRequest.model_validate(strict_json_loads(await request.body()))
+        return (await qualify_cash_stock(runtime, parsed)).model_dump(mode="json")
+    except ValidationError as exc:
+        raise OptionDomainError("OPTIONS_CONTRACT_INVALID", "A scoped stock qualification is required.") from exc
+    except BrokerConnectionError as exc:
+        raise OptionDomainError("BROKER_CONNECTION_UNAVAILABLE", "Broker connection is unavailable.", status=503) from exc
+    except (BrokerContractError, KeyError, TypeError, ValueError) as exc:
+        raise OptionDomainError("BROKER_OPTIONS_RESPONSE_INVALID", "Native stock qualification is invalid.", status=502) from exc
+
+
 @router.post("/capabilities")
 async def capabilities(request: Request):
     return await _invoke(request, OptionScope, OptionCapabilities, "option_capabilities")
