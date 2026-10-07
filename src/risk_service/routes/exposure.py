@@ -1,0 +1,76 @@
+"""Orders-only shared account admission; no public budget or proof overrides."""
+
+from typing import Literal
+
+from fastapi import APIRouter, Depends, Path, Query, Request
+from pydantic import ValidationError
+
+from ati_shared_sdk.common.options.account_evidence import account_key
+from ati_shared_sdk.common.options.canonical import strict_json_loads
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
+from ati_shared_sdk.common.options.exposure import ExposureCommit, ExposureRelease, ExposureReserve
+from ati_shared_sdk.common.options.models import ExecutionTarget
+
+
+async def authenticate(request: Request):
+    auth = getattr(request.app.state, "options_service_auth", None)
+    if auth is None:
+        raise OptionDomainError("SERVICE_AUTH_UNCONFIGURED", "Explicit service authentication is required.", status=503)
+    return auth.authenticate(request.headers.get("authorization"), allowed=frozenset({"orders"}))
+
+
+router = APIRouter(prefix="/internal/exposure/v1/reservations", tags=["account-exposure"], dependencies=[Depends(authenticate)])
+
+
+def service(request):
+    result = getattr(request.app.state, "exposure_service", None)
+    if result is None:
+        raise OptionDomainError("EXPOSURE_STORAGE_UNAVAILABLE", "Shared admission storage is unavailable.", status=503)
+    return result
+
+
+async def body(request, model):
+    require(not request.query_params, "EXPOSURE_REQUEST_INVALID", "Admission commands do not accept query overrides.")
+    try:
+        return model.model_validate(strict_json_loads(await request.body()))
+    except ValidationError as exc:
+        raise OptionDomainError("EXPOSURE_REQUEST_INVALID", "Command does not match the strict admission contract.") from exc
+
+
+def identity(reservation_id: str = Path(min_length=1, max_length=128)):
+    require(reservation_id == reservation_id.strip(), "EXPOSURE_REQUEST_INVALID", "Reservation identity must be canonical.")
+    return reservation_id
+
+
+@router.post("")
+async def reserve(request: Request):
+    return await service(request).reserve(await body(request, ExposureReserve))
+
+
+@router.post("/{reservation_id}/claim")
+async def claim(request: Request, reservation_id: str = Depends(identity)):
+    return await service(request).claim(reservation_id, await body(request, ExposureCommit))
+
+
+@router.post("/{reservation_id}/release")
+async def release(request: Request, reservation_id: str = Depends(identity)):
+    return await service(request).release(reservation_id, await body(request, ExposureRelease))
+
+
+@router.get("/{reservation_id}")
+async def reservation(request: Request, reservation_id: str = Depends(identity),
+                      execution_target: str = Query(pattern=r"^[0-9a-f]{64}$"),
+                      account_id: str = Query(min_length=1, max_length=128),
+                      profile_id: str = Query(min_length=1, max_length=128),
+                      expected_generation: str = Query(pattern=r"^[1-9][0-9]*$", max_length=16),
+                      broker: Literal["ALPACA", "IBKR"] = Query(), environment: Literal["PAPER", "LIVE"] = Query()):
+    fields = {"execution_target", "account_id", "profile_id", "expected_generation", "broker", "environment"}
+    require(set(request.query_params) == fields and all(len(request.query_params.getlist(key)) == 1 for key in fields)
+            and not await request.body(), "EXPOSURE_REQUEST_INVALID", "Exactly one complete execution context is required.")
+    try:
+        target = ExecutionTarget(account_id=account_id, broker=broker, environment=environment,
+            profile_id=profile_id, expected_generation=int(expected_generation))
+    except (ValidationError, ValueError) as exc:
+        raise OptionDomainError("EXPOSURE_REQUEST_INVALID", "A complete execution target is required.") from exc
+    require(account_key(target) == execution_target, "EXECUTION_TARGET_CHANGED", "Account and execution target hash differ.")
+    return await service(request).get(reservation_id, target)
