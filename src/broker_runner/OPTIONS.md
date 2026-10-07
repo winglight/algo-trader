@@ -320,3 +320,29 @@ actual Runner journal/normalizer/Orders collector. Its accepted single-leg order
 reaches FILLED with 2 contracts at 1.25 and 0.65 commission; the BAG callbacks
 normalize their actual leg fills separately from their parent net summary.
 Synthetic transport and policy fixtures remain explicit; no Gateway is used.
+
+### IB guarded cancellation and finite recovery
+
+Runner's existing `broker_option_cancel` record now optionally retains native
+preparation and its hash. IB checks a freshly downloaded open parent's account,
+permId, original orderRef/economics and API client ownership before preparing the
+cancel. The exact client/order ID and observed parent commit while SENDING,
+then the one-use gate permits a direct synchronous native cancelOrder. A request
+receipt remains REQUESTED; native callbacks establish terminal state. Stored
+receipts are read idempotently and unknown requests are not automatically resent.
+
+The adapter's existing option read ports now download open/completed API orders
+and account-filtered executions using native end markers. Completed callbacks
+retain absent API order/client IDs as native zeros. Reconciliation maps original
+retained commands and actual unique OPT executions; BAG summaries do not create
+leg fills. All native execution/commission callbacks flow through the same raw
+journal and financial deduplication, even during overlap recovery downloads.
+A current parent lookup also uses these downloads rather than cached trades.
+
+IB Gateway history windows and manual-order visibility remain explicit gaps;
+orders/executions/lifecycle completeness stays false until its original source
+coverage work is implemented. Position completeness uses the existing exact
+Account read. Missing matches never authorize another submission. The existing
+IB main-flow check now includes partial BAG fills, one cancel, cleared client
+caches, repeated native reads and unchanged unique financial effects in MariaDB.
+Local/public option dispatch SQL blocks remain identical.

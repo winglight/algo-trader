@@ -6,18 +6,22 @@ from copy import deepcopy
 from dataclasses import replace
 import importlib.util
 from pathlib import Path
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
 from ati_shared_sdk.common.options.account_evidence import account_key
-from ati_shared_sdk.common.options.canonical import digest, strict_json_loads, utc_datetime
+from ati_shared_sdk.common.options.canonical import digest, strict_json_loads, utc_datetime, utc_string
+from ati_shared_sdk.common.options.cancel import OptionCancelCommand, OptionCancelRequest, OptionCancelApproval
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.models import OptionExecutionSpec
 from ati_shared_sdk.common.options.contract import content_hash
 from algo_trader_broker_sdk import dataclass_to_payload
-from algo_trader_broker_sdk.options import QualificationBatch, QualificationRequest, QualificationResult
+from algo_trader_broker_sdk.options import QualificationBatch, QualificationRequest, QualificationResult, OptionCancelAcknowledgement, option_from_payload
 from ati_shared_sdk.common.options.order_events import client_order_reference
-from src.broker_runner.option_dispatch import OptionDispatchRepository
+from src.broker_runner.option_dispatch import OptionDispatchRepository, GuardedOptionDispatch
+from src.broker_runner.option_cancel import GuardedOptionCancel
 from src.broker_runner.options_context import RunnerOptionContext
 from src.broker_runner.options_journal import RunnerOptionJournal
 from src.broker_runner.options_normalization import RunnerOptionNormalizer
@@ -47,7 +51,7 @@ async def ib_database():
             finally:
                 async with sessions() as session:
                     for table in ("broker_option_normalization_attempt", "broker_option_normalization_cursor", "broker_option_qualification",
-                                  "broker_option_event_outbox", "broker_option_watermark", "broker_option_raw_event", "broker_option_journal_account", "broker_option_dispatch"):
+                                  "broker_option_event_outbox", "broker_option_watermark", "broker_option_raw_event", "broker_option_journal_account", "broker_option_cancel", "broker_option_dispatch"):
                         await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": account_key(target)})
 
 
@@ -58,6 +62,44 @@ def test_ib_opt_and_bag_retain_native_identity_before_socket_send(monkeypatch):
             journal = RunnerOptionJournal(sessions)
             normalizer = RunnerOptionNormalizer(journal)
             retained, opening_groups = [], []
+            commands = {}
+
+            async def cancel_sender(adapter, original, request, retain):
+                command = OptionCancelCommand(request=OptionCancelRequest(context=target,
+                    command_id=request.command_id, expected_version=1, reason="fixture-native-cancel"),
+                    original=commands[original.command_id], parent_order_ref=request.parent_order_ref,
+                    guardian_instance_id="fixture-guardian", guardian_epoch=1)
+                # Current verified identity and Orders policy are explicit
+                # fixtures; actual Runner cancellation/gate/storage is exercised.
+                context = RunnerOptionContext(object(), profile_service=None, active_adapter=lambda: adapter,
+                    active_profile=lambda: target.profile_id, selected_profile=lambda: target.profile_id,
+                    switch_guard=lambda: False, stable_identity_key_configured=True)
+                async def verified(scope):
+                    assert scope == RunnerOptionContext.scope(target)
+                    return adapter, adapter._option_account_binding
+                context.verified_account = verified
+                async def authorize(checked):
+                    assert checked == command
+                    now = datetime.now(timezone.utc)
+                    return OptionCancelApproval(command_hash=command.command_hash, checked_at=utc_string(now),
+                                                valid_until=utc_string(now + timedelta(seconds=2)))
+                service = GuardedOptionCancel(GuardedOptionDispatch(repository, context,
+                    orders=SimpleNamespace(authorize_cancel=authorize)))
+                native_retain = service.retain_native
+                async def persisted(checked, native, retained_original, raw):
+                    await native_retain(checked, native, retained_original, raw)
+                    async with sessions() as session:
+                        row = (await session.execute("""SELECT * FROM broker_option_cancel
+                            WHERE account_key=:key AND command_id=:id""",
+                            dict(key=account_key(target), id=request.command_id))).mappings().first()
+                    assert row["phase"] == "SENDING" and row["prepared_native_hash"] == digest(strict_json_loads(raw))
+                    assert strict_json_loads(row["prepared_native_payload"]) == strict_json_loads(raw)
+                    await retain(raw)
+                service.retain_native = persisted
+                receipt = await service.submit(command)
+                assert await service.recover(command) == receipt
+                assert await service.submit(command) == receipt
+                return option_from_payload(OptionCancelAcknowledgement, receipt.native)
 
             async def consume_event(adapter, event):
                 values = tuple(QualificationResult(binding.canonical_id, "EXACT", binding, contract, ())
@@ -102,6 +144,7 @@ def test_ib_opt_and_bag_retain_native_identity_before_socket_send(monkeypatch):
                         round_id=target.account_id + "-round", protection_session_id=target.account_id + "-session", guardian_epoch=1)
                     request = replace(request, plan_hash=plan_hash)
                 command = rehash(wire)
+                commands[request.command_id] = command
                 if opening:
                     await prepare(groups, sessions, spec, command)
                     opening_groups.append(group["order_group_id"])
@@ -139,7 +182,7 @@ def test_ib_opt_and_bag_retain_native_identity_before_socket_send(monkeypatch):
                 module = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(module)
                 await module.read_flow(monkeypatch, scope=RunnerOptionContext.scope(target), exercise_orders=True,
-                                       gate_factory=factory, consume_event=consume_event)
+                                       gate_factory=factory, consume_event=consume_event, cancel_sender=cancel_sender)
                 assert len(retained) == 2 and len({(r["client_id"], r["order_id"]) for r in retained}) == 2
                 collector = OptionJournalCollector(sessions, None, None)
                 await collector.ingest(await journal.page(query(target)))

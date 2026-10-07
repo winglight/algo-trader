@@ -237,6 +237,9 @@ class RunnerOptionContext:
         if cancel_original is None and getattr(active, "option_native_preparation_version", None) == 1:
             require(retain_native is not None and option_shape is not None, "NATIVE_PREPARATION_UNAVAILABLE",
                     "Native option order IDs and payload must be durably retained before send.")
+        if cancel_original is not None and getattr(active, "option_native_cancel_preparation_version", None) == 1:
+            require(retain_native is not None, "NATIVE_PREPARATION_UNAVAILABLE",
+                    "Native cancellation identity must be durably retained before send.")
         original, nonce, fingerprint = self._bound, self._nonce, order_fingerprint(request)
         def current():
             require(self._bound == original and self._nonce == nonce and self.active_adapter() is active
