@@ -23,6 +23,7 @@ from src.orders.display_semantics import (
     resolve_exit_reason_semantic,
 )
 from ati_shared_sdk.common.strategy_performance import StrategyPerformanceQuery
+from ati_shared_sdk.common.performance_attribution import allocate_order, entry_links, load_entries
 from src.orders.strategy_performance import OrdersStrategyPerformanceRepository
 from src.orders.repository import OrderRepository
 from src.orders.service import (
@@ -673,6 +674,62 @@ def _build_pnl_calendar_trade(record: OrderRecord) -> dict[str, Any]:
     }
 
 
+def _build_pnl_calendar_trade_details(
+    record: OrderRecord, entries: Mapping[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Show each consumed entry lot, keeping the broker's reported total PnL."""
+    trade = _build_pnl_calendar_trade(record)
+    row = record.as_dict()
+    links = [link for link in entry_links(row) if (_coerce_float(link.get("quantity")) or 0) > 0]
+    if not links:
+        return [trade]
+    total_quantity = sum(float(link["quantity"]) for link in links)
+    gross_pnls: list[float] = []
+    for link in links:
+        # Scope the shared lot calculator to exactly one opening, even when the
+        # same strategy opened more than once before this close.
+        scoped_row = {**row, "entry_order_links": [{**link, "strategy_id": "calendar-lot"}]}
+        allocated = allocate_order(scoped_row, {"calendar-lot"}, entries)
+        if allocated is None:
+            break
+        gross_pnls.append(float(allocated["realized_pnl"]))
+    exact = len(gross_pnls) == len(links)
+    # Broker fees/rounding are distributed by quantity, while price gains and
+    # losses remain specific to each opening. Missing historical prices use an
+    # explicitly marked quantity allocation instead of inventing entry prices.
+    adjustment = trade["FifoPnlRealized"] - sum(gross_pnls) if exact else trade["FifoPnlRealized"]
+    details: list[dict[str, Any]] = []
+    for index, link in enumerate(links):
+        entry_id = str(link.get("order_id") or link.get("orderId") or "")
+        entry = entries.get(entry_id, {})
+        strategy = link.get("strategy_id") or link.get("strategyId") or entry.get("strategy")
+        strategy_name = link.get("strategy_name") or link.get("strategyName") or entry.get("strategy_name") or strategy
+        ratio = float(link["quantity"]) / total_quantity
+        pnl = (gross_pnls[index] if exact else 0) + adjustment * ratio
+        if index == len(links) - 1:
+            pnl = trade["FifoPnlRealized"] - sum(item["FifoPnlRealized"] for item in details)
+        amount = trade["TradeAmount"] * ratio if trade["TradeAmount"] is not None else None
+        side = str(entry.get("side") or link.get("side") or "").upper()
+        details.append({
+            **trade,
+            "EntryTransactionID": entry_id or str(index),
+            "Quantity": float(link["quantity"]),
+            "OpenDateTime": _to_iso_string(_normalize_utc_datetime(
+                link.get("opened_at") or link.get("openedAt") or entry.get("executed_at")
+            )) or trade["OpenDateTime"],
+            "Strategy": str(strategy) if strategy else None,
+            "StrategyName": str(strategy_name) if strategy_name else None,
+            "AttributedStrategyIds": [str(strategy)] if strategy else [],
+            "AttributedStrategyNames": [str(strategy_name)] if strategy_name else [],
+            "PositionSide": "Long" if side in {"BUY", "BOT"} else "Short" if side in {"SELL", "SLD"} else trade["PositionSide"],
+            "FifoPnlRealized": pnl,
+            "TradeAmount": amount,
+            "NetRoi": _resolve_net_roi(pnl, amount),
+            "PnlAllocation": "entry_price" if exact else "quantity",
+        })
+    return details
+
+
 def _infer_open_datetimes(trades: list[dict[str, Any]]) -> None:
     symbol_timeline: dict[str, list[dict[str, Any]]] = {}
     for trade in trades:
@@ -1005,7 +1062,7 @@ async def _fetch_pnl_calendar_trades(
         start=trade_date,
         end=trade_date,
         symbol_filter=None,
-        strategy_filter=strategy_filter,
+        strategy_filter=None,
     )
     rows = await repository.fetch_all(
         _pnl_base_cte()
@@ -1029,7 +1086,10 @@ async def _fetch_pnl_calendar_trades(
         if record is not None:
             records.append(record)
 
-    trades = [_build_pnl_calendar_trade(record) for record in records]
+    entries = await load_entries(repository.fetch_all, [record.as_dict() for record in records])
+    trades = [trade for record in records for trade in _build_pnl_calendar_trade_details(record, entries)]
+    if strategy_filter and strategy_filter != "all":
+        trades = [trade for trade in trades if strategy_filter in _resolve_trade_strategy_labels(trade)]
     return {
         "date": trade_date.isoformat(),
         "symbol": symbol,
