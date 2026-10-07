@@ -64,7 +64,7 @@ class OptionGroupDispatchRepository:
             if stored["status"] in {"SENDING", "SUBMISSION_UNKNOWN"}:
                 return False
             state, _ = await self._current(session, command, owner)
-            require(state["status"] == "PENDING", "DISPATCH_ALREADY_ATTEMPTED", "Only a pending group may begin a native attempt.")
+            require(state["status"] == "PENDING" and state["admission_phase"] == "PENDING", "DISPATCH_ALREADY_ATTEMPTED", "Only a pending group may begin a native attempt.")
             await session.execute("UPDATE option_order_group SET status='SENDING',admission_phase='AUTHORIZED',resource_version=resource_version+1,updated_at=UTC_TIMESTAMP(6) WHERE group_id=:id", {"id": state["group_id"]})
             state["resource_version"] += 1
             await group_event(session, state, "DISPATCH_STARTED", {"command_hash": command.payload_hash})

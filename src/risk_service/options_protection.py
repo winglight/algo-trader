@@ -296,7 +296,8 @@ class OptionProtectionRepository:
                 orders_checkpoint=orders.checkpoint, account_checkpoint=account.checkpoint), health_reasons=[],
                 active_close_intent_id=None, requested_groups=None, close_authorization=None,
                 orders_evidence=orders.model_dump(mode="json"), account_evidence=account.model_dump(mode="json"),
-                terminal_receipt=receipt.model_dump(mode="json"))
+                terminal_receipt=receipt.model_dump(mode="json"),
+                close_reason="CANCELED_BEFORE_OPEN" if not orders.lots and not orders.opening_fills else details.close_reason)
             return await self._save(session, result, "PROTECTION_CLOSED")
 
     async def evaluate(self, identity, target, *, owner, epoch, market=None, time_only=False):

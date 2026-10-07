@@ -249,6 +249,40 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert decision.allowed, decision.reasons
                             assert decision.evidence.metrics.max_loss_cash == "305.2" and decision.evidence.metrics.required_buying_power == "320"
                             assert await exposure.get(scope, option_reservation_id(target, entry_request.command_id)) is None
+                            # Cancel an accepted opening before its native send,
+                            # then start the ordinary trading round below.
+                            options = OptionOrdersClient("http://orders", service_token=tokens["options"], client=orders_http)
+                            canceled_entry = copy(entry_request, command_id="unsent-" + str(uuid4()),
+                                round_id=entry_request.round_id + "-unsent", order_group_id=entry_request.order_group_id + "-unsent",
+                                intent_id=entry_request.intent_id + "-unsent")
+                            canceled_preparation = await entry_client.prepare(canceled_entry)
+                            unsent = canceled_preparation.protection.entry_authorization.command
+                            await options.submit_group(unsent)
+                            before_cancel = await groups.details(target, unsent.order_group.order_group_id)
+                            unsent_request = OptionCancelRequest(context=target, command_id="cancel-unsent-" + str(uuid4()),
+                                expected_version=before_cancel["resource_version"], reason="USER")
+                            unsent_client = OptionCancelClient("http://orders", service_token=tokens["options"], client=orders_http)
+                            unsent_accepted = await unsent_client.request_cancel(unsent.order_group.order_group_id, unsent_request)
+                            assert await unsent_client.request_cancel(unsent.order_group.order_group_id, unsent_request) == unsent_accepted
+                            aborted = await groups.details(target, unsent.order_group.order_group_id)
+                            assert aborted["order_group"]["status"] == "CANCELED" and aborted["admission_phase"] == "ABORTED"
+                            with pytest.raises(OptionDomainError, match="DISPATCH_NOT_PENDING"):
+                                await orders_app.state.option_group_service.dispatch(unsent)
+                            await orders_app.state.option_group_service.run_once()
+                            assert not market.native.submitted and not market.native.cancellations
+                            assert (await exposure.get(scope, unsent.order_group.reservation_id))["status"] == "HELD"
+                            await guardian.observe_once()
+                            canceled_session = await repository.get(canceled_preparation.protection.session.protection_session_id, target)
+                            assert canceled_session.session.status == "CLOSED", canceled_session.health_reasons
+                            assert canceled_session.close_reason == "CANCELED_BEFORE_OPEN"
+                            no_send = canceled_session.terminal_receipt.terminal_groups[0]
+                            assert no_send.raw_receipt_id is None and no_send.unsent_cancellation.original == unsent
+                            assert (await exposure.get(scope, unsent.order_group.reservation_id))["status"] == "RELEASED"
+                            independent = await account.snapshot(target)
+                            await exposure.install_snapshot(snapshot(scope, datetime.now(timezone.utc),
+                                snapshot_id=independent.observation.snapshot_id, broker_snapshot_id=independent.observation.snapshot_id,
+                                checkpoint=independent.checkpoint, free_bp_cash=independent.observation.option_buying_power,
+                                cash_available=independent.observation.cash_available, bp_limit_cash="8000", max_open_risk_cash="8000"))
                             preparation = await entry_client.prepare(entry_request)
                             assert await entry_client.prepare(entry_request) == preparation
                             receipt = preparation.model_dump(mode="json")
@@ -256,7 +290,6 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             command = preparation.protection.entry_authorization.command
                             prepared = await repository.get(identity, target)
                             assert prepared.session.status == "PREPARED" and prepared.account_evidence.complete
-                            options = OptionOrdersClient("http://orders", service_token=tokens["options"], client=orders_http)
                             await options.submit_group(command)
                             opening = await orders_app.state.option_group_service.dispatch(command)
                             assert opening.native["status"] == "ACKNOWLEDGED" and len(market.native.submitted) == 1
