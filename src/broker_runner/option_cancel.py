@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 from algo_trader_broker_sdk import dataclass_to_payload
 from algo_trader_broker_sdk.options import OptionCancelRequest
+from algo_trader_broker_sdk.submission_gate import order_fingerprint
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.cancel import OptionCancelCommand, OptionCancelReceipt
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads, utc_datetime, utc_string
@@ -46,6 +47,25 @@ class GuardedOptionCancel:
                  "phase": "ACKNOWLEDGED" if wire else "UNKNOWN", "receipt": canonical_bytes(wire).decode() if wire else None,
                  "hash": digest(wire) if wire else None})
 
+    async def retain_native(self, command, request, original, payload):
+        require(type(payload) is bytes and 0 < len(payload) <= 1024 * 1024,
+                "NATIVE_CANCEL_INVALID", "Native cancellation evidence must be bounded bytes.")
+        wire = strict_json_loads(payload)
+        require(type(wire) is dict and wire.get("source") == "IB_OPTION_CANCEL_PREPARATION_V1"
+                and wire.get("command_id") == request.command_id and wire.get("parent_order_ref") == command.parent_order_ref
+                and wire.get("request_fingerprint") == order_fingerprint(request)
+                and wire.get("original_fingerprint") == order_fingerprint(original),
+                "NATIVE_CANCEL_INVALID", "Native cancellation differs from its original authorized order.")
+        async with self.dispatch.repository.sessions() as session:
+            params = dict(key=account_key(command.request.context), id=command.request.command_id)
+            stored = await _row(session, """SELECT * FROM broker_option_cancel
+                WHERE account_key=:key AND command_id=:id FOR UPDATE""", params)
+            require(stored is not None and stored["command_hash"] == command.command_hash and stored["phase"] == "SENDING"
+                    and stored["prepared_native_payload"] is None, "NATIVE_CANCEL_INVALID", "Cancellation has no unused durable send record.")
+            await session.execute("""UPDATE broker_option_cancel SET prepared_native_payload=:payload,prepared_native_hash=:hash,
+                updated_at=UTC_TIMESTAMP(6) WHERE account_key=:key AND command_id=:id""",
+                {**params, "payload": canonical_bytes(wire).decode(), "hash": digest(wire)})
+
     async def submit(self, command):
         command = OptionCancelCommand.model_validate(command.model_dump(mode="json"))
         previous = await self.receipt(command)
@@ -60,6 +80,12 @@ class GuardedOptionCancel:
         native = OptionCancelRequest(**dataclass_to_payload(scope), command_id=command.request.command_id,
             parent_order_ref=command.parent_order_ref, authorization_ref=command.command_hash,
             valid_until=utc_string(datetime.now(timezone.utc) + timedelta(seconds=30)))
+        active, _ = await dispatch.context.verified_account(scope)
+        native_options = {}
+        if getattr(active, "option_native_cancel_preparation_version", None) == 1:
+            async def retain_native(payload):
+                await self.retain_native(command, native, original, payload)
+            native_options["retain_native"] = retain_native
         approval, started = None, False
         def check():
             require(approval is not None and datetime.now(timezone.utc) < utc_datetime(native.valid_until),
@@ -78,7 +104,8 @@ class GuardedOptionCancel:
                 require(result.rowcount == 1, "OPTION_CANCEL_UNKNOWN", "A previous native cancellation already owns this command.")
             started = True
         try:
-            result = await dispatch.context.guarded_option_order(scope, native, authorize=authorize, check_authority=check, cancel_original=original)
+            result = await dispatch.context.guarded_option_order(scope, native, authorize=authorize, check_authority=check,
+                                                                 cancel_original=original, **native_options)
             receipt = OptionCancelReceipt(command_hash=command.command_hash, native=dataclass_to_payload(result))
             receipt.check(command)
             await self.finish(command, receipt)
