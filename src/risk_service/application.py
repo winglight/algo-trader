@@ -52,6 +52,7 @@ from ati_shared_sdk.common.account_api import (
     AccountServiceUnavailable,
 )
 from ati_shared_sdk.common.options.account_client import OptionAccountClient
+from ati_shared_sdk.common.options.orders_client import OptionOrdersClient
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.http_errors import option_error_response
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
@@ -68,6 +69,8 @@ from .config import (
 from .resources import RiskServiceResources
 from .exposure_repository import ExposureRepository
 from .exposure_service import ExposureService
+from .options_protection import OptionProtectionRepository
+from .options_guardian import OptionGuardian
 from .routes import include_routes
 from .service import RiskService
 from .spec_runtime import SpecEEStateStore, SpecRiskRuntimeRegistry, build_spec_runtime_record
@@ -514,6 +517,11 @@ def create_app(
         exposure_service = ExposureService(exposure_repository, account=exposure_account,
             certified_sources=resources.exposure_certified_sources)
         app.state.exposure_service = exposure_service
+        protection_repository = OptionProtectionRepository(exposure_repository)
+        guardian = OptionGuardian(protection_repository, orders=resources.option_guardian_orders)
+        guardian_enabled = resources.option_guardian_enabled or os.getenv("RISK_OPTIONS_GUARDIAN_ENABLED", "").lower() in _TRUTHY
+        app.state.option_protection_repository = protection_repository
+        app.state.option_guardian = guardian
 
         state_store = resources.state_store
         if state_store is None:
@@ -590,6 +598,8 @@ def create_app(
             nonlocal orders_client, market_data_helper, account_client
             if exposure_account is None:
                 exposure_service.account = clients.get("exposure_account_evidence")
+            if resources.option_guardian_orders is None:
+                guardian.orders = clients.get("option_guardian_orders")
             orders_candidate = clients.get("orders_client")
             if isinstance(orders_candidate, AsyncOrdersClient):
                 orders_client = orders_candidate
@@ -631,6 +641,13 @@ def create_app(
                 factory=lambda resolver: OptionAccountClient("", service_token=risk_token,
                     timeout=settings.account_rest_timeout, base_url_resolver=resolver.endpoint.resolve),
                 metadata_keys=("account_base_url", "rest_base_url", "api_url", "url"),
+            ),)
+        if guardian_enabled and risk_token and resources.option_guardian_orders is None:
+            exposure_specs += (DiscoveredServiceClientSpec(
+                service_name=settings.orders_service_name, state_attr="option_guardian_orders",
+                factory=lambda resolver: OptionOrdersClient("", service_token=risk_token,
+                    timeout=settings.orders_rest_timeout, base_url_resolver=resolver.endpoint.resolve),
+                metadata_keys=("orders_base_url", "rest_base_url", "api_url", "url"),
             ),)
         client_bootstrap = DiscoveredServiceClientBootstrap(
             redis_manager=resources.redis_manager,
@@ -1145,10 +1162,15 @@ def create_app(
             app.state.service_registrar = registrar
 
         try:
+            if guardian_enabled:
+                guardian.start()
             yield
         except asyncio.CancelledError:
             LOGGER.info("Risk service lifespan cancelled; shutting down")
         finally:
+            await guardian.stop()
+            app.state.option_guardian = None
+            app.state.option_protection_repository = None
             for task in background_tasks:
                 task.cancel()
             if background_tasks:
@@ -1222,6 +1244,8 @@ def create_app(
     app.state.resources = resources
     app.state.options_service_auth = exposure_auth
     app.state.exposure_service = None
+    app.state.option_protection_repository = None
+    app.state.option_guardian = None
     app.add_exception_handler(OptionDomainError, option_error_response)
 
     app.add_middleware(RequestIdMiddleware, header_name=settings.request_id_header)

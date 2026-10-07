@@ -13,6 +13,7 @@ from .exit_engine import router as exit_engine_router
 from .spec import router as spec_router
 from .perpetual import router as perpetual_router
 from .exposure import router as exposure_router, dispatch_router as exposure_dispatch_router
+from .options_protection import router as protection_router
 
 __all__ = ["include_routes"]
 
@@ -30,3 +31,4 @@ def include_routes(app: FastAPI) -> None:
     app.include_router(perpetual_router)
     app.include_router(exposure_router)
     app.include_router(exposure_dispatch_router)
+    app.include_router(protection_router)
