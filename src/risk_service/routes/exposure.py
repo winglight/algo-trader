@@ -10,6 +10,7 @@ from ati_shared_sdk.common.options.canonical import strict_json_loads
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.exposure import ExposureCommit, ExposureRelease, ExposureReserve
 from ati_shared_sdk.common.options.models import ExecutionTarget
+from ati_shared_sdk.common.options.guarded_dispatch import StockDispatchCommand
 
 
 async def authenticate(request: Request):
@@ -20,6 +21,16 @@ async def authenticate(request: Request):
 
 
 router = APIRouter(prefix="/internal/exposure/v1/reservations", tags=["account-exposure"], dependencies=[Depends(authenticate)])
+dispatch_router = APIRouter(prefix="/internal/exposure/v1/dispatch", tags=["account-exposure-dispatch"])
+
+
+@dispatch_router.post("/authorize")
+async def authorize_dispatch(request: Request):
+    auth = getattr(request.app.state, "options_service_auth", None)
+    if auth is None:
+        raise OptionDomainError("SERVICE_AUTH_UNCONFIGURED", "Explicit service authentication is required.", status=503)
+    auth.authenticate(request.headers.get("authorization"), allowed=frozenset({"broker-runner"}))
+    return await service(request).authorize_dispatch(await body(request, StockDispatchCommand))
 
 
 def service(request):

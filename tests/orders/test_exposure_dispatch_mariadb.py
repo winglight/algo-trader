@@ -57,7 +57,8 @@ async def setup():
 def test_concurrent_workers_cross_send_boundary_once_and_restart_never_resubmits():
     async def scenario():
         async with setup() as env:
-            async def broker():
+            async def broker(intent):
+                assert intent.order_id == env.order.id
                 row = await env.dispatch_repo.get(env.target, env.order.id)
                 assert row["phase"] == "SENDING"
                 receipt = await env.client.get(row["reservation_id"], env.target)

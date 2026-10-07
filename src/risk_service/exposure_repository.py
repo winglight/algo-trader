@@ -16,7 +16,8 @@ from copy import copy
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator, model_serializer
 
-from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_string, decimal_value, digest, strict_json_loads, utc_datetime
+from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_string, decimal_value, digest, strict_json_loads, utc_datetime, utc_string
+from ati_shared_sdk.common.options.guarded_dispatch import DispatchAuthorization
 from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.exposure import AccountExposureClaim
 from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
@@ -220,6 +221,41 @@ class ExposureRepository:
             VALUES (:id,:key,:aggregate,:kind,:hash,:payload,:now)""",
             {"id": str(uuid4()), "key": account_key, "aggregate": aggregate_id, "kind": event_type,
              "hash": digest(payload), "payload": canonical_bytes(payload).decode(), "now": self._now()})
+
+    async def authorize_dispatch(self, request, evidence):
+        """Fresh read under the budget lock; never replay a claim-command receipt."""
+        intent, target = request.intent, request.context
+        scope = AccountScope(broker=target.broker, environment=target.environment, account_id=target.account_id)
+        async with self.sessions() as session:
+            budget = await self._lock(session, scope.key)
+            @asynccontextmanager
+            async def same_session():
+                yield session
+            bound = copy(self)
+            bound.sessions = same_session
+            await bound.verify_account_evidence(evidence)
+            stored = await self._row(session, "SELECT * FROM account_exposure_claims WHERE account_key=:key AND reservation_id=:id",
+                                     {"key": scope.key, "id": intent.reservation_id})
+            require(stored is not None, "RESERVATION_NOT_FOUND", "Dispatch reservation is missing.")
+            stored = self._read(stored)
+            claim = AccountExposureClaim.model_validate(stored["source_claim"])
+            require(stored["status"] == "COMMITTED" and stored["owner_domain"] in {"LEGACY", "MANUAL"} and
+                    stored["bound_legacy_order_id"] == str(intent.order_id) and stored["bound_order_group_id"] is None and
+                    stored["resource_version"] == intent.reservation_version and
+                    (claim.execution_target, claim.command_id, stored["claim_hash"], stored["order_payload_hash"], stored["account_checkpoint"], claim.expires_at) ==
+                    (target, intent.command_id, intent.claim_hash, intent.order_payload_hash, intent.account_checkpoint, intent.expires_at),
+                    "DISPATCH_AUTHORIZATION_INVALID", "Risk has not committed this exact order and claim.")
+            require(evidence.checkpoint == intent.account_checkpoint, "ACCOUNT_CHECKPOINT_CHANGED", "Dispatch checkpoint is no longer current.")
+            now = self.clock()
+            valid_until = min(now + timedelta(seconds=2), utc_datetime(intent.expires_at),
+                budget["as_of"].replace(tzinfo=timezone.utc) + timedelta(seconds=5),
+                utc_datetime(evidence.capabilities.valid_until),
+                *(utc_datetime(value) + timedelta(seconds=5) for value in (
+                    evidence.observation.as_of, evidence.ownership.as_of,
+                    *(item.broker_as_of for item in evidence.observation.positions))))
+            require(now < valid_until, "DISPATCH_AUTHORIZATION_EXPIRED", "No current account/estimate validity remains.")
+            return DispatchAuthorization(authority="RISK", request_hash=request.request_hash,
+                checked_at=utc_string(now), valid_until=utc_string(valid_until))
 
     @staticmethod
     def _read(row):

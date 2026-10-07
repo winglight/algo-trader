@@ -41,7 +41,8 @@ from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 from ati_shared_sdk.common.market_data.pricing import PriceNormalizer
 from src.orders.execution_policy import prepare_strategy_execution
 from ati_shared_sdk.common.orders import OrderSide
-from ati_shared_sdk.common.options.errors import OptionDomainError
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
+from ati_shared_sdk.common.options.guarded_dispatch import StockDispatchCommand, StockDispatchPayload
 from ati_shared_sdk.common.order_submission_validation import normalize_order_submission_payload
 from ati_shared_sdk.common.schemas import (
     BrokerOrderUpdateV2,
@@ -379,9 +380,11 @@ class OrderExecutionService:
         broker_switch_gate_reader: BrokerSwitchGateReader | None = None,
         market_auto_cancel_delay: float = 1.0,
         exposure_admission=None,
+        guarded_runner_client=None,
     ) -> None:
         self._repository = repository
         self._exposure_admission = exposure_admission
+        self._guarded_runner_client = guarded_runner_client
         self._settings = settings
         self._ib_client_factory = ib_client_factory
         self._publisher = publisher
@@ -2368,9 +2371,13 @@ class OrderExecutionService:
             if prepared is not None:
                 pending_record = prepared
 
-        async def send_to_broker():
+        async def send_to_broker(intent=None):
             if pending_record.id is not None:
                 self._inflight_submission_ids.add(pending_record.id)
+            if intent is not None:
+                require(sec_type == "STK", "BROKER_GUARDED_ASSET_UNAVAILABLE", "This asset requires its own guarded native writer.")
+                return await self._submit_to_ib(submission=submission, sec_type=sec_type, exchange=exchange,
+                    currency=currency, tif=tif, admission_intent=intent)
             if is_crypto_spot:
                 return await self._submit_crypto_spot_order(
                     submission=submission,
@@ -2513,8 +2520,12 @@ class OrderExecutionService:
         currency: str,
         tif: str,
         adapter_order_id: str | None = None,
+        admission_intent=None,
     ) -> OrderResult:
-        client = await self._ensure_ib_client()
+        client = await self._ensure_ib_client() if admission_intent is None else None
+        if admission_intent is not None:
+            require(sec_type == "STK" and self._guarded_runner_client is not None and self._exposure_admission is not None,
+                    "DISPATCH_AUTHORITY_UNAVAILABLE", "Admitted stock orders require the authenticated guarded Runner client.")
         execution_context = self._execution_context(submission)
         adapter_parameters = {
             "executionContext": execution_context,
@@ -2588,6 +2599,10 @@ class OrderExecutionService:
             adapter_order_id=adapter_order_id,
             adapter_parameters=adapter_parameters,
         )
+        if admission_intent is not None:
+            command = StockDispatchCommand(intent=admission_intent, stock=StockDispatchPayload.from_broker(request, admission_intent.context))
+            await self._exposure_admission.repository.bind_native(command)
+            return await self._guarded_runner_client.place_guarded_stock_order(command)
         return await client.place_stock_order(request)
 
     @staticmethod
