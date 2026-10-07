@@ -16,6 +16,7 @@ if TYPE_CHECKING:  # pragma: no cover - for typing only
     from .options_lease_service import OptionContextGuard
     from .options_collector import OptionJournalCollector
     from .options_ownership_evidence import OptionOwnershipRepository
+    from .exposure_dispatch import LegacyExposureAdmission
 
 __all__ = ["OrdersServiceResources"]
 
@@ -37,3 +38,4 @@ class OrdersServiceResources:
     option_context_guard: "OptionContextGuard | None" = None
     option_journal_collector: "OptionJournalCollector | None" = None
     option_ownership_repository: "OptionOwnershipRepository | None" = None
+    exposure_admission: "LegacyExposureAdmission | None" = None

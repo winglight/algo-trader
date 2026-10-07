@@ -504,6 +504,7 @@ def create_app(
                 in {"1", "true", "yes", "on"},
             ),
             market_auto_cancel_delay=settings.market_auto_cancel_delay_seconds,
+            exposure_admission=resources.exposure_admission,
         )
 
         app.state.order_service = service

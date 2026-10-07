@@ -41,6 +41,7 @@ from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 from ati_shared_sdk.common.market_data.pricing import PriceNormalizer
 from src.orders.execution_policy import prepare_strategy_execution
 from ati_shared_sdk.common.orders import OrderSide
+from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.order_submission_validation import normalize_order_submission_payload
 from ati_shared_sdk.common.schemas import (
     BrokerOrderUpdateV2,
@@ -377,8 +378,10 @@ class OrderExecutionService:
         redis_manager: object | None = None,
         broker_switch_gate_reader: BrokerSwitchGateReader | None = None,
         market_auto_cancel_delay: float = 1.0,
+        exposure_admission=None,
     ) -> None:
         self._repository = repository
+        self._exposure_admission = exposure_admission
         self._settings = settings
         self._ib_client_factory = ib_client_factory
         self._publisher = publisher
@@ -2365,32 +2368,36 @@ class OrderExecutionService:
             if prepared is not None:
                 pending_record = prepared
 
-        if pending_record.id is not None:
-            self._inflight_submission_ids.add(pending_record.id)
-
-        try:
+        async def send_to_broker():
+            if pending_record.id is not None:
+                self._inflight_submission_ids.add(pending_record.id)
             if is_crypto_spot:
-                result = await self._submit_crypto_spot_order(
+                return await self._submit_crypto_spot_order(
                     submission=submission,
                     command_id=command_id,
                     exchange=exchange,
                     tif=tif,
                 )
             elif is_crypto_perpetual:
-                result = await self._submit_crypto_perpetual_order(
+                return await self._submit_crypto_perpetual_order(
                     submission=submission,
                     command_id=command_id,
                     exchange=exchange,
                     tif=tif,
                 )
             else:
-                result = await self._submit_to_ib(
+                return await self._submit_to_ib(
                     submission=submission,
                     sec_type=sec_type,
                     exchange=exchange,
                     currency=currency,
                     tif=tif,
                 )
+        try:
+            result = (await self._exposure_admission.dispatch(pending_record, submission, send_to_broker)
+                      if self._exposure_admission is not None else await send_to_broker())
+        except OptionDomainError as exc:
+            raise OrderExecutionError(str(exc)) from exc
         except IBOrderError as exc:
             if getattr(exc, "code", None) == "broker_order_outcome_unknown":
                 LOGGER.error(
@@ -3236,15 +3243,19 @@ class OrderExecutionService:
         side = self._normalise_side(order.side or order.action)
         sec_type = (order.sec_type or "STK").strip().upper() or "STK"
         exchange = self._normalise_exchange(order.symbol, sec_type, order.exchange)
+        # Orders retain incoming currency in their payload metadata, not a
+        # currency column. Older records without it use the asset default.
+        retained_currency = next((value for payload in self._iter_order_payload_mappings(order)
+                                  if (value := self._metadata_text(payload, "currency"))), None)
         if sec_type == "FUT":
             currency = (
-                (order.currency or self._settings.default_future_currency)
+                (retained_currency or self._settings.default_future_currency)
                 .strip()
                 .upper()
             )
         else:
             currency = (
-                (order.currency or self._settings.default_stock_currency)
+                (retained_currency or self._settings.default_stock_currency)
                 .strip()
                 .upper()
             )
@@ -3303,8 +3314,8 @@ class OrderExecutionService:
             invoker_price=order.invoker_price,
             metrics_owner_id=order.metrics_owner_id,
         )
-        try:
-            result = await self._submit_to_ib(
+        async def send_modification():
+            return await self._submit_to_ib(
                 submission=submission,
                 sec_type=sec_type,
                 exchange=exchange,
@@ -3312,6 +3323,11 @@ class OrderExecutionService:
                 tif=tif,
                 adapter_order_id=broker_order_id,
             )
+        try:
+            result = (await self._exposure_admission.dispatch(order, submission, send_modification, modification=True)
+                      if self._exposure_admission is not None else await send_modification())
+        except OptionDomainError as exc:
+            raise OrderExecutionError(str(exc)) from exc
         except IBOrderError as exc:
             await self._handle_ib_gateway_failure(exc, context="modify_stop_order")
             raise OrderExecutionError(str(exc)) from exc
