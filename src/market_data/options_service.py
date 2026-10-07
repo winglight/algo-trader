@@ -6,6 +6,7 @@ from algo_trader_broker_sdk.options import OptionContract, OptionContractKey, Op
 from algo_trader_broker_sdk import dataclass_to_payload
 from algo_trader_broker_sdk.options_calendar import OptionCalendarQuery
 from ati_shared_sdk.common.options.account_evidence import account_key
+from ati_shared_sdk.common.broker.options_validation import scope_of
 from ati_shared_sdk.common.options.canonical import digest, utc_datetime, utc_string
 from ati_shared_sdk.common.options.economics import quote_value
 from ati_shared_sdk.common.options.errors import require
@@ -18,6 +19,25 @@ from ati_shared_sdk.common.options.residual import execution_structure
 class OptionMarketService:
     def __init__(self, runner):
         self.runner = runner
+
+    async def native_read(self, request, method):
+        require(self.runner is not None, "OPTION_MARKET_UNAVAILABLE", "Market needs an authenticated Runner transport.")
+        scope = scope_of(request)
+        await self.runner.guard_option_context(scope)
+        result = await getattr(self.runner, method)(request)
+        await self.runner.guard_option_context(scope)
+        return result
+
+    async def quote_lease(self, request, *, operation=None):
+        require(self.runner is not None, "OPTION_MARKET_UNAVAILABLE", "Market needs an authenticated Runner transport.")
+        # Runner remains the sole lease owner. Market never renews a disconnected
+        # caller's lease and stopping a stale lease still permits cleanup.
+        path = "/quotes/subscriptions"
+        if operation is not None:
+            require(operation in {"heartbeat", "stop"}, "MARKET_REQUEST_INVALID", "Unknown lease operation.")
+            path += "/" + request.subscription_id + "/" + operation
+        return await self.runner._options_http(path, dataclass_to_payload(request),
+            expected_status=201 if operation is None else 200)
 
     async def calendar(self, query):
         query = OptionMarketCalendarQuery.model_validate(query.model_dump(mode="json"))
@@ -66,7 +86,7 @@ class OptionMarketService:
         scope, target = dataclass_to_payload(guard), query.context
         require(capabilities.quotes.status not in {"UNSUPPORTED", "UNKNOWN", "DENIED", "TEMPORARILY_UNAVAILABLE"},
                 "OPTIONS_QUOTES_UNAVAILABLE", "This connection does not currently supply option quotes.")
-        feeds = [feed for feed in capabilities.feeds if feed.upper() not in {"INDICATIVE", "DELAYED", "FROZEN"}]
+        feeds = [feed for feed in capabilities.feeds if feed.upper() not in {"INDICATIVE", "DELAYED", "FROZEN", "PROVIDER_NATIVE"}]
         feed = query.feed
         if feed is None:
             require(len(feeds) == 1, "OPTION_FEED_REQUIRED", "Choose one explicit available realtime feed.")

@@ -151,20 +151,22 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=account_app(account_source, tokens)), base_url="http://account") as account_http, market_environment(spec, tokens, dispatch_sessions=sessions, dispatch_authority=authority) as market:
                             market.native.actual = actual
                             native_scope = RunnerAccountEvidence.scope(target)
-                            catalog = await market.market_runner.list_option_contracts(OptionContractQuery(**dataclass_to_payload(native_scope),
+                            capabilities = await market.client.capabilities(target)
+                            assert capabilities.scope == native_scope and capabilities.quotes.status == "PAPER_CERTIFIED"
+                            catalog = await market.client.contracts(target, OptionContractQuery(**dataclass_to_payload(native_scope),
                                 underlying="SPY", expiry_from=spec.legs[0].contract.expiry, expiry_to=spec.legs[0].contract.expiry,
                                 right="C", strike_min=None, strike_max=None, cursor=None, limit=100))
                             assert catalog.complete and {item.canonical_id for item in catalog.contracts} == {leg.contract.contract_id for leg in spec.legs}
-                            qualified = await market.market_runner.qualify_option_contracts(QualificationRequest(**dataclass_to_payload(native_scope), contracts=catalog.contracts))
+                            qualified = await market.client.resolve(target, QualificationRequest(**dataclass_to_payload(native_scope), contracts=catalog.contracts))
                             calendar = await market.client.calendar(OptionMarketCalendarQuery(context=target, legs=list(spec.legs),
                                 bindings=list(spec.bindings), trade_date=spec.legs[0].contract.expiry))
                             assert not calendar.reason_codes
                             assert calendar.due_at == spec.legs[0].contract.expiry + "T19:15:00Z"
                             assert calendar.entry_deadline == spec.legs[0].contract.expiry + "T19:00:00Z"
                             assert all(row["broker_entry_cutoff_at"].endswith("T19:30:00Z") for row in calendar.calendar["sessions"])
-                            quotes = await market.market_runner.stream_option_quotes(QuoteSubscription(**dataclass_to_payload(native_scope),
+                            quotes = await market.client.stream_quotes(target, QuoteSubscription(**dataclass_to_payload(native_scope),
                                 bindings=tuple(item.binding for item in qualified.results), feed="OPRA", purpose="PROTECTION",
-                                max_age_ms=1000, max_leg_skew_ms=1000, owner_id="fixture-market", lease_seconds=15))
+                                max_age_ms=1000, max_leg_skew_ms=1000, owner_id="fixture-market", lease_seconds=15), pubsub=market.bus)
                             try:
                                 received = {}
                                 while len(received) < len(spec.legs):
@@ -179,12 +181,12 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             history_query = OptionHistoryRequest(**dataclass_to_payload(native_scope), bindings=tuple(item.binding for item in qualified.results),
                                 feed="provider_native", purpose="RESEARCH", max_age_ms=1000, max_leg_skew_ms=1000, data_kind="BAR",
                                 time_from="2026-10-06T14:00:00Z", time_to="2026-10-06T14:01:00Z", adjustment="raw", cursor=None, limit=1)
-                            first = await market.market_runner.option_history(history_query)
-                            second = await market.market_runner.option_history(replace(history_query, cursor=first.next_cursor))
+                            first = await market.client.history(target, history_query)
+                            second = await market.client.history(target, replace(history_query, cursor=first.next_cursor))
                             assert not first.complete and second.complete and first.coverage == second.coverage == "PARTIAL"
                             assert {first.bars[0].canonical_id, second.bars[0].canonical_id} == {leg.contract.contract_id for leg in spec.legs}
                             assert first.bars[0].open == "1.123456789012"
-                            trades = await market.market_runner.option_history(replace(history_query, data_kind="TRADE"))
+                            trades = await market.client.history(target, replace(history_query, data_kind="TRADE"))
                             assert trades.complete and not trades.bars and trades.trades[0].contracts == 2 and trades.trades[0].price == "1.15"
                             permissions = await market.account_runner.option_account_permissions(native_scope)
                             assert permissions.approval_level == "3" and permissions.approval_status == "ALLOWED" and permissions.trading_entitlement == "ALLOWED"

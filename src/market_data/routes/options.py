@@ -2,6 +2,12 @@
 
 from fastapi import APIRouter, Request
 from pydantic import ValidationError
+from algo_trader_broker_sdk import dataclass_to_payload
+from algo_trader_broker_sdk.options import (
+    OptionScope, OptionContractQuery, QualificationRequest, OptionHistoryRequest,
+    QuoteSubscription, OptionQuoteLeaseControl,
+)
+from ati_shared_sdk.common.options.market_reads import OptionMarketRead
 
 from ati_shared_sdk.common.options.canonical import strict_json_loads
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
@@ -21,7 +27,7 @@ async def calendar(request: Request):
     return await _read(request, OptionMarketCalendarQuery, "calendar")
 
 
-async def _read(request, query_type, method):
+async def _query(request, query_type):
     auth = getattr(request.app.state, "options_service_auth", None)
     require(auth is not None, "SERVICE_AUTH_UNCONFIGURED", "Option Market needs explicit service credentials.")
     auth.authenticate(request.headers.get("authorization"), allowed=frozenset({"options", "risk", "orders"}))
@@ -32,4 +38,59 @@ async def _read(request, query_type, method):
         raise OptionDomainError("MARKET_REQUEST_INVALID", "A complete scoped option market request is required.") from exc
     service = getattr(request.app.state, "option_market_service", None)
     require(service is not None, "OPTION_MARKET_UNAVAILABLE", "Option Market is unavailable.")
+    return service, query
+
+
+async def _read(request, query_type, method):
+    service, query = await _query(request, query_type)
     return await getattr(service, method)(query)
+
+
+async def _native_read(request, request_type, method):
+    service, query = await _query(request, OptionMarketRead)
+    parsed = query.parse(request_type)
+    return dataclass_to_payload(await service.native_read(parsed, method))
+
+
+@router.post("/capabilities")
+async def capabilities(request: Request):
+    return await _native_read(request, OptionScope, "option_capabilities")
+
+
+@router.post("/contracts/query")
+async def contracts(request: Request):
+    return await _native_read(request, OptionContractQuery, "list_option_contracts")
+
+
+@router.post("/contracts/resolve")
+async def resolve(request: Request):
+    return await _native_read(request, QualificationRequest, "qualify_option_contracts")
+
+
+@router.post("/history")
+async def history(request: Request):
+    return await _native_read(request, OptionHistoryRequest, "option_history")
+
+
+@router.post("/quotes/subscriptions", status_code=201)
+async def subscribe(request: Request):
+    service, query = await _query(request, OptionMarketRead)
+    parsed = query.parse(QuoteSubscription)
+    return await service.quote_lease(parsed)
+
+
+async def _quote_control(request, subscription_id, operation):
+    service, query = await _query(request, OptionMarketRead)
+    parsed = query.parse(OptionQuoteLeaseControl)
+    require(parsed.subscription_id == subscription_id, "OPTION_STREAM_OWNER_INVALID", "Quote lease identity differs.")
+    return await service.quote_lease(parsed, operation=operation)
+
+
+@router.post("/quotes/subscriptions/{subscription_id}/heartbeat")
+async def heartbeat(request: Request, subscription_id: str):
+    return await _quote_control(request, subscription_id, "heartbeat")
+
+
+@router.post("/quotes/subscriptions/{subscription_id}/stop")
+async def stop(request: Request, subscription_id: str):
+    return await _quote_control(request, subscription_id, "stop")
