@@ -146,3 +146,10 @@ Normal completed rounds now finish the existing main flow. This does not complet
 For a terminal canceled/rejected/expired active CLOSE, the Guardian observation loop requests Orders reconciliation, refreshes Account/Orders/market inputs and issues a new exact command and permit for the same exit intent. Quantity is capped by both current matched owned inventory and the old group's reconciled unfilled quantity. Price uses the fresh executable quote, frozen exit slippage and certified net tick. The original `max_attempts` limits native attempts across this intent.
 
 Risk retains the complete replacement receipt and authorization; Orders transfers the single close slot only while accepting that command. The main flow has been debugged through partial close, cancellation, remaining-quantity replacement, CLOSED and reservation release. Residual handling, manual/opening replacement, unsent cancellation, later-correction recovery and production activation remain original pending work.
+
+
+## Never-opened accepted order cleanup
+
+A flat session whose accepted orders are all terminal now enters FLAT_PENDING_RECONCILE even when it never acquired an owned lot. The normal Guardian loop obtains Orders' terminal receipt, including a typed local NOT_SENT proof when Orders aborted before dispatch, then independently refreshes Account/Orders and closes/releases in the existing shared-budget transaction. A round with no opening execution or lots retains `close_reason=CANCELED_BEFORE_OPEN`.
+
+This path is verified through the existing HTTP/MariaDB main flow. A preparation with no accepted Orders group still requires a separate durable intake fence and recovery proof; absence of an order response or expiry alone does not close that session.

@@ -45,6 +45,14 @@ class OptionCancelRepository:
             existing = await row(session, "SELECT command_id FROM option_cancel_command WHERE account_key=:key AND group_id=:id LIMIT 1",
                 {"key": key, "id": group_id})
             require(existing is None, "CANCEL_ALREADY_REQUESTED", "Reconcile the existing cancel instead of issuing another native attempt.")
+            accepted = CommandAccepted(command_id=request.command_id, status="ACCEPTED", resource_id=group_id,
+                resource_version=state["resource_version"] + 1, status_url="/internal/options/v1/order-groups/" + quote(group_id, safe=""),
+                correlation_id=digest([key, request.command_id]))
+            if state["status"] == "PENDING" and state["admission_phase"] == "PENDING":
+                from .options_unsent import cancel_unsent
+                await cancel_unsent(session, state, original, request, issuer=issuer, details=details,
+                    accepted=accepted, request_hash=request_hash)
+                return accepted
             native = None
             if state["dispatch_receipt"] is not None:
                 receipt = OptionDispatchReceipt.model_validate(payload(state["dispatch_receipt"]))
@@ -57,9 +65,6 @@ class OptionCancelRepository:
                 native = links[0]["broker_order_id"]
             command = OptionCancelCommand(request=request, original=original, parent_order_ref=native,
                 guardian_instance_id=details.session.guardian_owner, guardian_epoch=details.session.guardian_epoch)
-            accepted = CommandAccepted(command_id=request.command_id, status="ACCEPTED", resource_id=group_id,
-                resource_version=state["resource_version"] + 1, status_url="/internal/options/v1/order-groups/" + quote(group_id, safe=""),
-                correlation_id=digest([key, request.command_id]))
             await session.execute("""INSERT INTO option_cancel_command
                 (account_key,command_id,group_id,request_hash,command_hash,command_payload,accepted_receipt,phase,created_at,updated_at)
                 VALUES (:key,:id,:group,:request_hash,:hash,:command,:receipt,'PENDING',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))""",

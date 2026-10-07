@@ -69,6 +69,8 @@ class OptionGroupService:
         await self.guard.guard(group.execution_target)
         state = await self.repository.details(group.execution_target, group.order_group_id)
         recover = state["order_group"]["status"] in {"SENDING", "SUBMISSION_UNKNOWN"}
+        require(recover or (state["order_group"]["status"] == "PENDING" and state["admission_phase"] == "PENDING"),
+                "DISPATCH_NOT_PENDING", "A canceled or terminal group cannot claim funds or start sending.")
         if not recover:
             if group.action == "OPEN":
                 require(self.risk is not None, "PROTECTION_UNAVAILABLE", "Risk opening authority is required.")

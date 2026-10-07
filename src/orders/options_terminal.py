@@ -20,6 +20,13 @@ async def terminal_groups(session, orders, account):
     result = []
     for item in sorted(orders.groups, key=lambda item: item.order_group.order_group_id):
         identity = item.order_group.order_group_id
+        state = await row(session, "SELECT * FROM option_order_group WHERE group_id=:id", {"id": identity})
+        if state["admission_phase"] == "ABORTED":
+            from .options_unsent import retained_unsent_cancellation
+            proof = await retained_unsent_cancellation(session, state)
+            result.append(dict(group_id=identity, status="CANCELED", effective_at=proof.canceled_at,
+                unsent_cancellation=proof.model_dump(mode="json")))
+            continue
         fact = await row(session, """SELECT s.*,r.raw_payload,r.raw_hash,r.normalized,r.normalized_hash,r.processing_state
             FROM option_order_status_fact s JOIN option_order_raw_inbox r ON r.receipt_id=s.receipt_id
             WHERE s.group_id=:id AND s.status IN ('FILLED','CANCELED','REJECTED','EXPIRED')

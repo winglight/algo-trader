@@ -209,3 +209,12 @@ Risk calls `POST /internal/options/v1/order-groups/replacement-reconciliation` a
 The old group retains its active close slot until intake of the new Risk-authorized group. That transaction validates the stored receipt, current financial sequence and released allocations, transfers the slot, reserves the remaining owned lots and stores the unique old-to-new link. Each intent counts actual authorized dispatch attempts against the frozen `max_attempts`; unknown sends cannot become a replacement. Apply the updated ORDER_GROUPS SQL block for the allocation consumption baseline and reconciliation/link tables.
 
 The existing main flow now exercises a two-group close with one group filled before cancellation, one remaining-group replacement and final closure/release. It uses real HTTP/MariaDB with synthetic broker responses. Manual reprice orchestration, opening replacements, unsent cancellation and residual liquidation remain separate original work items.
+
+
+## Cancellation before native dispatch
+
+The existing cancel endpoint also accepts a PENDING group whose admission phase is still PENDING. Under the same account lock used to begin dispatch, Orders requires no submission receipt, native order links, status facts or execution rows. It stores an `OptionUnsentCancellation` in the existing cancellation journal, moves the group to CANCELED/ABORTED and writes its outbox atomically. The worker excludes that command; a stale direct dispatch cannot claim funds or start sending. Entering SENDING or UNKNOWN always requires the existing broker reconciliation path.
+
+The local receipt has an explicit NOT_SENT kind and the exact original order, cancellation request, issuer and Guardian identity. Terminal reconciliation verifies that receipt against the retained journal and still refreshes independent Account evidence. It does not invent a native cancellation or raw broker event. Closing allocations remain held until the existing replacement/terminal reconciliation path handles them.
+
+The existing main flow now cancels an accepted opening before sending, lets Guardian close/release it, and proceeds to the ordinary trading round. Cancellation of a preparation that never reached Orders, including expired unclaimed preparation recovery, remains the next original recovery item.
