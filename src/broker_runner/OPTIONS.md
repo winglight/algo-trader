@@ -38,6 +38,32 @@ historical quotes.
 
 `/broker/options/v1` is a private service API, separate from the legacy broker routes. Adapter-facing requests use closed `options/1.0` DTOs from `algo-trader-broker-sdk`; the durable feed uses separate strict Shared SDK journal envelopes. All normalized monetary values are decimal strings. The shared `BrokerRunnerClient` has typed methods for every read route and never falls back to the legacy float/symbol endpoints.
 
+## Native order and position reconciliation
+
+`/reconciliation` now invokes Alpaca's native orders/positions reader. Runner
+supplies an internal resolver backed by `broker_option_dispatch`, recovering the
+original command and leg identities from the retained exact native request.
+It verifies the stable account, command hash, group quantities, price and leg
+intents. HTTP callers cannot supply these associations. An old request is read
+evidence only; its expired submission permission never authorizes a new send.
+
+The reader combines current open orders with descending option order history.
+Native `before_order_id` pagination preserves orders sharing a timestamp;
+subsequent pages apply the requested lower time bound locally. Each matched
+order's original JSON object bytes enter the existing durable event sink and
+status/link codec. Unknown external orders remain unresolved. Native cumulative
+quantities never create financial executions.
+
+Open-order account DTOs retain the native namespace and full ID; Account uses
+the shared stable-account reference function also used by Orders. Position and
+order completeness are reported separately from executions and lifecycle,
+which remain incomplete here. This read does not release reservations or
+resolve uncertain submissions by sending another order.
+
+The existing Guardian main flow checks native ACK/open positions and terminal
+order/flat positions, applying the actual codec and Orders transaction. Broker
+HTTP responses and the fixture's raw-delivery queue remain synthetic.
+
 ## Scoped quote subscriptions
 
 Market calls `await BrokerRunnerClient.stream_option_quotes(QuoteSubscription)`

@@ -101,6 +101,18 @@ class UnresolvedOptionPosition(OptionDTO):
 
 
 @dataclass(frozen=True, slots=True)
+class NativeOrderReference(OptionDTO):
+    broker_order_session_key: str
+    broker_order_id: str
+
+    def __post_init__(self):
+        OptionDTO.__post_init__(self)
+        for value in (self.broker_order_session_key, self.broker_order_id):
+            reference(value)
+            check(value == value.strip(), "Native order identity cannot contain surrounding whitespace")
+
+
+@dataclass(frozen=True, slots=True)
 class OptionAccountState(OptionDTO):
     scope: OptionScope
     snapshot_id: str
@@ -115,7 +127,7 @@ class OptionAccountState(OptionDTO):
     source_checkpoint: str
     positions: tuple[OptionAccountPosition, ...]
     unresolved_positions: tuple[UnresolvedOptionPosition, ...]
-    open_order_refs: tuple[str, ...]
+    open_order_refs: tuple[NativeOrderReference, ...]
     activities: tuple[OptionLifecycleEvent, ...]
     positions_complete: bool
     orders_complete: bool
@@ -138,8 +150,6 @@ class OptionAccountState(OptionDTO):
             check(len(rows) <= 10000, "Account evidence exceeds batch limit")
         check(len({item.contract.canonical_id for item in self.positions}) == len(self.positions), "Position facts must be net per contract")
         check(len(set(self.open_order_refs)) == len(self.open_order_refs), "Duplicate open order reference")
-        for ref in self.open_order_refs:
-            reference(ref)
         for item in self.positions:
             check(item.binding.account_scope == self.scope.account and item.binding.environment == self.scope.environment, "Position account binding differs")
             check(timestamp(item.received_at) <= timestamp(self.received_at), "Position newer than enclosing account observation")

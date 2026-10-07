@@ -149,7 +149,10 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
                     cost_basis="0") for leg in spec.legs for binding in spec.bindings
                     if binding.contract_id == leg.contract.contract_id and native.actual[leg.leg_id]])
             if path == "/v2/orders":
-                return httpx.Response(200, json=[])
+                records = list(native.order_records.values())
+                if params["status"] == "open": records = [item for item in records if item["status"] not in {"filled", "canceled", "expired", "rejected"}]
+                if params["status"] == "all": assert params["asset_class"] == "us_option" and params["direction"] == "desc"
+                return httpx.Response(200, json=records)
             raise AssertionError("Unexpected broker read: " + str(request.url))
         # Only the external broker response is synthetic. The adapter, gate,
         # exact JSON POST and response parser execute their production code.
@@ -160,11 +163,13 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
         assert all(item["ratio_qty"] == "1" for item in payload["legs"])
         submitted.append(payload)
         now = utc_string(datetime.now(timezone.utc))
-        return httpx.Response(201, json=dict(id=str(uuid4()), client_order_id=payload["client_order_id"],
+        body = dict(id=str(uuid4()), client_order_id=payload["client_order_id"],
             order_class="mleg", asset_class="", qty=payload["qty"], status="accepted", updated_at=now, created_at=now,
             legs=[dict(id=str(uuid4()), asset_id=bindings[item["symbol"]].provider_contract_id,
                 asset_class="us_option", symbol=item["symbol"], side=item["side"], position_intent=item["position_intent"],
-                qty=str(int(payload["qty"]) * int(item["ratio_qty"])), filled_qty="0") for item in payload["legs"]]))
+                qty=str(int(payload["qty"]) * int(item["ratio_qty"])), filled_qty="0") for item in payload["legs"]])
+        native.order_records[body["id"]] = body
+        return httpx.Response(201, json=body)
     settings = {"alpaca_api_key_id": "fixture-key", "alpaca_secret_key": "fixture-secret"}
     class Backend(AlpacaClients):
         async def get_account(self):
@@ -176,6 +181,7 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
             self._connected, self._account_id = True, "fixture-native-account"
             self.submitted = submitted
             self.raw_events = []
+            self.order_records = {}
             self.actual = {leg.leg_id: 0 for leg in spec.legs}
         async def retain(self, event):
             self.raw_events.append(event)

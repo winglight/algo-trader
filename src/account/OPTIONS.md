@@ -14,9 +14,9 @@ Runner `/account/permissions` 和 `/account/state` 使用精确 typed account DT
 
 Account 通过既有 Redis 服务发现的 `orders` 注册项装配共享 `OptionOrdersClient`，使用显式 account 凭据调用 `GET /internal/options/v1/ownership`。保留注入端口优先级；启动和发现仅绑定客户端，用户调用新期权 API 后才查询归属。发现不可用不会回退到静态地址或合成空归属，关闭应用时释放自建客户端。Orders 在稳定账户锁内核验唯一成交、lots、关闭分配和原生订单原始关联证据，并比较 Runner 当前 journal head；运输积压、未处理/隔离事件及未知订单会进入 quality reasons，继续阻断 Account 对账。
 
-原生开放订单使用共享 `native_order_reference(target, session_key, native_id)`：`order_ + SHA256(JCS([stable_account_key,native_session_key,full_native_order_id]))`。未来两家账户映射必须返回同样引用；IB 原生会话属于订单身份，profile/generation 不参与金融订单引用。单独 client reference 或裸订单号不能证明归属。Orders 当前不分配 lifecycle revisions，相关数组保持空，因此指派与交割继续进入审核。
+原生开放订单通过 Broker SDK `NativeOrderReference` 传递完整 native session key 与 order ID；Account 使用共享 `native_order_reference(target, session_key, native_id)` 转成 `order_ + SHA256(JCS([stable_account_key,native_session_key,full_native_order_id]))`，与 Orders 从原始关联证据产生的引用一致。Alpaca 的 namespace 为 `ALPACA_ORDER_UUID`；IB 原生会话属于订单身份，profile/generation 不参与金融订单引用。单独 client reference 或裸订单号不能证明归属。Orders 当前不分配 lifecycle revisions，相关数组保持空，因此指派与交割继续进入审核。
 
-两家 adapter 的真实账户映射仍待完成；缺失能力或来源会明确拒绝，不退回旧浮点账户 API，也不合成空仓。尚未实现异步 `POST reconciliations` 任务入口，其任务 journal 随后续 Orders/runner 接线交付。
+Alpaca 已接入原生账户资金、期权持仓和开放订单读取；IB 映射仍待完成。缺失能力或来源会明确拒绝，不退回旧浮点账户 API，也不合成空仓。尚未实现异步 `POST reconciliations` 任务入口，其任务 journal 随后续 Orders/runner 接线交付。
 
 证据表及 SQL 升级入口在 `data/algo_trader.sql`；公共安装仓库同步相同 schema。快照、活动修订、checkpoint 和 outbox 在同一事务中提交。活动金融身份排除 profile/generation，乱序更正会阻断完整性直至前序到齐，外部 lot 和交割不会自动分配给组合。
 

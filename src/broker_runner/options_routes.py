@@ -56,7 +56,13 @@ async def _invoke(request, request_type, response_type, method, *, allowed=READE
         # This is an internal call with a registry-verified native reference;
         # caller JSON is never permitted to supply this binding object.
         active.bind_option_account(verified)
-        result = await getattr(active, method)(parsed)
+        dispatch = getattr(request.app.state, "option_dispatch_service", None)
+        if method == "reconcile_options" and dispatch is not None:
+            async def resolve_order(client_order_id):
+                return await dispatch.repository.native_request(scope, client_order_id)
+            result = await active.reconcile_options(parsed, resolve_order=resolve_order)
+        else:
+            result = await getattr(active, method)(parsed)
         checked, _ = await runtime.guard(scope)
         require(checked is active, "EXECUTION_TARGET_CHANGED", "Adapter changed while reading option evidence.")
         try:

@@ -4,7 +4,7 @@ import logging
 from datetime import datetime, timezone
 
 from algo_trader_broker_sdk import dataclass_to_payload
-from algo_trader_broker_sdk.options import OptionContract, OptionContractKey, OptionExecutionRequest, OptionLegIntent, QualificationRequest
+from algo_trader_broker_sdk.options import OptionContract, OptionContractKey, OptionExecutionRequest, OptionLegIntent, QualificationRequest, option_from_payload
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads, utc_datetime
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
@@ -21,6 +21,27 @@ LOGGER = logging.getLogger(__name__)
 class OptionDispatchRepository:
     def __init__(self, sessions):
         self.sessions = sessions
+
+    async def native_request(self, scope, client_order_id):
+        """Recover identity for a read; expired authority never permits a send."""
+        async with self.sessions() as session:
+            stored = await _row(session, "SELECT * FROM broker_option_dispatch WHERE account_key=:key AND client_order_id=:client",
+                {"key": scope.execution_target, "client": client_order_id})
+        if stored is None:
+            return None
+        command = OptionOrderGroupCommand.model_validate(strict_json_loads(stored["request_payload"]))
+        native = option_from_payload(OptionExecutionRequest, strict_json_loads(stored["native_payload"]))
+        group = command.order_group
+        require(stored["command_hash"] == command.payload_hash and account_key(group.execution_target) == scope.execution_target
+            and (native.execution_target, native.account, native.environment) == (scope.execution_target, scope.account, scope.environment)
+            and (native.client_order_id, native.command_id, native.plan_hash, native.groups, native.signed_limit) ==
+            (client_order_reference(group.execution_target, group.order_group_id), group.command_id, group.plan_hash, group.groups, group.signed_limit)
+            and native.client_order_id == client_order_id,
+            "DISPATCH_EVIDENCE_INVALID", "Retained native command differs from its accepted group.")
+        require([(leg.leg_id, leg.binding.canonical_id, leg.side, leg.ratio, leg.position_effect) for leg in native.legs] ==
+            [(leg.leg_id, leg.contract_id, leg.side, leg.ratio_qty, leg.position_intent.split("_TO_")[1]) for leg in group.legs],
+            "DISPATCH_EVIDENCE_INVALID", "Retained native legs differ from the accepted group.")
+        return native
 
     async def receipt(self, command):
         async with self.sessions() as session:
