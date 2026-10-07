@@ -78,7 +78,7 @@ async def database(target_override=None):
                         await session.execute(f"DELETE FROM {table} WHERE account_key=:key", params)
                     await session.execute("DELETE FROM order_fills WHERE order_id IN (SELECT id FROM orders WHERE execution_target_id=:key)", params)
                     await session.execute("DELETE FROM orders WHERE execution_target_id=:key", params)
-                    for table in ("option_writer_command", "option_writer_outbox", "option_writer_lease", "option_order_account"):
+                    for table in ("option_emergency_event", "option_emergency_exit", "option_writer_command", "option_writer_outbox", "option_writer_lease", "option_order_account"):
                         await session.execute(f"DELETE FROM {table} WHERE account_key=:key", params)
         finally:
             await engine.dispose()

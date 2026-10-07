@@ -52,6 +52,15 @@ class OptionGuardian:
 
     async def heartbeat(self, details):
         state, orders = details.session, self._orders()
+        # A returning Guardian must first observe Orders' emergency ownership.
+        emergency = await orders.emergency_status(state.protection_session_id, state.execution_target)
+        if emergency is not None:
+            require(emergency.phase == "CLOSED", "EMERGENCY_WRITER_ACTIVE", "Orders is still reconciling the user-authorized emergency exit.")
+            writer = await orders.writer_lease(state.protection_session_id, state.execution_target)
+            if writer.guardian_instance_id != self.instance_id:
+                lease = await orders.claim_writer(state.protection_session_id, WriterLeaseClaim(context=state.execution_target,
+                    guardian_instance_id=self.instance_id, expected_epoch=writer.guardian_epoch, command_id="emergency-return-" + str(uuid4())))
+                return await self.repository.record_lease(lease)
         # Orders DB decides validity. Local time only chooses claim versus renewal.
         if state.guardian_owner == self.instance_id and state.lease_expires_at is not None and utc_datetime(state.lease_expires_at) > datetime.now(timezone.utc):
             lease = await orders.renew_writer(state.protection_session_id, WriterLeaseRenew(context=state.execution_target,

@@ -34,10 +34,16 @@ class OptionCancelRepository:
             require(state is not None, "ORDER_GROUP_NOT_FOUND", "No group exists in this account.")
             original = OptionOrderGroupCommand.model_validate(payload(state["request"]))
             group = original.order_group
-            require(issuer == "risk" or (issuer == "options" and group.action == "OPEN"), "SERVICE_SCOPE_DENIED", "Only Guardian can cancel a closing order.")
+            require(issuer in {"risk", "EMERGENCY"} or (issuer == "options" and group.action == "OPEN"), "SERVICE_SCOPE_DENIED", "Only Guardian can cancel a closing order.")
             require(details.session.protection_session_id == group.protection_session_id and details.session.execution_target == target
                     and details.session.plan_hash == group.plan_hash and details.session.status != "CLOSED",
                     "PROTECTION_SCOPE_CONFLICT", "Cancellation needs the group's current Guardian.")
+            if issuer == "EMERGENCY":
+                from .options_emergency import active
+                emergency = await active(session, target, group.protection_session_id)
+                require(emergency is not None and emergency.details.session.guardian_epoch == details.session.guardian_epoch
+                        and emergency.details.session.guardian_owner == details.session.guardian_owner,
+                        "EMERGENCY_AUTHORIZATION_REQUIRED", "Cancellation needs the retained emergency writer.")
             await self.leases.assert_writer(session, target, group.protection_session_id, details.session.guardian_epoch,
                 owner=details.session.guardian_owner)
             require(state["resource_version"] == request.expected_version, "VERSION_CONFLICT", "Group changed before cancellation.")
@@ -95,7 +101,21 @@ class OptionCancelRepository:
             state = await row(session, "SELECT status,payload_hash FROM option_order_group WHERE group_id=:id", {"id": group.order_group_id})
             require(state is not None and state["payload_hash"] == command.original.payload_hash and state["status"] == "CANCEL_PENDING",
                     "CANCEL_ORDER_CHANGED", "The original order is no longer pending cancellation.")
-            lease = await self.leases.assert_writer(session, target, group.protection_session_id, command.guardian_epoch, owner=command.guardian_instance_id)
+            from .options_emergency import active
+            emergency = await active(session, target, group.protection_session_id)
+            epoch, owner = command.guardian_epoch, command.guardian_instance_id
+            if emergency is not None:
+                # Re-authorize the exact retained cancel, preserving its native
+                # identity and immutable bytes. Unknown attempts remain read-only.
+                epoch, owner = emergency.lease.guardian_epoch, emergency.lease.guardian_instance_id
+                if stored["phase"] == "PENDING":
+                    state = await row(session, "SELECT * FROM option_order_group WHERE group_id=:id", {"id": group.order_group_id})
+                    state["resource_version"] += 1
+                    await session.execute("UPDATE option_order_group SET resource_version=:version WHERE group_id=:id",
+                        {"version": state["resource_version"], "id": group.order_group_id})
+                    await group_event(session, state, "EMERGENCY_CANCEL_AUTHORIZED", {"command_hash": command.command_hash,
+                        "emergency_command_id": emergency.request.command_id, "guardian_epoch": epoch})
+            lease = await self.leases.assert_writer(session, target, group.protection_session_id, epoch, owner=owner)
             now = (await self.leases._now(session)).replace(tzinfo=timezone.utc)
             from ati_shared_sdk.common.options.canonical import utc_datetime
             await session.execute("UPDATE option_cancel_command SET phase='SENDING',updated_at=UTC_TIMESTAMP(6) WHERE account_key=:key AND command_id=:id",

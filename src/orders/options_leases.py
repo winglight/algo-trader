@@ -87,6 +87,8 @@ class OptionWriterLeaseRepository:
             if previous:
                 _conflict(previous["payload_hash"] == payload_hash, "IDEMPOTENCY_CONFLICT", "Writer command ID has different contents.")
                 return WriterLease.model_validate(strict_json_loads(previous["response"]))
+            emergency = await row(session, "SELECT command_id FROM option_emergency_exit WHERE active_session_id=:id", {"id": session_id})
+            _conflict(emergency is None, "EMERGENCY_WRITER_ACTIVE", "Orders emergency exit retains the writer until terminal reconciliation.")
             # Use a unique-key write before a locking read of a potentially
             # absent lease. Two different accounts claiming the same session
             # must serialize here, without competing missing-row gap locks.
@@ -177,3 +179,12 @@ class OptionWriterLeaseRepository:
                 raise OptionDomainError("WRITER_LEASE_NOT_FOUND", "Writer lease was not found for this account.", status=404)
             self._context(state, target)
             return self._view(state, target)
+
+    async def emergency_status(self, target, session_id):
+        from .options_emergency import retained
+        async with self.sessions() as session:
+            stored = await row(session, """SELECT * FROM option_emergency_exit WHERE account_key=:key AND session_id=:id
+                ORDER BY created_at DESC,command_id DESC LIMIT 1""", {"key": account_key(target), "id": session_id})
+            result = retained(stored) if stored else None
+            require(result is None or result.request.context == target, "EXECUTION_TARGET_CHANGED", "Emergency belongs to another context.")
+            return result

@@ -15,6 +15,7 @@ class OptionGroupService:
     def __init__(self, repository, *, guard, risk, runner=None):
         self.repository, self.guard, self.risk = repository, guard, risk
         self.runner = runner
+        self.emergency = None
         self.dispatches = OptionGroupDispatchRepository(repository.sessions)
         self.cancels = OptionCancelRepository(repository.sessions)
 
@@ -52,12 +53,16 @@ class OptionGroupService:
 
     async def _authority(self, command):
         group = command.order_group
+        if self.emergency is not None:
+            authority = await self.emergency.authority(command)
+            if authority is not None:
+                return *authority, "EMERGENCY"
         require(self.risk is not None, "PROTECTION_UNAVAILABLE", "Orders must independently query Risk authority.")
         details = await self.risk.get(group.protection_session_id, group.execution_target)
         require(details.close_authorization is not None and details.close_authorization.command == command,
                 "CLOSE_PERMIT_MISMATCH", "Risk has not authorized this exact closing command.")
         permit = await self.risk.close_permit(group.intent_id, group.close_permit_id, group.execution_target)
-        return details, permit
+        return details, permit, "risk"
 
     async def authorize_dispatch(self, command):
         require(self.guard is not None, "ORDERS_CONTEXT_UNAVAILABLE", "A current Runner guard is required.")
@@ -66,7 +71,7 @@ class OptionGroupService:
             require(self.risk is not None, "PROTECTION_UNAVAILABLE", "Risk opening authority is required.")
             approval = await self.dispatches.authorize_entry(command, await self.risk.authorize_entry(command))
         else:
-            details, permit = await self._authority(command)
+            details, permit, issuer = await self._authority(command)
             approval = await self.dispatches.authorize(command, details, permit)
         await self.guard.guard(command.order_group.execution_target)
         return approval
@@ -87,7 +92,7 @@ class OptionGroupService:
                 approval = await self.risk.authorize_entry(command)
                 owner = approval.guardian_instance_id
             else:
-                details, _ = await self._authority(command)
+                details, _, _ = await self._authority(command)
                 owner = details.close_authorization.guardian_instance_id
             recover = not await self.dispatches.begin(command, owner)
         try:
@@ -127,13 +132,14 @@ class OptionGroupService:
         await self.guard.guard(group.execution_target)
         receipt = await self.repository.accepted(command)
         if receipt is None:
-            details, permit = await self._authority(command)
+            details, permit, issuer = await self._authority(command)
             authority = details.close_authorization
             replacement = details.replacement_receipt if authority.replaces_group_id is not None else None
             require(authority.replaces_group_id is None or (replacement is not None
                     and replacement.request.order_group_id == authority.replaces_group_id and replacement.receipt_hash == authority.reconciliation_hash),
                     "REPLACEMENT_EVIDENCE_INVALID", "Risk replacement authority must retain the exact Orders reconciliation.")
-            receipt = await self.repository.accept(command, details.spec, issuer="risk",
+            receipt = await self.repository.accept(command, details.spec,
+                issuer=issuer,
                 guardian_instance_id=authority.guardian_instance_id, close_permit=permit, replacement_receipt=replacement)
         await self.guard.guard(group.execution_target)
         return receipt
