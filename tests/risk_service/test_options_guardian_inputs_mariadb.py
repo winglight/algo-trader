@@ -503,6 +503,51 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     WHERE account_key=:key AND raw_hash=:hash""",
                                     {"key": scope.key, "hash": entry.fee.raw_ref})).mappings().first()
                                 assert raw is not None and fee_id.encode() in bytes(raw["raw_payload"])
+                            # The original canceled opening reports its last matched
+                            # group after this round was closed and released.
+                            for index in (0, 1):
+                                await record(groups, fills, target, original_open, leg_index=index, quantity=1,
+                                    fill_id=f"late-open-{index}")
+                                actual[spec.legs[index].leg_id] = spec.legs[index].ratio
+                            original_native["updated_at"] = utc_string(datetime.now(timezone.utc))
+                            for leg in original_native["legs"]: leg["filled_qty"] = "2"
+                            await market.orders_runner.reconcile_options(reconcile_query)
+                            await consume_native_orders()
+                            notices = await orders.recoveries(target)
+                            assert len(notices.items) == 1 and notices.items[0].phase == "PENDING"
+                            await guardian.recover_once()
+                            recovered = await repository.get(identity, target)
+                            assert recovered.session.status == "RECOVERING" and recovered.recovery.phase == "ACTIVE"
+                            restored = await exposure.get(scope, recovered.reservation_id)
+                            assert restored["status"] == "COMMITTED" and restored["remaining_bp_cash"] == restored["held_bp_cash"]
+                            async with sessions() as session:
+                                budget = (await session.execute("SELECT option_recovery_required FROM account_exposure_budget WHERE account_key=:key",
+                                    {"key": scope.key})).mappings().first()
+                                assert budget["option_recovery_required"]
+                            await guardian.observe_once()
+                            recovered = await repository.get(identity, target)
+                            assert recovered.close_authorization is not None, recovered.health_reasons
+                            recovery_close = recovered.close_authorization.command
+                            assert recovery_close.order_group.groups == 1 and recovery_close.order_group.intent_id == recovered.recovery.close_intent_id
+                            recovery_ack = await orders_app.state.option_group_service.dispatch(recovery_close)
+                            for index, leg in enumerate(recovery_close.order_group.legs):
+                                await record(groups, fills, target, recovery_close, leg_index=index, quantity=1,
+                                    fill_id=f"late-recovery-close-{index}")
+                                actual[leg.leg_id] = 0
+                            recovered_native = market.native.order_records[recovery_ack.native["parent_order_ref"]]
+                            recovered_native.update(status="filled", updated_at=utc_string(datetime.now(timezone.utc)))
+                            for leg in recovered_native["legs"]: leg["filled_qty"] = leg["qty"]
+                            await market.orders_runner.reconcile_options(reconcile_query)
+                            await consume_native_orders()
+                            await guardian.observe_once()
+                            recovered = await repository.get(identity, target)
+                            assert recovered.session.status == "CLOSED", recovered.health_reasons
+                            assert (await exposure.get(scope, recovered.reservation_id))["status"] == "RELEASED"
+                            assert not (await orders.recoveries(target)).items
+                            async with sessions() as session:
+                                budget = (await session.execute("SELECT option_recovery_required FROM account_exposure_budget WHERE account_key=:key",
+                                    {"key": scope.key})).mappings().first()
+                                assert not budget["option_recovery_required"]
                             # Original residual recovery: stop the incomplete
                             # opening, close its matched group, then buy back its short tail.
                             await refresh_budget(refresh=True)
@@ -535,6 +580,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             await market.orders_runner.reconcile_options(reconcile_query)
                             await consume_native_orders()
                             for expected_action in ("CLOSE", "REDUCE_RESIDUAL"):
+                                await guardian.run_once()
                                 await guardian.observe_once()
                                 reducing = await repository.get(residual_id, target)
                                 assert reducing.close_authorization is not None, reducing.health_reasons
@@ -554,10 +600,11 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 for leg in reduced_native.get("legs", [reduced_native]): leg["filled_qty"] = leg["qty"]
                                 await market.orders_runner.reconcile_options(reconcile_query)
                                 await consume_native_orders()
+                            await guardian.run_once()
                             await guardian.observe_once()
                             completed_residual = await repository.get(residual_id, target)
                             assert completed_residual.session.status == "CLOSED", completed_residual.health_reasons
-                            assert not any(actual.values()) and len(market.native.submitted) == 7
+                            assert not any(actual.values()) and len(market.native.submitted) == 8
                             assert (await exposure.get(scope, residual_open.order_group.reservation_id))["status"] == "RELEASED"
                 finally:
                     async with sessions() as session:

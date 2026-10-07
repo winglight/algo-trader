@@ -156,6 +156,8 @@ class OptionTerminalService:
             wire = dict(request=request.model_dump(mode="json"), orders=orders.model_dump(mode="json"),
                 account=account.model_dump(mode="json"), terminal_groups=terminal, checked_at=utc_string(now))
             receipt = ProtectionTerminalReceipt.model_validate({**wire, "receipt_hash": digest(wire)})
+            from .options_recovery import finish
+            await finish(session, query.context, query.protection_session_id)
             # Completed allocations remain attached to their real fills. Only
             # the session's active close slot is released; no execution is erased.
             states = await rows(session, "SELECT * FROM option_order_group WHERE account_key=:key AND session_id=:id",

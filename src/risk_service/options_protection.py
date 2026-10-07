@@ -208,6 +208,27 @@ class OptionProtectionRepository:
                 status="RECOVERING" if changed_owner else state.status), health_reasons=sorted(reasons))
             return await self._save(session, details, "GUARDIAN_LEASE_OBSERVED")
 
+    async def recovery_targets(self, *, after="", limit=100):
+        async with self.sessions() as session:
+            result = await session.execute("""SELECT account_key,MIN(session_id) AS session_id FROM option_protection_session
+                WHERE account_key>:after GROUP BY account_key ORDER BY account_key LIMIT :limit""", {"after": after, "limit": limit})
+            return [(row["account_key"], (await self._read(session, row["session_id"])).session.execution_target)
+                for row in result.mappings().all()]
+
+    async def restore_exposure(self, notice, orders, lease):
+        from .options_protection_recovery import restore_exposure
+        return await restore_exposure(self, notice, orders, lease)
+
+    async def activate_recovery(self, notice, *, owner, epoch):
+        async with self.sessions() as session:
+            await self.exposure._lock(session, account_key(notice.context))
+            details = await self._read(session, notice.protection_session_id, notice.context)
+            await self._writer(session, details, owner, epoch)
+            require(details.recovery is not None and details.recovery.recovery_id == notice.recovery_id
+                    and details.active_close_intent_id == notice.close_intent_id,
+                    "RECOVERY_SCOPE_CONFLICT", "Orders activated another recovery intent.")
+            return await self._save(session, self._change(details, recovery=notice.model_dump(mode="json")), "RECOVERY_ACTIVATED")
+
     async def active(self, *, after="", limit=100):
         async with self.sessions() as session:
             result = await session.execute("""SELECT session_id FROM option_protection_session
@@ -303,7 +324,15 @@ class OptionProtectionRepository:
                 orders_evidence=orders.model_dump(mode="json"), account_evidence=account.model_dump(mode="json"),
                 terminal_receipt=receipt.model_dump(mode="json"),
                 close_reason="CANCELED_BEFORE_OPEN" if not orders.lots and not orders.opening_fills else details.close_reason)
-            return await self._save(session, result, "PROTECTION_CLOSED")
+            result = await self._save(session, result, "PROTECTION_CLOSED")
+            if details.recovery is not None:
+                remaining = await self.exposure._row(session, """SELECT session_id FROM option_protection_session
+                    WHERE account_key=:key AND status<>'CLOSED' AND JSON_EXTRACT(payload,'$.recovery') IS NOT NULL LIMIT 1""",
+                    {"key": account_key(target)})
+                if remaining is None:
+                    await session.execute("UPDATE account_exposure_budget SET option_recovery_required=0 WHERE account_key=:key",
+                        {"key": account_key(target)})
+            return result
 
     async def evaluate(self, identity, target, *, owner, epoch, market=None, time_only=False):
         market = OptionMarketEvidence.model_validate(market.model_dump(mode="json")) if market is not None else None
@@ -346,7 +375,7 @@ class OptionProtectionRepository:
                 market_evidence=market.model_dump(mode="json") if market else None, last_evaluation=evaluation.model_dump(mode="json"))
             return await self._save(session, result, "PROTECTION_EVALUATED")
 
-    async def authorize_close(self, identity, target, *, owner, epoch):
+    async def authorize_close(self, identity, target, *, owner, epoch, market=None):
         async with self.sessions() as session:
             await self.exposure._lock(session, account_key(target))
             details = await self._read(session, identity, target)
@@ -356,7 +385,7 @@ class OptionProtectionRepository:
             if details.close_authorization is not None:
                 return details.close_authorization
             authorization = build_close_authorization(details, now=await self._now(session),
-                group_id="group-" + str(uuid4()), command_id="command-" + str(uuid4()), permit_id="permit-" + str(uuid4()))
+                group_id="group-" + str(uuid4()), command_id="command-" + str(uuid4()), permit_id="permit-" + str(uuid4()), market_override=market)
             await self._save(session, self._change(details, close_authorization=authorization.model_dump(mode="json")), "CLOSE_PERMIT_ISSUED")
             return authorization
 

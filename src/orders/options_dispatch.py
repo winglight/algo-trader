@@ -37,6 +37,8 @@ class OptionGroupDispatchRepository:
                 "DISPATCH_COMMAND_MISMATCH", "Runner command differs from the original Orders command.")
         require(not payload(state["progress_reasons"]), "ORDER_RECONCILIATION_REQUIRED", "Group facts need reconciliation.")
         if group.action == "OPEN":
+            from .options_recovery import require_entry_clear
+            await require_entry_clear(session, target)
             link = await row(session, """SELECT c.payload FROM option_order_replacement r
                 JOIN option_close_reconciliation c ON c.receipt_hash=r.receipt_hash WHERE r.next_group_id=:id""", {"id": group.order_group_id})
             if link is not None:

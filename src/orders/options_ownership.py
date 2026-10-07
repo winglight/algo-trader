@@ -149,4 +149,6 @@ async def project_ownership(session, target):
     await session.execute("UPDATE option_order_account SET ownership_sequence=:sequence,ownership_reasons=:reasons WHERE account_key=:key",
         {"key": key, "sequence": account["account_sequence"], "reasons": canonical_bytes(sorted(projection.reasons)).decode()})
     await project_progress(session, target)
+    from .options_recovery import discover
+    await discover(session, target, account, groups, projection)
     return projection

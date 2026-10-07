@@ -152,6 +152,17 @@ class OptionGuardian:
                     expected_version=item.resource_version, reason="RESIDUAL"))
             return None
         prior = next((item.order_group.order_group_id for item in current.orders_evidence.groups if item.active_close), None)
+        if prior is None and current.recovery is not None:
+            # A new recovery exit is anchored to its retained notice, not to
+            # the already consumed replacement link of a historical group.
+            legs, _, _ = close_selection(current, residual=True)
+            require(self.market is not None, "EXIT_BLOCKED_PRICE", "Recovery needs current leg quotes.")
+            market = await self.market.snapshot(OptionMarketQuery(context=state.execution_target, legs=legs,
+                bindings=[item for item in current.spec.bindings if item.leg_id in {leg.leg_id for leg in legs}], purpose="PROTECTION",
+                max_age_ms=current.spec.entry_policy.max_quote_age_ms, max_leg_skew_ms=current.spec.entry_policy.max_leg_skew_ms))
+            authority = await self.repository.authorize_close(state.protection_session_id, state.execution_target,
+                owner=self.instance_id, epoch=state.guardian_epoch, market=market)
+            return await self._orders().submit_group(authority.command)
         if prior is None:
             openings = [item.order_group.order_group_id for item in current.orders_evidence.groups if item.order_group.action == "OPEN"]
             require(bool(openings), "ORDER_RECONCILIATION_REQUIRED", "Residual reduction needs its original opening history.")
@@ -167,7 +178,38 @@ class OptionGuardian:
         authority = await self.repository.authorize_replacement(receipt, owner=self.instance_id, epoch=state.guardian_epoch, market=market)
         return await self._orders().submit_group(authority.command)
 
+    async def recover_once(self):
+        from ati_shared_sdk.common.options.recovery import OptionRecoveryActivate
+        after = ""
+        while True:
+            targets = await self.repository.recovery_targets(after=after)
+            for _, target in targets:
+                try:
+                    notices = await self._orders().recoveries(target)
+                    for notice in notices.items:
+                        details = await self.repository.get(notice.protection_session_id, target)
+                        if (notice.phase == "ACTIVE" and details.recovery is not None
+                                and details.recovery.recovery_id == notice.recovery_id and details.session.status != "CLOSED"):
+                            continue
+                        lease = await self._orders().claim_writer(notice.protection_session_id, WriterLeaseClaim(context=target,
+                            guardian_instance_id=self.instance_id, command_id="recover-exposure-" + str(uuid4())))
+                        query = ProtectionOrdersQuery(context=target, protection_session_id=notice.protection_session_id,
+                            basket_id=notice.basket_id, round_id=notice.round_id, plan_hash=notice.plan_hash)
+                        orders = await self._orders().protection_snapshot(query)
+                        details = await self.repository.restore_exposure(notice, orders, lease)
+                        if details.session.guardian_owner != self.instance_id or details.session.guardian_epoch != lease.guardian_epoch:
+                            details = await self.repository.record_lease(lease)
+                        activated = await self._orders().activate_recovery(OptionRecoveryActivate(context=target, recovery_id=notice.recovery_id,
+                            guardian_instance_id=self.instance_id, guardian_epoch=lease.guardian_epoch, close_intent_id=details.active_close_intent_id))
+                        await self.repository.activate_recovery(activated, owner=self.instance_id, epoch=lease.guardian_epoch)
+                except OptionDomainError as exc:
+                    LOGGER.warning("Late option exposure remains fenced: %s", exc.code)
+            if len(targets) < 100:
+                return
+            after = targets[-1][0]
+
     async def observe_once(self):
+        await self.recover_once()
         after = ""
         while True:
             batch = await self.repository.active(after=after)
