@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable
 
 from ati_shared_sdk.app_logging.config import LoggingConfig
@@ -19,6 +19,8 @@ if TYPE_CHECKING:  # pragma: no cover - for typing only
     from ati_shared_sdk.common.strategy_orders_api import AsyncOrdersClient
     from .state import RiskStateStore
     from .subscribers import RiskDataMonitor
+    from .exposure_repository import ExposureRepository
+    from .exposure_service import AccountEvidencePort
 
 __all__ = ["RiskServiceResources"]
 
@@ -42,3 +44,7 @@ class RiskServiceResources:
     market_data_config_resolver: ServiceConfigResolver | None = None
     account_config_resolver: ServiceConfigResolver | None = None
     global_runtime: object | None = None
+    exposure_repository: ExposureRepository | None = None
+    exposure_account_evidence: AccountEvidencePort | None = None
+    exposure_certified_sources: dict[str, frozenset[str]] = field(default_factory=dict)
+    options_service_tokens: dict[str, str] | None = None

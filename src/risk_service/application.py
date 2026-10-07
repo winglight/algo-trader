@@ -51,6 +51,10 @@ from ati_shared_sdk.common.account_api import (
     AccountServiceResponseError,
     AccountServiceUnavailable,
 )
+from ati_shared_sdk.common.options.account_client import OptionAccountClient
+from ati_shared_sdk.common.options.errors import OptionDomainError
+from ati_shared_sdk.common.options.http_errors import option_error_response
+from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
 from ati_shared_sdk.common.risk.config import load_risk_settings
 from ati_shared_sdk.common.risk.engine import RiskEngine
 from ati_shared_sdk.common.risk.repository import RiskRuleRepository
@@ -62,6 +66,8 @@ from .config import (
     load_risk_service_settings,
 )
 from .resources import RiskServiceResources
+from .exposure_repository import ExposureRepository
+from .exposure_service import ExposureService
 from .routes import include_routes
 from .service import RiskService
 from .spec_runtime import SpecEEStateStore, SpecRiskRuntimeRegistry, build_spec_runtime_record
@@ -360,6 +366,8 @@ def create_app(
         settings = load_risk_service_settings(env_map)
     provided_resources = resources
     resources = resources or RiskServiceResources()
+    exposure_auth = (OptionServiceAuth(resources.options_service_tokens) if resources.options_service_tokens is not None
+                     else OptionServiceAuth.from_json(env_map.get("ATI_OPTIONS_SERVICE_TOKENS")))
 
     if provided_resources is None:
         _auto_configure_redis_manager(resources, env_map)
@@ -424,6 +432,8 @@ def create_app(
         background_tasks: list[asyncio.Task[None]] = []
         global_runtime: GlobalRiskRuntime | None = None
         account_client: AccountServiceClient | None = None
+        exposure_account = resources.exposure_account_evidence
+        exposure_service = None
         client_bootstrap: DiscoveredServiceClientBootstrap | None = None
         client_bootstrap_task: asyncio.Task[None] | None = None
         orders_config_resolver = resources.orders_config_resolver
@@ -498,6 +508,12 @@ def create_app(
 
         risk_service.set_repository(repository)
         resources.repository = repository
+        exposure_repository = resources.exposure_repository
+        if exposure_repository is None:
+            exposure_repository = ExposureRepository(repository.session_factory)
+        exposure_service = ExposureService(exposure_repository, account=exposure_account,
+            certified_sources=resources.exposure_certified_sources)
+        app.state.exposure_service = exposure_service
 
         state_store = resources.state_store
         if state_store is None:
@@ -572,6 +588,8 @@ def create_app(
             resolvers: Mapping[str, ServiceConfigResolver],
         ) -> None:
             nonlocal orders_client, market_data_helper, account_client
+            if exposure_account is None:
+                exposure_service.account = clients.get("exposure_account_evidence")
             orders_candidate = clients.get("orders_client")
             if isinstance(orders_candidate, AsyncOrdersClient):
                 orders_client = orders_candidate
@@ -604,6 +622,16 @@ def create_app(
             for attr, resolver in resolvers.items():
                 setattr(app.state, f"{attr}_resolver", resolver)
 
+        exposure_specs = ()
+        risk_token = exposure_auth.outbound_token("risk")
+        if exposure_account is None and risk_token:
+            exposure_specs = (DiscoveredServiceClientSpec(
+                service_name=settings.account_service_name,
+                state_attr="exposure_account_evidence",
+                factory=lambda resolver: OptionAccountClient("", service_token=risk_token,
+                    timeout=settings.account_rest_timeout, base_url_resolver=resolver.endpoint.resolve),
+                metadata_keys=("account_base_url", "rest_base_url", "api_url", "url"),
+            ),)
         client_bootstrap = DiscoveredServiceClientBootstrap(
             redis_manager=resources.redis_manager,
             app_state=app.state,
@@ -646,7 +674,7 @@ def create_app(
                     channel_prefix=settings.account_channel_prefix,
                     channels=account_channels,
                 ),
-            ),
+            ) + exposure_specs,
             on_update=_bind_discovered_clients,
             logger=LOGGER,
         )
@@ -1158,6 +1186,8 @@ def create_app(
                             timeframe,
                         )
             await stop_discovered_service_clients(client_bootstrap_task, client_bootstrap)
+            app.state.exposure_service = None
+            app.state.exposure_account_evidence = None
             await risk_service.shutdown()
             if registrar is not None:
                 try:
@@ -1190,6 +1220,9 @@ def create_app(
 
     app.state.settings = settings
     app.state.resources = resources
+    app.state.options_service_auth = exposure_auth
+    app.state.exposure_service = None
+    app.add_exception_handler(OptionDomainError, option_error_response)
 
     app.add_middleware(RequestIdMiddleware, header_name=settings.request_id_header)
     install_audit_http_middleware(app, service="risk", reporter=audit_reporter)

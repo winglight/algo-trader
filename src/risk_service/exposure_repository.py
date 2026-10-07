@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_string, decimal_value, digest, strict_json_loads, utc_datetime
 from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.exposure import AccountExposureClaim
+from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
 
 
 class AdmissionModel(BaseModel):
@@ -89,6 +90,7 @@ class AccountBudgetSnapshot(AdmissionModel):
     profile_id: str = Field(min_length=1, max_length=128)
     generation: int = Field(ge=1)
     snapshot_id: str = Field(min_length=1, max_length=128)
+    broker_snapshot_id: str | None = Field(default=None, min_length=1, max_length=128)
     checkpoint: str = Field(min_length=1, max_length=128)
     as_of: datetime
     free_bp_cash: str
@@ -102,6 +104,13 @@ class AccountBudgetSnapshot(AdmissionModel):
     all_order_writers_admission_version: int = Field(ge=0)
     options_enabled: bool
     global_halt: bool
+
+    @model_serializer(mode="wrap")
+    def preserve_legacy_snapshot(self, handler):
+        result = handler(self)
+        if self.broker_snapshot_id is None:
+            result.pop("broker_snapshot_id", None)
+        return result
 
     @field_validator("free_bp_cash", "cash_available", "open_risk_cash", "max_open_risk_cash", "bp_limit_cash")
     @classmethod
@@ -181,6 +190,30 @@ class ExposureRepository:
             require(digest(receipt) == result["receipt_hash"], "EXPOSURE_RECEIPT_CONFLICT", "Exposure command receipt changed.")
             return receipt
 
+    async def verify_account_evidence(self, evidence: AccountEvidenceSnapshot):
+        """Compare a remotely collected proof inside the financial transaction.
+
+        A caller in public_command uses the bound repository, so this check and
+        the subsequent mutation hold the same account row lock. No remote I/O.
+        """
+        evidence = AccountEvidenceSnapshot.model_validate(evidence.model_dump(mode="json"))
+        target = evidence.observation.execution_target
+        scope = AccountScope(broker=target.broker, environment=target.environment, account_id=target.account_id)
+        async with self.sessions() as session:
+            budget = await self._lock(session, scope.key)
+            self._ready(budget, self._now())
+            evidence.require_fresh(self.clock())
+            require(evidence.complete, "ACCOUNT_RECONCILIATION_REQUIRED", "Account evidence has unresolved exposure or permissions.")
+            observation = evidence.observation
+            require((budget["profile_id"], budget["generation"], budget["account_checkpoint"],
+                     budget.get("broker_snapshot_id") or budget["snapshot_id"]) ==
+                    (target.profile_id, target.expected_generation, evidence.checkpoint, observation.snapshot_id),
+                    "ACCOUNT_CHECKPOINT_CHANGED", "Installed budget and independent Account proof differ.")
+            require(observation.option_buying_power is not None and
+                    Decimal(str(budget["free_bp_cash"])) == decimal_value(observation.option_buying_power) and
+                    Decimal(str(budget["cash_available"])) == decimal_value(observation.cash_available),
+                    "ACCOUNT_BUDGET_EVIDENCE_MISMATCH", "Installed financial amounts differ from Account evidence.")
+
     async def _event(self, session, account_key, aggregate_id, event_type, payload):
         await session.execute("""INSERT INTO risk_exposure_outbox
             (event_id,account_key,aggregate_id,event_type,payload_hash,payload,created_at)
@@ -235,14 +268,15 @@ class ExposureRepository:
                 require(current["snapshot_hash"] == digest(snapshot.model_dump(mode="json")), "CONTENT_HASH_CONFLICT", "Snapshot ID has different contents.")
                 return
             await session.execute("""UPDATE account_exposure_budget SET
-                profile_id=:profile_id,generation=:generation,snapshot_id=:snapshot_id,snapshot_hash=:snapshot_hash,
+                profile_id=:profile_id,generation=:generation,snapshot_id=:snapshot_id,broker_snapshot_id=:broker_snapshot_id,snapshot_hash=:snapshot_hash,
                 account_checkpoint=:checkpoint,as_of=:as_of,free_bp_cash=:free_bp_cash,cash_available=:cash_available,
                 open_risk_cash=:open_risk_cash,max_open_risk_cash=:max_open_risk_cash,bp_limit_cash=:bp_limit_cash,
                 complete=:complete,unresolved_orders=:unresolved_orders,unallocated_positions=:unallocated_positions,
                 all_order_writers_admission_version=:all_order_writers_admission_version,
                 options_enabled=:options_enabled,global_halt=:global_halt,revision=revision+1 WHERE account_key=:key""",
                 {**snapshot.model_dump(exclude={"account"}), "key": key, "as_of": as_of,
-                 "snapshot_hash": digest(snapshot.model_dump(mode="json"))})
+                 "snapshot_hash": digest(snapshot.model_dump(mode="json")),
+                 "broker_snapshot_id": snapshot.broker_snapshot_id or snapshot.snapshot_id})
             await self._event(session, key, key, "ACCOUNT_CHECKPOINT", {"snapshot_id": snapshot.snapshot_id, "checkpoint": snapshot.checkpoint})
 
     @staticmethod
@@ -274,7 +308,7 @@ class ExposureRepository:
             self._ready(budget, now)
             require(budget["profile_id"] == request.profile_id and budget["generation"] == request.expected_generation,
                     "EXECUTION_TARGET_CHANGED", "Admission target changed.")
-            require(budget["snapshot_id"] == request.snapshot_id and budget["account_checkpoint"] == request.account_checkpoint,
+            require((budget.get("broker_snapshot_id") or budget["snapshot_id"]) == request.snapshot_id and budget["account_checkpoint"] == request.account_checkpoint,
                     "ACCOUNT_CHECKPOINT_CHANGED", "Re-evaluate against the current Account checkpoint.")
             # Only HELD, provably unclaimed rows can expire. COMMITTED/REFLECTED never do.
             result = await session.execute("""SELECT * FROM account_exposure_claims
@@ -302,7 +336,8 @@ class ExposureRepository:
                  :profile_id,:expected_generation,'HELD',:required_bp_cash,:required_cash,:incremental_risk_cash,
                  :required_bp_cash,:required_cash,:account_checkpoint,:now,:expiry,1,:source_claim,:claim_hash)""",
                 {**request.model_dump(exclude={"account"}), "id": reservation_id, "key": key,
-                 "request_hash": payload_hash, "now": now, "expiry": now + timedelta(seconds=30),
+                 "request_hash": payload_hash, "now": now, "expiry": min(now + timedelta(seconds=30),
+                     utc_datetime(request.source_claim.expires_at).replace(tzinfo=None)) if request.source_claim else now + timedelta(seconds=30),
                  "source_claim": canonical_bytes(request.source_claim.model_dump(mode="json")).decode() if request.source_claim else None,
                  "claim_hash": digest(request.source_claim.model_dump(mode="json")) if request.source_claim else None})
             await self._event(session, key, reservation_id, "RESERVATION_HELD", {"reservation_id": reservation_id, "owner_domain": request.owner_domain, "command_id": request.command_id})
@@ -337,6 +372,8 @@ class ExposureRepository:
             require(row["status"] == "HELD" and row["expires_at"] > self._now(), "RESERVATION_EXPIRED", "Only an unexpired HELD claim can be committed.")
             self._ready(budget, self._now())
             require(budget["profile_id"] == profile_id and budget["generation"] == generation, "EXECUTION_TARGET_CHANGED", "Account changed before claim.")
+            require(budget["account_checkpoint"] == row["account_checkpoint"], "ACCOUNT_CHECKPOINT_CHANGED",
+                    "Account changed after reservation; obtain a new admission decision.")
             require(row["owner_domain"] != "OPTIONS" or protection_ready is True,
                     "PROTECTION_NOT_READY", "Option entry requires PREPARED Guardian evidence.")
             await session.execute(f"""UPDATE account_exposure_claims SET status='COMMITTED', {column}=:order_id,
