@@ -8,15 +8,17 @@ from uuid import uuid4
 from ati_shared_sdk.common.options.canonical import utc_datetime
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.orders_control import WriterLeaseClaim, WriterLeaseRenew
+from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery
 
 LOGGER = logging.getLogger(__name__)
 
 
 class OptionGuardian:
-    def __init__(self, repository, *, orders=None, instance_id=None):
-        self.repository, self.orders = repository, orders
+    def __init__(self, repository, *, orders=None, account=None, instance_id=None):
+        self.repository, self.orders, self.account = repository, orders, account
         self.instance_id = instance_id or "guardian-" + str(uuid4())
         self._task = None
+        self._input_task = None
 
     def _orders(self):
         require(self.orders is not None, "GUARDIAN_ORDERS_UNAVAILABLE", "Guardian needs the authenticated Orders client.")
@@ -52,21 +54,61 @@ class OptionGuardian:
                 return
             after = batch[-1].session.protection_session_id
 
-    async def _run(self):
+    async def observe(self, details):
+        state = details.session
+        await self._orders().sync_events(state.execution_target)
+        query = ProtectionOrdersQuery(context=state.execution_target, protection_session_id=state.protection_session_id,
+            basket_id=details.spec.basket_id, round_id=state.round_id, plan_hash=state.plan_hash)
+        orders = await self._orders().protection_snapshot(query)
+        account = None
+        if self.account is not None:
+            try:
+                account = await self.account.snapshot(state.execution_target, refresh=True)
+            except OptionDomainError as exc:
+                LOGGER.warning("Guardian Account observation unavailable: %s", exc.code)
+        # Account unavailability cannot erase already committed Orders fills.
+        return await self.repository.record_inputs(orders, account, owner=self.instance_id, epoch=state.guardian_epoch)
+
+    async def observe_once(self):
+        after = ""
+        while True:
+            batch = await self.repository.active(after=after)
+            for details in batch:
+                state = details.session
+                if state.guardian_owner != self.instance_id or state.lease_expires_at is None or utc_datetime(state.lease_expires_at) <= datetime.now(timezone.utc):
+                    continue
+                try:
+                    await self.observe(details)
+                except OptionDomainError as exc:
+                    LOGGER.warning("Guardian inputs for %s unavailable: %s", state.protection_session_id, exc.code)
+                    try:
+                        await self.repository.input_failure(state.protection_session_id, state.execution_target,
+                            owner=self.instance_id, epoch=state.guardian_epoch, reason=exc.code)
+                    except OptionDomainError:
+                        # A replaced instance cannot publish a new health state.
+                        pass
+            if len(batch) < 100:
+                return
+            after = batch[-1].session.protection_session_id
+
+    async def _run(self, operation):
         while True:
             started = asyncio.get_running_loop().time()
             try:
-                await self.run_once()
+                await operation()
             except Exception:
                 LOGGER.exception("Option Guardian recovery pass failed")
             await asyncio.sleep(max(0, 5 - (asyncio.get_running_loop().time() - started)))
 
     def start(self):
         if self._task is None:
-            self._task = asyncio.create_task(self._run(), name="option-guardian")
+            self._task = asyncio.create_task(self._run(self.run_once), name="option-guardian")
+            # Broker/Account I/O cannot delay the independent writer heartbeat.
+            self._input_task = asyncio.create_task(self._run(self.observe_once), name="option-guardian-inputs")
 
     async def stop(self):
-        if self._task is not None:
-            self._task.cancel()
-            await asyncio.gather(self._task, return_exceptions=True)
-            self._task = None
+        tasks = [task for task in (self._task, self._input_task) if task is not None]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self._task = self._input_task = None

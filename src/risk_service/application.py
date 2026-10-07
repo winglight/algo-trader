@@ -518,7 +518,7 @@ def create_app(
             certified_sources=resources.exposure_certified_sources)
         app.state.exposure_service = exposure_service
         protection_repository = OptionProtectionRepository(exposure_repository)
-        guardian = OptionGuardian(protection_repository, orders=resources.option_guardian_orders)
+        guardian = OptionGuardian(protection_repository, orders=resources.option_guardian_orders, account=exposure_account)
         guardian_enabled = resources.option_guardian_enabled or os.getenv("RISK_OPTIONS_GUARDIAN_ENABLED", "").lower() in _TRUTHY
         app.state.option_protection_repository = protection_repository
         app.state.option_guardian = guardian
@@ -598,6 +598,7 @@ def create_app(
             nonlocal orders_client, market_data_helper, account_client
             if exposure_account is None:
                 exposure_service.account = clients.get("exposure_account_evidence")
+                guardian.account = exposure_service.account
             if resources.option_guardian_orders is None:
                 guardian.orders = clients.get("option_guardian_orders")
             orders_candidate = clients.get("orders_client")
