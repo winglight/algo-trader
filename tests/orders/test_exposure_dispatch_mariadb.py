@@ -26,6 +26,7 @@ async def setup():
     async with environment() as env:
         sql = (Path(__file__).resolve().parents[2] / "data/algo_trader.sql").read_text()
         block = sql.split("-- ATI_OPTIONS_V9_LEGACY_ADMISSION_BEGIN")[1].split("-- ATI_OPTIONS_V9_LEGACY_ADMISSION_END")[0]
+        block += sql.split("-- ATI_OPTIONS_V9_CASH_ESTIMATION_BEGIN")[1].split("-- ATI_OPTIONS_V9_CASH_ESTIMATION_END")[0]
         order_ids = []
         async with env.sessions() as session:
             for name in ("orders", "option_order_account"):

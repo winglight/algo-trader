@@ -14,7 +14,8 @@ from typing import Mapping, Protocol
 from uuid import uuid4
 
 from ati_shared_sdk.common.options.account_evidence import account_key
-from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_string, decimal_value, digest, strict_json_loads, utc_datetime
+from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_string, decimal_value, digest, strict_json_loads, utc_datetime, utc_string
+from ati_shared_sdk.common.options.cash_exposure import CashAdmissionPolicy, CashExposureEstimate, estimate_cash_opening
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.exposure import ExposureCommit, ExposureReserve
 from ati_shared_sdk.common.options.models import Reservation
@@ -28,7 +29,7 @@ def _wire(value):
     # Legacy order DTOs contain floats. Pin their actual normalized values as
     # decimal strings for the hash; never feed float arithmetic into admission.
     if isinstance(value, Enum): return value.value
-    if isinstance(value, (float, Decimal)): return decimal_string(decimal_value(str(value)))
+    if isinstance(value, (float, Decimal)): return decimal_string(Decimal(str(value)))
     if isinstance(value, Mapping): return {key: _wire(item) for key, item in value.items()}
     if isinstance(value, (tuple, list)): return [_wire(item) for item in value]
     return value
@@ -60,6 +61,31 @@ class ExposureDispatchRepository:
                 request.claim.command_id == result["command_id"] and request.order_payload_hash == result["order_payload_hash"],
                 "EXPOSURE_DISPATCH_CONFLICT", "Retained admission request changed.")
         result["request"] = request
+        evidence = result.get("estimation_evidence")
+        require((evidence is None) == (result.get("estimation_hash") is None),
+                "EXPOSURE_DISPATCH_CONFLICT", "Estimation evidence and hash must be retained together.")
+        if evidence is not None:
+            evidence = strict_json_loads(evidence)
+            require(digest(evidence) == result["estimation_hash"] and set(evidence) == {"estimate", "policy"},
+                    "EXPOSURE_DISPATCH_CONFLICT", "Retained estimation evidence changed.")
+            estimate = CashExposureEstimate.model_validate(evidence["estimate"])
+            policy = CashAdmissionPolicy.model_validate(evidence["policy"])
+            reproduced = estimate_cash_opening(estimate.order, estimate.instrument, estimate.fees,
+                now=max(utc_datetime(estimate.instrument.as_of), utc_datetime(estimate.fees.as_of)))
+            claim = request.claim
+            require(reproduced == estimate and policy.enabled and policy.context == claim.execution_target and
+                    policy.fees == estimate.fees and estimate.order.context == claim.execution_target and
+                    estimate.order.order_payload_hash == request.order_payload_hash and
+                    (estimate.required_cash, estimate.required_buying_power, estimate.incremental_max_loss_cash,
+                     estimate.estimation_source, estimate.estimation_as_of) ==
+                    (claim.required_cash, claim.required_buying_power, claim.incremental_max_loss_cash,
+                     claim.estimation_source, claim.estimation_as_of) and
+                    claim.expires_at == utc_string(min(utc_datetime(estimate.expires_at), utc_datetime(policy.expires_at))) and
+                    len(claim.contract_deltas) == 1 and
+                    (claim.contract_deltas[0].instrument_id, claim.contract_deltas[0].asset_class, claim.contract_deltas[0].signed_quantity) ==
+                    (estimate.order.instrument_id, estimate.order.asset_class, estimate.order.quantity),
+                    "EXPOSURE_DISPATCH_CONFLICT", "Retained cash estimate does not reproduce the admitted claim.")
+            result["estimate"], result["policy"] = estimate, policy
         if result["reservation_receipt"] is not None:
             receipt = Reservation.model_validate(strict_json_loads(result["reservation_receipt"]))
             require(digest(receipt.model_dump(mode="json")) == result["receipt_hash"] and
@@ -75,26 +101,32 @@ class ExposureDispatchRepository:
                               {"key": account_key(target), "order": order_id})
             return self._read(value) if value else None
 
-    async def prepare(self, order_id, request):
+    async def prepare(self, order_id, request, *, estimation_evidence=None, policy_evidence=None):
         request = ExposureReserve.model_validate(request.model_dump(mode="json"))
         target = request.claim.execution_target
         require(type(order_id) is int and order_id > 0, "EXPOSURE_DISPATCH_INVALID", "A persisted order is required.")
         params = {"key": account_key(target), "order": order_id}
+        require((estimation_evidence is None) == (policy_evidence is None), "EXPOSURE_ESTIMATE_INVALID", "Estimate and policy must be supplied together.")
+        evidence = None if estimation_evidence is None else {"estimate": estimation_evidence.model_dump(mode="json"), "policy": policy_evidence}
         async with self.sessions() as session:
             await lock_account(session, target)
             existing = await row(session, "SELECT * FROM order_exposure_dispatch WHERE account_key=:key AND order_id=:order", params)
             if existing:
                 require(existing["request_hash"] == digest(request.model_dump(mode="json")),
                         "IDEMPOTENCY_CONFLICT", "Order admission is bound to its original input.")
+                require(evidence is None or existing.get("estimation_hash") == digest(evidence),
+                        "IDEMPOTENCY_CONFLICT", "Retained estimate and policy are immutable.")
                 return self._read(existing)
             used = await row(session, "SELECT order_id FROM order_exposure_dispatch WHERE account_key=:key AND command_id=:command",
                              {"key": params["key"], "command": request.claim.command_id})
             require(used is None, "IDEMPOTENCY_CONFLICT", "Admission command belongs to another order.")
             await session.execute("""INSERT INTO order_exposure_dispatch
-                (account_key,order_id,command_id,request_hash,request_payload,order_payload_hash,phase,version,updated_at)
-                VALUES (:key,:order,:command,:hash,:payload,:order_hash,'PREPARED',1,UTC_TIMESTAMP(6))""",
+                (account_key,order_id,command_id,request_hash,request_payload,order_payload_hash,estimation_hash,estimation_evidence,phase,version,updated_at)
+                VALUES (:key,:order,:command,:hash,:payload,:order_hash,:estimate_hash,:estimate,'PREPARED',1,UTC_TIMESTAMP(6))""",
                 {**params, "command": request.claim.command_id, "hash": digest(request.model_dump(mode="json")),
-                 "payload": canonical_bytes(request.model_dump(mode="json")).decode(), "order_hash": request.order_payload_hash})
+                 "payload": canonical_bytes(request.model_dump(mode="json")).decode(), "order_hash": request.order_payload_hash,
+                 "estimate_hash": None if evidence is None else digest(evidence),
+                 "estimate": None if evidence is None else canonical_bytes(evidence).decode()})
             return self._read(await row(session, "SELECT * FROM order_exposure_dispatch WHERE account_key=:key AND order_id=:order", params))
 
     async def record_reservation(self, target, order_id, receipt):
