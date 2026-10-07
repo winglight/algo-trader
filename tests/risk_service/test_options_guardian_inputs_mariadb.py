@@ -42,6 +42,7 @@ from src.account.options_service import OptionAccountEvidenceService
 from src.orders.options_collector import OptionJournalCollector
 from src.orders.options_leases import OptionWriterLeaseRepository
 from src.orders.options_group_service import OptionGroupService
+from ati_shared_sdk.common.options.cancel import OptionCancelClient, OptionCancelRequest
 from src.orders.options_terminal import OptionTerminalService
 from src.orders.options_inbox import OptionEventInbox
 from src.orders.options_lease_service import OptionWriterLeaseService
@@ -305,6 +306,21 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             working = await observe()
                             assert working.session.status == "EXIT_WORKING", working.health_reasons
                             assert working.session.active_close_group_id == close_command.order_group.order_group_id
+                            group_id = close_command.order_group.order_group_id
+                            current = await groups.details(target, group_id)
+                            cancel_request = OptionCancelRequest(context=target, command_id="cancel-" + str(uuid4()),
+                                expected_version=current["resource_version"], reason="USER")
+                            cancel_client = OptionCancelClient("http://orders", service_token=tokens["risk"], client=orders_http)
+                            canceled = await cancel_client.request_cancel(group_id, cancel_request)
+                            assert canceled == await cancel_client.request_cancel(group_id, cancel_request)
+                            cancel_command = next(command for command, _ in await orders_app.state.option_group_service.cancels.pending()
+                                if command.request.command_id == cancel_request.command_id)
+                            cancel_receipt = await orders_app.state.option_group_service.dispatch_cancel(cancel_command)
+                            assert cancel_receipt.native["status"] == "REQUESTED"
+                            assert await orders_app.state.option_group_service.dispatch_cancel(cancel_command, recover=True) == cancel_receipt
+                            assert market.native.cancellations == [dispatched.native["parent_order_ref"]]
+                            assert (await groups.details(target, group_id))["order_group"]["status"] == "CANCEL_PENDING"
+                            assert (await exposure.get(scope, receipt["reservation"]["reservation_id"]))["status"] == "COMMITTED"
                             for index in (0, 1):
                                 await record(groups, fills, target, close_command, leg_index=index)
                                 actual[spec.legs[index].leg_id] = 0
@@ -356,6 +372,6 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert raw is not None and fee_id.encode() in bytes(raw["raw_payload"])
                 finally:
                     async with sessions() as session:
-                        for table in ("broker_option_lifecycle_evidence", "broker_option_dispatch", "option_protection_command", "option_protection_session", "option_account_outbox", "option_account_fee", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):
+                        for table in ("broker_option_cancel", "broker_option_lifecycle_evidence", "broker_option_dispatch", "option_protection_command", "option_protection_session", "option_account_outbox", "option_account_fee", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):
                             await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": scope.key})
     asyncio.run(scenario())

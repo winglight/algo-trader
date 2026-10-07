@@ -161,7 +161,15 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
                 if params["status"] == "open": records = [item for item in records if item["status"] not in {"filled", "canceled", "expired", "rejected"}]
                 if params["status"] == "all": assert params["asset_class"] == "us_option" and params["direction"] == "desc"
                 return httpx.Response(200, json=records)
+            if path.startswith("/v2/orders/"):
+                return httpx.Response(200, json=native.order_records[path.rsplit("/", 1)[1]])
             raise AssertionError("Unexpected broker read: " + str(request.url))
+        if request.method == "DELETE":
+            parent = request.url.path.rsplit("/", 1)[1]
+            assert request.url.path == "/v2/orders/" + parent and parent in native.order_records
+            native.cancellations.append(parent)
+            native.order_records[parent]["status"] = "pending_cancel"
+            return httpx.Response(204)
         # Only the external broker response is synthetic. The adapter, gate,
         # exact JSON POST and response parser execute their production code.
         assert request.method == "POST" and str(request.url) == "https://paper-api.alpaca.markets/v2/orders"
@@ -192,6 +200,7 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
             self.submitted = submitted
             self.raw_events = []
             self.order_records = {}
+            self.cancellations = []
             self.lifecycle_records = []
             self.fee_records = []
             self.actual = {leg.leg_id: 0 for leg in spec.legs}

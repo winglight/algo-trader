@@ -64,7 +64,7 @@ async def database(target_override=None):
             if installed:
                 async with sessions() as session:
                     params = {"key": account_key(target)}
-                    for table in ("option_terminal_reconciliation", "option_broker_feed_event", "option_broker_feed_cursor"):
+                    for table in ("option_cancel_command", "option_terminal_reconciliation", "option_broker_feed_event", "option_broker_feed_cursor"):
                         await session.execute(f"DELETE FROM {table} WHERE account_key=:key", params)
                     await session.execute("DELETE FROM option_order_status_fact WHERE group_id IN (SELECT group_id FROM option_order_group WHERE account_key=:key)", params)
                     for table in ("option_execution_alias_source", "option_execution_alias", "option_broker_order_link", "option_order_effect_owner", "option_order_client_ref", "option_order_raw_inbox", "option_order_outbox"):

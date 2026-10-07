@@ -6,6 +6,8 @@ from pydantic import ValidationError
 from ati_shared_sdk.common.options.canonical import strict_json_loads
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import OptionOrderGroupCommand
+from ati_shared_sdk.common.options.cancel import OptionCancelCommand
+from .option_cancel import GuardedOptionCancel
 
 router = APIRouter(prefix="/broker/options/v1/orders", tags=["broker-option-dispatch"])
 
@@ -32,3 +34,28 @@ async def submit(request: Request):
 @router.post("/receipt")
 async def receipt(request: Request):
     return await dispatch(request, True)
+
+
+async def cancellation(request, recover):
+    auth = getattr(request.app.state, "options_service_auth", None)
+    require(auth is not None, "SERVICE_AUTH_UNCONFIGURED", "Cancellation requires service authentication.")
+    auth.authenticate(request.headers.get("authorization"), allowed=frozenset({"orders"}))
+    require(not request.query_params, "DISPATCH_REQUEST_INVALID", "Cancellation accepts no query overrides.")
+    try:
+        command = OptionCancelCommand.model_validate(strict_json_loads(await request.body()))
+    except ValidationError as exc:
+        raise OptionDomainError("DISPATCH_REQUEST_INVALID", "An exact cancellation command is required.") from exc
+    dispatch = getattr(request.app.state, "option_dispatch_service", None)
+    require(dispatch is not None, "OPTION_DISPATCH_UNAVAILABLE", "Option dispatch storage is unavailable.")
+    service = GuardedOptionCancel(dispatch)
+    return await (service.recover(command) if recover else service.submit(command))
+
+
+@router.post("/cancel")
+async def cancel(request: Request):
+    return await cancellation(request, False)
+
+
+@router.post("/cancel-receipt")
+async def cancel_receipt(request: Request):
+    return await cancellation(request, True)

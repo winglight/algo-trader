@@ -227,9 +227,10 @@ class RunnerOptionContext:
         if self._bound is not None:
             await self.repository.invalidate(self._bound[0].connection_id)
 
-    async def guarded_option_order(self, scope, request, *, authorize, check_authority):
+    async def guarded_option_order(self, scope, request, *, authorize, check_authority, cancel_original=None):
         active, verified = await self.verified_account(scope)
-        require(getattr(active, "submission_gate_version", None) == 1 and callable(getattr(active, "submit_option_order_guarded", None)),
+        operation = "submit_option_order_guarded" if cancel_original is None else "cancel_option_order_guarded"
+        require(getattr(active, "submission_gate_version", None) == 1 and callable(getattr(active, operation, None)),
                 "BROKER_SUBMISSION_GUARD_UNAVAILABLE", "Adapter needs an explicit native option submission gate.")
         active.bind_option_account(verified)
         original, nonce, fingerprint = self._bound, self._nonce, order_fingerprint(request)
@@ -247,7 +248,8 @@ class RunnerOptionContext:
             current()
         gate = SubmissionGate(validate, current)
         try:
-            result = await active.submit_option_order_guarded(request, gate)
+            result = (await active.submit_option_order_guarded(request, gate) if cancel_original is None else
+                await active.cancel_option_order_guarded(request, gate, original=cancel_original))
             require(gate.consumed, "BROKER_SUBMISSION_GUARD_UNAVAILABLE", "Adapter did not consume the option submission gate.")
             return result
         finally:

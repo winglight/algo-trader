@@ -6,6 +6,7 @@ import logging
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import OptionOrderGroupCommand
 from .options_dispatch import OptionGroupDispatchRepository
+from .options_cancel import OptionCancelRepository
 
 LOGGER = logging.getLogger(__name__)
 
@@ -15,6 +16,31 @@ class OptionGroupService:
         self.repository, self.guard, self.risk = repository, guard, risk
         self.runner = runner
         self.dispatches = OptionGroupDispatchRepository(repository.sessions)
+        self.cancels = OptionCancelRepository(repository.sessions)
+
+    async def cancel(self, group_id, request, *, issuer):
+        require(self.guard is not None and self.risk is not None, "PROTECTION_UNAVAILABLE", "Cancellation needs current context and Guardian.")
+        await self.guard.guard(request.context)
+        current = await self.repository.details(request.context, group_id)
+        details = await self.risk.get(current["order_group"]["protection_session_id"], request.context)
+        return await self.cancels.request(group_id, request, issuer=issuer, details=details)
+
+    async def authorize_cancel(self, command):
+        require(self.guard is not None, "ORDERS_CONTEXT_UNAVAILABLE", "A current Runner guard is required.")
+        await self.guard.guard(command.request.context)
+        approval = await self.cancels.authorize(command)
+        await self.guard.guard(command.request.context)
+        return approval
+
+    async def dispatch_cancel(self, command, *, recover=False):
+        require(self.runner is not None, "OPTION_DISPATCH_UNAVAILABLE", "Cancellation needs the authenticated Runner.")
+        try:
+            receipt = await self.runner.cancel_option_group(command, recover=recover)
+            await self.cancels.finish(command, receipt)
+            return receipt
+        except BaseException:
+            await self.cancels.finish(command)
+            raise
 
     async def _authority(self, command):
         group = command.order_group
@@ -64,6 +90,11 @@ class OptionGroupService:
             raise
 
     async def run_once(self):
+        for command, recover in await self.cancels.pending():
+            try:
+                await self.dispatch_cancel(command, recover=recover)
+            except OptionDomainError as exc:
+                LOGGER.warning("Option cancellation %s awaits reconciliation: %s", command.request.command_id, exc.code)
         for command in await self.dispatches.pending():
             try:
                 await self.dispatch(command)

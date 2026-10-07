@@ -1,0 +1,112 @@
+"""Durable cancel requests, independent of entry prices and exposure release."""
+
+from datetime import timedelta, timezone
+from urllib.parse import quote
+
+from ati_shared_sdk.common.options.account_evidence import account_key
+from ati_shared_sdk.common.options.cancel import OptionCancelRequest, OptionCancelCommand, OptionCancelApproval, OptionCancelReceipt
+from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, utc_string
+from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.options.models import CommandAccepted, OptionOrderGroupCommand
+from ati_shared_sdk.common.options.option_dispatch import OptionDispatchReceipt
+
+from .options_leases import OptionWriterLeaseRepository
+from .options_ownership import group_event, payload, rows
+from .options_store import lock_account, row
+
+
+class OptionCancelRepository:
+    def __init__(self, sessions):
+        self.sessions, self.leases = sessions, OptionWriterLeaseRepository(sessions)
+
+    async def request(self, group_id, request, *, issuer, details):
+        request = OptionCancelRequest.model_validate(request.model_dump(mode="json"))
+        target, key = request.context, account_key(request.context)
+        request_hash = digest([group_id, issuer, request.model_dump(mode="json")])
+        async with self.sessions() as session:
+            await lock_account(session, target)
+            previous = await row(session, "SELECT * FROM option_cancel_command WHERE account_key=:key AND command_id=:command",
+                {"key": key, "command": request.command_id})
+            if previous:
+                require(previous["request_hash"] == request_hash, "IDEMPOTENCY_CONFLICT", "Cancel command ID already has different contents.")
+                return CommandAccepted.model_validate(payload(previous["accepted_receipt"]))
+            state = await row(session, "SELECT * FROM option_order_group WHERE account_key=:key AND group_id=:id", {"key": key, "id": group_id})
+            require(state is not None, "ORDER_GROUP_NOT_FOUND", "No group exists in this account.")
+            original = OptionOrderGroupCommand.model_validate(payload(state["request"]))
+            group = original.order_group
+            require(issuer == "risk" or (issuer == "options" and group.action == "OPEN"), "SERVICE_SCOPE_DENIED", "Only Guardian can cancel a closing order.")
+            require(details.session.protection_session_id == group.protection_session_id and details.session.execution_target == target
+                    and details.session.plan_hash == group.plan_hash and details.session.status != "CLOSED",
+                    "PROTECTION_SCOPE_CONFLICT", "Cancellation needs the group's current Guardian.")
+            await self.leases.assert_writer(session, target, group.protection_session_id, details.session.guardian_epoch,
+                owner=details.session.guardian_owner)
+            require(state["resource_version"] == request.expected_version, "VERSION_CONFLICT", "Group changed before cancellation.")
+            require(state["status"] not in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}, "ORDER_ALREADY_TERMINAL", "Terminal groups need reconciliation.")
+            existing = await row(session, "SELECT command_id FROM option_cancel_command WHERE account_key=:key AND group_id=:id LIMIT 1",
+                {"key": key, "id": group_id})
+            require(existing is None, "CANCEL_ALREADY_REQUESTED", "Reconcile the existing cancel instead of issuing another native attempt.")
+            native = None
+            if state["dispatch_receipt"] is not None:
+                receipt = OptionDispatchReceipt.model_validate(payload(state["dispatch_receipt"]))
+                require(digest(receipt.model_dump(mode="json")) == state["dispatch_receipt_hash"], "DISPATCH_RECEIPT_INVALID", "Stored dispatch receipt changed.")
+                native = receipt.check(original).parent_order_ref
+            if native is None:
+                links = await rows(session, "SELECT broker_order_id FROM option_broker_order_link WHERE account_key=:key AND group_id=:id AND leg_id IS NULL",
+                    {"key": key, "id": group_id})
+                require(len(links) == 1, "CANCEL_NATIVE_ORDER_UNRESOLVED", "Resolve the original native parent before cancellation.")
+                native = links[0]["broker_order_id"]
+            command = OptionCancelCommand(request=request, original=original, parent_order_ref=native,
+                guardian_instance_id=details.session.guardian_owner, guardian_epoch=details.session.guardian_epoch)
+            accepted = CommandAccepted(command_id=request.command_id, status="ACCEPTED", resource_id=group_id,
+                resource_version=state["resource_version"] + 1, status_url="/internal/options/v1/order-groups/" + quote(group_id, safe=""),
+                correlation_id=digest([key, request.command_id]))
+            await session.execute("""INSERT INTO option_cancel_command
+                (account_key,command_id,group_id,request_hash,command_hash,command_payload,accepted_receipt,phase,created_at,updated_at)
+                VALUES (:key,:id,:group,:request_hash,:hash,:command,:receipt,'PENDING',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))""",
+                {"key": key, "id": request.command_id, "group": group_id, "request_hash": request_hash, "hash": command.command_hash,
+                 "command": canonical_bytes(command.model_dump(mode="json")).decode(), "receipt": canonical_bytes(accepted.model_dump(mode="json")).decode()})
+            state["resource_version"] += 1
+            await session.execute("UPDATE option_order_group SET status='CANCEL_PENDING',resource_version=:version,updated_at=UTC_TIMESTAMP(6) WHERE group_id=:id",
+                {"id": group_id, "version": state["resource_version"]})
+            await group_event(session, state, "CANCEL_REQUESTED", {"command_id": request.command_id, "command_hash": command.command_hash})
+            return accepted
+
+    async def pending(self):
+        async with self.sessions() as session:
+            result = await rows(session, """SELECT c.command_payload,c.phase FROM option_cancel_command c
+                JOIN option_order_group g ON g.group_id=c.group_id WHERE c.phase IN ('PENDING','SENDING','UNKNOWN')
+                AND g.status NOT IN ('FILLED','CANCELED','REJECTED','EXPIRED') ORDER BY c.created_at LIMIT 100""", {})
+            return [(OptionCancelCommand.model_validate(payload(item["command_payload"])), item["phase"] != "PENDING") for item in result]
+
+    async def authorize(self, command):
+        target, group = command.request.context, command.original.order_group
+        async with self.sessions() as session:
+            await lock_account(session, target)
+            stored = await row(session, "SELECT * FROM option_cancel_command WHERE account_key=:key AND command_id=:id",
+                {"key": account_key(target), "id": command.request.command_id})
+            require(stored is not None and stored["command_hash"] == command.command_hash
+                    and payload(stored["command_payload"]) == command.model_dump(mode="json") and stored["phase"] in {"PENDING", "SENDING"},
+                    "CANCEL_AUTHORIZATION_INVALID", "The exact cancellation must remain pending in Orders.")
+            state = await row(session, "SELECT status,payload_hash FROM option_order_group WHERE group_id=:id", {"id": group.order_group_id})
+            require(state is not None and state["payload_hash"] == command.original.payload_hash and state["status"] == "CANCEL_PENDING",
+                    "CANCEL_ORDER_CHANGED", "The original order is no longer pending cancellation.")
+            lease = await self.leases.assert_writer(session, target, group.protection_session_id, command.guardian_epoch, owner=command.guardian_instance_id)
+            now = (await self.leases._now(session)).replace(tzinfo=timezone.utc)
+            from ati_shared_sdk.common.options.canonical import utc_datetime
+            await session.execute("UPDATE option_cancel_command SET phase='SENDING',updated_at=UTC_TIMESTAMP(6) WHERE account_key=:key AND command_id=:id",
+                {"key": account_key(target), "id": command.request.command_id})
+            return OptionCancelApproval(command_hash=command.command_hash, checked_at=utc_string(now),
+                valid_until=utc_string(min(now + timedelta(seconds=2), utc_datetime(lease.expires_at))))
+
+    async def finish(self, command, receipt=None):
+        if receipt is not None:
+            receipt = OptionCancelReceipt.model_validate(receipt.model_dump(mode="json"))
+            receipt.check(command)
+        wire = receipt.model_dump(mode="json") if receipt is not None else None
+        async with self.sessions() as session:
+            await lock_account(session, command.request.context)
+            await session.execute("""UPDATE option_cancel_command SET phase=:phase,receipt_payload=:receipt,receipt_hash=:hash,
+                updated_at=UTC_TIMESTAMP(6) WHERE account_key=:key AND command_id=:id AND command_hash=:command_hash AND phase IN ('SENDING','UNKNOWN')""",
+                {"key": account_key(command.request.context), "id": command.request.command_id, "command_hash": command.command_hash,
+                 "phase": "ACKNOWLEDGED" if wire else "UNKNOWN", "receipt": canonical_bytes(wire).decode() if wire else None,
+                 "hash": digest(wire) if wire else None})

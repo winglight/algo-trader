@@ -6,8 +6,39 @@ from pydantic import ValidationError
 from ati_shared_sdk.common.options.canonical import strict_json_loads
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import OptionOrderGroupCommand
+from ati_shared_sdk.common.options.cancel import OptionCancelRequest, OptionCancelCommand
 
 router = APIRouter(prefix="/internal/options/v1/order-groups", tags=["option-groups"])
+
+
+@router.post("/authorize-cancel")
+async def authorize_cancel(request: Request):
+    auth = getattr(request.app.state, "options_service_auth", None)
+    require(auth is not None, "SERVICE_AUTH_UNCONFIGURED", "Cancel authorization requires service authentication.")
+    auth.authenticate(request.headers.get("authorization"), allowed=frozenset({"broker-runner"}))
+    require(not request.query_params, "ORDER_COMMAND_INVALID", "Cancellation accepts no query overrides.")
+    try:
+        command = OptionCancelCommand.model_validate(strict_json_loads(await request.body()))
+    except ValidationError as exc:
+        raise OptionDomainError("ORDER_COMMAND_INVALID", "A complete cancellation command is required.") from exc
+    service = getattr(request.app.state, "option_group_service", None)
+    require(service is not None, "ORDER_STORAGE_UNAVAILABLE", "Group storage is unavailable.")
+    return await service.authorize_cancel(command)
+
+
+@router.post("/{group_id}/cancel", status_code=202)
+async def cancel(group_id: str, request: Request):
+    auth = getattr(request.app.state, "options_service_auth", None)
+    require(auth is not None, "SERVICE_AUTH_UNCONFIGURED", "Cancellation requires service authentication.")
+    issuer = auth.authenticate(request.headers.get("authorization"), allowed=frozenset({"risk", "options"}))
+    require(not request.query_params, "ORDER_COMMAND_INVALID", "Cancellation accepts no query overrides.")
+    try:
+        command = OptionCancelRequest.model_validate(strict_json_loads(await request.body()))
+    except ValidationError as exc:
+        raise OptionDomainError("ORDER_COMMAND_INVALID", "A complete cancellation request is required.") from exc
+    service = getattr(request.app.state, "option_group_service", None)
+    require(service is not None, "ORDER_STORAGE_UNAVAILABLE", "Group storage is unavailable.")
+    return await service.cancel(group_id, command, issuer=issuer)
 
 
 @router.post("/authorize-dispatch")
