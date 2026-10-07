@@ -28,7 +28,7 @@ implementation and account certification remain B01/B02 work. Alpaca now has
 actual catalog qualification, exact option snapshots and account reads, used by
 the same main flow with synthetic native HTTP responses. Its capability report
 remains IMPLEMENTED; the fixture's certified branch and completed journal inputs
-are explicit test inputs, never published account evidence. Greeks/calendar and
+are explicit test inputs, never published account evidence. Greeks and
 reconciliation still precede the full extension handshake.
 Alpaca's existing `/history` route now uses its native bars/trades reader,
 including exact bindings, decimal values and page tokens. The optional bar
@@ -84,6 +84,7 @@ closes that feed's socket. This adds no broker credentials or separate runtime.
 | `/contracts/qualify` | `qualify_option_contracts` | Market |
 | `/snapshots` | `option_snapshot` | Market |
 | `/history` | `option_history` | Market |
+| `/calendar` | `option_calendar` | Market |
 | `/reconciliation` | `reconcile_options` | Account, Orders |
 | `/lifecycle/query` | `option_lifecycle_events` | Account |
 | `/events/query` | `option_journal_events` | Account, Orders |
@@ -93,6 +94,26 @@ closes that feed's socket. This adds no broker credentials or separate runtime.
 Responses are revalidated at both ends. Contract economic hashes and query filters must match; qualification accounts for every requested contract; snapshots account for each contract exactly once as quoted or missing and preserve the requested feed. History preserves data kind, contract set, time bounds and feed. Missing lifecycle evidence remains incomplete. These checks do not replace Market's executable-price freshness, calendar or entitlement gates.
 
 The account evidence routes preserve full contracts, raw carrying-cost units, native buying-power fields and lifecycle correction lineage. Account performs exact normalization and reconciles against Orders ownership. The adapter must retain raw references/hashes and report independent completeness of positions, orders, executions and lifecycle activity.
+
+## Calendar evidence and daily deadlines
+
+Market now exposes `/internal/options/v1/calendar` through the shared
+`OptionMarketClient.calendar` method. The domain request contains the frozen
+context, legs, bindings, New York trade date and separate ATI close/broker/entry
+buffers. Market requalifies the contracts on the active connection, reads the
+native calendar through Runner and returns hashed source evidence plus
+`due_at` and `entry_deadline`. Both service and client recompute the policy
+deadlines using the existing shared `session_deadlines` algorithm.
+
+Calendar sources include URL, review time, validity interval and rule revision.
+The native calendar and the broker's entry/close/exercise cutoffs remain
+separate from ATI buffers. Closed days, stale rule evidence, unavailable cutoff
+facts and uncertified capabilities return reasons without usable deadlines.
+Alpaca's versioned Trading API rule review currently expires on 2026-11-07;
+special-session expiry cutoffs require their own verified broker rule.
+Consumers must refresh expired evidence and check the requested trading date
+at execution; calendar evidence itself does not authorize orders. The
+production capability remains IMPLEMENTED, not account certification.
 
 ## Durable event journal and delivery
 

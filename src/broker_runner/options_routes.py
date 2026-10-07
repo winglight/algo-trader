@@ -12,6 +12,7 @@ from algo_trader_broker_sdk.options import (
 )
 from algo_trader_broker_sdk.options_capabilities import OptionCapabilities
 from algo_trader_broker_sdk.options_account import OptionAccountPermissions, OptionAccountState
+from algo_trader_broker_sdk.options_calendar import OptionCalendar, OptionCalendarQuery
 from ati_shared_sdk.common.broker.options_validation import nested, scope_of, validate_read_response
 from ati_shared_sdk.common.options.canonical import strict_json_loads
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
@@ -141,6 +142,11 @@ async def snapshots(request: Request):
 @router.post("/history")
 async def history(request: Request):
     return await _invoke(request, OptionHistoryRequest, OptionHistoryPage, "option_history", allowed=frozenset({"market"}))
+
+
+@router.post("/calendar")
+async def calendar(request: Request):
+    return await _invoke(request, OptionCalendarQuery, OptionCalendar, "option_calendar", allowed=frozenset({"market"}))
 
 
 @router.post("/reconciliation")
