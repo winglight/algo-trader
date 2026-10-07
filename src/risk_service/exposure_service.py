@@ -101,6 +101,8 @@ class ExposureService:
             claimed = await repo.claim(scope, reservation_id, expected_version=request.expected_version,
                 order_id=request.order_id, order_payload_hash=request.order_payload_hash,
                 profile_id=target.profile_id, generation=target.expected_generation)
+            require(claimed["account_checkpoint"] == evidence.checkpoint, "ACCOUNT_CHECKPOINT_CHANGED",
+                    "A fresh claim command cannot authorize dispatch against a changed Account checkpoint.")
             return self.wire(claimed, target)
         return await self.repository.public_command(scope, request.command_id, "CLAIM", body, execute)
 

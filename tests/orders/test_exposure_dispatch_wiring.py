@@ -1,0 +1,94 @@
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from ati_shared_sdk.common.options.errors import OptionDomainError
+from ati_shared_sdk.common.orders import OrderSide, OrderSource, OrderStatus, OrderType
+from src.orders.config import OrdersServiceSettings
+from src.orders.models import OrderRecord
+from src.orders.service import OrderExecutionError, OrderExecutionService, OrderSubmission
+
+
+@pytest.mark.parametrize("asset", ["STK", "FUT", "CRYPTO_SPOT", "CRYPTO_PERPETUAL"])
+@pytest.mark.parametrize("source", [OrderSource.MANUAL, OrderSource.STRATEGY, OrderSource.RISK, OrderSource.SYSTEM])
+@pytest.mark.parametrize("allowed", [False, True, "unknown"])
+def test_every_submission_source_and_asset_crosses_admission_after_legacy_risk_and_before_send(asset, source, allowed):
+    async def scenario():
+        events = []
+        crypto = asset.startswith("CRYPTO")
+        pending = OrderRecord(id=71, adapter_id="ccxt_crypto" if crypto else "ibkr_paper", symbol="BTC/USDT" if crypto else "MNQ" if asset == "FUT" else "SPY",
+            order_source=source, status=OrderStatus.PENDING_SUBMIT, order_type=OrderType.LIMIT)
+        repository = SimpleNamespace(get_by_command_id=AsyncMock(return_value=None), update_fields=AsyncMock(return_value=pending))
+        async def admit(order, submission, send, **kwargs):
+            assert order is pending and submission.order_source == source and not kwargs
+            assert events == ["risk", "persist"]
+            events.append("admission")
+            if not allowed: raise OptionDomainError("ACCOUNT_BP_EXCEEDED", "Insufficient buying power")
+            result = await send()
+            if allowed == "unknown":
+                raise OptionDomainError("EXPOSURE_DISPATCH_UNRESOLVED", "Requires reconciliation", status=503)
+            return result
+        admission = SimpleNamespace(dispatch=AsyncMock(side_effect=admit))
+        service = OrderExecutionService(repository, OrdersServiceSettings(), exposure_admission=admission)
+        async def risk(submission): events.append("risk")
+        async def persist(*args): events.append("persist"); return pending
+        async def send(**kwargs): events.append("broker"); return "accepted"
+        service._active_adapter_identity = AsyncMock(return_value=(pending.adapter_id, "PAPER"))
+        service._enforce_global_risk_gate = risk
+        service._create_pending_record = persist
+        service._apply_execution_preferences = AsyncMock()
+        service._validate_crypto_spot_submission = MagicMock()
+        service._validate_crypto_perpetual_submission = MagicMock()
+        service._crypto_neutral_fields = MagicMock(return_value={})
+        service._submit_to_ib = AsyncMock(side_effect=send)
+        service._submit_crypto_spot_order = AsyncMock(side_effect=send)
+        service._submit_crypto_perpetual_order = AsyncMock(side_effect=send)
+        service._finalise_submission = AsyncMock(return_value=pending)
+        service._mark_submission_failed = AsyncMock()
+        service._maybe_schedule_market_timeout = MagicMock()
+        submission = OrderSubmission(symbol=pending.symbol, sec_type=asset, side=OrderSide.BUY, quantity=1,
+            order_type=OrderType.LIMIT, limit_price=20, tif="GTC" if crypto else "DAY", order_source=source)
+        if allowed == "unknown":
+            with pytest.raises(OrderExecutionError, match="EXPOSURE_DISPATCH_UNRESOLVED"):
+                await service.submit_order(submission)
+            assert events == ["risk", "persist", "admission", "broker"]
+            service._mark_submission_failed.assert_not_awaited()
+            service._finalise_submission.assert_not_awaited()
+        elif allowed:
+            assert await service.submit_order(submission) is pending
+            assert events == ["risk", "persist", "admission", "broker"]
+            expected = service._submit_crypto_spot_order if asset == "CRYPTO_SPOT" else service._submit_crypto_perpetual_order if asset == "CRYPTO_PERPETUAL" else service._submit_to_ib
+            expected.assert_awaited_once()
+        else:
+            with pytest.raises(OrderExecutionError, match="ACCOUNT_BP_EXCEEDED"):
+                await service.submit_order(submission)
+            assert events == ["risk", "persist", "admission"]
+            assert not service._inflight_submission_ids
+            service._submit_to_ib.assert_not_awaited()
+            service._submit_crypto_spot_order.assert_not_awaited()
+            service._submit_crypto_perpetual_order.assert_not_awaited()
+        admission.dispatch.assert_awaited_once()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("sec_type,payload,currency", [("STK", None, "USD"), ("FUT", None, "USD"),
+    ("STK", {"currency": "cad"}, "CAD"), ("FUT", {"metadata": {"currency": "eur"}}, "EUR")])
+def test_stop_modification_cannot_bypass_admission(sec_type, payload, currency):
+    async def scenario():
+        order = OrderRecord(id=19, adapter_id="ibkr_paper", adapter_order_id="native-stop", symbol="SPY", sec_type=sec_type, raw_payload=payload,
+            side=OrderSide.SELL, quantity=1., order_type=OrderType.STOP, status=OrderStatus.SUBMITTED, order_source=OrderSource.MANUAL)
+        repository = SimpleNamespace(get_by_identifiers=AsyncMock(return_value=order))
+        async def reject(current, submission, send, *, modification):
+            assert current is order and modification and submission.stop_price == 20.
+            assert submission.currency == currency
+            raise OptionDomainError("EXPOSURE_MODIFICATION_REQUIRES_RECONCILIATION", "Needs adjusted admission")
+        admission = SimpleNamespace(dispatch=AsyncMock(side_effect=reject))
+        service = OrderExecutionService(repository, OrdersServiceSettings(), exposure_admission=admission)
+        service._submit_to_ib = AsyncMock()
+        with pytest.raises(OrderExecutionError, match="EXPOSURE_MODIFICATION_REQUIRES_RECONCILIATION"):
+            await service.modify_stop_order(id=order.id, stop_price=20.)
+        admission.dispatch.assert_awaited_once()
+        service._submit_to_ib.assert_not_awaited()
+    asyncio.run(scenario())

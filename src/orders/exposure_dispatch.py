@@ -1,0 +1,223 @@
+"""Durable legacy order admission before the broker side effect.
+
+The planner is a server-owned account-policy/estimator port. None means that
+policy has explicitly determined the account is outside coordinated admission;
+errors and unknown policy must never be converted into None.
+"""
+
+from dataclasses import fields
+from datetime import datetime, timezone
+from decimal import Decimal
+from enum import Enum
+import logging
+from typing import Mapping, Protocol
+from uuid import uuid4
+
+from ati_shared_sdk.common.options.account_evidence import account_key
+from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_string, decimal_value, digest, strict_json_loads, utc_datetime
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
+from ati_shared_sdk.common.options.exposure import ExposureCommit, ExposureReserve
+from ati_shared_sdk.common.options.models import Reservation
+
+from .options_store import lock_account, row
+
+LOGGER = logging.getLogger(__name__)
+
+
+def _wire(value):
+    # Legacy order DTOs contain floats. Pin their actual normalized values as
+    # decimal strings for the hash; never feed float arithmetic into admission.
+    if isinstance(value, Enum): return value.value
+    if isinstance(value, (float, Decimal)): return decimal_string(decimal_value(str(value)))
+    if isinstance(value, Mapping): return {key: _wire(item) for key, item in value.items()}
+    if isinstance(value, (tuple, list)): return [_wire(item) for item in value]
+    return value
+
+
+def submission_hash(submission):
+    return digest({field.name: _wire(getattr(submission, field.name)) for field in fields(submission)})
+
+
+class ExposurePlanPort(Protocol):
+    async def plan(self, order, submission, *, modification: bool) -> ExposureReserve | None: ...
+
+
+class ExposureDispatchRepository:
+    def __init__(self, sessions):
+        self.sessions = sessions
+
+    async def has_order(self, order_id):
+        async with self.sessions() as session:
+            return await row(session, "SELECT order_id FROM order_exposure_dispatch WHERE order_id=:order", {"order": order_id}) is not None
+
+    @staticmethod
+    def _read(value):
+        require(value is not None, "EXPOSURE_DISPATCH_NOT_FOUND", "Admission dispatch is missing.")
+        result = dict(value)
+        request = ExposureReserve.model_validate(strict_json_loads(result["request_payload"]))
+        require(digest(request.model_dump(mode="json")) == result["request_hash"] and
+                account_key(request.claim.execution_target) == result["account_key"] and
+                request.claim.command_id == result["command_id"] and request.order_payload_hash == result["order_payload_hash"],
+                "EXPOSURE_DISPATCH_CONFLICT", "Retained admission request changed.")
+        result["request"] = request
+        if result["reservation_receipt"] is not None:
+            receipt = Reservation.model_validate(strict_json_loads(result["reservation_receipt"]))
+            require(digest(receipt.model_dump(mode="json")) == result["receipt_hash"] and
+                    receipt.execution_target == request.claim.execution_target and
+                    receipt.reservation_id == result["reservation_id"] and receipt.claim_hash == digest(request.claim.model_dump(mode="json")),
+                    "EXPOSURE_DISPATCH_CONFLICT", "Retained reservation receipt changed.")
+            result["receipt"] = receipt
+        return result
+
+    async def get(self, target, order_id):
+        async with self.sessions() as session:
+            value = await row(session, "SELECT * FROM order_exposure_dispatch WHERE account_key=:key AND order_id=:order",
+                              {"key": account_key(target), "order": order_id})
+            return self._read(value) if value else None
+
+    async def prepare(self, order_id, request):
+        request = ExposureReserve.model_validate(request.model_dump(mode="json"))
+        target = request.claim.execution_target
+        require(type(order_id) is int and order_id > 0, "EXPOSURE_DISPATCH_INVALID", "A persisted order is required.")
+        params = {"key": account_key(target), "order": order_id}
+        async with self.sessions() as session:
+            await lock_account(session, target)
+            existing = await row(session, "SELECT * FROM order_exposure_dispatch WHERE account_key=:key AND order_id=:order", params)
+            if existing:
+                require(existing["request_hash"] == digest(request.model_dump(mode="json")),
+                        "IDEMPOTENCY_CONFLICT", "Order admission is bound to its original input.")
+                return self._read(existing)
+            used = await row(session, "SELECT order_id FROM order_exposure_dispatch WHERE account_key=:key AND command_id=:command",
+                             {"key": params["key"], "command": request.claim.command_id})
+            require(used is None, "IDEMPOTENCY_CONFLICT", "Admission command belongs to another order.")
+            await session.execute("""INSERT INTO order_exposure_dispatch
+                (account_key,order_id,command_id,request_hash,request_payload,order_payload_hash,phase,version,updated_at)
+                VALUES (:key,:order,:command,:hash,:payload,:order_hash,'PREPARED',1,UTC_TIMESTAMP(6))""",
+                {**params, "command": request.claim.command_id, "hash": digest(request.model_dump(mode="json")),
+                 "payload": canonical_bytes(request.model_dump(mode="json")).decode(), "order_hash": request.order_payload_hash})
+            return self._read(await row(session, "SELECT * FROM order_exposure_dispatch WHERE account_key=:key AND order_id=:order", params))
+
+    async def record_reservation(self, target, order_id, receipt):
+        receipt = Reservation.model_validate(receipt.model_dump(mode="json"))
+        params = {"key": account_key(target), "order": order_id}
+        async with self.sessions() as session:
+            await lock_account(session, target)
+            current = self._read(await row(session, "SELECT * FROM order_exposure_dispatch WHERE account_key=:key AND order_id=:order", params))
+            request = current["request"]
+            require(receipt.execution_target == target and receipt.claim_hash == digest(request.claim.model_dump(mode="json")) and
+                    receipt.command_id == request.claim.command_id and receipt.owner_domain == request.claim.owner_domain and
+                    receipt.owner_id == request.claim.owner_id and receipt.account_checkpoint == request.account_checkpoint,
+                    "EXPOSURE_DISPATCH_CONFLICT", "Risk receipt belongs to another admission.")
+            encoded = receipt.model_dump(mode="json")
+            if current["reservation_receipt"] is not None:
+                require(current["receipt_hash"] == digest(encoded), "EXPOSURE_DISPATCH_CONFLICT", "Reserve receipt is immutable.")
+                return current
+            require(current["phase"] == "PREPARED" and receipt.status == "HELD", "EXPOSURE_DISPATCH_CONFLICT", "Expected original held receipt.")
+            await session.execute("""UPDATE order_exposure_dispatch SET phase='RESERVED',reservation_id=:reservation,
+                receipt_hash=:hash,reservation_receipt=:receipt,version=version+1,updated_at=UTC_TIMESTAMP(6)
+                WHERE account_key=:key AND order_id=:order""",
+                {**params, "reservation": receipt.reservation_id, "hash": digest(encoded), "receipt": canonical_bytes(encoded).decode()})
+            return self._read(await row(session, "SELECT * FROM order_exposure_dispatch WHERE account_key=:key AND order_id=:order", params))
+
+    async def begin_send(self, target, order_id, receipt):
+        """Only one worker may cross this durable boundary; SENDING has no TTL."""
+        receipt = Reservation.model_validate(receipt.model_dump(mode="json"))
+        params = {"key": account_key(target), "order": order_id}
+        async with self.sessions() as session:
+            await lock_account(session, target)
+            current = self._read(await row(session, "SELECT * FROM order_exposure_dispatch WHERE account_key=:key AND order_id=:order", params))
+            require(current["phase"] == "RESERVED", "EXPOSURE_DISPATCH_UNRESOLVED", "An order that crossed the send boundary cannot be sent again.")
+            require(receipt.execution_target == target and receipt.status == "COMMITTED" and
+                    receipt.reservation_id == current["reservation_id"] and receipt.claim_hash == current["receipt"].claim_hash and
+                    receipt.owner_domain in {"LEGACY", "MANUAL"} and receipt.bound_legacy_order_id == str(order_id) and receipt.bound_order_group_id is None,
+                    "EXPOSURE_DISPATCH_CONFLICT", "Risk has not committed this exact legacy order.")
+            await session.execute("""UPDATE order_exposure_dispatch SET phase='SENDING',version=version+1,updated_at=UTC_TIMESTAMP(6)
+                WHERE account_key=:key AND order_id=:order""", params)
+
+    async def finish(self, target, order_id, *, acknowledged):
+        require(type(acknowledged) is bool, "EXPOSURE_DISPATCH_INVALID", "Explicit transport outcome required.")
+        params = {"key": account_key(target), "order": order_id}
+        phase = "ACKNOWLEDGED" if acknowledged else "UNKNOWN"
+        async with self.sessions() as session:
+            await lock_account(session, target)
+            current = self._read(await row(session, "SELECT * FROM order_exposure_dispatch WHERE account_key=:key AND order_id=:order", params))
+            if current["phase"] == phase: return
+            require(current["phase"] == "SENDING", "EXPOSURE_DISPATCH_CONFLICT", "Dispatch outcome cannot overwrite a prior observation.")
+            await session.execute("""UPDATE order_exposure_dispatch SET phase=:phase,version=version+1,updated_at=UTC_TIMESTAMP(6)
+                WHERE account_key=:key AND order_id=:order""", {**params, "phase": phase})
+
+
+class LegacyExposureAdmission:
+    def __init__(self, repository, *, planner: ExposurePlanPort, risk, guard, clock=None):
+        self.repository, self.planner, self.risk, self.guard = repository, planner, risk, guard
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+
+    def _require_current_estimate(self, request):
+        now = self.clock()
+        require(now.tzinfo is not None and utc_datetime(request.claim.estimation_as_of) <= now < utc_datetime(request.claim.expires_at),
+                "EXPOSURE_ESTIMATE_EXPIRED", "A committed reservation does not extend the estimate's validity.")
+
+    async def dispatch(self, order, submission, send, *, modification=False):
+        request = await self.planner.plan(order, submission, modification=modification)
+        if request is None:
+            require(not await self.repository.has_order(order.id), "EXPOSURE_DISPATCH_UNRESOLVED",
+                    "A previously admitted order cannot bypass admission after a policy change.")
+            return await send()
+        require(not modification, "EXPOSURE_MODIFICATION_REQUIRES_RECONCILIATION",
+                "Coordinated modifications need a verified replacement and exposure adjustment.")
+        request = ExposureReserve.model_validate(request.model_dump(mode="json"))
+        require(request.claim.owner_domain in {"LEGACY", "MANUAL"} and request.claim.opening_or_reducing == "OPENING",
+                "EXPOSURE_REDUCTION_REQUIRES_OWNERSHIP", "Owned reductions and option groups require their dedicated proof paths.")
+        effect = submission.position_effect.value if isinstance(submission.position_effect, Enum) else submission.position_effect
+        require(not submission.reduce_only and effect not in {"CLOSE", "REDUCE", "REVERSE"},
+                "EXPOSURE_REDUCTION_REQUIRES_OWNERSHIP", "A caller's closing flag does not prove owned quantities.")
+        asset = {"STK": "US_EQUITY", "FUT": "FUTURE", "CRYPTO_SPOT": "CRYPTO_SPOT",
+                 "CRYPTO_PERPETUAL": "CRYPTO_PERPETUAL"}.get(submission.sec_type)
+        quantity = decimal_value(submission.quantity_decimal if asset in {"CRYPTO_SPOT", "CRYPTO_PERPETUAL"} and submission.quantity_decimal is not None else str(submission.quantity))
+        side = submission.side.value if isinstance(submission.side, Enum) else submission.side
+        require(asset is not None and side in {"BUY", "SELL"} and quantity > 0 and len(request.claim.contract_deltas) == 1 and
+                request.claim.contract_deltas[0].asset_class == asset and
+                decimal_value(request.claim.contract_deltas[0].signed_quantity) == (quantity if side == "BUY" else -quantity),
+                "EXPOSURE_ESTIMATE_INVALID", "Estimate must match the actual asset and signed order quantity.")
+        require(request.order_payload_hash == submission_hash(submission), "CONTENT_HASH_CONFLICT", "Estimate belongs to another order payload.")
+        target = request.claim.execution_target
+        require(submission.account in {None, "", target.account_id}, "EXECUTION_TARGET_CHANGED", "Order overrides the admitted account.")
+        require(self.risk is not None and self.guard is not None, "EXPOSURE_ADMISSION_UNAVAILABLE", "Risk and generation guard are required.")
+        await self.guard.guard(target)
+        state = await self.repository.prepare(order.id, request)
+        require(state["phase"] in {"PREPARED", "RESERVED"}, "EXPOSURE_DISPATCH_UNRESOLVED", "Previous send requires reconciliation.")
+        if state["phase"] == "PREPARED":
+            receipt = await self.risk.reserve(request)
+            state = await self.repository.record_reservation(target, order.id, receipt)
+        # The command ID is stable across lost responses and process restarts.
+        claim = ExposureCommit(context=target, command_id="claim-" + digest([request.claim.command_id, order.id]),
+            order_id=str(order.id), order_payload_hash=request.order_payload_hash, expected_version=state["receipt"].resource_version)
+        claimed = await self.risk.claim(state["reservation_id"], claim)
+        # A historical successful claim is not a fresh dispatch decision. Each
+        # attempt independently rechecks Account readiness and the current halt.
+        current = await self.risk.claim(state["reservation_id"], ExposureCommit(context=target,
+            command_id="dispatch-check-" + str(uuid4()), order_id=str(order.id),
+            order_payload_hash=request.order_payload_hash, expected_version=claimed.resource_version))
+        await self.guard.guard(target)
+        self._require_current_estimate(request)
+        require(request.order_payload_hash == submission_hash(submission), "CONTENT_HASH_CONFLICT", "Order changed during admission.")
+        await self.repository.begin_send(target, order.id, current)
+        try:
+            self._require_current_estimate(request)
+            require(request.order_payload_hash == submission_hash(submission), "CONTENT_HASH_CONFLICT", "Order changed while waiting for the send boundary.")
+            result = await send()
+        except BaseException as exc:
+            # Never release committed financial authority on a transport error.
+            # If recording also fails, durable SENDING still blocks all retries.
+            try:
+                await self.repository.finish(target, order.id, acknowledged=False)
+            except Exception:
+                LOGGER.exception("Could not persist unresolved exposure dispatch for order %s", order.id)
+            if isinstance(exc, Exception):
+                raise OptionDomainError("EXPOSURE_DISPATCH_UNRESOLVED", "Broker outcome requires reconciliation.", status=503) from exc
+            raise
+        try:
+            await self.repository.finish(target, order.id, acknowledged=True)
+        except Exception as exc:
+            raise OptionDomainError("EXPOSURE_DISPATCH_UNRESOLVED", "Broker acknowledgement could not be persisted.", status=503) from exc
+        return result
