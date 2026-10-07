@@ -9,13 +9,14 @@ from ati_shared_sdk.common.options.canonical import utc_datetime
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.orders_control import WriterLeaseClaim, WriterLeaseRenew
 from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery
+from ati_shared_sdk.common.options.market import OptionMarketQuery
 
 LOGGER = logging.getLogger(__name__)
 
 
 class OptionGuardian:
-    def __init__(self, repository, *, orders=None, account=None, instance_id=None):
-        self.repository, self.orders, self.account = repository, orders, account
+    def __init__(self, repository, *, orders=None, account=None, market=None, instance_id=None):
+        self.repository, self.orders, self.account, self.market = repository, orders, account, market
         self.instance_id = instance_id or "guardian-" + str(uuid4())
         self._task = None
         self._input_task = None
@@ -47,7 +48,9 @@ class OptionGuardian:
             batch = await self.repository.active(after=after)
             for details in batch:
                 try:
-                    await self.heartbeat(details)
+                    current = await self.heartbeat(details)
+                    await self.repository.evaluate(current.session.protection_session_id, current.session.execution_target,
+                        owner=self.instance_id, epoch=current.session.guardian_epoch, time_only=True)
                 except OptionDomainError as exc:
                     LOGGER.warning("Option Guardian session %s unavailable: %s", details.session.protection_session_id, exc.code)
             if len(batch) < 100:
@@ -69,6 +72,19 @@ class OptionGuardian:
         # Account unavailability cannot erase already committed Orders fills.
         return await self.repository.record_inputs(orders, account, owner=self.instance_id, epoch=state.guardian_epoch)
 
+    async def evaluate(self, details):
+        state, spec = details.session, details.spec
+        market = None
+        if self.market is not None:
+            try:
+                market = await self.market.snapshot(OptionMarketQuery(context=state.execution_target, legs=spec.legs,
+                    bindings=spec.bindings, purpose="PROTECTION", max_age_ms=spec.entry_policy.max_quote_age_ms,
+                    max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms))
+            except OptionDomainError as exc:
+                LOGGER.warning("Guardian market observation unavailable: %s", exc.code)
+        return await self.repository.evaluate(state.protection_session_id, state.execution_target,
+            owner=self.instance_id, epoch=state.guardian_epoch, market=market)
+
     async def observe_once(self):
         after = ""
         while True:
@@ -78,7 +94,8 @@ class OptionGuardian:
                 if state.guardian_owner != self.instance_id or state.lease_expires_at is None or utc_datetime(state.lease_expires_at) <= datetime.now(timezone.utc):
                     continue
                 try:
-                    await self.observe(details)
+                    current = await self.observe(details)
+                    await self.evaluate(current)
                 except OptionDomainError as exc:
                     LOGGER.warning("Guardian inputs for %s unavailable: %s", state.protection_session_id, exc.code)
                     try:

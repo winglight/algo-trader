@@ -75,6 +75,7 @@ def test_prepared_session_renews_independently_and_recovers_original_controls():
                     await guardian.run_once()
                     state = await client.get(identity, target)
                     assert state.session.lease_expires_at > original_expiry
+                    assert state.close_reason == "TIME" and state.last_evaluation.reason == "DUE_AT"
                     stop = ProtectionTighten(context=target, command_id="tighten", expected_version=state.session.resource_version,
                         new_stop_value=decimal_string(decimal_value(state.session.effective_stop_value) + 1), reason="user control")
                     tightened = await client.tighten(identity, stop)

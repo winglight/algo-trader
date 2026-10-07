@@ -38,6 +38,8 @@ class MarketDataApiResources:
     persistence_worker: "ParquetPersistenceWorker | None" = None
     history_cache_manager: "HistoryCacheManager | None" = None
     auto_start_market_data_service: bool = False
+    option_runner_client: BrokerRunnerClient | None = None
+    options_service_tokens: dict[str, str] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.base_path, Path):

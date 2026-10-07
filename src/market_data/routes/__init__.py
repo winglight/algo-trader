@@ -10,6 +10,7 @@ from .subscription import router as subscription_router
 from .history_cache import router as history_cache_router
 from .indicators import router as indicators_router
 from .system import router as system_router
+from .options import router as options_router
 
 __all__ = ["include_routes"]
 
@@ -23,3 +24,4 @@ def include_routes(app: FastAPI) -> None:
     app.include_router(history_cache_router)
     app.include_router(indicators_router)
     app.include_router(system_router)
+    app.include_router(options_router)

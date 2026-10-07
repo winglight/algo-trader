@@ -53,6 +53,7 @@ from ati_shared_sdk.common.account_api import (
 )
 from ati_shared_sdk.common.options.account_client import OptionAccountClient
 from ati_shared_sdk.common.options.orders_client import OptionOrdersClient
+from ati_shared_sdk.common.options.market import OptionMarketClient
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.http_errors import option_error_response
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
@@ -518,7 +519,8 @@ def create_app(
             certified_sources=resources.exposure_certified_sources)
         app.state.exposure_service = exposure_service
         protection_repository = OptionProtectionRepository(exposure_repository)
-        guardian = OptionGuardian(protection_repository, orders=resources.option_guardian_orders, account=exposure_account)
+        guardian = OptionGuardian(protection_repository, orders=resources.option_guardian_orders, account=exposure_account,
+            market=resources.option_guardian_market)
         guardian_enabled = resources.option_guardian_enabled or os.getenv("RISK_OPTIONS_GUARDIAN_ENABLED", "").lower() in _TRUTHY
         app.state.option_protection_repository = protection_repository
         app.state.option_guardian = guardian
@@ -601,6 +603,8 @@ def create_app(
                 guardian.account = exposure_service.account
             if resources.option_guardian_orders is None:
                 guardian.orders = clients.get("option_guardian_orders")
+            if resources.option_guardian_market is None:
+                guardian.market = clients.get("option_guardian_market")
             orders_candidate = clients.get("orders_client")
             if isinstance(orders_candidate, AsyncOrdersClient):
                 orders_client = orders_candidate
@@ -649,6 +653,13 @@ def create_app(
                 factory=lambda resolver: OptionOrdersClient("", service_token=risk_token,
                     timeout=settings.orders_rest_timeout, base_url_resolver=resolver.endpoint.resolve),
                 metadata_keys=("orders_base_url", "rest_base_url", "api_url", "url"),
+            ),)
+        if guardian_enabled and risk_token and resources.option_guardian_market is None:
+            exposure_specs += (DiscoveredServiceClientSpec(
+                service_name=settings.market_data_service_name, state_attr="option_guardian_market",
+                factory=lambda resolver: OptionMarketClient("", service_token=risk_token,
+                    timeout=settings.market_data_rest_timeout, base_url_resolver=resolver.endpoint.resolve),
+                metadata_keys=("market_data_base_url", "rest_base_url", "api_url", "url"),
             ),)
         client_bootstrap = DiscoveredServiceClientBootstrap(
             redis_manager=resources.redis_manager,

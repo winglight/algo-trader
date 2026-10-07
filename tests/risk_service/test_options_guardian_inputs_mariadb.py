@@ -1,7 +1,7 @@
 """Guardian consumes real Orders/Account APIs and storage with synthetic broker facts."""
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -15,6 +15,7 @@ from ati_shared_sdk.common.options.account_client import OptionAccountClient
 from ati_shared_sdk.common.options.account_evidence import BrokerPositionEvidence
 from ati_shared_sdk.common.options.broker_journal import JournalPage
 from ati_shared_sdk.common.options.canonical import digest, utc_string
+from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.http_errors import option_error_response
 from ati_shared_sdk.common.options.models import ExecutionTarget
@@ -36,6 +37,7 @@ from tests.account.test_options_api_security import app_for as account_app
 from tests.account.test_options_repository_mariadb import evidence, copy
 from tests.orders.test_options_groups_mariadb import database as orders_database, inputs, rehash, record, closing, close
 from tests.risk_service.test_exposure_repository_mariadb import database, request
+from tests.market_data.options_quotes_fixture import market_environment
 
 ROOT = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.integration
@@ -54,6 +56,10 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                         for statement in block.split(";"):
                             if statement.strip(): await session.execute(statement)
                 spec, command = inputs(target)
+                spec = copy(spec, exit_policy=copy(spec.exit_policy, due_at=utc_string(datetime.now(timezone.utc) + timedelta(hours=1))).model_dump(mode="json"))
+                command_wire = command.model_dump(mode="json")
+                command_wire["order_group"]["plan_hash"] = content_hash("OptionExecutionSpec", spec.model_dump(mode="json"))
+                command = rehash(command_wire)
                 tokens = {"risk": "r" * 32, "account": "a" * 32, "options": "p" * 32}
                 guard = SimpleNamespace(guard=AsyncMock())
                 async def journal(query):
@@ -88,10 +94,10 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                         orders = OptionOrdersClient("http://orders", service_token=tokens["risk"], client=orders_http)
                         account_orders = OptionOrdersClient("http://orders", service_token=tokens["account"], client=orders_http)
                         account_source = OptionAccountEvidenceService(OptionAccountRepository(sessions), broker=Broker(), orders=account_orders)
-                        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=account_app(account_source, tokens)), base_url="http://account") as account_http:
+                        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=account_app(account_source, tokens)), base_url="http://account") as account_http, market_environment(spec, tokens) as market:
                             account = OptionAccountClient("http://account", service_token=tokens["risk"], client=account_http)
                             repository = OptionProtectionRepository(exposure)
-                            guardian = OptionGuardian(repository, orders=orders, account=account, instance_id="guardian")
+                            guardian = OptionGuardian(repository, orders=orders, account=account, market=market.client, instance_id="guardian")
                             estimate = request(scope, owner_id=command.order_group.round_id)
                             receipt = await guardian.prepare(estimate, spec, orders_checkpoint="initial")
                             identity = receipt["protection"]["session"]["protection_session_id"]
@@ -112,6 +118,13 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             actual[spec.legs[1].leg_id] = 2 * spec.legs[1].ratio
                             armed = await observe()
                             assert armed.session.status == "ARMED" and armed.account_evidence.complete
+                            held = await guardian.evaluate(armed)
+                            assert held.last_evaluation.action == "HOLD" and held.last_evaluation.liquidation_value == "1.3"
+                            assert held.last_evaluation.entry_signed_premium == "0"
+                            market.native.long_bid = "1.5"
+                            triggered = await guardian.evaluate(held)
+                            assert triggered.last_evaluation.reason == "STOP" and triggered.close_reason == "STOP"
+                            assert triggered.session.status == "EXIT_REQUESTED" and triggered.active_close_intent_id
                             close_command, permit = closing(command, target)
                             await close(groups, spec, close_command, permit)
                             working = await observe()
