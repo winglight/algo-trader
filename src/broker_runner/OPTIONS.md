@@ -30,6 +30,11 @@ the same main flow with synthetic native HTTP responses. Its capability report
 remains IMPLEMENTED; the fixture's certified branch and completed journal inputs
 are explicit test inputs, never published account evidence. History, streaming,
 Greeks/calendar and reconciliation still precede the full extension handshake.
+Alpaca's existing `/history` route now uses its native bars/trades reader,
+including exact bindings, decimal values and page tokens. The optional bar
+timeframe defaults to `1Min`; its source is explicitly `provider_native`, with
+half-open time bounds. Page exhaustion does not certify coverage or supply
+historical quotes.
 
 `/broker/options/v1` is a private service API, separate from the legacy broker routes. Adapter-facing requests use closed `options/1.0` DTOs from `algo-trader-broker-sdk`; the durable feed uses separate strict Shared SDK journal envelopes. All normalized monetary values are decimal strings. The shared `BrokerRunnerClient` has typed methods for every read route and never falls back to the legacy float/symbol endpoints.
 

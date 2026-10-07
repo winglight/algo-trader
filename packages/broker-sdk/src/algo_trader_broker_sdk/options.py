@@ -361,11 +361,14 @@ class OptionHistoryRequest(SnapshotRequest):
     adjustment: Literal["raw"]
     cursor: str | None
     limit: int
+    timeframe: str = "1Min"
 
     def __post_init__(self):
         SnapshotRequest.__post_init__(self)
         check(timestamp(self.time_from) < timestamp(self.time_to), "History bounds are reversed")
         check(1 <= self.limit <= 10000, "Invalid history page limit")
+        check(bool(re.fullmatch(r"(?:[1-9]|[1-5][0-9])Min|(?:[1-9]|1[0-9]|2[0-3])Hour|1Day|1Week|(?:1|2|3|4|6|12)Month", self.timeframe)),
+              "Unsupported option bar timeframe")
 
 
 @dataclass(frozen=True, slots=True)

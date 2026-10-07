@@ -26,6 +26,12 @@ the fixed key fields using only the standard library. Runner's existing shared
 schema validation independently checks the resulting hash; native symbols and
 asset IDs remain broker bindings rather than economic identities.
 
+`OptionHistoryRequest.timeframe` is an additive field defaulting to `1Min`.
+It uses canonical provider-neutral interval labels (minute/hour/day/week/month)
+and applies to BAR requests. History intervals are `[time_from, time_to)`;
+adapters translate a vendor's inclusive upper bound. Page exhaustion and
+time-series coverage remain separate response fields.
+
 `OptionCapabilities` separately describes discovery, feeds, Greeks, each history
 kind, lifecycle, exercise, account permissions, calendar and route/structure
 certification. `IMPLEMENTED` and `FIXTURE_VERIFIED` cannot authorize Paper/Live

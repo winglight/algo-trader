@@ -73,6 +73,16 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
                     bp=native.long_bid if bindings[symbol].contract_id == long_id else "1.1",
                     ap="2.6" if bindings[symbol].contract_id == long_id else "1.2", bs=10, **{"as": 10}))
                     for symbol in params["symbols"].split(",")}, next_page_token=None))
+            if path in {"/v1beta1/options/bars", "/v1beta1/options/trades"}:
+                assert "feed" not in params and "adjustment" not in params
+                assert params["start"] == "2026-10-06T14:00:00Z" and params["end"] == "2026-10-06T14:00:59.999999999Z"
+                symbols = params["symbols"].split(",")
+                if path.endswith("bars"):
+                    assert params["timeframe"] == "1Min" and params["limit"] == "1"
+                    second = "page_token" in params
+                    return httpx.Response(200, json=dict(bars={symbols[int(second)]: [dict(t=params["start"],
+                        o="1.123456789012", h="1.2", l="1", c="1.15", v=20)]}, next_page_token=None if second else "bars-page-2"))
+                return httpx.Response(200, json=dict(trades={symbols[0]: [dict(t="2026-10-06T14:00:01.123456789Z", p="1.15", s=2)]}, next_page_token=None))
             if path == "/v2/positions":
                 return httpx.Response(200, json=[dict(asset_id=binding.provider_contract_id, symbol=binding.local_symbol,
                     asset_class="us_option", qty=str(native.actual[leg.leg_id]), side="long" if native.actual[leg.leg_id] > 0 else "short",
