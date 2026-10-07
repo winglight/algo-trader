@@ -24,7 +24,12 @@ never starts a send. The current main-flow check executes the actual Alpaca
 adapter's guarded REST writer and acknowledgement parser with a synthetic HTTP
 response. It retains original acknowledgement bytes and decodes native links
 without creating executions. Alpaca's remaining readers/capabilities, the IB
-implementation and account certification remain B01/B02 work.
+implementation and account certification remain B01/B02 work. Alpaca now has
+actual catalog qualification, exact option snapshots and account reads, used by
+the same main flow with synthetic native HTTP responses. Its capability report
+remains IMPLEMENTED; the fixture's certified branch and completed journal inputs
+are explicit test inputs, never published account evidence. History, streaming,
+Greeks/calendar and reconciliation still precede the full extension handshake.
 
 `/broker/options/v1` is a private service API, separate from the legacy broker routes. Adapter-facing requests use closed `options/1.0` DTOs from `algo-trader-broker-sdk`; the durable feed uses separate strict Shared SDK journal envelopes. All normalized monetary values are decimal strings. The shared `BrokerRunnerClient` has typed methods for every read route and never falls back to the legacy float/symbol endpoints.
 
