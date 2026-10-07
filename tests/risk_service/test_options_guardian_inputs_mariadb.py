@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -11,7 +12,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from algo_trader_broker_sdk import dataclass_to_payload
-from algo_trader_broker_sdk.options import OptionContractQuery
+from algo_trader_broker_sdk.options import OptionContractQuery, OptionHistoryRequest, QualificationRequest
 
 from ati_shared_sdk.common.options.account_client import OptionAccountClient
 from ati_shared_sdk.common.options.broker_journal import JournalPage
@@ -122,6 +123,17 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 underlying="SPY", expiry_from=spec.legs[0].contract.expiry, expiry_to=spec.legs[0].contract.expiry,
                                 right="C", strike_min=None, strike_max=None, cursor=None, limit=100))
                             assert catalog.complete and {item.canonical_id for item in catalog.contracts} == {leg.contract.contract_id for leg in spec.legs}
+                            qualified = await market.market_runner.qualify_option_contracts(QualificationRequest(**dataclass_to_payload(native_scope), contracts=catalog.contracts))
+                            history_query = OptionHistoryRequest(**dataclass_to_payload(native_scope), bindings=tuple(item.binding for item in qualified.results),
+                                feed="provider_native", purpose="RESEARCH", max_age_ms=1000, max_leg_skew_ms=1000, data_kind="BAR",
+                                time_from="2026-10-06T14:00:00Z", time_to="2026-10-06T14:01:00Z", adjustment="raw", cursor=None, limit=1)
+                            first = await market.market_runner.option_history(history_query)
+                            second = await market.market_runner.option_history(replace(history_query, cursor=first.next_cursor))
+                            assert not first.complete and second.complete and first.coverage == second.coverage == "PARTIAL"
+                            assert {first.bars[0].canonical_id, second.bars[0].canonical_id} == {leg.contract.contract_id for leg in spec.legs}
+                            assert first.bars[0].open == "1.123456789012"
+                            trades = await market.market_runner.option_history(replace(history_query, data_kind="TRADE"))
+                            assert trades.complete and not trades.bars and trades.trades[0].contracts == 2 and trades.trades[0].price == "1.15"
                             permissions = await market.account_runner.option_account_permissions(native_scope)
                             assert permissions.approval_level == "3" and permissions.approval_status == "ALLOWED" and permissions.trading_entitlement == "ALLOWED"
                             assert permissions.data_entitlement == "UNKNOWN" and permissions.lifecycle_support == "UNKNOWN"
