@@ -6,7 +6,7 @@ written to an account registry and is not broker certification evidence.
 
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import json
 from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock
@@ -18,7 +18,7 @@ from fastapi import FastAPI
 from algo_trader_broker_adapter_alpaca_paper import AlpacaPaperAdapter
 from algo_trader_broker_adapter_alpaca_paper.clients import AlpacaClients
 from algo_trader_broker_adapter_alpaca_paper.settings import AlpacaPaperSettings
-from algo_trader_broker_sdk.options import BrokerOptionBinding, OptionMarketSnapshot, OptionQuote, QualificationBatch, QualificationResult, OptionVerifiedAccount
+from algo_trader_broker_sdk.options import QualificationResult, OptionVerifiedAccount
 from ati_shared_sdk.common.broker.client import BrokerRunnerClient
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import utc_string
@@ -40,7 +40,47 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
     target = spec.execution_target
     submitted = []
     bindings = {item.local_symbol: item for item in spec.bindings}
+    contracts = {}
+    for leg in spec.legs:
+        binding = next(item for item in spec.bindings if item.contract_id == leg.contract.contract_id)
+        underlying_id = str(uuid4())
+        contracts[binding.provider_contract_id] = dict(id=binding.provider_contract_id, symbol=binding.local_symbol,
+            underlying_symbol=leg.contract.underlying, root_symbol=leg.contract.underlying, underlying_asset_id=underlying_id,
+            expiration_date=leg.contract.expiry, type="call" if leg.contract.right == "C" else "put", style="american",
+            strike_price=leg.contract.strike, multiplier="100", size="100", tradable=True, status="active", ppind=True,
+            deliverables=[dict(type="equity", symbol=leg.contract.underlying, asset_id=underlying_id, amount="100",
+                allocation_percentage="100", delayed_settlement=False, settlement_type="T+1", settlement_method="CCC")])
     def broker_response(request):
+        if request.method == "GET":
+            path, params = request.url.path, request.url.params
+            if path == "/v2/account":
+                return httpx.Response(200, json=dict(id="fixture-native-account", currency="USD", equity="10000.123456789012",
+                    cash="9000", buying_power="20000", options_buying_power="8000", options_approved_level=3,
+                    options_trading_level=3, status="ACTIVE", trading_blocked=False, account_blocked=False, trade_suspended_by_user=False))
+            if path == "/v2/options/contracts":
+                assert params["show_deliverables"] == "true"
+                items = [item for item in contracts.values() if item["underlying_symbol"] == params["underlying_symbols"]]
+                if "expiration_date" in params: items = [item for item in items if item["expiration_date"] == params["expiration_date"]]
+                if "strike_price_gte" in params: items = [item for item in items if item["strike_price"] == params["strike_price_gte"]]
+                return httpx.Response(200, json=dict(option_contracts=items, next_page_token=None))
+            if path.startswith("/v2/options/contracts/"):
+                return httpx.Response(200, json=contracts[path.rsplit("/", 1)[1]])
+            if path == "/v1beta1/options/snapshots":
+                assert request.url.host == "data.alpaca.markets" and params["feed"] == "opra"
+                now = utc_string(datetime.now(timezone.utc))
+                long_id = next(leg.contract.contract_id for leg in spec.legs if leg.ratio > 0)
+                return httpx.Response(200, json=dict(snapshots={symbol: dict(latestQuote=dict(t=now,
+                    bp=native.long_bid if bindings[symbol].contract_id == long_id else "1.1",
+                    ap="2.6" if bindings[symbol].contract_id == long_id else "1.2", bs=10, **{"as": 10}))
+                    for symbol in params["symbols"].split(",")}, next_page_token=None))
+            if path == "/v2/positions":
+                return httpx.Response(200, json=[dict(asset_id=binding.provider_contract_id, symbol=binding.local_symbol,
+                    asset_class="us_option", qty=str(native.actual[leg.leg_id]), side="long" if native.actual[leg.leg_id] > 0 else "short",
+                    cost_basis="0") for leg in spec.legs for binding in spec.bindings
+                    if binding.contract_id == leg.contract.contract_id and native.actual[leg.leg_id]])
+            if path == "/v2/orders":
+                return httpx.Response(200, json=[])
+            raise AssertionError("Unexpected broker read: " + str(request.url))
         # Only the external broker response is synthetic. The adapter, gate,
         # exact JSON POST and response parser execute their production code.
         assert request.method == "POST" and str(request.url) == "https://paper-api.alpaca.markets/v2/orders"
@@ -66,32 +106,20 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
             self._connected, self._account_id = True, "fixture-native-account"
             self.submitted = submitted
             self.raw_events = []
-            self.qualified = {}
+            self.actual = {leg.leg_id: 0 for leg in spec.legs}
         async def retain(self, event):
             self.raw_events.append(event)
         async def resolve(self, native_id, symbol):
-            result = self.qualified[native_id]
-            assert result.binding.local_symbol == symbol
-            return result
+            binding, contract, _ = self._option_catalog[native_id]
+            assert binding.local_symbol == symbol
+            return QualificationResult(contract.canonical_id, "EXACT", binding, contract, ())
         async def option_capabilities(self, scope):
-            now = datetime.now(timezone.utc)
-            return replace(capability(scope, "PAPER_CERTIFIED"), observed_at=utc_string(now), expires_at=utc_string(now + timedelta(seconds=30)))
-        async def qualify_option_contracts(self, request):
-            frozen = {binding.contract_id: binding for binding in spec.bindings}
-            now = utc_string(datetime.now(timezone.utc))
-            batch = QualificationBatch(tuple(QualificationResult(contract.canonical_id, "EXACT",
-                BrokerOptionBinding(self.adapter_id, "0.2.0rc1", "paper", target.account_id, contract.canonical_id,
-                    frozen[contract.canonical_id].provider_contract_id, frozen[contract.canonical_id].local_symbol,
-                    frozen[contract.canonical_id].exchange, now, "fixture-metadata"), contract, ()) for contract in request.contracts), now)
-            self.qualified.update({item.binding.broker_contract_id: item for item in batch.results})
-            return batch
-        async def option_snapshot(self, request):
-            now = utc_string(datetime.now(timezone.utc))
-            long_id = next(leg.contract.contract_id for leg in spec.legs if leg.ratio > 0)
-            quotes = tuple(OptionQuote(binding.canonical_id, self.long_bid if binding.canonical_id == long_id else "1.1",
-                "2.6" if binding.canonical_id == long_id else "1.2", 10, 10, now, now, "ALPACA", request.feed,
-                "EXECUTABLE", target.account_id, None, None, None, None, None, None, None, None, None) for binding in request.bindings)
-            return OptionMarketSnapshot("fixture-" + now, quotes, (), True, 0, now)
+            # Certification remains an explicit fixture. All catalog/quote and
+            # account reads below this boundary use the actual native adapter.
+            actual = await super().option_capabilities(scope)
+            assert actual.quotes.status == "IMPLEMENTED"
+            return replace(capability(scope, "PAPER_CERTIFIED"), adapter_version=actual.adapter_version,
+                observed_at=actual.observed_at, expires_at=actual.expires_at)
     native = Native()
     native.set_option_event_handler(OptionVerifiedAccount(RunnerOptionContext.scope(target), target.broker, "fixture-native-account"), native.retain)
     async def guard(scope):
@@ -120,7 +148,10 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
         runner._client, runner._base_url = runner_http, "http://runner"
         orders_runner = BrokerRunnerClient(resolver, options_service_token=credentials["orders"])
         orders_runner._client, orders_runner._base_url = runner_http, "http://runner"
+        account_runner = BrokerRunnerClient(resolver, options_service_token=credentials["account"])
+        account_runner._client, account_runner._base_url = runner_http, "http://runner"
         market_app.state.option_market_service = OptionMarketService(runner)
         market_app.include_router(market_router)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=market_app), base_url="http://market") as market_http:
-            yield SimpleNamespace(client=OptionMarketClient("http://market", service_token=tokens["risk"], client=market_http), native=native, orders_runner=orders_runner)
+            yield SimpleNamespace(client=OptionMarketClient("http://market", service_token=tokens["risk"], client=market_http), native=native,
+                orders_runner=orders_runner, account_runner=account_runner, market_runner=runner)

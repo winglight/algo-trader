@@ -21,6 +21,11 @@ Decimal strings, invalid leg ratios and binding scope mismatches. The old
 DTOs remain standard-library dataclasses; the broker SDK has no dependency on
 the private shared SDK, Pydantic, or vendor SDKs.
 
+`option_contract_id(OptionContractKey)` computes the V9.2 economic identity from
+the fixed key fields using only the standard library. Runner's existing shared
+schema validation independently checks the resulting hash; native symbols and
+asset IDs remain broker bindings rather than economic identities.
+
 `OptionCapabilities` separately describes discovery, feeds, Greeks, each history
 kind, lifecycle, exercise, account permissions, calendar and route/structure
 certification. `IMPLEMENTED` and `FIXTURE_VERIFIED` cannot authorize Paper/Live

@@ -182,6 +182,17 @@ class OptionContractKey(OptionDTO):
         positive(self.multiplier, "multiplier")
 
 
+def option_contract_id(key: OptionContractKey) -> str:
+    """V9.2 identity for fixed ASCII field names and string/integer values."""
+    import hashlib
+    import json
+    check(type(key) is OptionContractKey, "Economic identity requires an exact contract key")
+    key.__post_init__()
+    body = {field.name: getattr(key, field.name) for field in fields(key)}
+    return "opt_" + hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False,
+        separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
+
+
 @dataclass(frozen=True, slots=True)
 class OptionContract(OptionDTO):
     canonical_id: str

@@ -10,11 +10,12 @@ from uuid import uuid4
 import httpx
 import pytest
 from fastapi import FastAPI
+from algo_trader_broker_sdk import dataclass_to_payload
+from algo_trader_broker_sdk.options import OptionContractQuery
 
 from ati_shared_sdk.common.options.account_client import OptionAccountClient
-from ati_shared_sdk.common.options.account_evidence import BrokerPositionEvidence
 from ati_shared_sdk.common.options.broker_journal import JournalPage
-from ati_shared_sdk.common.options.canonical import digest, utc_string
+from ati_shared_sdk.common.options.canonical import utc_string
 from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.http_errors import option_error_response
@@ -23,6 +24,7 @@ from ati_shared_sdk.common.options.orders_client import OptionOrdersClient
 from ati_shared_sdk.common.options.protection import OptionProtectionClient
 from ati_shared_sdk.common.options.option_dispatch import OptionDispatchAuthorityClient
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
+from src.account.options_projection import RunnerAccountEvidence
 from src.account.options_repository import OptionAccountRepository
 from src.account.options_service import OptionAccountEvidenceService
 from src.orders.options_collector import OptionJournalCollector
@@ -96,14 +98,15 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                     async def option_account_capabilities(self, checked):
                         return evidence(checked, datetime.now(timezone.utc))[2]
                     async def option_account_observation(self, checked):
-                        now = datetime.now(timezone.utc)
-                        observation = evidence(checked, now)[0]
-                        positions = [BrokerPositionEvidence(contract=leg.contract, broker_binding_id=leg.leg_id,
-                            broker_position_ref=leg.leg_id, signed_contracts=actual[leg.leg_id], cost_basis_cash="0",
-                            cost_basis_unit="CASH_TOTAL", average_premium_per_unit=None, deliverable_hash=digest("fixture"),
-                            raw_cost_ref="fixture-" + leg.leg_id, broker_as_of=utc_string(now), received_at=utc_string(now))
-                            for leg in spec.legs if actual[leg.leg_id]]
-                        return copy(observation, positions=[item.model_dump(mode="json") for item in positions], snapshot_id=str(uuid4()))
+                        reader = RunnerAccountEvidence(market.account_runner)
+                        observation = await reader.option_account_observation(checked)
+                        assert observation.equity_cash == "10000.123456789012"
+                        assert observation.option_buying_power == "8000" and observation.positions_complete and observation.orders_complete
+                        assert not observation.executions_complete and not observation.lifecycle_complete
+                        assert not observation.unresolved_positions
+                        # Existing synthetic journal facts supply completeness
+                        # for this flow only; native readers never certify it.
+                        return copy(observation, executions_complete=True, lifecycle_complete=True, quality_reasons=[])
                 try:
                     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=orders_app), base_url="http://orders") as orders_http, httpx.AsyncClient(transport=httpx.ASGITransport(app=risk_app), base_url="http://risk") as risk_http:
                         orders = OptionOrdersClient("http://orders", service_token=tokens["risk"], client=orders_http)
@@ -113,6 +116,15 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                         account_source = OptionAccountEvidenceService(OptionAccountRepository(sessions), broker=Broker(), orders=account_orders)
                         authority = OptionDispatchAuthorityClient("http://orders", service_token=tokens["broker-runner"], client=orders_http)
                         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=account_app(account_source, tokens)), base_url="http://account") as account_http, market_environment(spec, tokens, dispatch_sessions=sessions, dispatch_authority=authority) as market:
+                            market.native.actual = actual
+                            native_scope = RunnerAccountEvidence.scope(target)
+                            catalog = await market.market_runner.list_option_contracts(OptionContractQuery(**dataclass_to_payload(native_scope),
+                                underlying="SPY", expiry_from=spec.legs[0].contract.expiry, expiry_to=spec.legs[0].contract.expiry,
+                                right="C", strike_min=None, strike_max=None, cursor=None, limit=100))
+                            assert catalog.complete and {item.canonical_id for item in catalog.contracts} == {leg.contract.contract_id for leg in spec.legs}
+                            permissions = await market.account_runner.option_account_permissions(native_scope)
+                            assert permissions.approval_level == "3" and permissions.approval_status == "ALLOWED" and permissions.trading_entitlement == "ALLOWED"
+                            assert permissions.data_entitlement == "UNKNOWN" and permissions.lifecycle_support == "UNKNOWN"
                             orders_app.state.option_group_service.runner = market.orders_runner
                             account = OptionAccountClient("http://account", service_token=tokens["risk"], client=account_http)
                             guardian = OptionGuardian(repository, orders=orders, account=account, market=market.client, instance_id="guardian")
