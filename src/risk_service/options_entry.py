@@ -41,6 +41,12 @@ def validate_preparation(estimate, spec, lease, authority, account, now):
             "ACCOUNT_CHECKPOINT_CHANGED", "Preparation needs the independently collected account checkpoint.")
     account.require_fresh(now)
     check_permissions(spec, account)
+    if authority.risk_evidence is not None:
+        evidence, metrics = authority.risk_evidence, authority.risk_evidence.metrics
+        require(evidence.account == account and claim.estimation_source == "option-entry-bounds-v1"
+                and (claim.required_cash, claim.required_buying_power, claim.incremental_max_loss_cash) ==
+                (metrics.required_cash, metrics.required_buying_power, metrics.incremental_max_loss_cash),
+                "EXPOSURE_ESTIMATE_INVALID", "Exposure claim differs from the independently calculated entry assessment.")
 
 
 async def entry_authority(repository, command, account, *, expected_version=None):

@@ -49,7 +49,15 @@ For these option claims, reservation identity is `reservation-` plus the digest 
 
 Orders alone can GET `/internal/options/v1/reservations/{id}`, POST `/{id}/claim` with `{command,expected_version}`, or POST `/authorize-dispatch` with the full retained command. Claim binds the same shared-account reservation to the unique group. Every claim and fresh send approval checks Account against the current budget under its row lock, including halt, context, permissions, freshness and checkpoint, and requires the same live PREPARED Guardian/epoch without a competing exit. Dispatch additionally requires COMMITTED; its proof lasts at most two seconds and no longer than quote/account/lease validity. Committed exposure has no expiry-based release.
 
-The existing integration now sends a real constructed native opening before its partial-fill/protection/normal-close flow. Broker responses, source certification and the verified risk estimate are explicit fixtures. Full exit readiness, residual/cancel/replace, terminal release, production evaluator/preparation API and account activation remain incomplete; this does not certify a production trading account.
+The existing integration now sends a real constructed native opening before its partial-fill/protection/normal-close flow. Broker responses and source certification are explicit fixtures. Full exit readiness, residual/cancel/replace, terminal release and account activation remain incomplete; this does not certify a production trading account.
+
+## Entry evaluation and preparation API
+
+Options alone can POST `/internal/options/v1/evaluations` and `/internal/options/v1/reservations`, using the shared `OptionEntryClient`. Both accept the strict `OptionEntryRequest` (`context`, command/round/group/intent IDs and the frozen `spec`). Risk independently reads Account, current calendar and ENTRY quotes, then calculates fee-aware bounded loss, actual-quantity Greeks and funding needs. Read-only evaluation also checks the current shared budget, outstanding claims and halt; it creates no reservation or protection session. Preparation rereads evidence and atomically creates HELD/PREPARED, the exact opening command and outbox through the existing ledger.
+
+Funding and opening/emergency-closing fee bounds come from an explicit server-side policy provider, injected as `option_entry_policy_provider` or configured with `RISK_OPTIONS_ENTRY_POLICIES` (a JSON list of `OptionEntryPolicyEvidence`). Each policy binds an exact account/plan, source, revision, certification and validity window. Empty configuration blocks entry. Conservative bounds must cover interim assignment funding; expiry payoff alone is insufficient. Missing fees or Greeks are not zero. Production source provisioning and adapter certification remain outstanding.
+
+The retained `risk_evidence` includes original request, Account, calendar, market, policy and computed metrics. Its validity is bounded by all source ages, entry cutoff and the writer lease; the current policy is checked again at claim/send. Command identity uses the original business request, so an identical retry returns the original preparation receipt even after the original quote expires. It cannot replace the command using a newly sampled quote. The existing main flow now calls both real HTTP endpoints before opening and closing; normalized Greeks and session clock are explicit test fixtures because the native Alpaca Greeks source remains incomplete.
 
 ## Orders and Account consumption
 
@@ -120,6 +128,6 @@ subsequent parts of the original R02/O01/B01/B02 work.
 Initial preparation records `PROTECTION_INPUTS_REQUIRED`; actual inputs and
 evaluation clear their respective required markers. `EXIT_EXECUTION_REQUIRED`
 remains until dispatch and terminal reconciliation complete R02/O01.
-This foundation alone is not an entry readiness proof. No production reservation
-endpoint or broker writer is enabled by this stage. The MariaDB/HTTP flows use
+This foundation alone is not an entry readiness proof. The reservation endpoint
+and guarded broker writer do not activate a production account. The MariaDB/HTTP flows use
 explicit synthetic broker/context/estimate inputs, not Paper/Live certification.

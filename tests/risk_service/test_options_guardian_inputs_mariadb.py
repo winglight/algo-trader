@@ -21,9 +21,13 @@ from ati_shared_sdk.common.options.broker_journal import JournalPage
 from ati_shared_sdk.common.options.canonical import utc_string
 from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.canonical import digest
-from ati_shared_sdk.common.options.entry_authorization import ProtectionEntryAuthorization, option_reservation_id
-from ati_shared_sdk.common.options.exposure import AccountExposureClaim
-from ati_shared_sdk.common.options.market import OptionMarketQuery
+from ati_shared_sdk.common.options.entry_client import OptionEntryClient
+from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
+from ati_shared_sdk.common.options.entry_authorization import option_reservation_id
+from ati_shared_sdk.common.options.market import OptionMarketEvidence
+from ati_shared_sdk.common.options.market_calendar import OptionMarketCalendarEvidence, calendar_deadlines
+from algo_trader_broker_sdk.options_calendar import OptionCalendar
+from algo_trader_broker_sdk.options import option_from_payload
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.http_errors import option_error_response
 from ati_shared_sdk.common.options.models import ExecutionTarget
@@ -50,12 +54,13 @@ from src.risk_service.options_guardian import OptionGuardian
 from src.risk_service.options_protection import OptionProtectionRepository
 from src.risk_service.routes.options_protection import router as risk_router
 from src.risk_service.routes.options_close_permits import router as permits_router
-from src.risk_service.routes.options_entry import router as entry_router
+from src.risk_service.routes.options_entry import router as entry_router, preparation_router
+from src.risk_service.options_entry_service import OptionEntryPolicies, OptionEntryService
 from src.risk_service.exposure_service import ExposureService
 from tests.account.test_options_api_security import app_for as account_app
 from tests.account.test_options_repository_mariadb import evidence, copy
 from tests.orders.test_options_groups_mariadb import database as orders_database, inputs, rehash, record
-from tests.risk_service.test_exposure_repository_mariadb import database, request, snapshot
+from tests.risk_service.test_exposure_repository_mariadb import database, snapshot
 from tests.market_data.options_quotes_fixture import market_environment
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -81,6 +86,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                     trade_date=(now - timedelta(minutes=1)).astimezone(ZoneInfo("America/New_York")).date().isoformat(),
                     valid_from=utc_string(now - timedelta(minutes=1)), entry_deadline=utc_string(now + timedelta(minutes=20))).model_dump(mode="json"),
                     order_policy=copy(spec.order_policy, entry_signed_limit="1.5").model_dump(mode="json"),
+                    risk_policy=copy(spec.risk_policy, max_loss_cash="350", max_bp_claim="350").model_dump(mode="json"),
                     exit_policy=copy(spec.exit_policy, due_at=utc_string(now + timedelta(hours=1))).model_dump(mode="json"))
                 spec = copy(spec, bindings=[copy(item, provider_contract_id=str(uuid4())).model_dump(mode="json") for item in spec.bindings],
                     exit_policy=copy(spec.exit_policy, due_at=utc_string(datetime.now(timezone.utc) + timedelta(hours=1))).model_dump(mode="json"))
@@ -110,6 +116,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                 risk_app.include_router(risk_router)
                 risk_app.include_router(permits_router)
                 risk_app.include_router(entry_router)
+                risk_app.include_router(preparation_router)
                 actual = {leg.leg_id: 0 for leg in spec.legs}
                 class Broker:
                     async def guard_target(self, checked):
@@ -196,28 +203,53 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 snapshot_id=independent.observation.snapshot_id, broker_snapshot_id=independent.observation.snapshot_id,
                                 checkpoint=independent.checkpoint, free_bp_cash=independent.observation.option_buying_power,
                                 cash_available=independent.observation.cash_available, bp_limit_cash="8000", max_open_risk_cash="8000"))
-                            entry_market = await market.client.snapshot(OptionMarketQuery(context=target, legs=list(spec.legs),
-                                bindings=list(spec.bindings), purpose="ENTRY", max_age_ms=spec.entry_policy.max_quote_age_ms,
-                                max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms))
-                            estimate_id = "entry-" + str(uuid4())
-                            identity = repository.session_id(target, command.order_group.round_id)
-                            wire = command.model_dump(mode="json")
-                            wire["order_group"].update(protection_session_id=identity,
-                                reservation_id=option_reservation_id(target, estimate_id), signed_limit="1.5")
-                            wire.update(quote_snapshot_hash=entry_market.snapshot_hash, expires_at=entry_market.expires_at)
-                            command = rehash(wire)
-                            claim = AccountExposureClaim(execution_target=target, owner_domain="OPTIONS", owner_id=command.order_group.round_id,
-                                command_id=estimate_id, opening_or_reducing="OPENING", required_cash="320", required_buying_power="320",
-                                incremental_max_loss_cash="320", contract_deltas=[dict(instrument_id=leg.contract_id, asset_class="US_OPTION",
-                                    signed_quantity=str(command.order_group.groups * leg.ratio_qty * (1 if leg.side == "BUY" else -1))) for leg in command.order_group.legs],
-                                estimation_source="certified-estimate-1", estimation_as_of=entry_market.observed_at,
-                                broker_snapshot_id=independent.observation.snapshot_id, expires_at=entry_market.expires_at)
-                            estimate = request(scope, command=estimate_id, owner_id=command.order_group.round_id, source_claim=claim,
-                                order_payload_hash=command.payload_hash, required_bp_cash="320", required_cash="320", incremental_risk_cash="320",
-                                snapshot_id=independent.observation.snapshot_id, account_checkpoint=independent.checkpoint)
-                            receipt = await guardian.prepare(estimate, spec, orders_checkpoint="initial",
-                                entry_authorization=ProtectionEntryAuthorization(command=command, claim_hash=digest(claim.model_dump(mode="json")),
-                                    market=entry_market), account_evidence=independent)
+                            # Greeks, session clock and certified capital/fee bounds
+                            # remain explicit source fixtures. Risk computes the
+                            # decision and creates the claim through real HTTP.
+                            class EntryMarket:
+                                async def snapshot(self, query):
+                                    observed = await market.client.snapshot(query)
+                                    if query.purpose != "ENTRY": return observed
+                                    wire = observed.model_dump(mode="json")
+                                    for index, quote in enumerate(wire["quotes"]):
+                                        quote.update(delta="0.6" if index == 0 else "0.4", gamma="0.01", vega_per_vol_point="0.2",
+                                            theta_per_day="-0.1", greeks_source="fixture-normalized-greeks", greeks_as_of=quote["as_of"])
+                                    wire["snapshot_hash"] = digest({key: value for key, value in wire.items() if key != "snapshot_hash"})
+                                    return OptionMarketEvidence.model_validate(wire)
+                                async def calendar(self, query):
+                                    observed = await market.client.calendar(query)
+                                    wire = observed.model_dump(mode="json")
+                                    current = datetime.now(timezone.utc)
+                                    wire["calendar"]["revision"] = "fixture-entry-session"
+                                    for row in wire["calendar"]["sessions"]:
+                                        row.update(session_open_at=utc_string(current - timedelta(hours=1)),
+                                            session_close_at=utc_string(current + timedelta(hours=2)),
+                                            broker_entry_cutoff_at=utc_string(current + timedelta(hours=2)),
+                                            broker_close_cutoff_at=utc_string(current + timedelta(hours=2)),
+                                            exercise_cutoff_at=utc_string(current + timedelta(hours=2)))
+                                    wire["due_at"], wire["entry_deadline"], wire["reason_codes"] = calendar_deadlines(query,
+                                        option_from_payload(OptionCalendar, wire["calendar"]), wire["capability_status"])
+                                    wire["evidence_hash"] = digest({key: value for key, value in wire.items() if key != "evidence_hash"})
+                                    return OptionMarketCalendarEvidence.model_validate(wire)
+                            guardian.market = EntryMarket()
+                            policy = dict(context=target.model_dump(mode="json"), plan_hash=content_hash("OptionExecutionSpec", spec.model_dump(mode="json")),
+                                policy_id="fixture-entry-bounds", revision=1, source_ref="fixture-certified-funding", method="CERTIFIED_CONSERVATIVE",
+                                certification="PAPER_CERTIFIED", required_cash_bound="320", required_buying_power_bound="320",
+                                incremental_risk_cash_bound="320", assignment_cash_requirement="0", opening_fee_cash="2.6", closing_fee_cash="2.6",
+                                as_of=utc_string(datetime.now(timezone.utc) - timedelta(seconds=1)), expires_at=utc_string(datetime.now(timezone.utc) + timedelta(minutes=5)))
+                            risk_app.state.option_entry_service = OptionEntryService(guardian, policies=OptionEntryPolicies([policy]))
+                            entry_request = OptionEntryRequest(context=target, command_id="entry-" + str(uuid4()), round_id=command.order_group.round_id,
+                                order_group_id=command.order_group.order_group_id, intent_id=command.order_group.intent_id, spec=spec)
+                            entry_client = OptionEntryClient("http://risk", service_token=tokens["options"], client=risk_http)
+                            decision = await entry_client.evaluate(entry_request)
+                            assert decision.allowed, decision.reasons
+                            assert decision.evidence.metrics.max_loss_cash == "305.2" and decision.evidence.metrics.required_buying_power == "320"
+                            assert await exposure.get(scope, option_reservation_id(target, entry_request.command_id)) is None
+                            preparation = await entry_client.prepare(entry_request)
+                            assert await entry_client.prepare(entry_request) == preparation
+                            receipt = preparation.model_dump(mode="json")
+                            identity = preparation.protection.session.protection_session_id
+                            command = preparation.protection.entry_authorization.command
                             prepared = await repository.get(identity, target)
                             assert prepared.session.status == "PREPARED" and prepared.account_evidence.complete
                             options = OptionOrdersClient("http://orders", service_token=tokens["options"], client=orders_http)

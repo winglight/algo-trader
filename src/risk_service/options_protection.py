@@ -78,8 +78,8 @@ class OptionProtectionRepository:
         payload["session"]["resource_version"] += 1
         return ProtectionDetails.model_validate(payload)
 
-    async def _command(self, target, command_id, operation, body, apply):
-        key, hashed = account_key(target), digest(body)
+    async def _command(self, target, command_id, operation, body, apply, *, identity_request=None):
+        key, hashed = account_key(target), digest(body if identity_request is None else identity_request)
         async with self.sessions() as session:
             await self.exposure._lock(session, key)
             previous = await self.exposure._row(session, """SELECT * FROM option_protection_command
@@ -104,7 +104,7 @@ class OptionProtectionRepository:
         return "protection-" + digest([account_key(target), round_id])
 
     async def prepare(self, estimate: ExposureRequest, spec: OptionExecutionSpec, *, orders_checkpoint: str, lease: WriterLease,
-                      entry_authorization=None, account_evidence=None):
+                      entry_authorization=None, account_evidence=None, entry_request=None):
         estimate = ExposureRequest.model_validate(estimate.model_dump(mode="json"))
         spec = OptionExecutionSpec.model_validate(spec.model_dump(mode="json"))
         target = spec.execution_target
@@ -112,6 +112,11 @@ class OptionProtectionRepository:
                 and (estimate.profile_id, estimate.expected_generation) == (target.profile_id, target.expected_generation),
                 "PROTECTION_REQUEST_INVALID", "Protection requires the same verified option entry estimate and plan.")
         body = dict(estimate=estimate.model_dump(mode="json"), spec=spec.model_dump(mode="json"), orders_checkpoint=orders_checkpoint)
+        if entry_request is not None:
+            require(entry_authorization is not None and entry_request.spec == spec
+                    and entry_request.command_id == estimate.command_id and entry_request.round_id == estimate.owner_id,
+                    "ENTRY_COMMAND_MISMATCH", "Preparation command differs from the entry request.")
+            body["entry_request"] = entry_request.model_dump(mode="json")
         if entry_authorization is not None:
             from ati_shared_sdk.common.options.entry_authorization import ProtectionEntryAuthorization
             entry_authorization = ProtectionEntryAuthorization.model_validate(entry_authorization.model_dump(mode="json"))
@@ -146,7 +151,8 @@ class OptionProtectionRepository:
                 entry_authorization=entry_authorization, account_evidence=account_evidence)
             await self._save(session, details, "PROTECTION_PREPARED", create=True)
             return {"reservation": reservation, "protection": details.model_dump(mode="json")}
-        return await self._command(target, estimate.command_id, "PREPARE", body, apply)
+        return await self._command(target, estimate.command_id, "PREPARE", body, apply,
+            identity_request=body.get("entry_request"))
 
     async def get(self, identity, target):
         async with self.sessions() as session:
