@@ -1,4 +1,4 @@
-"""Owned lots derived transactionally from the existing exact fill authority."""
+"""Owned lots derived transactionally from exact fills and allocated lifecycle facts."""
 
 from decimal import Decimal
 
@@ -29,7 +29,7 @@ async def group_event(session, state, kind, value):
          "payload": canonical_bytes(value).decode()})
 
 
-async def ownership_projection(session, target):
+async def ownership_projection(session, target, *, exclude_lifecycle_activity=None):
     """Read the financial authority under the caller's stable account lock."""
     key = account_key(target)
     account = await row(session, "SELECT * FROM option_order_account WHERE account_key=:key", {"key": key})
@@ -74,6 +74,8 @@ async def ownership_projection(session, target):
                 released_consumed[(allocation["group_id"], allocation["lot_id"])] = int(baseline)
     projection = project_owned_lots(target, groups, fills, allocations=allocations, released_groups=frozenset(released),
         released_consumed=released_consumed)
+    from .options_lifecycle_allocation import apply_lifecycle_projection
+    await apply_lifecycle_projection(session, target, projection, exclude_activity=exclude_lifecycle_activity)
     return account, states, groups, projection, by_fill, allocation_rows
 
 
