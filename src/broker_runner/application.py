@@ -39,6 +39,10 @@ from src.broker_runner.options_backfill import RunnerOptionActivityBackfill
 from src.broker_runner.options_activity_interpretation import RunnerOptionActivityInterpreter
 from src.broker_runner.options_context_repository import OptionContextRepository
 from src.broker_runner.options_journal import RunnerOptionJournal
+from src.broker_runner.dispatch_routes import router as broker_dispatch_router
+from src.broker_runner.stock_dispatch import GuardedStockDispatch, StockDispatchRepository
+from ati_shared_sdk.common.options.dispatch_client import OrdersDispatchClient, RiskDispatchClient
+from ati_shared_sdk.common.service_clients import DiscoveredServiceClientBootstrap, DiscoveredServiceClientSpec, stop_discovered_service_clients
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.http_errors import option_error_response
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
@@ -530,6 +534,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         nonlocal database_engine, broker_account_profile_service, database_adapter_factory
         nonlocal fund_collector, fund_collector_task
         active_broker_account_id = ""
+        dispatch_bootstrap = dispatch_bootstrap_task = None
         if redis_manager is not None:
             await redis_manager.init_pool()
         if settings.database_profile_registry_enabled:
@@ -740,6 +745,26 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 journal=app.state.option_journal,
                 normalizer=RunnerOptionNormalizer(app.state.option_journal),
             )
+            dispatch = GuardedStockDispatch(StockDispatchRepository(create_session_factory(database_engine)),
+                app.state.option_context, orders=None, risk=None)
+            app.state.stock_dispatch_service = dispatch
+            token = app.state.options_service_auth.outbound_token("broker-runner")
+            if token:
+                def bind_dispatch_clients(_discovery, clients, _resolvers):
+                    dispatch.orders = clients.get("dispatch_orders_client")
+                    dispatch.risk = clients.get("dispatch_risk_client")
+                dispatch_bootstrap = DiscoveredServiceClientBootstrap(redis_manager=redis_manager, app_state=app.state,
+                    registry_key=settings.service_registry_key, on_update=bind_dispatch_clients,
+                    specs=(
+                        DiscoveredServiceClientSpec(service_name=env_map.get("ORDERS_SERVICE_NAME", "orders"), state_attr="dispatch_orders_client",
+                            factory=lambda resolver: OrdersDispatchClient("", service_token=token, base_url_resolver=resolver.endpoint.resolve),
+                            metadata_keys=("orders_base_url", "rest_base_url", "api_url", "url")),
+                        DiscoveredServiceClientSpec(service_name=env_map.get("RISK_SERVICE_NAME", "risk"), state_attr="dispatch_risk_client",
+                            factory=lambda resolver: RiskDispatchClient("", service_token=token, base_url_resolver=resolver.endpoint.resolve),
+                            metadata_keys=("risk_base_url", "rest_base_url", "api_url", "url")),
+                    ))
+                await dispatch_bootstrap.ensure_once()
+                dispatch_bootstrap_task = asyncio.create_task(dispatch_bootstrap.run_forever(), name="broker-runner.dispatch-authorities")
         # A broker gateway can be temporarily unavailable at process start.
         # Keep the HTTP service alive so health checks and callers can receive
         # an explicit connection error instead of a restart loop or 500.
@@ -775,6 +800,8 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         try:
             yield
         finally:
+            app.state.stock_dispatch_service = None
+            await stop_discovered_service_clients(dispatch_bootstrap_task, dispatch_bootstrap)
             app.state.option_journal = None
             app.state.option_activity_backfill = None
             app.state.option_activity_interpreter = None
@@ -825,6 +852,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     )
     app.state.broker_admin_api_token = settings.admin_api_token
     app.state.option_context = None
+    app.state.stock_dispatch_service = None
     app.state.option_journal = None
     app.state.option_activity_backfill = None
     app.state.option_activity_interpreter = None
@@ -839,6 +867,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     app.add_middleware(RequestIdMiddleware)
     app.include_router(broker_account_admin_router)
     app.include_router(broker_options_router)
+    app.include_router(broker_dispatch_router)
 
     @app.exception_handler(BrokerError)
     async def _broker_error_handler(_request: Request, exc: BrokerError):

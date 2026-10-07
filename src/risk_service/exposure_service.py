@@ -121,3 +121,12 @@ class ExposureService:
                     "Committed exposure needs independently verified Orders terminal evidence.")
             return self.wire(await repo.release(scope, reservation_id, expected_version=request.expected_version), target)
         return await self.repository.public_command(scope, request.command_id, "RELEASE", body, execute)
+
+    async def authorize_dispatch(self, request):
+        stored = await self.repository.get(self.scope(request.context), request.intent.reservation_id)
+        require(stored is not None and stored.get("source_claim") is not None,
+                "RESERVATION_NOT_FOUND", "Dispatch requires a retained public exposure claim.")
+        self.wire(stored, request.context)
+        self.certify(AccountExposureClaim.model_validate(stored["source_claim"]))
+        evidence = await self.proof(request.context)
+        return await self.repository.authorize_dispatch(request, evidence)

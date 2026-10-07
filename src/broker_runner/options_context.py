@@ -174,7 +174,7 @@ class RunnerOptionContext:
         active, native = await self.guard(scope)
         return active, OptionVerifiedAccount(scope, self._bound[1].broker, native)
 
-    async def guarded_stock_order(self, scope, request, *, authorize):
+    async def guarded_stock_order(self, scope, request, *, authorize, check_authority=None):
         """Internal dispatch port; the caller must independently prove admission.
 
         It is deliberately not exposed as an unverified public write route.
@@ -188,8 +188,15 @@ class RunnerOptionContext:
         require(request.account in {None, "", scope.account}, "EXECUTION_TARGET_CHANGED", "Caller cannot override the verified account.")
         prepared = deepcopy(request)
         prepared.account = native
-        fingerprint = order_fingerprint(prepared)
         proof, target, _ = self._bound
+        runtime = prepared.adapter_parameters.get("executionContext")
+        if runtime is not None:
+            require(isinstance(runtime, dict) and set(runtime) == {"profileId", "accountId"} and
+                    runtime["profileId"] == target.profile_id and runtime["accountId"] in {scope.account, proof.profile_account_id},
+                    "EXECUTION_TARGET_CHANGED", "Legacy execution settings differ from the verified account.")
+        prepared.adapter_parameters = {key: value for key, value in prepared.adapter_parameters.items()
+            if key not in {"executionContext", "executionRequestTimeoutSeconds"}}
+        fingerprint = order_fingerprint(prepared)
 
         def current():
             require(self._bound is not None and self._bound[0] == proof and self._bound[1] == target and
@@ -197,6 +204,7 @@ class RunnerOptionContext:
                     self.active_adapter() is active and self.active_profile() == target.profile_id,
                     "EXECUTION_TARGET_CHANGED", "Connection changed before native send.")
             require(order_fingerprint(prepared) == fingerprint, "CONTENT_HASH_CONFLICT", "Prepared order changed before native send.")
+            if check_authority is not None: check_authority()
 
         async def validate():
             checked, account = await self.guard(scope)

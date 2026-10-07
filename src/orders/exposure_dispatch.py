@@ -6,7 +6,7 @@ errors and unknown policy must never be converted into None.
 """
 
 from dataclasses import fields
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from enum import Enum
 import logging
@@ -19,6 +19,7 @@ from ati_shared_sdk.common.options.cash_exposure import CashAdmissionPolicy, Cas
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.exposure import ExposureCommit, ExposureReserve
 from ati_shared_sdk.common.options.models import Reservation
+from ati_shared_sdk.common.options.guarded_dispatch import DispatchAuthorization, ExposureSendIntent, StockDispatchCommand
 
 from .options_store import lock_account, row
 
@@ -93,7 +94,61 @@ class ExposureDispatchRepository:
                     receipt.reservation_id == result["reservation_id"] and receipt.claim_hash == digest(request.claim.model_dump(mode="json")),
                     "EXPOSURE_DISPATCH_CONFLICT", "Retained reservation receipt changed.")
             result["receipt"] = receipt
+        if result.get("native_dispatch_payload") is not None:
+            native = StockDispatchCommand.model_validate(strict_json_loads(result["native_dispatch_payload"]))
+            require(native.request_hash == result.get("native_dispatch_hash"), "EXPOSURE_DISPATCH_CONFLICT", "Retained native dispatch changed.")
+            ExposureDispatchRepository._match_native(result, native)
+            result["native_dispatch"] = native
+        else:
+            require(result.get("native_dispatch_hash") is None, "EXPOSURE_DISPATCH_CONFLICT", "Native dispatch payload is missing.")
         return result
+
+    @staticmethod
+    def _match_native(stored, command):
+        claim, intent = stored["request"].claim, command.intent
+        require((intent.context, intent.order_id, intent.command_id, intent.reservation_id, intent.order_payload_hash,
+                 intent.claim_hash, intent.account_checkpoint, intent.expires_at) ==
+                (claim.execution_target, stored["order_id"], claim.command_id, stored["reservation_id"], stored["order_payload_hash"],
+                 digest(claim.model_dump(mode="json")), stored["request"].account_checkpoint, claim.expires_at),
+                "EXPOSURE_DISPATCH_CONFLICT", "Native request is not this order's immutable admission.")
+        require(claim.owner_domain in {"LEGACY", "MANUAL"} and claim.opening_or_reducing == "OPENING" and
+                len(claim.contract_deltas) == 1 and claim.contract_deltas[0].asset_class == "US_EQUITY" and
+                decimal_value(claim.contract_deltas[0].signed_quantity) == decimal_value(command.stock.quantity),
+                "EXPOSURE_DISPATCH_CONFLICT", "Native stock order does not match admitted exposure.")
+        if stored.get("estimate") is not None:
+            estimate, stock = stored["estimate"].order, command.stock
+            require((estimate.symbol, estimate.side, estimate.quantity, estimate.order_type, estimate.limit_price, estimate.currency,
+                     estimate.position_effect) == (stock.symbol, stock.side, stock.quantity, stock.order_type, stock.limit_price,
+                     stock.currency, stock.position_effect), "EXPOSURE_DISPATCH_CONFLICT", "Native order differs from retained cash calculation.")
+
+    async def bind_native(self, command):
+        command = StockDispatchCommand.model_validate(command.model_dump(mode="json"))
+        params = {"key": account_key(command.context), "order": command.intent.order_id}
+        async with self.sessions() as session:
+            await lock_account(session, command.context)
+            stored = self._read(await row(session, "SELECT * FROM order_exposure_dispatch WHERE account_key=:key AND order_id=:order", params))
+            require(stored["phase"] == "SENDING", "EXPOSURE_DISPATCH_UNRESOLVED", "Only a claimed send can bind its native payload.")
+            self._match_native(stored, command)
+            if stored.get("native_dispatch") is not None:
+                require(stored["native_dispatch"] == command, "IDEMPOTENCY_CONFLICT", "Native dispatch is immutable.")
+                return
+            await session.execute("""UPDATE order_exposure_dispatch SET native_dispatch_payload=:payload,native_dispatch_hash=:hash,
+                version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE account_key=:key AND order_id=:order""",
+                {**params, "hash": command.request_hash, "payload": canonical_bytes(command.model_dump(mode="json")).decode()})
+
+    async def authorize_dispatch(self, command):
+        params = {"key": account_key(command.context), "order": command.intent.order_id}
+        async with self.sessions() as session:
+            await lock_account(session, command.context)
+            stored = self._read(await row(session, "SELECT * FROM order_exposure_dispatch WHERE account_key=:key AND order_id=:order", params))
+            require(stored["phase"] == "SENDING" and stored.get("native_dispatch") == command,
+                    "EXPOSURE_DISPATCH_UNRESOLVED", "Orders has no active send for this exact native payload.")
+            clock = await row(session, "SELECT UTC_TIMESTAMP(6) AS now", {})
+            now = clock["now"].replace(tzinfo=timezone.utc)
+            deadline = min(now + timedelta(seconds=2), utc_datetime(command.intent.expires_at))
+            require(now < deadline, "DISPATCH_AUTHORIZATION_EXPIRED", "Order estimate expired before dispatch.")
+            return DispatchAuthorization(authority="ORDERS", request_hash=command.request_hash,
+                checked_at=utc_string(now), valid_until=utc_string(deadline))
 
     async def get(self, target, order_id):
         async with self.sessions() as session:
@@ -237,7 +292,11 @@ class LegacyExposureAdmission:
         try:
             self._require_current_estimate(request)
             require(request.order_payload_hash == submission_hash(submission), "CONTENT_HASH_CONFLICT", "Order changed while waiting for the send boundary.")
-            result = await send()
+            intent = ExposureSendIntent(context=target, order_id=order.id, command_id=request.claim.command_id,
+                reservation_id=current.reservation_id, reservation_version=current.resource_version,
+                order_payload_hash=request.order_payload_hash, claim_hash=current.claim_hash,
+                account_checkpoint=current.account_checkpoint, expires_at=request.claim.expires_at)
+            result = await send(intent)
         except BaseException as exc:
             # Never release committed financial authority on a transport error.
             # If recording also fails, durable SENDING still blocks all retries.

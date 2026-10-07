@@ -462,6 +462,10 @@ def create_app(
         app.state.option_ownership_service = OptionOwnershipService(
             resources.option_ownership_repository or OptionOwnershipRepository(repository_obj.session_factory),
             resources.option_context_guard, option_runner_client or getattr(resources.option_context_guard, "client", None))
+        from .exposure_dispatch import ExposureDispatchRepository
+        app.state.exposure_dispatch_repository = (resources.exposure_admission.repository if resources.exposure_admission is not None
+                                                  else ExposureDispatchRepository(repository_obj.session_factory))
+        app.state.exposure_dispatch_guard = resources.option_context_guard
 
         trade_log_repository = resources.trade_log_repository
         if trade_log_repository is None:
@@ -505,6 +509,7 @@ def create_app(
             ),
             market_auto_cancel_delay=settings.market_auto_cancel_delay_seconds,
             exposure_admission=resources.exposure_admission,
+            guarded_runner_client=option_runner_client or getattr(resources.option_context_guard, "client", None),
         )
 
         app.state.order_service = service
@@ -538,6 +543,8 @@ def create_app(
             await service.shutdown()
             app.state.option_journal_collector = None
             app.state.option_ownership_service = None
+            app.state.exposure_dispatch_repository = None
+            app.state.exposure_dispatch_guard = None
             if option_runner_client is not None:
                 await option_runner_client.close()
             if registrar is not None:
@@ -570,6 +577,8 @@ def create_app(
     app.state.settings = settings
     app.state.resources = resources
     app.state.options_service_auth = option_auth
+    app.state.exposure_dispatch_repository = getattr(resources.exposure_admission, "repository", None)
+    app.state.exposure_dispatch_guard = resources.option_context_guard
     app.state.option_journal_collector = resources.option_journal_collector
     app.state.option_ownership_service = (OptionOwnershipService(resources.option_ownership_repository,
         resources.option_context_guard, option_runner_client or getattr(resources.option_context_guard, "client", None))
