@@ -57,7 +57,7 @@ async def ownership_projection(session, target):
         by_fill[fill.fill_id] = fact
     allocation_rows = await rows(session, """SELECT a.* FROM option_close_allocation a
         JOIN option_order_group g ON g.group_id=a.group_id WHERE g.account_key=:key""", {"key": key})
-    allocations, released = {}, set()
+    allocations, released, released_consumed = {}, set(), {}
     expected_allocations = {(identity, value.lot_id): value for identity, command in commands.items() for value in command.closing_lot_allocations}
     require({(value["group_id"], value["lot_id"]) for value in allocation_rows} == set(expected_allocations),
             "ALLOCATION_AUTHORITY_CONFLICT", "Stored close allocations differ from the immutable command.")
@@ -68,7 +68,10 @@ async def ownership_projection(session, target):
         allocations.setdefault(allocation["group_id"], []).append(expected)
         if allocation["released"]:
             released.add(allocation["group_id"])
-    projection = project_owned_lots(target, groups, fills, allocations=allocations, released_groups=frozenset(released))
+            if allocation.get("released_consumed_contracts") is not None:
+                released_consumed[(allocation["group_id"], allocation["lot_id"])] = int(allocation["released_consumed_contracts"])
+    projection = project_owned_lots(target, groups, fills, allocations=allocations, released_groups=frozenset(released),
+        released_consumed=released_consumed)
     return account, states, groups, projection, by_fill, allocation_rows
 
 

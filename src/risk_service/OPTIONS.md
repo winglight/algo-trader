@@ -139,3 +139,10 @@ When observation reaches `FLAT_PENDING_RECONCILE`, the Guardian input loop calls
 Risk records the full typed terminal receipt, CLOSED protection state, RELEASED account reservation and both outbox effects under the existing shared budget lock in one transaction. Source reads happen before that lock. Retry after a committed close returns the retained state. Global halt or an expired entry quote does not prevent release of exposure proven closed. A source gap, unknown order or delivery discrepancy prevents closure; missing fees alone do not.
 
 Normal completed rounds now finish the existing main flow. This does not complete never-opened cancellation, residual/cancel/replacement, later-correction recovery, account activation or broker certification.
+
+
+## Reconciled close replacement
+
+For a terminal canceled/rejected/expired active CLOSE, the Guardian observation loop requests Orders reconciliation, refreshes Account/Orders/market inputs and issues a new exact command and permit for the same exit intent. Quantity is capped by both current matched owned inventory and the old group's reconciled unfilled quantity. Price uses the fresh executable quote, frozen exit slippage and certified net tick. The original `max_attempts` limits native attempts across this intent.
+
+Risk retains the complete replacement receipt and authorization; Orders transfers the single close slot only while accepting that command. The main flow has been debugged through partial close, cancellation, remaining-quantity replacement, CLOSED and reservation release. Residual handling, manual/opening replacement, unsent cancellation, later-correction recovery and production activation remain original pending work.

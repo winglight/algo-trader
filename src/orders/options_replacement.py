@@ -1,0 +1,41 @@
+"""Transfer a terminal close slot to one reconciled remaining-quantity order."""
+
+from ati_shared_sdk.common.options.account_evidence import account_key
+from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.options.protection import ProtectionReplacementReceipt
+
+from .options_ownership import group_event, payload, rows
+from .options_store import row
+
+
+async def transfer_close_slot(session, command, receipt):
+    receipt = ProtectionReplacementReceipt.model_validate(receipt.model_dump(mode="json"))
+    group, previous = command.order_group, receipt.previous_group
+    key = account_key(group.execution_target)
+    require(group.action == "CLOSE" and receipt.request.query.context == group.execution_target
+            and (previous.basket_id, previous.round_id, previous.plan_hash, previous.protection_session_id, previous.intent_id) ==
+                (group.basket_id, group.round_id, group.plan_hash, group.protection_session_id, group.intent_id)
+            and group.groups <= receipt.remaining_groups,
+            "REPLACEMENT_SCOPE_CONFLICT", "Replacement must continue the same intent within its actual remaining quantity.")
+    proof = await row(session, "SELECT payload FROM option_close_reconciliation WHERE receipt_hash=:hash AND account_key=:key AND group_id=:id",
+        {"hash": receipt.receipt_hash, "key": key, "id": previous.order_group_id})
+    require(proof is not None and payload(proof["payload"]) == receipt.model_dump(mode="json"),
+            "REPLACEMENT_EVIDENCE_INVALID", "The exact reconciliation receipt must be retained by Orders.")
+    financial = await row(session, "SELECT account_sequence FROM option_order_account WHERE account_key=:key", {"key": key})
+    require(financial["account_sequence"] == receipt.orders.financial_sequence,
+            "REPLACEMENT_EVIDENCE_CHANGED", "Financial quantities changed after reconciliation.")
+    state = await row(session, "SELECT * FROM option_order_group WHERE account_key=:key AND group_id=:id", {"key": key, "id": previous.order_group_id})
+    require(state is not None and state["active_close_key"] == group.protection_session_id
+            and state["status"] in {"CANCELED", "REJECTED", "EXPIRED"}, "REPLACEMENT_NOT_READY", "The prior terminal group must still own the close slot.")
+    linked = await row(session, "SELECT next_group_id FROM option_order_replacement WHERE previous_group_id=:id", {"id": previous.order_group_id})
+    require(linked is None, "REPLACEMENT_ALREADY_ACCEPTED", "This prior group already has a replacement.")
+    allocations = await rows(session, "SELECT * FROM option_close_allocation WHERE group_id=:id", {"id": previous.order_group_id})
+    expected = {item.lot_id: item for item in receipt.allocations}
+    require({item["lot_id"] for item in allocations} == set(expected) and all(item["released"] and
+        (int(item["contracts"]), int(item["consumed_contracts"]), item["released_consumed_contracts"]) ==
+        (expected[item["lot_id"]].contracts, expected[item["lot_id"]].consumed_contracts, expected[item["lot_id"]].consumed_contracts)
+        for item in allocations), "REPLACEMENT_EVIDENCE_CHANGED", "Closing allocation quantities changed after reconciliation.")
+    state["resource_version"] += 1
+    await session.execute("UPDATE option_order_group SET active_close_key=NULL,resource_version=:version,updated_at=UTC_TIMESTAMP(6) WHERE group_id=:id",
+        {"id": previous.order_group_id, "version": state["resource_version"]})
+    await group_event(session, state, "CLOSE_REPLACED", {"next_group_id": group.order_group_id, "receipt_hash": receipt.receipt_hash})

@@ -17,7 +17,7 @@ from ati_shared_sdk.common.options.exit_evaluator import ExitState, tighten_stop
 from ati_shared_sdk.common.options.canonical import decimal_string, decimal_value
 from ati_shared_sdk.common.options.models import OptionExecutionSpec, ProtectionSession
 from ati_shared_sdk.common.options.orders_control import WriterLease
-from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionDetails, ProtectionTighten, ProtectionOrdersEvidence, ProtectionEvaluation, ProtectionTerminalReceipt, reconcile_protection, evaluate_protection, require_terminal_flat
+from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionDetails, ProtectionTighten, ProtectionOrdersEvidence, ProtectionEvaluation, ProtectionTerminalReceipt, ProtectionReplacementReceipt, reconcile_protection, evaluate_protection, require_terminal_flat
 from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
 from ati_shared_sdk.common.options.market import OptionMarketEvidence
 from ati_shared_sdk.common.options.close_authorization import build_close_authorization
@@ -354,6 +354,28 @@ class OptionProtectionRepository:
             await self._save(session, self._change(details, close_authorization=authorization.model_dump(mode="json")), "CLOSE_PERMIT_ISSUED")
             return authorization
 
+    async def authorize_replacement(self, receipt, *, owner, epoch):
+        receipt = ProtectionReplacementReceipt.model_validate(receipt.model_dump(mode="json"))
+        query = receipt.request.query
+        async with self.sessions() as session:
+            await self.exposure._lock(session, account_key(query.context))
+            details = await self._read(session, query.protection_session_id, query.context)
+            await self._writer(session, details, owner, epoch)
+            previous = receipt.previous_group
+            require((query.basket_id, query.round_id, query.plan_hash) == (details.spec.basket_id, details.session.round_id, details.session.plan_hash)
+                    and details.active_close_intent_id == previous.intent_id,
+                    "REPLACEMENT_SCOPE_CONFLICT", "Replacement must continue the current frozen exit intent.")
+            if details.close_authorization is not None and details.close_authorization.replaces_group_id == previous.order_group_id:
+                return details.close_authorization
+            require(details.session.active_close_group_id == previous.order_group_id and details.orders_evidence is not None
+                    and details.orders_evidence.financial_sequence == receipt.orders.financial_sequence,
+                    "REPLACEMENT_EVIDENCE_CHANGED", "Current owned quantities changed since cancellation reconciliation.")
+            candidate = self._change(details, replacement_receipt=receipt.model_dump(mode="json"), close_authorization=None)
+            authority = build_close_authorization(candidate, now=await self._now(session),
+                group_id="group-" + str(uuid4()), command_id="command-" + str(uuid4()), permit_id="permit-" + str(uuid4()))
+            await self._save(session, self._change(candidate, close_authorization=authority.model_dump(mode="json")), "CLOSE_REPLACEMENT_AUTHORIZED")
+            return authority
+
     async def close_permit(self, intent_id, permit_id, target):
         async with self.sessions() as session:
             await self.exposure._lock(session, account_key(target))
@@ -368,6 +390,6 @@ class OptionProtectionRepository:
             await self._writer(session, details, authorization.guardian_instance_id, authorization.permit.guardian_epoch)
             now = await self._now(session)
             require(now < utc_datetime(authorization.permit.expires_at), "CLOSE_PERMIT_EXPIRED", "The close permit expired.")
-            require(details.session.active_close_group_id in {None, authorization.command.order_group.order_group_id},
+            require(details.session.active_close_group_id in {None, authorization.command.order_group.order_group_id, authorization.replaces_group_id},
                     "ACTIVE_CLOSE_EXISTS", "Another closing group holds this session.")
             return authorization.permit
