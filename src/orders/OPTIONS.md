@@ -225,3 +225,10 @@ The existing main flow now cancels an accepted opening before sending, lets Guar
 Risk may supply its exact retained OPEN command in `ProtectionTerminalRequest.unaccepted_command`. Under the existing Orders account lock, reconciliation requires no group, lot or opening fill for that protected round, complete current journal/ownership and independent Account agreement. The ordinary terminal receipt commits before the lock is released. Its existing intake check prevents later group admission for that session, so there is no gap between proving absence and fencing delayed submissions.
 
 This is a no-intake proof with an empty terminal-group list; it does not create a synthetic group, native terminal fact or broker request. Any accepted group rejects this mode and must use its actual cancellation/terminal evidence. The existing table and authenticated Risk endpoint are reused without SQL changes.
+
+
+## Residual successors
+
+Replacement reconciliation now has a `FLATTEN` purpose in addition to ordinary remaining-quantity replacement. It can prove the terminal opening before the first residual close, or a completed/canceled close before the next reduction. Original native terminal evidence and current Account/financial quantities are still required. A closing predecessor retains its slot until successor intake atomically transfers it, reserves only the actual owned lots and records the unique link; an opening predecessor has no close allocation to release.
+
+Residual single-leg commands retain REDUCE_RESIDUAL and close-only position intent. Existing intake verifies lot ownership, rejects excess quantities and prevents selling protective long quantity while leaving an uncovered owned short. The original native-attempt cap remains enforced. No new tables or broker writer paths were introduced.

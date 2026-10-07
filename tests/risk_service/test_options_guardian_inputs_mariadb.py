@@ -455,6 +455,62 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     WHERE account_key=:key AND raw_hash=:hash""",
                                     {"key": scope.key, "hash": entry.fee.raw_ref})).mappings().first()
                                 assert raw is not None and fee_id.encode() in bytes(raw["raw_payload"])
+                            # Original residual recovery: stop the incomplete
+                            # opening, close its matched group, then buy back its short tail.
+                            await refresh_budget(refresh=True)
+                            residual_request = copy(entry_request, command_id="residual-entry-" + str(uuid4()),
+                                round_id=entry_request.round_id + "-residual", order_group_id=entry_request.order_group_id + "-residual",
+                                intent_id=entry_request.intent_id + "-residual")
+                            residual_prepared = await entry_client.prepare(residual_request)
+                            residual_open = residual_prepared.protection.entry_authorization.command
+                            residual_id = residual_prepared.protection.session.protection_session_id
+                            await options.submit_group(residual_open)
+                            residual_ack = await orders_app.state.option_group_service.dispatch(residual_open)
+                            for index, quantity in enumerate((1, 2)):
+                                await record(groups, fills, target, residual_open, leg_index=index, quantity=quantity,
+                                    fill_id=f"residual-open-{index}")
+                                actual[spec.legs[index].leg_id] = quantity * spec.legs[index].ratio
+                            residual_native = market.native.order_records[residual_ack.native["parent_order_ref"]]
+                            residual_native["status"] = "partially_filled"
+                            residual_native["updated_at"] = utc_string(datetime.now(timezone.utc))
+                            for index, leg in enumerate(residual_native["legs"]): leg["filled_qty"] = str((1, 2)[index])
+                            await market.orders_runner.reconcile_options(reconcile_query)
+                            await consume_native_orders()
+                            await guardian.observe_once()
+                            reducing = await repository.get(residual_id, target)
+                            assert reducing.residual_exit and reducing.active_close_intent_id
+                            assert (await groups.details(target, residual_open.order_group.order_group_id))["order_group"]["status"] == "CANCEL_PENDING"
+                            await orders_app.state.option_group_service.run_once()
+                            assert market.native.cancellations[-1] == residual_ack.native["parent_order_ref"]
+                            residual_native["status"] = "canceled"
+                            residual_native["updated_at"] = utc_string(datetime.now(timezone.utc))
+                            await market.orders_runner.reconcile_options(reconcile_query)
+                            await consume_native_orders()
+                            for expected_action in ("CLOSE", "REDUCE_RESIDUAL"):
+                                await guardian.observe_once()
+                                reducing = await repository.get(residual_id, target)
+                                assert reducing.close_authorization is not None, reducing.health_reasons
+                                reduction = reducing.close_authorization.command
+                                assert reduction.order_group.action == expected_action and reduction.order_group.groups == 1
+                                if expected_action == "REDUCE_RESIDUAL":
+                                    assert [leg.position_intent for leg in reduction.order_group.legs] == ["BUY_TO_CLOSE"]
+                                assert reducing.replacement_receipt.request.purpose == "FLATTEN"
+                                reduction_ack = await orders_app.state.option_group_service.dispatch(reduction)
+                                for index, leg in enumerate(reduction.order_group.legs):
+                                    await record(groups, fills, target, reduction, leg_index=index, quantity=1,
+                                        fill_id=f"residual-{expected_action}-{index}")
+                                    actual[leg.leg_id] += 1 if leg.side == "BUY" else -1
+                                reduced_native = market.native.order_records[reduction_ack.native["parent_order_ref"]]
+                                reduced_native["status"] = "filled"
+                                reduced_native["updated_at"] = utc_string(datetime.now(timezone.utc))
+                                for leg in reduced_native.get("legs", [reduced_native]): leg["filled_qty"] = leg["qty"]
+                                await market.orders_runner.reconcile_options(reconcile_query)
+                                await consume_native_orders()
+                            await guardian.observe_once()
+                            completed_residual = await repository.get(residual_id, target)
+                            assert completed_residual.session.status == "CLOSED", completed_residual.health_reasons
+                            assert not any(actual.values()) and len(market.native.submitted) == 6
+                            assert (await exposure.get(scope, residual_open.order_group.reservation_id))["status"] == "RELEASED"
                 finally:
                     async with sessions() as session:
                         for table in ("broker_option_cancel", "broker_option_lifecycle_evidence", "broker_option_dispatch", "option_protection_command", "option_protection_session", "option_account_outbox", "option_account_fee", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):

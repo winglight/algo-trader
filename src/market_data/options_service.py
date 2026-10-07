@@ -12,7 +12,7 @@ from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.market import OptionMarketEvidence, OptionMarketQuery
 from ati_shared_sdk.common.options.market_calendar import OptionMarketCalendarQuery, OptionMarketCalendarEvidence, calendar_deadlines
 from ati_shared_sdk.common.options.models import Quote
-from ati_shared_sdk.common.options.semantics import structure_family
+from ati_shared_sdk.common.options.residual import execution_structure
 
 
 class OptionMarketService:
@@ -95,8 +95,7 @@ class OptionMarketService:
             observed_at=utc_string(now), expires_at=utc_string(expires), capability_revision=capabilities.revision,
             capability_status=capabilities.quotes.status, executable=not reasons and query.purpose != "RESEARCH",
             quality_reasons=sorted(reasons))
-        shapes = [shape for shape in capabilities.shapes if shape.structure == structure_family(
-            [leg.model_dump(mode="json") for leg in query.legs]) and shape.route == "NATIVE"]
+        shapes = [shape for shape in capabilities.shapes if shape.structure == execution_structure(query.legs, closing=query.purpose == "PROTECTION") and shape.route == "NATIVE"]
         if len(shapes) == 1:
             wire["execution_shape"] = dataclass_to_payload(shapes[0])
         return OptionMarketEvidence(snapshot_hash=digest(wire), **wire)

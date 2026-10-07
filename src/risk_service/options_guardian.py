@@ -10,6 +10,8 @@ from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.orders_control import WriterLeaseClaim, WriterLeaseRenew
 from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery, ProtectionTerminalRequest, ProtectionReplacementRequest
 from ati_shared_sdk.common.options.market import OptionMarketQuery
+from ati_shared_sdk.common.options.cancel import OptionCancelRequest
+from ati_shared_sdk.common.options.residual import close_selection
 
 LOGGER = logging.getLogger(__name__)
 
@@ -132,6 +134,36 @@ class OptionGuardian:
         authority = await self.repository.authorize_replacement(receipt, owner=self.instance_id, epoch=state.guardian_epoch)
         return await self._orders().submit_group(authority.command)
 
+    async def reduce_residual(self, details):
+        state = details.session
+        current = await self.repository.begin_residual(state.protection_session_id, state.execution_target,
+            owner=self.instance_id, epoch=state.guardian_epoch)
+        terminal = {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}
+        working = [item for item in current.orders_evidence.groups if item.order_group.status not in terminal]
+        if working:
+            for item in working:
+                if item.order_group.status == "CANCEL_PENDING":
+                    continue
+                await self._orders().cancel_group(item.order_group.order_group_id, OptionCancelRequest(
+                    context=state.execution_target, command_id="residual-cancel-" + str(uuid4()),
+                    expected_version=item.resource_version, reason="RESIDUAL"))
+            return None
+        prior = next((item.order_group.order_group_id for item in current.orders_evidence.groups if item.active_close), None)
+        if prior is None:
+            openings = [item.order_group.order_group_id for item in current.orders_evidence.groups if item.order_group.action == "OPEN"]
+            require(bool(openings), "ORDER_RECONCILIATION_REQUIRED", "Residual reduction needs its original opening history.")
+            prior = openings[-1]
+        receipt = await self._orders().reconcile_replacement(ProtectionReplacementRequest(query=current.orders_evidence.query,
+            order_group_id=prior, purpose="FLATTEN", guardian_instance_id=self.instance_id, guardian_epoch=state.guardian_epoch))
+        current = await self.observe(current)
+        legs, _, _ = close_selection(current, residual=True)
+        require(self.market is not None, "EXIT_BLOCKED_PRICE", "Residual reduction needs executable leg quotes.")
+        market = await self.market.snapshot(OptionMarketQuery(context=state.execution_target, legs=legs,
+            bindings=[item for item in current.spec.bindings if item.leg_id in {leg.leg_id for leg in legs}], purpose="PROTECTION",
+            max_age_ms=current.spec.entry_policy.max_quote_age_ms, max_leg_skew_ms=current.spec.entry_policy.max_leg_skew_ms))
+        authority = await self.repository.authorize_replacement(receipt, owner=self.instance_id, epoch=state.guardian_epoch, market=market)
+        return await self._orders().submit_group(authority.command)
+
     async def observe_once(self):
         after = ""
         while True:
@@ -150,6 +182,10 @@ class OptionGuardian:
                         continue
                     if current.session.status == "FLAT_PENDING_RECONCILE":
                         await self.finalize(current)
+                        continue
+                    if (current.residual_exit or current.session.status == "RESIDUAL_EXPOSURE") and any(
+                            leg.signed_contracts for leg in current.session.actual_legs):
+                        await self.reduce_residual(current)
                         continue
                     current = await self.evaluate(current)
                     prior = next((item for item in current.orders_evidence.groups

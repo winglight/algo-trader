@@ -11,7 +11,7 @@ from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import OptionOrderGroupCommand
 from ati_shared_sdk.common.options.option_dispatch import OptionDispatchReceipt
 from ati_shared_sdk.common.options.order_events import client_order_reference
-from ati_shared_sdk.common.options.semantics import structure_family
+from ati_shared_sdk.common.options.residual import execution_structure
 from .options_context import RunnerOptionContext
 from .options_journal import _row
 
@@ -103,7 +103,9 @@ class GuardedOptionDispatch:
         caps = await active.option_capabilities(scope)
         certified = "LIVE_CERTIFIED" if scope.environment == "live" else "PAPER_CERTIFIED"
         now = datetime.now(timezone.utc)
-        family = structure_family([leg.model_dump(mode="json") for leg in approval.spec.legs])
+        selected = {leg.leg_id for leg in group.legs}
+        economic_legs = [leg for leg in approval.spec.legs if leg.leg_id in selected]
+        family = execution_structure(economic_legs, closing=group.action != "OPEN")
         shapes = [shape for shape in caps.shapes if shape.structure == family and shape.route == "NATIVE"]
         require(caps.scope == scope and utc_datetime(caps.observed_at) <= now < utc_datetime(caps.expires_at)
             and caps.quotes.status == certified and caps.account_permissions.status == certified and approval.market.feed in caps.feeds
@@ -114,7 +116,7 @@ class GuardedOptionDispatch:
                 "CAPABILITY_CHANGED", "Native execution capabilities changed since the authorized quote.")
         qualified = await active.qualify_option_contracts(QualificationRequest(**dataclass_to_payload(scope), contracts=tuple(
             OptionContract(leg.contract.contract_id, OptionContractKey(**leg.contract.model_dump(exclude={"contract_id"})), None, None, None, "UNKNOWN")
-            for leg in approval.spec.legs)))
+            for leg in economic_legs)))
         bindings = {}
         for item in qualified.results:
             frozen = next((binding for binding in command.bindings if binding.contract_id == item.canonical_id), None)
