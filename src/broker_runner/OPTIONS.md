@@ -28,8 +28,8 @@ implementation and account certification remain B01/B02 work. Alpaca now has
 actual catalog qualification, exact option snapshots and account reads, used by
 the same main flow with synthetic native HTTP responses. Its capability report
 remains IMPLEMENTED; the fixture's certified branch and completed journal inputs
-are explicit test inputs, never published account evidence. Greeks and
-reconciliation still precede the full extension handshake.
+are explicit test inputs, never published account evidence. The adapter now declares the optional protocol; Greeks and reconciliation
+certification remain prerequisites for entry, not for discovering read capabilities.
 Alpaca's existing `/history` route now uses its native bars/trades reader,
 including exact bindings, decimal values and page tokens. The optional bar
 timeframe defaults to `1Min`; its source is explicitly `provider_native`, with
@@ -181,7 +181,7 @@ The optional `BrokerOptionsExtension` now requires `set_option_event_handler(ver
 
 The existing Alpaca adapter captures original bytes before SDK JSON/model coercion and snapshots the sink before crossing its thread queue. It routes explicit stock frames through the existing callback, while option/unclassified frames require durable storage. The SDK's invisible reconnect is disabled for this receive loop so connection failure reaches the adapter/Runner fence. Full native IDs are preserved; a parent mleg summary is never interpreted as a leg execution.
 
-The synthetic integration test drives the pinned official SDK receive loop through the real adapter, Runner MariaDB journal, authenticated feed and Orders MariaDB inbox, then resumes the consumer after restart. Scope mismatch, rebind with queued old frames, malformed records and storage failures have dedicated coverage. The fixture supplies the rest of the option extension: the production Alpaca adapter still does not declare `options/1.0`, and Runner still rejects incomplete handshakes. Full normalization/backfill and IB production remain incomplete.
+The synthetic integration test drives the pinned official SDK receive loop through the real adapter, Runner MariaDB journal, authenticated feed and Orders MariaDB inbox, then resumes the consumer after restart. Scope mismatch, rebind with queued old frames, malformed records and storage failures have dedicated coverage. Both production adapters now declare `options/1.0`; Runner still rejects incomplete handshakes. Unsupported operations report capability errors, and fixture certification is never used in production.
 
 ### Qualification-backed native normalization
 
@@ -256,11 +256,11 @@ Local's legacy adapter entrypoint delegates to the same implementation; the
 entrypoint in its manifest is preserved. Read callbacks require the unchanged
 connection and verified managed Paper account, without reconnect/replay.
 
-This is the native read foundation. The package does not yet declare the full
-options extension, so Runner's production handshake remains closed until the
-remaining account certification, event/order and reconciliation ports are implemented. The
-fixture walkthrough exercises actual ib_async contract/ticker objects without a
-Gateway. No account, Greek units, calendar or trading shape is certified by it.
+The package declares `options/1.0` for verified context establishment and
+implemented reads. Unsupported paged activities/lifecycle, replacement and
+exercise return explicit capability errors. Native callback recovery remains
+on the reconciliation route. The fixture walkthrough exercises actual ib_async
+objects without a Gateway; it supplies no account or trading certification.
 
 IB account reads now use native multi-account request IDs scoped to the verified
 Paper account and their end callbacks, not the legacy account cache. The
@@ -270,7 +270,8 @@ semantics; account position conIds are requalified and native avgCost keeps an
 UNKNOWN unit. Stable permId references project through Account's existing order
 identity hashing. API downloads do not certify manual-order visibility or
 execution/lifecycle/fee coverage. The same native read walkthrough is consumed
-by the real Local Account projection; full Runner handshake remains pending.
+by the real Local Account projection; the protocol declaration does not change
+these source-completeness or account-permission checks.
 
 ## IB native order preparation
 
