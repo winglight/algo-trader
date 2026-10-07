@@ -247,3 +247,17 @@ Alpaca's guarded cancellation verifies the original exact native parent, legs an
 
 
 For Guardian residual reductions, dispatch qualifies only the exact command legs from the frozen spec. A certified single-option execution shape also supports buying back an owned short; this is selected only for a closing command and does not admit naked short openings. The existing signed-price, one-use gate, stable client reference and durable native receipt path remain in use.
+
+## IB read foundation
+
+The existing IB package provides explicit-account SPY/QQQ contract discovery,
+conId qualification and `IBKR_LIVE` snapshots through its existing IB client.
+Local's legacy adapter entrypoint delegates to the same implementation; the
+entrypoint in its manifest is preserved. Read callbacks require the unchanged
+connection and verified managed Paper account, without reconnect/replay.
+
+This is the native read foundation. The package does not yet declare the full
+options extension, so Runner's production handshake remains closed until the
+remaining account, event/order and reconciliation ports are implemented. The
+fixture walkthrough exercises actual ib_async contract/ticker objects without a
+Gateway. No account, Greek units, calendar or trading shape is certified by it.
