@@ -8,8 +8,8 @@ from src.broker_adapters.sim import create_adapter
 from src.broker_runner.application import _start_adapter_with_recovery, create_app
 from ati_shared_sdk.common.broker.dto import FutureOrderRequest
 from ati_shared_sdk.common.broker.client import BrokerRunnerClient
-from ati_shared_sdk.common.broker.errors import BrokerCapabilityError, BrokerConnectionError
-from src.ib.exceptions import IBConnectionError, IBMarketDataError
+from ati_shared_sdk.common.broker.errors import BrokerCapabilityError, BrokerConnectionError, BrokerOrderError
+from src.ib.exceptions import IBConnectionError, IBMarketDataError, IBOrderError
 
 
 class _FakeResolver:
@@ -414,6 +414,23 @@ def test_realtime_stream_broker_rejection_is_service_unavailable_not_500(
         "message": str(error),
         "details": {"nativeCode": 10197, "operation": "realtime_price"},
     }
+
+
+@pytest.mark.parametrize("code", ["broker_order_error", "broker_order_outcome_unknown"])
+def test_ib_submission_outcome_survives_http_and_shared_client(monkeypatch, code):
+    async def submit(*_args, **_kwargs):
+        raise IBOrderError("synthetic submission outcome", code=code)
+
+    monkeypatch.setattr("src.broker_adapters.sim.adapter.SimBrokerAdapter.place_stock_order", submit)
+    with TestClient(create_app()) as client:
+        response = client.post("/broker/orders/stock", json={
+            "symbol": "AAPL", "side": "BUY", "quantity": 1, "order_type": "LMT", "limit_price": 10,
+        })
+    assert response.status_code == 422
+    assert response.json()["code"] == code
+    with pytest.raises(BrokerOrderError) as failure:
+        BrokerRunnerClient._handle_response(response)
+    assert failure.value.code == code
 
 
 def test_sim_market_order_fills_and_creates_position() -> None:

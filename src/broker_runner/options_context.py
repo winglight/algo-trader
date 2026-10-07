@@ -1,6 +1,7 @@
 """Verify real adapter/profile identity before acquiring a durable option fence."""
 
 import asyncio
+from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Callable
 from uuid import uuid4
@@ -8,6 +9,7 @@ from uuid import uuid4
 from algo_trader_broker_sdk.options import OptionConnectionContext, OptionContextRequest, OptionScope, OptionVerifiedAccount
 from algo_trader_broker_sdk.options_capabilities import require_options_extension
 from algo_trader_broker_sdk.options_events import OptionRawEvent
+from algo_trader_broker_sdk.submission_gate import SubmissionGate, order_fingerprint
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
@@ -171,6 +173,46 @@ class RunnerOptionContext:
     async def verified_account(self, scope: OptionScope):
         active, native = await self.guard(scope)
         return active, OptionVerifiedAccount(scope, self._bound[1].broker, native)
+
+    async def guarded_stock_order(self, scope, request, *, authorize):
+        """Internal dispatch port; the caller must independently prove admission.
+
+        It is deliberately not exposed as an unverified public write route.
+        Native adapters must implement the explicit gate extension; an ordinary
+        place_stock_order method cannot silently stand in for a guarded writer.
+        """
+        require(callable(authorize), "EXPOSURE_ADMISSION_UNAVAILABLE", "A current admission authority check is required.")
+        active, native = await self.guard(scope)
+        require(getattr(active, "submission_gate_version", None) == 1 and callable(getattr(active, "place_stock_order_guarded", None)),
+                "BROKER_SUBMISSION_GUARD_UNAVAILABLE", "Adapter has no verified native submission gate.")
+        require(request.account in {None, "", scope.account}, "EXECUTION_TARGET_CHANGED", "Caller cannot override the verified account.")
+        prepared = deepcopy(request)
+        prepared.account = native
+        fingerprint = order_fingerprint(prepared)
+        proof, target, _ = self._bound
+
+        def current():
+            require(self._bound is not None and self._bound[0] == proof and self._bound[1] == target and
+                    self._nonce == proof.connection_nonce and self._bound_adapter is active and
+                    self.active_adapter() is active and self.active_profile() == target.profile_id,
+                    "EXECUTION_TARGET_CHANGED", "Connection changed before native send.")
+            require(order_fingerprint(prepared) == fingerprint, "CONTENT_HASH_CONFLICT", "Prepared order changed before native send.")
+
+        async def validate():
+            checked, account = await self.guard(scope)
+            require(checked is active and account == native, "EXECUTION_TARGET_CHANGED", "Native account changed during preparation.")
+            require(await authorize() is None, "EXPOSURE_ADMISSION_UNAVAILABLE", "Authority check must complete explicitly or raise a rejection.")
+            checked, account = await self.guard(scope)
+            require(checked is active and account == native, "EXECUTION_TARGET_CHANGED", "Native account changed during authorization.")
+            current()
+
+        gate = SubmissionGate(validate, current)
+        try:
+            result = await active.place_stock_order_guarded(prepared, gate)
+            require(gate.consumed, "BROKER_SUBMISSION_GUARD_UNAVAILABLE", "Adapter did not consume the native submission gate.")
+            return result
+        finally:
+            gate.cancel()  # A queued native worker cannot outlive a cancelled request.
 
     async def close(self):
         self.connection_changed()

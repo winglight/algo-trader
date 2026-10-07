@@ -30,6 +30,7 @@ from .serialization import (
     trade_update_from_payload, trade_update_to_payload,
 )
 from .contract_testing import assert_manifest_compatible
+from .submission_gate import BrokerGuardedStockExtension, SubmissionGate
 
 __version__ = "1.1.0"
 

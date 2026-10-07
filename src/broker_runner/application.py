@@ -873,7 +873,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             code = "broker_market_data_error"
         elif isinstance(exc, IBOrderError):
             status_code = 422
-            code = "broker_order_error"
+            code = exc.code
         else:
             status_code = 502
             code = "broker_adapter_error"
