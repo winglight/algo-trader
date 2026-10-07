@@ -51,6 +51,7 @@ from .options_leases import OptionWriterLeaseRepository
 from .options_lease_service import OptionWriterLeaseService, RunnerOptionContextGuard
 from .options_collector import OptionJournalCollector
 from .options_ownership_evidence import OptionOwnershipRepository, OptionOwnershipService
+from .options_lifecycle_allocation import OptionLifecycleAllocationService
 from .options_groups import OptionOrderGroupRepository
 from .options_group_service import OptionGroupService
 from ati_shared_sdk.common.options.protection import OptionProtectionClient
@@ -510,6 +511,7 @@ def create_app(
             resources.option_ownership_repository or OptionOwnershipRepository(repository_obj.session_factory),
             resources.option_context_guard, option_runner_client or getattr(resources.option_context_guard, "client", None))
         app.state.option_terminal_service = OptionTerminalService(app.state.option_ownership_service, account=option_account)
+        app.state.option_lifecycle_service = OptionLifecycleAllocationService(app.state.option_ownership_service, option_account)
         app.state.option_group_service = OptionGroupService(
             resources.option_group_repository or OptionOrderGroupRepository(repository_obj.session_factory),
             guard=resources.option_context_guard, risk=option_risk,
@@ -665,6 +667,8 @@ def create_app(
         resources.option_context_guard, option_runner_client or getattr(resources.option_context_guard, "client", None))
         if resources.option_ownership_repository is not None else None)
     app.state.option_terminal_service = (OptionTerminalService(app.state.option_ownership_service, account=option_account)
+        if app.state.option_ownership_service is not None else None)
+    app.state.option_lifecycle_service = (OptionLifecycleAllocationService(app.state.option_ownership_service, option_account)
         if app.state.option_ownership_service is not None else None)
     app.state.option_emergency_service = (OptionEmergencyService(app.state.option_group_service,
         ownership=app.state.option_ownership_service, terminal=app.state.option_terminal_service,

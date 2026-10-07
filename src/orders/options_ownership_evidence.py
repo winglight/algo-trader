@@ -38,7 +38,7 @@ class OptionOwnershipRepository:
     async def _bounds(session, key):
         # Read all evidence or explicitly fail. No truncated snapshot can claim
         # completeness. Historical evidence also has a bounded work budget.
-        for table in ("option_order_group", "option_execution_identity", "option_owned_lot", "option_broker_order_link"):
+        for table in ("option_order_group", "option_execution_identity", "option_owned_lot", "option_broker_order_link", "option_lifecycle_allocation"):
             count = await row(session, f"SELECT COUNT(*) AS n FROM {table} WHERE account_key=:key", {"key": key})
             require(count["n"] <= MAX_EVIDENCE_ROWS, "OWNERSHIP_EVIDENCE_LIMIT", "Account ownership requires a larger snapshot workflow.")
 
@@ -139,7 +139,7 @@ class OptionOwnershipRepository:
             consumed = await self._cursor(session, key)
             if consumed < observed_runner_head: reasons.add("BROKER_JOURNAL_LAG")
             wire = dict(execution_target=target.model_dump(mode="json"), as_of=utc_string(now), complete=not reasons,
-                lots=[lot.model_dump(mode="json") for lot in lots], allocated_lifecycle_refs=[],
+                lots=[lot.model_dump(mode="json") for lot in lots], allocated_lifecycle_refs=sorted(projection.allocated_lifecycle_refs),
                 unresolved_order_refs=sorted(unresolved), owned_order_refs=owned, quality_reasons=sorted(reasons))
             # Account persists this entire evidence object with its checkpoint.
             # Delivery progress proves neither source completeness nor lifecycle allocation.

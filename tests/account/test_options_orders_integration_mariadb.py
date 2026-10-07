@@ -14,11 +14,14 @@ from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.order_events import native_order_reference
 from ati_shared_sdk.common.options.orders_client import OptionOrdersClient
 from ati_shared_sdk.common.options.account_client import OptionAccountClient
+from ati_shared_sdk.common.options.lifecycle_allocation import LifecycleAllocationRequest, LifecycleAllocationQuery
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
 from src.account.options_repository import OptionAccountRepository
 from src.account.options_service import OptionAccountEvidenceService
 from src.account.routes.options import router
 from src.orders.options_inbox import OptionEventInbox
+from src.orders.options_lifecycle_allocation import OptionLifecycleAllocationService
+from src.orders.routes.options_lifecycle import router as lifecycle_router
 from tests.account.test_options_repository_mariadb import database as account_database, evidence, copy, activity
 from tests.orders.test_options_groups_mariadb import database as orders_database, inputs, prepare, record
 from tests.orders.test_options_ownership_mariadb import app as orders_app, make_service, native_link
@@ -48,11 +51,14 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                 observed = copy(observed, positions=positions, open_order_refs=[owned_ref])
                 broker = SimpleNamespace(guard_target=AsyncMock(), option_account_observation=AsyncMock(return_value=observed),
                     option_account_capabilities=AsyncMock(return_value=caps))
-                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=orders_app(make_service(sessions, target))), base_url="http://orders") as orders_http:
+                orders_application = orders_app(make_service(sessions, target))
+                orders_application.state.options_service_auth = OptionServiceAuth({"account": "a" * 32, "options": "s" * 32})
+                orders_application.include_router(lifecycle_router)
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=orders_application), base_url="http://orders") as orders_http:
                     remote = OptionOrdersClient("http://orders", service_token="a" * 32, client=orders_http)
                     application = FastAPI()
                     application.add_exception_handler(OptionDomainError, option_error_response)
-                    application.state.options_service_auth = OptionServiceAuth({"risk": "r" * 32})
+                    application.state.options_service_auth = OptionServiceAuth({"risk": "r" * 32, "orders": "o" * 32})
                     application.state.option_account_service = OptionAccountEvidenceService(account, broker=broker, orders=remote)
                     application.include_router(router)
                     path = f"/internal/options/v1/accounts/{target.account_id}"
@@ -81,12 +87,42 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                         assert not second["complete"] and {"UNOWNED_ORDERS", "UNALLOCATED_POSITION"} <= set(second["blocking_reasons"])
                         assert second["ownership"]["lots"] == first["ownership"]["lots"]
                         # Lifecycle is review-only until Orders explicitly allocates its revision.
-                        event = activity(observed)
-                        broker.option_account_observation.return_value = copy(observed, snapshot_id="assignment", lifecycle_events=[event])
+                        short = next(leg for leg in spec.legs if leg.ratio < 0)
+                        from decimal import Decimal
+                        cash = str(Decimal(short.contract.strike) * 100)
+                        event = activity(observed, contract_id=short.contract.contract_id, cash_delta=cash)
+                        after_assignment = [copy(p, signed_contracts=-1, cost_basis_cash="-240")
+                            if p.contract.contract_id == short.contract.contract_id else p for p in positions]
+                        broker.option_account_observation.return_value = copy(observed, snapshot_id="assignment",
+                            positions=after_assignment, lifecycle_events=[event])
                         response = await http.post(path + "/snapshots", json=body)
                         assert response.status_code == 200, response.text
                         assert "UNALLOCATED_LIFECYCLE" in response.json()["blocking_reasons"]
                         assert response.json()["ownership"]["allocated_lifecycle_refs"] == []
                         assert not (await consumer.snapshot(target)).complete
+                        orders_account = OptionAccountClient("http://account", service_token="o" * 32, client=http)
+                        orders_application.state.option_lifecycle_service = OptionLifecycleAllocationService(
+                            orders_application.state.option_ownership_service, orders_account)
+                        options = OptionOrdersClient("http://orders", service_token="s" * 32, client=orders_http)
+                        owned_short = next(lot for lot in first["ownership"]["lots"] if lot["contract_id"] == short.contract.contract_id)
+                        allocation = LifecycleAllocationRequest(context=target, command_id="assign-owned-lot",
+                            event_ref=event.revision_ref, previous_event_ref=None,
+                            allocations=[dict(lot_id=owned_short["lot_id"], contracts=1)])
+                        receipt = await options.allocate_lifecycle(allocation)
+                        assert receipt.review_required and receipt.disposition == "REVIEW_ONLY"
+                        assert receipt.attributions[0].delivered_shares == -100
+                        assert Decimal(receipt.attributions[0].cash_delta) == Decimal(cash)
+                        # A restarted handler recovers the immutable command receipt.
+                        orders_application.state.option_lifecycle_service = OptionLifecycleAllocationService(
+                            orders_application.state.option_ownership_service, orders_account)
+                        assert await options.allocate_lifecycle(allocation) == receipt
+                        page = await options.lifecycle_allocations(LifecycleAllocationQuery(context=target, after_sequence=0, limit=100))
+                        assert page.receipts == [receipt] and not page.has_more
+                        allocated = await consumer.snapshot(target, refresh=True)
+                        assert allocated.ownership.allocated_lifecycle_refs == [event.revision_ref]
+                        assert next(lot for lot in allocated.ownership.lots if lot.lot_id == owned_short["lot_id"]).signed_remaining_contracts == -1
+                        assert not allocated.unallocated_lifecycle
+                        assert all(item.unallocated_signed_contracts == 0 for item in allocated.position_diffs)
+                        assert "DELIVERED_ASSET_REVIEW_REQUIRED" in allocated.blocking_reasons and not allocated.complete
                         assert await restored.by_checkpoint(target, first["checkpoint"]) == first
     asyncio.run(scenario())

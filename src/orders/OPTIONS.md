@@ -67,7 +67,7 @@ Apply `ATI_OPTIONS_V9_ORDER_GROUPS` after the exact-fill and writer-lease blocks
 - Projection deterministically consumes the declared lots, preserving all actual close quantity. Opening corrections/busts may expose a reservation deficit; closing overfills may leave opposite signed exposure. Both remain recorded and require review, rather than clipping quantities or rolling back genuine facts to maintain an artificial balance. Closing busts restore the remaining reserved quantity. Zero-quantity lot rows remain as attribution history.
 - Account-level ownership reasons block new admission until reconciled. An exact fill without a group journal is retained as a financial fact and flagged `UNJOURNALED_EXECUTION`; it does not invent a lot. The ownership sequence advances atomically with the financial sequence. This cursor does not assert that all broker pages/raw events/lifecycle events have been received.
 
-Group status now derives from retained native status facts and the exact leg projection. Risk claim/dispatch workers, terminal reconciliation, reservation/slot release, replacement chains, lifecycle allocation, read/command HTTP orchestration and Account ownership completeness proofs remain required before activation. No production group writer or ownership API is enabled by these repositories alone.
+Group status derives from retained native status facts and the exact leg projection. The later sections describe the implemented dispatch, terminal reconciliation, replacement and lifecycle attribution services; account/source certification remains separate from these repositories.
 
 ## Raw receipts, native links and replay
 
@@ -300,3 +300,32 @@ their separate original work; this loop does not claim complete broker history.
 ## Account writer coverage evidence
 
 Risk alone can POST an ExecutionTarget to `/internal/exposure/v1/orders/readiness`. Orders checks the running OrderExecutionService's actual cash admission, configured policy and native qualification providers, shared dispatch repository and guarded Runner; option group entry must use that same Runner with its guard and Risk authority. Current account fee coverage is hashed into a response valid for at most five seconds. It proves admission coverage; it is not an option execution permit or a caller-set health flag. Risk combines it with the Runner fence and independently refreshed Account evidence before account activation.
+
+
+## Explicit lifecycle attribution
+
+`POST /internal/options/v1/lifecycle/allocate` is Options-only. Its strict request
+contains the account context, command ID, current event revision reference,
+previous allocated revision reference (or null), and explicit owned-lot quantities.
+Orders independently refreshes Account before taking its financial account lock;
+callers cannot provide broker cash, share quantities, source evidence or readiness.
+
+EXERCISE, ASSIGNMENT and EXPIRATION retire actual unreserved option quantities.
+The frozen standard contract determines delivered shares and strike cash; all
+attributed amounts must sum exactly to the broker event. Native quantities never
+become synthetic fills, and unrelated/external holdings are not automatically
+assigned. Corrections retain the preceding receipt and replace that activity's
+current allocation only with an explicit lineage match. Subsequent fill/bust
+corrections still replay; deficits are retained and flagged for review.
+
+`option_lifecycle_allocation` retains the complete independent Account proof,
+request, immutable receipt, hashes and financial sequence. Allocation, option
+lot projection, group versions and outbox commit together. Retries recover the
+original receipt. `POST /internal/options/v1/lifecycle/query` returns bounded
+receipt pages to Options, Account or Risk, including correction history.
+
+Delivered stock and cash stay `REVIEW_ONLY`; ownership reports
+`DELIVERED_ASSET_REVIEW_REQUIRED` even after the option quantity reconciles. This
+operation neither trades delivered assets nor adds another cash debit or fee.
+An unallocated new broker revision remains blocking in Account. Broader lifecycle
+types and broker-source completeness are not inferred by attribution.

@@ -1,0 +1,209 @@
+"""Attribute Account lifecycle evidence to exact Orders lots, without asset trades."""
+
+from datetime import timezone
+from decimal import localcontext
+
+from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
+from ati_shared_sdk.common.options.account_evidence import account_key
+from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_string, decimal_value, digest, utc_string
+from ati_shared_sdk.common.options.contract import content_hash
+from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.options.lifecycle_allocation import (
+    LifecycleAllocationRequest, LifecycleAllocationReceipt, LifecycleLotAttribution,
+    LifecycleAllocationQuery, LifecycleAllocationPage,
+)
+from ati_shared_sdk.common.options.models import OptionExecutionSpec
+
+from .options_store import lock_account, row
+
+
+def activity_key(event):
+    return digest([event.source, event.activity_id])
+
+
+def retained(state):
+    from .options_ownership import payload
+    receipt_wire, proof_wire = payload(state["receipt"]), payload(state["account_evidence"])
+    require(digest(receipt_wire) == state["receipt_hash"] and digest(proof_wire) == state["evidence_hash"],
+            "LIFECYCLE_AUTHORITY_CONFLICT", "Lifecycle ownership requires intact retained evidence.")
+    receipt = LifecycleAllocationReceipt.model_validate(receipt_wire)
+    proof = AccountEvidenceSnapshot.model_validate(proof_wire)
+    require((state["account_key"], state["command_id"], state["request_hash"], state["activity_key"], state["revision"], state["financial_sequence"]) ==
+            (account_key(receipt.request.context), receipt.request.command_id, receipt.request_hash,
+             activity_key(receipt.event), receipt.event.revision, receipt.financial_sequence)
+            and proof.observation.execution_target == receipt.request.context
+            and proof.checkpoint == receipt.account_checkpoint
+            and any(event == receipt.event for event in proof.observation.lifecycle_events),
+            "LIFECYCLE_AUTHORITY_CONFLICT", "Allocation differs from the independent Account observation.")
+    return receipt
+
+
+async def latest(session, target):
+    from .options_ownership import rows
+    states = await rows(session, """SELECT a.* FROM option_lifecycle_allocation a
+        WHERE a.account_key=:key AND NOT EXISTS (SELECT 1 FROM option_lifecycle_allocation newer
+        WHERE newer.account_key=a.account_key AND newer.activity_key=a.activity_key AND newer.revision>a.revision)
+        ORDER BY a.activity_key LIMIT 10001""", {"key": account_key(target)})
+    require(len(states) <= 10000, "OWNERSHIP_EVIDENCE_LIMIT", "Lifecycle ownership snapshot exceeds its bound.")
+    return [retained(state) for state in states]
+
+
+async def apply_lifecycle_projection(session, target, projection, *, exclude_activity=None):
+    for receipt in await latest(session, target):
+        if activity_key(receipt.event) == exclude_activity:
+            continue
+        for item in receipt.attributions:
+            lot = projection.lots.get(item.lot_id)
+            require(lot is not None and (lot.basket_id, lot.round_id, lot.leg_id, lot.contract_id) ==
+                    (item.basket_id, item.round_id, item.leg_id, item.contract_id)
+                    and lot.direction * item.signed_option_contracts_delta < 0,
+                    "LIFECYCLE_AUTHORITY_CONFLICT", "Lifecycle allocation changed its original owned lot.")
+            lot.closed_contracts += abs(item.signed_option_contracts_delta)
+            # Retain subsequent fill/bust corrections even if the earlier
+            # allocation now exceeds the holding. Never clip or erase them.
+            if lot.open_contracts - lot.closed_contracts < lot.reserved_contracts:
+                projection.reasons.add("LIFECYCLE_EXPOSURE_REVIEW_REQUIRED")
+            if max(lot.closed_contracts, abs(lot.signed_remaining)) > 2**53 - 1:
+                projection.reasons.add("OWNERSHIP_QUANTITY_RANGE")
+        projection.allocated_lifecycle_refs.add(receipt.event.revision_ref)
+        if receipt.review_required:
+            projection.reasons.add("DELIVERED_ASSET_REVIEW_REQUIRED")
+
+
+def attribute(event, choice, lot, state):
+    from .options_ownership import payload
+    spec = OptionExecutionSpec.model_validate(payload(state["frozen_spec"]))
+    require(content_hash("OptionExecutionSpec", spec.model_dump(mode="json")) == state["plan_hash"],
+            "GROUP_AUTHORITY_CONFLICT", "Lifecycle allocation needs the original frozen economics.")
+    leg = next((item for item in spec.legs if item.leg_id == lot.leg_id), None)
+    require(leg is not None and leg.contract.contract_id == lot.contract_id == event.contract_id
+            and leg.contract.underlying == event.underlying and leg.contract.currency == event.currency,
+            "LIFECYCLE_ALLOCATION_INVALID", "The broker event must identify this exact owned contract.")
+    contract = leg.contract
+    require((contract.multiplier, contract.exercise_style, contract.settlement, contract.deliverable_id) ==
+            (100, "AMERICAN", "PHYSICAL", "STANDARD_100_SHARES"),
+            "LIFECYCLE_ALLOCATION_UNSUPPORTED", "P0 attribution requires standard physical option economics.")
+    require(lot.reserved_contracts == 0 and lot.direction * lot.signed_remaining >= choice.contracts,
+            "LIFECYCLE_LOT_UNAVAILABLE", "Allocation requires unreserved remaining contracts in the original direction.")
+    require(event.signed_option_contracts_delta * lot.direction < 0
+            and (event.kind != "EXERCISE" or lot.direction == 1)
+            and (event.kind != "ASSIGNMENT" or lot.direction == -1),
+            "LIFECYCLE_ALLOCATION_INVALID", "Exercise/assignment must retire the corresponding long/short lot.")
+    delta = -lot.direction * choice.contracts
+    shares = 0 if event.kind == "EXPIRATION" else -delta * contract.multiplier * (1 if contract.right == "C" else -1)
+    with localcontext() as ctx:
+        ctx.prec = 160
+        cash = decimal_string(-shares * decimal_value(contract.strike))
+    return LifecycleLotAttribution(lot_id=lot.lot_id, basket_id=lot.basket_id, round_id=lot.round_id,
+        leg_id=lot.leg_id, contract_id=lot.contract_id, signed_option_contracts_delta=delta,
+        delivered_shares=shares, cash_delta=cash)
+
+
+class OptionLifecycleAllocationService:
+    def __init__(self, ownership, account):
+        self.ownership, self.account = ownership, account
+
+    async def query(self, request):
+        from .options_ownership import rows
+        request = LifecycleAllocationQuery.model_validate(request.model_dump(mode="json"))
+        require(self.ownership is not None and self.ownership.guard is not None,
+                "LIFECYCLE_ALLOCATION_UNAVAILABLE", "Lifecycle queries require scoped Orders ownership.")
+        await self.ownership.guard.guard(request.context)
+        async with self.ownership.repository.sessions() as session:
+            await lock_account(session, request.context)
+            states = await rows(session, """SELECT * FROM option_lifecycle_allocation
+                WHERE account_key=:key AND financial_sequence>:after
+                ORDER BY financial_sequence LIMIT :limit""",
+                {"key": account_key(request.context), "after": request.after_sequence, "limit": request.limit + 1})
+            receipts = [retained(state) for state in states[:request.limit]]
+        await self.ownership.guard.guard(request.context)
+        return LifecycleAllocationPage(query=request, receipts=receipts, has_more=len(states) > request.limit,
+            next_sequence=receipts[-1].financial_sequence if receipts else request.after_sequence)
+
+    async def _command(self, session, request):
+        state = await row(session, "SELECT * FROM option_lifecycle_allocation WHERE account_key=:key AND command_id=:id",
+            {"key": account_key(request.context), "id": request.command_id})
+        if state is None:
+            return None
+        receipt = retained(state)
+        require(receipt.request == request, "IDEMPOTENCY_CONFLICT", "Lifecycle command ID already has another request.")
+        return receipt
+
+    async def allocate(self, request):
+        from .options_ownership import group_event, ownership_projection, project_ownership
+        request = LifecycleAllocationRequest.model_validate(request.model_dump(mode="json"))
+        require(self.ownership is not None and self.ownership.guard is not None and self.account is not None,
+                "LIFECYCLE_ALLOCATION_UNAVAILABLE", "Allocation needs independent Account and scoped Orders ownership.")
+        target = request.context
+        await self.ownership.guard.guard(target)
+        sessions = self.ownership.repository.sessions
+        async with sessions() as session:
+            await lock_account(session, target)
+            previous_command = await self._command(session, request)
+            if previous_command is not None:
+                return previous_command
+        # Account reads Orders ownership over HTTP. Never hold an Orders lock
+        # while obtaining that independent observation.
+        proof = AccountEvidenceSnapshot.model_validate(
+            (await self.account.snapshot(target, refresh=True)).model_dump(mode="json"))
+        proof.require_fresh()
+        require(proof.observation.execution_target == target, "EXECUTION_TARGET_CHANGED", "Account returned another scope.")
+        matches = [event for event in proof.observation.lifecycle_events if event.revision_ref == request.event_ref]
+        require(len(matches) == 1, "LIFECYCLE_REVISION_STALE", "Select a current broker lifecycle revision.")
+        event = matches[0]
+        require(event.kind in {"EXERCISE", "ASSIGNMENT", "EXPIRATION"},
+                "LIFECYCLE_ALLOCATION_UNSUPPORTED", "Only option retirement events are supported in P0.")
+        await self.ownership.guard.guard(target)
+        async with sessions() as session:
+            account = await lock_account(session, target)
+            previous_command = await self._command(session, request)
+            if previous_command is not None:
+                return previous_command
+            history = [item for item in await latest(session, target) if activity_key(item.event) == activity_key(event)]
+            previous = history[0] if history else None
+            require(request.previous_event_ref == (previous.event.revision_ref if previous else None),
+                    "LIFECYCLE_REVISION_CONFLICT", "The previously allocated revision changed.")
+            require((previous is None and event.revision == 1 and event.correction_of_revision is None) or
+                    (previous is not None and event.revision > previous.event.revision
+                     and event.correction_of_revision == previous.event.revision
+                     and event.contract_id == previous.event.contract_id),
+                    "LIFECYCLE_REVISION_CONFLICT", "Allocation needs the explicit current correction lineage.")
+            _, states, _, projection, _, _ = await ownership_projection(session, target,
+                exclude_lifecycle_activity=activity_key(event))
+            state_by_id = {state["group_id"]: state for state in states}
+            attributions = []
+            for choice in request.allocations:
+                lot = projection.lots.get(choice.lot_id)
+                require(lot is not None, "LIFECYCLE_LOT_UNAVAILABLE", "Select an existing owned lot in this account.")
+                attributions.append(attribute(event, choice, lot, state_by_id[lot.order_group_id]))
+            now = (await row(session, "SELECT UTC_TIMESTAMP(6) AS now", {}))["now"].replace(tzinfo=timezone.utc)
+            proof.require_fresh(now)
+            receipt = LifecycleAllocationReceipt(request=request, request_hash=digest(request.model_dump(mode="json")),
+                event=event, account_checkpoint=proof.checkpoint, attributions=attributions,
+                financial_sequence=account["account_sequence"] + 1, disposition="REVIEW_ONLY",
+                review_required=event.delivered_shares != 0 or decimal_value(event.cash_delta) != 0, allocated_at=utc_string(now))
+            wire, evidence = receipt.model_dump(mode="json"), proof.model_dump(mode="json")
+            await session.execute("""INSERT INTO option_lifecycle_allocation
+                (account_key,command_id,request_hash,activity_key,revision,financial_sequence,receipt,receipt_hash,account_evidence,evidence_hash,created_at)
+                VALUES (:key,:id,:request_hash,:activity,:revision,:sequence,:receipt,:hash,:evidence,:evidence_hash,UTC_TIMESTAMP(6))""",
+                {"key": account_key(target), "id": request.command_id, "request_hash": receipt.request_hash,
+                 "activity": activity_key(event), "revision": event.revision,
+                 "sequence": receipt.financial_sequence,
+                 "receipt": canonical_bytes(wire).decode(), "hash": digest(wire),
+                 "evidence": canonical_bytes(evidence).decode(), "evidence_hash": digest(evidence)})
+            await session.execute("UPDATE option_order_account SET account_sequence=:sequence,updated_at=UTC_TIMESTAMP(6) WHERE account_key=:key",
+                {"key": account_key(target), "sequence": receipt.financial_sequence})
+            await project_ownership(session, target)
+            groups = {projection.lots[item.lot_id].order_group_id for item in attributions}
+            if previous:
+                groups.update(projection.lots[item.lot_id].order_group_id for item in previous.attributions)
+            for identity in sorted(groups):
+                state = await row(session, "SELECT * FROM option_order_group WHERE group_id=:id", {"id": identity})
+                # Even a corrected event with unchanged option quantity has
+                # new delivery/cash evidence and needs its own group version.
+                state["resource_version"] += 1
+                require(state["resource_version"] <= 2**53 - 1, "SEQUENCE_EXHAUSTED", "Group event version exhausted.")
+                await session.execute("UPDATE option_order_group SET resource_version=:version WHERE group_id=:id",
+                    {"id": identity, "version": state["resource_version"]})
+                await group_event(session, state, "LIFECYCLE_ALLOCATED", wire)
+            return receipt
