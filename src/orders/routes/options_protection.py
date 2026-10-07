@@ -89,3 +89,9 @@ async def activate_recovery(request: Request):
     require(groups is not None and groups.risk is not None, "PROTECTION_UNAVAILABLE", "Orders must independently read Risk recovery state.")
     details = await groups.risk.get(notice.protection_session_id, command.context)
     return await activate(service, command, details)
+
+
+@router.post("/allocation-reconciliation")
+async def reconcile_allocations(request: Request):
+    service, command = await recovery_request(request, ProtectionTerminalRequest)
+    return await service.reconcile_allocations(command)

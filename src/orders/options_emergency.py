@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from ati_shared_sdk.common.options.account_evidence import account_key
+from ati_shared_sdk.common.options.allocation_reconciliation import ALLOCATION_CHANGED
 from ati_shared_sdk.common.options.cancel import OptionCancelRequest
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, utc_datetime, utc_string
 from ati_shared_sdk.common.options.close_authorization import build_close_authorization
@@ -202,6 +203,11 @@ class OptionEmergencyService:
         query = ProtectionOrdersQuery(context=target, protection_session_id=details.session.protection_session_id,
             basket_id=details.spec.basket_id, round_id=details.session.round_id, plan_hash=details.session.plan_hash)
         orders = await self.ownership.protection_snapshot(query)
+        correction = ALLOCATION_CHANGED in orders.ownership.quality_reasons
+        if correction and all(item.order_group.status in TERMINAL for item in orders.groups):
+            await self.terminal.reconcile_allocations(ProtectionTerminalRequest(query=query,
+                guardian_instance_id=state.lease.guardian_instance_id, guardian_epoch=state.lease.guardian_epoch))
+            orders = await self.ownership.protection_snapshot(query)
         account = await self.terminal.account.snapshot(target, refresh=True)
         updates, reasons = reconcile_protection(details, orders, account, now=datetime.now(timezone.utc))
         details = change(details, session=updates, health_reasons=reasons,
@@ -213,9 +219,9 @@ class OptionEmergencyService:
                 group = item.order_group
                 # Own live close continues; inherited orders must be canceled first.
                 own = authority is not None and authority.command.order_group.order_group_id == group.order_group_id
-                if own and group.guardian_epoch == state.lease.guardian_epoch and group.status != "PENDING":
+                if own and not correction and group.guardian_epoch == state.lease.guardian_epoch and group.status != "PENDING":
                     continue
-                if own and group.status == "PENDING" and utc_datetime(authority.command.expires_at) > datetime.now(timezone.utc):
+                if own and not correction and group.status == "PENDING" and utc_datetime(authority.command.expires_at) > datetime.now(timezone.utc):
                     continue
                 if group.status == "CANCEL_PENDING":
                     continue

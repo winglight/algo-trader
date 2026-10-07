@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from ati_shared_sdk.common.options.canonical import utc_datetime
+from ati_shared_sdk.common.options.allocation_reconciliation import ALLOCATION_CHANGED
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.orders_control import WriterLeaseClaim, WriterLeaseRenew
 from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery, ProtectionTerminalRequest, ProtectionReplacementRequest
@@ -91,6 +92,21 @@ class OptionGuardian:
         query = ProtectionOrdersQuery(context=state.execution_target, protection_session_id=state.protection_session_id,
             basket_id=details.spec.basket_id, round_id=state.round_id, plan_hash=state.plan_hash)
         orders = await self._orders().protection_snapshot(query)
+        if ALLOCATION_CHANGED in orders.ownership.quality_reasons:
+            # Stop any successor before reconciling a changed predecessor fill.
+            # The original release proof and quantities remain immutable.
+            await self.repository.begin_residual(state.protection_session_id, state.execution_target,
+                owner=self.instance_id, epoch=state.guardian_epoch)
+            working = [item for item in orders.groups if item.order_group.status not in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}]
+            for item in working:
+                if item.order_group.status != "CANCEL_PENDING":
+                    await self._orders().cancel_group(item.order_group.order_group_id, OptionCancelRequest(
+                        context=state.execution_target, command_id="allocation-cancel-" + str(uuid4()),
+                        expected_version=item.resource_version, reason="EXECUTION_CORRECTION"))
+            if not working:
+                await self._orders().reconcile_allocations(ProtectionTerminalRequest(query=query,
+                    guardian_instance_id=self.instance_id, guardian_epoch=state.guardian_epoch))
+                orders = await self._orders().protection_snapshot(query)
         account = None
         if self.account is not None:
             try:

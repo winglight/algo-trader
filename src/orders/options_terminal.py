@@ -12,6 +12,7 @@ from ati_shared_sdk.common.options.order_events import BROKER_FACT, native_order
 from ati_shared_sdk.common.options.protection import ProtectionTerminalRequest, ProtectionTerminalReceipt, require_terminal_flat, require_terminal_orders, ProtectionReplacementRequest, ProtectionReplacementReceipt
 
 from .options_leases import OptionWriterLeaseRepository
+from .options_allocation_reconciliation import effective_consumption
 from .options_ownership import group_event, payload, rows, project_ownership
 from .options_store import lock_account, row
 
@@ -57,6 +58,10 @@ class OptionTerminalService:
     def __init__(self, ownership, *, account):
         self.ownership, self.account = ownership, account
 
+    async def reconcile_allocations(self, request):
+        from .options_allocation_reconciliation import reconcile
+        return await reconcile(self, request)
+
     async def replacement(self, request):
         request = ProtectionReplacementRequest.model_validate(request.model_dump(mode="json"))
         query, ownership = request.query, self.ownership
@@ -94,7 +99,7 @@ class OptionTerminalService:
             # is still projected, but cannot silently reuse this replacement proof.
             for item in allocations:
                 if item["released"]:
-                    require(item["released_consumed_contracts"] == item["consumed_contracts"],
+                    require(effective_consumption(item) == item["consumed_contracts"],
                             "EXECUTION_AFTER_ALLOCATION_RELEASE", "Consumed quantity changed after cancellation reconciliation.")
                 else:
                     await session.execute("""UPDATE option_close_allocation SET released=1,released_consumed_contracts=consumed_contracts
