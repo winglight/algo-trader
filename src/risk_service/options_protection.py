@@ -24,7 +24,7 @@ from ati_shared_sdk.common.options.close_authorization import build_close_author
 
 from .exposure_repository import ExposureRequest, AccountScope
 
-EXIT_PRIORITY = {"ASSIGNMENT": 0, "GLOBAL_HALT": 0, "TIME": 1, "USER": 2, "STOP": 3, "TAKE_PROFIT": 4}
+EXIT_PRIORITY = {"RESIDUAL": 0, "ASSIGNMENT": 0, "GLOBAL_HALT": 0, "TIME": 1, "USER": 2, "STOP": 3, "TAKE_PROFIT": 4}
 
 
 class OptionProtectionRepository:
@@ -360,7 +360,20 @@ class OptionProtectionRepository:
             await self._save(session, self._change(details, close_authorization=authorization.model_dump(mode="json")), "CLOSE_PERMIT_ISSUED")
             return authorization
 
-    async def authorize_replacement(self, receipt, *, owner, epoch):
+    async def begin_residual(self, identity, target, *, owner, epoch):
+        async with self.sessions() as session:
+            await self.exposure._lock(session, account_key(target))
+            details = await self._read(session, identity, target)
+            await self._writer(session, details, owner, epoch)
+            if details.residual_exit:
+                return details
+            require(details.session.status != "CLOSED", "PROTECTION_CLOSED", "A closed session requires explicit recovery.")
+            result = self._change(details, residual_exit=True, requested_groups=None,
+                active_close_intent_id=details.active_close_intent_id or "close-" + str(uuid4()),
+                close_reason=details.close_reason or "RESIDUAL")
+            return await self._save(session, result, "RESIDUAL_EXIT_REQUESTED")
+
+    async def authorize_replacement(self, receipt, *, owner, epoch, market=None):
         receipt = ProtectionReplacementReceipt.model_validate(receipt.model_dump(mode="json"))
         query = receipt.request.query
         async with self.sessions() as session:
@@ -369,16 +382,18 @@ class OptionProtectionRepository:
             await self._writer(session, details, owner, epoch)
             previous = receipt.previous_group
             require((query.basket_id, query.round_id, query.plan_hash) == (details.spec.basket_id, details.session.round_id, details.session.plan_hash)
-                    and details.active_close_intent_id == previous.intent_id,
+                    and (receipt.request.purpose == "FLATTEN" or details.active_close_intent_id == previous.intent_id),
                     "REPLACEMENT_SCOPE_CONFLICT", "Replacement must continue the current frozen exit intent.")
             if details.close_authorization is not None and details.close_authorization.replaces_group_id == previous.order_group_id:
                 return details.close_authorization
-            require(details.session.active_close_group_id == previous.order_group_id and details.orders_evidence is not None
+            require(details.session.active_close_group_id == (None if previous.action == "OPEN" else previous.order_group_id) and details.orders_evidence is not None
                     and details.orders_evidence.financial_sequence == receipt.orders.financial_sequence,
                     "REPLACEMENT_EVIDENCE_CHANGED", "Current owned quantities changed since cancellation reconciliation.")
-            candidate = self._change(details, replacement_receipt=receipt.model_dump(mode="json"), close_authorization=None)
+            candidate = self._change(details, replacement_receipt=receipt.model_dump(mode="json"), close_authorization=None,
+                active_close_intent_id=details.active_close_intent_id or "close-" + str(uuid4()),
+                close_reason=details.close_reason or "RESIDUAL")
             authority = build_close_authorization(candidate, now=await self._now(session),
-                group_id="group-" + str(uuid4()), command_id="command-" + str(uuid4()), permit_id="permit-" + str(uuid4()))
+                group_id="group-" + str(uuid4()), command_id="command-" + str(uuid4()), permit_id="permit-" + str(uuid4()), market_override=market)
             await self._save(session, self._change(candidate, close_authorization=authority.model_dump(mode="json")), "CLOSE_REPLACEMENT_AUTHORIZED")
             return authority
 

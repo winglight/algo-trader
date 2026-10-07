@@ -78,12 +78,13 @@ class OptionGroupDispatchRepository:
             require(details.account_evidence is not None and details.account_evidence.complete,
                     "ACCOUNT_RECONCILIATION_REQUIRED", "Current independent Account evidence is required.")
             details.account_evidence.require_fresh(now)
-            require(details.market_evidence is not None and details.market_evidence.executable,
+            market = details.close_authorization.market or details.market_evidence
+            require(market is not None and market.executable,
                     "EXIT_BLOCKED_PRICE", "Executable market evidence is required.")
             expiry = min(now + timedelta(seconds=2), utc_datetime(command.expires_at), utc_datetime(permit.expires_at),
-                utc_datetime(details.session.lease_expires_at), utc_datetime(details.market_evidence.expires_at))
+                utc_datetime(details.session.lease_expires_at), utc_datetime(market.expires_at))
             result = OptionDispatchApproval(command_hash=command.payload_hash,
-                guardian_instance_id=details.close_authorization.guardian_instance_id, spec=details.spec, market=details.market_evidence,
+                guardian_instance_id=details.close_authorization.guardian_instance_id, spec=details.spec, market=market,
                 checked_at=utc_string(now), valid_until=utc_string(expiry))
             result.check(command, now)
             return result

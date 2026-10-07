@@ -174,6 +174,16 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
         # exact JSON POST and response parser execute their production code.
         assert request.method == "POST" and str(request.url) == "https://paper-api.alpaca.markets/v2/orders"
         payload = json.loads(request.content)
+        if payload["order_class"] == "simple":
+            assert payload["qty"] == "1" and payload["position_intent"] in {"sell_to_close", "buy_to_close"}
+            assert payload["limit_price"] == ("1.4" if payload["position_intent"] == "sell_to_close" else "1.3")
+            submitted.append(payload)
+            now = utc_string(datetime.now(timezone.utc))
+            body = dict(id=str(uuid4()), client_order_id=payload["client_order_id"], order_class="simple", asset_class="us_option",
+                asset_id=bindings[payload["symbol"]].provider_contract_id, symbol=payload["symbol"], side=payload["side"],
+                position_intent=payload["position_intent"], qty=payload["qty"], filled_qty="0", status="accepted", updated_at=now, created_at=now)
+            native.order_records[body["id"]] = body
+            return httpx.Response(201, json=body)
         assert payload["order_class"] == "mleg"
         opening = payload["legs"][0]["position_intent"].endswith("_open")
         assert payload["qty"] in ({"2"} if opening else {"1", "2"})
@@ -216,7 +226,9 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
             # account reads below this boundary use the actual native adapter.
             actual = await super().option_capabilities(scope)
             assert actual.quotes.status == "IMPLEMENTED"
-            return replace(capability(scope, "PAPER_CERTIFIED"), adapter_version=actual.adapter_version,
+            certified = capability(scope, "PAPER_CERTIFIED")
+            single = replace(certified.shapes[0], structure="LONG_CALL", max_legs=1, native_combo=False)
+            return replace(certified, adapter_version=actual.adapter_version, shapes=certified.shapes + (single,),
                 observed_at=actual.observed_at, expires_at=actual.expires_at)
     native = Native()
     bus, sockets = QuoteBus(), []

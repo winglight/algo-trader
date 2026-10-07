@@ -80,9 +80,11 @@ class OptionTerminalService:
             require((orders.financial_sequence, orders.raw_sequence) == (current.financial_sequence, current.raw_sequence),
                     "REPLACEMENT_EVIDENCE_CHANGED", "Orders changed during independent reconciliation.")
             prior = next((item for item in orders.groups if item.order_group.order_group_id == request.order_group_id), None)
-            require(prior is not None and prior.active_close and prior.order_group.action == "CLOSE"
-                    and prior.order_group.status in {"CANCELED", "REJECTED", "EXPIRED"},
-                    "REPLACEMENT_NOT_READY", "The terminal close must retain its original session slot.")
+            flatten = request.purpose == "FLATTEN"
+            require(prior is not None and (flatten or prior.order_group.action == "CLOSE")
+                    and (prior.active_close or (flatten and prior.order_group.action == "OPEN" and not any(item.active_close for item in orders.groups)))
+                    and prior.order_group.status in ({"FILLED", "CANCELED", "REJECTED", "EXPIRED"} if flatten else {"CANCELED", "REJECTED", "EXPIRED"}),
+                    "REPLACEMENT_NOT_READY", "The terminal predecessor must retain its original session scope and slot.")
             terminal = await terminal_groups(session, orders, account)
             allocations = await rows(session, "SELECT * FROM option_close_allocation WHERE group_id=:id ORDER BY lot_id", {"id": request.order_group_id})
             retained = [dict(lot_id=item["lot_id"], leg_id=item["leg_id"], contracts=int(item["contracts"]),
