@@ -294,4 +294,29 @@ observations are retained as IB_OPTION_SUBMISSION. The decoder qualifies each
 leg through retained Runner evidence and uses IBKR_PERM_ID; BAG leg references
 are explicit permId:conId native pairs, not separate broker child orders. These
 facts link orders and project statuses; BAG parent totals do not generate fills.
-Full IB execution/commission/cancel/recovery sources remain the next B02 work.
+Original IB execution/commission callbacks are implemented below; revision, cancel and recovery sources remain B02 work.
+
+### IB ongoing original executions and commissions
+
+The existing verified-account event binding now attaches to native wrapper
+callbacks before ib_async deduplicates executions or mutates reports. Immutable
+`IB_OPTION_CALLBACK` observations retain callback data, observation time and the
+captured scope. These are decoded native observations, not original socket bytes.
+The serial drain commits raw evidence through the existing Runner sink; a storage
+failure keeps the pending observation and blocks further guarded submissions.
+
+Only OPT execution conIds with retained exact qualification create financial
+legs, using actual shares/premium, full original `.01` execution IDs and permId
+parent correlation. BAG aggregate callbacks and parent filled quantities create
+status facts only. Explicit associated USD commissionReport observations map
+through the SDK's optional native fee collection into existing Orders fee facts,
+using the native execution time for stable association and PROVISIONAL finality.
+Changed amounts without native revision authority remain conflict/review evidence.
+Pending-price/correction records are not treated as new original executions;
+revision lineage, cancellations, recovery and source completeness remain pending.
+
+The existing native submission walkthrough now exercises callbacks and the
+actual Runner journal/normalizer/Orders collector. Its accepted single-leg order
+reaches FILLED with 2 contracts at 1.25 and 0.65 commission; the BAG callbacks
+normalize their actual leg fills separately from their parent net summary.
+Synthetic transport and policy fixtures remain explicit; no Gateway is used.
