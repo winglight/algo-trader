@@ -62,8 +62,10 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                         for statement in block.split(";"):
                             if statement.strip(): await session.execute(statement)
                 spec, command = inputs(target)
-                spec = copy(spec, exit_policy=copy(spec.exit_policy, due_at=utc_string(datetime.now(timezone.utc) + timedelta(hours=1))).model_dump(mode="json"))
+                spec = copy(spec, bindings=[copy(item, provider_contract_id=str(uuid4())).model_dump(mode="json") for item in spec.bindings],
+                    exit_policy=copy(spec.exit_policy, due_at=utc_string(datetime.now(timezone.utc) + timedelta(hours=1))).model_dump(mode="json"))
                 command_wire = command.model_dump(mode="json")
+                command_wire["bindings"] = spec.model_dump(mode="json")["bindings"]
                 command_wire["order_group"]["plan_hash"] = content_hash("OptionExecutionSpec", spec.model_dump(mode="json"))
                 command = rehash(command_wire)
                 tokens = {"risk": "r" * 32, "account": "a" * 32, "options": "p" * 32, "orders": "o" * 32, "broker-runner": "b" * 32}
@@ -149,6 +151,11 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert await guardian.close(authorized) == accepted
                             dispatched = await orders_app.state.option_group_service.dispatch(close_command)
                             assert dispatched.native["status"] == "ACKNOWLEDGED" and len(market.native.submitted) == 1
+                            assert len(market.native.raw_events) == 1
+                            raw_ack = market.native.raw_events[0]
+                            decoded = await market.native.decode_option_event(raw_ack, market.native.resolve)
+                            assert raw_ack.source == "ALPACA_ORDER_DETAIL" and decoded.status == "ACKNOWLEDGED"
+                            assert decoded.order_id == dispatched.native["parent_order_ref"] and len(decoded.legs) == 2 and decoded.executions == ()
                             assert (await groups.details(target, accepted.resource_id))["order_group"]["status"] == "ACKNOWLEDGED"
                             working = await observe()
                             assert working.session.status == "EXIT_WORKING"
