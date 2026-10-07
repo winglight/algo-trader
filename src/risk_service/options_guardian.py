@@ -105,15 +105,18 @@ class OptionGuardian:
             owner=self.instance_id, epoch=state.guardian_epoch)
         return await self._orders().submit_group(authority.command)
 
-    async def finalize(self, details):
+    async def finalize(self, details, *, abort_unaccepted=False):
         state = details.session
         if state.status == "CLOSED":
             return details
         require(self.account is not None, "ACCOUNT_EVIDENCE_UNAVAILABLE", "Closure needs independent Account evidence.")
         query = ProtectionOrdersQuery(context=state.execution_target, protection_session_id=state.protection_session_id,
             basket_id=details.spec.basket_id, round_id=state.round_id, plan_hash=state.plan_hash)
+        if abort_unaccepted:
+            require(details.entry_authorization is not None, "ENTRY_COMMAND_MISSING", "Unaccepted cleanup needs the retained opening command.")
         receipt = await self._orders().reconcile_protection(ProtectionTerminalRequest(query=query,
-            guardian_instance_id=self.instance_id, guardian_epoch=state.guardian_epoch))
+            guardian_instance_id=self.instance_id, guardian_epoch=state.guardian_epoch,
+            unaccepted_command=details.entry_authorization.command if abort_unaccepted else None))
         account = await self.account.snapshot(state.execution_target, refresh=True)
         orders = await self._orders().protection_snapshot(query)
         return await self.repository.finalize(receipt, orders, account, owner=self.instance_id, epoch=state.guardian_epoch)
@@ -139,6 +142,12 @@ class OptionGuardian:
                     continue
                 try:
                     current = await self.observe(details)
+                    if (current.entry_authorization is not None and current.orders_evidence is not None
+                            and not current.orders_evidence.groups and not any(leg.signed_contracts for leg in current.session.actual_legs)
+                            and (current.active_close_intent_id is not None
+                                or utc_datetime(current.entry_authorization.command.expires_at) <= utc_datetime(current.orders_evidence.ownership.as_of))):
+                        await self.finalize(current, abort_unaccepted=True)
+                        continue
                     if current.session.status == "FLAT_PENDING_RECONCILE":
                         await self.finalize(current)
                         continue
