@@ -49,6 +49,10 @@ from .resources import MarketDataApiResources
 from .service import MarketDataService
 from .history_cache import HistoryCacheManager
 from .routes import include_routes
+from .options_service import OptionMarketService
+from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
+from ati_shared_sdk.common.options.errors import OptionDomainError
+from ati_shared_sdk.common.options.http_errors import option_error_response
 
 __all__ = ["create_app"]
 
@@ -206,6 +210,7 @@ def _auto_configure_redis_manager(
 def _build_broker_runner_client_factory(
     env: Mapping[str, str],
     redis_manager: RedisClientManager | None,
+    *, options_service_token: str | None = None,
 ) -> BrokerRunnerClient:
     base_url = (
         env.get("MARKET_DATA_BROKER_RUNNER_URL")
@@ -245,6 +250,7 @@ def _build_broker_runner_client_factory(
         redis_manager=redis_manager,
         timeout=request_timeout,
         market_data_timeout=market_data_timeout,
+        options_service_token=options_service_token,
     )
 
 
@@ -330,6 +336,13 @@ def create_app(
     resources = resources or MarketDataApiResources()
     if provided_resources is None:
         _auto_configure_redis_manager(resources, env_map)
+    option_auth = (OptionServiceAuth(resources.options_service_tokens) if resources.options_service_tokens is not None
+                   else OptionServiceAuth.from_json(env_map.get("ATI_OPTIONS_SERVICE_TOKENS")))
+    option_runner = resources.option_runner_client
+    owns_option_runner = option_runner is None and bool(option_auth.outbound_token("market"))
+    if owns_option_runner:
+        option_runner = _build_broker_runner_client_factory(env_map, resources.redis_manager,
+            options_service_token=option_auth.outbound_token("market"))
 
     if provided_resources is None and resources.logging_config is None:
         resources.logging_config = build_logging_config(
@@ -485,6 +498,9 @@ def create_app(
         except asyncio.CancelledError:
             LOGGER.info("Market data service lifespan cancelled; shutting down")
         finally:
+            app.state.option_market_service = None
+            if owns_option_runner:
+                await option_runner.close()
             if registrar is not None:
                 try:
                     await registrar.stop()
@@ -527,6 +543,9 @@ def create_app(
 
     app.state.settings = settings
     app.state.resources = resources
+    app.state.options_service_auth = option_auth
+    app.state.option_market_service = OptionMarketService(option_runner)
+    app.add_exception_handler(OptionDomainError, option_error_response)
 
     app.add_middleware(RequestIdMiddleware, header_name=settings.request_id_header)
     install_audit_http_middleware(app, service="market_data", reporter=audit_reporter)

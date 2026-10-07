@@ -1,0 +1,76 @@
+"""Scoped Local option quote reads through the existing Runner connection."""
+
+from datetime import datetime, timedelta, timezone
+
+from algo_trader_broker_sdk.options import OptionContract, OptionContractKey, OptionScope, QualificationRequest, SnapshotRequest
+from ati_shared_sdk.common.options.account_evidence import account_key
+from ati_shared_sdk.common.options.canonical import digest, utc_datetime, utc_string
+from ati_shared_sdk.common.options.economics import quote_value
+from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.options.market import OptionMarketEvidence, OptionMarketQuery
+from ati_shared_sdk.common.options.models import Quote
+
+
+class OptionMarketService:
+    def __init__(self, runner):
+        self.runner = runner
+
+    async def snapshot(self, query):
+        query = OptionMarketQuery.model_validate(query.model_dump(mode="json"))
+        require(self.runner is not None, "OPTION_MARKET_UNAVAILABLE", "Market needs an authenticated Runner transport.")
+        target = query.context
+        scope = dict(protocol_version="options/1.0", execution_target=account_key(target), profile_id=target.profile_id,
+            account=target.account_id, environment=target.environment.lower(), expected_generation=target.expected_generation)
+        guard = OptionScope(**scope)
+        await self.runner.guard_option_context(guard)
+        capabilities = await self.runner.option_capabilities(guard)
+        now = datetime.now(timezone.utc)
+        require(utc_datetime(capabilities.observed_at) <= now < utc_datetime(capabilities.expires_at),
+                "CAPABILITY_EXPIRED", "Market capabilities need refresh.")
+        require(capabilities.quotes.status not in {"UNSUPPORTED", "UNKNOWN", "DENIED", "TEMPORARILY_UNAVAILABLE"},
+                "OPTIONS_QUOTES_UNAVAILABLE", "This connection does not currently supply option quotes.")
+        feeds = [feed for feed in capabilities.feeds if feed.upper() not in {"INDICATIVE", "DELAYED", "FROZEN"}]
+        feed = query.feed
+        if feed is None:
+            require(len(feeds) == 1, "OPTION_FEED_REQUIRED", "Choose one explicit available realtime feed.")
+            feed = feeds[0]
+        require(feed in capabilities.feeds, "DATA_ENTITLEMENT_DENIED", "The connection does not advertise this feed.")
+        contracts = tuple(OptionContract(canonical_id=leg.contract.contract_id,
+            key=OptionContractKey(**leg.contract.model_dump(exclude={"contract_id"})), last_trade_at=None,
+            exercise_cutoff_at=None, calendar_version=None, status="UNKNOWN") for leg in query.legs)
+        qualified = await self.runner.qualify_option_contracts(QualificationRequest(**scope, contracts=contracts))
+        by_id = {binding.contract_id: binding for binding in query.bindings}
+        bindings = []
+        for result in qualified.results:
+            require(result.status == "EXACT" and result.binding is not None and result.contract is not None,
+                    "CONTRACT_QUALIFICATION_REQUIRED", "Every frozen economic contract must resolve exactly.")
+            frozen, binding = by_id[result.canonical_id], result.binding
+            require((binding.broker_contract_id, binding.local_symbol, binding.exchange) ==
+                    (frozen.provider_contract_id, frozen.local_symbol, frozen.exchange)
+                    and (binding.adapter_id, binding.adapter_version) == (capabilities.adapter_id, capabilities.adapter_version),
+                    "CONTRACT_BINDING_CHANGED", "Current qualification differs from the confirmed binding.")
+            bindings.append(binding)
+        native = await self.runner.option_snapshot(SnapshotRequest(**scope, bindings=tuple(bindings), feed=feed,
+            purpose=query.purpose, max_age_ms=query.max_age_ms, max_leg_skew_ms=query.max_leg_skew_ms))
+        await self.runner.guard_option_context(guard)
+        now = datetime.now(timezone.utc)
+        quotes = [Quote(**dict(contract_id=item.canonical_id, as_of=item.quote_at,
+            **{name: getattr(item, name) for name in Quote.model_fields if name not in {"contract_id", "as_of"}})) for item in native.quotes]
+        value = quote_value(query.legs, quotes, now=now, purpose="LIQUIDATION" if query.purpose == "PROTECTION" else query.purpose,
+            max_age_ms=query.max_age_ms, max_leg_skew_ms=query.max_leg_skew_ms, allowed_sources=frozenset({(target.broker, feed)}))
+        reasons = set(value.reasons)
+        certified = "LIVE_CERTIFIED" if target.environment == "LIVE" else "PAPER_CERTIFIED"
+        if capabilities.quotes.status != certified:
+            reasons.add("QUOTE_CAPABILITY_NOT_CERTIFIED")
+        if not native.complete:
+            reasons.add("QUOTE_SNAPSHOT_INCOMPLETE")
+        if not utc_datetime(native.observed_at) <= now < utc_datetime(capabilities.expires_at):
+            reasons.add("CAPABILITY_OR_SNAPSHOT_TIME_INVALID")
+        expires = min([now + timedelta(milliseconds=query.max_age_ms), utc_datetime(capabilities.expires_at)] +
+            [utc_datetime(item.as_of) + timedelta(milliseconds=query.max_age_ms) for item in quotes])
+        wire = dict(query=query.model_dump(mode="json"), snapshot_id=native.snapshot_id, feed=feed,
+            quotes=[quote.model_dump(mode="json") for quote in quotes], missing_contract_ids=list(native.missing_contract_ids),
+            observed_at=utc_string(now), expires_at=utc_string(expires), capability_revision=capabilities.revision,
+            capability_status=capabilities.quotes.status, executable=not reasons and query.purpose != "RESEARCH",
+            quality_reasons=sorted(reasons))
+        return OptionMarketEvidence(snapshot_hash=digest(wire), **wire)

@@ -1,5 +1,9 @@
 # Option execution facts
 
+The Risk protection snapshot also includes current original OPEN fill revisions
+from the existing financial journal. Guardian uses those exact fills to compute
+entry premium for trailing protection; this does not create a second fill ledger.
+
 `OptionFillRepository` records correlated option leg executions into the existing `order_fills` table. It is an internal Orders component; it does not call a broker, submit orders or accept browser-supplied financial facts.
 
 ## Schema and identity

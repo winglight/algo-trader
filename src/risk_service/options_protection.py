@@ -17,10 +17,13 @@ from ati_shared_sdk.common.options.exit_evaluator import ExitState, tighten_stop
 from ati_shared_sdk.common.options.canonical import decimal_string, decimal_value
 from ati_shared_sdk.common.options.models import OptionExecutionSpec, ProtectionSession
 from ati_shared_sdk.common.options.orders_control import WriterLease
-from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionDetails, ProtectionTighten, ProtectionOrdersEvidence, reconcile_protection
+from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionDetails, ProtectionTighten, ProtectionOrdersEvidence, ProtectionEvaluation, reconcile_protection, evaluate_protection
 from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
+from ati_shared_sdk.common.options.market import OptionMarketEvidence
 
 from .exposure_repository import ExposureRequest
+
+EXIT_PRIORITY = {"ASSIGNMENT": 0, "GLOBAL_HALT": 0, "TIME": 1, "USER": 2, "STOP": 3, "TAKE_PROFIT": 4}
 
 
 class OptionProtectionRepository:
@@ -154,8 +157,7 @@ class OptionProtectionRepository:
                         "PROTECTION_REQUEST_INVALID", "Close request exceeds the confirmed groups.")
                 # The accepted intent survives retries, competing triggers and owner changes.
                 # It grants no dispatch permission or authority to invent owned quantities.
-                priority = {"ASSIGNMENT": 0, "GLOBAL_HALT": 0, "TIME": 1, "USER": 2, "STOP": 3}
-                reason = request.reason if details.close_reason is None or priority[request.reason] < priority[details.close_reason] else details.close_reason
+                reason = request.reason if details.close_reason is None or EXIT_PRIORITY[request.reason] < EXIT_PRIORITY[details.close_reason] else details.close_reason
                 requested = None if details.active_close_intent_id and (details.requested_groups is None or request.requested_groups is None) else max(details.requested_groups or 0, request.requested_groups or 0) or None
                 details = self._change(details, active_close_intent_id=details.active_close_intent_id or "close-" + str(uuid4()),
                     close_reason=reason, requested_groups=requested,
@@ -235,3 +237,44 @@ class OptionProtectionRepository:
             result = self._change(details, session={"status": "RECOVERING"},
                 health_reasons=sorted(set(details.health_reasons + [reason])))
             return await self._save(session, result, "PROTECTION_INPUTS_UNAVAILABLE")
+
+    async def evaluate(self, identity, target, *, owner, epoch, market=None, time_only=False):
+        market = OptionMarketEvidence.model_validate(market.model_dump(mode="json")) if market is not None else None
+        async with self.sessions() as session:
+            budget = await self.exposure._lock(session, account_key(target))
+            details = await self._read(session, identity, target)
+            await self._writer(session, details, owner, epoch)
+            now = await self._now(session)
+            if time_only and now < utc_datetime(details.spec.exit_policy.due_at) and not budget["global_halt"]:
+                return details
+            decision, value, premium, reasons = evaluate_protection(details, market, now=now, global_halt=bool(budget["global_halt"]))
+            reason = {"DUE_AT": "TIME", "MANUAL_CLOSE": "USER"}.get(decision.reason, decision.reason)
+            payload = details.model_dump(mode="json")
+            updates = dict(effective_stop_value=decimal_string(decision.state.effective_stop),
+                highwater_value=decimal_string(decision.state.highwater) if decision.state.highwater is not None else None)
+            if decision.action in {"CLOSE", "REDUCE_RESIDUAL"}:
+                payload["active_close_intent_id"] = details.active_close_intent_id or "close-" + str(uuid4())
+                if details.close_reason is None or EXIT_PRIORITY[reason] < EXIT_PRIORITY[details.close_reason]:
+                    payload["close_reason"] = reason
+                if reason != "USER":
+                    payload["requested_groups"] = None
+                # Persist the trigger; actual quantities/UNKNOWN and active Orders
+                # close slots still control whether a legal order can be sent.
+                if details.session.active_close_group_id is None and details.session.status not in {"RECOVERING", "RESIDUAL_EXPOSURE", "FLAT_PENDING_RECONCILE"}:
+                    updates["status"] = "EXIT_REQUESTED"
+            old_reasons = set(details.last_evaluation.quality_reasons) if details.last_evaluation else set()
+            health = set(details.health_reasons) - old_reasons - {"MARKET_EVALUATION_REQUIRED"}
+            health.update(reasons)
+            if payload["active_close_intent_id"] and value is None:
+                health.add("EXIT_BLOCKED_PRICE")
+            elif value is not None:
+                health.discard("EXIT_BLOCKED_PRICE")
+            evaluation = ProtectionEvaluation(evaluated_at=utc_string(now), action=decision.action, reason=decision.reason,
+                liquidation_value=value, entry_signed_premium=premium, market_snapshot_hash=market.snapshot_hash if market else None,
+                orders_checkpoint=details.session.orders_checkpoint, account_checkpoint=details.session.account_checkpoint,
+                quality_reasons=reasons)
+            result = self._change(details, session=updates, health_reasons=sorted(health),
+                active_close_intent_id=payload["active_close_intent_id"], close_reason=payload["close_reason"],
+                requested_groups=payload["requested_groups"], trailing_active=decision.state.trailing_active,
+                market_evidence=market.model_dump(mode="json") if market else None, last_evaluation=evaluation.model_dump(mode="json"))
+            return await self._save(session, result, "PROTECTION_EVALUATED")

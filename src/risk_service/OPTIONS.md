@@ -65,10 +65,25 @@ FLAT_PENDING_RECONCILE. Unknown orders, source lag, ownership mismatches and
 unallocated lifecycle facts remain explicit blockers. Zero positions and parent
 terminal states never release money, clear the close slot or create CLOSED.
 
-Initial preparation records `PROTECTION_INPUTS_REQUIRED`; after Orders/Account
-consumption the remaining `MARKET_EVALUATION_REQUIRED` and
-`EXIT_EXECUTION_REQUIRED` are explicit. Market input, exit evaluation,
-permit/dispatch and terminal reconciliation remain subsequent R02/O01 work.
+## Market evaluation
+
+The input loop now reads authenticated Local Market snapshots for the frozen
+exact contracts through the existing Runner/adapter connection. It evaluates
+the shared signed-value stop, take-profit and trailing policy. Orders supplies
+actual opening-fill revisions for entry premium; order limits are not used as
+the fill price. Effective stop, highwater, trailing activation, market evidence
+and the decision persist in the same protected account transaction.
+
+The independent lease loop also checks the deadline and global halt without
+waiting for Market or Account I/O. Triggers preserve a single close intent and
+the existing reason priority. Missing or stale prices record `EXIT_BLOCKED_PRICE`;
+they do not convert a limit exit into a market order. Residual quantities are
+not evaluated as a complete spread. This stage records the intent and does not
+dispatch it.
+
+Initial preparation records `PROTECTION_INPUTS_REQUIRED`; actual inputs and
+evaluation clear their respective required markers. `EXIT_EXECUTION_REQUIRED`
+remains until permit/dispatch and terminal reconciliation complete R02/O01.
 This foundation alone is not an entry readiness proof. No production reservation
 endpoint or broker writer is enabled by this stage. The MariaDB/HTTP flows use
 explicit synthetic broker/context/estimate inputs, not Paper/Live certification.

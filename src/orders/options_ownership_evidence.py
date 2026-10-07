@@ -165,6 +165,10 @@ class OptionOwnershipRepository:
                 financial_sequence=account["account_sequence"], raw_sequence=account["raw_sequence"],
                 groups=sorted(selected, key=lambda item: item["order_group"]["order_group_id"]),
                 lots=sorted(selected_lots, key=lambda item: item["lot_id"]))
+            selected_groups = {item["order_group"]["order_group_id"] for item in selected if item["order_group"]["action"] == "OPEN"}
+            opening = [payload(fact["payload"]) for fact in facts.values() if fact["linked_group"] in selected_groups]
+            if opening:
+                evidence["opening_fills"] = sorted(opening, key=lambda item: item["fill_id"])
             return ProtectionOrdersEvidence(checkpoint=digest(evidence), **evidence)
 
 
