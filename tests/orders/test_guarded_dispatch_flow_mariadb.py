@@ -20,7 +20,11 @@ from fastapi import FastAPI
 from algo_trader_broker_sdk import OrderResult
 from algo_trader_broker_adapter_alpaca_paper.adapter import AlpacaPaperAdapter
 from ati_shared_sdk.common.broker.client import BrokerRunnerClient
-from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
+from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot, OptionAccountClient
+from ati_shared_sdk.common.options.admission_activation import AccountAdmissionActivate
+from ati_shared_sdk.common.options.exposure_client import ExposureClient
+from ati_shared_sdk.common.options.orders_client import OptionOrdersClient
+from ati_shared_sdk.common.options.protection import OptionProtectionClient
 from ati_shared_sdk.common.options.canonical import digest, utc_string
 from ati_shared_sdk.common.options.dispatch_client import OrdersDispatchClient, RiskDispatchClient
 from ati_shared_sdk.common.options.errors import OptionDomainError
@@ -34,9 +38,14 @@ from src.broker_runner.stock_dispatch import GuardedStockDispatch, StockDispatch
 from src.orders.config import OrdersServiceSettings
 from src.orders.options_lease_service import RunnerOptionContextGuard
 from src.orders.exposure_providers import build_cash_admission
+from src.orders.options_groups import OptionOrderGroupRepository
+from src.orders.options_group_service import OptionGroupService
 from src.orders.routes.exposure_dispatch import router as orders_router
 from src.orders.service import OrderExecutionService
-from src.risk_service.routes.exposure import dispatch_router as risk_router
+from src.risk_service.routes.exposure import dispatch_router as risk_router, activation_router
+from src.risk_service.exposure_activation import AccountAdmissionActivation, AccountAdmissionPolicies
+from src.account.options_service import OptionAccountEvidenceService
+from tests.account.test_options_api_security import app_for as account_app
 from tests.account.test_options_repository_mariadb import copy, evidence
 from tests.broker_runner.test_options_context_mariadb import runtime
 from tests.orders.test_exposure_planner_mariadb import environment
@@ -108,6 +117,7 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 runner_app.state.admission_control = RunnerAdmissionControl(context)
                 orders_app = app(orders_router)
                 env.app.include_router(risk_router)
+                env.app.include_router(activation_router)
                 env.app.state.options_service_auth = orders_app.state.options_service_auth
                 runner_http = await stack.enter_async_context(httpx.AsyncClient(transport=httpx.ASGITransport(app=runner_app), base_url="http://runner"))
                 orders_http = await stack.enter_async_context(httpx.AsyncClient(transport=httpx.ASGITransport(app=orders_app), base_url="http://orders"))
@@ -118,22 +128,58 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 risk_runner._client, risk_runner._base_url = runner_http, "http://runner"
                 async with ordinary_entry(runner_app, adapter):
                     pass  # The original entry remains available before coordination.
-                fence = await risk_runner.admission_fence(env.target, enforce=True)
-                assert fence.required and fence.generation_guard
-                with pytest.raises(OptionDomainError, match="ACCOUNT_ADMISSION_REQUIRED"):
-                    async with ordinary_entry(runner_app, adapter):
-                        raise AssertionError("Ordinary entry bypassed coordinated admission")
                 guard = RunnerOptionContextGuard(runner)
+                class FreshBroker:
+                    values = None
+                    async def guard_target(self, target):
+                        await guard.guard(target)
+                    async def option_account_observation(self, target):
+                        env.now[0] = datetime.now(timezone.utc)
+                        self.values = evidence(target, env.now[0])
+                        return copy(self.values[0], snapshot_id="activation-native", source_checkpoint="activation-native")
+                    async def option_account_capabilities(self, target):
+                        return self.values[2]
+                broker_source = FreshBroker()
+                async def ownership(target):
+                    return copy(broker_source.values[1], checkpoint="activation-native")
+                account_source = OptionAccountEvidenceService(env.account, broker=broker_source,
+                    orders=SimpleNamespace(option_ownership=ownership))
+                account_http = await stack.enter_async_context(httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=account_app(account_source)), base_url="http://account"))
+                remote_account = OptionAccountClient("http://account", service_token=TOKENS["risk"], client=account_http)
+                env.service.account = remote_account
                 orders_app.state.exposure_dispatch_repository = env.dispatch_repo
                 orders_app.state.exposure_dispatch_guard = guard
                 admission = build_cash_admission(env.dispatch_repo, policies_json=policies_json, runner=runner,
-                    guard=guard, account=env.remote, risk=env.client)
+                    guard=guard, account=remote_account, risk=env.client)
                 env.order.adapter_id = "alpaca_paper"
                 runner_app.state.stock_dispatch_service = GuardedStockDispatch(StockDispatchRepository(env.sessions), context,
                     orders=OrdersDispatchClient("http://orders", service_token="b" * 32, client=orders_http),
                     risk=RiskDispatchClient("http://risk", service_token="b" * 32, client=env.client._client))
                 service = OrderExecutionService(SimpleNamespace(), OrdersServiceSettings(), exposure_admission=admission,
                                                 guarded_runner_client=runner)
+                orders_app.state.order_service = service
+                orders_app.state.option_group_service = OptionGroupService(OptionOrderGroupRepository(env.sessions),
+                    guard=guard, runner=runner, risk=OptionProtectionClient("http://risk",
+                        service_token=TOKENS["orders"], client=env.client._client))
+                account_policies = AccountAdmissionPolicies(json.dumps([dict(account=env.scope.model_dump(),
+                    policy_id="main-flow-account", revision=1, source_ref="explicit-synthetic-risk-bound",
+                    cash_estimator_certification="PAPER_CERTIFIED", baseline_open_risk_cash="0",
+                    max_open_risk_cash="100", bp_limit_cash="100", as_of=utc_string(env.now[0]), expires_at=end)]))
+                env.service.certified_sources.clear()
+                env.app.state.account_admission_activation = AccountAdmissionActivation(env.service, policies=account_policies,
+                    orders=OptionOrdersClient("http://orders", service_token=TOKENS["risk"], client=orders_http), runner=risk_runner)
+                async with env.sessions() as session:
+                    await session.execute("UPDATE account_exposure_budget SET options_enabled=FALSE,all_order_writers_admission_version=0 WHERE account_key=:key",
+                        {"key": env.scope.key})
+                activation_client = ExposureClient("http://risk", service_token=TOKENS["options"], client=env.client._client)
+                activate = AccountAdmissionActivate(context=env.target, command_id="main-flow-activate")
+                receipt = await activation_client.activate_account(activate)
+                assert receipt.options_enabled and receipt.all_order_writers_admission_version == 1
+                assert await activation_client.activate_account(activate) == receipt
+                with pytest.raises(OptionDomainError, match="ACCOUNT_ADMISSION_REQUIRED"):
+                    async with ordinary_entry(runner_app, adapter):
+                        raise AssertionError("Ordinary entry bypassed coordinated admission")
                 async def send(intent):
                     return await service._submit_to_ib(submission=env.submission, sec_type="STK", exchange="SMART",
                         currency="USD", tif="DAY", admission_intent=intent)

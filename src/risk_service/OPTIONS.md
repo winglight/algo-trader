@@ -202,3 +202,14 @@ Before renewing or reclaiming a writer, Guardian reads Orders' authenticated eme
 ## Released-close execution corrections
 
 When current Orders evidence reports a changed released-consumption baseline, Guardian persists the existing residual-exit intent, cancels any working successor, and asks Orders for allocation reconciliation after terminal evidence is available. Orders independently reads Account and persists its exact proof. Guardian then refreshes the ordinary Orders/Account inputs and continues actual-quantity liquidation; no correction flag substitutes for a close permit or bypasses max_attempts. A previously closed round still goes through late-exposure reservation restoration before this step. The existing main flow verifies a canceled close's fill bust alongside the late opening fill, followed by proof-backed reconciliation and final release.
+
+
+## Account admission activation
+
+`RISK_OPTIONS_ACCOUNT_POLICIES` supplies explicit account-scoped limits, an existing-exposure risk bound, source/version/lifetime and cash-estimator certification matching PAPER/LIVE. It defaults to empty. Configured policies bind the authenticated Orders and Runner clients through existing service discovery; the Account client remains independently managed.
+
+Options alone may POST `{context, command_id}` to `/internal/exposure/v1/accounts/activate`. Risk reads Orders' actual configured writer coverage, enforces Runner's durable ordinary-entry fence, refreshes Account after that fence, and reads Orders coverage again. All evidence must be current, scope-matched and complete. No balance, limit, writer flag or certification is accepted in the HTTP request.
+
+The shared account row lock covers initial policy installation, independent Account budget refresh, full admission evidence/hash, ACTIVATE command receipt and outbox. HTTP and broker work precede that lock. Retries return the original receipt; the endpoint cannot replace an active account's policy/context, reset claims, clear halt or clear recovery. Entry checks reject an expired activation policy. Runner enforcement remains in place if later Account/DB activation fails.
+
+The original cash order flow now starts from disabled admission and uses these real HTTP services to activate, reserve and dispatch once; account/broker values and certification remain explicit synthetic fixtures. This does not enable a real account or replace the existing option protection readiness checks.
