@@ -385,6 +385,19 @@ class OptionCancelRequest(OptionScope):
 
 
 @dataclass(frozen=True, slots=True)
+class OptionCancelAcknowledgement(OptionDTO):
+    command_id: str
+    parent_order_ref: str
+    status: Literal["REQUESTED", "NOT_CANCELABLE"]
+    observed_at: str
+
+    def __post_init__(self):
+        OptionDTO.__post_init__(self)
+        check(bool(self.command_id.strip()) and bool(self.parent_order_ref.strip()), "Cancellation needs exact command and parent IDs")
+        timestamp(self.observed_at)
+
+
+@dataclass(frozen=True, slots=True)
 class ReconcileOptionsRequest(OptionScope):
     since: str | None
     cursor: str | None
