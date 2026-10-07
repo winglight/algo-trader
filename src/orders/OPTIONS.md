@@ -94,6 +94,15 @@ All current lots, including zero and corrected negative remainders, remain expli
 
 ## Exit writer leases
 
+Risk additionally reads `POST /internal/options/v1/order-groups/protection-snapshot`
+with a strict context/session/basket/round/plan query. The application reuses the
+existing ownership service and account lock, returning exact session lots,
+current groups/active close slot and financial/raw sequence together with the
+complete ownership evidence. It does not accept quantities or financial facts
+from Risk. Guardian first invokes the existing bounded broker-events sync route;
+an unconsumed journal head remains a blocker in the snapshot. The Account-only
+ownership endpoint keeps its existing role and response contract.
+
 Apply `ATI_OPTIONS_V9_WRITER_LEASES` after the exact-fill expansion. `OptionWriterLeaseRepository` owns a durable lease per protection session, plus immutable command receipts and a transactional control outbox. It shares the stable account lock with financial changes, but does not advance the financial event sequence. Lease mutations never change positions, fills or budget reservations.
 
 - The TTL is 15 seconds and the Guardian heartbeat interval is 5 seconds. All validity checks and deadlines use database UTC time, queried after acquiring locks. Process clocks are not lease authority.

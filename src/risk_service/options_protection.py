@@ -17,7 +17,8 @@ from ati_shared_sdk.common.options.exit_evaluator import ExitState, tighten_stop
 from ati_shared_sdk.common.options.canonical import decimal_string, decimal_value
 from ati_shared_sdk.common.options.models import OptionExecutionSpec, ProtectionSession
 from ati_shared_sdk.common.options.orders_control import WriterLease
-from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionDetails, ProtectionTighten
+from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionDetails, ProtectionTighten, ProtectionOrdersEvidence, reconcile_protection
+from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
 
 from .exposure_repository import ExposureRequest
 
@@ -192,3 +193,45 @@ class OptionProtectionRepository:
             result = await session.execute("""SELECT session_id FROM option_protection_session
                 WHERE status<>'CLOSED' AND session_id>:after ORDER BY session_id LIMIT :limit""", {"after": after, "limit": limit})
             return [await self._read(session, row["session_id"]) for row in result.mappings().all()]
+
+    async def _writer(self, session, details, owner, epoch):
+        state = details.session
+        require(state.guardian_owner == owner and state.guardian_epoch == epoch and state.lease_expires_at is not None
+                and utc_datetime(state.lease_expires_at) > await self._now(session),
+                "WRITER_FENCED", "Only the current Guardian may advance protection evidence.")
+        require(state.status != "CLOSED", "PROTECTION_CLOSED", "A closed session needs an explicit lifecycle recovery.")
+
+    async def record_inputs(self, orders, account, *, owner, epoch):
+        orders = ProtectionOrdersEvidence.model_validate(orders.model_dump(mode="json"))
+        account = AccountEvidenceSnapshot.model_validate(account.model_dump(mode="json")) if account is not None else None
+        query = orders.query
+        async with self.sessions() as session:
+            await self.exposure._lock(session, account_key(query.context))
+            details = await self._read(session, query.protection_session_id, query.context)
+            await self._writer(session, details, owner, epoch)
+            previous = details.orders_evidence
+            if previous is not None:
+                versions = {item.order_group.order_group_id: item.resource_version for item in orders.groups}
+                require(orders.financial_sequence >= previous.financial_sequence and orders.raw_sequence >= previous.raw_sequence
+                        and utc_datetime(orders.ownership.as_of) >= utc_datetime(previous.ownership.as_of)
+                        and all(versions.get(item.order_group.order_group_id, 0) >= item.resource_version for item in previous.groups),
+                        "PROTECTION_EVIDENCE_STALE", "An older Orders observation cannot replace protection facts.")
+            if account is not None and details.account_evidence is not None:
+                require(account.account_sequence >= details.account_evidence.account_sequence,
+                        "PROTECTION_EVIDENCE_STALE", "Account evidence cannot move backwards.")
+            updates, reasons = reconcile_protection(details, orders, account, now=await self._now(session))
+            updates.update(orders_checkpoint=orders.checkpoint,
+                account_checkpoint=account.checkpoint if account is not None else details.session.account_checkpoint)
+            result = self._change(details, session=updates, health_reasons=reasons,
+                                  orders_evidence=orders.model_dump(mode="json"),
+                                  account_evidence=account.model_dump(mode="json") if account is not None else None)
+            return await self._save(session, result, "PROTECTION_INPUTS_OBSERVED")
+
+    async def input_failure(self, identity, target, *, owner, epoch, reason):
+        async with self.sessions() as session:
+            await self.exposure._lock(session, account_key(target))
+            details = await self._read(session, identity, target)
+            await self._writer(session, details, owner, epoch)
+            result = self._change(details, session={"status": "RECOVERING"},
+                health_reasons=sorted(set(details.health_reasons + [reason])))
+            return await self._save(session, result, "PROTECTION_INPUTS_UNAVAILABLE")

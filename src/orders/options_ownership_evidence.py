@@ -11,6 +11,7 @@ from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import ExecutionTarget, OptionExecutionSpec
 from ati_shared_sdk.common.options.order_events import BROKER_FACT, client_order_reference, native_order_reference
+from ati_shared_sdk.common.options.protection import ProtectionOrdersEvidence, ProtectionOrdersQuery
 
 from .options_ownership import check_lot_identity, lot_values, ownership_projection, payload, rows
 from .options_store import lock_account, row
@@ -73,13 +74,13 @@ class OptionOwnershipRepository:
             result.append(native_order_reference(group.execution_target, link["broker_order_session_key"], link["broker_order_id"]))
         return sorted(result)
 
-    async def snapshot(self, target, *, observed_runner_head):
+    async def snapshot(self, target, *, observed_runner_head, protection_query=None):
         try:
-            return await self._snapshot(target, observed_runner_head=observed_runner_head)
+            return await self._snapshot(target, observed_runner_head=observed_runner_head, protection_query=protection_query)
         except ValidationError as exc:
             raise OptionDomainError("OWNERSHIP_AUTHORITY_CONFLICT", "Stored ownership evidence is malformed.", status=409) from exc
 
-    async def _snapshot(self, target, *, observed_runner_head):
+    async def _snapshot(self, target, *, observed_runner_head, protection_query=None):
         target = ExecutionTarget.model_validate(target.model_dump(mode="json"))
         require(type(observed_runner_head) is int and 0 <= observed_runner_head <= 2**53 - 1,
                 "JOURNAL_CURSOR_INVALID", "A server-observed Runner head is required.")
@@ -141,14 +142,41 @@ class OptionOwnershipRepository:
             # Delivery progress proves neither source completeness nor lifecycle allocation.
             checkpoint = digest({"evidence": wire, "financial_sequence": account["account_sequence"],
                 "raw_sequence": account["raw_sequence"], "consumed_sequence": consumed, "runner_head": observed_runner_head})
-            return OrdersOwnershipEvidence(checkpoint=checkpoint, **wire)
+            ownership = OrdersOwnershipEvidence(checkpoint=checkpoint, **wire)
+            if protection_query is None:
+                return ownership
+            query = ProtectionOrdersQuery.model_validate(protection_query.model_dump(mode="json"))
+            require(query.context == target, "EXECUTION_TARGET_CHANGED", "Protection query differs from observed context.")
+            selected = []
+            for state in states:
+                group = groups[state["group_id"]]
+                if group.protection_session_id != query.protection_session_id and group.round_id != query.round_id:
+                    continue
+                require((group.basket_id, group.round_id, group.plan_hash, group.protection_session_id) ==
+                        (query.basket_id, query.round_id, query.plan_hash, query.protection_session_id),
+                        "PROTECTION_SCOPE_CONFLICT", "Protection session differs from the retained Orders plan.")
+                selected.append(dict(order_group={**group.model_dump(mode="json"), "status": state["status"]},
+                    resource_version=state["resource_version"], active_close=state["active_close_key"] is not None,
+                    progress_reasons=payload(state["progress_reasons"]) or []))
+            selected_lots = [dict(lot_id=lot.lot_id, leg_id=lot.leg_id, contract_id=lot.contract_id,
+                signed_remaining_contracts=lot.signed_remaining, reserved_close_contracts=lot.reserved_contracts)
+                for lot in projection.lots.values() if (lot.basket_id, lot.round_id) == (query.basket_id, query.round_id)]
+            evidence = dict(query=query.model_dump(mode="json"), ownership=ownership.model_dump(mode="json"),
+                financial_sequence=account["account_sequence"], raw_sequence=account["raw_sequence"],
+                groups=sorted(selected, key=lambda item: item["order_group"]["order_group_id"]),
+                lots=sorted(selected_lots, key=lambda item: item["lot_id"]))
+            return ProtectionOrdersEvidence(checkpoint=digest(evidence), **evidence)
 
 
 class OptionOwnershipService:
     def __init__(self, repository, guard, runner):
         self.repository, self.guard, self.runner = repository, guard, runner
 
-    async def option_ownership(self, target):
+    async def protection_snapshot(self, query):
+        query = ProtectionOrdersQuery.model_validate(query.model_dump(mode="json"))
+        return await self.option_ownership(query.context, protection_query=query)
+
+    async def option_ownership(self, target, *, protection_query=None):
         if self.guard is None or self.runner is None:
             raise OptionDomainError("ORDERS_CONTEXT_UNAVAILABLE", "Ownership requires a scoped Runner guard and journal source.", status=503)
         await self.guard.guard(target)
@@ -161,6 +189,6 @@ class OptionOwnershipService:
             raise OptionDomainError("BROKER_OPTIONS_RESPONSE_INVALID", "Runner returned malformed journal evidence.", status=502) from exc
         require(page.context == target and page.after_sequence == cursor and len(page.events) <= 1,
                 "BROKER_OPTIONS_RESPONSE_INVALID", "Runner ownership observation changed scope or delivery cursor.")
-        result = await self.repository.snapshot(target, observed_runner_head=page.head_sequence)
+        result = await self.repository.snapshot(target, observed_runner_head=page.head_sequence, protection_query=protection_query)
         await self.guard.guard(target)
         return result

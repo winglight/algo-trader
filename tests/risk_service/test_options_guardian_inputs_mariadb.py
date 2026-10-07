@@ -1,0 +1,134 @@
+"""Guardian consumes real Orders/Account APIs and storage with synthetic broker facts."""
+
+import asyncio
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from ati_shared_sdk.common.options.account_client import OptionAccountClient
+from ati_shared_sdk.common.options.account_evidence import BrokerPositionEvidence
+from ati_shared_sdk.common.options.broker_journal import JournalPage
+from ati_shared_sdk.common.options.canonical import digest, utc_string
+from ati_shared_sdk.common.options.errors import OptionDomainError
+from ati_shared_sdk.common.options.http_errors import option_error_response
+from ati_shared_sdk.common.options.models import ExecutionTarget
+from ati_shared_sdk.common.options.orders_client import OptionOrdersClient
+from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
+from src.account.options_repository import OptionAccountRepository
+from src.account.options_service import OptionAccountEvidenceService
+from src.orders.options_collector import OptionJournalCollector
+from src.orders.options_leases import OptionWriterLeaseRepository
+from src.orders.options_lease_service import OptionWriterLeaseService
+from src.orders.options_ownership_evidence import OptionOwnershipRepository, OptionOwnershipService
+from src.orders.routes.options_leases import router as leases_router
+from src.orders.routes.options_protection import router as inputs_router
+from src.orders.routes.options_ownership import router as ownership_router
+from src.orders.routes.options_events import router as events_router
+from src.risk_service.options_guardian import OptionGuardian
+from src.risk_service.options_protection import OptionProtectionRepository
+from tests.account.test_options_api_security import app_for as account_app
+from tests.account.test_options_repository_mariadb import evidence, copy
+from tests.orders.test_options_groups_mariadb import database as orders_database, inputs, rehash, record, closing, close
+from tests.risk_service.test_exposure_repository_mariadb import database, request
+
+ROOT = Path(__file__).resolve().parents[2]
+pytestmark = pytest.mark.integration
+
+
+def test_guardian_tracks_owned_open_and_close_quantities_through_independent_account_http():
+    async def scenario():
+        async with database() as (exposure, scope, _, sessions):
+            target = ExecutionTarget(**scope.model_dump(), profile_id="profile", expected_generation=7)
+            async with orders_database(target) as (groups, fills, order_sessions, _):
+                sql = (ROOT / "data/algo_trader.sql").read_text()
+                async with sessions() as session:
+                    for suffix in ("PROTECTION", "ACCOUNT"):
+                        block = sql.split(f"-- ATI_OPTIONS_V9_{suffix}_BEGIN")[1].split(f"-- ATI_OPTIONS_V9_{suffix}_END")[0]
+                        block = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("--"))
+                        for statement in block.split(";"):
+                            if statement.strip(): await session.execute(statement)
+                spec, command = inputs(target)
+                tokens = {"risk": "r" * 32, "account": "a" * 32, "options": "p" * 32}
+                guard = SimpleNamespace(guard=AsyncMock())
+                async def journal(query):
+                    return JournalPage(context=query.context, after_sequence=query.after_sequence, head_sequence=query.after_sequence,
+                        next_sequence=query.after_sequence, has_more=False, events=[])
+                runner = SimpleNamespace(option_journal_events=journal)
+                orders_app = FastAPI()
+                orders_app.add_exception_handler(OptionDomainError, option_error_response)
+                orders_app.state.options_service_auth = OptionServiceAuth(tokens)
+                orders_app.state.option_writer_service = OptionWriterLeaseService(OptionWriterLeaseRepository(order_sessions), guard)
+                orders_app.state.option_ownership_service = OptionOwnershipService(OptionOwnershipRepository(order_sessions), guard, runner)
+                orders_app.state.option_journal_collector = OptionJournalCollector(order_sessions, runner, guard)
+                for router in (leases_router, inputs_router, ownership_router, events_router):
+                    orders_app.include_router(router)
+                actual = {leg.leg_id: 0 for leg in spec.legs}
+                class Broker:
+                    async def guard_target(self, checked):
+                        assert checked == target
+                    async def option_account_capabilities(self, checked):
+                        return evidence(checked, datetime.now(timezone.utc))[2]
+                    async def option_account_observation(self, checked):
+                        now = datetime.now(timezone.utc)
+                        observation = evidence(checked, now)[0]
+                        positions = [BrokerPositionEvidence(contract=leg.contract, broker_binding_id=leg.leg_id,
+                            broker_position_ref=leg.leg_id, signed_contracts=actual[leg.leg_id], cost_basis_cash="0",
+                            cost_basis_unit="CASH_TOTAL", average_premium_per_unit=None, deliverable_hash=digest("fixture"),
+                            raw_cost_ref="fixture-" + leg.leg_id, broker_as_of=utc_string(now), received_at=utc_string(now))
+                            for leg in spec.legs if actual[leg.leg_id]]
+                        return copy(observation, positions=[item.model_dump(mode="json") for item in positions], snapshot_id=str(uuid4()))
+                try:
+                    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=orders_app), base_url="http://orders") as orders_http:
+                        orders = OptionOrdersClient("http://orders", service_token=tokens["risk"], client=orders_http)
+                        account_orders = OptionOrdersClient("http://orders", service_token=tokens["account"], client=orders_http)
+                        account_source = OptionAccountEvidenceService(OptionAccountRepository(sessions), broker=Broker(), orders=account_orders)
+                        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=account_app(account_source, tokens)), base_url="http://account") as account_http:
+                            account = OptionAccountClient("http://account", service_token=tokens["risk"], client=account_http)
+                            repository = OptionProtectionRepository(exposure)
+                            guardian = OptionGuardian(repository, orders=orders, account=account, instance_id="guardian")
+                            estimate = request(scope, owner_id=command.order_group.round_id)
+                            receipt = await guardian.prepare(estimate, spec, orders_checkpoint="initial")
+                            identity = receipt["protection"]["session"]["protection_session_id"]
+                            wire = command.model_dump(mode="json")
+                            wire["order_group"].update(protection_session_id=identity, reservation_id=receipt["reservation"]["reservation_id"])
+                            command = rehash(wire)
+                            await groups.accept(command, spec, issuer="options", guardian_instance_id="guardian")
+                            async def observe():
+                                return await guardian.observe(await repository.get(identity, target))
+                            prepared = await observe()
+                            assert prepared.session.status == "PREPARED" and prepared.account_evidence.complete
+                            await record(groups, fills, target, command, leg_index=0)
+                            actual[spec.legs[0].leg_id] = 2 * spec.legs[0].ratio
+                            partial = await observe()
+                            assert partial.session.status == "RESIDUAL_EXPOSURE"
+                            assert {item.leg_id: item.signed_contracts for item in partial.session.actual_legs} == actual
+                            await record(groups, fills, target, command, leg_index=1)
+                            actual[spec.legs[1].leg_id] = 2 * spec.legs[1].ratio
+                            armed = await observe()
+                            assert armed.session.status == "ARMED" and armed.account_evidence.complete
+                            close_command, permit = closing(command, target)
+                            await close(groups, spec, close_command, permit)
+                            working = await observe()
+                            assert working.session.status == "EXIT_WORKING"
+                            assert working.session.active_close_group_id == close_command.order_group.order_group_id
+                            for index in (0, 1):
+                                await record(groups, fills, target, close_command, leg_index=index)
+                                actual[spec.legs[index].leg_id] = 0
+                            guardian.repository = OptionProtectionRepository(exposure)
+                            flat = await guardian.observe(await guardian.repository.get(identity, target))
+                            assert flat.session.status == "FLAT_PENDING_RECONCILE"
+                            assert flat.session.active_close_group_id == close_command.order_group.order_group_id
+                            assert all(item.signed_contracts == 0 for item in flat.session.actual_legs)
+                            assert flat.orders_evidence.financial_sequence > armed.orders_evidence.financial_sequence
+                            assert (await exposure.get(scope, receipt["reservation"]["reservation_id"]))["status"] == "HELD"
+                finally:
+                    async with sessions() as session:
+                        for table in ("option_protection_command", "option_protection_session", "option_account_outbox", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):
+                            await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": scope.key})
+    asyncio.run(scenario())

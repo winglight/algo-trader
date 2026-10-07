@@ -41,9 +41,34 @@ records RECOVERING and retains the prior stop and pending close intent; no new
 broker group is created. Neither lease expiry nor process shutdown releases
 money or marks a session CLOSED.
 
-Current preparation records `PROTECTION_INPUTS_REQUIRED`: actual Orders facts,
-Account/Market input consumption, exit evaluation, permit/dispatch and terminal
-reconciliation are subsequent R02/O01 work. This foundation alone is not an
-entry readiness proof. No production reservation endpoint or broker writer is
-enabled by this stage. The MariaDB/HTTP flow uses explicit synthetic execution
-context and estimate inputs; it is not Paper/Live certification.
+## Orders and Account consumption
+
+A separate Guardian input loop invokes the existing bounded Orders journal
+collection and the Risk-only `/internal/options/v1/order-groups/protection-snapshot`
+query. The snapshot binds session/round/basket/plan to exact financial lots,
+parent status, close slot and immutable Orders sequence/checkpoint. Orders checks
+the current Runner context and delivery head before returning it. Account's
+existing authenticated snapshot API independently refreshes broker observations
+and ownership. Slow observation requests do not block the writer heartbeat.
+
+Risk persists the evidence with the protection update and outbox under the
+shared account lock. Only the current live owner/epoch can advance it. Actual
+legs come from Orders-owned quantities; Account positions never manufacture
+fills or reassign another basket's lots. Older financial/group versions cannot
+replace newer observations. Missing Account evidence retains the actual Orders
+quantities while marking reconciliation required.
+
+The shared reducer uses existing group/residual arithmetic: partial legs remain
+residual exposure, matched positions become ARMED, an existing Orders close slot
+is retained during EXIT_WORKING, and zero remaining quantities become
+FLAT_PENDING_RECONCILE. Unknown orders, source lag, ownership mismatches and
+unallocated lifecycle facts remain explicit blockers. Zero positions and parent
+terminal states never release money, clear the close slot or create CLOSED.
+
+Initial preparation records `PROTECTION_INPUTS_REQUIRED`; after Orders/Account
+consumption the remaining `MARKET_EVALUATION_REQUIRED` and
+`EXIT_EXECUTION_REQUIRED` are explicit. Market input, exit evaluation,
+permit/dispatch and terminal reconciliation remain subsequent R02/O01 work.
+This foundation alone is not an entry readiness proof. No production reservation
+endpoint or broker writer is enabled by this stage. The MariaDB/HTTP flows use
+explicit synthetic broker/context/estimate inputs, not Paper/Live certification.
