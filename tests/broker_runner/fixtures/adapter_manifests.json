@@ -46,6 +46,7 @@
       "supports_fractional": false,
       "supports_futures": true,
       "supports_options": false,
+      "options_protocol_version": "options/1.0",
       "supports_partial_fills": true,
       "supports_replace": false,
       "supports_screener": true,

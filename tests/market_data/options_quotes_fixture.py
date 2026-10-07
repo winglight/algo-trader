@@ -21,6 +21,7 @@ from algo_trader_broker_adapter_alpaca_paper import AlpacaPaperAdapter
 from algo_trader_broker_adapter_alpaca_paper.clients import AlpacaClients
 from algo_trader_broker_adapter_alpaca_paper.settings import AlpacaPaperSettings
 from algo_trader_broker_sdk.options import QualificationResult, OptionVerifiedAccount
+from algo_trader_broker_sdk.options_capabilities import require_options_extension
 from ati_shared_sdk.common.broker.client import BrokerRunnerClient
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import utc_string
@@ -231,6 +232,7 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
             return replace(certified, adapter_version=actual.adapter_version, shapes=certified.shapes + (single,),
                 observed_at=actual.observed_at, expires_at=actual.expires_at)
     native = Native()
+    assert require_options_extension(native) is native
     bus, sockets = QuoteBus(), []
     async def connect(url, **kwargs):
         assert url == "wss://stream.data.alpaca.markets/v1beta1/opra"
