@@ -346,3 +346,20 @@ Account read. Missing matches never authorize another submission. The existing
 IB main-flow check now includes partial BAG fills, one cancel, cleared client
 caches, repeated native reads and unchanged unique financial effects in MariaDB.
 Local/public option dispatch SQL blocks remain identical.
+
+
+### IB quote leases, history and contract calendar
+
+The existing IB adapter now supplies `stream_option_quotes` for Runner's owner
+lease manager. Each iterator owns its native tickers and cancels only those IDs;
+connection/account changes terminate delivery. Snapshots and streams share exact
+bid/ask normalization, with independent side receipt times and native live type.
+
+`option_history` reads one bounded native chunk at a time on the same connection,
+using query/binding-scoped cursors for intraday bars and historical trade/bid-ask
+ticks. Full final-second tick batches survive API page limits. Native completion
+ends acquisition only, not archive completeness; coverage remains partial.
+`option_calendar` refreshes exact ContractDetails and reports RTH/closed sessions
+with native hours/zone revision evidence and unknown broker cutoff reasons.
+The existing synthetic IB walkthrough and its MariaDB consumer cover these
+ports; no business schema or database migration was required.
