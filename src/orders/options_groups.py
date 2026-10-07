@@ -197,6 +197,11 @@ class OptionOrderGroupRepository:
                 await session.execute("""INSERT INTO option_order_replacement (previous_group_id,next_group_id,receipt_hash,created_at)
                     VALUES (:previous,:next,:hash,UTC_TIMESTAMP(6))""", {"previous": replacement_receipt.request.order_group_id,
                      "next": identity, "hash": replacement_receipt.receipt_hash})
+            if replacement_receipt is not None:
+                await session.execute("""UPDATE option_reprice_request SET phase=:phase,successor_group_id=:next
+                    WHERE account_key=:key AND group_id=:previous AND phase='PENDING'""",
+                    {"key": key, "previous": replacement_receipt.request.order_group_id, "next": identity,
+                     "phase": "REPLACED" if replacement_receipt.reprice_request is not None else "SUPERSEDED"})
             await ensure_client_reference(session, target, identity)
             await project_ownership(session, target)
             await self._event(session, state, "CLAIM_RESERVATION" if group.action == "OPEN" else "VERIFY_CLOSE_PERMIT",

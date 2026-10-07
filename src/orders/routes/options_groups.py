@@ -26,6 +26,22 @@ async def authorize_cancel(request: Request):
     return await service.authorize_cancel(command)
 
 
+@router.post("/{group_id}/replace", status_code=202)
+async def replace(group_id: str, request: Request):
+    from ati_shared_sdk.common.options.reprice import OptionReplaceRequest
+    auth = getattr(request.app.state, "options_service_auth", None)
+    require(auth is not None, "SERVICE_AUTH_UNCONFIGURED", "Repricing requires service authentication.")
+    issuer = auth.authenticate(request.headers.get("authorization"), allowed=frozenset({"risk", "options"}))
+    require(not request.query_params, "ORDER_COMMAND_INVALID", "Repricing accepts no query overrides.")
+    try:
+        command = OptionReplaceRequest.model_validate(strict_json_loads(await request.body()))
+    except ValidationError as exc:
+        raise OptionDomainError("ORDER_COMMAND_INVALID", "An exact replacement price request is required.") from exc
+    service = getattr(request.app.state, "option_group_service", None)
+    require(service is not None, "ORDER_STORAGE_UNAVAILABLE", "Group storage is unavailable.")
+    return await service.replace(group_id, command, issuer=issuer)
+
+
 @router.post("/{group_id}/cancel", status_code=202)
 async def cancel(group_id: str, request: Request):
     auth = getattr(request.app.state, "options_service_auth", None)

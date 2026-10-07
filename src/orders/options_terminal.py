@@ -103,6 +103,14 @@ class OptionTerminalService:
             now = (await row(session, "SELECT UTC_TIMESTAMP(6) AS now", {}))["now"].replace(tzinfo=timezone.utc)
             wire = dict(request=request.model_dump(mode="json"), orders=orders.model_dump(mode="json"), account=account.model_dump(mode="json"),
                 terminal_groups=terminal, allocations=retained, checked_at=utc_string(now))
+            reprice = await row(session, "SELECT request_payload,request_hash,command_id FROM option_reprice_request WHERE account_key=:key AND group_id=:id AND phase='PENDING'",
+                {"key": key, "id": request.order_group_id})
+            if reprice is not None and request.purpose == "REPLACE":
+                instruction = payload(reprice["request_payload"])
+                require(reprice["request_hash"] == digest([request.order_group_id, "risk", instruction])
+                        and instruction["command_id"] == reprice["command_id"],
+                        "REPRICE_EVIDENCE_INVALID", "The retained manual price instruction changed.")
+                wire["reprice_request"] = instruction
             receipt = ProtectionReplacementReceipt.model_validate({**wire, "receipt_hash": digest(wire)})
             await session.execute("""INSERT INTO option_close_reconciliation (receipt_hash,account_key,group_id,payload,created_at)
                 VALUES (:hash,:key,:group,:payload,UTC_TIMESTAMP(6))""", {"hash": receipt.receipt_hash, "key": key,
@@ -150,6 +158,9 @@ class OptionTerminalService:
             # Completed allocations remain attached to their real fills. Only
             # the session's active close slot is released; no execution is erased.
             states = await rows(session, "SELECT * FROM option_order_group WHERE account_key=:key AND session_id=:id",
+                {"key": account_key(query.context), "id": query.protection_session_id})
+            await session.execute("""UPDATE option_reprice_request r JOIN option_order_group g ON g.group_id=r.group_id
+                SET r.phase='SUPERSEDED' WHERE g.account_key=:key AND g.session_id=:id AND r.phase='PENDING'""",
                 {"key": account_key(query.context), "id": query.protection_session_id})
             for state in states:
                 if state["active_close_key"] is None:

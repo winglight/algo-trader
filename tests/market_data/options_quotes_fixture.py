@@ -187,7 +187,7 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
         assert payload["order_class"] == "mleg"
         opening = payload["legs"][0]["position_intent"].endswith("_open")
         assert payload["qty"] in ({"2"} if opening else {"1", "2"})
-        assert payload["limit_price"] == ("1.5" if opening else "-0.2")
+        assert payload["limit_price"] in ({"1.5"} if opening else {"-0.2", "-0.25"})
         assert [item["position_intent"] for item in payload["legs"]] == (["buy_to_open", "sell_to_open"] if opening else ["sell_to_close", "buy_to_close"])
         assert all(item["ratio_qty"] == "1" for item in payload["legs"])
         submitted.append(payload)

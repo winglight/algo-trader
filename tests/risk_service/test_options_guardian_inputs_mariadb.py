@@ -43,6 +43,7 @@ from src.orders.options_collector import OptionJournalCollector
 from src.orders.options_leases import OptionWriterLeaseRepository
 from src.orders.options_group_service import OptionGroupService
 from ati_shared_sdk.common.options.cancel import OptionCancelClient, OptionCancelRequest
+from ati_shared_sdk.common.options.reprice import OptionReplaceRequest
 from src.orders.options_terminal import OptionTerminalService
 from src.orders.options_inbox import OptionEventInbox
 from src.orders.options_lease_service import OptionWriterLeaseService
@@ -364,13 +365,14 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert working.session.active_close_group_id == close_command.order_group.order_group_id
                             group_id = close_command.order_group.order_group_id
                             current = await groups.details(target, group_id)
-                            cancel_request = OptionCancelRequest(context=target, command_id="cancel-" + str(uuid4()),
-                                expected_version=current["resource_version"], reason="USER")
-                            cancel_client = OptionCancelClient("http://orders", service_token=tokens["risk"], client=orders_http)
-                            canceled = await cancel_client.request_cancel(group_id, cancel_request)
-                            assert canceled == await cancel_client.request_cancel(group_id, cancel_request)
+                            reprice_request = OptionReplaceRequest(context=target, command_id="reprice-" + str(uuid4()),
+                                expected_version=current["resource_version"], new_signed_limit="-0.25",
+                                quote_snapshot_hash=close_command.quote_snapshot_hash)
+                            controls = OptionProtectionClient("http://risk", service_token=tokens["options"], client=risk_http)
+                            repriced = await controls.replace_close(identity, group_id, reprice_request)
+                            assert repriced == await controls.replace_close(identity, group_id, reprice_request)
                             cancel_command = next(command for command, _ in await orders_app.state.option_group_service.cancels.pending()
-                                if command.request.command_id == cancel_request.command_id)
+                                if command.original.order_group.order_group_id == group_id)
                             cancel_receipt = await orders_app.state.option_group_service.dispatch_cancel(cancel_command)
                             assert cancel_receipt.native["status"] == "REQUESTED"
                             assert await orders_app.state.option_group_service.dispatch_cancel(cancel_command, recover=True) == cancel_receipt
@@ -395,6 +397,8 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert replacement.replaces_group_id == group_id
                             assert replacement.reconciliation_hash == authorized.replacement_receipt.receipt_hash
                             assert replacement.command.order_group.groups == 1
+                            assert replacement.command.order_group.signed_limit == "-0.25"
+                            assert authorized.replacement_receipt.reprice_request == reprice_request
                             assert replacement.command.order_group.intent_id == close_command.order_group.intent_id
                             assert replacement.command.order_group.order_group_id != group_id
                             close_command = replacement.command
@@ -403,6 +407,9 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 slots = (await session.execute("SELECT group_id FROM option_order_group WHERE active_close_key=:id",
                                     {"id": identity})).mappings().all()
                                 assert [item["group_id"] for item in slots] == [replaced.resource_id]
+                                instruction = (await session.execute("SELECT phase,successor_group_id FROM option_reprice_request WHERE account_key=:key AND command_id=:id",
+                                    {"key": scope.key, "id": reprice_request.command_id})).mappings().first()
+                                assert instruction["phase"] == "REPLACED" and instruction["successor_group_id"] == replaced.resource_id
                             assert (await groups.details(target, group_id))["order_group"]["status"] == "CANCELED"
                             dispatched = await orders_app.state.option_group_service.dispatch(close_command)
                             assert dispatched.native["status"] == "ACKNOWLEDGED" and len(market.native.submitted) == 3
