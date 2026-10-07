@@ -41,6 +41,8 @@ from src.broker_runner.options_context_repository import OptionContextRepository
 from src.broker_runner.options_journal import RunnerOptionJournal
 from src.broker_runner.dispatch_routes import router as broker_dispatch_router
 from src.broker_runner.stock_dispatch import GuardedStockDispatch, StockDispatchRepository
+from src.broker_runner.option_dispatch import GuardedOptionDispatch, OptionDispatchRepository
+from src.broker_runner.option_dispatch_routes import router as option_dispatch_router
 from ati_shared_sdk.common.options.dispatch_client import OrdersDispatchClient, RiskDispatchClient
 from ati_shared_sdk.common.service_clients import DiscoveredServiceClientBootstrap, DiscoveredServiceClientSpec, stop_discovered_service_clients
 from ati_shared_sdk.common.options.errors import OptionDomainError
@@ -748,10 +750,13 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             dispatch = GuardedStockDispatch(StockDispatchRepository(create_session_factory(database_engine)),
                 app.state.option_context, orders=None, risk=None)
             app.state.stock_dispatch_service = dispatch
+            option_dispatch = GuardedOptionDispatch(OptionDispatchRepository(create_session_factory(database_engine)), app.state.option_context)
+            app.state.option_dispatch_service = option_dispatch
             token = app.state.options_service_auth.outbound_token("broker-runner")
             if token:
                 def bind_dispatch_clients(_discovery, clients, _resolvers):
                     dispatch.orders = clients.get("dispatch_orders_client")
+                    option_dispatch.orders = clients.get("dispatch_orders_client")
                     dispatch.risk = clients.get("dispatch_risk_client")
                 dispatch_bootstrap = DiscoveredServiceClientBootstrap(redis_manager=redis_manager, app_state=app.state,
                     registry_key=settings.service_registry_key, on_update=bind_dispatch_clients,
@@ -801,6 +806,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             yield
         finally:
             app.state.stock_dispatch_service = None
+            app.state.option_dispatch_service = None
             await stop_discovered_service_clients(dispatch_bootstrap_task, dispatch_bootstrap)
             app.state.option_journal = None
             app.state.option_activity_backfill = None
@@ -853,6 +859,8 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     app.state.broker_admin_api_token = settings.admin_api_token
     app.state.option_context = None
     app.state.stock_dispatch_service = None
+    app.state.option_dispatch_service = None
+    app.include_router(option_dispatch_router)
     app.state.option_journal = None
     app.state.option_activity_backfill = None
     app.state.option_activity_interpreter = None

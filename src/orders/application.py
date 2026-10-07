@@ -476,7 +476,10 @@ def create_app(
             resources.option_context_guard, option_runner_client or getattr(resources.option_context_guard, "client", None))
         app.state.option_group_service = OptionGroupService(
             resources.option_group_repository or OptionOrderGroupRepository(repository_obj.session_factory),
-            guard=resources.option_context_guard, risk=option_risk)
+            guard=resources.option_context_guard, risk=option_risk,
+            runner=option_runner_client or getattr(resources.option_context_guard, "client", None))
+        if env_map.get("ORDERS_OPTIONS_DISPATCH_ENABLED", "").lower() in _TRUTHY:
+            background_tasks.append(asyncio.create_task(app.state.option_group_service.run(), name="orders.option-dispatch"))
         from .exposure_dispatch import ExposureDispatchRepository
         app.state.exposure_dispatch_repository = (resources.exposure_admission.repository if resources.exposure_admission is not None
                                                   else ExposureDispatchRepository(repository_obj.session_factory))
@@ -599,7 +602,8 @@ def create_app(
     app.state.exposure_dispatch_guard = resources.option_context_guard
     app.state.option_journal_collector = resources.option_journal_collector
     app.state.option_group_service = (OptionGroupService(resources.option_group_repository,
-        guard=resources.option_context_guard, risk=option_risk) if resources.option_group_repository is not None else None)
+        guard=resources.option_context_guard, risk=option_risk,
+        runner=option_runner_client or getattr(resources.option_context_guard, "client", None)) if resources.option_group_repository is not None else None)
     app.state.option_ownership_service = (OptionOwnershipService(resources.option_ownership_repository,
         resources.option_context_guard, option_runner_client or getattr(resources.option_context_guard, "client", None))
         if resources.option_ownership_repository is not None else None)

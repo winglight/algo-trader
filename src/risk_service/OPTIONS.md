@@ -101,9 +101,11 @@ expiry and active group. A receipt is not dispatch authority.
 
 The Guardian submits through the real Orders HTTP admission path. Owned-lot
 allocation, epoch and close-slot checks remain in the existing Orders transaction.
-This completes normal matched-group permit/admission. Native dispatch, residual
-liquidation, cancel/replacement and terminal reconciliation remain subsequent
-parts of the original R02/O01 work.
+Normal matched-group permit/admission now feeds the Orders/Runner durable send
+boundary. Orders re-reads the current permit for Runner authorization; a stale
+permit cannot become a new send. Native adapter completion/certification,
+residual liquidation, cancel/replacement and terminal reconciliation remain
+subsequent parts of the original R02/O01/B01/B02 work.
 
 Initial preparation records `PROTECTION_INPUTS_REQUIRED`; actual inputs and
 evaluation clear their respective required markers. `EXIT_EXECUTION_REQUIRED`

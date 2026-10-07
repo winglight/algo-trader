@@ -35,7 +35,23 @@ the existing repository. It checks Runner context on both sides. Previous
 accepted commands return their immutable receipt without treating that receipt
 as permission to send again. The Risk client uses service discovery (`risk` by
 default, `ORDERS_RISK_SERVICE_NAME` override) or explicit `ORDERS_RISK_URL` and
-the dedicated Orders credential. Native dispatch remains a separate step.
+the dedicated Orders credential.
+
+`ORDERS_OPTIONS_DISPATCH_ENABLED=true` starts the normal close dispatcher in the
+existing Orders lifecycle (off by default). Before SENDING, it queries Risk's
+current permit and rechecks the original command, writer epoch and exact owned
+allocations under the Orders account lock. Runner independently calls the
+broker-runner-only `POST /internal/options/v1/order-groups/authorize-dispatch` at
+its native send boundary; the proof lasts at most two seconds and cannot outlive
+the original quote or permit. Opening claims use their separate planned path.
+
+Apply `ATI_OPTIONS_V9_OPTION_DISPATCH` to Orders and Runner. Orders keeps the
+immutable Runner receipt and journals its parent status atomically. That status
+never manufactures fills: actual leg executions still drive the existing
+financial/ownership projection. A transport failure retains SUBMISSION_UNKNOWN
+and all quantity reservations. Recovery queries the retained Runner receipt;
+it does not call native submit again. Residual/cancel/replacement and terminal
+release remain the next parts of the original execution lifecycle.
 
 Apply `ATI_OPTIONS_V9_ORDER_GROUPS` after the exact-fill and writer-lease blocks. `OptionOrderGroupRepository.accept` is an internal transaction boundary for an authenticated caller and server-fetched frozen `OptionExecutionSpec` / Risk `ClosePermit`; it is not a browser endpoint or a broker submission method.
 

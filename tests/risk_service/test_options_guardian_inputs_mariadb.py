@@ -21,6 +21,7 @@ from ati_shared_sdk.common.options.http_errors import option_error_response
 from ati_shared_sdk.common.options.models import ExecutionTarget
 from ati_shared_sdk.common.options.orders_client import OptionOrdersClient
 from ati_shared_sdk.common.options.protection import OptionProtectionClient
+from ati_shared_sdk.common.options.option_dispatch import OptionDispatchAuthorityClient
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
 from src.account.options_repository import OptionAccountRepository
 from src.account.options_service import OptionAccountEvidenceService
@@ -55,7 +56,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
             async with orders_database(target) as (groups, fills, order_sessions, _):
                 sql = (ROOT / "data/algo_trader.sql").read_text()
                 async with sessions() as session:
-                    for suffix in ("PROTECTION", "ACCOUNT"):
+                    for suffix in ("PROTECTION", "ACCOUNT", "OPTION_DISPATCH"):
                         block = sql.split(f"-- ATI_OPTIONS_V9_{suffix}_BEGIN")[1].split(f"-- ATI_OPTIONS_V9_{suffix}_END")[0]
                         block = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("--"))
                         for statement in block.split(";"):
@@ -65,7 +66,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                 command_wire = command.model_dump(mode="json")
                 command_wire["order_group"]["plan_hash"] = content_hash("OptionExecutionSpec", spec.model_dump(mode="json"))
                 command = rehash(command_wire)
-                tokens = {"risk": "r" * 32, "account": "a" * 32, "options": "p" * 32, "orders": "o" * 32}
+                tokens = {"risk": "r" * 32, "account": "a" * 32, "options": "p" * 32, "orders": "o" * 32, "broker-runner": "b" * 32}
                 guard = SimpleNamespace(guard=AsyncMock())
                 async def journal(query):
                     return JournalPage(context=query.context, after_sequence=query.after_sequence, head_sequence=query.after_sequence,
@@ -108,7 +109,9 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             risk=OptionProtectionClient("http://risk", service_token=tokens["orders"], client=risk_http))
                         account_orders = OptionOrdersClient("http://orders", service_token=tokens["account"], client=orders_http)
                         account_source = OptionAccountEvidenceService(OptionAccountRepository(sessions), broker=Broker(), orders=account_orders)
-                        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=account_app(account_source, tokens)), base_url="http://account") as account_http, market_environment(spec, tokens) as market:
+                        authority = OptionDispatchAuthorityClient("http://orders", service_token=tokens["broker-runner"], client=orders_http)
+                        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=account_app(account_source, tokens)), base_url="http://account") as account_http, market_environment(spec, tokens, dispatch_sessions=sessions, dispatch_authority=authority) as market:
+                            orders_app.state.option_group_service.runner = market.orders_runner
                             account = OptionAccountClient("http://account", service_token=tokens["risk"], client=account_http)
                             guardian = OptionGuardian(repository, orders=orders, account=account, market=market.client, instance_id="guardian")
                             estimate = request(scope, owner_id=command.order_group.round_id)
@@ -144,6 +147,9 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert accepted.resource_id == close_command.order_group.order_group_id
                             assert close_command.order_group.signed_limit == "-0.2"
                             assert await guardian.close(authorized) == accepted
+                            dispatched = await orders_app.state.option_group_service.dispatch(close_command)
+                            assert dispatched.native["status"] == "ACKNOWLEDGED" and len(market.native.submitted) == 1
+                            assert (await groups.details(target, accepted.resource_id))["order_group"]["status"] == "ACKNOWLEDGED"
                             working = await observe()
                             assert working.session.status == "EXIT_WORKING"
                             assert working.session.active_close_group_id == close_command.order_group.order_group_id
@@ -159,6 +165,6 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert (await exposure.get(scope, receipt["reservation"]["reservation_id"]))["status"] == "HELD"
                 finally:
                     async with sessions() as session:
-                        for table in ("option_protection_command", "option_protection_session", "option_account_outbox", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):
+                        for table in ("broker_option_dispatch", "option_protection_command", "option_protection_session", "option_account_outbox", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):
                             await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": scope.key})
     asyncio.run(scenario())

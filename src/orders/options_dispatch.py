@@ -1,0 +1,124 @@
+"""Orders send boundary, using its existing lots, writer lease and raw journal."""
+
+from datetime import timedelta, timezone
+
+from ati_shared_sdk.common.options.account_evidence import account_key
+from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, utc_datetime, utc_string
+from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.options.models import OptionOrderGroupCommand
+from ati_shared_sdk.common.options.option_dispatch import OptionDispatchApproval
+from ati_shared_sdk.common.options.order_events import BrokerCorrelation, BrokerOrderStatusFact, client_order_reference
+
+from .options_inbox import OptionEventInbox
+from .options_leases import OptionWriterLeaseRepository
+from .options_ownership import group_event, payload, project_ownership, rows
+from .options_store import lock_account, row
+
+
+class OptionGroupDispatchRepository:
+    def __init__(self, sessions):
+        self.sessions, self.leases = sessions, OptionWriterLeaseRepository(sessions)
+
+    async def pending(self):
+        async with self.sessions() as session:
+            pending = await rows(session, """SELECT request FROM option_order_group WHERE action<>'OPEN'
+                AND status IN ('PENDING','SENDING','SUBMISSION_UNKNOWN') AND admission_phase<>'ABORTED' AND dispatch_receipt IS NULL
+                ORDER BY created_at,group_id LIMIT 100""", {})
+            return [OptionOrderGroupCommand.model_validate(payload(item["request"])) for item in pending]
+
+    async def _current(self, session, command, owner):
+        group, target = command.order_group, command.order_group.execution_target
+        await lock_account(session, target)
+        projection = await project_ownership(session, target)
+        require(not projection.reasons, "OWNERSHIP_REVIEW_REQUIRED", "Owned lots require reconciliation before dispatch.")
+        state = await row(session, "SELECT * FROM option_order_group WHERE account_key=:key AND group_id=:id",
+            {"key": account_key(target), "id": group.order_group_id})
+        require(state is not None and state["payload_hash"] == command.payload_hash and payload(state["request"]) == command.model_dump(mode="json"),
+                "DISPATCH_COMMAND_MISMATCH", "Runner command differs from the original Orders command.")
+        require(state["active_close_key"] == group.protection_session_id and not payload(state["progress_reasons"]),
+                "ACTIVE_CLOSE_EXISTS", "This group no longer owns an unambiguous close slot.")
+        await self.leases.assert_writer(session, target, group.protection_session_id, group.guardian_epoch, owner=owner)
+        now = (await self.leases._now(session)).replace(tzinfo=timezone.utc)
+        require(now < utc_datetime(command.expires_at), "QUOTE_EXPIRED", "The exact closing command expired.")
+        for allocation in command.closing_lot_allocations:
+            owned = await row(session, """SELECT a.contracts,a.consumed_contracts,a.released,l.open_contracts,l.closed_contracts,l.reserved_close_contracts
+                FROM option_close_allocation a JOIN option_owned_lot l ON l.lot_id=a.lot_id
+                WHERE a.group_id=:id AND a.lot_id=:lot AND a.leg_id=:leg""",
+                {"id": group.order_group_id, "lot": allocation.lot_id, "leg": allocation.leg_id})
+            require(owned is not None and int(owned["contracts"]) == allocation.contracts and int(owned["consumed_contracts"]) == 0 and not owned["released"]
+                and int(owned["open_contracts"]) - int(owned["closed_contracts"]) >= int(owned["reserved_close_contracts"]) >= allocation.contracts,
+                "CLOSE_QUANTITY_EXCEEDED", "Reserved closing quantities no longer match current owned lots.")
+        return state, now
+
+    async def begin(self, command, owner):
+        async with self.sessions() as session:
+            # Historical sends are recovered through Runner's read path only.
+            await lock_account(session, command.order_group.execution_target)
+            stored = await row(session, "SELECT status,payload_hash FROM option_order_group WHERE group_id=:id", {"id": command.order_group.order_group_id})
+            require(stored is not None and stored["payload_hash"] == command.payload_hash, "DISPATCH_COMMAND_MISMATCH", "Command is not retained.")
+            if stored["status"] in {"SENDING", "SUBMISSION_UNKNOWN"}:
+                return False
+            state, _ = await self._current(session, command, owner)
+            require(state["status"] == "PENDING", "DISPATCH_ALREADY_ATTEMPTED", "Only a pending group may begin a native attempt.")
+            await session.execute("UPDATE option_order_group SET status='SENDING',admission_phase='AUTHORIZED',resource_version=resource_version+1,updated_at=UTC_TIMESTAMP(6) WHERE group_id=:id", {"id": state["group_id"]})
+            state["resource_version"] += 1
+            await group_event(session, state, "DISPATCH_STARTED", {"command_hash": command.payload_hash})
+            return True
+
+    async def authorize(self, command, details, permit):
+        async with self.sessions() as session:
+            state, now = await self._current(session, command, details.close_authorization.guardian_instance_id)
+            require(state["status"] == "SENDING" and state["admission_phase"] == "AUTHORIZED",
+                    "DISPATCH_NOT_STARTED", "Orders has not authorized a native send for this group.")
+            require(details.account_evidence is not None and details.account_evidence.complete,
+                    "ACCOUNT_RECONCILIATION_REQUIRED", "Current independent Account evidence is required.")
+            details.account_evidence.require_fresh(now)
+            require(details.market_evidence is not None and details.market_evidence.executable,
+                    "EXIT_BLOCKED_PRICE", "Executable market evidence is required.")
+            expiry = min(now + timedelta(seconds=2), utc_datetime(command.expires_at), utc_datetime(permit.expires_at),
+                utc_datetime(details.session.lease_expires_at), utc_datetime(details.market_evidence.expires_at))
+            result = OptionDispatchApproval(command_hash=command.payload_hash,
+                guardian_instance_id=details.close_authorization.guardian_instance_id, spec=details.spec, market=details.market_evidence,
+                checked_at=utc_string(now), valid_until=utc_string(expiry))
+            result.check(command, now)
+            return result
+
+    async def finish(self, command, receipt=None):
+        group, target = command.order_group, command.order_group.execution_target
+        native = receipt.check(command) if receipt is not None else None
+        async with self.sessions() as session:
+            account = await lock_account(session, target)
+            state = await row(session, "SELECT * FROM option_order_group WHERE group_id=:id AND account_key=:key",
+                {"id": group.order_group_id, "key": account_key(target)})
+            require(state is not None and state["payload_hash"] == command.payload_hash, "DISPATCH_COMMAND_MISMATCH", "Dispatch outcome changed its command.")
+            wire = receipt.model_dump(mode="json") if receipt is not None else None
+            if state["dispatch_receipt"] is not None:
+                if receipt is not None:
+                    require(state["dispatch_receipt_hash"] == digest(wire), "DISPATCH_RECEIPT_INVALID", "Another native outcome is already retained.")
+                return
+            if wire is None:
+                if state["status"] == "SENDING":
+                    await session.execute("UPDATE option_order_group SET status='SUBMISSION_UNKNOWN',resource_version=resource_version+1,updated_at=UTC_TIMESTAMP(6) WHERE group_id=:id", {"id": group.order_group_id})
+                    state["resource_version"] += 1
+                    await group_event(session, state, "DISPATCH_UNRESOLVED", {"command_hash": command.payload_hash})
+                return
+            await session.execute("UPDATE option_order_group SET dispatch_receipt=:receipt,dispatch_receipt_hash=:hash WHERE group_id=:id",
+                {"id": group.order_group_id, "receipt": canonical_bytes(wire).decode(), "hash": digest(wire)})
+            if native.status == "SUBMISSION_UNKNOWN":
+                await session.execute("UPDATE option_order_group SET status='SUBMISSION_UNKNOWN',resource_version=resource_version+1 WHERE group_id=:id", {"id": group.order_group_id})
+                state["resource_version"] += 1
+                await group_event(session, state, "DISPATCH_UNRESOLVED", {"command_hash": command.payload_hash})
+                return
+            inbox = OptionEventInbox(self.sessions)
+            raw = await inbox.receive_in_transaction(session, target, account, source="RUNNER_SUBMISSION_ACK",
+                raw_payload=canonical_bytes(wire), native_event_id=group.command_id)
+            # The parent acknowledgement supplies status, never financial fills.
+            fact = BrokerOrderStatusFact(kind="STATUS", correlation=BrokerCorrelation(
+                client_order_ref=client_order_reference(target, group.order_group_id), broker_order_id=None, broker_order_session_key=None),
+                status=native.status, effective_at=native.observed_at)
+            await inbox.stage_in_transaction(session, target, raw["receipt_id"], fact)
+            retained = await inbox._receipt(session, target, raw["receipt_id"])
+            result = await inbox._apply_component(session, target, account, retained, fact)
+            await session.execute("""UPDATE option_order_raw_inbox SET processing_state='APPLIED',reason=NULL,
+                result_ref=:result,applied_at=UTC_TIMESTAMP(6) WHERE receipt_id=:id""",
+                {"id": raw["receipt_id"], "result": canonical_bytes(result).decode()})
