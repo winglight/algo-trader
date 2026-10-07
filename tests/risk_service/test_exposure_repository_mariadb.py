@@ -15,6 +15,8 @@ from uuid import uuid4
 import pytest
 
 from ati_shared_sdk.common.options.errors import OptionDomainError
+from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, utc_string
+from ati_shared_sdk.common.options.exposure import AccountExposureClaim
 from ati_shared_sdk.database.engine import create_async_engine
 from ati_shared_sdk.database.settings import DatabaseSettings
 from src.risk_service.exposure_repository import AccountBudgetSnapshot, AccountScope, ExposureRepository, ExposureRequest
@@ -45,7 +47,7 @@ async def database():
         yield repository, scope, now, sessions
     finally:
         async with sessions() as session:
-            for table in ("risk_exposure_outbox", "account_exposure_claims", "account_exposure_budget"):
+            for table in ("risk_exposure_command", "risk_exposure_outbox", "account_exposure_claims", "account_exposure_budget"):
                 await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": scope.key})
         await engine.dispose()
 
@@ -265,4 +267,93 @@ def test_active_claim_prevents_disabling_account_admission():
             for overrides in ({"options_enabled": False}, {"all_order_writers_admission_version": 0}):
                 with pytest.raises(OptionDomainError, match="ACTIVE_EXPOSURE_REQUIRES_ADMISSION"):
                     await repo.install_snapshot(snapshot(scope, now[0], snapshot_id="disabled", **overrides))
+    asyncio.run(scenario())
+
+
+def source_request(scope, now, **overrides):
+    req = request(scope, owner="LEGACY", **overrides)
+    source = AccountExposureClaim(execution_target=dict(broker=scope.broker, environment=scope.environment,
+        account_id=scope.account_id, profile_id=req.profile_id, expected_generation=req.expected_generation),
+        owner_domain=req.owner_domain, owner_id=req.owner_id, command_id=req.command_id, opening_or_reducing="OPENING",
+        required_cash=req.required_cash, required_buying_power=req.required_bp_cash, incremental_max_loss_cash=req.incremental_risk_cash,
+        contract_deltas=[dict(instrument_id="stock-SPY", asset_class="US_EQUITY", signed_quantity="1")],
+        estimation_source=req.estimation_source, estimation_as_of=utc_string(now), broker_snapshot_id=req.snapshot_id,
+        expires_at=utc_string(now+timedelta(seconds=5)))
+    return ExposureRequest.model_validate({**req.model_dump(mode="json"), "source_claim":source.model_dump(mode="json")})
+
+
+def test_original_generic_claim_is_retained_exactly_and_corruption_is_not_evidence():
+    async def scenario():
+        async with database() as (repo, scope, now, sessions):
+            req=source_request(scope,now[0],required_cash="0.000000000001")
+            row=await repo.reserve(req)
+            assert row["source_claim"]==req.source_claim.model_dump(mode="json")
+            assert row["claim_hash"]==digest(row["source_claim"])
+            assert (await repo.get(scope,row["reservation_id"]))["held_cash"]=="0.000000000001"
+            async with sessions() as session:
+                await session.execute("UPDATE account_exposure_claims SET held_cash=1 WHERE reservation_id=:id",{"id":row["reservation_id"]})
+            with pytest.raises(OptionDomainError,match="EXPOSURE_CLAIM_CONFLICT"):
+                await repo.get(scope,row["reservation_id"])
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("offset",[-1,5,6])
+def test_source_estimate_future_or_expiry_rejects_before_budget_mutation(offset):
+    async def scenario():
+        async with database() as (repo, scope, now, sessions):
+            req=source_request(scope,now[0])
+            now[0]+=timedelta(seconds=offset)
+            with pytest.raises(OptionDomainError,match="EXPOSURE_ESTIMATE_EXPIRED"):
+                await repo.reserve(req)
+            async with sessions() as session:
+                row=await repo._row(session,"SELECT COUNT(*) AS n FROM account_exposure_claims WHERE account_key=:key",{"key":scope.key})
+                assert row["n"]==0
+    asyncio.run(scenario())
+
+
+def test_public_command_is_single_atomic_receipt_and_replays_original_after_commit():
+    async def scenario():
+        async with database() as (repo, scope, now, sessions):
+            req=source_request(scope,now[0]);wire=req.model_dump(mode="json");calls=[]
+            async def execute(bound):
+                calls.append(True)
+                row=await bound.reserve(req)
+                return {"id":row["reservation_id"],"status":row["status"],"version":row["resource_version"]}
+            receipts=await asyncio.gather(*(repo.public_command(scope,req.command_id,"RESERVE",wire,execute) for _ in range(8)))
+            assert len(calls)==1 and all(r==receipts[0] for r in receipts)
+            receipt=receipts[0]
+            await repo.claim(scope,receipt["id"],expected_version=1,order_id="stock-order",order_payload_hash=req.order_payload_hash,
+                profile_id=req.profile_id,generation=req.expected_generation)
+            now[0]+=timedelta(minutes=10)
+            assert await repo.command_receipt(scope,req.command_id,"RESERVE",wire)==receipt
+            assert await repo.public_command(scope,req.command_id,"RESERVE",wire,execute)==receipt
+            assert (await repo.get(scope,receipt["id"]))["status"]=="COMMITTED"
+            assert len(calls)==1
+            for operation,contents in (("CLAIM",wire),("RESERVE",{**wire,"required_cash":"1"})):
+                with pytest.raises(OptionDomainError,match="IDEMPOTENCY_CONFLICT"):
+                    await repo.public_command(scope,req.command_id,operation,contents,execute)
+            async with sessions() as session:
+                await session.execute("UPDATE risk_exposure_command SET receipt=:receipt WHERE account_key=:key",{"key":scope.key,"receipt":canonical_bytes({**receipt,"status":"RELEASED"}).decode()})
+            with pytest.raises(OptionDomainError,match="EXPOSURE_RECEIPT_CONFLICT"):
+                await repo.command_receipt(scope,req.command_id,"RESERVE",wire)
+    asyncio.run(scenario())
+
+
+def test_receipt_serialization_failure_rolls_back_claim_and_outbox_then_retry_can_succeed():
+    async def scenario():
+        async with database() as (repo, scope, now, sessions):
+            req=source_request(scope,now[0]);wire=req.model_dump(mode="json")
+            async def invalid_receipt(bound):
+                await bound.reserve(req)
+                return {"invalid":object()}
+            with pytest.raises((TypeError,ValueError)):
+                await repo.public_command(scope,req.command_id,"RESERVE",wire,invalid_receipt)
+            async with sessions() as session:
+                for table in ("account_exposure_claims","risk_exposure_command"):
+                    assert (await repo._row(session,f"SELECT COUNT(*) AS n FROM {table} WHERE account_key=:key",{"key":scope.key}))["n"]==0
+                assert (await repo._row(session,"SELECT COUNT(*) AS n FROM risk_exposure_outbox WHERE account_key=:key AND event_type='RESERVATION_HELD'",{"key":scope.key}))["n"]==0
+            async def valid_receipt(bound):
+                row=await bound.reserve(req)
+                return {"id":row["reservation_id"],"status":row["status"]}
+            assert (await repo.public_command(scope,req.command_id,"RESERVE",wire,valid_receipt))["status"]=="HELD"
     asyncio.run(scenario())

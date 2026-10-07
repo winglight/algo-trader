@@ -11,11 +11,14 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, localcontext
 from typing import Callable, Literal
 from uuid import uuid4
+from contextlib import asynccontextmanager
+from copy import copy
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator, model_serializer
 
-from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_string, decimal_value, digest
+from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_string, decimal_value, digest, strict_json_loads, utc_datetime
 from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.options.exposure import AccountExposureClaim
 
 
 class AdmissionModel(BaseModel):
@@ -46,6 +49,14 @@ class ExposureRequest(AdmissionModel):
     estimation_source: str = Field(min_length=1, max_length=128)
     snapshot_id: str = Field(min_length=1, max_length=128)
     account_checkpoint: str = Field(min_length=1, max_length=128)
+    source_claim: AccountExposureClaim | None = None
+
+    @model_serializer(mode="wrap")
+    def preserve_legacy_request(self, handler):
+        result = handler(self)
+        if self.source_claim is None:
+            result.pop("source_claim", None)
+        return result
 
     @field_validator("required_bp_cash", "required_cash", "incremental_risk_cash")
     @classmethod
@@ -59,6 +70,17 @@ class ExposureRequest(AdmissionModel):
         require(any(decimal_value(getattr(self, name)) > 0 for name in
                     ("required_bp_cash", "required_cash", "incremental_risk_cash")),
                 "EXPOSURE_ESTIMATE_UNAVAILABLE", "Opening exposure cannot use an all-zero estimate.")
+        if self.source_claim is not None:
+            claim = self.source_claim
+            require(claim.opening_or_reducing == "OPENING", "EXPOSURE_REDUCTION_REQUIRES_OWNERSHIP", "Reduction uses a verified owned-quantity path.")
+            require((claim.execution_target.broker, claim.execution_target.environment, claim.execution_target.account_id,
+                claim.execution_target.profile_id, claim.execution_target.expected_generation, claim.command_id,
+                claim.owner_domain, claim.owner_id, claim.required_cash, claim.required_buying_power,
+                claim.incremental_max_loss_cash, claim.estimation_source, claim.broker_snapshot_id) ==
+                (self.account.broker, self.account.environment, self.account.account_id, self.profile_id, self.expected_generation,
+                 self.command_id, self.owner_domain, self.owner_id, self.required_cash, self.required_bp_cash,
+                 self.incremental_risk_cash, self.estimation_source, self.snapshot_id),
+                "EXPOSURE_ESTIMATE_INVALID", "Retained claim differs from the budget request.")
         return self
 
 
@@ -116,6 +138,49 @@ class ExposureRepository:
         require(budget is not None, "ACCOUNT_ADMISSION_UNAVAILABLE", "Account budget has not been reconciled.")
         return budget
 
+    async def public_command(self, account, command_id, operation, request, callback):
+        """Command receipt, financial mutation and outbox share one transaction.
+
+        All remote proofs must be fetched before entering this boundary.
+        A repeated command returns the original receipt, not a renewed permit.
+        """
+        request_hash = digest(request)
+        async with self.sessions() as session:
+            await self._lock(session, account.key)
+            previous = await self._row(session, """SELECT * FROM risk_exposure_command
+                WHERE account_key=:key AND command_id=:command""", {"key": account.key, "command": command_id})
+            if previous:
+                require(previous["operation"] == operation and previous["request_hash"] == request_hash,
+                        "IDEMPOTENCY_CONFLICT", "Exposure command is permanently bound to its original operation and contents.")
+                result = strict_json_loads(previous["receipt"])
+                require(digest(result) == previous["receipt_hash"], "EXPOSURE_RECEIPT_CONFLICT", "Exposure command receipt changed.")
+                return result
+            @asynccontextmanager
+            async def same_session():
+                yield session
+            bound = copy(self)
+            bound.sessions = same_session
+            result = await callback(bound)
+            await session.execute("""INSERT INTO risk_exposure_command
+                (account_key,command_id,operation,request_hash,receipt_hash,receipt,created_at)
+                VALUES (:key,:command,:operation,:request_hash,:receipt_hash,:receipt,:now)""",
+                {"key": account.key, "command": command_id, "operation": operation, "request_hash": request_hash,
+                 "receipt_hash": digest(result), "receipt": canonical_bytes(result).decode(), "now": self._now()})
+            return result
+
+    async def command_receipt(self, account, command_id, operation, request):
+        async with self.sessions() as session:
+            await self._lock(session, account.key)
+            result = await self._row(session, "SELECT * FROM risk_exposure_command WHERE account_key=:key AND command_id=:command",
+                                    {"key": account.key, "command": command_id})
+            if result is None:
+                return None
+            require(result["operation"] == operation and result["request_hash"] == digest(request),
+                    "IDEMPOTENCY_CONFLICT", "Exposure command has different contents.")
+            receipt = strict_json_loads(result["receipt"])
+            require(digest(receipt) == result["receipt_hash"], "EXPOSURE_RECEIPT_CONFLICT", "Exposure command receipt changed.")
+            return receipt
+
     async def _event(self, session, account_key, aggregate_id, event_type, payload):
         await session.execute("""INSERT INTO risk_exposure_outbox
             (event_id,account_key,aggregate_id,event_type,payload_hash,payload,created_at)
@@ -126,6 +191,21 @@ class ExposureRepository:
     @staticmethod
     def _read(row):
         result = dict(row)
+        if result.get("source_claim") is not None:
+            claim = AccountExposureClaim.model_validate(strict_json_loads(result["source_claim"]))
+            source = claim.model_dump(mode="json")
+            target = claim.execution_target
+            require(digest(source) == result["claim_hash"] and
+                    digest([target.broker, target.environment, target.account_id]) == result["account_key"] and
+                    (target.profile_id, target.expected_generation, claim.command_id, claim.owner_domain, claim.owner_id) ==
+                    (result["profile_id"], result["generation"], result["command_id"], result["owner_domain"], result["owner_id"]) and
+                    all(decimal_value(getattr(claim, field)) == Decimal(str(result[column])) for field, column in (
+                        ("required_buying_power", "held_bp_cash"), ("required_cash", "held_cash"),
+                        ("incremental_max_loss_cash", "held_risk_cash"))),
+                    "EXPOSURE_CLAIM_CONFLICT", "Retained exposure claim differs from its account or financial projection.")
+            result["source_claim"] = source
+        else:
+            require(result.get("claim_hash") is None, "EXPOSURE_CLAIM_CONFLICT", "Hashed exposure claim is missing its source.")
         for key in ("held_bp_cash", "held_cash", "held_risk_cash", "remaining_bp_cash", "remaining_cash"):
             result[key] = decimal_string(Decimal(str(result[key])))
         for key in ("created_at", "expires_at"):
@@ -176,6 +256,7 @@ class ExposureRepository:
                 "ACCOUNT_SNAPSHOT_STALE", "Account snapshot must be at most five seconds old.")
 
     async def reserve(self, request: ExposureRequest) -> dict:
+        request = ExposureRequest.model_validate(request.model_dump(mode="json"))
         key = request.account.key
         payload_hash = digest(request.model_dump(mode="json"))
         async with self.sessions() as session:
@@ -186,6 +267,10 @@ class ExposureRepository:
                 require(existing["request_hash"] == payload_hash, "IDEMPOTENCY_CONFLICT", "Command ID already has different admission input.")
                 return self._read(existing)
             now = self._now()
+            if request.source_claim is not None:
+                require(timedelta(0) <= now - utc_datetime(request.source_claim.estimation_as_of).replace(tzinfo=None) <= timedelta(seconds=5) and
+                        now < utc_datetime(request.source_claim.expires_at).replace(tzinfo=None),
+                        "EXPOSURE_ESTIMATE_EXPIRED", "A fresh conservative estimate is required.")
             self._ready(budget, now)
             require(budget["profile_id"] == request.profile_id and budget["generation"] == request.expected_generation,
                     "EXECUTION_TARGET_CHANGED", "Admission target changed.")
@@ -212,12 +297,14 @@ class ExposureRepository:
             await session.execute("""INSERT INTO account_exposure_claims
                 (reservation_id,account_key,command_id,request_hash,order_payload_hash,owner_domain,owner_id,
                  profile_id,generation,status,held_bp_cash,held_cash,held_risk_cash,remaining_bp_cash,remaining_cash,
-                 account_checkpoint,created_at,expires_at,resource_version)
+                 account_checkpoint,created_at,expires_at,resource_version,source_claim,claim_hash)
                 VALUES (:id,:key,:command_id,:request_hash,:order_payload_hash,:owner_domain,:owner_id,
                  :profile_id,:expected_generation,'HELD',:required_bp_cash,:required_cash,:incremental_risk_cash,
-                 :required_bp_cash,:required_cash,:account_checkpoint,:now,:expiry,1)""",
+                 :required_bp_cash,:required_cash,:account_checkpoint,:now,:expiry,1,:source_claim,:claim_hash)""",
                 {**request.model_dump(exclude={"account"}), "id": reservation_id, "key": key,
-                 "request_hash": payload_hash, "now": now, "expiry": now + timedelta(seconds=30)})
+                 "request_hash": payload_hash, "now": now, "expiry": now + timedelta(seconds=30),
+                 "source_claim": canonical_bytes(request.source_claim.model_dump(mode="json")).decode() if request.source_claim else None,
+                 "claim_hash": digest(request.source_claim.model_dump(mode="json")) if request.source_claim else None})
             await self._event(session, key, reservation_id, "RESERVATION_HELD", {"reservation_id": reservation_id, "owner_domain": request.owner_domain, "command_id": request.command_id})
             row = await self._row(session, "SELECT * FROM account_exposure_claims WHERE reservation_id=:id", {"id": reservation_id})
             return self._read(row)

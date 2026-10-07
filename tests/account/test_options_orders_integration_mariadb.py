@@ -13,6 +13,7 @@ from ati_shared_sdk.common.options.http_errors import option_error_response
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.order_events import native_order_reference
 from ati_shared_sdk.common.options.orders_client import OptionOrdersClient
+from ati_shared_sdk.common.options.account_client import OptionAccountClient
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
 from src.account.options_repository import OptionAccountRepository
 from src.account.options_service import OptionAccountEvidenceService
@@ -58,9 +59,9 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                     body = dict(context=target.model_dump(mode="json"), max_age_ms=5000, refresh=True, include_positions=True, include_open_orders=True)
                     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://account",
                             headers={"Authorization": "Bearer " + "r" * 32}) as http:
-                        response = await http.post(path + "/snapshots", json=body)
-                        assert response.status_code == 200, response.text
-                        first = response.json()
+                        consumer = OptionAccountClient("http://account", service_token="r" * 32, client=http)
+                        first = (await consumer.snapshot(target, refresh=True)).require_fresh().model_dump(mode="json")
+                        assert await consumer.capabilities(target) == caps
                         assert first["complete"] and len(first["ownership"]["lots"]) == 2
                         assert first["ownership"]["owned_order_refs"] == [owned_ref]
                         restored = OptionAccountRepository(account_sessions)
@@ -86,5 +87,6 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                         assert response.status_code == 200, response.text
                         assert "UNALLOCATED_LIFECYCLE" in response.json()["blocking_reasons"]
                         assert response.json()["ownership"]["allocated_lifecycle_refs"] == []
+                        assert not (await consumer.snapshot(target)).complete
                         assert await restored.by_checkpoint(target, first["checkpoint"]) == first
     asyncio.run(scenario())

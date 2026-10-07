@@ -14,6 +14,7 @@ from ati_shared_sdk.common.options.account_evidence import (
     OptionAccountCapabilities,
     OrdersOwnershipEvidence,
     account_key,
+    account_readiness_reasons,
     reconcile_account,
 )
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads, utc_datetime, utc_string
@@ -131,23 +132,7 @@ class OptionAccountRepository:
                 ancestor = self._payload(row["payload"])["correction_of_revision"]
                 if ancestor is not None and (row["activity_key"], ancestor) not in known:
                     reasons.add("LIFECYCLE_LINEAGE_UNRESOLVED")
-            if (now - utc_datetime(observation.as_of)).total_seconds() > 5:
-                reasons.add("ACCOUNT_SNAPSHOT_STALE")
-            if any((now - utc_datetime(p.broker_as_of)).total_seconds() > 5 for p in observation.positions):
-                reasons.add("POSITION_SNAPSHOT_STALE")
-            if (now - utc_datetime(ownership.as_of)).total_seconds() > 5:
-                reasons.add("OWNERSHIP_STALE")
-            if now >= utc_datetime(capabilities.valid_until):
-                reasons.add("ACCOUNT_CAPABILITIES_EXPIRED")
-            for value, allowed, reason in ((capabilities.approval_status, "ALLOWED", "OPTIONS_APPROVAL_"),
-                    (capabilities.trading_entitlement, "ALLOWED", "TRADING_ENTITLEMENT_"),
-                    (capabilities.data_entitlement, "ALLOWED", "DATA_ENTITLEMENT_"),
-                    (capabilities.lifecycle_support, "SUPPORTED", "LIFECYCLE_")):
-                if value != allowed:
-                    reasons.add(reason + value)
-            if capabilities.bp_semantics != observation.bp_semantics:
-                reasons.add("BP_SEMANTICS_MISMATCH")
-            reasons.update(capabilities.readiness_reasons)
+            reasons.update(account_readiness_reasons(observation, ownership, capabilities, now))
             sequence = current["account_sequence"] + 1
             payload = {**evidence.model_dump(mode="json"), "capabilities": capabilities.model_dump(mode="json"),
                 "account_sequence": sequence, "complete": not reasons, "blocking_reasons": sorted(reasons),
