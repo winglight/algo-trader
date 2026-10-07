@@ -217,4 +217,11 @@ The existing cancel endpoint also accepts a PENDING group whose admission phase 
 
 The local receipt has an explicit NOT_SENT kind and the exact original order, cancellation request, issuer and Guardian identity. Terminal reconciliation verifies that receipt against the retained journal and still refreshes independent Account evidence. It does not invent a native cancellation or raw broker event. Closing allocations remain held until the existing replacement/terminal reconciliation path handles them.
 
-The existing main flow now cancels an accepted opening before sending, lets Guardian close/release it, and proceeds to the ordinary trading round. Cancellation of a preparation that never reached Orders, including expired unclaimed preparation recovery, remains the next original recovery item.
+The existing main flow now cancels an accepted opening before sending, lets Guardian close/release it, and proceeds to the ordinary trading round. Preparations that never reached Orders are handled by the no-intake terminal proof described below.
+
+
+## Terminal fence for unaccepted preparations
+
+Risk may supply its exact retained OPEN command in `ProtectionTerminalRequest.unaccepted_command`. Under the existing Orders account lock, reconciliation requires no group, lot or opening fill for that protected round, complete current journal/ownership and independent Account agreement. The ordinary terminal receipt commits before the lock is released. Its existing intake check prevents later group admission for that session, so there is no gap between proving absence and fencing delayed submissions.
+
+This is a no-intake proof with an empty terminal-group list; it does not create a synthetic group, native terminal fact or broker request. Any accepted group rejects this mode and must use its actual cancellation/terminal evidence. The existing table and authenticated Risk endpoint are reused without SQL changes.

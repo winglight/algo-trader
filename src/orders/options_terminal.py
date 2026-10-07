@@ -138,8 +138,9 @@ class OptionTerminalService:
             require(orders.financial_sequence == current.financial_sequence and orders.raw_sequence == current.raw_sequence,
                     "TERMINAL_EVIDENCE_CHANGED", "Orders changed while independent evidence was collected.")
             now = (await row(session, "SELECT UTC_TIMESTAMP(6) AS now", {}))["now"].replace(tzinfo=timezone.utc)
-            require_terminal_flat(current, account, now=now)
-            require_terminal_flat(orders, account, now=now)
+            unaccepted = request.unaccepted_command is not None
+            require_terminal_flat(current, account, now=now, allow_unaccepted=unaccepted)
+            require_terminal_flat(orders, account, now=now, allow_unaccepted=unaccepted)
             terminal = await terminal_groups(session, orders, account)
             wire = dict(request=request.model_dump(mode="json"), orders=orders.model_dump(mode="json"),
                 account=account.model_dump(mode="json"), terminal_groups=terminal, checked_at=utc_string(now))

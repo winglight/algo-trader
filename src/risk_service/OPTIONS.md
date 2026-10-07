@@ -152,4 +152,11 @@ Risk retains the complete replacement receipt and authorization; Orders transfer
 
 A flat session whose accepted orders are all terminal now enters FLAT_PENDING_RECONCILE even when it never acquired an owned lot. The normal Guardian loop obtains Orders' terminal receipt, including a typed local NOT_SENT proof when Orders aborted before dispatch, then independently refreshes Account/Orders and closes/releases in the existing shared-budget transaction. A round with no opening execution or lots retains `close_reason=CANCELED_BEFORE_OPEN`.
 
-This path is verified through the existing HTTP/MariaDB main flow. A preparation with no accepted Orders group still requires a separate durable intake fence and recovery proof; absence of an order response or expiry alone does not close that session.
+This path is verified through the existing HTTP/MariaDB main flow. A preparation with no accepted Orders group uses the durable Orders intake fence described below; absence of an order response or expiry alone does not close that session.
+
+
+## Unaccepted preparation cleanup
+
+When the existing close control requests cancellation before intake, or the retained opening command expires against the Orders database observation time, the Guardian obtains a terminal receipt carrying that exact opening command. Orders proves that the round has no accepted group or execution and atomically fences future intake. Risk independently refreshes Account and Orders, rechecks the exact original authorization and flat quantities, then closes the session and releases the reservation through its existing shared-budget transaction. The closure retains CANCELED_BEFORE_OPEN.
+
+Retries after an intermediate failure reacquire current evidence while the durable Orders fence remains in place. Expiry is only a cleanup trigger: incomplete evidence keeps the session recoverable and never authorizes release. The main flow was debugged for explicit cancellation and automatic expiry, including rejection of a delayed opening and continuation into the normal trading round.

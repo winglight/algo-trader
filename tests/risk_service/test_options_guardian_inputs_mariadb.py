@@ -18,7 +18,7 @@ from algo_trader_broker_sdk.options import OptionContractQuery, OptionHistoryReq
 from ati_shared_sdk.common.options.account_client import OptionAccountClient
 from ati_shared_sdk.common.broker.options_events import native_event_facts
 from ati_shared_sdk.common.options.broker_journal import JournalPage
-from ati_shared_sdk.common.options.canonical import utc_string
+from ati_shared_sdk.common.options.canonical import utc_string, utc_datetime
 from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.canonical import digest
 from ati_shared_sdk.common.options.entry_client import OptionEntryClient
@@ -202,11 +202,13 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     assert result["processing_state"] == "APPLIED"
                             risk_app.state.option_guardian = guardian
                             risk_app.state.exposure_service = ExposureService(exposure, account=account, certified_sources={})
-                            independent = await account.snapshot(target, refresh=True)
-                            await exposure.install_snapshot(snapshot(scope, datetime.now(timezone.utc),
-                                snapshot_id=independent.observation.snapshot_id, broker_snapshot_id=independent.observation.snapshot_id,
-                                checkpoint=independent.checkpoint, free_bp_cash=independent.observation.option_buying_power,
-                                cash_available=independent.observation.cash_available, bp_limit_cash="8000", max_open_risk_cash="8000"))
+                            async def refresh_budget(*, refresh=False):
+                                independent = await account.snapshot(target, refresh=refresh)
+                                await exposure.install_snapshot(snapshot(scope, datetime.now(timezone.utc),
+                                    snapshot_id=independent.observation.snapshot_id, broker_snapshot_id=independent.observation.snapshot_id,
+                                    checkpoint=independent.checkpoint, free_bp_cash=independent.observation.option_buying_power,
+                                    cash_available=independent.observation.cash_available, bp_limit_cash="8000", max_open_risk_cash="8000"))
+                            await refresh_budget(refresh=True)
                             # Greeks, session clock and certified capital/fee bounds
                             # remain explicit source fixtures. Risk computes the
                             # decision and creates the claim through real HTTP.
@@ -252,6 +254,29 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             # Cancel an accepted opening before its native send,
                             # then start the ordinary trading round below.
                             options = OptionOrdersClient("http://orders", service_token=tokens["options"], client=orders_http)
+                            unaccepted_entry = copy(entry_request, command_id="unaccepted-" + str(uuid4()),
+                                round_id=entry_request.round_id + "-unaccepted", order_group_id=entry_request.order_group_id + "-unaccepted",
+                                intent_id=entry_request.intent_id + "-unaccepted")
+                            unaccepted = await entry_client.prepare(unaccepted_entry)
+                            unaccepted_command = unaccepted.protection.entry_authorization.command
+                            # The prepared command expires without ever reaching
+                            # Orders. The normal Guardian loop must fence intake.
+                            delay = max(0, (utc_datetime(unaccepted_command.expires_at) - datetime.now(timezone.utc)).total_seconds())
+                            await asyncio.sleep(delay + 0.02)
+                            await guardian.heartbeat(await repository.get(unaccepted.protection.session.protection_session_id, target))
+                            await guardian.observe_once()
+                            closed_preparation = await repository.get(unaccepted.protection.session.protection_session_id, target)
+                            assert closed_preparation.session.status == "CLOSED", closed_preparation.health_reasons
+                            assert closed_preparation.close_reason == "CANCELED_BEFORE_OPEN"
+                            assert closed_preparation.terminal_receipt.request.unaccepted_command == unaccepted_command
+                            assert closed_preparation.terminal_receipt.terminal_groups == []
+                            with pytest.raises(OptionDomainError, match="PROTECTION_CLOSED"):
+                                await options.submit_group(unaccepted_command)
+                            with pytest.raises(OptionDomainError, match="ORDER_GROUP_NOT_FOUND"):
+                                await groups.details(target, unaccepted_command.order_group.order_group_id)
+                            assert (await exposure.get(scope, unaccepted_command.order_group.reservation_id))["status"] == "RELEASED"
+                            assert not market.native.submitted and not market.native.cancellations
+                            await refresh_budget()
                             canceled_entry = copy(entry_request, command_id="unsent-" + str(uuid4()),
                                 round_id=entry_request.round_id + "-unsent", order_group_id=entry_request.order_group_id + "-unsent",
                                 intent_id=entry_request.intent_id + "-unsent")
@@ -278,11 +303,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             no_send = canceled_session.terminal_receipt.terminal_groups[0]
                             assert no_send.raw_receipt_id is None and no_send.unsent_cancellation.original == unsent
                             assert (await exposure.get(scope, unsent.order_group.reservation_id))["status"] == "RELEASED"
-                            independent = await account.snapshot(target)
-                            await exposure.install_snapshot(snapshot(scope, datetime.now(timezone.utc),
-                                snapshot_id=independent.observation.snapshot_id, broker_snapshot_id=independent.observation.snapshot_id,
-                                checkpoint=independent.checkpoint, free_bp_cash=independent.observation.option_buying_power,
-                                cash_available=independent.observation.cash_available, bp_limit_cash="8000", max_open_risk_cash="8000"))
+                            await refresh_budget()
                             preparation = await entry_client.prepare(entry_request)
                             assert await entry_client.prepare(entry_request) == preparation
                             receipt = preparation.model_dump(mode="json")

@@ -275,7 +275,12 @@ class OptionProtectionRepository:
             now = await self._now(session)
             require(0 <= (now - utc_datetime(receipt.checked_at)).total_seconds() <= 5,
                     "TERMINAL_EVIDENCE_STALE", "Terminal reconciliation must still be current.")
-            require_terminal_flat(orders, account, now=now)
+            unaccepted = receipt.request.unaccepted_command
+            if unaccepted is not None:
+                require(details.entry_authorization is not None and details.entry_authorization.command == unaccepted
+                        and not any(leg.signed_contracts for leg in state.actual_legs),
+                        "TERMINAL_SCOPE_CONFLICT", "No-intake release must bind the exact prepared opening and a flat session.")
+            require_terminal_flat(orders, account, now=now, allow_unaccepted=unaccepted is not None)
             require(not any(item.active_close for item in orders.groups)
                     and orders.financial_sequence == receipt.orders.financial_sequence and orders.raw_sequence == receipt.orders.raw_sequence
                     and {item.order_group.order_group_id for item in orders.groups} == {item.group_id for item in receipt.terminal_groups},
