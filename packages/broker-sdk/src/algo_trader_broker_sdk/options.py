@@ -628,12 +628,13 @@ class OptionLifecycleEvent(OptionDTO):
     delivered_shares: int
     cash_delta: str
     currency: str
-    effective_at: str
+    effective_at: str | None
     observed_at: str
     source: str
     revision: int
     correction_of_revision: int | None
     raw_ref: str
+    effective_date: str | None = None
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)
@@ -642,7 +643,14 @@ class OptionLifecycleEvent(OptionDTO):
         check(self.correction_of_revision is None or 0 < self.correction_of_revision < self.revision, "Correction must identify a prior revision")
         check(bool(self.raw_ref.strip()) and len(self.raw_ref) <= 128, "Lifecycle raw evidence reference is required")
         decimal_wire(self.cash_delta)
-        timestamp(self.effective_at)
+        check((self.effective_at is None) != (self.effective_date is None), "Lifecycle needs an exact time or a broker date")
+        if self.effective_at is not None:
+            timestamp(self.effective_at)
+        if self.effective_date is not None:
+            try:
+                check(date.fromisoformat(self.effective_date).isoformat() == self.effective_date, "Invalid lifecycle broker date")
+            except ValueError as exc:
+                raise BrokerContractError("Invalid lifecycle broker date") from exc
         timestamp(self.observed_at)
 
 
@@ -668,10 +676,12 @@ class OptionActivityPage(OptionDTO):
     next_cursor: str | None
     complete: bool
     observed_at: str
+    unresolved_refs: tuple[str, ...] = ()
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)
         check(not self.complete or self.next_cursor is None, "Complete activity page cannot have a next cursor")
+        check(not self.complete or not self.unresolved_refs, "Unresolved lifecycle records cannot complete a page")
         timestamp(self.observed_at)
 
 

@@ -2,7 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 from urllib.parse import urlparse
@@ -64,7 +64,9 @@ async def database():
     target = ExecutionTarget(account_id="test-" + str(uuid4()), broker="ALPACA", environment="PAPER", profile_id="profile", expected_generation=1)
     now = [utc_datetime("2026-10-05T14:00:00Z")]
     repository = OptionAccountRepository(sessions, clock=lambda: now[0])
-    sql = (ROOT / "data/algo_trader.sql").read_text().split("-- ATI_OPTIONS_V9_ACCOUNT_BEGIN", 1)[1].split("-- ATI_OPTIONS_V9_ACCOUNT_END", 1)[0]
+    source = (ROOT / "data/algo_trader.sql").read_text()
+    sql = "\n".join(source.split(f"-- ATI_OPTIONS_V9_{suffix}_BEGIN", 1)[1].split(f"-- ATI_OPTIONS_V9_{suffix}_END", 1)[0]
+        for suffix in ("ACCOUNT", "LIFECYCLE_EVIDENCE"))
     sql = "\n".join(line for line in sql.splitlines() if not line.lstrip().startswith("--"))
     installed = False
     try:
@@ -78,7 +80,7 @@ async def database():
         try:
             if installed:
                 async with sessions() as session:
-                    for table in ("option_account_outbox", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):
+                    for table in ("broker_option_lifecycle_evidence", "option_account_outbox", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):
                         await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": account_key(target)})
         finally:
             await engine.dispose()
@@ -156,14 +158,44 @@ def test_pre_upgrade_checkpoint_and_exact_replay_remain_readable_but_are_not_rei
 
 
 def test_assignment_retained_on_empty_pages_and_profile_switch_then_explicitly_owned():
+    from src.account.options_projection import RunnerAccountEvidence
+    from tests.market_data.options_quotes_fixture import market_environment
+    from tests.orders.test_options_groups_mariadb import inputs
     async def scenario():
         async with database() as (repo, target, now, sessions):
+            now[0] = datetime.now(timezone.utc)
             obs, owned, caps = evidence(target, now[0])
-            event = activity(obs)
-            first = await repo.record(copy(obs, lifecycle_events=[event]), owned, caps)
+            spec, _ = inputs(target)
+            spec = copy(spec, bindings=[copy(item, provider_contract_id=str(uuid4())).model_dump(mode="json") for item in spec.bindings])
+            tokens = {"risk": "r" * 32, "account": "a" * 32, "orders": "o" * 32}
+            async with market_environment(spec, tokens, lifecycle_sessions=sessions) as market:
+                leg = spec.legs[0]
+                binding = next(item for item in spec.bindings if item.contract_id == leg.contract.contract_id)
+                market.native.actual[leg.leg_id] = 2
+                identity = "20261005140000000::" + str(uuid4())
+                market.native.lifecycle_records = [
+                    dict(id=identity, activity_type="OPASN", date="2026-10-05", symbol=binding.local_symbol,
+                        qty="1", net_amount="0", status="executed"),
+                    dict(id=identity, activity_type="OPTRD", date="2026-10-05", symbol=leg.contract.underlying,
+                        qty="-100", net_amount="60000", status="executed")]
+                obs = await RunnerAccountEvidence(market.account_runner).option_account_observation(target)
+                assert len(obs.lifecycle_events) == 1 and not obs.lifecycle_complete
+                event = obs.lifecycle_events[0]
+                assert event.effective_at is None and event.effective_date == "2026-10-05"
+                assert event.cash_delta == "60000" and event.delivered_shares == -100
+                async with sessions() as session:
+                    raw = (await session.execute("SELECT raw_payload FROM broker_option_lifecycle_evidence WHERE account_key=:key AND raw_hash=:hash",
+                        {"key": account_key(target), "hash": event.raw_ref})).mappings().first()["raw_payload"]
+                    assert b'"OPASN"' in raw and b'"OPTRD"' in raw
+                # Retain the existing scenario's explicit source-completeness
+                # fixture; native acquisition itself never certifies it.
+                obs = copy(obs, executions_complete=True, lifecycle_complete=True, quality_reasons=[])
+                owned = copy(owned, lots=[copy(owned.lots[0], contract_id=leg.contract.contract_id).model_dump(mode="json")])
+                now[0] = datetime.now(timezone.utc)
+            first = await repo.record(obs, owned, caps)
             assert not first["complete"] and first["unallocated_lifecycle"] == [event.revision_ref]
             changed = copy(target, profile_id="another-profile", expected_generation=2)
-            second_obs = copy(obs, execution_target=changed, snapshot_id="snapshot-2")
+            second_obs = copy(obs, execution_target=changed, snapshot_id="snapshot-2", lifecycle_events=[])
             second_owned = copy(owned, execution_target=changed)
             second_caps = copy(caps, execution_target=changed)
             second = await repo.record(second_obs, second_owned, second_caps)

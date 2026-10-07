@@ -67,7 +67,7 @@ class RunnerAccountEvidence:
             contract_id=item.canonical_id, signed_option_contracts_delta=item.signed_option_contracts_delta,
             underlying=item.underlying, delivered_shares=item.delivered_shares, cash_delta=item.cash_delta,
             currency=item.currency, effective_at=item.effective_at, correction_of_revision=item.correction_of_revision,
-            raw_ref=item.raw_ref) for item in result.activities]
+            raw_ref=item.raw_ref, effective_date=item.effective_date) for item in result.activities]
         return BrokerAccountObservation(execution_target=target, snapshot_id=result.snapshot_id,
             as_of=result.observed_at, received_at=result.received_at, currency=result.currency,
             equity_cash=result.equity_cash, cash_available=result.cash_available, option_buying_power=result.option_buying_power,

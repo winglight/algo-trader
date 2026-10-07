@@ -12,6 +12,10 @@
 
 Runner `/account/permissions` 和 `/account/state` 使用精确 typed account DTO，保留原生购买力字段、完整合约、绑定、原始成本值/单位、raw ref/hash、逐持仓时间和活动 correction lineage。Account 归一化成本并比较 Orders 已归属证据；无法精确表示的均价不舍入，调整/非支持合约转为 unresolved 并保留数量与原始引用。开放订单必须出现在认证 Orders ownership 的 `owned_order_refs` 中，否则返回 `unowned_order_refs` 并阻断；broker 本身不能声明策略归属。
 
+Alpaca 账户读取已采集原生行权、指派、到期活动，并按完整 activity ID 关联独立 OPTRD 交割。原生日期使用 `effective_date`，此时 `effective_at=null`；不从日期或活动 ID 构造经济发生时刻。时间精确的旧活动仍使用原字段，序列化不增加空日期字段。Account 生命周期表允许空 effective_at，日期保留在原始 JSON 证据内；安装 SQL 包含对应升级。
+
+Runner 先持久化原始活动页、合约资料及关联记录证据，再返回标准化结果。Account 快照分页收集活动后获取最新资金/持仓；没有分配的交割继续阻断，空页不会清除已存活动。页面结束仅表示读取结束，成交、费用、生命周期来源完整性与 Orders 归属仍由后续对账确认，不因读取成功自动变为 complete。
+
 Account 通过既有 Redis 服务发现的 `orders` 注册项装配共享 `OptionOrdersClient`，使用显式 account 凭据调用 `GET /internal/options/v1/ownership`。保留注入端口优先级；启动和发现仅绑定客户端，用户调用新期权 API 后才查询归属。发现不可用不会回退到静态地址或合成空归属，关闭应用时释放自建客户端。Orders 在稳定账户锁内核验唯一成交、lots、关闭分配和原生订单原始关联证据，并比较 Runner 当前 journal head；运输积压、未处理/隔离事件及未知订单会进入 quality reasons，继续阻断 Account 对账。
 
 原生开放订单通过 Broker SDK `NativeOrderReference` 传递完整 native session key 与 order ID；Account 使用共享 `native_order_reference(target, session_key, native_id)` 转成 `order_ + SHA256(JCS([stable_account_key,native_session_key,full_native_order_id]))`，与 Orders 从原始关联证据产生的引用一致。Alpaca 的 namespace 为 `ALPACA_ORDER_UUID`；IB 原生会话属于订单身份，profile/generation 不参与金融订单引用。单独 client reference 或裸订单号不能证明归属。Orders 当前不分配 lifecycle revisions，相关数组保持空，因此指派与交割继续进入审核。

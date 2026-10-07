@@ -112,7 +112,7 @@ class OptionAccountRepository:
                         (account_key,activity_key,revision,payload_hash,payload,effective_at,received_at)
                         VALUES (:key,:activity,:revision,:hash,:payload,:effective,UTC_TIMESTAMP(6))""",
                         {**params, "hash": digest(payload), "payload": canonical_bytes(payload).decode(),
-                         "effective": utc_datetime(event.effective_at).replace(tzinfo=None)})
+                         "effective": utc_datetime(event.effective_at).replace(tzinfo=None) if event.effective_at is not None else None})
             # An empty later vendor page must not erase an unresolved assignment.
             result = await session.execute("""SELECT a.payload FROM option_account_lifecycle a
                 WHERE a.account_key=:key AND NOT EXISTS (SELECT 1 FROM option_account_lifecycle newer
