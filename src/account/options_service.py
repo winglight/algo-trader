@@ -69,3 +69,9 @@ class OptionAccountEvidenceService:
         result = await self.repository.lifecycle_events(target, after_cursor=cursor, limit=limit)
         await self.guard(target)
         return result
+
+    async def fees(self, target: ExecutionTarget, *, cursor: int, limit: int):
+        await self.guard(target)
+        result = await self.repository.fees(target, after_cursor=cursor, limit=limit)
+        await self.guard(target)
+        return result

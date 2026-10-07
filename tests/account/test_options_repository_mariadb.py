@@ -80,7 +80,7 @@ async def database():
         try:
             if installed:
                 async with sessions() as session:
-                    for table in ("broker_option_lifecycle_evidence", "option_account_outbox", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):
+                    for table in ("broker_option_lifecycle_evidence", "option_account_outbox", "option_account_fee", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):
                         await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": account_key(target)})
         finally:
             await engine.dispose()

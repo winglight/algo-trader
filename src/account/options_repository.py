@@ -9,6 +9,7 @@ from typing import Callable
 from uuid import uuid4
 
 from ati_shared_sdk.common.options.account_evidence import (
+    AccountFeeEvidence,
     BrokerAccountObservation,
     LifecycleEvidence,
     OptionAccountCapabilities,
@@ -100,6 +101,19 @@ class OptionAccountRepository:
                 return self._payload(existing["payload"])
             as_of = utc_datetime(observation.as_of).replace(tzinfo=None)
             require(current["as_of"] is None or as_of >= current["as_of"], "ACCOUNT_SNAPSHOT_STALE", "Account source checkpoint cannot move backwards.")
+            for fee in observation.fees:
+                payload = fee.model_dump(mode="json")
+                params = {"key": key, "fee": fee.fee_key}
+                prior = await self._row(session, """SELECT payload_hash FROM option_account_fee
+                    WHERE account_key=:key AND fee_key=:fee""", params)
+                if prior:
+                    require(prior["payload_hash"] == digest(payload), "FEE_EVIDENCE_CONFLICT", "A native fee activity cannot change contents.")
+                else:
+                    await session.execute("""INSERT INTO option_account_fee
+                        (account_key,fee_key,fee_cash,currency,payload_hash,payload,received_at)
+                        VALUES (:key,:fee,:cash,:currency,:hash,:payload,UTC_TIMESTAMP(6))""",
+                        {**params, "cash": fee.fee_cash, "currency": fee.currency,
+                         "hash": digest(payload), "payload": canonical_bytes(payload).decode()})
             for event in observation.lifecycle_events:
                 payload = event.model_dump(mode="json")
                 params = {"key": key, "activity": digest([event.source, event.activity_id]), "revision": event.revision}
@@ -119,8 +133,13 @@ class OptionAccountRepository:
                 WHERE newer.account_key=a.account_key AND newer.activity_key=a.activity_key AND newer.revision>a.revision)
                 ORDER BY a.activity_key""", {"key": key})
             all_events = [LifecycleEvidence.model_validate(self._payload(row["payload"])) for row in result.mappings().all()]
+            result = await session.execute("SELECT payload FROM option_account_fee WHERE account_key=:key ORDER BY sequence", {"key": key})
+            all_fees = [AccountFeeEvidence.model_validate(self._payload(row["payload"])) for row in result.mappings().all()]
+            # Account balances already include these cash movements. Keep the
+            # ledger for reporting; never subtract them again or invent fills.
             complete_observation = BrokerAccountObservation.model_validate({**observation.model_dump(mode="json"),
-                "lifecycle_events": [event.model_dump(mode="json") for event in all_events]})
+                "lifecycle_events": [event.model_dump(mode="json") for event in all_events],
+                "fees": [fee.model_dump(mode="json") for fee in all_fees]})
             evidence = reconcile_account(complete_observation, ownership)
             reasons = set(evidence.blocking_reasons)
             # Keep corrections even when callbacks arrive out of order. Until
@@ -204,4 +223,24 @@ class OptionAccountRepository:
             return {"events": [{"cursor": row["sequence"], "event": self._payload(row["payload"])} for row in page],
                 "next_cursor": page[-1]["sequence"] if page else after_cursor,
                 "has_more": len(rows) > limit, "source_complete": evidence["observation"]["lifecycle_complete"],
+                "checkpoint": evidence["checkpoint"], "execution_target": target.model_dump(mode="json")}
+
+    async def fees(self, target: ExecutionTarget, *, after_cursor: int = 0, limit: int = 100) -> dict:
+        require(type(after_cursor) is int and after_cursor >= 0 and type(limit) is int and 1 <= limit <= 200,
+                "CURSOR_INVALID", "Use a nonnegative fee cursor and a limit from 1 to 200.")
+        async with self.sessions() as session:
+            current = await self._row(session, """SELECT s.* FROM option_account_snapshot s JOIN option_account_cursor c
+                ON c.account_key=s.account_key AND c.account_sequence=s.account_sequence WHERE s.account_key=:key""", {"key": account_key(target)})
+            self._scope(current, target)
+            evidence = self._payload(current["payload"])
+            result = await session.execute("""SELECT sequence,fee_key,payload FROM option_account_fee
+                WHERE account_key=:key AND sequence>:cursor ORDER BY sequence LIMIT :limit""",
+                {"key": account_key(target), "cursor": after_cursor, "limit": limit + 1})
+            rows = list(result.mappings().all())
+            page = rows[:limit]
+            return {"fees": [{"cursor": row["sequence"], "fee_key": row["fee_key"],
+                    "fee": self._payload(row["payload"]), "allocation_status": "UNALLOCATED"} for row in page],
+                "next_cursor": page[-1]["sequence"] if page else after_cursor,
+                "has_more": len(rows) > limit, "source_complete": evidence["observation"].get("fees_complete", False),
+                "quality_reasons": evidence["observation"].get("fee_quality_reasons", []),
                 "checkpoint": evidence["checkpoint"], "execution_target": target.model_dump(mode="json")}

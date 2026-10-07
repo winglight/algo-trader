@@ -237,14 +237,30 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert reconciled.positions == () and not reconciled.executions
                             await consume_native_orders()
                             guardian.repository = OptionProtectionRepository(exposure)
+                            fee_date = datetime.now(timezone.utc).date().isoformat()
+                            fee_id = fee_date.replace("-", "") + "::" + str(uuid4())
+                            market.native.fee_records = [dict(id=fee_id, activity_type="FEE", activity_sub_type="ORF",
+                                date=fee_date, net_amount="-0.123456789012", description="Option regulatory fee")]
                             flat = await guardian.observe(await guardian.repository.get(identity, target))
                             assert flat.session.status == "FLAT_PENDING_RECONCILE"
                             assert flat.session.active_close_group_id == close_command.order_group.order_group_id
                             assert all(item.signed_contracts == 0 for item in flat.session.actual_legs)
                             assert flat.orders_evidence.financial_sequence > armed.orders_evidence.financial_sequence
                             assert (await exposure.get(scope, receipt["reservation"]["reservation_id"]))["status"] == "HELD"
+                            fees = await account.fees(target)
+                            assert len(fees.fees) == 1 and not fees.source_complete and not fees.has_more
+                            entry = fees.fees[0]
+                            assert entry.allocation_status == "UNALLOCATED" and entry.fee.fee_cash == "0.123456789012"
+                            assert entry.fee.activity_id == fee_id and entry.fee.effective_date == fee_date
+                            assert entry.fee.effective_at is None and entry.fee.broker_execution_id is None
+                            assert fees.quality_reasons == ["FEE_SOURCE_RECONCILIATION_REQUIRED"]
+                            async with sessions() as session:
+                                raw = (await session.execute("""SELECT raw_payload FROM broker_option_lifecycle_evidence
+                                    WHERE account_key=:key AND raw_hash=:hash""",
+                                    {"key": scope.key, "hash": entry.fee.raw_ref})).mappings().first()
+                                assert raw is not None and fee_id.encode() in bytes(raw["raw_payload"])
                 finally:
                     async with sessions() as session:
-                        for table in ("broker_option_lifecycle_evidence", "broker_option_dispatch", "option_protection_command", "option_protection_session", "option_account_outbox", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):
+                        for table in ("broker_option_lifecycle_evidence", "broker_option_dispatch", "option_protection_command", "option_protection_session", "option_account_outbox", "option_account_fee", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):
                             await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": scope.key})
     asyncio.run(scenario())

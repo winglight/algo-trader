@@ -1,6 +1,7 @@
 """Exact broker account evidence. Account owns normalization and lot comparison."""
 
 from dataclasses import dataclass
+from datetime import date
 from typing import Literal
 import re
 
@@ -113,6 +114,34 @@ class NativeOrderReference(OptionDTO):
 
 
 @dataclass(frozen=True, slots=True)
+class NativeAccountFee(OptionDTO):
+    source: str
+    activity_id: str
+    fee_subtype: str | None
+    fee_cash: str
+    currency: Literal["USD"]
+    effective_at: str | None
+    effective_date: str | None
+    broker_execution_id: str | None
+    raw_ref: str
+
+    def __post_init__(self):
+        OptionDTO.__post_init__(self)
+        for value in (self.source, self.activity_id, self.raw_ref): reference(value)
+        for value in (self.fee_subtype, self.broker_execution_id):
+            if value is not None: reference(value)
+        decimal_wire(self.fee_cash)
+        check((self.effective_at is None) != (self.effective_date is None), "Fee requires an exact time or broker date")
+        if self.effective_at is not None: timestamp(self.effective_at)
+        if self.effective_date is not None:
+            check(bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", self.effective_date)), "Invalid fee date")
+            try:
+                date.fromisoformat(self.effective_date)
+            except ValueError:
+                check(False, "Invalid fee date")
+
+
+@dataclass(frozen=True, slots=True)
 class OptionAccountState(OptionDTO):
     scope: OptionScope
     snapshot_id: str
@@ -134,6 +163,9 @@ class OptionAccountState(OptionDTO):
     executions_complete: bool
     lifecycle_complete: bool
     quality_reasons: tuple[str, ...]
+    fees: tuple[NativeAccountFee, ...] = ()
+    fees_complete: bool = False
+    fee_quality_reasons: tuple[str, ...] = ()
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)
@@ -146,7 +178,7 @@ class OptionAccountState(OptionDTO):
         check(self.bp_semantics != "UNKNOWN" or self.option_buying_power is None, "Unknown native buying power cannot produce option BP")
         check(timestamp(self.observed_at) <= timestamp(self.received_at), "Account received before broker observation")
         check(1 <= len(self.raw_buying_power) <= 100 and len({item.name for item in self.raw_buying_power}) == len(self.raw_buying_power), "Native BP fields must be present and unique")
-        for rows in (self.positions, self.unresolved_positions, self.open_order_refs, self.activities):
+        for rows in (self.positions, self.unresolved_positions, self.open_order_refs, self.activities, self.fees):
             check(len(rows) <= 10000, "Account evidence exceeds batch limit")
         check(len({item.contract.canonical_id for item in self.positions}) == len(self.positions), "Position facts must be net per contract")
         check(len(set(self.open_order_refs)) == len(self.open_order_refs), "Duplicate open order reference")

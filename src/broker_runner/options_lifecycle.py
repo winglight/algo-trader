@@ -1,4 +1,4 @@
-"""Retain lifecycle source bytes separately from the order execution journal."""
+"""Retain non-trade lifecycle/fee bytes separately from order executions."""
 
 from hashlib import sha256
 
