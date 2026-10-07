@@ -537,6 +537,36 @@ class OptionMarketSnapshot(OptionDTO):
 
 
 @dataclass(frozen=True, slots=True)
+class OptionQuoteUpdate(OptionDTO):
+    scope: OptionScope
+    quote: OptionQuote
+
+
+@dataclass(frozen=True, slots=True)
+class OptionQuoteLease(OptionDTO):
+    scope: OptionScope
+    subscription_id: str
+    stream_ref: str
+    owner_id: str
+    lease_expires_at: str
+
+    def __post_init__(self):
+        OptionDTO.__post_init__(self)
+        check(all(type(value) is str and 0 < len(value) <= 256 for value in (self.subscription_id, self.stream_ref, self.owner_id)), "Invalid quote lease identity")
+        timestamp(self.lease_expires_at)
+
+
+@dataclass(frozen=True, slots=True)
+class OptionQuoteLeaseControl(OptionScope):
+    subscription_id: str
+    owner_id: str
+
+    def __post_init__(self):
+        OptionScope.__post_init__(self)
+        check(all(0 < len(value) <= 256 for value in (self.subscription_id, self.owner_id)), "Invalid quote lease control")
+
+
+@dataclass(frozen=True, slots=True)
 class OrderPreview(OptionDTO):
     source: Literal["BROKER_WHAT_IF", "LOCAL_ESTIMATE"]
     required_buying_power_cash: str | None

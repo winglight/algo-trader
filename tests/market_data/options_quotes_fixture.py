@@ -5,14 +5,16 @@ written to an account registry and is not broker certification evidence.
 """
 
 from contextlib import asynccontextmanager
+import asyncio
 from dataclasses import replace
 from datetime import datetime, timezone
 import json
 from types import MethodType, SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
+import msgpack
 from fastapi import FastAPI
 
 from algo_trader_broker_adapter_alpaca_paper import AlpacaPaperAdapter
@@ -27,12 +29,67 @@ from ati_shared_sdk.common.options.http_errors import option_error_response
 from ati_shared_sdk.common.options.market import OptionMarketClient
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
 from src.broker_runner.options_routes import router as runner_router
+from src.broker_runner.options_stream_routes import router as stream_router
+from src.broker_runner.stream_manager import BrokerStreamManager
 from src.broker_runner.option_dispatch_routes import router as dispatch_router
 from src.broker_runner.option_dispatch import GuardedOptionDispatch, OptionDispatchRepository
 from src.broker_runner.options_context import RunnerOptionContext
 from src.market_data.options_service import OptionMarketService
 from src.market_data.routes.options import router as market_router
 from tests.broker_sdk.test_options_contract import capability
+
+
+class QuoteBus:
+    """Replace only Redis I/O; keep Runner envelopes and SDK lease handling."""
+    def __init__(self):
+        self.queues = {}
+
+    async def publish(self, channel, payload):
+        if channel in self.queues:
+            await self.queues[channel].put(payload)
+
+    async def listen(self, channel):
+        queue = self.queues[channel] = asyncio.Queue()
+        bus = self
+        class Listener:
+            def __aiter__(self): return self
+            async def __anext__(self): return await queue.get()
+            async def aclose(self): bus.queues.pop(channel, None)
+        return Listener()
+
+
+class QuoteSocket:
+    """Native MsgPack socket fixture, underneath the official SDK auth/stream."""
+    def __init__(self, native, bindings, spec):
+        self.native, self.bindings = native, bindings
+        self.long_id = next(leg.contract.contract_id for leg in spec.legs if leg.ratio > 0)
+        self.queue, self.symbols, self.closed = None, set(), False
+
+    async def recv(self):
+        if self.queue is None:
+            self.queue = asyncio.Queue()
+            return msgpack.packb([dict(T="success", msg="connected")])
+        return await self.queue.get()
+
+    async def send(self, raw):
+        message = msgpack.unpackb(raw if isinstance(raw, bytes) else b"".join(raw))
+        if message["action"] == "auth":
+            await self.queue.put(msgpack.packb([dict(T="success", msg="authenticated")]))
+        elif message["action"] == "subscribe":
+            self.symbols.update(message["quotes"])
+            now = datetime.now(timezone.utc)
+            await self.queue.put(msgpack.packb([dict(T="q", S=symbol,
+                t=msgpack.Timestamp(int(now.timestamp()), now.microsecond * 1000),
+                bp=float(self.native.long_bid) if self.bindings[symbol].contract_id == self.long_id else 1.1,
+                ap=2.6 if self.bindings[symbol].contract_id == self.long_id else 1.2, bs=10, **{"as": 10})
+                for symbol in message["quotes"]]))
+        elif message["action"] == "unsubscribe":
+            self.symbols.difference_update(message["quotes"])
+        else:
+            raise AssertionError("Unexpected native socket operation")
+
+    async def close(self):
+        self.closed = True
 
 
 @asynccontextmanager
@@ -131,6 +188,14 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
             return replace(capability(scope, "PAPER_CERTIFIED"), adapter_version=actual.adapter_version,
                 observed_at=actual.observed_at, expires_at=actual.expires_at)
     native = Native()
+    bus, sockets = QuoteBus(), []
+    async def connect(url, **kwargs):
+        assert url == "wss://stream.data.alpaca.markets/v1beta1/opra"
+        assert kwargs["extra_headers"]["Content-Type"] == "application/msgpack"
+        socket = QuoteSocket(native, bindings, spec)
+        sockets.append(socket)
+        return socket
+    manager = BrokerStreamManager(adapter_id=native.adapter_id, channel_prefix="fixture-options", publisher=bus)
     native.set_option_event_handler(OptionVerifiedAccount(RunnerOptionContext.scope(target), target.broker, "fixture-native-account"), native.retain)
     async def guard(scope):
         assert (scope.execution_target, scope.account, scope.profile_id, scope.expected_generation) == (
@@ -148,7 +213,9 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
         active_adapter=lambda: native, active_profile=lambda: target.profile_id)
     runtime.guarded_option_order = MethodType(RunnerOptionContext.guarded_option_order, runtime)
     runner_app.state.option_context = runtime
+    runner_app.state.stream_manager = manager
     runner_app.include_router(runner_router)
+    runner_app.include_router(stream_router)
     if dispatch_sessions is not None:
         runner_app.state.option_dispatch_service = GuardedOptionDispatch(OptionDispatchRepository(dispatch_sessions), runtime, orders=dispatch_authority)
         runner_app.include_router(dispatch_router)
@@ -156,6 +223,7 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
         resolver = SimpleNamespace(resolve=AsyncMock(return_value=SimpleNamespace(base_url="http://runner")))
         runner = BrokerRunnerClient(resolver, options_service_token=credentials["market"])
         runner._client, runner._base_url = runner_http, "http://runner"
+        runner._pubsub = bus
         orders_runner = BrokerRunnerClient(resolver, options_service_token=credentials["orders"])
         orders_runner._client, orders_runner._base_url = runner_http, "http://runner"
         account_runner = BrokerRunnerClient(resolver, options_service_token=credentials["account"])
@@ -163,5 +231,10 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
         market_app.state.option_market_service = OptionMarketService(runner)
         market_app.include_router(market_router)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=market_app), base_url="http://market") as market_http:
-            yield SimpleNamespace(client=OptionMarketClient("http://market", service_token=tokens["risk"], client=market_http), native=native,
-                orders_runner=orders_runner, account_runner=account_runner, market_runner=runner)
+            with patch("alpaca.data.live.websocket.websockets_legacy.connect", connect):
+                try:
+                    yield SimpleNamespace(client=OptionMarketClient("http://market", service_token=tokens["risk"], client=market_http), native=native,
+                        orders_runner=orders_runner, account_runner=account_runner, market_runner=runner, manager=manager, sockets=sockets)
+                finally:
+                    await manager.stop_all()
+                    await native._backend.close()

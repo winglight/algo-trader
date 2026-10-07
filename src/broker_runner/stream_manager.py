@@ -64,6 +64,14 @@ class BrokerStreamManager:
         self._watchdogs: dict[str, asyncio.Task[None]] = {}
         self._stream_types: dict[str, str] = {}
         self._activations: dict[str, asyncio.Event] = {}
+        self._metadata: dict[str, Any] = {}
+
+    def stream_metadata(self, stream_id: str):
+        return self._metadata.get(stream_id) if stream_id in self._tasks else None
+
+    @property
+    def publisher_available(self) -> bool:
+        return self._publisher is not None
 
     @property
     def active_stream_count(self) -> int:
@@ -88,6 +96,7 @@ class BrokerStreamManager:
         owner_id: str | None = None,
         heartbeat_timeout_seconds: float | None = None,
         require_owner_activation: bool = False,
+        metadata: Any = None,
     ) -> BrokerStreamHandle:
         stream_id = uuid4().hex
         channel = f"{self._channel_prefix}.stream.{stream_id}"
@@ -108,6 +117,7 @@ class BrokerStreamManager:
             name=f"broker_runner.stream.{stream_id}",
         )
         self._tasks[stream_id] = task
+        self._metadata[stream_id] = metadata
         self._stream_types[stream_id] = stream_type
         self._sequence[stream_id] = 0
         normalized_owner = str(owner_id or "").strip() or None
@@ -172,6 +182,7 @@ class BrokerStreamManager:
         self._heartbeat_timeouts.pop(stream_id, None)
         self._stream_types.pop(stream_id, None)
         self._activations.pop(stream_id, None)
+        self._metadata.pop(stream_id, None)
         return True
 
     async def stop_all(self) -> None:
@@ -307,6 +318,7 @@ class BrokerStreamManager:
                 self._heartbeat_timeouts.pop(stream_id, None)
                 self._stream_types.pop(stream_id, None)
                 self._activations.pop(stream_id, None)
+                self._metadata.pop(stream_id, None)
                 watchdog = self._watchdogs.pop(stream_id, None)
                 if watchdog is not None and watchdog is not asyncio.current_task():
                     watchdog.cancel()

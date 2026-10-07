@@ -28,8 +28,8 @@ implementation and account certification remain B01/B02 work. Alpaca now has
 actual catalog qualification, exact option snapshots and account reads, used by
 the same main flow with synthetic native HTTP responses. Its capability report
 remains IMPLEMENTED; the fixture's certified branch and completed journal inputs
-are explicit test inputs, never published account evidence. History, streaming,
-Greeks/calendar and reconciliation still precede the full extension handshake.
+are explicit test inputs, never published account evidence. Greeks/calendar and
+reconciliation still precede the full extension handshake.
 Alpaca's existing `/history` route now uses its native bars/trades reader,
 including exact bindings, decimal values and page tokens. The optional bar
 timeframe defaults to `1Min`; its source is explicitly `provider_native`, with
@@ -37,6 +37,25 @@ half-open time bounds. Page exhaustion does not certify coverage or supply
 historical quotes.
 
 `/broker/options/v1` is a private service API, separate from the legacy broker routes. Adapter-facing requests use closed `options/1.0` DTOs from `algo-trader-broker-sdk`; the durable feed uses separate strict Shared SDK journal envelopes. All normalized monetary values are decimal strings. The shared `BrokerRunnerClient` has typed methods for every read route and never falls back to the legacy float/symbol endpoints.
+
+## Scoped quote subscriptions
+
+Market calls `await BrokerRunnerClient.stream_option_quotes(QuoteSubscription)`
+with exact qualified contracts, full connection scope, OPRA/INDICATIVE feed and
+an owner lease. `POST /broker/options/v1/quotes/subscriptions` returns a typed
+lease and Redis stream reference. The client attaches its Redis listener before
+the first authenticated heartbeat activates native acquisition, renews every
+third of the lease duration, and closes through `/{subscription_id}/stop`.
+Both heartbeat and stop require the same Market role, scope and owner;
+legacy stream control routes cannot operate these subscriptions.
+
+Runner uses its existing stream manager, orphan watchdog and Redis publisher.
+It checks the connection while waiting and before every quote publication.
+The client validates envelope sequence, scope, contract and feed. Native errors
+end the subscription instead of silently reconnecting across a quote gap.
+Always close the returned iterator in `finally`. Expired leases, cancellation
+and application shutdown release the native subscription; the last consumer
+closes that feed's socket. This adds no broker credentials or separate runtime.
 
 ## Identity and deployment prerequisites
 
