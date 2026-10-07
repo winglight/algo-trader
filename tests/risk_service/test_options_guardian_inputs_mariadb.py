@@ -62,7 +62,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
             async with orders_database(target) as (groups, fills, order_sessions, _):
                 sql = (ROOT / "data/algo_trader.sql").read_text()
                 async with sessions() as session:
-                    for suffix in ("PROTECTION", "ACCOUNT", "OPTION_DISPATCH"):
+                    for suffix in ("PROTECTION", "ACCOUNT", "OPTION_DISPATCH", "LIFECYCLE_EVIDENCE"):
                         block = sql.split(f"-- ATI_OPTIONS_V9_{suffix}_BEGIN")[1].split(f"-- ATI_OPTIONS_V9_{suffix}_END")[0]
                         block = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("--"))
                         for statement in block.split(";"):
@@ -245,6 +245,6 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert (await exposure.get(scope, receipt["reservation"]["reservation_id"]))["status"] == "HELD"
                 finally:
                     async with sessions() as session:
-                        for table in ("broker_option_dispatch", "option_protection_command", "option_protection_session", "option_account_outbox", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):
+                        for table in ("broker_option_lifecycle_evidence", "broker_option_dispatch", "option_protection_command", "option_protection_session", "option_account_outbox", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):
                             await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": scope.key})
     asyncio.run(scenario())

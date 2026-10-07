@@ -35,6 +35,7 @@ from src.broker_runner.account_routes import router as broker_account_admin_rout
 from src.broker_runner.options_routes import router as broker_options_router
 from src.broker_runner.options_stream_routes import router as option_stream_router
 from src.broker_runner.options_context import RunnerOptionContext
+from src.broker_runner.options_lifecycle import OptionLifecycleArchive
 from src.broker_runner.options_normalization import RunnerOptionNormalizer
 from src.broker_runner.options_backfill import RunnerOptionActivityBackfill
 from src.broker_runner.options_activity_interpretation import RunnerOptionActivityInterpreter
@@ -719,6 +720,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         app.state.stream_manager = stream_manager
         if database_engine is not None:
             app.state.option_journal = RunnerOptionJournal(create_session_factory(database_engine))
+            app.state.option_lifecycle_archive = OptionLifecycleArchive(create_session_factory(database_engine))
             app.state.option_activity_backfill = RunnerOptionActivityBackfill(app.state.option_journal)
             app.state.option_activity_interpreter = RunnerOptionActivityInterpreter(app.state.option_journal)
         if database_engine is not None and broker_account_profile_service is not None:
@@ -810,6 +812,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             app.state.option_dispatch_service = None
             await stop_discovered_service_clients(dispatch_bootstrap_task, dispatch_bootstrap)
             app.state.option_journal = None
+            app.state.option_lifecycle_archive = None
             app.state.option_activity_backfill = None
             app.state.option_activity_interpreter = None
             if app.state.option_context is not None:
@@ -863,6 +866,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     app.state.option_dispatch_service = None
     app.include_router(option_dispatch_router)
     app.state.option_journal = None
+    app.state.option_lifecycle_archive = None
     app.state.option_activity_backfill = None
     app.state.option_activity_interpreter = None
     app.state.options_service_auth = OptionServiceAuth.from_json(env_map.get("ATI_OPTIONS_SERVICE_TOKENS"))

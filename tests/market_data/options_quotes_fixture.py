@@ -34,6 +34,7 @@ from src.broker_runner.stream_manager import BrokerStreamManager
 from src.broker_runner.option_dispatch_routes import router as dispatch_router
 from src.broker_runner.option_dispatch import GuardedOptionDispatch, OptionDispatchRepository
 from src.broker_runner.options_context import RunnerOptionContext
+from src.broker_runner.options_lifecycle import OptionLifecycleArchive
 from src.market_data.options_service import OptionMarketService
 from src.market_data.routes.options import router as market_router
 from tests.broker_sdk.test_options_contract import capability
@@ -93,7 +94,7 @@ class QuoteSocket:
 
 
 @asynccontextmanager
-async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_authority=None):
+async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_authority=None, lifecycle_sessions=None):
     target = spec.execution_target
     submitted = []
     bindings = {item.local_symbol: item for item in spec.bindings}
@@ -110,6 +111,12 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
     def broker_response(request):
         if request.method == "GET":
             path, params = request.url.path, request.url.params
+            if path == "/v2/account/activities":
+                assert params["direction"] == "desc"
+                rows = [row for row in native.lifecycle_records if row["activity_type"] in params["activity_types"].split(",")]
+                if "page_token" in params:
+                    rows = rows[next(index for index, row in enumerate(rows) if row["id"] == params["page_token"]) + 1:]
+                return httpx.Response(200, json=rows[:int(params["page_size"])])
             if path == "/v2/calendar":
                 assert params["start"] == params["end"] and params["date_type"] == "TRADING"
                 return httpx.Response(200, json=[dict(date=params["start"], open="09:30", close="16:00")])
@@ -124,7 +131,8 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
                 if "strike_price_gte" in params: items = [item for item in items if item["strike_price"] == params["strike_price_gte"]]
                 return httpx.Response(200, json=dict(option_contracts=items, next_page_token=None))
             if path.startswith("/v2/options/contracts/"):
-                return httpx.Response(200, json=contracts[path.rsplit("/", 1)[1]])
+                native_id = path.rsplit("/", 1)[1]
+                return httpx.Response(200, json=next(item for item in contracts.values() if native_id in (item["id"], item["symbol"])))
             if path == "/v1beta1/options/snapshots":
                 assert request.url.host == "data.alpaca.markets" and params["feed"] == "opra"
                 now = utc_string(datetime.now(timezone.utc))
@@ -182,6 +190,7 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
             self.submitted = submitted
             self.raw_events = []
             self.order_records = {}
+            self.lifecycle_records = []
             self.actual = {leg.leg_id: 0 for leg in spec.legs}
         async def retain(self, event):
             self.raw_events.append(event)
@@ -225,6 +234,8 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
     runner_app.state.stream_manager = manager
     runner_app.include_router(runner_router)
     runner_app.include_router(stream_router)
+    if lifecycle_sessions is not None or dispatch_sessions is not None:
+        runner_app.state.option_lifecycle_archive = OptionLifecycleArchive(lifecycle_sessions or dispatch_sessions)
     if dispatch_sessions is not None:
         runner_app.state.option_dispatch_service = GuardedOptionDispatch(OptionDispatchRepository(dispatch_sessions), runtime, orders=dispatch_authority)
         runner_app.include_router(dispatch_router)

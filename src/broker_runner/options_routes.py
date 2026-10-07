@@ -57,10 +57,17 @@ async def _invoke(request, request_type, response_type, method, *, allowed=READE
         # caller JSON is never permitted to supply this binding object.
         active.bind_option_account(verified)
         dispatch = getattr(request.app.state, "option_dispatch_service", None)
+        lifecycle = getattr(request.app.state, "option_lifecycle_archive", None)
+        async def retain_lifecycle(raw):
+            return await lifecycle.retain(scope, raw)
         if method == "reconcile_options" and dispatch is not None:
             async def resolve_order(client_order_id):
                 return await dispatch.repository.native_request(scope, client_order_id)
             result = await active.reconcile_options(parsed, resolve_order=resolve_order)
+        elif method == "option_lifecycle_events" and lifecycle is not None:
+            result = await active.option_lifecycle_events(parsed, retain_evidence=retain_lifecycle)
+        elif method == "option_account_state" and lifecycle is not None:
+            result = await active.option_account_state(parsed, retain_lifecycle=retain_lifecycle)
         else:
             result = await getattr(active, method)(parsed)
         checked, _ = await runtime.guard(scope)

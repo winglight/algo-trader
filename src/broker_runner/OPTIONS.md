@@ -38,6 +38,26 @@ historical quotes.
 
 `/broker/options/v1` is a private service API, separate from the legacy broker routes. Adapter-facing requests use closed `options/1.0` DTOs from `algo-trader-broker-sdk`; the durable feed uses separate strict Shared SDK journal envelopes. All normalized monetary values are decimal strings. The shared `BrokerRunnerClient` has typed methods for every read route and never falls back to the legacy float/symbol endpoints.
 
+## Native lifecycle evidence
+
+Apply `ATI_OPTIONS_V9_LIFECYCLE_EVIDENCE` and the updated Account schema section.
+The existing DB lifecycle constructs `OptionLifecycleArchive`; private account
+and lifecycle reads receive its internal retention callback. Original activity
+pages, contract metadata and joined native records are stored by stable account
+and SHA256 before interpretation. These records are separate from the order
+execution journal and do not create fills or owned delivery lots.
+
+Alpaca reads OPEXC/OPXRC, OPASN and OPEXP, paging OPTRD separately because an
+option event and its delivery can share the full native activity ID. Matching
+requires the same ID/date, the exact qualified underlying, signed share count
+and strike cash. Unknown or incomplete records remain unresolved. The native
+broker date is retained as `effective_date` with `effective_at=null`.
+Account reads collect lifecycle pages before the latest position snapshot.
+`OptionActivityPage.complete` describes that page traversal, not source closure;
+account lifecycle completeness remains false pending independent reconciliation.
+The existing assignment flow now uses native HTTP parsing, this archive and
+Account projection/storage with synthetic external responses.
+
 ## Native order and position reconciliation
 
 `/reconciliation` now invokes Alpaca's native orders/positions reader. Runner
