@@ -110,6 +110,9 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
     def broker_response(request):
         if request.method == "GET":
             path, params = request.url.path, request.url.params
+            if path == "/v2/calendar":
+                assert params["start"] == params["end"] and params["date_type"] == "TRADING"
+                return httpx.Response(200, json=[dict(date=params["start"], open="09:30", close="16:00")])
             if path == "/v2/account":
                 return httpx.Response(200, json=dict(id="fixture-native-account", currency="USD", equity="10000.123456789012",
                     cash="9000", buying_power="20000", options_buying_power="8000", options_approved_level=3,

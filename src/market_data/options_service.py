@@ -4,11 +4,13 @@ from datetime import datetime, timedelta, timezone
 
 from algo_trader_broker_sdk.options import OptionContract, OptionContractKey, OptionScope, QualificationRequest, SnapshotRequest
 from algo_trader_broker_sdk import dataclass_to_payload
+from algo_trader_broker_sdk.options_calendar import OptionCalendarQuery
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import digest, utc_datetime, utc_string
 from ati_shared_sdk.common.options.economics import quote_value
 from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.market import OptionMarketEvidence, OptionMarketQuery
+from ati_shared_sdk.common.options.market_calendar import OptionMarketCalendarQuery, OptionMarketCalendarEvidence, calendar_deadlines
 from ati_shared_sdk.common.options.models import Quote
 from ati_shared_sdk.common.options.semantics import structure_family
 
@@ -17,8 +19,20 @@ class OptionMarketService:
     def __init__(self, runner):
         self.runner = runner
 
-    async def snapshot(self, query):
-        query = OptionMarketQuery.model_validate(query.model_dump(mode="json"))
+    async def calendar(self, query):
+        query = OptionMarketCalendarQuery.model_validate(query.model_dump(mode="json"))
+        guard, capabilities, bindings = await self._qualified(query)
+        calendar = await self.runner.option_calendar(OptionCalendarQuery(**dataclass_to_payload(guard), bindings=bindings, trade_date=query.trade_date))
+        await self.runner.guard_option_context(guard)
+        now = datetime.now(timezone.utc)
+        require(utc_datetime(calendar.observed_at) <= now < min(utc_datetime(calendar.expires_at), utc_datetime(capabilities.expires_at)),
+                "CALENDAR_EXPIRED", "Calendar facts need refresh.")
+        due, entry, reasons = calendar_deadlines(query, calendar, capabilities.calendar.status)
+        wire = dict(query=query.model_dump(mode="json"), calendar=dataclass_to_payload(calendar), due_at=due, entry_deadline=entry,
+            capability_status=capabilities.calendar.status, expires_at=utc_string(min(utc_datetime(calendar.expires_at), utc_datetime(capabilities.expires_at))), reason_codes=reasons)
+        return OptionMarketCalendarEvidence(evidence_hash=digest(wire), **wire)
+
+    async def _qualified(self, query):
         require(self.runner is not None, "OPTION_MARKET_UNAVAILABLE", "Market needs an authenticated Runner transport.")
         target = query.context
         scope = dict(protocol_version="options/1.0", execution_target=account_key(target), profile_id=target.profile_id,
@@ -29,14 +43,6 @@ class OptionMarketService:
         now = datetime.now(timezone.utc)
         require(utc_datetime(capabilities.observed_at) <= now < utc_datetime(capabilities.expires_at),
                 "CAPABILITY_EXPIRED", "Market capabilities need refresh.")
-        require(capabilities.quotes.status not in {"UNSUPPORTED", "UNKNOWN", "DENIED", "TEMPORARILY_UNAVAILABLE"},
-                "OPTIONS_QUOTES_UNAVAILABLE", "This connection does not currently supply option quotes.")
-        feeds = [feed for feed in capabilities.feeds if feed.upper() not in {"INDICATIVE", "DELAYED", "FROZEN"}]
-        feed = query.feed
-        if feed is None:
-            require(len(feeds) == 1, "OPTION_FEED_REQUIRED", "Choose one explicit available realtime feed.")
-            feed = feeds[0]
-        require(feed in capabilities.feeds, "DATA_ENTITLEMENT_DENIED", "The connection does not advertise this feed.")
         contracts = tuple(OptionContract(canonical_id=leg.contract.contract_id,
             key=OptionContractKey(**leg.contract.model_dump(exclude={"contract_id"})), last_trade_at=None,
             exercise_cutoff_at=None, calendar_version=None, status="UNKNOWN") for leg in query.legs)
@@ -52,6 +58,20 @@ class OptionMarketService:
                     and (binding.adapter_id, binding.adapter_version) == (capabilities.adapter_id, capabilities.adapter_version),
                     "CONTRACT_BINDING_CHANGED", "Current qualification differs from the confirmed binding.")
             bindings.append(binding)
+        return guard, capabilities, tuple(bindings)
+
+    async def snapshot(self, query):
+        query = OptionMarketQuery.model_validate(query.model_dump(mode="json"))
+        guard, capabilities, bindings = await self._qualified(query)
+        scope, target = dataclass_to_payload(guard), query.context
+        require(capabilities.quotes.status not in {"UNSUPPORTED", "UNKNOWN", "DENIED", "TEMPORARILY_UNAVAILABLE"},
+                "OPTIONS_QUOTES_UNAVAILABLE", "This connection does not currently supply option quotes.")
+        feeds = [feed for feed in capabilities.feeds if feed.upper() not in {"INDICATIVE", "DELAYED", "FROZEN"}]
+        feed = query.feed
+        if feed is None:
+            require(len(feeds) == 1, "OPTION_FEED_REQUIRED", "Choose one explicit available realtime feed.")
+            feed = feeds[0]
+        require(feed in capabilities.feeds, "DATA_ENTITLEMENT_DENIED", "The connection does not advertise this feed.")
         native = await self.runner.option_snapshot(SnapshotRequest(**scope, bindings=tuple(bindings), feed=feed,
             purpose=query.purpose, max_age_ms=query.max_age_ms, max_leg_skew_ms=query.max_leg_skew_ms))
         await self.runner.guard_option_context(guard)

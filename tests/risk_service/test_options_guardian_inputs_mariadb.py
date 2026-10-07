@@ -21,6 +21,7 @@ from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.http_errors import option_error_response
 from ati_shared_sdk.common.options.models import ExecutionTarget
+from ati_shared_sdk.common.options.market_calendar import OptionMarketCalendarQuery
 from ati_shared_sdk.common.options.orders_client import OptionOrdersClient
 from ati_shared_sdk.common.options.protection import OptionProtectionClient
 from ati_shared_sdk.common.options.option_dispatch import OptionDispatchAuthorityClient
@@ -124,6 +125,12 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 right="C", strike_min=None, strike_max=None, cursor=None, limit=100))
                             assert catalog.complete and {item.canonical_id for item in catalog.contracts} == {leg.contract.contract_id for leg in spec.legs}
                             qualified = await market.market_runner.qualify_option_contracts(QualificationRequest(**dataclass_to_payload(native_scope), contracts=catalog.contracts))
+                            calendar = await market.client.calendar(OptionMarketCalendarQuery(context=target, legs=list(spec.legs),
+                                bindings=list(spec.bindings), trade_date=spec.legs[0].contract.expiry))
+                            assert not calendar.reason_codes
+                            assert calendar.due_at == spec.legs[0].contract.expiry + "T19:15:00Z"
+                            assert calendar.entry_deadline == spec.legs[0].contract.expiry + "T19:00:00Z"
+                            assert all(row["broker_entry_cutoff_at"].endswith("T19:30:00Z") for row in calendar.calendar["sessions"])
                             quotes = await market.market_runner.stream_option_quotes(QuoteSubscription(**dataclass_to_payload(native_scope),
                                 bindings=tuple(item.binding for item in qualified.results), feed="OPRA", purpose="PROTECTION",
                                 max_age_ms=1000, max_leg_skew_ms=1000, owner_id="fixture-market", lease_seconds=15))
