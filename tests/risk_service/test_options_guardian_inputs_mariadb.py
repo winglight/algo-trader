@@ -47,6 +47,7 @@ from ati_shared_sdk.common.options.reprice import OptionReplaceRequest, OptionEn
 from src.orders.options_terminal import OptionTerminalService
 from src.orders.options_emergency import OptionEmergencyService
 from ati_shared_sdk.common.options.emergency import OptionEmergencyRequest
+from ati_shared_sdk.common.options.allocation_reconciliation import ALLOCATION_CHANGED, ProtectionAllocationReceipt
 from ati_shared_sdk.common.options.orders_control import WriterLeaseClaim
 from src.orders.options_inbox import OptionEventInbox
 from src.orders.options_lease_service import OptionWriterLeaseService
@@ -439,6 +440,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             for leg in native_order["legs"]: leg["filled_qty"] = "1"
                             await market.orders_runner.reconcile_options(reconcile_query)
                             await consume_native_orders()
+                            original_native_close = native_order
                             partially_closed = await observe()
                             replaced = await guardian.replace_close(partially_closed)
                             authorized = await repository.get(identity, target)
@@ -450,6 +452,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert authorized.replacement_receipt.reprice_request == reprice_request
                             assert replacement.command.order_group.intent_id == close_command.order_group.intent_id
                             assert replacement.command.order_group.order_group_id != group_id
+                            original_close = close_command
                             close_command = replacement.command
                             assert replaced.resource_id == close_command.order_group.order_group_id
                             async with sessions() as session:
@@ -519,6 +522,14 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 actual[spec.legs[index].leg_id] = spec.legs[index].ratio
                             original_native["updated_at"] = utc_string(datetime.now(timezone.utc))
                             for leg in original_native["legs"]: leg["filled_qty"] = "2"
+                            # The canceled close's first fill is also corrected
+                            # by the broker. Preserve its release baseline and
+                            # reconcile the new actual quantity before recovery.
+                            for index in (0, 1):
+                                await record(groups, fills, target, original_close, leg_index=index, quantity=1, revision=2, bust=True)
+                                actual[spec.legs[index].leg_id] += spec.legs[index].ratio
+                            original_native_close["updated_at"] = utc_string(datetime.now(timezone.utc))
+                            for leg in original_native_close["legs"]: leg["filled_qty"] = "0"
                             await market.orders_runner.reconcile_options(reconcile_query)
                             await consume_native_orders()
                             notices = await orders.recoveries(target)
@@ -526,6 +537,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             await guardian.recover_once()
                             recovered = await repository.get(identity, target)
                             assert recovered.session.status == "RECOVERING" and recovered.recovery.phase == "ACTIVE"
+                            assert ALLOCATION_CHANGED in recovered.orders_evidence.ownership.quality_reasons
                             restored = await exposure.get(scope, recovered.reservation_id)
                             assert restored["status"] == "COMMITTED" and restored["remaining_bp_cash"] == restored["held_bp_cash"]
                             async with sessions() as session:
@@ -536,10 +548,22 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             recovered = await repository.get(identity, target)
                             assert recovered.close_authorization is not None, recovered.health_reasons
                             recovery_close = recovered.close_authorization.command
-                            assert recovery_close.order_group.groups == 1 and recovery_close.order_group.intent_id == recovered.recovery.close_intent_id
+                            assert recovery_close.order_group.groups == 2 and recovery_close.order_group.intent_id == recovered.recovery.close_intent_id
+                            assert ALLOCATION_CHANGED not in recovered.orders_evidence.ownership.quality_reasons
+                            async with sessions() as session:
+                                proof_row = (await session.execute("SELECT payload FROM option_allocation_reconciliation WHERE account_key=:key AND session_id=:id",
+                                    {"key": scope.key, "id": identity})).mappings().first()
+                                from src.orders.options_ownership import payload
+                                proof = ProtectionAllocationReceipt.model_validate(payload(proof_row["payload"]))
+                                assert len(proof.changes) == 2 and all(fill.revision == 2 and fill.is_bust for fill in proof.current_fills)
+                                changed_allocations = (await session.execute("""SELECT released_consumed_contracts,reconciled_consumed_contracts,
+                                    consumption_receipt_hash FROM option_close_allocation WHERE consumption_receipt_hash=:hash""",
+                                    {"hash": proof.receipt_hash})).mappings().all()
+                                assert len(changed_allocations) == 2
+                                assert all(item["released_consumed_contracts"] == 1 and item["reconciled_consumed_contracts"] == 0 for item in changed_allocations)
                             recovery_ack = await orders_app.state.option_group_service.dispatch(recovery_close)
                             for index, leg in enumerate(recovery_close.order_group.legs):
-                                await record(groups, fills, target, recovery_close, leg_index=index, quantity=1,
+                                await record(groups, fills, target, recovery_close, leg_index=index, quantity=2,
                                     fill_id=f"late-recovery-close-{index}")
                                 actual[leg.leg_id] = 0
                             recovered_native = market.native.order_records[recovery_ack.native["parent_order_ref"]]

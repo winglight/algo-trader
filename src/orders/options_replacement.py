@@ -6,6 +6,7 @@ from ati_shared_sdk.common.options.protection import ProtectionReplacementReceip
 
 from .options_ownership import group_event, payload, rows
 from .options_store import row
+from .options_allocation_reconciliation import effective_consumption
 
 
 async def transfer_close_slot(session, command, receipt):
@@ -34,7 +35,7 @@ async def transfer_close_slot(session, command, receipt):
     allocations = await rows(session, "SELECT * FROM option_close_allocation WHERE group_id=:id", {"id": previous.order_group_id})
     expected = {item.lot_id: item for item in receipt.allocations}
     require({item["lot_id"] for item in allocations} == set(expected) and all(item["released"] and
-        (int(item["contracts"]), int(item["consumed_contracts"]), item["released_consumed_contracts"]) ==
+        (int(item["contracts"]), int(item["consumed_contracts"]), effective_consumption(item)) ==
         (expected[item["lot_id"]].contracts, expected[item["lot_id"]].consumed_contracts, expected[item["lot_id"]].consumed_contracts)
         for item in allocations), "REPLACEMENT_EVIDENCE_CHANGED", "Closing allocation quantities changed after reconciliation.")
     state["resource_version"] += 1

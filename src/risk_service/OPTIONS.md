@@ -198,3 +198,7 @@ After current terminal/account reconciliation proves flat, ordinary finalize rel
 ## Returning after Orders emergency exit
 
 Before renewing or reclaiming a writer, Guardian reads Orders' authenticated emergency status. ACTIVE operations retain the fence even if their lease expires; Guardian cannot reclaim or issue another close. Once Orders has retained a flat terminal proof and marked CLOSED, Guardian acquires the current next epoch, records RECOVERING, and uses ordinary fresh Orders/Account terminal reconciliation to release the original reservation. Orders never directly releases the Risk ledger. The existing main flow verifies the reservation stays COMMITTED while Risk is unavailable and becomes RELEASED only after this return path.
+
+## Released-close execution corrections
+
+When current Orders evidence reports a changed released-consumption baseline, Guardian persists the existing residual-exit intent, cancels any working successor, and asks Orders for allocation reconciliation after terminal evidence is available. Orders independently reads Account and persists its exact proof. Guardian then refreshes the ordinary Orders/Account inputs and continues actual-quantity liquidation; no correction flag substitutes for a close permit or bypasses max_attempts. A previously closed round still goes through late-exposure reservation restoration before this step. The existing main flow verifies a canceled close's fill bust alongside the late opening fill, followed by proof-backed reconciliation and final release.
