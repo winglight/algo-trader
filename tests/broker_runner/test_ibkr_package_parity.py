@@ -3,6 +3,8 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 from src.broker_adapters.ibkr_paper.adapter import (
     IBKRPaperAdapter as CoreIBKRPaperAdapter,
     _ib_datetime_payload as core_datetime_payload,
@@ -65,3 +67,34 @@ def test_external_normalizers_match_core_provider() -> None:
     )
     for value in ("20260715-13:45:00", "2026-07-15T13:45:00Z", None):
         assert external._ib_datetime_payload(value) == core_datetime_payload(value)
+
+
+@pytest.mark.asyncio
+async def test_native_ib_account_read_flow_projects_into_account(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from ati_shared_sdk.common.options.models import ExecutionTarget
+    from ati_shared_sdk.common.options.order_events import native_order_reference
+    from src.account.options_projection import RunnerAccountEvidence
+
+    # Reuse the adapter's single native read walkthrough rather than maintain
+    # another fabricated Account DTO or a second acceptance scenario matrix.
+    path = PACKAGE_ROOT.parent.parent / "tests" / "test_options_reads.py"
+    spec = importlib.util.spec_from_file_location("ib_options_read_walkthrough", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    target = ExecutionTarget(broker="IBKR", environment="PAPER", account_id="fixture-account",
+                             profile_id="fixture-profile", expected_generation=1)
+
+    async def project(state):
+        client = SimpleNamespace(option_account_state=AsyncMock(return_value=state))
+        observation = await RunnerAccountEvidence(client).option_account_observation(target)
+        assert observation.execution_target == target
+        assert observation.option_buying_power == "8000" and observation.bp_semantics == "AVAILABLE_FUNDS"
+        assert observation.raw_broker_buying_power["BuyingPower"] == "32000"
+        assert [p.signed_contracts for p in observation.positions] == [2, -2]
+        assert all(p.cost_basis_cash is None and p.average_premium_per_unit is None for p in observation.positions)
+        assert observation.open_order_refs == [native_order_reference(target, "IBKR_PERM_ID", "19001")]
+        assert "IB_MANUAL_ORDER_VISIBILITY_UNVERIFIED" in observation.quality_reasons
+
+    await module.read_flow(monkeypatch, scope=RunnerAccountEvidence.scope(target), consume_account=project)
