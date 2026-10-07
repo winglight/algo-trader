@@ -27,6 +27,7 @@ from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.http_errors import option_error_response
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
 from src.broker_runner.dispatch_routes import router as dispatch_router
+from src.broker_runner.admission_control import RunnerAdmissionControl, ordinary_entry
 from src.broker_runner.options_context_repository import OptionContextRepository
 from src.broker_runner.options_routes import router as context_router
 from src.broker_runner.stock_dispatch import GuardedStockDispatch, StockDispatchRepository
@@ -79,6 +80,8 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                     return OrderResult(adapter_id="alpaca_paper", adapter_order_id="synthetic-native-order", status="Submitted",
                         filled=0, remaining=1, avg_fill_price=None, contract={"symbol": "SPY", "secType": "STK"})
                 adapter.place_stock_order_guarded = AsyncMock(side_effect=native)
+                adapter.submit_option_order_guarded = AsyncMock()
+                adapter.cancel_option_order_guarded = AsyncMock()
                 adapter._backend = SimpleNamespace(get_asset=AsyncMock(return_value={
                     "id": "synthetic-SPY-asset", "class": "us_equity", "status": "active",
                     "tradable": True, "exchange": "ARCA", "fractionable": True}))
@@ -102,6 +105,7 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
 
                 runner_app = app(context_router, dispatch_router)
                 runner_app.state.option_context = context
+                runner_app.state.admission_control = RunnerAdmissionControl(context)
                 orders_app = app(orders_router)
                 env.app.include_router(risk_router)
                 env.app.state.options_service_auth = orders_app.state.options_service_auth
@@ -110,6 +114,15 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 resolver = SimpleNamespace(resolve=AsyncMock(return_value=SimpleNamespace(base_url="http://runner")))
                 runner = BrokerRunnerClient(resolver, options_service_token=TOKENS["orders"])
                 runner._client, runner._base_url = runner_http, "http://runner"
+                risk_runner = BrokerRunnerClient(resolver, options_service_token=TOKENS["risk"])
+                risk_runner._client, risk_runner._base_url = runner_http, "http://runner"
+                async with ordinary_entry(runner_app, adapter):
+                    pass  # The original entry remains available before coordination.
+                fence = await risk_runner.admission_fence(env.target, enforce=True)
+                assert fence.required and fence.generation_guard
+                with pytest.raises(OptionDomainError, match="ACCOUNT_ADMISSION_REQUIRED"):
+                    async with ordinary_entry(runner_app, adapter):
+                        raise AssertionError("Ordinary entry bypassed coordinated admission")
                 guard = RunnerOptionContextGuard(runner)
                 orders_app.state.exposure_dispatch_repository = env.dispatch_repo
                 orders_app.state.exposure_dispatch_guard = guard
@@ -137,12 +150,15 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 # Recover the same HTTP command after a process-level service
                 # replacement; the original acknowledgement needs no new send.
                 runner_app.state.stock_dispatch_service = GuardedStockDispatch(StockDispatchRepository(env.sessions), context, orders=None, risk=None)
+                runner_app.state.admission_control = RunnerAdmissionControl(context)
+                assert (await runner.admission_fence(env.target)).required
                 repeated = await runner.place_guarded_stock_order(retained["native_dispatch"])
                 assert repeated == result
                 adapter.place_stock_order_guarded.assert_awaited_once()
             finally:
                 async with env.sessions() as session:
                     await session.execute("DELETE FROM broker_stock_dispatch WHERE account_key=:key", {"key": env.scope.key})
+                    await session.execute("DELETE FROM broker_account_admission_fence WHERE account_id=:id", {"id": env.target.account_id})
                     await session.execute("DELETE FROM option_broker_connection WHERE account_id=:id", {"id": env.target.account_id})
                     await session.execute("DELETE FROM option_broker_account_identity WHERE account_id=:id", {"id": env.target.account_id})
     asyncio.run(scenario())

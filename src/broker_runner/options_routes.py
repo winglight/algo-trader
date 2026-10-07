@@ -132,6 +132,28 @@ async def current_context(request: Request):
     return target.model_dump(mode="json")
 
 
+async def _admission_fence(request, *, enforce):
+    _authorize(request, frozenset({"risk"}) if enforce else frozenset({"risk", "orders"}))
+    require(not request.query_params, "OPTIONS_CONTRACT_INVALID", "Admission enforcement does not accept query overrides.")
+    try:
+        target = ExecutionTarget.model_validate(strict_json_loads(await request.body()))
+    except ValidationError as exc:
+        raise OptionDomainError("OPTIONS_CONTRACT_INVALID", "A complete execution context is required.") from exc
+    control = getattr(request.app.state, "admission_control", None)
+    require(control is not None, "ADMISSION_WRITERS_INCOMPLETE", "Runner write enforcement is not installed.")
+    return (await control.fence(target, enforce=enforce)).model_dump(mode="json")
+
+
+@router.post("/admission/enforce")
+async def enforce_admission(request: Request):
+    return await _admission_fence(request, enforce=True)
+
+
+@router.post("/admission/status")
+async def admission_status(request: Request):
+    return await _admission_fence(request, enforce=False)
+
+
 @router.post("/cash/qualify")
 async def cash_qualification(request: Request):
     from ati_shared_sdk.common.options.cash_exposure import CashQualificationRequest

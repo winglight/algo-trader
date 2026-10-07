@@ -58,6 +58,7 @@ async def database():
             if installed:
                 async with sessions() as session:
                     await session.execute("DELETE FROM option_broker_connection WHERE account_id IN (SELECT account_id FROM option_broker_account_identity WHERE native_identity_hash=:hash)", {"hash": native_hash})
+                    await session.execute("DELETE FROM broker_account_admission_fence WHERE native_identity_hash=:hash", {"hash": native_hash})
                     await session.execute("DELETE FROM option_broker_account_identity WHERE native_identity_hash=:hash", {"hash": native_hash})
         finally:
             await engine.dispose()
@@ -375,7 +376,12 @@ def test_application_lifespan_wires_registry_connection_listener_and_switch_gate
             monkeypatch.setattr(application, "BrokerAccountProfileService", lambda *args, **kwargs: fixture.profiles)
             monkeypatch.setattr(application, "DatabaseProfileAdapterFactory", lambda **kwargs: SimpleNamespace(load=lambda *args: adapter))
             monkeypatch.setenv("MARIADB_URL", os.environ["ATI_OPTIONS_TEST_DB_URL"])
-            monkeypatch.setenv("ATI_OPTIONS_SERVICE_TOKENS", json.dumps({"account": "a" * 32}))
+            monkeypatch.setenv("ATI_OPTIONS_SERVICE_TOKENS", json.dumps({"account": "a" * 32, "risk": "r" * 32}))
+            adapter.submission_gate_version = 1
+            adapter.place_stock_order_guarded = AsyncMock()
+            adapter.submit_option_order_guarded = AsyncMock()
+            adapter.cancel_option_order_guarded = AsyncMock()
+            adapter.place_stock_order = AsyncMock()
             settings = BrokerRunnerSettings(database_profile_registry_enabled=True, service_registry_enabled=False,
                 redis_url="redis://fixture:6379", credential_kek_base64=b64encode(b"k" * 32).decode(),
                 account_hmac_key_base64=b64encode(b"h" * 32).decode())
@@ -401,6 +407,15 @@ def test_application_lifespan_wires_registry_connection_listener_and_switch_gate
                     assert (error.value.code, error.value.status) == ("EXECUTION_SWITCH_GATED", 409)
                     redis.gate = None
                     await client.guard_option_context(current.scope)
+                    target = ExecutionTarget(account_id=current.scope.account, broker=current.broker, environment="PAPER",
+                        profile_id=current.scope.profile_id, expected_generation=current.scope.expected_generation)
+                    risk = BrokerRunnerClient(object(), options_service_token="r" * 32)
+                    risk._ensure_client = connected
+                    assert (await risk.admission_fence(target, enforce=True)).required
+                    response = await transport.post("/broker/orders/stock", json={
+                        "symbol": "SPY", "side": "BUY", "quantity": 1, "order_type": "LMT", "limit_price": 20})
+                    assert response.status_code == 409 and response.json()["error"]["code"] == "ACCOUNT_ADMISSION_REQUIRED"
+                    adapter.place_stock_order.assert_not_awaited()
             assert app.state.option_context is None and not listeners
             assert app.state.option_journal is None
             target = ExecutionTarget(account_id=current.scope.account, broker=current.broker, environment="PAPER",
