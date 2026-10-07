@@ -3,6 +3,7 @@
 from fastapi import APIRouter, Depends, Request
 
 from ati_shared_sdk.common.options.entry_authorization import OptionEntryClaim
+from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
 from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.models import OptionOrderGroupCommand
 
@@ -34,3 +35,28 @@ async def claim(reservation_id: str, request: Request):
 # Same scoped read and shared Risk ledger as legacy admission; the mutation
 # above alone accepts options and requires the retained PREPARED command.
 router.add_api_route("/{reservation_id}", reservation, methods=["GET"])
+
+
+async def options_only(request: Request):
+    auth = getattr(request.app.state, "options_service_auth", None)
+    require(auth is not None, "SERVICE_AUTH_UNCONFIGURED", "Entry preparation requires explicit service authentication.")
+    return auth.authenticate(request.headers.get("authorization"), allowed=frozenset({"options"}))
+
+
+preparation_router = APIRouter(prefix="/internal/options/v1", tags=["option-preparation"], dependencies=[Depends(options_only)])
+
+
+def entry_service(request):
+    result = getattr(request.app.state, "option_entry_service", None)
+    require(result is not None, "ENTRY_INPUTS_UNAVAILABLE", "Risk entry evaluation is unavailable.")
+    return result
+
+
+@preparation_router.post("/evaluations")
+async def evaluate(request: Request):
+    return await entry_service(request).evaluate(await body(request, OptionEntryRequest))
+
+
+@preparation_router.post("/reservations")
+async def prepare(request: Request):
+    return await entry_service(request).prepare(await body(request, OptionEntryRequest))

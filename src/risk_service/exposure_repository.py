@@ -326,6 +326,33 @@ class ExposureRepository:
         require(budget["as_of"] is not None and timedelta(0) <= now - budget["as_of"] <= timedelta(seconds=5),
                 "ACCOUNT_SNAPSHOT_STALE", "Account snapshot must be at most five seconds old.")
 
+    @staticmethod
+    def _capacity(budget, totals, bp, cash, risk):
+        with localcontext() as context:
+            context.prec = 160
+            require(totals["bp"] + bp <= min(budget["free_bp_cash"], budget["bp_limit_cash"]), "ACCOUNT_BP_EXCEEDED", "Shared account buying power is insufficient.")
+            require(totals["cash"] + cash <= budget["cash_available"], "ACCOUNT_CASH_EXCEEDED", "Shared account cash is insufficient.")
+            require(totals["risk"] + risk + budget["open_risk_cash"] <= budget["max_open_risk_cash"], "ACCOUNT_RISK_EXCEEDED", "Shared account risk budget is insufficient.")
+
+    async def evaluate_requirements(self, evidence, metrics):
+        """Read-only capacity check; actual preparation repeats this under lock."""
+        target = evidence.observation.execution_target
+        key = AccountScope(broker=target.broker, environment=target.environment, account_id=target.account_id).key
+        async with self.sessions() as session:
+            budget = await self._lock(session, key)
+            @asynccontextmanager
+            async def bound_session():
+                yield session
+            repository = copy(self)
+            repository.sessions = bound_session
+            await repository.verify_account_evidence(evidence)
+            totals = await self._row(session, """SELECT COALESCE(SUM(remaining_bp_cash),0) AS bp,
+                COALESCE(SUM(remaining_cash),0) AS cash, COALESCE(SUM(held_risk_cash),0) AS risk
+                FROM account_exposure_claims WHERE account_key=:key AND
+                (status IN ('COMMITTED','REFLECTED') OR (status='HELD' AND expires_at>:now))""", {"key": key, "now": self._now()})
+            self._capacity(budget, totals, *(decimal_value(value) for value in
+                (metrics.required_buying_power, metrics.required_cash, metrics.incremental_max_loss_cash)))
+
     async def reserve(self, request: ExposureRequest) -> dict:
         request = ExposureRequest.model_validate(request.model_dump(mode="json"))
         key = request.account.key
@@ -357,13 +384,8 @@ class ExposureRepository:
             totals = await self._row(session, """SELECT COALESCE(SUM(remaining_bp_cash),0) AS bp,
                 COALESCE(SUM(remaining_cash),0) AS cash, COALESCE(SUM(held_risk_cash),0) AS risk
                 FROM account_exposure_claims WHERE account_key=:key AND status IN ('HELD','COMMITTED','REFLECTED')""", {"key": key})
-            with localcontext() as context:
-                context.prec = 160
-                bp, cash, risk = (decimal_value(getattr(request, field)) for field in
-                                  ("required_bp_cash", "required_cash", "incremental_risk_cash"))
-                require(totals["bp"] + bp <= min(budget["free_bp_cash"], budget["bp_limit_cash"]), "ACCOUNT_BP_EXCEEDED", "Shared account buying power is insufficient.")
-                require(totals["cash"] + cash <= budget["cash_available"], "ACCOUNT_CASH_EXCEEDED", "Shared account cash is insufficient.")
-                require(totals["risk"] + risk + budget["open_risk_cash"] <= budget["max_open_risk_cash"], "ACCOUNT_RISK_EXCEEDED", "Shared account risk budget is insufficient.")
+            self._capacity(budget, totals, *(decimal_value(getattr(request, field)) for field in
+                ("required_bp_cash", "required_cash", "incremental_risk_cash")))
             reservation_id = (option_reservation_id(request.source_claim.execution_target, request.command_id)
                 if request.owner_domain == "OPTIONS" and request.source_claim is not None else str(uuid4()))
             await session.execute("""INSERT INTO account_exposure_claims

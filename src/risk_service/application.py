@@ -72,6 +72,7 @@ from .exposure_repository import ExposureRepository
 from .exposure_service import ExposureService
 from .options_protection import OptionProtectionRepository
 from .options_guardian import OptionGuardian
+from .options_entry_service import OptionEntryPolicies, OptionEntryService
 from .routes import include_routes
 from .service import RiskService
 from .spec_runtime import SpecEEStateStore, SpecRiskRuntimeRegistry, build_spec_runtime_record
@@ -524,6 +525,8 @@ def create_app(
         guardian_enabled = resources.option_guardian_enabled or os.getenv("RISK_OPTIONS_GUARDIAN_ENABLED", "").lower() in _TRUTHY
         app.state.option_protection_repository = protection_repository
         app.state.option_guardian = guardian
+        app.state.option_entry_service = OptionEntryService(guardian, policies=resources.option_entry_policy_provider or
+            OptionEntryPolicies.from_json(os.getenv("RISK_OPTIONS_ENTRY_POLICIES")))
 
         state_store = resources.state_store
         if state_store is None:
@@ -1182,6 +1185,7 @@ def create_app(
         finally:
             await guardian.stop()
             app.state.option_guardian = None
+            app.state.option_entry_service = None
             app.state.option_protection_repository = None
             for task in background_tasks:
                 task.cancel()
@@ -1258,6 +1262,7 @@ def create_app(
     app.state.exposure_service = None
     app.state.option_protection_repository = None
     app.state.option_guardian = None
+    app.state.option_entry_service = None
     app.add_exception_handler(OptionDomainError, option_error_response)
 
     app.add_middleware(RequestIdMiddleware, header_name=settings.request_id_header)

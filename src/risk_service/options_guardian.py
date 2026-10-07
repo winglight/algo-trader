@@ -20,6 +20,7 @@ class OptionGuardian:
         self.instance_id = instance_id or "guardian-" + str(uuid4())
         self._task = None
         self._input_task = None
+        self.entry_policy_provider = None
 
     def _orders(self):
         require(self.orders is not None, "GUARDIAN_ORDERS_UNAVAILABLE", "Guardian needs the authenticated Orders client.")
@@ -35,6 +36,12 @@ class OptionGuardian:
     async def entry_authority(self, command, *, expected_version=None):
         from .options_entry import entry_authority
         require(self.account is not None, "ACCOUNT_EVIDENCE_UNAVAILABLE", "Opening needs independent Account evidence.")
+        details = await self.repository.get(command.order_group.protection_session_id, command.order_group.execution_target)
+        evidence = details.entry_authorization.risk_evidence if details.entry_authorization else None
+        if evidence is not None:
+            require(self.entry_policy_provider is not None, "EXPOSURE_POLICY_UNAVAILABLE", "Current entry policy is unavailable.")
+            current = await self.entry_policy_provider.policy(evidence.request)
+            require(current == evidence.policy, "EXPOSURE_POLICY_CHANGED", "The prepared policy was changed or withdrawn.")
         account = await self.account.snapshot(command.order_group.execution_target, refresh=False)
         return await entry_authority(self.repository, command, account, expected_version=expected_version)
 

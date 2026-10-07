@@ -51,3 +51,4 @@ class RiskServiceResources:
     option_guardian_orders: object | None = None
     option_guardian_market: object | None = None
     option_guardian_enabled: bool = False
+    option_entry_policy_provider: object | None = None
