@@ -3,12 +3,14 @@
 from datetime import datetime, timedelta, timezone
 
 from algo_trader_broker_sdk.options import OptionContract, OptionContractKey, OptionScope, QualificationRequest, SnapshotRequest
+from algo_trader_broker_sdk import dataclass_to_payload
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import digest, utc_datetime, utc_string
 from ati_shared_sdk.common.options.economics import quote_value
 from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.market import OptionMarketEvidence, OptionMarketQuery
 from ati_shared_sdk.common.options.models import Quote
+from ati_shared_sdk.common.options.semantics import structure_family
 
 
 class OptionMarketService:
@@ -73,4 +75,8 @@ class OptionMarketService:
             observed_at=utc_string(now), expires_at=utc_string(expires), capability_revision=capabilities.revision,
             capability_status=capabilities.quotes.status, executable=not reasons and query.purpose != "RESEARCH",
             quality_reasons=sorted(reasons))
+        shapes = [shape for shape in capabilities.shapes if shape.structure == structure_family(
+            [leg.model_dump(mode="json") for leg in query.legs]) and shape.route == "NATIVE"]
+        if len(shapes) == 1:
+            wire["execution_shape"] = dataclass_to_payload(shapes[0])
         return OptionMarketEvidence(snapshot_hash=digest(wire), **wire)

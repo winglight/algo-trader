@@ -32,6 +32,17 @@ class OptionOrderGroupRepository:
     async def _event(self, session, state, kind, data):
         await group_event(session, state, kind, data)
 
+    async def accepted(self, command):
+        """Recover an admission receipt without treating it as send authority."""
+        async with self.sessions() as session:
+            await lock_account(session, command.order_group.execution_target)
+            previous = await row(session, "SELECT payload_hash,accepted_receipt FROM option_order_group WHERE account_key=:key AND command_id=:command",
+                {"key": account_key(command.order_group.execution_target), "command": command.order_group.command_id})
+            if previous is None:
+                return None
+            require(previous["payload_hash"] == command.payload_hash, "IDEMPOTENCY_CONFLICT", "Command ID has different group contents.")
+            return CommandAccepted.model_validate(payload(previous["accepted_receipt"]))
+
     @staticmethod
     def _validate(command, spec, issuer, permit):
         command = OptionOrderGroupCommand.model_validate(command)
