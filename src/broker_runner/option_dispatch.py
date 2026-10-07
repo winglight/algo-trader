@@ -4,6 +4,7 @@ import logging
 from datetime import datetime, timezone
 
 from algo_trader_broker_sdk import dataclass_to_payload
+from algo_trader_broker_sdk.submission_gate import order_fingerprint
 from algo_trader_broker_sdk.options import OptionContract, OptionContractKey, OptionExecutionRequest, OptionLegIntent, QualificationRequest, option_from_payload
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads, utc_datetime
@@ -79,6 +80,27 @@ class OptionDispatchRepository:
                     command_hash=command.payload_hash, phase="ACKNOWLEDGED" if wire is not None else "UNKNOWN",
                     receipt=canonical_bytes(wire).decode() if wire else None, hash=digest(wire) if wire else None))
 
+    async def retain_native(self, command, native, payload):
+        require(type(payload) is bytes and 0 < len(payload) <= 1024 * 1024,
+                "NATIVE_PREPARATION_INVALID", "Native preparation must be bounded original bytes.")
+        wire = strict_json_loads(payload)
+        require(type(wire) is dict and wire.get("source") == "IB_OPTION_PREPARATION_V1"
+                and wire.get("request_fingerprint") == order_fingerprint(native)
+                and wire.get("command_id") == native.command_id and wire.get("order_ref") == native.client_order_id,
+                "NATIVE_PREPARATION_INVALID", "Native preparation changed the authorized option request.")
+        serialized = canonical_bytes(wire).decode()
+        async with self.sessions() as session:
+            saved = await _row(session, """SELECT * FROM broker_option_dispatch
+                WHERE account_key=:key AND group_id=:id FOR UPDATE""",
+                dict(key=account_key(command.order_group.execution_target), id=command.order_group.order_group_id))
+            require(saved is not None and saved["phase"] == "SENDING" and saved["command_hash"] == command.payload_hash
+                and strict_json_loads(saved["native_payload"]) == dataclass_to_payload(native),
+                "NATIVE_PREPARATION_INVALID", "Native preparation has no matching durable sending command.")
+            require(saved["prepared_native_payload"] is None, "NATIVE_PREPARATION_CONFLICT", "A native order ID is already retained; never prepare a second send.")
+            await session.execute("""UPDATE broker_option_dispatch SET prepared_native_payload=:payload,
+                prepared_native_hash=:hash,updated_at=UTC_TIMESTAMP(6) WHERE account_key=:key AND group_id=:id""",
+                dict(payload=serialized, hash=digest(wire), key=account_key(command.order_group.execution_target), id=command.order_group.order_group_id))
+
 
 class GuardedOptionDispatch:
     def __init__(self, repository, context, *, orders=None):
@@ -142,7 +164,14 @@ class GuardedOptionDispatch:
             await self.repository.begin(command, approval, native)
             started = True
         try:
-            result = await self.context.guarded_option_order(scope, native, authorize=authorize, check_authority=check)
+            native_options = {}
+            if getattr(active, "option_native_preparation_version", None) == 1:
+                async def retain_native(payload):
+                    await self.repository.retain_native(command, native, payload)
+                native_options = dict(retain_native=retain_native, option_shape=shape)
+            result = await self.context.guarded_option_order(scope, native, authorize=authorize, check_authority=check, **native_options)
+            require(result.status != "SUBMISSION_UNKNOWN", "OPTION_DISPATCH_UNKNOWN",
+                    "Native submission has no conclusive acknowledgement; reconcile without resending.")
             receipt = OptionDispatchReceipt(command_hash=command.payload_hash, native=dataclass_to_payload(result))
             receipt.check(command)
             await self.repository.finish(command, receipt)

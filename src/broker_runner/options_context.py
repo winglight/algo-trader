@@ -227,12 +227,16 @@ class RunnerOptionContext:
         if self._bound is not None:
             await self.repository.invalidate(self._bound[0].connection_id)
 
-    async def guarded_option_order(self, scope, request, *, authorize, check_authority, cancel_original=None):
+    async def guarded_option_order(self, scope, request, *, authorize, check_authority, cancel_original=None,
+                                   retain_native=None, option_shape=None):
         active, verified = await self.verified_account(scope)
         operation = "submit_option_order_guarded" if cancel_original is None else "cancel_option_order_guarded"
         require(getattr(active, "submission_gate_version", None) == 1 and callable(getattr(active, operation, None)),
                 "BROKER_SUBMISSION_GUARD_UNAVAILABLE", "Adapter needs an explicit native option submission gate.")
         active.bind_option_account(verified)
+        if cancel_original is None and getattr(active, "option_native_preparation_version", None) == 1:
+            require(retain_native is not None and option_shape is not None, "NATIVE_PREPARATION_UNAVAILABLE",
+                    "Native option order IDs and payload must be durably retained before send.")
         original, nonce, fingerprint = self._bound, self._nonce, order_fingerprint(request)
         def current():
             require(self._bound == original and self._nonce == nonce and self.active_adapter() is active
@@ -246,7 +250,7 @@ class RunnerOptionContext:
             checked, account = await self.verified_account(scope)
             require(checked is active and account == verified, "EXECUTION_TARGET_CHANGED", "Native option account changed during authorization.")
             current()
-        gate = SubmissionGate(validate, current)
+        gate = SubmissionGate(validate, current, retain_native=retain_native, option_shape=option_shape)
         try:
             result = (await active.submit_option_order_guarded(request, gate) if cancel_original is None else
                 await active.cancel_option_order_guarded(request, gate, original=cancel_original))

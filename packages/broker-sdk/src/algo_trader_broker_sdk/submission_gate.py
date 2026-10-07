@@ -21,8 +21,11 @@ def order_fingerprint(request) -> str:
 
 
 class SubmissionGate:
-    def __init__(self, validate: Callable[[], Awaitable[None]], check_current: Callable[[], None]):
+    def __init__(self, validate: Callable[[], Awaitable[None]], check_current: Callable[[], None],
+                 *, retain_native: Callable[[bytes], Awaitable[None]] | None = None, option_shape=None):
         self.validate, self.check_current = validate, check_current
+        self.retain_native, self.option_shape = retain_native, option_shape
+        self._native_retained = False
         self._lock = Lock()
         self._state = "NEW"
 
@@ -44,11 +47,30 @@ class SubmissionGate:
     def consume(self):
         """Synchronous, thread-safe check immediately before native send."""
         with self._lock:
-            if self._state != "READY":
+            if self._state != "READY" or (self.retain_native is not None and not self._native_retained):
                 raise BrokerOrderError("Submission gate is unavailable or already consumed", code="broker_submission_fenced")
             self._state = "CANCELLED"
             self.check_current()
             self._state = "CONSUMED"
+
+    async def record_native(self, payload: bytes):
+        """Persist an adapter's exact native preparation before a single send."""
+        with self._lock:
+            if (self._state != "READY" or self._native_retained or self.retain_native is None
+                    or type(payload) is not bytes or not 0 < len(payload) <= 1024 * 1024):
+                raise BrokerOrderError("Native preparation requires a fresh durable gate", code="broker_submission_fenced")
+            self._state = "RETAINING"
+        try:
+            await self.retain_native(payload)
+            with self._lock:
+                if self._state != "RETAINING":
+                    raise BrokerOrderError("Native preparation was cancelled", code="broker_submission_fenced")
+                self.check_current()
+                self._native_retained = True
+                self._state = "READY"
+        except BaseException:
+            self.cancel()
+            raise
 
     @property
     def consumed(self):
