@@ -118,7 +118,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                 command_wire["order_group"]["plan_hash"] = content_hash("OptionExecutionSpec", spec.model_dump(mode="json"))
                 command = rehash(command_wire)
                 tokens = {"risk": "r" * 32, "account": "a" * 32, "options": "p" * 32, "orders": "o" * 32, "broker-runner": "b" * 32}
-                guard = SimpleNamespace(guard=AsyncMock())
+                guard = SimpleNamespace(guard=AsyncMock(), current=AsyncMock(return_value=target))
                 async def journal(query):
                     return JournalPage(context=query.context, after_sequence=query.after_sequence, head_sequence=query.after_sequence,
                         next_sequence=query.after_sequence, has_more=False, events=[])
@@ -426,6 +426,8 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 received_import = await local_http.post("/options-api/v1/imports", headers={"Idempotency-Key": "receive-import"},
                                     json={"envelope": signed.model_dump(mode="json")})
                                 assert received_import.status_code == 202 and received_import.json()["status_url"] == import_path
+                                current_context = (await local_http.get("/options-api/v1/execution-context")).json()
+                                assert current_context["execution_target"] == target.model_dump(mode="json")
                                 review_requested = await local_http.post(import_path + "/review", headers={"Idempotency-Key": "review-import"},
                                     json={"context": target.model_dump(mode="json"), "expected_version": received["resource_version"]})
                                 assert review_requested.status_code == 202, review_requested.text

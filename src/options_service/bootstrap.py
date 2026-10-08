@@ -56,6 +56,9 @@ class RunnerGuard:
             account=target.account_id, environment=target.environment.lower(),
             expected_generation=target.expected_generation))
 
+    async def current(self):
+        return await self.client.current_option_context()
+
 
 def create_runtime(env=None):
     env = dict(os.environ if env is None else env)

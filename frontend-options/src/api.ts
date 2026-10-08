@@ -2,13 +2,17 @@ export class ApiError extends Error {
   constructor(public code:string, message:string, public status:number) {super(message);}
 }
 export const sessionToken=()=>localStorage.getItem('algoTrader.accessToken');
+function principal(token:string){
+  try{return String(JSON.parse(atob(token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))).sub || token);}
+  catch{return token;}
+}
 export async function request<T>(path:string, signal:AbortSignal, body?:unknown):Promise<T> {
   const token=sessionToken();
   if(!token) throw new ApiError('AUTH_REQUIRED','请先在主界面登录。',401);
   const headers:Record<string,string>={Accept:'application/json',Authorization:`Bearer ${token}`};
   if(body!==undefined){
     headers['Content-Type']='application/json';
-    const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token+'\n'+path+'\n'+JSON.stringify(body)))))
+    const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(principal(token)+'\n'+path+'\n'+JSON.stringify(body)))))
       .map(x=>x.toString(16).padStart(2,'0')).join('');
     const storageKey='ati.options.command.'+hash;
     headers['Idempotency-Key']=sessionStorage.getItem(storageKey) || crypto.randomUUID();
