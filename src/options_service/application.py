@@ -17,6 +17,7 @@ from ati_shared_sdk.common.options.models import ExecutionTarget, OptionExecutio
 
 from .controls import CloseRound, EmergencyRound, RepriceRound, TightenRound
 from .grants import StopEntries
+from .imports import AcceptImport, ReceiveImport, ReviewImport
 
 
 class CreateBasket(EvidenceModel):
@@ -103,6 +104,30 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, close_callbacks
     @app.get("/health")
     async def health():
         return {"service": "options", "status": "ok"}
+
+    def importer():
+        require(service.imports is not None, "EXCHANGE_UNCONFIGURED", "Trusted exchange configuration is required.")
+        return service.imports
+
+    @app.post("/options-api/v1/imports", status_code=202)
+    async def receive_import(request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        return await importer().receive(await body(request, ReceiveImport), user.username, key)
+
+    @app.get("/options-api/v1/imports/{import_id}")
+    async def get_import(import_id: str, user=Depends(get_current_user)):
+        return await importer().get(import_id, user.username)
+
+    @app.get("/options-api/v1/import-conflicts/{conflict_id}")
+    async def get_import_conflict(conflict_id: str, user=Depends(get_current_user)):
+        return await importer().conflict(conflict_id, user.username)
+
+    @app.post("/options-api/v1/imports/{import_id}/review", status_code=202)
+    async def review_import(import_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        return await importer().request_review(import_id, await body(request, ReviewImport), user.username, key)
+
+    @app.post("/options-api/v1/imports/{import_id}/accept")
+    async def accept_import(import_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        return await importer().accept(import_id, await body(request, AcceptImport), user.username, key)
 
     @app.post("/options-api/v1/baskets", status_code=201)
     async def create(request: Request, user=Depends(get_current_user), key=Depends(command_id)):

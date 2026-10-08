@@ -14,12 +14,13 @@ from .grants import DailyGrantRepository, entry_trigger
 
 
 class LocalOptionsService:
-    def __init__(self, repository, *, risk, orders, guard, protection=None):
+    def __init__(self, repository, *, risk, orders, guard, protection=None, imports=None):
         self.repository, self.risk, self.orders, self.guard = repository, risk, orders, guard
         self.worker_lock = asyncio.Lock()
         self.protection = protection
         self.controls = LocalControlRepository(repository)
         self.grants = DailyGrantRepository(repository)
+        self.imports = imports
 
     async def create(self, request, subject, command_id):
         await self.guard.guard(request.execution_target)
@@ -31,6 +32,15 @@ class LocalOptionsService:
         current = await self.repository.read(request.spec.basket_id, subject)
         require(current["execution_target"] == request.spec.execution_target.model_dump(mode="json"),
                 "EXECUTION_TARGET_CHANGED", "Plan context differs from the basket.")
+        if current["origin"] is not None:
+            origin = current["origin"]
+            require(request.spec.selection_hash == origin["selection"]["content_hash"]
+                    and [leg.model_dump(mode="json") for leg in request.spec.legs] == origin["selection"]["legs"],
+                    "IMPORTED_SELECTION_CHANGED", "An imported basket keeps its original selection and economic legs.")
+            bindings = {item["canonical_id"]: item for item in origin["bindings"]}
+            require(all((item.provider_contract_id, item.local_symbol, item.exchange) ==
+                (bindings[item.contract_id]["broker_contract_id"], bindings[item.contract_id]["local_symbol"], bindings[item.contract_id]["exchange"])
+                for item in request.spec.bindings), "CONTRACT_BINDING_CHANGED", "Plan differs from the reviewed local mappings.")
         await self.guard.guard(request.spec.execution_target)
         identity = self.repository.operation_id(request.spec.basket_id, subject, command_id)
         entry = OptionEntryRequest(context=request.spec.execution_target, spec=request.spec,
@@ -315,6 +325,8 @@ class LocalOptionsService:
         return await self.reconcile(current["round_id"])
 
     async def run_once(self):
+        if self.imports is not None:
+            await self.imports.run_once()
         for identity in await self.grants.pending():
             try:
                 await self.advance_daily(identity)

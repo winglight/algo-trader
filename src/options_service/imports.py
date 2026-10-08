@@ -1,0 +1,226 @@
+"""Signed selection inbox and explicit draft acceptance, with read-only review."""
+
+from datetime import datetime, timedelta, timezone
+import logging
+
+from algo_trader_broker_sdk import dataclass_to_payload
+from algo_trader_broker_sdk.options import OptionContract, OptionContractKey, QualificationRequest, SnapshotRequest
+from pydantic import Field, field_validator
+
+from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Hash, Identifier
+from ati_shared_sdk.common.options.canonical import digest, utc_string
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
+from ati_shared_sdk.common.options.exchange import SelectionEnvelope
+from ati_shared_sdk.common.options.market_reads import market_scope
+from ati_shared_sdk.common.options.models import ExecutionTarget
+
+from .repository import checked, row, wire
+
+
+class ReceiveImport(EvidenceModel):
+    context: ExecutionTarget
+    envelope: SelectionEnvelope
+
+
+class ReviewImport(EvidenceModel):
+    context: ExecutionTarget
+    expected_version: int = Field(ge=1)
+
+
+class AcceptImport(ReviewImport):
+    review_version: int = Field(ge=1)
+    review_hash: Hash
+    item_ids: list[Identifier] = Field(min_length=1, max_length=1000)
+
+    @field_validator("item_ids")
+    @classmethod
+    def unique_items(cls, values):
+        require(len(values) == len(set(values)), "IMPORT_ITEMS_INVALID", "Selections must be unique.")
+        return values
+
+
+class LocalImportService:
+    def __init__(self, repository, *, verifier, market, guard, feed):
+        require(bool(feed), "IMPORT_FEED_UNCONFIGURED", "Import review requires an explicit market feed.")
+        self.repository, self.sessions = repository, repository.sessions
+        self.verifier, self.market, self.guard, self.feed = verifier, market, guard, feed
+
+    @staticmethod
+    def identity(subject, command_id):
+        return digest([subject, command_id])
+
+    async def previous(self, session, subject, command_id, kind, body, *, reserve=True):
+        if reserve:
+            await session.execute("""INSERT INTO option_local_import_operation
+                (operation_id,kind,request_hash) VALUES (:id,:kind,:request)
+                ON DUPLICATE KEY UPDATE operation_id=operation_id""", dict(id=self.identity(subject, command_id), kind=kind, request=digest(body)))
+        saved = await row(session, "SELECT * FROM option_local_import_operation WHERE operation_id=:id",
+            {"id": self.identity(subject, command_id)})
+        if saved:
+            require(saved["kind"] == kind and saved["request_hash"] == digest(body), "IDEMPOTENCY_CONFLICT", "Import command already has another payload.")
+            if saved["receipt"] is not None:
+                return checked(saved["receipt"], saved["receipt_hash"])
+
+    async def receipt(self, session, subject, command_id, kind, body, result, import_id):
+        await session.execute("""UPDATE option_local_import_operation SET receipt=:receipt,receipt_hash=:hash,import_id=:import_id
+            WHERE operation_id=:id AND kind=:kind AND request_hash=:request""",
+            dict(id=self.identity(subject, command_id), kind=kind, request=digest(body), receipt=wire(result), hash=digest(result), import_id=import_id))
+
+    async def read(self, session, identity, subject=None, lock=False):
+        saved = await row(session, "SELECT * FROM option_local_import WHERE import_id=:id" + (" FOR UPDATE" if lock else ""), {"id": identity})
+        if saved is None or (subject is not None and saved["subject"] != subject):
+            raise OptionDomainError("IMPORT_NOT_FOUND", "Import was not found.", status=404)
+        return checked(saved["payload"], saved["payload_hash"])
+
+    async def get(self, identity, subject):
+        async with self.sessions() as session:
+            return await self.read(session, identity, subject)
+
+    async def save(self, session, payload):
+        payload = {**payload, "resource_version": payload["resource_version"] + 1}
+        await session.execute("""UPDATE option_local_import SET status=:status,resource_version=:version,
+            payload=:payload,payload_hash=:hash WHERE import_id=:id""", dict(id=payload["import_id"],
+            status=payload["status"], version=payload["resource_version"], payload=wire(payload), hash=digest(payload)))
+        return payload
+
+    async def receive(self, request, subject, command_id):
+        body = request.model_dump(mode="json")
+        async with self.sessions() as session:
+            prior = await self.previous(session, subject, command_id, "RECEIVE", body, reserve=False)
+        if prior is not None:
+            return prior
+        bundle = self.verifier.verify(request.envelope)
+        require(bundle.environment == request.context.environment, "EXCHANGE_AUDIENCE_MISMATCH", "Bundle and execution environment differ.")
+        await self.guard.guard(request.context)
+        identity = digest([bundle.iss, bundle.tenant_id, bundle.instance_id, bundle.environment, bundle.bundle_id])
+        replay = digest([bundle.iss, bundle.tenant_id, bundle.instance_id, bundle.environment, bundle.jti])
+        async with self.sessions() as session:
+            prior = await self.previous(session, subject, command_id, "RECEIVE", body)
+            if prior is not None:
+                return prior
+            # The inbox row serializes both the bundle and its permanent jti.
+            await session.execute("""INSERT INTO option_local_import
+                (import_id,replay_key,subject,bundle_hash,payload,payload_hash)
+                VALUES (:id,:replay,:subject,:bundle,'{}',:empty)
+                ON DUPLICATE KEY UPDATE import_id=import_id""", dict(id=identity, replay=replay, subject=subject,
+                bundle=bundle.payload_hash, empty=digest({})))
+            saved = await row(session, "SELECT * FROM option_local_import WHERE import_id=:id OR replay_key=:replay FOR UPDATE", dict(id=identity, replay=replay))
+            require(saved["subject"] == subject, "IMPORT_SCOPE_CONFLICT", "Bundle is already bound to another local user.")
+            payload = checked(saved["payload"], saved["payload_hash"])
+            if saved["bundle_hash"] != bundle.payload_hash or saved["import_id"] != identity:
+                conflict_id = digest([identity, replay, bundle.payload_hash, subject])
+                result = dict(conflict_id=conflict_id, status="QUARANTINED", reasons=["EXCHANGE_REPLAY_CONFLICT"],
+                    status_url="/options-api/v1/import-conflicts/" + conflict_id)
+                evidence = {**result, "request": body, "retained_import_id": saved["import_id"]}
+                await session.execute("""INSERT INTO option_local_import_quarantine
+                    (conflict_id,subject,payload,payload_hash) VALUES (:id,:subject,:payload,:hash)
+                    ON DUPLICATE KEY UPDATE conflict_id=conflict_id""", dict(id=conflict_id, subject=subject, payload=wire(evidence), hash=digest(evidence)))
+                await self.receipt(session, subject, command_id, "RECEIVE", body, result, saved["import_id"])
+                return result
+            if payload:
+                require(payload["context"] == body["context"], "IMPORT_SCOPE_CONFLICT", "Import is already bound to another execution target.")
+            else:
+                payload = dict(import_id=identity, subject=subject, context=body["context"], envelope=body["envelope"],
+                    bundle=bundle.model_dump(mode="json", by_alias=True), resource_version=0, status="RECEIVED",
+                    review=None, last_receipt=None, receipt_revision=0, reasons=[])
+                payload = await self.save(session, payload)
+            result = dict(import_id=identity, status=payload["status"], resource_version=payload["resource_version"],
+                status_url="/options-api/v1/imports/" + identity)
+            await self.receipt(session, subject, command_id, "RECEIVE", body, result, identity)
+            return result
+
+    async def conflict(self, identity, subject):
+        async with self.sessions() as session:
+            saved = await row(session, "SELECT * FROM option_local_import_quarantine WHERE conflict_id=:id AND subject=:subject",
+                dict(id=identity, subject=subject))
+            if saved is None:
+                raise OptionDomainError("IMPORT_NOT_FOUND", "Conflict was not found.", status=404)
+            return checked(saved["payload"], saved["payload_hash"])
+
+    async def request_review(self, identity, request, subject, command_id):
+        body = {"import_id": identity, **request.model_dump(mode="json")}
+        await self.guard.guard(request.context)
+        async with self.sessions() as session:
+            prior = await self.previous(session, subject, command_id, "REVIEW", body)
+            if prior is not None:
+                return prior
+            current = await self.read(session, identity, subject, lock=True)
+            self.repository.version(current, request.expected_version)
+            require(current["context"] == body["context"], "EXECUTION_TARGET_CHANGED", "Review context differs from the import.")
+            current.update(status="REVIEW_PENDING", review=None, reasons=[])
+            result = await self.save(session, current)
+            await self.receipt(session, subject, command_id, "REVIEW", body, result, identity)
+            return result
+
+    async def qualify(self, selection, target):
+        contracts = tuple(OptionContract(canonical_id=leg.contract.contract_id,
+            key=OptionContractKey(**leg.contract.model_dump(exclude={"contract_id"})), last_trade_at=None,
+            exercise_cutoff_at=None, calendar_version=None, status="UNKNOWN") for leg in selection.legs)
+        return await self.market.resolve(target, QualificationRequest(**dataclass_to_payload(market_scope(target)), contracts=contracts))
+
+    async def review(self, identity):
+        async with self.sessions() as session:
+            current = await self.read(session, identity)
+        if current["status"] not in {"RECEIVED", "REVIEW_PENDING"}:
+            return
+        envelope = SelectionEnvelope.model_validate(current["envelope"])
+        bundle = self.verifier.verify(envelope)
+        target = ExecutionTarget.model_validate(current["context"])
+        await self.guard.guard(target)
+        items = []
+        for selection in bundle.selections:
+            qualified = await self.qualify(selection, target)
+            exact = all(item.status == "EXACT" for item in qualified.results)
+            bindings = [dataclass_to_payload(item.binding) for item in qualified.results if item.binding]
+            reasons = sorted({reason for item in qualified.results for reason in item.reason_codes})
+            snapshot = None
+            if exact:
+                try:
+                    snapshot = await self.market.raw_snapshot(target, SnapshotRequest(**dataclass_to_payload(market_scope(target)),
+                        bindings=tuple(item.binding for item in qualified.results), feed=self.feed, purpose="RESEARCH", max_age_ms=3000, max_leg_skew_ms=1000))
+                    if not snapshot.complete:
+                        reasons.append("REVIEW_QUOTES_INCOMPLETE")
+                except OptionDomainError as exc:
+                    reasons.append(exc.code)
+            else:
+                reasons.append("CONTRACT_QUALIFICATION_REQUIRED")
+            items.append(dict(selection_id=selection.selection_id, selection_hash=selection.content_hash,
+                status="REVIEWED" if exact else "BLOCKED", bindings=bindings, qualifications=dataclass_to_payload(qualified),
+                quotes=dataclass_to_payload(snapshot) if snapshot else None, reason_codes=sorted(set(reasons))))
+        await self.guard.guard(target)
+        async with self.sessions() as session:
+            latest = await self.read(session, identity, lock=True)
+            if latest["resource_version"] != current["resource_version"] or latest["status"] != current["status"]:
+                return
+            now = await self.repository.now(session)
+            expires = min(now + timedelta(minutes=5), datetime.fromtimestamp(bundle.exp, timezone.utc))
+            review = dict(review_version=current["resource_version"] + 1, context=current["context"],
+                reviewed_at=utc_string(now), expires_at=utc_string(expires), items=items)
+            review["review_hash"] = digest(review)
+            await session.execute("""INSERT INTO option_local_import_review (import_id,review_version,payload,payload_hash)
+                VALUES (:id,:version,:payload,:hash)""", dict(id=identity, version=review["review_version"], payload=wire(review), hash=digest(review)))
+            current.update(status="REVIEWED", review=review, reasons=[])
+            await self.save(session, current)
+
+    async def accept(self, identity, request, subject, command_id):
+        from .import_acceptance import accept_import
+        return await accept_import(self, identity, request, subject, command_id)
+
+    async def run_once(self):
+        async with self.sessions() as session:
+            values = await session.execute("SELECT import_id FROM option_local_import WHERE status IN ('RECEIVED','REVIEW_PENDING') ORDER BY created_at LIMIT 100")
+            identities = [item["import_id"] for item in values.mappings().all()]
+        for identity in identities:
+            try:
+                await self.review(identity)
+            except Exception as exc:
+                logging.getLogger(__name__).warning("Import %s review remains pending: %s", identity,
+                    getattr(exc, "code", "IMPORT_REVIEW_UNAVAILABLE"), exc_info=not isinstance(exc, OptionDomainError))
+                async with self.sessions() as session:
+                    current = await self.read(session, identity, lock=True)
+                    if current["status"] in {"RECEIVED", "REVIEW_PENDING"}:
+                        code = getattr(exc, "code", "IMPORT_REVIEW_UNAVAILABLE")
+                        current["reasons"] = [code]
+                        if code in {"BUNDLE_EXPIRED", "EXCHANGE_KEY_UNTRUSTED", "EXCHANGE_AUDIENCE_MISMATCH"}:
+                            current["status"] = "BLOCKED"
+                        await self.save(session, current)

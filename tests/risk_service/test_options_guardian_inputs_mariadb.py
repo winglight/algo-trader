@@ -42,6 +42,10 @@ from src.account.options_service import OptionAccountEvidenceService
 from src.options_service.application import create_app as local_options_app
 from src.options_service.repository import LocalOptionsRepository
 from src.options_service.service import LocalOptionsService
+from src.options_service.imports import LocalImportService
+from ati_shared_sdk.common.options.exchange import ExchangeAudience, SelectionExchangeVerifier, TrustedExchangeKey, sign_selection_bundle
+from ati_shared_sdk.common.options.market import OptionMarketClient
+from ati_shared_sdk.common.options.models import OptionSelection, SelectionBundlePayload
 from ati_shared_sdk.common.options.emergency import OptionEmergencyState
 from ati_shared_sdk.common.http_security import create_access_token
 from ati_shared_sdk.common.options.entry_client import OptionEntryPrepared
@@ -88,7 +92,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
             async with orders_database(target) as (groups, fills, order_sessions, _):
                 sql = (ROOT / "data/algo_trader.sql").read_text()
                 async with sessions() as session:
-                    for suffix in ("PROTECTION", "ACCOUNT", "OPTION_DISPATCH", "LIFECYCLE_EVIDENCE", "ENTRY_POLICY", "LOCAL_ORCHESTRATION"):
+                    for suffix in ("PROTECTION", "ACCOUNT", "OPTION_DISPATCH", "LIFECYCLE_EVIDENCE", "ENTRY_POLICY", "LOCAL_ORCHESTRATION", "LOCAL_IMPORTS"):
                         block = sql.split(f"-- ATI_OPTIONS_V9_{suffix}_BEGIN")[1].split(f"-- ATI_OPTIONS_V9_{suffix}_END")[0]
                         block = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("--"))
                         for statement in block.split(";"):
@@ -329,17 +333,61 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             # The existing successful round now enters through
                             # actual Local create/preview/confirm/start HTTP.
                             local_repository = LocalOptionsRepository(sessions)
+                            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+                            import json
+                            signing_key = Ed25519PrivateKey.generate()
+                            verifier = SelectionExchangeVerifier(ExchangeAudience("fixture-tenant", "fixture-instance", "PAPER", "fixture-paper"),
+                                {"fixture-key": TrustedExchangeKey("fixture-studio", signing_key.public_key())})
+                            imports = LocalImportService(local_repository, verifier=verifier, guard=guard, feed="OPRA",
+                                market=OptionMarketClient("http://market", service_token=tokens["options"], client=market.client._client))
                             local = LocalOptionsService(local_repository, risk=entry_client, orders=options, guard=guard,
-                                protection=OptionProtectionClient("http://risk", service_token=tokens["options"], client=risk_http))
+                                protection=OptionProtectionClient("http://risk", service_token=tokens["options"], client=risk_http), imports=imports)
                             subject = spec.confirmation.confirmed_by
                             app = local_options_app(local, jwt_secret="local-fixture-only", worker_enabled=False)
                             authorization = create_access_token(subject, secret="local-fixture-only", expire_minutes=5)
                             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://options",
                                     headers={"Authorization": "Bearer " + authorization}) as local_http:
+                                selection_wire = json.loads((ROOT.parent / "ati-shared-sdk/tests/options/fixtures/golden-lifecycle.json").read_text())["selection"]
+                                selection_wire.update(selection_id="selection_" + str(uuid4()), legs=[leg.model_dump(mode="json") for leg in spec.legs],
+                                    created_at=utc_string(datetime.now(timezone.utc)), target_at=None, view=None)
+                                selection_wire["content_hash"] = content_hash("OptionSelection", selection_wire)
+                                selection = OptionSelection.model_validate(selection_wire)
+                                issued = datetime.now(timezone.utc)
+                                bundle_wire = dict(schema="options.exchange/1.0", kind="SELECTION_BUNDLE", bundle_id="bundle_" + str(uuid4()),
+                                    iss="fixture-studio", aud="fixture-paper", tenant_id="fixture-tenant", instance_id="fixture-instance", environment="PAPER",
+                                    jti=str(uuid4()), iat=int(issued.timestamp()), nbf=int(issued.timestamp()), exp=int(issued.timestamp()) + 600,
+                                    payload_hash="0" * 64, selections=[selection.model_dump(mode="json", by_alias=True)],
+                                    rights=dict(license_reference="fixture-license", purpose="LOCAL_REVIEW", exported_fields=["selections"],
+                                        retain_until=utc_string(issued + timedelta(hours=1)), raw_market_data_included=False))
+                                bundle_wire["payload_hash"] = content_hash("SelectionBundlePayload", bundle_wire)
+                                signed = sign_selection_bundle(SelectionBundlePayload.model_validate(bundle_wire), private_key=signing_key,
+                                    kid="fixture-key", request_id="fixture-import")
+                                import_body = {"context": target.model_dump(mode="json"), "envelope": signed.model_dump(mode="json")}
+                                received_import = await local_http.post("/options-api/v1/imports", headers={"Idempotency-Key": "receive-import"}, json=import_body)
+                                assert received_import.status_code == 202, received_import.text
+                                assert (await local_http.post("/options-api/v1/imports", headers={"Idempotency-Key": "receive-import"}, json=import_body)).json() == received_import.json()
+                                await local.run_once()
+                                reviewed_import = (await local_http.get(received_import.json()["status_url"])).json()
+                                assert reviewed_import["status"] == "REVIEWED", reviewed_import
+                                import_review = reviewed_import["review"]
+                                assert import_review["items"][0]["quotes"]["complete"]
+                                accepted_body = {"context": target.model_dump(mode="json"), "expected_version": reviewed_import["resource_version"],
+                                    "review_version": import_review["review_version"], "review_hash": import_review["review_hash"], "item_ids": [selection.selection_id]}
+                                accept_path = received_import.json()["status_url"] + "/accept"
+                                accepted_import = await local_http.post(accept_path, headers={"Idempotency-Key": "accept-import"}, json=accepted_body)
+                                assert accepted_import.status_code == 200, accepted_import.text
+                                assert (await local_http.post(accept_path, headers={"Idempotency-Key": "accept-import"}, json=accepted_body)).json() == accepted_import.json()
+                                imported_receipt = accepted_import.json()
+                                assert imported_receipt["results"][0]["status"] == "ACCEPTED_AS_DRAFT"
+                                spec = copy(spec, basket_id=imported_receipt["results"][0]["basket_id"], selection_hash=selection.content_hash)
                                 path = "/options-api/v1/baskets/" + spec.basket_id
-                                created = await local_http.post("/options-api/v1/baskets", headers={"Idempotency-Key": "create"},
-                                    json={"basket_id": spec.basket_id, "execution_target": target.model_dump(mode="json")})
-                                assert created.status_code == 201 and created.json()["status"] == "DRAFT", created.text
+                                draft = (await local_http.get(path)).json()
+                                assert draft["status"] == "DRAFT" and draft["plan"] is None
+                                assert draft["origin"]["selection"] == selection.model_dump(mode="json", by_alias=True)
+                                async with sessions() as session:
+                                    outbox = (await session.execute("SELECT event_id FROM option_local_outbox WHERE event_id=:id", {"id": imported_receipt["receipt_id"]})).mappings().first()
+                                    assert outbox is not None
+                                assert not market.native.submitted
                                 preview = await local_http.post(path + "/plans/preview", headers={"Idempotency-Key": "preview"},
                                     json={"expected_version": 1, "spec": spec.model_dump(mode="json")})
                                 assert preview.status_code == 200 and preview.json()["decision"]["allowed"], preview.text
@@ -858,9 +906,17 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert not any(actual.values()) and len(market.native.submitted) == 11
                 finally:
                     async with sessions() as session:
-                        for table in ("option_local_day", "option_local_grant", "option_local_control", "option_local_operation", "option_local_round", "option_local_plan"):
+                        for table in ("option_local_day", "option_local_grant", "option_local_control", "option_local_operation", "option_local_round", "option_local_plan", "option_local_origin"):
                             await session.execute(f"DELETE FROM {table} WHERE basket_id IN (SELECT basket_id FROM option_local_basket WHERE account_key=:key)", {"key": scope.key})
                         await session.execute("DELETE FROM option_local_basket WHERE account_key=:key", {"key": scope.key})
+                        import_rows = (await session.execute("SELECT import_id FROM option_local_import WHERE JSON_UNQUOTE(JSON_EXTRACT(payload,'$.context.account_id'))=:id", {"id": target.account_id})).mappings().all()
+                        for imported in import_rows:
+                            operations = (await session.execute("SELECT receipt FROM option_local_import_operation WHERE import_id=:id AND kind='ACCEPT'", {"id": imported["import_id"]})).mappings().all()
+                            for operation in operations:
+                                await session.execute("DELETE FROM option_local_outbox WHERE event_id=:id", {"id": json.loads(operation["receipt"])["receipt_id"]})
+                            for table in ("option_local_import_operation", "option_local_import_review"):
+                                await session.execute(f"DELETE FROM {table} WHERE import_id=:id", {"id": imported["import_id"]})
+                            await session.execute("DELETE FROM option_local_import WHERE import_id=:id", {"id": imported["import_id"]})
                         for table in ("option_entry_resolution", "option_entry_policy_definition", "broker_option_cancel", "broker_option_lifecycle_evidence", "broker_option_dispatch", "option_entry_replacement", "option_protection_command", "option_protection_session", "option_account_outbox", "option_account_fee", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):
                             await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": scope.key})
     asyncio.run(scenario())
