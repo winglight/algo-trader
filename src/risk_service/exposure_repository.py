@@ -22,6 +22,7 @@ from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.exposure import AccountExposureClaim
 from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
 from ati_shared_sdk.common.options.entry_authorization import option_reservation_id
+from ati_shared_sdk.common.options.delivery_close import DeliveryReductionEvidence, require_delivery_account
 
 
 class AdmissionModel(BaseModel):
@@ -193,7 +194,7 @@ class ExposureRepository:
             require(digest(receipt) == result["receipt_hash"], "EXPOSURE_RECEIPT_CONFLICT", "Exposure command receipt changed.")
             return receipt
 
-    async def verify_account_evidence(self, evidence: AccountEvidenceSnapshot, *, reducing=False):
+    async def verify_account_evidence(self, evidence: AccountEvidenceSnapshot, *, reducing=False, delivery_evidence=None):
         """Compare a remotely collected proof inside the financial transaction.
 
         A caller in public_command uses the bound repository, so this check and
@@ -204,9 +205,12 @@ class ExposureRepository:
         scope = AccountScope(broker=target.broker, environment=target.environment, account_id=target.account_id)
         async with self.sessions() as session:
             budget = await self._lock(session, scope.key)
-            self._ready(budget, self._now(), reducing=reducing)
+            self._ready(budget, self._now(), reducing=reducing, delivery_evidence=delivery_evidence)
             evidence.require_fresh(self.clock())
-            require(evidence.complete, "ACCOUNT_RECONCILIATION_REQUIRED", "Account evidence has unresolved exposure or permissions.")
+            if isinstance(delivery_evidence, DeliveryReductionEvidence):
+                require_delivery_account(evidence, delivery_evidence, now=self.clock())
+            else:
+                require(evidence.complete, "ACCOUNT_RECONCILIATION_REQUIRED", "Account evidence has unresolved exposure or permissions.")
             observation = evidence.observation
             require((budget["profile_id"], budget["generation"], budget["account_checkpoint"],
                      budget.get("broker_snapshot_id") or budget["snapshot_id"]) ==
@@ -239,7 +243,8 @@ class ExposureRepository:
                                      {"key": scope.key, "id": intent.reservation_id})
             require(stored is not None, "RESERVATION_NOT_FOUND", "Dispatch reservation is missing.")
             reducing = self._reduction(stored, reduction_evidence)
-            await bound.verify_account_evidence(evidence, reducing=reducing)
+            await bound.verify_account_evidence(evidence, reducing=reducing, delivery_evidence=reduction_evidence)
+            await self._stock_close_capacity(session, budget, self._read(stored)['source_claim'])
             stored = self._read(stored)
             claim = AccountExposureClaim.model_validate(stored["source_claim"])
             require(stored["status"] == "COMMITTED" and stored["owner_domain"] in {"LEGACY", "MANUAL"} and
@@ -249,7 +254,11 @@ class ExposureRepository:
                     (target, intent.command_id, intent.claim_hash, intent.order_payload_hash, intent.account_checkpoint, intent.expires_at),
                     "DISPATCH_AUTHORIZATION_INVALID", "Risk has not committed this exact order and claim.")
             require(evidence.checkpoint == intent.account_checkpoint, "ACCOUNT_CHECKPOINT_CHANGED", "Dispatch checkpoint is no longer current.")
-            now = self.clock()
+            # Orders and Runner validate this short-lived proof against the
+            # shared database clock. A different host clock can otherwise make
+            # a just-issued authorization appear to be in the future.
+            clock = await self._row(session, "SELECT UTC_TIMESTAMP(6) AS now", {})
+            now = clock['now'].replace(tzinfo=timezone.utc)
             valid_until = min(now + timedelta(seconds=2), utc_datetime(intent.expires_at),
                 budget["as_of"].replace(tzinfo=timezone.utc) + timedelta(seconds=5),
                 utc_datetime(evidence.capabilities.valid_until),
@@ -369,7 +378,7 @@ class ExposureRepository:
         return evidence
 
     @staticmethod
-    def _ready(budget, now, *, reducing=False):
+    def _ready(budget, now, *, reducing=False, delivery_evidence=None):
         if budget.get("admission_evidence") is not None:
             proof = strict_json_loads(budget["admission_evidence"])
             require(digest(proof) == budget["admission_evidence_hash"], "ADMISSION_EVIDENCE_INVALID", "Account activation proof changed.")
@@ -379,11 +388,53 @@ class ExposureRepository:
         require(not budget.get("option_recovery_required", False), "ACCOUNT_RECOVERY_REQUIRED", "Late option exposure must be reconciled before new entry.")
         require(budget["options_enabled"], "ACCOUNT_OPTIONS_DISABLED", "Coordinated admission is not enabled for this account.")
         require(budget["all_order_writers_admission_version"] >= 1, "ADMISSION_WRITERS_INCOMPLETE", "Not all account order writers use admission.")
-        require(budget["complete"] and budget["unresolved_orders"] == 0 and budget["unallocated_positions"] == 0,
+        delivery_review = False
+        if isinstance(delivery_evidence, DeliveryReductionEvidence):
+            evidence = ExposureRepository._installed_delivery_account(budget, delivery_evidence, now)
+            delivery_review = evidence.observation.option_buying_power is not None and decimal_value(evidence.observation.option_buying_power) >= 0 \
+                and decimal_value(evidence.observation.cash_available) >= 0
+        require((budget["complete"] or delivery_review) and budget["unresolved_orders"] == 0 and budget["unallocated_positions"] == 0,
                 "ACCOUNT_RECONCILIATION_REQUIRED", "Unresolved account risk blocks new entry.")
         require(reducing or not budget["global_halt"], "ACCOUNT_HALTED", "Account has halted new exposure.")
         require(budget["as_of"] is not None and timedelta(0) <= now - budget["as_of"] <= timedelta(seconds=5),
                 "ACCOUNT_SNAPSHOT_STALE", "Account snapshot must be at most five seconds old.")
+
+    @staticmethod
+    def _installed_delivery_account(budget, proof, now):
+        require(budget.get('account_evidence') is not None, 'ACCOUNT_EVIDENCE_UNAVAILABLE', 'Delivery exit requires retained Account evidence.')
+        wire = strict_json_loads(budget['account_evidence'])
+        require(digest(wire) == budget['account_evidence_hash'], 'ACCOUNT_BUDGET_EVIDENCE_MISMATCH', 'Retained Account evidence changed.')
+        evidence = AccountEvidenceSnapshot.model_validate(wire)
+        require(evidence.checkpoint == budget['account_checkpoint'], 'ACCOUNT_CHECKPOINT_CHANGED', 'Installed Account evidence differs from the budget.')
+        require_delivery_account(evidence, proof, now=now.replace(tzinfo=timezone.utc), inventory=False)
+        return evidence
+
+    async def _stock_close_capacity(self, session, budget, source):
+        """Shared native-stock capacity includes other pending admitted closes."""
+        claim = AccountExposureClaim.model_validate(source) if source else None
+        if claim is None or claim.opening_or_reducing != 'REDUCING':
+            return
+        records = (await session.execute('''SELECT source_claim FROM account_exposure_claims WHERE account_key=:key
+            AND (status='COMMITTED' OR (status='HELD' AND expires_at>:now)) LIMIT 10001''',
+            {'key': budget['account_key'], 'now': self._now()})).mappings().all()
+        require(len(records) <= 10000, 'OWNERSHIP_EVIDENCE_LIMIT', 'Admitted stock closes exceed their evidence bound.')
+        claims = [AccountExposureClaim.model_validate(strict_json_loads(item['source_claim'])) for item in records if item['source_claim']]
+        instrument = claim.contract_deltas[0].instrument_id
+        closes = [item for item in claims if item.opening_or_reducing == 'REDUCING' and len(item.contract_deltas) == 1
+                  and item.contract_deltas[0].instrument_id == instrument and item.command_id != claim.command_id]
+        if claim.estimation_source != 'delivery-owned-close-v1' and not any(item.estimation_source == 'delivery-owned-close-v1' for item in closes):
+            return
+        wire = strict_json_loads(budget.get('account_evidence') or '{}')
+        require(digest(wire) == budget.get('account_evidence_hash'), 'ACCOUNT_EVIDENCE_UNAVAILABLE', 'Stock capacity requires retained Account evidence.')
+        evidence = AccountEvidenceSnapshot.model_validate(wire)
+        stocks = evidence.observation.stock_inventory
+        require(stocks is not None and stocks.complete and not stocks.reason_codes
+                and 0 <= (self.clock() - utc_datetime(stocks.as_of)).total_seconds() <= 5,
+                'STOCK_INVENTORY_UNAVAILABLE', 'Native stock capacity must be complete and current.')
+        native = next((decimal_value(item.signed_quantity) for item in stocks.positions if item.instrument_id == instrument), Decimal(0))
+        quantities = [decimal_value(item.contract_deltas[0].signed_quantity) for item in closes + [claim]]
+        require(all(native * quantity < 0 for quantity in quantities) and sum(abs(quantity) for quantity in quantities) <= abs(native),
+                'DELIVERY_REDUCE_ONLY_REQUIRED', 'Concurrent admitted stock exits exceed the current native inventory.')
 
     @staticmethod
     def _capacity(budget, totals, bp, cash, risk, *, reducing=False):
@@ -444,7 +495,8 @@ class ExposureRepository:
                         now < utc_datetime(request.source_claim.expires_at).replace(tzinfo=None),
                         "EXPOSURE_ESTIMATE_EXPIRED", "A fresh conservative estimate is required.")
             reducing = self._reduction(request.model_dump(mode="json"), reduction_evidence)
-            self._ready(budget, now, reducing=reducing)
+            self._ready(budget, now, reducing=reducing, delivery_evidence=reduction_evidence)
+            await self._stock_close_capacity(session, budget, request.source_claim.model_dump(mode='json') if request.source_claim else None)
             require(budget["profile_id"] == request.profile_id and budget["generation"] == request.expected_generation,
                     "EXECUTION_TARGET_CHANGED", "Admission target changed.")
             require((budget.get("broker_snapshot_id") or budget["snapshot_id"]) == request.snapshot_id and budget["account_checkpoint"] == request.account_checkpoint,
@@ -552,7 +604,8 @@ class ExposureRepository:
                 return self._read(row)
             require(row["resource_version"] == expected_version, "VERSION_CONFLICT", "Reservation version changed.")
             require(row["status"] == "HELD" and row["expires_at"] > self._now(), "RESERVATION_EXPIRED", "Only an unexpired HELD claim can be committed.")
-            self._ready(budget, self._now(), reducing=reducing)
+            self._ready(budget, self._now(), reducing=reducing, delivery_evidence=reduction_evidence)
+            await self._stock_close_capacity(session, budget, self._read(row)['source_claim'])
             require(budget["profile_id"] == profile_id and budget["generation"] == generation, "EXECUTION_TARGET_CHANGED", "Account changed before claim.")
             require(budget["account_checkpoint"] == row["account_checkpoint"], "ACCOUNT_CHECKPOINT_CHANGED",
                     "Account changed after reservation; obtain a new admission decision.")
@@ -565,7 +618,8 @@ class ExposureRepository:
             return self._read(row)
 
     async def mark_reflected(self, account: AccountScope, reservation_id: str, *, expected_version: int,
-                             account_checkpoint: str, evidence_ref: str, reflection_evidence: dict | None = None) -> dict:
+                             account_checkpoint: str, evidence_ref: str, reflection_evidence: dict | None = None,
+                             delivery_evidence=None) -> dict:
         """Reduce duplicate BP/cash only with proof tied to the installed checkpoint.
 
         The held risk remains until terminal reconciliation. Counting it in
@@ -583,7 +637,14 @@ class ExposureRepository:
                 return self._read(row)
             require(row["resource_version"] == expected_version, "VERSION_CONFLICT", "Reservation version changed.")
             require(row["status"] == "COMMITTED", "RESERVATION_STATE_INVALID", "Only a committed claim can be reflected.")
-            require(budget["complete"] and budget["account_checkpoint"] == account_checkpoint and
+            delivery_review = False
+            if isinstance(delivery_evidence, DeliveryReductionEvidence):
+                self._installed_delivery_account(budget, delivery_evidence, self._now())
+                require(delivery_evidence.allocation.order_id == int(row['bound_legacy_order_id'])
+                        and delivery_evidence.allocation.order_payload_hash == row['order_payload_hash'],
+                        'DELIVERY_CLOSE_INVALID', 'Reflection must retain the reserved delivery stock order.')
+                delivery_review = True
+            require((budget["complete"] or delivery_review) and budget["account_checkpoint"] == account_checkpoint and
                     budget["as_of"] >= row["created_at"], "ACCOUNT_CHECKPOINT_CHANGED", "Proof must match the complete installed Account checkpoint.")
             await session.execute("""UPDATE account_exposure_claims SET status='REFLECTED',remaining_bp_cash=0,
                 remaining_cash=0,account_checkpoint=:checkpoint,reflection_evidence_ref=:evidence,

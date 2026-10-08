@@ -121,6 +121,9 @@ class CashReflectionRepository(CashControlRepository):
             from .cash_reduction import CashReductionRepository
             await CashReductionRepository(self.dispatch).settle(session, query.context, query.order_id,
                 Decimal(state.filled_quantity), query.evidence_ref)
+            from .delivery_close import DeliveryCloseRepository
+            await DeliveryCloseRepository(self.dispatch).settle(session, query.context, query.order_id,
+                Decimal(state.filled_quantity), query.evidence_ref)
             await session.execute("UPDATE orders SET status=:status,filled_quantity=:filled,remaining_quantity=0 WHERE id=:order",
                 {"order": query.order_id, "filled": Decimal(state.filled_quantity),
                  "status": "Filled" if state.status == "FILLED" else "Rejected" if state.status == "REJECTED" else "Cancelled"})

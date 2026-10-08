@@ -9,6 +9,7 @@ from ati_shared_sdk.common.options.exposure import AccountExposureClaim, Exposur
 from ati_shared_sdk.common.options.models import ExecutionTarget, Reservation
 from ati_shared_sdk.common.options.canonical import decimal_value, utc_datetime
 from ati_shared_sdk.common.options.cash_reduction import CashReductionQuery, CashReductionEvidence
+from ati_shared_sdk.common.options.delivery_close import DeliveryReductionEvidence, require_delivery_account
 from ati_shared_sdk.common.options.stock_control import StockTerminalQuery, StockTerminalEvidence, StockReflectionEvidence
 
 from .exposure_repository import AccountScope, ExposureRepository, ExposureRequest
@@ -36,9 +37,9 @@ class ExposureService:
         require(claim.owner_domain in {"LEGACY", "MANUAL"}, "OPTIONS_PREPARATION_REQUIRED",
                 "Option entries use the atomic reservation and Guardian preparation path.")
         require(claim.opening_or_reducing == "OPENING" or
-                (claim.estimation_source == "cash-owned-close-v1" and claim.reduction_ref is not None), "EXPOSURE_REDUCTION_REQUIRES_OWNERSHIP",
+                (claim.estimation_source in {"cash-owned-close-v1", "delivery-owned-close-v1"} and claim.reduction_ref is not None), "EXPOSURE_REDUCTION_REQUIRES_OWNERSHIP",
                 "A reduction requires verified owned quantities and closing allocation.")
-        source = "cash-limit-v1" if claim.estimation_source == "cash-owned-close-v1" else claim.estimation_source
+        source = "cash-limit-v1" if claim.estimation_source in {"cash-owned-close-v1", "delivery-owned-close-v1"} else claim.estimation_source
         allowed = self.certified_sources.get(source, frozenset())
         if source == "cash-limit-v1" and "US_EQUITY" not in allowed and self.admission_policies is not None:
             self.admission_policies.resolve(claim.execution_target, self.repository.clock())
@@ -51,25 +52,30 @@ class ExposureService:
             return None
         require(self.terminal_orders is not None, "CASH_OWNERSHIP_UNAVAILABLE", "Risk needs independently authenticated closing allocations.")
         query = CashReductionQuery(context=claim.execution_target, reduction_ref=claim.reduction_ref)
-        proof = CashReductionEvidence.model_validate((await self.terminal_orders.cash_reduction(query)).model_dump(mode="json"))
+        delivery = claim.estimation_source == 'delivery-owned-close-v1'
+        proof = (DeliveryReductionEvidence.model_validate((await self.terminal_orders.delivery_reduction(query)).model_dump(mode='json'))
+                 if delivery else CashReductionEvidence.model_validate((await self.terminal_orders.cash_reduction(query)).model_dump(mode="json")))
         allocation = proof.allocation
         require(proof.query == query and allocation.order_payload_hash == payload_hash
                 and (order_id is None or str(allocation.order_id) == str(order_id))
                 and (allocation.owner_domain, allocation.owner_id) == (claim.owner_domain, claim.owner_id)
                 and len(claim.contract_deltas) == 1 and claim.contract_deltas[0].asset_class == "US_EQUITY"
                 and claim.contract_deltas[0].instrument_id == allocation.instrument_id
-                and decimal_value(claim.contract_deltas[0].signed_quantity) == -allocation.quantity
+                and decimal_value(claim.contract_deltas[0].signed_quantity) == (allocation.signed_quantity if delivery else -allocation.quantity)
                 and decimal_value(claim.incremental_max_loss_cash) == 0,
                 "CASH_OWNERSHIP_INVALID", "Reduction must match its reserved original executions and complete closing order.")
         return proof
 
-    async def proof(self, target):
+    async def proof(self, target, reduction=None):
         require(self.account is not None, "ACCOUNT_EVIDENCE_UNAVAILABLE", "Risk needs independently authenticated Account evidence.")
         value = await self.account.snapshot(target, refresh=False)
         checked = AccountEvidenceSnapshot.model_validate(value.model_dump(mode="json"))
         require(checked.observation.execution_target == target, "EXECUTION_TARGET_CHANGED", "Account returned another context.")
         checked.require_fresh(self.repository.clock())
-        require(checked.complete, "ACCOUNT_RECONCILIATION_REQUIRED", "Account contains unresolved exposure or permissions.")
+        if isinstance(reduction, DeliveryReductionEvidence):
+            require_delivery_account(checked, reduction, now=self.repository.clock())
+        else:
+            require(checked.complete, "ACCOUNT_RECONCILIATION_REQUIRED", "Account contains unresolved exposure or permissions.")
         return checked
 
     @staticmethod
@@ -97,7 +103,8 @@ class ExposureService:
         if previous is not None:
             return previous
         self.certify(claim)
-        evidence = await self.proof(target)
+        reduction = await self.reduction(claim, request.order_payload_hash)
+        evidence = await self.proof(target, reduction)
         require(request.account_checkpoint == evidence.checkpoint and claim.broker_snapshot_id == evidence.observation.snapshot_id,
                 "ACCOUNT_CHECKPOINT_CHANGED", "Claim requires the latest Account checkpoint.")
         internal = ExposureRequest(account=scope, profile_id=target.profile_id, expected_generation=target.expected_generation,
@@ -106,9 +113,8 @@ class ExposureService:
             required_cash=claim.required_cash, incremental_risk_cash=claim.incremental_max_loss_cash,
             estimation_source=claim.estimation_source, snapshot_id=claim.broker_snapshot_id,
             account_checkpoint=request.account_checkpoint, source_claim=claim)
-        reduction = await self.reduction(claim, request.order_payload_hash)
         async def execute(repo):
-            await repo.verify_account_evidence(evidence, reducing=reduction is not None)
+            await repo.verify_account_evidence(evidence, reducing=reduction is not None, delivery_evidence=reduction)
             return self.wire(await repo.reserve(internal, reduction_evidence=reduction), target)
         return await self.repository.public_command(scope, claim.command_id, "RESERVE", body, execute)
 
@@ -149,10 +155,10 @@ class ExposureService:
             raise OptionDomainError("RESERVATION_NOT_FOUND", "Reservation is not in this account.", status=404)
         self.wire(row, target)
         self.certify(AccountExposureClaim.model_validate(row["source_claim"]))
-        evidence = await self.proof(target)
         reduction = await self.reduction(AccountExposureClaim.model_validate(row["source_claim"]), request.order_payload_hash, request.order_id)
+        evidence = await self.proof(target, reduction)
         async def execute(repo):
-            await repo.verify_account_evidence(evidence, reducing=reduction is not None)
+            await repo.verify_account_evidence(evidence, reducing=reduction is not None, delivery_evidence=reduction)
             claimed = await repo.claim(scope, reservation_id, expected_version=request.expected_version,
                 order_id=request.order_id, order_payload_hash=request.order_payload_hash,
                 profile_id=target.profile_id, generation=target.expected_generation, reduction_evidence=reduction)
@@ -224,8 +230,13 @@ class ExposureService:
         require(filled.query == query and filled.order_payload_hash == stored["order_payload_hash"],
                 "EXPOSURE_TERMINAL_INVALID", "Orders reflected another admitted order.")
         evidence = AccountEvidenceSnapshot.model_validate((await self.account.snapshot(target, refresh=True)).model_dump(mode="json"))
-        require(evidence.observation.execution_target == target and evidence.complete,
-                "ACCOUNT_RECONCILIATION_REQUIRED", "Reflection requires a complete independent Account checkpoint.")
+        require(evidence.observation.execution_target == target, 'EXECUTION_TARGET_CHANGED', 'Reflection Account context changed.')
+        delivery = None
+        if stored['source_claim']['estimation_source'] == 'delivery-owned-close-v1':
+            delivery = await self.reduction(AccountExposureClaim.model_validate(stored['source_claim']), stored['order_payload_hash'], query.order_id)
+            require_delivery_account(evidence, delivery, now=self.repository.clock(), inventory=False)
+        else:
+            require(evidence.complete, "ACCOUNT_RECONCILIATION_REQUIRED", "Reflection requires a complete independent Account checkpoint.")
         require(utc_datetime(evidence.observation.as_of) >= utc_datetime(filled.native_evidence.state.observed_at),
                 "ACCOUNT_CHECKPOINT_CHANGED", "Account must observe funds after the native terminal order.")
         filled.require_account_executions(evidence.observation)
@@ -240,7 +251,8 @@ class ExposureService:
             await repo.refresh_account(evidence)
             result = await repo.mark_reflected(scope, reservation_id, expected_version=request.expected_version,
                 account_checkpoint=evidence.checkpoint, evidence_ref=query.evidence_ref,
-                reflection_evidence=dict(orders=current.model_dump(mode="json"), account=evidence.model_dump(mode="json")))
+                reflection_evidence=dict(orders=current.model_dump(mode="json"), account=evidence.model_dump(mode="json")),
+                delivery_evidence=delivery)
             return self.wire(result, target)
         return await self.repository.public_command(scope, request.command_id, "REFLECT", body, execute)
 
@@ -250,7 +262,7 @@ class ExposureService:
                 "RESERVATION_NOT_FOUND", "Dispatch requires a retained public exposure claim.")
         self.wire(stored, request.context)
         self.certify(AccountExposureClaim.model_validate(stored["source_claim"]))
-        evidence = await self.proof(request.context)
         reduction = await self.reduction(AccountExposureClaim.model_validate(stored["source_claim"]),
             request.intent.order_payload_hash, request.intent.order_id)
+        evidence = await self.proof(request.context, reduction)
         return await self.repository.authorize_dispatch(request, evidence, reduction_evidence=reduction)

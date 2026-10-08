@@ -49,6 +49,7 @@ async def latest(session, target):
 
 
 async def apply_lifecycle_projection(session, target, projection, *, exclude_activity=None):
+    delivery_review = False
     for receipt in await latest(session, target):
         if activity_key(receipt.event) == exclude_activity:
             continue
@@ -67,6 +68,11 @@ async def apply_lifecycle_projection(session, target, projection, *, exclude_act
                 projection.reasons.add("OWNERSHIP_QUANTITY_RANGE")
         projection.allocated_lifecycle_refs.add(receipt.event.revision_ref)
         if receipt.review_required:
+            delivery_review = True
+    if delivery_review:
+        from .delivery_close import delivery_balances
+        balances = await delivery_balances(session, target)
+        if any(lot.signed_remaining_shares or lot.reserved_close_shares for lot in balances):
             projection.reasons.add("DELIVERED_ASSET_REVIEW_REQUIRED")
 
 
@@ -104,14 +110,15 @@ class OptionLifecycleAllocationService:
         self.ownership, self.account = ownership, account
 
     async def delivery_lots(self, query):
-        from ati_shared_sdk.common.options.delivery_lots import DeliveryLotQuery,DeliveryLotPage,project_delivery_lots
+        from ati_shared_sdk.common.options.delivery_lots import DeliveryLotQuery,DeliveryLotPage
+        from .delivery_close import delivery_balances
         query=DeliveryLotQuery.model_validate(query.model_dump(mode='json'))
         require(self.ownership is not None and self.ownership.guard is not None,
             'LIFECYCLE_ALLOCATION_UNAVAILABLE','Delivery queries require scoped Orders ownership.')
         await self.ownership.guard.guard(query.context)
         async with self.ownership.repository.sessions() as session:
             await lock_account(session,query.context)
-            lots=[item for item in project_delivery_lots(await latest(session,query.context))
+            lots=[item for item in await delivery_balances(session,query.context)
                 if (item.basket_id,item.round_id)==(query.basket_id,query.round_id)]
             checkpoint=digest([query.basket_id,query.round_id,[item.model_dump(mode='json') for item in lots]])
             if query.expected_checkpoint is not None and query.expected_checkpoint!=checkpoint:

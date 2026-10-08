@@ -1664,6 +1664,9 @@ class OrderExecutionService:
             records = await self._repository.list_filled_orders_for_attribution(
                 only_missing=False
             )
+        records = await self._without_delivery_stock_orders(records)
+        eligible = {record.id for record in records}
+        target_records = [record for record in target_records if record.id in eligible]
         attributions = build_close_order_attributions(
             [self._to_filled_order_snapshot(record) for record in records]
         )
@@ -2133,7 +2136,7 @@ class OrderExecutionService:
         )
         return await self.submit_order(submission)
 
-    async def submit_order(self, submission: OrderSubmission) -> OrderRecord:
+    async def submit_order(self, submission: OrderSubmission, *, resume_delivery=None) -> OrderRecord:
         """Submit an order to IBKR and persist the initial record."""
 
         await self._ensure_broker_switch_allows_submission()
@@ -2164,6 +2167,7 @@ class OrderExecutionService:
         submission.exchange = normalized_payload.get("exchange")
         submission.currency = normalized_payload.get("currency")
 
+        delivery_pending = None
         command_id = _truncate_varchar(
             self._normalise_identifier(submission.command_id)
         )
@@ -2171,6 +2175,15 @@ class OrderExecutionService:
             submission.command_id = command_id
             existing = await self._repository.get_by_command_id(command_id)
             if existing is not None:
+                if resume_delivery is not None:
+                    from .delivery_close import DeliveryCloseRepository
+                    require(self._exposure_admission is not None, 'EXPOSURE_ADMISSION_UNAVAILABLE', 'Delivery retry requires admission.')
+                    deliveries = DeliveryCloseRepository(self._exposure_admission.repository)
+                    retained = await deliveries.command(resume_delivery.context, command_id)
+                    require(retained == resume_delivery, 'DELIVERY_CLOSE_INVALID', 'Only the retained delivery intent may resume an unsent order.')
+                    state = await self._exposure_admission.repository.get(resume_delivery.context, existing.id)
+                    if state is None or state['phase'] in {'PREPARED', 'RESERVED'}:
+                        delivery_pending = existing
                 LOGGER.warning(
                     "Deduplicated repeated order submission by command_id",
                     extra={
@@ -2179,7 +2192,8 @@ class OrderExecutionService:
                         "orders.symbol": existing.symbol,
                     },
                 )
-                return existing
+                if delivery_pending is None:
+                    return existing
 
         active_adapter_id, adapter_environment = await self._active_adapter_identity()
         if active_adapter_id == "sim" or adapter_environment == "SIMULATED":
@@ -2334,7 +2348,7 @@ class OrderExecutionService:
             submission.client_order_id = str(uuid4())
         now = datetime.now(timezone.utc)
         try:
-            pending_record = await self._create_pending_record(
+            pending_record = delivery_pending or await self._create_pending_record(
                 submission,
                 command_id,
                 sec_type,
@@ -2404,6 +2418,8 @@ class OrderExecutionService:
             result = (await self._exposure_admission.dispatch(pending_record, submission, send_to_broker)
                       if self._exposure_admission is not None else await send_to_broker())
         except OptionDomainError as exc:
+            if resume_delivery is not None:
+                raise
             raise OrderExecutionError(str(exc)) from exc
         except IBOrderError as exc:
             if getattr(exc, "code", None) == "broker_order_outcome_unknown":
@@ -6612,6 +6628,8 @@ class OrderExecutionService:
         await self._refresh_trade_attribution_for_order(order)
 
     async def _refresh_trade_attribution_for_order(self, order: OrderRecord) -> None:
+        if not await self._without_delivery_stock_orders([order]):
+            return
         executed_to = self._ensure_aware_datetime(order.executed_at)
         if executed_to is None:
             executed_to = self._ensure_aware_datetime(order.updated_at)
@@ -6625,6 +6643,7 @@ class OrderExecutionService:
             executed_to=executed_to,
             only_missing=False,
         )
+        records = await self._without_delivery_stock_orders(records)
         attributions = build_close_order_attributions(
             [self._to_filled_order_snapshot(record) for record in records]
         )
@@ -6755,6 +6774,8 @@ class OrderExecutionService:
             return None
         if self._repository is None:
             return None
+        if not await self._without_delivery_stock_orders([order]):
+            return None
         executed_to = self._ensure_aware_datetime(order.order_timestamp)
         if executed_to is None:
             executed_to = datetime.now(timezone.utc)
@@ -6766,6 +6787,7 @@ class OrderExecutionService:
         )
         if not records:
             return None
+        records = await self._without_delivery_stock_orders(records)
         quantity = self._safe_float(order.quantity)
         side_value = getattr(order.side, "value", order.side) or order.action
         raw_payload = (
@@ -6798,6 +6820,31 @@ class OrderExecutionService:
             [self._to_filled_order_snapshot(record) for record in records] + [preview]
         )
         return attributions.get("preview")
+
+    async def _without_delivery_stock_orders(self, records):
+        """Physical delivery exits must not consume the legacy BUY-fill ledger."""
+        from ati_shared_sdk.common.options.delivery_close import DeliveryCloseRequest
+        from ati_shared_sdk.common.options.canonical import strict_json_loads
+        refs = {record.raw_payload.get('delivery_request_ref') for record in records
+                if isinstance(record.raw_payload, Mapping) and isinstance(record.raw_payload.get('delivery_request_ref'), str)}
+        if not refs:
+            return records
+        verified = {}
+        ordered = sorted(refs)
+        for start in range(0, len(ordered), 500):
+            part = ordered[start:start + 500]
+            retained = await self._repository.fetch_all('SELECT * FROM order_delivery_close WHERE request_ref IN (' +
+                ','.join('?' for _ in part) + ')', part)
+            for stored in retained:
+                request = DeliveryCloseRequest.model_validate(strict_json_loads(stored['request_payload']))
+                require(request.request_ref == stored['request_ref'] and request.command_id == stored['command_id'],
+                        'DELIVERY_CLOSE_INVALID', 'Delivery attribution authority changed.')
+                verified[request.request_ref] = (request.command_id, stored['order_id'])
+        def permitted(record):
+            ref = record.raw_payload.get('delivery_request_ref') if isinstance(record.raw_payload, Mapping) else None
+            authority = verified.get(ref)
+            return authority is None or authority[0] != record.command_id or (record.id is not None and authority[1] != record.id)
+        return [record for record in records if permitted(record)]
 
     def _to_filled_order_snapshot(self, record: OrderRecord) -> FilledOrderSnapshot:
         executed_at = self._ensure_aware_datetime(record.executed_at)

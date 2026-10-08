@@ -29,7 +29,7 @@ async def setup(*, broker="ALPACA"):
         block += sql.split("-- ATI_OPTIONS_V9_CASH_ESTIMATION_BEGIN")[1].split("-- ATI_OPTIONS_V9_CASH_ESTIMATION_END")[0]
         order_ids = []
         async with env.sessions() as session:
-            for name in ("orders", "option_order_account"):
+            for name in ("orders", "option_order_account", "order_delivery_close"):
                 await session.execute(re.search(r"CREATE TABLE IF NOT EXISTS " + name + r" \([\s\S]*?\n\)(?: ENGINE=[^;]+)?;", sql).group())
             for stmt in block.split(";"):
                 if stmt.strip(): await session.execute(stmt)

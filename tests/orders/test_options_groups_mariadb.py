@@ -38,7 +38,7 @@ pytestmark = pytest.mark.integration
 
 
 @asynccontextmanager
-async def database(target_override=None):
+async def database(target_override=None, *, keep_account=False):
     url = os.getenv("ATI_OPTIONS_TEST_DB_URL")
     if not url:
         pytest.skip("Explicit isolated MariaDB test URL required")
@@ -52,6 +52,7 @@ async def database(target_override=None):
         async with sessions() as session:
             for table in ("orders", "order_fills"):
                 await session.execute(re.search(r"CREATE TABLE IF NOT EXISTS " + table + r" \([\s\S]*?\n\);", sql).group())
+            await session.execute(re.search(r'CREATE TABLE IF NOT EXISTS order_delivery_close \([\s\S]*?\n\) ENGINE=[^;]+;',sql).group())
             for suffix in ("ORDERS_FILLS", "WRITER_LEASES", "ORDER_GROUPS", "ORDER_INBOX", "EXECUTION_ALIASES", "ORDERS_CONSUMER"):
                 block = sql.split(f"-- ATI_OPTIONS_V9_{suffix}_BEGIN", 1)[1].split(f"-- ATI_OPTIONS_V9_{suffix}_END", 1)[0]
                 block = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("--"))
@@ -64,6 +65,7 @@ async def database(target_override=None):
             if installed:
                 async with sessions() as session:
                     params = {"key": account_key(target)}
+                    await session.execute('DELETE FROM order_delivery_close WHERE account_key=:key',params)
                     await session.execute("DELETE FROM option_order_replacement WHERE previous_group_id IN (SELECT group_id FROM option_order_group WHERE account_key=:key)", params)
                     for table in ("option_account_fee_review", "option_account_fee_receipt", "option_account_fee_cursor", "option_lifecycle_allocation", "option_allocation_reconciliation", "option_protection_recovery", "option_reprice_request", "option_close_reconciliation", "option_cancel_command", "option_terminal_reconciliation", "option_broker_feed_event", "option_broker_feed_cursor"):
                         await session.execute(f"DELETE FROM {table} WHERE account_key=:key", params)
@@ -79,6 +81,8 @@ async def database(target_override=None):
                     await session.execute("DELETE FROM order_fills WHERE order_id IN (SELECT id FROM orders WHERE execution_target_id=:key)", params)
                     await session.execute("DELETE FROM orders WHERE execution_target_id=:key", params)
                     for table in ("option_emergency_event", "option_emergency_exit", "option_writer_command", "option_writer_outbox", "option_writer_lease", "option_order_account"):
+                        if table == 'option_order_account' and keep_account:
+                            continue
                         await session.execute(f"DELETE FROM {table} WHERE account_key=:key", params)
         finally:
             await engine.dispose()

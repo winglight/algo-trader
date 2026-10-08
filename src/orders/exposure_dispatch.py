@@ -72,7 +72,8 @@ class ExposureDispatchRepository:
             estimate = CashExposureEstimate.model_validate(evidence["estimate"])
             policy = CashAdmissionPolicy.model_validate(evidence["policy"])
             reproduced = estimate_cash_order(estimate.order, estimate.instrument, estimate.fees,
-                now=max(utc_datetime(estimate.instrument.as_of), utc_datetime(estimate.fees.as_of)))
+                now=max(utc_datetime(estimate.instrument.as_of), utc_datetime(estimate.fees.as_of)),
+                delivery_close=estimate.estimation_source == 'delivery-owned-close-v1')
             claim = request.claim
             require(reproduced == estimate and policy.enabled and policy.context == claim.execution_target and
                     policy.fees == estimate.fees and estimate.order.context == claim.execution_target and
@@ -129,7 +130,8 @@ class ExposureDispatchRepository:
                 "EXPOSURE_DISPATCH_CONFLICT", "Native request is not this order's immutable admission.")
         require(claim.owner_domain in {"LEGACY", "MANUAL"} and
                 ((claim.opening_or_reducing == "OPENING" and command.stock.side == "BUY") or
-                 (claim.opening_or_reducing == "REDUCING" and command.stock.side == "SELL" and claim.reduction_ref is not None)) and
+                 (claim.opening_or_reducing == "REDUCING" and claim.reduction_ref is not None and
+                  (command.stock.side == "SELL" or (claim.estimation_source == 'delivery-owned-close-v1' and command.stock.position_effect == 'CLOSE')))) and
                 len(claim.contract_deltas) == 1 and claim.contract_deltas[0].asset_class == "US_EQUITY" and
                 decimal_value(claim.contract_deltas[0].signed_quantity) == decimal_value(command.stock.quantity) *
                     (-1 if command.stock.side == "SELL" else 1),
@@ -164,8 +166,11 @@ class ExposureDispatchRepository:
                     "EXPOSURE_DISPATCH_UNRESOLVED", "Orders has no active send for this exact native payload.")
             if stored["request"].claim.reduction_ref is not None:
                 from .cash_reduction import CashReductionRepository
+                from .delivery_close import DeliveryCloseRepository
                 from ati_shared_sdk.common.options.cash_reduction import CashReductionQuery
-                proof = await CashReductionRepository(self)._proof(session, CashReductionQuery(context=command.context,
+                repository = (DeliveryCloseRepository(self) if stored['request'].claim.estimation_source == 'delivery-owned-close-v1'
+                              else CashReductionRepository(self))
+                proof = await repository._proof(session, CashReductionQuery(context=command.context,
                     reduction_ref=stored["request"].claim.reduction_ref))
                 require(proof.allocation.order_id == command.intent.order_id and
                         proof.allocation.order_payload_hash == command.intent.order_payload_hash,

@@ -8,7 +8,7 @@ import asyncio
 import json
 import re
 from contextlib import AsyncExitStack
-from dataclasses import replace
+from dataclasses import replace, asdict
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from hashlib import sha256
@@ -98,19 +98,21 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 await session.execute("UPDATE orders SET adapter_id=:adapter WHERE id IN (:entry,:closing)",
                     {"adapter": adapter_id, "entry": env.order.id, "closing": env.other.id})
             try:
+                delivery_native = {}
                 context, selection, adapter, profile, _, selected = runtime(OptionContextRepository(env.sessions), identity, broker=broker)
                 profile.profile_id = selected[0] = env.target.profile_id
                 connection = await context.establish(replace(selection, profile_id=env.target.profile_id))
                 assert connection.scope.account == env.target.account_id
                 adapter.submission_gate_version = 1
                 async def native(request, gate):
-                    if request.side == "SELL":
+                    if request.position_effect == 'CLOSE':
                         await (ib_fixture.validate(request) if broker == "IBKR" else native_adapter._validate_stock_order(request))
                     await gate.prepare()
                     gate.consume()
                     assert request.account == adapter.native and request.symbol == "SPY" and request.limit_price == 20
-                    return OrderResult(adapter_id=adapter_id, adapter_order_id=close_native_id if request.side == "SELL" else entry_native_id, status="Submitted",
-                        filled=0, remaining=1, avg_fill_price=None, contract={"symbol": "SPY", "secType": "STK"})
+                    delivery = delivery_native and request.client_order_id == delivery_native['ref']
+                    return OrderResult(adapter_id=adapter_id, adapter_order_id=delivery_native['native_id'] if delivery else close_native_id if request.side == "SELL" else entry_native_id, status="Submitted",
+                        filled=0, remaining=request.quantity, avg_fill_price=None, contract={"symbol": "SPY", "secType": "STK"})
                 adapter.place_stock_order_guarded = AsyncMock(side_effect=native)
                 adapter.submit_option_order_guarded = AsyncMock()
                 adapter.cancel_option_order_guarded = AsyncMock()
@@ -127,6 +129,7 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 # this old fixture's observations before starting the flow.
                 env.now[0] = datetime.now(timezone.utc)
                 env.repo.clock = lambda: datetime.now(timezone.utc)
+                env.account.clock = lambda: datetime.now(timezone.utc)
                 end = utc_string(env.now[0] + timedelta(seconds=30))
                 observed, owned, caps = evidence(env.target, env.now[0])
                 observed = copy(observed, snapshot_id="native-flow", source_checkpoint="native-flow")
@@ -159,6 +162,9 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                     values = None
                     spent = Decimal(0)
                     projection = None
+                    delivery_positions = None
+                    delivery_events = []
+                    delivery_ownership = None
                     async def guard_target(self, target):
                         await guard.guard(target)
                     async def option_account_observation(self, target):
@@ -166,7 +172,10 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                         env.now[0] = datetime.now(timezone.utc)
                         self.values = evidence(target, env.now[0])
                         snapshot = native.snapshot_id if native is not None else "activation-native-" + str(self.spent)
-                        return copy(self.values[0], snapshot_id=snapshot, source_checkpoint=snapshot,
+                        overrides = {} if self.delivery_positions is None else dict(
+                            positions=[copy(item,broker_as_of=utc_string(env.now[0]),received_at=utc_string(env.now[0])).model_dump(mode='json') for item in self.delivery_positions],
+                            lifecycle_events=[item.model_dump(mode='json') for item in self.delivery_events])
+                        return copy(self.values[0], snapshot_id=snapshot, source_checkpoint=snapshot, **overrides,
                             cash_executions=native.cash_executions if native is not None else [],
                             stock_inventory=None if native is None else native.stock_inventory,
                             cash_available=str(Decimal(self.values[0].cash_available) - self.spent),
@@ -175,6 +184,8 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                         return self.values[2]
                 broker_source = FreshBroker()
                 async def ownership(target):
+                    if broker_source.delivery_ownership is not None:
+                        return await broker_source.delivery_ownership.option_ownership(target)
                     return copy(broker_source.values[1], checkpoint="activation-native")
                 account_source = OptionAccountEvidenceService(env.account, broker=broker_source,
                     orders=SimpleNamespace(option_ownership=ownership))
@@ -202,7 +213,7 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 account_policies = AccountAdmissionPolicies(json.dumps([dict(account=env.scope.model_dump(),
                     policy_id="main-flow-account", revision=1, source_ref="explicit-synthetic-risk-bound",
                     cash_estimator_certification="PAPER_CERTIFIED", baseline_open_risk_cash="0",
-                    max_open_risk_cash="100", bp_limit_cash="100", as_of=utc_string(env.now[0]), expires_at=end)]))
+                    max_open_risk_cash="100", bp_limit_cash="10000", as_of=utc_string(env.now[0]), expires_at=end)]))
                 env.service.certified_sources.clear()
                 env.app.state.account_admission_activation = AccountAdmissionActivation(env.service, policies=account_policies,
                     orders=OptionOrdersClient("http://orders", service_token=TOKENS["risk"], client=orders_http), runner=risk_runner)
@@ -258,9 +269,16 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                     if request.url.path == '/v2/positions':
                         return httpx.Response(200,json=[] if not native_position[0] else [dict(
                             asset_id=instrument_id.split(':',1)[1],symbol='SPY',asset_class='us_equity',
-                            qty=str(native_position[0]),side='long')])
+                            qty=str(native_position[0]),side='long' if native_position[0]>0 else 'short')])
                     if request.url.path == "/v2/orders":
                         return httpx.Response(200, json=[])
+                    if delivery_native and (request.url.path.endswith(delivery_native['native_id']) or
+                        request.url.params.get('client_order_id') == delivery_native['ref']):
+                        return httpx.Response(200,json=dict(id=delivery_native['native_id'],asset_id=instrument_id.split(':',1)[1],
+                            asset_class='us_equity',order_class='simple',client_order_id=delivery_native['ref'],symbol='SPY',
+                            side=delivery_native['side'].lower(),type='limit',time_in_force='day',qty=str(delivery_native['quantity']),
+                            limit_price='20',filled_qty=str(delivery_native['quantity']) if delivery_native['status'][0]=='filled' else '0',
+                            status=delivery_native['status'][0]))
                     if request.method == "DELETE":
                         assert request.url.path == "/v2/orders/00000000-0000-4000-8000-000000000001"
                         deletes.append(request)
@@ -281,7 +299,7 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                     from tests.orders.ib_cash_native_fixture import IBCashNativeFixture
                     ib_fixture = IBCashNativeFixture(monkeypatch, adapter.native,
                         retained["native_dispatch"].stock.client_order_id, close_client_id,
-                        native_status, close_status, native_position, activities, deletes)
+                        native_status, close_status, native_position, activities, deletes, delivery_native)
                     stack.push_async_callback(ib_fixture.close)
                     native_adapter = ib_fixture.adapter
                 else:
@@ -410,11 +428,22 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 assert not worker.last_errors
                 assert await CashOrderReconciler(service).tick() == []
                 assert (await env.client.get(retained["reservation_id"], env.target)).resource_version == flat_receipt.resource_version
+                service._broker_manifest_cache = asdict(native_adapter.manifest())
+                from tests.orders.delivery_close_main_flow import delivery_exit_main_flow
+                await delivery_exit_main_flow(SimpleNamespace(env=env,broker_source=broker_source,remote_account=remote_account,
+                    service=service,worker=worker,guard=guard,orders_app=orders_app,orders_http=orders_http,
+                    adapter=adapter,adapter_id=adapter_id,delivery_native=delivery_native,activities=activities,
+                    native_position=native_position,broker=broker))
             finally:
                 async with env.sessions() as session:
                     for table in ("order_cash_risk_release", "order_cash_close_lot", "order_cash_reduction", "order_cash_reflection", "order_cash_terminal", "order_cash_control", "broker_cash_order_evidence", "broker_cash_cancel"):
                         await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": env.scope.key})
                     await session.execute("DELETE FROM broker_stock_dispatch WHERE account_key=:key", {"key": env.scope.key})
+                    if delivery_native.get('local_order_id'):
+                        close_id=delivery_native['local_order_id']
+                        await session.execute('DELETE FROM order_exposure_dispatch WHERE order_id=:id',{'id':close_id})
+                        await session.execute('DELETE FROM order_fills WHERE order_id=:id',{'id':close_id})
+                        await session.execute('DELETE FROM orders WHERE id=:id',{'id':close_id})
                     await session.execute("DELETE FROM broker_account_admission_fence WHERE account_id=:id", {"id": env.target.account_id})
                     await session.execute("DELETE FROM option_broker_connection WHERE account_id=:id", {"id": env.target.account_id})
                     await session.execute("DELETE FROM option_broker_account_identity WHERE account_id=:id", {"id": env.target.account_id})

@@ -1,6 +1,7 @@
 import {request} from './api';
 import {feeReview} from './fee-review';
 import {bindLifecycleReview} from './lifecycle-review';
+import {bindDeliveryClose} from './delivery-close';
 import {bindLifecycleDetails, lifecycleView, reconciliationView} from './reconciliation-panel';
 
 type Row = Record<string, unknown>;
@@ -50,17 +51,19 @@ export function bindExecutionPanel(round: Row, signal: AbortSignal, esc: (value:
       <td>${esc(item.signed_remaining_contracts)}</td><td>${esc(item.reserved_close_contracts)}</td><td class="mono">${esc(item.lot_id)}</td></tr>`));
     if (current && kind === 'reconciliation') body = reconciliationView(current,esc,contract);
     if (current && kind === 'lifecycle') body = lifecycleView(current,esc,contract);
-    if (current && kind === 'deliveries') body = '<p class="section-note">每个原生活动只保留最新归属修订；更正替换旧值，撤销归零后不在此列出。以下为原生交割归属效果，尚未扣除股票退出成交，不是当前券商股票持仓。</p>'+
-      (facts.length?table(['交割标的 / 来源期权','最新归属交割股数','原生现金变化 USD','日期 / 修订与来源'],facts.map(item=>`<tr>
+    if (current && kind === 'deliveries') body = '<p class="section-note">按最新原生修订与已核对的股票退出成交计算剩余股数；预留中的退出不会重复分配。新开仓须等待交割与账户复核完成。</p>'+
+      (facts.length?table(['交割标的 / 来源期权','交割 / 剩余股数','原生现金变化 USD','日期 / 修订与来源','股票退出'],facts.map(item=>`<tr>
         <td><b>${esc(item.underlying)} · ${Number(item.signed_delivered_shares)>0?'交付多仓':'交付空仓'}</b><small>${contract(item.contract_id)}</small></td>
-        <td><span>${esc(item.signed_delivered_shares)}</span><small>交割需复核</small></td><td>${esc(item.cash_delta)}</td>
+        <td><span>${esc(item.signed_delivered_shares)}</span><small>剩余 ${esc(item.signed_remaining_shares)} · 已退出 ${esc(item.closed_shares)} · 预留 ${esc(item.reserved_close_shares)}</small></td><td>${esc(item.cash_delta)}</td>
         <td>${esc(item.effective_at ?? item.effective_date)}${item.effective_at?'':' · 仅日期'}<small>${esc(item.source)} · 修订 ${esc(item.revision)}</small>
-        <details class="order-identity"><summary>交割归属身份</summary><dl><div><dt>交割 Lot</dt><dd>${esc(item.lot_id)}</dd></div><div><dt>原期权 Lot</dt><dd>${esc(item.source_option_lot_id)}</dd></div><div><dt>交割活动 / 当前修订</dt><dd>${esc(item.delivery_event_id)}<br>${esc(item.event_ref)}</dd></div><div><dt>归属记录时刻 / 财务序列</dt><dd>${esc(item.allocated_at)} / ${esc(item.financial_sequence)}</dd></div></dl></details></td></tr>`)):'<div class="empty"><h3>当前没有有效归属交割 Lot</h3><p>仍须核对未归属事件与实际股票持仓。</p></div>');
+        <details class="order-identity"><summary>交割归属身份</summary><dl><div><dt>交割 Lot</dt><dd>${esc(item.lot_id)}</dd></div><div><dt>原期权 Lot</dt><dd>${esc(item.source_option_lot_id)}</dd></div><div><dt>交割活动 / 当前修订</dt><dd>${esc(item.delivery_event_id)}<br>${esc(item.event_ref)}</dd></div><div><dt>归属记录时刻 / 财务序列</dt><dd>${esc(item.allocated_at)} / ${esc(item.financial_sequence)}</dd></div></dl></details></td>
+        <td><button data-close-delivery="${esc(item.lot_id)}" ${Number.isSafeInteger(item.available_shares)&&Number(item.available_shares)>0?'':'disabled'}>${Number(item.signed_delivered_shares)>0?'卖出':'买回'}指定 Lot</button><small>可退出 ${esc(item.available_shares)} 股</small></td></tr>`)):'<div class="empty"><h3>当前没有有效归属交割 Lot</h3><p>仍须核对未归属事件与实际股票持仓。</p></div>');
     content.innerHTML = `<div class="execution-tabs" role="tablist" aria-label="订单事实">${Object.entries(labels).map(([value, label]) => `<button role="tab" aria-selected="${value === kind}" data-execution-tab="${value}">${label}</button>`).join('')}</div>
       <div class="execution-status">${current?.source_state === 'NOT_PREPARED' ? '本轮尚未完成准备，尚无 Orders 查询依据。' : current?.kind === 'lifecycle' ? 'Orders 生命周期归属档案 · 按本轮筛选' : current?.kind==='deliveries'?`Orders 最新交割归属 · 查询时刻 ${esc(current.as_of)}` : current ? `Orders 观察时刻 ${esc(reconciliation.as_of)} · ${reconciliation.complete ? '账户归属证据完整' : '账户归属仍需对账'}` : '选择后读取当前 Orders 事实。'}</div>
       ${Array.isArray(reconciliation.quality_reasons) && reconciliation.quality_reasons.length ? `<p class="notice">${reconciliation.quality_reasons.map(esc).join('、')}</p>` : ''}
       ${message ? `<p class="notice error" role="alert">${esc(message)}</p>` : ''}
       ${kind==='fills'?'<section id="fee-review" class="fee-review" hidden></section>':''}
+      ${kind==='deliveries'?'<section id="delivery-close" class="fee-review" hidden></section>':''}
       ${body || (!loading && current ? '<div class="empty"><h3>当前视图没有记录</h3><p>无记录不代表 broker 已平仓或所有事实已对账。</p></div>' : '')}
       <footer><span>${loading ? '正在读取…' : '仅显示当前事实，不从时间或请求回执推断成交。'}</span><div><button id="refresh-execution" ${loading ? 'disabled' : ''}>刷新当前视图</button>${current?.next_cursor ? `<button id="next-execution" ${loading ? 'disabled' : ''}>下一页</button>` : ''}</div></footer>
       <p class="section-note">提交未知时继续查询原委托；撤单仍可能晚到成交。实际持仓以 Orders 归属和 Account 对账为准。</p>`;
@@ -74,6 +77,7 @@ export function bindExecutionPanel(round: Row, signal: AbortSignal, esc: (value:
     }));
     if (kind === 'reconciliation' && current) bindLifecycleReview(content,base,queryController.signal,esc,contract);
     if (kind === 'lifecycle' && current) bindLifecycleDetails(content,base+'/lifecycle',queryController.signal,esc,contract);
+    if (kind === 'deliveries' && current) bindDeliveryClose(content,base,current,facts,queryController.signal,esc);
     content.querySelector('#refresh-execution')?.addEventListener('click', () => void load());
     content.querySelector('#next-execution')?.addEventListener('click', () => void load(String(current?.next_cursor)));
   }

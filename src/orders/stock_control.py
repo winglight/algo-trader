@@ -145,7 +145,10 @@ class CashControlRepository:
                 {"order": command.original.intent.order_id,
                  "status": "Rejected" if evidence.state.status == "REJECTED" else "Cancelled"})
             from .cash_reduction import CashReductionRepository
+            from .delivery_close import DeliveryCloseRepository
             await CashReductionRepository(self.dispatch).settle(session, command.context,
+                command.original.intent.order_id, Decimal(0), evidence.evidence_hash)
+            await DeliveryCloseRepository(self.dispatch).settle(session, command.context,
                 command.original.intent.order_id, Decimal(0), evidence.evidence_hash)
 
 
