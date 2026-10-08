@@ -385,3 +385,11 @@ risk ceiling while retaining account, funds, identity and quantity checks.
 Native terminal reconciliation consumes the filled allocation and releases only
 its unfilled quantity. The original entry risk remains until a separate proof
 shows all of that entry's owned executions have closed.
+
+The same background worker reads completed closing allocations and constructs
+`/internal/exposure/v1/orders/flat-evidence` only when every original entry fill
+is fully consumed by terminal closes. Risk independently verifies all buy/sell
+Account activities and its admitted closing claims, then releases the original
+entry and related zero-risk close claims atomically. Partial closes retain the
+entry claim. `order_cash_risk_release` saves the immutable proof and release
+receipt, so a restart or lost reply resumes settlement without another release.

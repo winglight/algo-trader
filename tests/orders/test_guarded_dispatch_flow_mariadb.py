@@ -363,11 +363,20 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 async with env.sessions() as session:
                     lot = (await session.execute("SELECT * FROM order_cash_close_lot WHERE account_key=:key", {"key": env.scope.key})).mappings().one()
                     assert lot["active_quantity"] == lot["consumed_quantity"] == 1
-                assert (await env.client.get(retained["reservation_id"], env.target)).held_risk_cash == reflected.held_risk_cash
+                flat_receipt = await env.client.get(retained["reservation_id"], env.target)
+                assert flat_receipt.status == "RELEASED"
+                assert (await env.client.get(closing["reservation_id"], env.target)).status == "RELEASED"
+                async with env.sessions() as session:
+                    release = (await session.execute("SELECT * FROM order_cash_risk_release WHERE account_key=:key", {"key": env.scope.key})).mappings().one()
+                    assert release["order_id"] == env.order.id
+                    active_risk = (await session.execute("SELECT COALESCE(SUM(held_risk_cash),0) AS risk FROM account_exposure_claims WHERE account_key=:key AND status IN ('HELD','COMMITTED','REFLECTED')", {"key": env.scope.key})).mappings().one()
+                    assert active_risk["risk"] == 0
+                assert not worker.last_errors
                 assert await CashOrderReconciler(service).tick() == []
+                assert (await env.client.get(retained["reservation_id"], env.target)).resource_version == flat_receipt.resource_version
             finally:
                 async with env.sessions() as session:
-                    for table in ("order_cash_close_lot", "order_cash_reduction", "order_cash_reflection", "order_cash_terminal", "order_cash_control", "broker_cash_order_evidence", "broker_cash_cancel"):
+                    for table in ("order_cash_risk_release", "order_cash_close_lot", "order_cash_reduction", "order_cash_reflection", "order_cash_terminal", "order_cash_control", "broker_cash_order_evidence", "broker_cash_cancel"):
                         await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": env.scope.key})
                     await session.execute("DELETE FROM broker_stock_dispatch WHERE account_key=:key", {"key": env.scope.key})
                     await session.execute("DELETE FROM broker_account_admission_fence WHERE account_id=:id", {"id": env.target.account_id})

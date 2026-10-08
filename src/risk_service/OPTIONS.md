@@ -236,3 +236,12 @@ held position risk remains unchanged, including when entry is halted. No caller
 balance or flag authorizes reflection. Missing executions, incomplete Account
 evidence or a stale/mismatched checkpoint leave the claim occupied. Actual risk
 release after an owned exit still requires its separate flat-position proof.
+
+For `release` with reason `OWNED_CASH_FLAT`, Risk reads the independently owned
+execution/allocation proof from Orders and refreshes Account. Every original
+buy and terminal sell must match booked native activities. It then re-reads the
+same Orders proof and checks that each close has its own admitted reduction and
+reflected receipt. Original entry and related zero-risk closing claims release
+in one account transaction with the complete proof, Account checkpoint, outbox
+and command receipt. Entry halt does not block this reconciliation; incomplete
+closing coverage retains the original position risk.
