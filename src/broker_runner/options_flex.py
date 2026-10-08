@@ -42,6 +42,14 @@ class FlexStatements:
         from .options_flex_trades import FlexTradeCancellations
         return await FlexTradeCancellations(self.sessions).pending(self.scope)
 
+    async def trade_fees(self, raw, metadata, proofs):
+        from .options_flex_fees import FlexTradeFees
+        return await FlexTradeFees(self.sessions).retain(self.scope, raw, metadata, proofs)
+
+    async def fee_pending(self):
+        from .options_flex_fees import FlexTradeFees
+        return await FlexTradeFees(self.sessions).pending(self.scope)
+
     async def record(self, raw, metadata, page):
         require(type(page) is OptionActivityPage and page.next_cursor is None, "FLEX_STATEMENT_INVALID", "Persist a whole parsed statement.")
         key, file_hash = self.scope.execution_target, sha256(raw).hexdigest()
@@ -135,7 +143,7 @@ class FlexStatements:
         require(saved is not None, "FLEX_STATEMENT_NOT_FOUND", "No parsed statement exists for this account and file.")
         page = strict_json_loads(saved["page_payload"])
         require(digest(page) == saved["page_hash"], "FLEX_STATEMENT_CONFLICT", "Stored statement changed.")
-        pending = await self.cancellation_pending()
+        pending = await self.cancellation_pending() + await self.fee_pending()
         target = ExecutionTarget(broker="IBKR", environment=self.scope.environment.upper(), account_id=self.scope.account,
             profile_id=self.scope.profile_id, expected_generation=self.scope.expected_generation)
         return FlexStatementReceipt(context=target, file_hash=file_hash, from_date=saved["from_date"].isoformat(),
@@ -170,6 +178,6 @@ class FlexStatements:
         latest_page = strict_json_loads(latest["page_payload"])
         require(digest(latest_page) == latest["page_hash"], "FLEX_STATEMENT_CONFLICT", "Stored statement changed.")
         next_cursor = revision + ":" + str(offset + limit) if offset + limit < len(rows) else None
-        pending = await self.cancellation_pending()
+        pending = await self.cancellation_pending() + await self.fee_pending()
         return OptionActivityPage(tuple(events), next_cursor, latest_page["complete"] and next_cursor is None and not pending,
             latest_page["observed_at"], tuple(sorted(set(latest_page["unresolved_refs"] + list(pending)))))
