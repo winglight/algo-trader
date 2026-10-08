@@ -10,6 +10,7 @@ import re
 from contextlib import AsyncExitStack
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock
@@ -49,6 +50,8 @@ from src.orders.options_group_service import OptionGroupService
 from src.orders.routes.exposure_dispatch import router as orders_router
 from src.orders.service import OrderExecutionService, OrderExecutionError
 from src.orders.stock_reconciliation import CashOrderReconciler
+from src.orders.stock_reflection import CashReflectionRepository
+from src.orders.models import OrderFillRecord
 from src.risk_service.routes.exposure import dispatch_router as risk_router, activation_router
 from src.risk_service.exposure_activation import AccountAdmissionActivation, AccountAdmissionPolicies
 from src.account.options_service import OptionAccountEvidenceService
@@ -139,12 +142,15 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 guard = RunnerOptionContextGuard(runner)
                 class FreshBroker:
                     values = None
+                    spent = Decimal(0)
                     async def guard_target(self, target):
                         await guard.guard(target)
                     async def option_account_observation(self, target):
                         env.now[0] = datetime.now(timezone.utc)
                         self.values = evidence(target, env.now[0])
-                        return copy(self.values[0], snapshot_id="activation-native", source_checkpoint="activation-native")
+                        return copy(self.values[0], snapshot_id="activation-native-" + str(self.spent), source_checkpoint="activation-native-" + str(self.spent),
+                            cash_available=str(Decimal(self.values[0].cash_available) - self.spent),
+                            option_buying_power=str(Decimal(self.values[0].option_buying_power) - self.spent))
                     async def option_account_capabilities(self, target):
                         return self.values[2]
                 broker_source = FreshBroker()
@@ -229,7 +235,7 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                     return httpx.Response(200, json=dict(id=result.adapter_order_id,
                         asset_id="00000000-0000-4000-8000-000000000002", asset_class="us_equity", order_class="simple",
                         client_order_id=retained["native_dispatch"].stock.client_order_id, symbol="SPY", side="buy",
-                        type="limit", time_in_force="day", qty="1", limit_price="20", filled_qty="0.000",
+                        type="limit", time_in_force="day", qty="1", limit_price="20", filled_qty="1" if native_status[0] == "filled" else "0.000",
                         status=native_status[0]))
                 settings = dict(alpaca_api_key_id="fixture-key", alpaca_secret_key="fixture-secret")
                 backend = AlpacaClients(AlpacaPaperSettings.from_mapping(settings), option_http_transport=httpx.MockTransport(transport))
@@ -244,31 +250,37 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 assert (await env.client.get(retained["reservation_id"], env.target)).status == "COMMITTED"
                 worker = CashOrderReconciler(service)
                 assert await worker.tick() == []  # DELETE acceptance has no release authority.
-                native_status[0] = "canceled"
+                # The native order completes while cancellation is pending.
+                # Its actual fill must reach Orders before cash reflection.
+                native_status[0] = "filled"
+                broker_source.spent = Decimal(20)
+                await service._repository.insert_fill(OrderFillRecord(order_id=env.order.id,
+                    adapter_id="alpaca_paper", adapter_execution_id=env.target.account_id + "-cash-fill",
+                    fill_time=datetime.now(timezone.utc), quantity=1, price=20, currency="USD"))
                 assert await worker.tick() == [env.order.id]
-                cancelled = await service._repository.get_by_id(env.order.id)
-                assert cancelled.status == OrderStatus.CANCELLED and cancelled.remaining_quantity == 0
-                completed = await env.dispatch_repo.get(env.target, env.order.id)
-                assert completed["settlement"].status == "RELEASED"
+                completed = await service._repository.get_by_id(env.order.id)
+                assert completed.status == OrderStatus.FILLED and completed.remaining_quantity == 0
+                reflection = CashReflectionRepository(env.dispatch_repo)
+                assert (await reflection.reflected(env.target, env.order.id)).status == "REFLECTED"
                 restarted = CashOrderReconciler(service)
                 assert await restarted.tick() == []  # Persistent settlement removes completed work.
-                released = await env.client.get(retained["reservation_id"], env.target)
-                assert released.status == "RELEASED" and released.remaining_bp_cash == "0"
+                reflected = await env.client.get(retained["reservation_id"], env.target)
+                assert reflected.status == "REFLECTED" and reflected.remaining_bp_cash == "0"
+                assert reflected.held_risk_cash == retained["receipt"].held_risk_cash and Decimal(reflected.held_risk_cash) > 0
                 assert len(deletes) == 1
                 async with env.sessions() as session:
                     native_row = (await session.execute("SELECT * FROM broker_cash_cancel WHERE account_key=:key", {"key": env.scope.key})).mappings().one()
                     assert native_row["phase"] == "REQUESTED" and native_row["native_payload"] and native_row["native_hash"]
-                    terminal = (await session.execute("SELECT evidence_hash FROM order_cash_terminal WHERE account_key=:key", {"key": env.scope.key})).mappings().one()
+                    terminal = (await session.execute("SELECT evidence_hash FROM order_cash_reflection WHERE account_key=:key", {"key": env.scope.key})).mappings().one()
                     ledger = await env.repo.get(env.scope, retained["reservation_id"])
-                    assert ledger["release_evidence_ref"] == terminal["evidence_hash"]
-                # Repeating the user's control action observes the terminal order;
-                # it never issues a second broker cancellation or releases twice.
-                await service._cancel_record(cancelled)
+                    assert ledger["reflection_evidence_ref"] == terminal["evidence_hash"]
+                    assert ledger["release_evidence_ref"] is None
+                await worker.tick()
                 assert len(deletes) == 1
-                assert (await env.client.get(retained["reservation_id"], env.target)).resource_version == released.resource_version
+                assert (await env.client.get(retained["reservation_id"], env.target)).resource_version == reflected.resource_version
             finally:
                 async with env.sessions() as session:
-                    for table in ("order_cash_terminal", "order_cash_control", "broker_cash_order_evidence", "broker_cash_cancel"):
+                    for table in ("order_cash_reflection", "order_cash_terminal", "order_cash_control", "broker_cash_order_evidence", "broker_cash_cancel"):
                         await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": env.scope.key})
                     await session.execute("DELETE FROM broker_stock_dispatch WHERE account_key=:key", {"key": env.scope.key})
                     await session.execute("DELETE FROM broker_account_admission_fence WHERE account_id=:id", {"id": env.target.account_id})

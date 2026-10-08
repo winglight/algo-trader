@@ -9,7 +9,7 @@ from ati_shared_sdk.common.options.guarded_dispatch import StockDispatchCommand
 router = APIRouter(prefix="/internal/exposure/v1/orders", tags=["order-dispatch"])
 
 
-async def cash_control(request, *, terminal):
+async def cash_control(request, *, terminal, reflection=False):
     from ati_shared_sdk.common.options.stock_control import StockControlCommand, StockTerminalQuery
     from ..stock_control import CashControlRepository
     auth = getattr(request.app.state, "options_service_auth", None)
@@ -25,7 +25,11 @@ async def cash_control(request, *, terminal):
     require(dispatch is not None and guard is not None, "CASH_CONTROL_UNAVAILABLE", "Cash control and connection guard are required.")
     await guard.guard(command.context)
     repository = CashControlRepository(dispatch)
-    result = await (repository.terminal(command) if terminal else repository.authorize(command))
+    if reflection:
+        from ..stock_reflection import CashReflectionRepository
+        result = await CashReflectionRepository(dispatch).reflection(command)
+    else:
+        result = await (repository.terminal(command) if terminal else repository.authorize(command))
     await guard.guard(command.context)
     return result
 
@@ -38,6 +42,11 @@ async def authorize_cash_cancel(request: Request):
 @router.post("/terminal-evidence")
 async def cash_terminal(request: Request):
     return await cash_control(request, terminal=True)
+
+
+@router.post("/reflection-evidence")
+async def cash_reflection(request: Request):
+    return await cash_control(request, terminal=True, reflection=True)
 
 
 @router.post("/readiness")

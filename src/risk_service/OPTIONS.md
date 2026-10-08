@@ -213,3 +213,18 @@ Options alone may POST `{context, command_id}` to `/internal/exposure/v1/account
 The shared account row lock covers initial policy installation, independent Account budget refresh, full admission evidence/hash, ACTIVATE command receipt and outbox. HTTP and broker work precede that lock. Retries return the original receipt; the endpoint cannot replace an active account's policy/context, reset claims, clear halt or clear recovery. Entry checks reject an expired activation policy. Runner enforcement remains in place if later Account/DB activation fails.
 
 The original cash order flow now starts from disabled admission and uses these real HTTP services to activate, reserve and dispatch once; account/broker values and certification remain explicit synthetic fixtures. This does not enable a real account or replace the existing option protection readiness checks.
+
+## Cash fills reflected in Account funds
+
+Orders may POST `{context, command_id, expected_version, orders_evidence_ref}` to
+`/internal/exposure/v1/reservations/{id}/reflect`. Risk independently reads the
+retained native terminal order and matching executions from Orders, refreshes a
+complete Account snapshot after that native observation, then revalidates the
+same Orders facts before entering the account transaction.
+
+Account funds refresh, REFLECTED mutation, complete proof outbox and permanent
+command receipt commit together. Duplicate BP/cash deductions become zero while
+held position risk remains unchanged, including when entry is halted. No caller
+balance or flag authorizes reflection. Missing executions, incomplete Account
+evidence or a stale/mismatched checkpoint leave the claim occupied. Actual risk
+release after an owned exit still requires its separate flat-position proof.

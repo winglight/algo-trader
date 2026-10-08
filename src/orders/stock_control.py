@@ -27,6 +27,8 @@ class CashControlRepository:
             result = await session.execute("""SELECT order_id FROM order_exposure_dispatch
                 WHERE account_key=:key AND order_id>:after_id AND phase IN ('SENDING','ACKNOWLEDGED','UNKNOWN')
                   AND native_dispatch_hash IS NOT NULL AND settlement_receipt IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM order_cash_reflection r WHERE r.account_key=order_exposure_dispatch.account_key
+                    AND r.order_id=order_exposure_dispatch.order_id AND r.receipt IS NOT NULL)
                 ORDER BY order_id LIMIT :limit""",
                 {"key": account_key(target), "after_id": after_order_id, "limit": limit})
             return [value["order_id"] for value in result.mappings().all()]
@@ -166,4 +168,15 @@ async def reconcile_admitted(admission, order_id, runner, *, cancel=False, targe
                 expected_version=reservation.resource_version, reason="NATIVE_TERMINAL_ZERO_FILLS",
                 orders_evidence_ref=query.evidence_ref))
         await repository.complete(evidence, reservation)
+    elif state.status in {"FILLED", "CANCELLED", "EXPIRED", "REJECTED"} and state.filled_quantity is not None and decimal_value(state.filled_quantity) > 0:
+        from .stock_reflection import CashReflectionRepository
+        from ati_shared_sdk.common.options.exposure import ExposureReflect
+        reflection = CashReflectionRepository(admission.repository)
+        query = await reflection.prepare_reflection(evidence)
+        reservation = await admission.risk.get(query.reservation_id, target)
+        if reservation.status != "REFLECTED":
+            reservation = await admission.risk.reflect(query.reservation_id, ExposureReflect(context=target,
+                command_id="cash-reflect-" + digest([query.reservation_id, query.evidence_ref]),
+                expected_version=reservation.resource_version, orders_evidence_ref=query.evidence_ref))
+        await reflection.complete_reflection(query, reservation)
     return evidence

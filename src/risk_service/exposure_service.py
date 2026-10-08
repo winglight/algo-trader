@@ -5,10 +5,10 @@ from datetime import timedelta
 
 from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
-from ati_shared_sdk.common.options.exposure import AccountExposureClaim, ExposureCommit, ExposureRelease, ExposureReserve
+from ati_shared_sdk.common.options.exposure import AccountExposureClaim, ExposureCommit, ExposureRelease, ExposureReserve, ExposureReflect
 from ati_shared_sdk.common.options.models import ExecutionTarget, Reservation
 from ati_shared_sdk.common.options.canonical import utc_datetime
-from ati_shared_sdk.common.options.stock_control import StockTerminalQuery, StockTerminalEvidence
+from ati_shared_sdk.common.options.stock_control import StockTerminalQuery, StockTerminalEvidence, StockReflectionEvidence
 
 from .exposure_repository import AccountScope, ExposureRepository, ExposureRequest
 
@@ -154,6 +154,44 @@ class ExposureService:
                 orders_evidence_ref=terminal.query.evidence_ref if terminal else None,
                 terminal_evidence=terminal.model_dump(mode="json") if terminal else None), target)
         return await self.repository.public_command(scope, request.command_id, "RELEASE", body, execute)
+
+    async def reflect(self, reservation_id, request: ExposureReflect):
+        request = ExposureReflect.model_validate(request.model_dump(mode="json"))
+        target, scope = request.context, self.scope(request.context)
+        body = dict(reservation_id=reservation_id, **request.model_dump(mode="json"))
+        previous = await self.repository.command_receipt(scope, request.command_id, "REFLECT", body)
+        if previous is not None:
+            return previous
+        stored = await self.repository.get(scope, reservation_id)
+        require(stored is not None, "RESERVATION_NOT_FOUND", "Reservation is not in this account.")
+        self.wire(stored, target)
+        require(stored["status"] in {"COMMITTED", "REFLECTED"} and stored["bound_legacy_order_id"] is not None
+                and self.terminal_orders is not None and self.account is not None,
+                "EXPOSURE_UNRESOLVED", "Reflection requires Orders and independent Account evidence.")
+        query = StockTerminalQuery(context=target, order_id=int(stored["bound_legacy_order_id"]),
+            reservation_id=reservation_id, evidence_ref=request.orders_evidence_ref)
+        filled = StockReflectionEvidence.model_validate((await self.terminal_orders.exposure_reflection(query)).model_dump(mode="json"))
+        require(filled.query == query and filled.order_payload_hash == stored["order_payload_hash"],
+                "EXPOSURE_TERMINAL_INVALID", "Orders reflected another admitted order.")
+        evidence = AccountEvidenceSnapshot.model_validate((await self.account.snapshot(target, refresh=True)).model_dump(mode="json"))
+        require(evidence.observation.execution_target == target and evidence.complete,
+                "ACCOUNT_RECONCILIATION_REQUIRED", "Reflection requires a complete independent Account checkpoint.")
+        require(utc_datetime(evidence.observation.as_of) >= utc_datetime(filled.native_evidence.state.observed_at),
+                "ACCOUNT_CHECKPOINT_CHANGED", "Account must observe funds after the native terminal order.")
+        # Account refresh may take time. Revalidate Orders' exact same retained
+        # executions before the budget transaction, without trusting caller flags.
+        current = StockReflectionEvidence.model_validate((await self.terminal_orders.exposure_reflection(query)).model_dump(mode="json"))
+        require(current.query == filled.query and current.fills == filled.fills and current.native_evidence == filled.native_evidence,
+                "EXPOSURE_FILLS_INVALID", "Orders financial evidence changed during Account refresh.")
+        async def execute(repo):
+            require(utc_datetime(current.checked_at) <= repo.clock() < utc_datetime(current.checked_at) + timedelta(seconds=2),
+                    "EXPOSURE_TERMINAL_EXPIRED", "Orders reflection proof expired before reconciliation.")
+            await repo.refresh_account(evidence)
+            result = await repo.mark_reflected(scope, reservation_id, expected_version=request.expected_version,
+                account_checkpoint=evidence.checkpoint, evidence_ref=query.evidence_ref,
+                reflection_evidence=dict(orders=current.model_dump(mode="json"), account=evidence.model_dump(mode="json")))
+            return self.wire(result, target)
+        return await self.repository.public_command(scope, request.command_id, "REFLECT", body, execute)
 
     async def authorize_dispatch(self, request):
         stored = await self.repository.get(self.scope(request.context), request.intent.reservation_id)
