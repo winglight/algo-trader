@@ -1,6 +1,6 @@
 """Exact broker account evidence. Account owns normalization and lot comparison."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from typing import Literal
 import re
@@ -142,6 +142,34 @@ class NativeAccountFee(OptionDTO):
 
 
 @dataclass(frozen=True, slots=True)
+class NativeCashExecution(OptionDTO):
+    source: Literal["ALPACA_ACCOUNT_FILL"]
+    activity_id: str
+    execution_id: str
+    broker_order_id: str
+    instrument_id: str
+    symbol: str
+    side: Literal["BUY", "SELL"]
+    quantity: str
+    price: str
+    currency: Literal["USD"]
+    effective_at: str
+    activity_ref: str
+    order_ref: str
+
+    def __post_init__(self):
+        OptionDTO.__post_init__(self)
+        for value in (self.activity_id, self.execution_id, self.broker_order_id, self.instrument_id, self.symbol):
+            reference(value)
+        for value in (self.activity_ref, self.order_ref):
+            check(bool(re.fullmatch(r"[0-9a-f]{64}", value)), "Cash execution needs retained native evidence")
+        quantity = decimal_wire(self.quantity)
+        check(quantity > 0 and quantity == quantity.to_integral_value() and decimal_wire(self.price) >= 0,
+              "Cash execution must contain exact whole-share economics")
+        timestamp(self.effective_at)
+
+
+@dataclass(frozen=True, slots=True)
 class OptionAccountState(OptionDTO):
     scope: OptionScope
     snapshot_id: str
@@ -166,6 +194,7 @@ class OptionAccountState(OptionDTO):
     fees: tuple[NativeAccountFee, ...] = ()
     fees_complete: bool = False
     fee_quality_reasons: tuple[str, ...] = ()
+    cash_executions: tuple[NativeCashExecution, ...] | None = field(default=None, metadata={"omit_if_none": True})
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)
@@ -187,3 +216,7 @@ class OptionAccountState(OptionDTO):
             check(timestamp(item.received_at) <= timestamp(self.received_at), "Position newer than enclosing account observation")
         for activity in self.activities:
             check(timestamp(activity.observed_at) <= timestamp(self.received_at), "Activity newer than enclosing account observation")
+        cash = self.cash_executions or ()
+        check(len(cash) <= 10000 and len({item.activity_id for item in cash}) == len(cash), "Duplicate or excessive cash activities")
+        for item in cash:
+            check(timestamp(item.effective_at) <= timestamp(self.observed_at), "Cash activity must precede account funds observation")
