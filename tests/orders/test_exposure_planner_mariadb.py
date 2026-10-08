@@ -22,8 +22,8 @@ pytestmark = pytest.mark.integration
 
 
 @asynccontextmanager
-async def environment():
-    async with setup() as env:
+async def environment(*, broker="ALPACA"):
+    async with setup(broker=broker) as env:
         end = utc_string(env.now[0] + timedelta(seconds=30))
         instrument = CashInstrumentEvidence(context=env.target, instrument_id="qualified-SPY", symbol="SPY", asset_class="US_EQUITY",
             currency="USD", multiplier="1", quantity_step="0.000001", price_step="0.01", source_ref="qualification-1",
