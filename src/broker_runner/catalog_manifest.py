@@ -103,8 +103,17 @@ def reviewed_adapter_types(version: str = "0.1.0") -> dict[str, AdapterType]:
             protocol_version="1.0",
             management_mode=ManagementMode.DEPLOYMENT_SINGLETON,
             release_tier=ReleaseTier.PUBLIC,
-            config_schema_version="ibkr-deployment.v1",
-            config_schema={"type": "object", "properties": {}, "additionalProperties": False},
+            config_schema_version="ibkr-deployment.v2",
+            config_schema={
+                "type": "object",
+                "properties": {
+                    "ib_flex_query_id": {"type": "string", "title": "Flex Query ID"},
+                    "ib_flex_accounts": {"type": "string", "title": "Flex account allowlist"},
+                    "ib_flex_token": {"type": "string", "writeOnly": True},
+                },
+                "secret_fields": ["ib_flex_token"],
+                "additionalProperties": False,
+            },
             capabilities={**common_capabilities, "deployment_managed": True},
         ),
         "projectx_topstep": AdapterType(

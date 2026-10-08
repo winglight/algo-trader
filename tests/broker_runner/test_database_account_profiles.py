@@ -9,9 +9,11 @@ import pytest
 from ati_shared_sdk.common.broker.dto import AccountSummaryItem
 from src.broker_runner.account_models import (
     AdapterType,
+    BrokerProfile,
     EquitySource,
     FundSnapshot,
     ManagementMode,
+    ProfileLifecycle,
     ReleaseTier,
     SnapshotQuality,
 )
@@ -313,6 +315,76 @@ async def test_stale_update_cannot_replace_profile_credentials() -> None:
     assert error.value.code == "BROKER_PROFILE_REVISION_CONFLICT"
     profile = repository.profiles["alpaca_main"]
     assert cipher.decrypt("alpaca_main", repository.secrets[profile.id])["api_key"] == "original"
+
+
+@pytest.mark.asyncio
+async def test_ib_flex_configuration_http_to_encrypted_reader(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from src.broker_runner.account_routes import router
+    from algo_trader_broker_adapter_ibkr_paper.adapter import IBKRPaperAdapter
+    from algo_trader_broker_adapter_ibkr_paper import flex
+
+    repository = _Repository(reviewed_adapter_types()["ibkr_paper"])
+    now = datetime.now(timezone.utc)
+    repository.profiles["ibkr_paper"] = BrokerProfile(
+        id="ib-profile", profile_id="ibkr_paper", adapter_type="ibkr_paper",
+        display_name="IB Paper", environment="PAPER",
+        management_mode=ManagementMode.DEPLOYMENT_SINGLETON, enabled=True,
+        lifecycle_status=ProfileLifecycle.READY, configuration_status="valid",
+        diagnostic_codes=(), config_schema_version="ibkr-deployment.v2",
+        config={}, config_fingerprint="", current_broker_account_id=None,
+        revision=1, created_by="installer", updated_by="installer", created_at=now, updated_at=now,
+    )
+    cipher = BrokerCredentialCipher(b"k" * 32)
+    adapter = IBKRPaperAdapter({}, client=SimpleNamespace())
+    gateway = adapter._client
+    app = FastAPI()
+    app.include_router(router)
+    app.state.broker_admin_api_token = "admin-fixture"
+    app.state.active_profile_id = "ibkr_paper"
+    app.state.adapter = adapter
+    app.state.broker_account_profile_service = BrokerAccountProfileService(repository, cipher)
+    headers = {"X-Broker-Admin-Token": "admin-fixture", "If-Match": '"1"',
+               "Idempotency-Key": "configure-flex"}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://runner") as client:
+        response = await client.patch("/broker/admin/profiles/ibkr_paper/flex", headers=headers, json={
+            "config": {"ib_flex_query_id": "123", "ib_flex_accounts": "DU1, DU1"},
+            "secret_action": "replace", "secrets": {"ib_flex_token": "fixture-only-flex-token"},
+        })
+        assert response.status_code == 200, response.text
+        assert "fixture-only-flex-token" not in response.text
+        assert response.json()["config"] == {"ib_flex_query_id": "123", "ib_flex_accounts": "DU1"}
+        assert response.headers["etag"] == '"2"'
+        encrypted = repository.secrets["ib-profile"]
+        assert b"fixture-only-flex-token" not in encrypted.ciphertext
+        assert adapter._client is gateway and adapter._flex.configured
+
+        calls = []
+        def download(endpoint, token, query):
+            calls.append((endpoint, token, query))
+            return b'<FlexStatementResponse><Status>Warn</Status><ErrorCode>1019</ErrorCode></FlexStatementResponse>'
+        monkeypatch.setattr(flex, "_download", download)
+        assert await adapter._flex.fetch("DU1", None) is None
+        assert calls == [("SendRequest", "fixture-only-flex-token", "123")]
+
+        factory = DatabaseProfileAdapterFactory(deployment_settings={"ibkr_paper": {
+            "ib_gateway_host": "deployment-gateway", "ib_flex_token": "legacy-environment-token"}})
+        current = repository.profiles["ibkr_paper"]
+        settings = factory.settings("ibkr_paper", current.profile_id, current.config,
+                                    cipher.decrypt(current.profile_id, encrypted))
+        restarted = IBKRPaperAdapter(settings, client=SimpleNamespace())
+        assert restarted._flex.configured and restarted._flex.source_key == adapter._flex.source_key
+        assert settings["ib_gateway_host"] == "deployment-gateway"
+
+        clear = await client.patch("/broker/admin/profiles/ibkr_paper/flex", headers={
+            **headers, "If-Match": '"2"', "Idempotency-Key": "clear-flex"}, json={
+            "config": current.config, "secret_action": "clear"})
+        assert clear.status_code == 200, clear.text
+        assert not adapter._flex.configured and adapter._client is gateway
+        assert not repository.secrets
+        assert factory.settings("ibkr_paper", current.profile_id, current.config, {})["ib_flex_token"] == ""
 
 
 @pytest.mark.asyncio

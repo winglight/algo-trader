@@ -60,6 +60,14 @@ class ProfileUpdateRequest(BaseModel):
     secrets: dict[str, Any] | None = None
 
 
+class FlexConfigurationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    config: dict[str, Any]
+    secret_action: str = "keep"
+    secrets: dict[str, Any] | None = None
+
+
 class GlobalExecutionUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     revision: int = Field(ge=0)
@@ -252,6 +260,26 @@ async def update_profile(
             correlation_id=str(getattr(request.state, "request_id", None) or ""),
         )
     )
+    response.headers["ETag"] = f'"{result["revision"]}"'
+    return result
+
+
+@router.patch("/profiles/{profile_id}/flex")
+async def configure_flex(
+    profile_id: str, payload: FlexConfigurationRequest, request: Request, response: Response,
+    if_match: str | None = Header(default=None, alias="If-Match"),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+) -> dict[str, Any]:
+    active = profile_id == str(getattr(request.app.state, "active_profile_id", ""))
+    adapter = getattr(request.app.state, "adapter", None) if active else None
+    if active and not callable(getattr(adapter, "configure_option_flex", None)):
+        raise HTTPException(status_code=503, detail={"code": "IB_FLEX_CONFIGURATION_UNAVAILABLE"})
+    result = await _domain(_service(request).configure_flex(
+        profile_id, payload.model_dump(exclude_none=True), expected_revision=_revision(if_match),
+        actor=_actor(request), idempotency_key=_idempotency_key(idempotency_key),
+        correlation_id=str(getattr(request.state, "request_id", None) or ""),
+        active_adapter=adapter,
+    ))
     response.headers["ETag"] = f'"{result["revision"]}"'
     return result
 
