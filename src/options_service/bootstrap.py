@@ -7,6 +7,7 @@ from algo_trader_broker_sdk.options import OptionScope
 from ati_shared_sdk.common.broker import BrokerRunnerClient
 from ati_shared_sdk.common.discovery import RedisServiceDiscovery
 from ati_shared_sdk.common.options.account_evidence import account_key
+from ati_shared_sdk.common.options.account_client import OptionAccountClient
 from ati_shared_sdk.common.options.entry_client import OptionEntryClient
 from ati_shared_sdk.common.options.canonical import strict_json_loads
 from ati_shared_sdk.common.options.errors import require
@@ -78,6 +79,7 @@ def create_runtime(env=None):
     orders = OptionOrdersClient("", service_token=token, base_url_resolver=orders_resolver.endpoint.resolve)
     protection = OptionProtectionClient("", service_token=token, base_url_resolver=risk_resolver.endpoint.resolve)
     market = OptionMarketClient("", service_token=token, base_url_resolver=resolver("market-data").endpoint.resolve)
+    account = OptionAccountClient("", service_token=token, base_url_resolver=resolver("account").endpoint.resolve)
     runner = BrokerRunnerClient(resolver("broker-runner"), redis_manager=redis, options_service_token=token)
     engine = create_async_engine(DatabaseSettings.from_env(env=env))
     repository, guard = LocalOptionsRepository(engine.session_factory()), RunnerGuard(runner)
@@ -92,11 +94,11 @@ def create_runtime(env=None):
         "EXCHANGE_PULL_UNCONFIGURED", "Automatic reception requires paired transport and trusted exchange configuration.")
     service = LocalOptionsService(repository, risk=risk, orders=orders, guard=guard, protection=protection, imports=imports,
         market=market if env.get("ATI_OPTIONS_IMPORT_FEED") else None, feed=env.get("ATI_OPTIONS_IMPORT_FEED"), exchange=exchange,
-        exchange_subject=env.get("ATI_OPTIONS_EXCHANGE_SUBJECT"), market_pubsub=PubSubChannel(redis))
+        exchange_subject=env.get("ATI_OPTIONS_EXCHANGE_SUBJECT"), market_pubsub=PubSubChannel(redis), account=account)
     registrar = ServiceRegistrar(redis, ServiceRegistrationConfig(name="options",
         registry_key=env.get("SERVICE_REGISTRY_KEY", "services:registry"),
         url=env.get("OPTIONS_SERVICE_ADVERTISE_URL", "http://127.0.0.1:8118"),
         metadata={"health_path": "/health", "protocol": "option-execution/1.0"}), retry_attempts=1)
     return create_app(service, jwt_secret=env["JWT_SECRET"], start_callbacks=(registrar.start,),
-        close_callbacks=(registrar.stop, risk.aclose, orders.aclose, protection.aclose, market.aclose, runner.close, engine.dispose, redis.close)
+        close_callbacks=(registrar.stop, risk.aclose, orders.aclose, protection.aclose, market.aclose, account.aclose, runner.close, engine.dispose, redis.close)
             + ((exchange.aclose,) if exchange is not None else ()))

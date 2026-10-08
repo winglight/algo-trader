@@ -352,7 +352,8 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 market=OptionMarketClient("http://market", service_token=tokens["options"], client=market.client._client))
                             local = LocalOptionsService(local_repository, risk=entry_client, orders=options, guard=guard,
                                 protection=OptionProtectionClient("http://risk", service_token=tokens["options"], client=risk_http), imports=imports,
-                                market=imports.market, feed="OPRA", market_pubsub=market.bus)
+                                market=imports.market, feed="OPRA", market_pubsub=market.bus,
+                                account=OptionAccountClient('http://account',service_token=tokens['options'],client=account_http))
                             subject = spec.confirmation.confirmed_by
                             app = local_options_app(local, jwt_secret="local-fixture-only", worker_enabled=False)
                             authorization = create_access_token(subject, secret="local-fixture-only", expire_minutes=5)
@@ -471,6 +472,14 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 foreign = create_access_token(subject + "-other", secret="local-fixture-only", expire_minutes=5)
                                 assert (await local_http.get("/options-api/v1/baskets", headers={"Authorization": "Bearer " + foreign})).json()["items"] == []
                                 assert draft["origin"]["selection"] == selection.model_dump(mode="json", by_alias=True)
+                                capability_view = await local_http.get('/options-api/v1/accounts/current')
+                                assert capability_view.status_code == 200, capability_view.text
+                                observed = capability_view.json()
+                                assert observed['execution_target'] == target.model_dump(mode='json')
+                                assert observed['account']['state'] == observed['adapter']['state'] == 'CURRENT'
+                                assert observed['account']['evidence']['approval_status'] == 'ALLOWED'
+                                assert observed['adapter']['evidence']['adapter_version'] and observed['structures']
+                                assert observed['entry_authorized'] is False and not market.native.submitted
                                 async with sessions() as session:
                                     outbox = (await session.execute("SELECT event_id FROM option_local_outbox WHERE event_id=:id", {"id": imported_receipt["receipt_id"]})).mappings().first()
                                     assert outbox is not None
@@ -973,6 +982,15 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 template_report = await execution_http.get(report_path, params={'template_id':template_id})
                                 assert template_report.status_code == 200, template_report.text
                                 assert template_report.json()['summary']['closed_rounds'] == 1
+                                installed = await execution_http.get('/options-api/v1/templates/installed')
+                                assert installed.status_code == 200, installed.text
+                                rule = installed.json()['items'][0]
+                                definition_path = '/options-api/v1/templates/installed/T01/1'
+                                rule_definition = await execution_http.get(definition_path)
+                                assert rule_definition.status_code == 200, rule_definition.text
+                                assert digest(rule_definition.json()['definition']) == rule['content_hash']
+                                assert rule_definition.json()['changes_confirmed_plans'] is False
+                                assert (await execution_http.get('/options-api/v1/templates/installed/T03/1')).status_code == 404
                                 csv_report = await execution_http.get(report_path + '/export')
                                 assert csv_report.status_code == 200 and round_id in csv_report.text
                                 assert 'report_as_of,environment,round_id' in csv_report.text
@@ -1053,6 +1071,8 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     'to_date':timeline.json()['items'][0]['event_time'][:10],'event_type':'round.state','status':'CLOSED'})
                                 assert dated_audit.status_code == 200 and dated_audit.json()['items']
                                 outsider = create_access_token("execution-outsider-" + str(uuid4()), secret="local-fixture-only", expire_minutes=5)
+                                outsider_rules = await execution_http.get('/options-api/v1/templates/installed',headers={'Authorization':'Bearer '+outsider})
+                                assert outsider_rules.json()['items'][0]['references'] == dict(confirmed_versions=0,current_baskets=0)
                                 for view in ('baskets','rounds','calendar','audit'):
                                     empty_export = await execution_http.get('/options-api/v1/'+view+'/export',headers={'Authorization':'Bearer '+outsider})
                                     assert empty_export.status_code == 200 and empty_export.headers['x-options-row-count'] == '0'

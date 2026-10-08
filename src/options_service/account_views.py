@@ -1,0 +1,61 @@
+"""Display current Account/adapter evidence without activating or authorizing it."""
+import asyncio
+from datetime import datetime, timezone
+
+from algo_trader_broker_sdk import dataclass_to_payload
+from ati_shared_sdk.common.options.canonical import utc_datetime, utc_string
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
+from ati_shared_sdk.common.options.semantics import P0_STRUCTURES
+
+
+async def account_capabilities(service):
+    require(callable(getattr(service.guard, 'current', None)), 'EXECUTION_CONTEXT_UNAVAILABLE',
+        'Current established broker context is unavailable.')
+    target = await service.guard.current()
+    await service.guard.guard(target)
+    market = service.proposals.market if service.proposals is not None else None
+
+    async def read(source):
+        if source is None:
+            return None
+        return await source.capabilities(target)
+
+    account, adapter = await asyncio.gather(read(service.account), read(market), return_exceptions=True)
+    await service.guard.guard(target)
+    require(await service.guard.current() == target, 'EXECUTION_TARGET_CHANGED', 'The current account changed during the read.')
+    now = datetime.now(timezone.utc)
+    def observation(value, *, account=False):
+        if value is None or isinstance(value, Exception):
+            code = value.code if isinstance(value, OptionDomainError) else 'ACCOUNT_CAPABILITIES_UNAVAILABLE' if account else 'ADAPTER_CAPABILITIES_UNAVAILABLE'
+            return dict(state='UNKNOWN', error_code=code, observed_at=None, expires_at=None, evidence=None)
+        evidence = value.model_dump(mode='json') if account else dataclass_to_payload(value)
+        observed, expires = (evidence['snapshot_at'],evidence['valid_until']) if account else (evidence['observed_at'],evidence['expires_at'])
+        current = utc_datetime(observed) <= now < utc_datetime(expires)
+        return dict(state='CURRENT' if current else 'STALE', error_code=None if current else 'CAPABILITY_EXPIRED',
+            observed_at=observed, expires_at=expires, evidence=evidence)
+
+    account_state, adapter_state = observation(account, account=True), observation(adapter)
+    permissions, capabilities = account_state['evidence'] or {}, adapter_state['evidence'] or {}
+    certified = 'LIVE_CERTIFIED' if target.environment == 'LIVE' else 'PAPER_CERTIFIED'
+    rows = []
+    for shape in capabilities.get('shapes', []):
+        reasons = list(permissions.get('readiness_reasons', []))
+        if account_state['state'] != 'CURRENT' or adapter_state['state'] != 'CURRENT':
+            reasons.append('CAPABILITY_EVIDENCE_UNAVAILABLE')
+        if permissions.get('approval_status') != 'ALLOWED' or shape['structure'] not in permissions.get('permitted_structures', []):
+            reasons.append('ACCOUNT_PERMISSION_DENIED')
+        for field in ('trading_entitlement','data_entitlement'):
+            if permissions.get(field) != 'ALLOWED':
+                reasons.append(field.upper()+'_DENIED')
+        if shape['capability']['status'] != certified or any(capabilities.get(field,{}).get('status') != certified for field in ('discovery','quotes','account_permissions','calendar')):
+            reasons.append('CAPABILITY_NOT_CERTIFIED')
+        if shape['structure'] not in P0_STRUCTURES or shape['route'] != 'NATIVE' or not shape['net_tick'] or (shape['max_legs'] > 1 and not shape['native_combo']):
+            reasons.append('STRUCTURE_NOT_RELEASED')
+        if service.proposals is None or service.proposals.feed not in capabilities.get('feeds', []):
+            reasons.append('DATA_FEED_UNAVAILABLE')
+        rows.append(dict(structure=shape['structure'], route=shape['route'], status=shape['capability']['status'],
+            max_legs=shape['max_legs'], max_ratio=shape['max_ratio'], net_tick=shape['net_tick'], native_combo=shape['native_combo'],
+            capability_ready=not reasons, reason_codes=sorted(set(reasons))))
+    return dict(execution_target=target.model_dump(mode='json'), as_of=utc_string(now),
+        account=account_state, adapter=adapter_state, structures=rows, feed=service.proposals.feed if service.proposals is not None else None,
+        entry_authorized=False, basis='READ_ONLY_CURRENT_CAPABILITIES')

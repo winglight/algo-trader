@@ -152,6 +152,21 @@ def test_visible_workbench_import_details_and_navigation():
                 payload=dict(items=[metadata],next_cursor=None,as_of='2026-10-08T12:00:00Z',environment='PAPER') if path=='/research/batches' else dict(
                     **metadata,batch=dict(batch_id='research-fixture',events=[dict(sample=dict(round_id='round-fixture'))]),
                     ack=dict(batch_id='research-fixture',results=[dict(status='ACCEPTED',accepted_revision=1)]))
+            elif path == '/accounts/current':
+                payload=dict(execution_target=target,as_of='2026-10-08T12:00:00Z',entry_authorized=False,feed='OPRA',
+                    account=dict(state='CURRENT',observed_at='2026-10-08T12:00:00Z',expires_at='2026-10-08T12:00:30Z',error_code=None,
+                        evidence=dict(approval_status='ALLOWED',approval_level='fixture',trading_entitlement='ALLOWED',data_entitlement='ALLOWED',
+                            lifecycle_support='SUPPORTED',bp_semantics='OPTIONS_BUYING_POWER')),
+                    adapter=dict(state='CURRENT',observed_at='2026-10-08T12:00:00Z',expires_at='2026-10-08T12:00:30Z',error_code=None,
+                        evidence=dict(adapter_id='ibkr_paper',adapter_version='fixture-1',revision='read-1',feeds=['OPRA'],quotes=dict(status='IMPLEMENTED'))),
+                    structures=[dict(structure='CALL_DEBIT_VERTICAL',route='NATIVE',status='IMPLEMENTED',max_legs=2,max_ratio=1,net_tick='0.01',
+                        native_combo=True,capability_ready=False,reason_codes=['CAPABILITY_NOT_CERTIFIED'])])
+            elif path == '/templates/installed':
+                payload=dict(items=[dict(template_id='T01',version=1,kind='PRICING',content_hash='e'*64,name='报价边界定价',algorithm='quote-boundary/1',
+                    source='LOCAL_RELEASE',status='INSTALLED',references=dict(confirmed_versions=1,current_baskets=1))],as_of='2026-10-08T12:00:00Z')
+            elif path == '/templates/installed/T01/1':
+                payload=dict(template_id='T01',version=1,kind='PRICING',content_hash='e'*64,name='报价边界定价',definition=dict(algorithm='quote-boundary/1'),
+                    required_inputs=['EXECUTABLE_BID_ASK','NATIVE_NET_TICK'],changes_confirmed_plans=False)
             elif path in ('/baskets/export','/rounds/export','/calendar/export','/audit/export'):
                 request_route.fulfill(content_type='text/csv',body='report_as_of,basket_id\n2026-10-08T12:00:00Z,basket-fixture\n')
                 return
@@ -872,6 +887,40 @@ def test_visible_workbench_import_details_and_navigation():
         page.get_by_role('button',name='原合约重新评估',exact=True).click()
         assert page.locator('#preferences').is_visible()
         assert len([call for call in calls if call[0]=='POST'])==archive_posts
+        assert not any('/accounts/current' in call[1] or '/templates/installed' in call[1] for call in calls)
+        page.get_by_role('link',name='账户与 Adapter 能力',exact=True).click()
+        page.get_by_role('heading',name='当前执行账户',exact=True).wait_for()
+        assert page.get_by_role('cell',name='暂不可用于入场',exact=False).is_visible()
+        assert page.get_by_role('link',name='管理账户连接 ↗',exact=True).get_attribute('href') == '/settings'
+        assert page.get_by_text('已实现，未认证',exact=True).count() == 2
+        page.evaluate('window.scrollTo(0,0)')
+        page.evaluate('()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))')
+        page.screenshot(path=str(output/'workbench-account-capabilities.png'),full_page=True,animations='disabled')
+        page.set_viewport_size({'width':390,'height':844})
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.evaluate('window.scrollTo(0,0)')
+        page.evaluate('()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))')
+        page.screenshot(path=str(output/'workbench-account-capabilities-mobile.png'),full_page=True,animations='disabled')
+        page.set_viewport_size({'width':1440,'height':950})
+        page.get_by_role('link',name='本地已安装规则',exact=True).click()
+        page.get_by_role('button',name='查看定义',exact=True).wait_for()
+        assert not any('/templates/installed/T01/1' in call[1] for call in calls)
+        page.get_by_role('button',name='查看定义',exact=True).click()
+        page.get_by_role('heading',name='T01 · v1 定义',exact=True).wait_for()
+        assert 'quote-boundary/1' in page.locator('#installed-template-detail .audit-json').inner_text()
+        assert page.get_by_role('link',name='1 个当前组合 →',exact=True).get_attribute('href') == '/options/baskets?template_id=T01&template_version=1'
+        page.evaluate('window.scrollTo(0,0)')
+        page.evaluate('()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))')
+        page.screenshot(path=str(output/'workbench-installed-templates.png'),full_page=True,animations='disabled')
+        page.set_viewport_size({'width':390,'height':844})
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.evaluate('window.scrollTo(0,0)')
+        page.evaluate('()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))')
+        page.screenshot(path=str(output/'workbench-installed-templates-mobile.png'),full_page=True,animations='disabled')
+        page.set_viewport_size({'width':1440,'height':950})
+        page.get_by_role('button',name='收起',exact=True).click()
+        assert page.locator('#installed-template-detail').is_hidden()
+        assert len([call for call in calls if call[0]=='POST']) == archive_posts
         page.get_by_role("link", name="接收箱", exact=True).click()
         page.locator("#upload").set_input_files(dict(name="signed-options.json", mimeType="application/json", buffer=b'{"jws":"isolated-fixture"}'))
         page.get_by_role("heading", name="方案来源与复核").wait_for()

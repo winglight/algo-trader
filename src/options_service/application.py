@@ -22,6 +22,8 @@ from .grants import StopEntries
 from .imports import AcceptImport, ReceiveImport, ReviewImport
 from .proposals import AdoptProposal, SaveDraft, T01, T01_PIN
 from .queries import ListOptions, LocalQueries
+from .account_views import account_capabilities
+from .installed_templates import installed_templates, template_detail
 from .list_exports import export_list
 from .preferences import PlanPreferences, save_preferences
 from .round_views import read_round
@@ -235,6 +237,18 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
         context = await service.guard.current()
         await service.guard.guard(context)
         return {"execution_target": context.model_dump(mode="json")}
+
+    @app.get('/options-api/v1/accounts/current')
+    async def current_account_capabilities(user=Depends(get_current_user)):
+        return await account_capabilities(service)
+
+    @app.get('/options-api/v1/templates/installed')
+    async def list_installed_templates(user=Depends(get_current_user)):
+        return await installed_templates(service.repository,user.username)
+
+    @app.get('/options-api/v1/templates/installed/{template_id}/{version}')
+    async def installed_template_detail(template_id: Identifier,version: int,user=Depends(get_current_user)):
+        return template_detail(template_id,version)
 
     @app.post("/options-api/v1/imports", status_code=202)
     async def receive_import(request: Request, user=Depends(get_current_user), key=Depends(command_id)):
