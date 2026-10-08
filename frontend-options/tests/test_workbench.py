@@ -25,6 +25,7 @@ def test_visible_workbench_import_details_and_navigation():
     confirmed_plan = None
     round_version = 1
     control_id = None
+    fee_allocated = False
     price_layers = [dict(leg_id=leg["leg_id"], selected_source="A", effective_reference_price="4.23" if i == 0 else "2.93",
         a=dict(bid="4.20" if i == 0 else "2.93", ask="4.23" if i == 0 else "2.96", as_of="2026-10-08T12:00:00Z"),
         b=dict(model_price=None, reason_codes=["MODEL_NOT_CERTIFIED_FOR_ENTRY"])) for i, leg in enumerate(spec["legs"])]
@@ -34,7 +35,7 @@ def test_visible_workbench_import_details_and_navigation():
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.add_init_script("localStorage.setItem('algoTrader.accessToken','isolated-ui-user');")
         def route(request_route):
-            nonlocal reviewed, accepted, basket_version, saved_draft, confirmed_plan, round_version, control_id
+            nonlocal reviewed, accepted, basket_version, saved_draft, confirmed_plan, round_version, control_id, fee_allocated
             request = request_route.request
             calls.append((request.method, request.url, request.post_data_json))
             assert request.headers["authorization"] == "Bearer isolated-ui-user"
@@ -123,6 +124,16 @@ def test_visible_workbench_import_details_and_navigation():
                 assert request.post_data_json["plan_hash"] == "d"*64
                 assert request.post_data_json["expected_version"] == basket_version
                 payload = dict(resource_id="round-fixture", status="ACCEPTED")
+            elif path == "/baskets/basket-fixture/fees/pending":
+                payload = dict(fees=[] if fee_allocated else [dict(cursor=1, fee_key="1"*64, fee_hash="2"*64,
+                    fee=dict(fee_cash="0.12", source="IB_ACCOUNT", fee_subtype="ORF", currency="USD", effective_date="2026-10-08",
+                        activity_id="fee-fixture", raw_ref="retained-fixture", broker_execution_id=None))], next_cursor=1, has_more=False)
+            elif path == "/baskets/basket-fixture/fees/allocate":
+                assert request.headers["idempotency-key"]
+                assert request.post_data_json == dict(fee_key="1"*64, fee_hash="2"*64, fill_id="fill-fixture", expected_fee_revision=0,
+                    reason="核对原生账单与本笔成交")
+                fee_allocated = True
+                payload = dict(revision=dict(fill_id="fill-fixture", revision=1, fee_cash="0.12", status="PROVISIONAL"))
             elif path == "/rounds/round-fixture/execution":
                 query = parse_qs(urlparse(request.url).query)
                 kind = query["kind"][0]
@@ -132,7 +143,7 @@ def test_visible_workbench_import_details_and_navigation():
                         contract_id=spec["legs"][0]["contract"]["contract_id"], side="BUY", contracts=1, price="4.123456789012", multiplier=100,
                         effective_at="2026-10-08T12:00:00Z", source="IBKR", revision=1, is_bust=False, fee_cash=None, fee_status=None)],
                     lots=[dict(lot_id="lot-fixture", contract_id=spec["legs"][0]["contract"]["contract_id"], signed_remaining_contracts=1, reserved_close_contracts=0)])
-                payload = dict(round_id="round-fixture", kind=kind, items=fixtures[kind], next_cursor=None, source_state="ORDERS",
+                payload = dict(round_id="round-fixture", basket_id="basket-fixture", kind=kind, items=fixtures[kind], next_cursor=None, source_state="ORDERS",
                     reconciliation=dict(complete=False, as_of="2026-10-08T12:00:00Z", quality_reasons=["ORDER_STATE_UNRESOLVED"]))
             elif path == "/rounds/round-fixture/control-context":
                 common = dict(context=target, expected_version=round_version)
@@ -165,7 +176,7 @@ def test_visible_workbench_import_details_and_navigation():
                 control_id = "control-" + operation
                 payload = dict(resource_id=control_id, status="ACCEPTED")
             elif path == "/rounds/round-fixture":
-                payload = dict(round_id="round-fixture", resource_version=1, round_no=1, state="OPEN_ACCEPTED", entry_request=dict(context=target, spec=spec))
+                payload = dict(round_id="round-fixture", basket_id="basket-fixture", resource_version=1, round_no=1, state="OPEN_ACCEPTED", entry_request=dict(context=target, spec=spec))
             elif path == "/rounds":
                 payload = dict(items=[dict(round_id="round-fixture", basket_id="basket-fixture", state="OPEN_ACCEPTED", plan_version=1,
                     round_no=1, execution_target=target, underlying="SPY", created_at="2026-10-08T12:00:00Z")], next_cursor=None)
@@ -268,9 +279,20 @@ def test_visible_workbench_import_details_and_navigation():
         page.get_by_text("尚无费用证据", exact=True).wait_for()
         assert not any("kind=lots" in call[1] for call in calls)
         page.screenshot(path=str(output / "workbench-executions.png"), full_page=True)
+        assert not any("/fees/pending" in call[1] for call in calls)
+        page.get_by_role("button", name="归属账户费用", exact=True).click()
+        page.get_by_role("radio", name="选择费用 1", exact=True).wait_for()
+        page.get_by_role("radio", name="选择费用 1", exact=True).check()
+        page.locator('[name="fee-reason"]').fill("核对原生账单与本笔成交")
+        page.screenshot(path=str(output / "workbench-fee-review.png"), full_page=True)
+        page.get_by_role("button", name="确认归属此费用", exact=True).click()
+        page.get_by_text("费用归属已保存", exact=False).wait_for()
+        assert page.get_by_role("button", name="确认归属此费用", exact=True).is_disabled()
         page.set_viewport_size({"width": 390, "height": 844})
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         page.screenshot(path=str(output / "workbench-executions-mobile.png"), full_page=True)
+        page.screenshot(path=str(output / "workbench-fee-review-mobile.png"), full_page=True)
+        page.get_by_role("button", name="关闭费用归属", exact=True).click()
         page.set_viewport_size({"width": 1440, "height": 950})
         page.get_by_role("tab", name="实际归属持仓", exact=True).click()
         page.get_by_text("lot-fixture", exact=True).wait_for()
@@ -299,7 +321,7 @@ def test_visible_workbench_import_details_and_navigation():
         page.get_by_role("link", name="接收箱", exact=True).click()
         page.locator("#upload").set_input_files(dict(name="signed-options.json", mimeType="application/json", buffer=b'{"jws":"isolated-fixture"}'))
         page.get_by_role("heading", name="方案来源与复核").wait_for()
-        assert len([call for call in calls if call[0] == "POST"]) == 13
+        assert len([call for call in calls if call[0] == "POST"]) == 14
         assert not errors, errors
         page.screenshot(path=str(output / "workbench-desktop.png"), full_page=True)
         page.set_viewport_size({"width": 390, "height": 844})

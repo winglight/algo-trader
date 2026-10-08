@@ -1,4 +1,5 @@
 import {request} from './api';
+import {feeReview} from './fee-review';
 
 type Row = Record<string, unknown>;
 const row = (value: unknown): Row => value && typeof value === 'object' ? value as Row : {};
@@ -21,6 +22,7 @@ export function bindExecutionPanel(round: Row, signal: AbortSignal, esc: (value:
   const legs = rows(row(row(round.entry_request).spec).legs);
   let kind = 'groups', current: Row | null = null, loading = false, visible = false, revision = 0;
   let queryController = new AbortController();
+  let closeFeeReview: (()=>void)|undefined;
   const active = () => !signal.aborted && panel.isConnected && !panel.hidden && panel.dataset.object === round.round_id && visible;
   signal.addEventListener('abort', () => queryController.abort(), {once: true});
   const contract = (id: unknown) => {
@@ -40,7 +42,7 @@ export function bindExecutionPanel(round: Row, signal: AbortSignal, esc: (value:
       <details class="order-identity"><summary>委托身份</summary><dl><div><dt>Intent</dt><dd>${esc(item.intent_id)}</dd></div><div><dt>Command</dt><dd>${esc(item.command_id)}</dd></div><div><dt>版本</dt><dd>${esc(item.resource_version)}</dd></div></dl></details></td></tr>`));
     if (facts.length && kind === 'fills') body = table(['合约 / 委托组', '方向 / 张数', '成交价 / 乘数', '费用 USD', '成交时刻 / 来源'], facts.map(item => `<tr>
       <td>${contract(item.contract_id)}<small class="mono">${esc(item.order_group_id)}</small></td><td>${item.side === 'BUY' ? '买入' : '卖出'} / ${esc(item.contracts)}${item.is_bust ? '<small class="negative">成交已撤销</small>' : ''}</td>
-      <td>${esc(item.price)} / ${esc(item.multiplier)}</td><td>${esc(item.fee_cash ?? '未知')}<small>${item.fee_status === 'FINAL' ? '最终费用' : item.fee_status === 'PROVISIONAL' ? '暂计费用' : '尚无费用证据'}${item.fee_revision != null ? ' · 修订 '+esc(item.fee_revision) : ''}</small></td>
+      <td>${esc(item.price)} / ${esc(item.multiplier)}</td><td>${esc(item.fee_cash ?? '未知')}<small>${item.fee_status === 'FINAL' ? '最终费用' : item.fee_status === 'PROVISIONAL' ? '暂计费用' : '尚无费用证据'}${item.fee_revision != null ? ' · 修订 '+esc(item.fee_revision) : ''}</small>${!item.is_bust?`<button class="fee-review-open" data-fee-fill="${esc(item.fill_id)}">归属账户费用</button>`:''}</td>
       <td>${esc(item.effective_at)}<small>${esc(item.source)} · 成交修订 ${esc(item.revision)}</small><details class="order-identity"><summary>成交身份</summary><p>${esc(item.broker_execution_id)}</p><p>${esc(item.fill_id)}</p></details></td></tr>`));
     if (facts.length && kind === 'lots') body = table(['合约', '实际带符号张数', '已预留平仓张数', '归属 Lot'], facts.map(item => `<tr><td>${contract(item.contract_id)}</td>
       <td>${esc(item.signed_remaining_contracts)}</td><td>${esc(item.reserved_close_contracts)}</td><td class="mono">${esc(item.lot_id)}</td></tr>`));
@@ -48,6 +50,7 @@ export function bindExecutionPanel(round: Row, signal: AbortSignal, esc: (value:
       <div class="execution-status">${current?.source_state === 'NOT_PREPARED' ? '本轮尚未完成准备，尚无 Orders 查询依据。' : current ? `Orders 观察时刻 ${esc(reconciliation.as_of)} · ${reconciliation.complete ? '账户归属证据完整' : '账户归属仍需对账'}` : '选择后读取当前 Orders 事实。'}</div>
       ${Array.isArray(reconciliation.quality_reasons) && reconciliation.quality_reasons.length ? `<p class="notice">${reconciliation.quality_reasons.map(esc).join('、')}</p>` : ''}
       ${message ? `<p class="notice error" role="alert">${esc(message)}</p>` : ''}
+      ${kind==='fills'?'<section id="fee-review" class="fee-review" hidden></section>':''}
       ${body || (!loading && current ? '<div class="empty"><h3>当前视图没有记录</h3><p>无记录不代表 broker 已平仓或所有事实已对账。</p></div>' : '')}
       <footer><span>${loading ? '正在读取…' : '仅显示当前事实，不从时间或请求回执推断成交。'}</span><div><button id="refresh-execution" ${loading ? 'disabled' : ''}>刷新当前视图</button>${current?.next_cursor ? `<button id="next-execution" ${loading ? 'disabled' : ''}>下一页</button>` : ''}</div></footer>
       <p class="section-note">提交未知时继续查询原委托；撤单仍可能晚到成交。实际持仓以 Orders 归属和 Account 对账为准。</p>`;
@@ -55,11 +58,15 @@ export function bindExecutionPanel(round: Row, signal: AbortSignal, esc: (value:
       if (kind === tab.dataset.executionTab) return;
       kind = tab.dataset.executionTab!; current = null; void load();
     }));
+    content.querySelectorAll<HTMLButtonElement>('[data-fee-fill]').forEach(button=>button.addEventListener('click',()=>{
+      const fill=facts.find(item=>item.fill_id===button.dataset.feeFill);if(!fill)return;
+      closeFeeReview?.();closeFeeReview=feeReview(content.querySelector<HTMLElement>('#fee-review')!,String(current?.basket_id ?? round.basket_id),fill,queryController.signal,esc,contract(fill.contract_id));
+    }));
     content.querySelector('#refresh-execution')?.addEventListener('click', () => void load());
     content.querySelector('#next-execution')?.addEventListener('click', () => void load(String(current?.next_cursor)));
   }
   async function load(cursor?: string) {
-    queryController.abort(); queryController = new AbortController();
+    closeFeeReview?.();queryController.abort(); queryController = new AbortController();
     const localRevision = ++revision;
     loading = true; render();
     try {
@@ -74,7 +81,7 @@ export function bindExecutionPanel(round: Row, signal: AbortSignal, esc: (value:
   }
   button.addEventListener('click', () => {
     visible = !visible; content.hidden = !visible; button.textContent = visible ? '收起委托与成交' : '查看委托与成交';
-    if (visible) void load(); else { queryController.abort(); revision++; loading = false; }
+    if (visible) void load(); else { closeFeeReview?.();queryController.abort(); revision++; loading = false; }
   });
   if (open) button.click();
 }
