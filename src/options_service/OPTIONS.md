@@ -27,6 +27,10 @@ conflict. Basket revision conflicts return HTTP 409.
 |POST `/{id}/start`|Frozen `StartBasket`; return 202 with unique PREPARING round|
 |GET `/options-api/v1/rounds/{id}`|User-scoped durable entry/grant/preparation/intake/protection projection|
 |POST `/options-api/v1/rounds/{id}/cancel`|Complete `context`, round `expected_version`, audit `reason`; persist the authenticated user intent, return 202|
+|POST `/options-api/v1/rounds/{id}/close`|`context`, round `expected_version`, audit `reason`, `expected_protection_version`, optional `requested_groups`; Guardian USER exit request|
+|POST `/options-api/v1/rounds/{id}/tighten`|Same scope/audit/versions plus `new_stop_value`; Risk enforces that the effective stop cannot decrease|
+|POST `/options-api/v1/rounds/{id}/reprice`|`context`, round `expected_version`, audit `reason`, `group_id`, `expected_group_version`, `new_signed_limit`, `quote_snapshot_hash`; only this round's OPEN/CLOSE groups|
+|GET `/options-api/v1/controls/{id}`|User-scoped retained request, authenticated audit, phase, backend evidence/result and error codes|
 
 Start is manual even when a plan requests DAILY_FIRST_APPROVED; automated first
 round authorization is a separate remaining workflow. Each explicit start claims
@@ -66,6 +70,23 @@ It does not release Risk reservations itself or infer closure from zero position
 One unavailable round is retained with an explicit error code while other baskets
 continue. Current confirmations and grants cannot be edited in place.
 
+User controls have a separate durable queue and immutable acceptance receipts.
+All three return 202 with a control status URL. A SUCCEEDED close/reprice control
+means the intent was accepted; the round/Orders status carries actual completion.
+Round CAS prevents stale user changes, while backend protection/group CAS uses the
+user's explicit observed version without automatically refreshing it. Replays
+return the original acceptance even after the group changes. Known version/policy
+rejections appear as FAILED; unavailable or uncertain responses retain the exact
+backend request and command IDs for recovery.
+
+OPEN repricing first persists Orders' cancellation receipt, waits for terminal
+group status, then asks Risk to independently reconcile and reassess the remaining
+quantity and reservation. The full COMMITTED successor preparation is saved before
+Orders intake; a restart resumes the same successor. User cancellation prevents
+further opening. CLOSE repricing is forwarded through Risk; Guardian owns its
+terminal reconciliation and successor. Local never supplies positions, leases,
+replacement quantities or native send authorization.
+
 The existing HTTP/MariaDB Guardian main flow now creates, previews, confirms and
 starts its ordinary successful round through this API, reconstructs the Local
 service, consumes the work queue, then verifies the original open/close and
@@ -73,6 +94,6 @@ reservation release plus Local CLOSED/READY. Broker and account certification
 inputs remain explicit fixtures, not live certification.
 
 Remaining L01 work includes signed imports and review/accept, standalone proposal
-generation, daily-first
-authorization, user controls and event delivery. Compose/registry publication and
+generation, daily-first authorization, the emergency takeover user entry and event
+delivery. Compose/registry publication and
 UI are handled in their original REL01/F02 work packages.

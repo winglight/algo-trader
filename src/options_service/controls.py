@@ -1,0 +1,107 @@
+"""User-owned, durable controls; service authorities retain all trading writes."""
+
+from pydantic import Field, field_validator
+
+from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Hash, Identifier
+from ati_shared_sdk.common.options.canonical import decimal_string, decimal_value
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
+from ati_shared_sdk.common.options.models import CommandAccepted, ExecutionTarget
+
+from .repository import checked, row, wire
+
+
+class RoundControl(EvidenceModel):
+    context: ExecutionTarget
+    expected_version: int = Field(ge=1)
+    reason: str = Field(min_length=1, max_length=1000)
+
+
+class CloseRound(RoundControl):
+    expected_protection_version: int = Field(ge=1)
+    requested_groups: int | None = Field(default=None, ge=1)
+
+
+class TightenRound(RoundControl):
+    expected_protection_version: int = Field(ge=1)
+    new_stop_value: str
+
+    @field_validator("new_stop_value")
+    @classmethod
+    def exact_stop(cls, value):
+        return decimal_string(decimal_value(value))
+
+
+class RepriceRound(RoundControl):
+    group_id: Identifier
+    expected_group_version: int = Field(ge=1)
+    new_signed_limit: str
+    quote_snapshot_hash: Hash
+
+    @field_validator("new_signed_limit")
+    @classmethod
+    def exact_price(cls, value):
+        return decimal_string(decimal_value(value))
+
+
+class LocalControlRepository:
+    def __init__(self, rounds):
+        self.rounds, self.sessions = rounds, rounds.sessions
+
+    async def enqueue(self, round_id, request, subject, command_id, kind, backend):
+        from ati_shared_sdk.common.options.canonical import digest
+        body = {"round_id": round_id, **request.model_dump(mode="json")}
+        async with self.sessions() as session:
+            item = await row(session, "SELECT basket_id FROM option_local_round WHERE round_id=:id", {"id": round_id})
+            require(item is not None, "ROUND_NOT_FOUND", "Round was not found.")
+            await self.rounds.basket(session, item["basket_id"], subject, lock=True)
+            prior = await self.rounds.previous(session, item["basket_id"], subject, command_id, kind, body)
+            if prior is not None:
+                return prior
+            saved = await row(session, "SELECT * FROM option_local_round WHERE round_id=:id FOR UPDATE", {"id": round_id})
+            current = checked(saved["payload"], saved["payload_hash"])
+            self.rounds.version(saved, request.expected_version)
+            require(current["entry_request"]["context"] == body["context"], "EXECUTION_TARGET_CHANGED", "Control context differs from the frozen round.")
+            require(current["state"] not in {"PREPARING", "OPEN_REQUESTED", "CLOSED", "CANCELED", "BLOCKED"},
+                    "ROUND_CONTROL_UNAVAILABLE", "The prepared active round is required.")
+            identity = self.rounds.operation_id(item["basket_id"], subject, command_id)
+            payload = dict(control_id=identity, round_id=round_id, basket_id=item["basket_id"], kind=kind,
+                approved_by=subject, request=body, backend=backend, phase="PENDING", resource_version=1,
+                result=None, preparation=None, reasons=[])
+            await session.execute("""INSERT INTO option_local_control
+                (control_id,round_id,basket_id,payload,payload_hash)
+                VALUES (:id,:round,:basket,:payload,:hash)""", dict(id=identity, round=round_id,
+                basket=item["basket_id"], payload=wire(payload), hash=digest(payload)))
+            current["resource_version"] = saved["resource_version"] + 1
+            await session.execute("""UPDATE option_local_round SET resource_version=resource_version+1,
+                payload=:payload,payload_hash=:hash WHERE round_id=:id""",
+                dict(id=round_id, payload=wire(current), hash=digest(current)))
+            receipt = CommandAccepted(command_id=command_id, status="ACCEPTED", resource_id=identity,
+                resource_version=1, status_url="/options-api/v1/controls/" + identity, correlation_id=identity).model_dump(mode="json")
+            await self.rounds.receipt(session, item["basket_id"], subject, command_id, kind, body, receipt)
+            return receipt
+
+    async def get(self, identity, subject=None):
+        async with self.sessions() as session:
+            item = await row(session, "SELECT * FROM option_local_control WHERE control_id=:id", {"id": identity})
+            if item is None:
+                raise OptionDomainError("CONTROL_NOT_FOUND", "Control was not found.", status=404)
+            if subject is not None:
+                await self.rounds.basket(session, item["basket_id"], subject)
+            return checked(item["payload"], item["payload_hash"])
+
+    async def save(self, payload):
+        from ati_shared_sdk.common.options.canonical import digest
+        version = payload["resource_version"]
+        updated = {**payload, "resource_version": version + 1}
+        async with self.sessions() as session:
+            result = await session.execute("""UPDATE option_local_control SET phase=:phase,
+                resource_version=resource_version+1,payload=:payload,payload_hash=:hash
+                WHERE control_id=:id AND resource_version=:version""", dict(id=payload["control_id"],
+                phase=payload["phase"], version=version, payload=wire(updated), hash=digest(updated)))
+            return result.rowcount == 1
+
+    async def pending(self):
+        async with self.sessions() as session:
+            items = await session.execute("""SELECT control_id FROM option_local_control
+                WHERE phase NOT IN ('SUCCEEDED','FAILED') ORDER BY created_at LIMIT 100""")
+            return [item["control_id"] for item in items.mappings().all()]

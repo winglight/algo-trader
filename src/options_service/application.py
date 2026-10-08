@@ -15,6 +15,8 @@ from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.http_errors import option_error_response
 from ati_shared_sdk.common.options.models import ExecutionTarget, OptionExecutionSpec, StartBasket
 
+from .controls import CloseRound, RepriceRound, TightenRound
+
 
 class CreateBasket(EvidenceModel):
     basket_id: Identifier
@@ -130,5 +132,21 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, close_callbacks
     @app.post("/options-api/v1/rounds/{round_id}/cancel", status_code=202)
     async def cancel_round(round_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
         return await service.cancel(round_id, await body(request, CancelRound), user.username, key)
+
+    @app.post("/options-api/v1/rounds/{round_id}/close", status_code=202)
+    async def close_round(round_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        return await service.control(round_id, await body(request, CloseRound), user.username, key, "CLOSE")
+
+    @app.post("/options-api/v1/rounds/{round_id}/tighten", status_code=202)
+    async def tighten_round(round_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        return await service.control(round_id, await body(request, TightenRound), user.username, key, "TIGHTEN")
+
+    @app.post("/options-api/v1/rounds/{round_id}/reprice", status_code=202)
+    async def reprice_round(round_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        return await service.control(round_id, await body(request, RepriceRound), user.username, key, "REPRICE")
+
+    @app.get("/options-api/v1/controls/{control_id}")
+    async def control_details(control_id: str, user=Depends(get_current_user)):
+        return await service.controls.get(control_id, user.username)
 
     return app

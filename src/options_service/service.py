@@ -9,12 +9,15 @@ from ati_shared_sdk.common.options.entry_risk import OptionEntryDecision, Option
 from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.models import CommandAccepted
 
+from .controls import LocalControlRepository
+
 
 class LocalOptionsService:
     def __init__(self, repository, *, risk, orders, guard, protection=None):
         self.repository, self.risk, self.orders, self.guard = repository, risk, orders, guard
         self.worker_lock = asyncio.Lock()
         self.protection = protection
+        self.controls = LocalControlRepository(repository)
 
     async def create(self, request, subject, command_id):
         await self.guard.guard(request.execution_target)
@@ -50,6 +53,107 @@ class LocalOptionsService:
         await self.repository.round(round_id, subject)
         await self.guard.guard(request.context)
         return await self.repository.cancel(round_id, request, subject, command_id)
+
+    async def control(self, round_id, request, subject, command_id, kind):
+        from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionTighten
+        from ati_shared_sdk.common.options.reprice import OptionReplaceRequest
+        current = await self.repository.round(round_id, subject)
+        require(self.protection is not None, "PROTECTION_UNAVAILABLE", "Guardian controls are required.")
+        await self.guard.guard(request.context)
+        async with self.repository.sessions() as session:
+            prior = await self.repository.previous(session, current["basket_id"], subject, command_id, kind,
+                {"round_id": round_id, **request.model_dump(mode="json")})
+        if prior is not None:
+            return prior
+        entry = OptionEntryRequest.model_validate(current["entry_request"])
+        require(request.context == entry.context, "EXECUTION_TARGET_CHANGED", "Control context differs from the frozen round.")
+        require(current.get("preparation") is not None, "ROUND_CONTROL_UNAVAILABLE", "The round must be prepared first.")
+        prepared = OptionEntryPrepared.model_validate(current["preparation"]).check(entry)
+        identity = prepared.protection.session.protection_session_id
+        operation = self.repository.operation_id(current["basket_id"], subject, command_id)
+        backend = {"session_id": identity}
+        common = dict(context=entry.context, command_id="control_" + operation)
+        if kind == "CLOSE":
+            command = ProtectionCloseRequest(**common, expected_version=request.expected_protection_version,
+                reason="USER", requested_groups=request.requested_groups)
+        elif kind == "TIGHTEN":
+            command = ProtectionTighten(**common, expected_version=request.expected_protection_version,
+                reason="USER", new_stop_value=request.new_stop_value)
+        else:
+            require(kind == "REPRICE", "CONTROL_INVALID", "Unknown Local control.")
+            details = await self.protection.get(identity, entry.context)
+            require(details.session.round_id == round_id and details.spec == entry.spec,
+                    "PROTECTION_SCOPE_CHANGED", "Risk returned another protected round.")
+            snapshot = details.orders_evidence
+            require(snapshot is not None, "ORDERS_EVIDENCE_UNAVAILABLE", "Guardian has not observed this round's groups yet.")
+            group = next((item.order_group for item in snapshot.groups if item.order_group.order_group_id == request.group_id), None)
+            require(group is not None and group.action in {"OPEN", "CLOSE"},
+                    "REPRICE_SCOPE_CHANGED", "The specified OPEN/CLOSE group must belong to this round.")
+            backend.update(group_id=request.group_id, action=group.action)
+            command = OptionReplaceRequest(**common, expected_version=request.expected_group_version,
+                new_signed_limit=request.new_signed_limit, quote_snapshot_hash=request.quote_snapshot_hash)
+        backend["request"] = command.model_dump(mode="json")
+        return await self.controls.enqueue(round_id, request, subject, command_id, kind, backend)
+
+    async def process_control(self, control_id):
+        from ati_shared_sdk.common.options.models import ExecutionTarget
+        from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionTighten
+        from ati_shared_sdk.common.options.reprice import OptionEntryReplacementRequest, OptionReplaceRequest
+        async with self.worker_lock:
+            current = await self.controls.get(control_id)
+            if current["phase"] in {"SUCCEEDED", "FAILED"}:
+                return current
+            backend, kind = current["backend"], current["kind"]
+            target = ExecutionTarget.model_validate(backend["request"]["context"])
+            await self.guard.guard(target)
+            if kind == "REPRICE" and backend["action"] == "OPEN":
+                round_state = await self.repository.round(current["round_id"])
+                require(not round_state.get("cancel_requested"), "ROUND_CANCEL_PENDING", "User cancellation prevents further opening.")
+            if kind in {"CLOSE", "TIGHTEN"}:
+                if kind == "CLOSE":
+                    result = await self.protection.request_close(backend["session_id"], ProtectionCloseRequest.model_validate(backend["request"]))
+                else:
+                    result = await self.protection.tighten(backend["session_id"], ProtectionTighten.model_validate(backend["request"]))
+                current.update(phase="SUCCEEDED", result=result.model_dump(mode="json"), reasons=[])
+                await self.controls.save(current)
+                return await self.controls.get(control_id)
+            if current["phase"] == "PENDING":
+                request = OptionReplaceRequest.model_validate(backend["request"])
+                result = (await self.protection.replace_close(backend["session_id"], backend["group_id"], request)
+                          if backend["action"] == "CLOSE" else await self.orders.replace_group(backend["group_id"], request))
+                # CLOSE replacement is completed by Guardian's existing loop.
+                current.update(phase="SUCCEEDED" if backend["action"] == "CLOSE" else "CANCEL_REQUESTED",
+                    result=result.model_dump(mode="json"), reasons=[])
+                if not await self.controls.save(current):
+                    return await self.controls.get(control_id)
+                current = await self.controls.get(control_id)
+            if current["phase"] == "CANCEL_REQUESTED":
+                details = await self.protection.get(backend["session_id"], target)
+                require(details.session.round_id == current["round_id"] and details.spec.basket_id == current["basket_id"],
+                        "PROTECTION_SCOPE_CHANGED", "Risk returned another protected round.")
+                snapshot = details.orders_evidence
+                require(snapshot is not None, "ORDERS_EVIDENCE_UNAVAILABLE", "Guardian has not observed this round's groups yet.")
+                previous = next((item for item in snapshot.groups if item.order_group.order_group_id == backend["group_id"]), None)
+                require(previous is not None, "REPRICE_SCOPE_CHANGED", "Original opening is absent from its round.")
+                if previous.order_group.status not in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}:
+                    return current
+                request = OptionEntryReplacementRequest(context=target, command_id="successor_" + control_id,
+                    protection_session_id=backend["session_id"], previous_group_id=backend["group_id"])
+                prepared = await self.risk.replace(request)
+                # Persist the independently checked COMMITTED successor before
+                # intake. Never validate it as the original HELD preparation.
+                current.update(phase="REPLACEMENT_PREPARED", preparation=prepared.model_dump(mode="json"), reasons=[])
+                if not await self.controls.save(current):
+                    return await self.controls.get(control_id)
+                current = await self.controls.get(control_id)
+            if current["phase"] == "REPLACEMENT_PREPARED":
+                command = OptionEntryPrepared.model_validate(current["preparation"]).protection.entry_authorization.command
+                result = await self.orders.submit_group(command)
+                require((result.command_id, result.resource_id) == (command.order_group.command_id, command.order_group.order_group_id),
+                        "ORDERS_RESPONSE_INVALID", "Orders accepted another successor.")
+                current.update(phase="SUCCEEDED", result=result.model_dump(mode="json"), reasons=[])
+                await self.controls.save(current)
+            return await self.controls.get(control_id)
 
     async def advance(self, round_id):
         async with self.worker_lock:
@@ -133,6 +237,25 @@ class LocalOptionsService:
         return await self.reconcile(current["round_id"])
 
     async def run_once(self):
+        for identity in await self.controls.pending():
+            try:
+                await self.process_control(identity)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                current = await self.controls.get(identity)
+                if current["phase"] in {"SUCCEEDED", "FAILED"}:
+                    continue
+                code = getattr(exc, "code", "LOCAL_CONTROL_UNAVAILABLE")
+                current["reasons"] = [code]
+                # Explicit input/CAS/policy rejections have no new send effect.
+                # Unavailable or changed reconciliation retains the same IDs.
+                if code in {"VERSION_CONFLICT", "PRICE_POLICY_EXCEEDED", "REPRICE_QUOTE_UNKNOWN",
+                            "REPLACE_ALREADY_REQUESTED", "ORDER_ALREADY_TERMINAL", "ENTRY_ALREADY_FILLED",
+                            "ENTRY_REPLACEMENT_BLOCKED", "PROTECTION_CLOSED", "STOP_LOOSENING_FORBIDDEN", "ROUND_CANCEL_PENDING"}:
+                    current["phase"] = "FAILED"
+                await self.controls.save(current)
+                logging.getLogger(__name__).warning("Local control %s remains %s: %s", identity, current["phase"], code)
         for identity in await self.repository.pending():
             try:
                 await self.advance(identity)
