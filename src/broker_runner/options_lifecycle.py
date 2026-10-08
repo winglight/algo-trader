@@ -5,6 +5,7 @@ from hashlib import sha256
 from algo_trader_broker_sdk import dataclass_to_payload
 from ati_shared_sdk.common.options.canonical import canonical_bytes
 from ati_shared_sdk.common.options.errors import require
+from .options_flex import FlexStatements
 
 
 class OptionLifecycleArchive:
@@ -29,7 +30,7 @@ class OptionLifecycleArchive:
         return reference
 
 
-class FlexRequestState:
+class FlexRequestState(FlexStatements):
     """The pending broker reference survives an adapter/Runner restart."""
 
     def __init__(self, sessions, scope):

@@ -2,16 +2,32 @@
 
 import importlib.util
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from dataclasses import asdict
+from hashlib import sha256
+import base64
+from xml.etree import ElementTree as ET
+
+import httpx
+from fastapi import FastAPI
 from decimal import Decimal
 
-from algo_trader_broker_sdk.options import BrokerOptionBinding, OptionContract, OptionContractKey, QualificationResult
-from algo_trader_broker_adapter_ibkr_paper.options_lifecycle import parse
+from algo_trader_broker_sdk.options import BrokerOptionBinding, OptionContract, OptionContractKey, QualificationResult, OptionVerifiedAccount, ActivityQuery
+from algo_trader_broker_adapter_ibkr_paper import IBKRPaperAdapter
+from ati_shared_sdk.common.broker.client import BrokerRunnerClient
+from ati_shared_sdk.common.options.account_client import OptionAccountClient
+from ati_shared_sdk.common.options.flex import FlexStatementImport
+from ati_shared_sdk.common.options.errors import OptionDomainError
+from ati_shared_sdk.common.options.http_errors import option_error_response
+from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
+from src.broker_runner.options_routes import router
 from ati_shared_sdk.common.options.account_evidence import LifecycleEvidence
 from src.account.options_projection import RunnerAccountEvidence
 from src.broker_runner.options_lifecycle import OptionLifecycleArchive
 
 
-async def assignment(target, short, sessions, observed):
+async def assignment(target, short, sessions, observed, *, account_http, broker, contracts=1):
     path = Path(__file__).resolve().parents[2] / "adapters/packages/ibkr-paper/tests/test_options_reads.py"
     spec = importlib.util.spec_from_file_location("ib_flex_native_fixture", path)
     module = importlib.util.module_from_spec(spec)
@@ -22,20 +38,54 @@ async def assignment(target, short, sessions, observed):
     binding = BrokerOptionBinding("ibkr_paper", "0.2.0", "paper", target.account_id, contract.canonical_id,
         "1595", symbol, "SMART", observed, "explicit-qualification-fixture")
     native_account = "DU-OPTIONS-FIXTURE"
-    raw = module.flex_xml(contract, binding, account=native_account)
+    tree = ET.fromstring(module.flex_xml(contract, binding, account=native_account))
+    if contracts != 1:
+        tree.find("FlexStatements/FlexStatement").set("whenGenerated", "20261007;220001")
+        for element in tree.findall("FlexStatements/FlexStatement/OptionEAE/OptionEAE"):
+            element.set("quantity", str(int(element.get("quantity")) * contracts))
+            element.set("proceeds", str(Decimal(element.get("proceeds")) * contracts))
+    raw = ET.tostring(tree)
     scope = RunnerAccountEvidence.scope(target)
     archive = OptionLifecycleArchive(sessions)
     source_key = "f" * 64
     await archive.flex_state(scope).save(source_key, "987")
     assert await OptionLifecycleArchive(sessions).flex_state(scope).load(source_key) == "987"
-    async def retain(raw): return await archive.retain(scope, raw)
-    async def resolve(native, symbol):
-        assert (native, symbol) == (binding.broker_contract_id, binding.local_symbol)
-        return QualificationResult(contract.canonical_id, "EXACT", binding, contract, ())
-    page = await parse(raw, account=native_account, accounts={native_account}, resolve_contract=resolve, retain=retain)
-    assert page.complete and len(page.events) == 1
-    item = page.events[0]
-    assert (await parse(raw, account=native_account, accounts={native_account}, resolve_contract=resolve, retain=retain)).events[0].raw_ref == item.raw_ref
+    ib = SimpleNamespace(isConnected=lambda: True, managedAccounts=lambda: [native_account])
+    async def read_options(operation): return await operation(ib)
+    native = SimpleNamespace(read_options=read_options,
+        connection_state_snapshot=lambda: dict(connected=True, connected_since="fixture-connection"))
+    adapter = IBKRPaperAdapter({}, client=native)
+    verified = OptionVerifiedAccount(scope, "IBKR", native_account)
+    qualified = QualificationResult(contract.canonical_id, "EXACT", binding, contract, ())
+    runtime = SimpleNamespace(verified_account=AsyncMock(return_value=(adapter, verified)),
+        guard=AsyncMock(return_value=(adapter, None)), normalizer=SimpleNamespace(_resolve=AsyncMock(return_value=qualified)))
+    app = FastAPI()
+    app.state.option_context, app.state.option_lifecycle_archive = runtime, archive
+    app.state.options_service_auth = OptionServiceAuth({"account": "a" * 32})
+    app.add_exception_handler(OptionDomainError, option_error_response)
+    app.include_router(router)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://runner") as http:
+        runner = BrokerRunnerClient(object(), options_service_token="a" * 32)
+        async def connected(): return http
+        runner._ensure_client = connected
+        broker.import_flex_statement = runner.import_option_flex_statement
+        options_account = OptionAccountClient("http://account", service_token="s" * 32, client=account_http)
+        request = FlexStatementImport(context=target, file_hash=sha256(raw).hexdigest(),
+            xml_base64=base64.b64encode(raw).decode())
+        receipt = await options_account.import_flex_statement(request)
+        assert receipt.complete and receipt.event_count == 1
+        assert receipt.from_date == receipt.to_date == "2026-10-07"
+        assert await options_account.import_flex_statement(request) == receipt
+        # With no web token, a fresh adapter reads the imported durable source.
+        page = await runner.option_lifecycle_events(ActivityQuery(**asdict(scope), since=None, cursor=None, limit=200))
+        assert page.complete and len(page.events) == 1
+        item = page.events[0]
+        assert item.revision == contracts and item.signed_option_contracts_delta == contracts
+        assert item.correction_of_revision == (1 if contracts == 2 else None)
+    async with sessions() as session:
+        saved = (await session.execute("SELECT file_hash FROM broker_option_flex_day WHERE account_key=:key AND trade_date='2026-10-07'",
+            {"key": scope.execution_target})).mappings().first()
+        assert saved["file_hash"] == request.file_hash
     await archive.flex_state(scope).save(source_key, None)
     assert await archive.flex_state(scope).load(source_key) is None
     return LifecycleEvidence(source=item.source, activity_id=item.event_id, revision=item.revision, kind=item.kind,

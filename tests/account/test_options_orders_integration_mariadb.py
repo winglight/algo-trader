@@ -70,7 +70,7 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                     remote = OptionOrdersClient("http://orders", service_token="a" * 32, client=orders_http)
                     application = FastAPI()
                     application.add_exception_handler(OptionDomainError, option_error_response)
-                    application.state.options_service_auth = OptionServiceAuth({"risk": "r" * 32, "orders": "o" * 32})
+                    application.state.options_service_auth = OptionServiceAuth({"risk": "r" * 32, "orders": "o" * 32, "options": "s" * 32})
                     application.state.option_account_service = OptionAccountEvidenceService(account, broker=broker, orders=remote)
                     application.include_router(router)
                     path = f"/internal/options/v1/accounts/{target.account_id}"
@@ -129,7 +129,7 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                         cash = str(Decimal(short.contract.strike) * 100)
                         if broker_name == "IBKR":
                             from tests.account.ib_flex_fixture import assignment
-                            event = await assignment(target, short, account_sessions, observed.as_of)
+                            event = await assignment(target, short, account_sessions, observed.as_of, account_http=http, broker=broker)
                         else:
                             event = activity(observed, contract_id=short.contract.contract_id, cash_delta=cash)
                         after_assignment = [copy(p, signed_contracts=-1, cost_basis_cash="-240")
@@ -163,6 +163,24 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                         assert allocated.ownership.allocated_lifecycle_refs == [event.revision_ref]
                         assert next(lot for lot in allocated.ownership.lots if lot.lot_id == owned_short["lot_id"]).signed_remaining_contracts == -1
                         assert not allocated.unallocated_lifecycle
+                        if broker_name == "IBKR":
+                            corrected = await assignment(target, short, account_sessions, observed.as_of,
+                                account_http=http, broker=broker, contracts=2)
+                            revised_positions = [copy(p, signed_contracts=0, cost_basis_cash="0")
+                                if p.contract.contract_id == short.contract.contract_id else p for p in positions]
+                            broker.option_account_observation.return_value = copy(observed, snapshot_id="assignment-corrected",
+                                positions=revised_positions, lifecycle_events=[corrected])
+                            correction = LifecycleAllocationRequest(context=target, command_id="correct-owned-assignment",
+                                event_ref=corrected.revision_ref, previous_event_ref=event.revision_ref,
+                                allocations=[dict(lot_id=owned_short["lot_id"], contracts=2)])
+                            revised = await options.allocate_lifecycle(correction)
+                            assert revised.event.revision == 2 and revised.event.correction_of_revision == 1
+                            assert revised.attributions[0].delivered_shares == -200
+                            assert Decimal(revised.attributions[0].cash_delta) == 2 * Decimal(cash)
+                            assert await options.allocate_lifecycle(correction) == revised
+                            latest = await consumer.snapshot(target, refresh=True)
+                            assert latest.ownership.allocated_lifecycle_refs == [corrected.revision_ref]
+                            assert not latest.unallocated_lifecycle
                         assert all(item.unallocated_signed_contracts == 0 for item in allocated.position_diffs)
                         assert "DELIVERED_ASSET_REVIEW_REQUIRED" in allocated.blocking_reasons and not allocated.complete
                         assert await restored.by_checkpoint(target, first["checkpoint"]) == first

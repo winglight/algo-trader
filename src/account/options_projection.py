@@ -27,6 +27,9 @@ class RunnerAccountEvidence:
     async def guard_target(self, target: ExecutionTarget):
         await self.client.guard_option_context(self.scope(target))
 
+    async def import_flex_statement(self, request):
+        return await self.client.import_option_flex_statement(request)
+
     async def option_account_capabilities(self, target: ExecutionTarget) -> OptionAccountCapabilities:
         result = await self.client.option_account_permissions(self.scope(target))
         require(result.scope == self.scope(target), "EXECUTION_TARGET_CHANGED", "Account permission scope changed.")
