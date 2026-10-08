@@ -218,7 +218,7 @@ the peer ACK must match receipt_id, revision and content_hash and report
 ACCEPTED/DUPLICATE. Outbox originals remain; ACKs and delivery failures are
 persisted, failed attempts wait 30 seconds, and restart resumes unacknowledged
 receipts. No pairing configuration means no outbound calls. Studio's S03 endpoint
-receives these receipts; execution-sample delivery belongs to X01.
+receives these receipts and the separate consent-scoped research exchange.
 Install the Local/Public LOCAL_IMPORTS event cursor, event and delivery tables
 before using this runtime.
 
@@ -227,7 +227,8 @@ the intended Local username and install the LOCAL_IMPORTS exchange_pull and
 exchange_pull_item tables. Trust, paired endpoint and credential must already be
 configured. The scope binds endpoint, trusted installation audience and Local
 user; the pairing token is never retained in the polling tables or events.
-The worker runs a bounded page/download after round and control processing.
+An independent exchange worker runs bounded page/download and relay operations;
+cloud network latency does not block the trading orchestration loop.
 Discovery IDs, page cursor, lease, original downloaded envelopes and outcomes are
 durable; restart deduplicates received bundles. Transient failures retry after
 30 seconds; invalid signatures, mismatched scope/hash or expired bundles remain
@@ -239,3 +240,29 @@ review with the chosen account and current resource_version. Only this explicit
 step binds the target and queues current local qualification/quotes. The existing
 accept step creates DRAFT baskets. No pull operation confirms a plan, grants
 entry, reserves funds or submits an order.
+
+
+Research consent and actual execution samples
+-------------------------------------------
+The same paired installation/user configuration enables GET/POST
+/options-api/v1/consent. Research starts disabled. A Local user explicitly saves
+ROUND_FACTS and optionally FEES / EXECUTION_QUALITY, using expected_version and
+Idempotency-Key. Consent versions, receipts and exact Cloud ACKs remain durable.
+Revocation blocks new samples and suppresses unsent older batches. Previously
+acknowledged facts are retained under RETAIN_ACKNOWLEDGED_FACTS.
+
+The exchange worker reads only imported baskets owned by this user and reads
+exact round executions and latest fees through the authenticated Orders research
+snapshot API. It derives quantities and cash from shared algorithms, preserves
+unknown/provisional fees, and publishes a new revision of the same round when
+facts change. Successful close/stop-tighten/emergency controls are included only
+with EXECUTION_QUALITY consent. No broker account identifier or credential is
+included in the sample wire format.
+
+Four research tables in the Local/Public LOCAL_IMPORTS SQL block retain consent,
+round production checkpoints and immutable delivery batches. Network I/O runs
+outside transactions; a bounded scope lease, exact batch/event/hash ACK matching
+and delayed retries support service reconstruction without duplicate rounds.
+Consent GET exposes the saved version, matching peer ACK, pending count and last
+exchange error; queued/delivery events are also available in the Local event feed.
+No research action changes a plan, grant, order, reservation or Guardian state.

@@ -10,6 +10,21 @@ from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery, Prot
 router = APIRouter(prefix="/internal/options/v1/order-groups", tags=["option-protection-evidence"])
 
 
+@router.post("/research-snapshot")
+async def research_snapshot(request: Request):
+    auth = getattr(request.app.state, "options_service_auth", None)
+    require(auth is not None, "SERVICE_AUTH_UNCONFIGURED", "Research evidence requires service authentication.")
+    auth.authenticate(request.headers.get("authorization"), allowed=frozenset({"options"}))
+    require(not request.query_params, "RESEARCH_REQUEST_INVALID", "Research snapshot accepts no query overrides.")
+    try:
+        query = ProtectionOrdersQuery.model_validate(strict_json_loads(await request.body()))
+    except ValidationError as exc:
+        raise OptionDomainError("RESEARCH_REQUEST_INVALID", "A complete research scope is required.") from exc
+    service = getattr(request.app.state, "option_ownership_service", None)
+    require(service is not None, "OWNERSHIP_STORAGE_UNAVAILABLE", "Orders ownership service is unavailable.")
+    return await service.research_snapshot(query)
+
+
 @router.post("/protection-snapshot")
 async def snapshot(request: Request):
     auth = getattr(request.app.state, "options_service_auth", None)

@@ -75,13 +75,13 @@ class OptionOwnershipRepository:
             result.append(native_order_reference(group.execution_target, link["broker_order_session_key"], link["broker_order_id"]))
         return sorted(result)
 
-    async def snapshot(self, target, *, observed_runner_head, protection_query=None):
+    async def snapshot(self, target, *, observed_runner_head, protection_query=None, research=False):
         try:
-            return await self._snapshot(target, observed_runner_head=observed_runner_head, protection_query=protection_query)
+            return await self._snapshot(target, observed_runner_head=observed_runner_head, protection_query=protection_query, research=research)
         except ValidationError as exc:
             raise OptionDomainError("OWNERSHIP_AUTHORITY_CONFLICT", "Stored ownership evidence is malformed.", status=409) from exc
 
-    async def _snapshot(self, target, *, observed_runner_head, protection_query=None):
+    async def _snapshot(self, target, *, observed_runner_head, protection_query=None, research=False):
         target = ExecutionTarget.model_validate(target.model_dump(mode="json"))
         require(type(observed_runner_head) is int and 0 <= observed_runner_head <= 2**53 - 1,
                 "JOURNAL_CURSOR_INVALID", "A server-observed Runner head is required.")
@@ -180,7 +180,26 @@ class OptionOwnershipRepository:
             opening = [payload(fact["payload"]) for fact in facts.values() if fact["linked_group"] in selected_groups]
             if opening:
                 evidence["opening_fills"] = sorted(opening, key=lambda item: item["fill_id"])
-            return ProtectionOrdersEvidence(checkpoint=digest(evidence), **evidence)
+            protection = ProtectionOrdersEvidence(checkpoint=digest(evidence), **evidence)
+            if not research:
+                return protection
+            from ati_shared_sdk.common.options.research_evidence import ResearchRoundEvidence
+            selected_groups = {item["order_group"]["order_group_id"] for item in selected}
+            fills = [payload(fact["payload"]) for fact in facts.values() if fact["linked_group"] in selected_groups]
+            fees = await rows(session, """SELECT f.payload,f.payload_hash FROM option_fee_revision f
+                JOIN order_fills financial ON financial.id=f.order_fill_id
+                JOIN option_order_leg l ON l.order_id=financial.order_id
+                JOIN option_order_group g ON g.group_id=l.group_id
+                WHERE f.account_key=:key AND g.round_id=:round AND g.basket_id=:basket
+                  AND NOT EXISTS (SELECT 1 FROM option_fee_revision newer WHERE newer.account_key=f.account_key
+                    AND newer.fill_id=f.fill_id AND newer.revision>f.revision)
+                ORDER BY f.fill_id LIMIT 10001""", dict(key=key, round=query.round_id, basket=query.basket_id))
+            require(len(fees) <= MAX_EVIDENCE_ROWS, "RESEARCH_EVIDENCE_LIMIT", "Research fees exceed the bounded snapshot.")
+            fee_payloads = [payload(item["payload"]) for item in fees]
+            require(all(digest(value) == item["payload_hash"] for item, value in zip(fees, fee_payloads)),
+                    "RESEARCH_EVIDENCE_CHANGED", "Retained fee evidence changed.")
+            body = dict(protection=protection.model_dump(mode="json"), fills=sorted(fills, key=lambda item: item["fill_id"]), fee_revisions=fee_payloads)
+            return ResearchRoundEvidence(checkpoint=digest(body), **body)
 
 
 class OptionOwnershipService:
@@ -191,7 +210,11 @@ class OptionOwnershipService:
         query = ProtectionOrdersQuery.model_validate(query.model_dump(mode="json"))
         return await self.option_ownership(query.context, protection_query=query)
 
-    async def option_ownership(self, target, *, protection_query=None):
+    async def research_snapshot(self, query):
+        query = ProtectionOrdersQuery.model_validate(query.model_dump(mode="json"))
+        return await self.option_ownership(query.context, protection_query=query, research=True)
+
+    async def option_ownership(self, target, *, protection_query=None, research=False):
         if self.guard is None or self.runner is None:
             raise OptionDomainError("ORDERS_CONTEXT_UNAVAILABLE", "Ownership requires a scoped Runner guard and journal source.", status=503)
         await self.guard.guard(target)
@@ -204,6 +227,6 @@ class OptionOwnershipService:
             raise OptionDomainError("BROKER_OPTIONS_RESPONSE_INVALID", "Runner returned malformed journal evidence.", status=502) from exc
         require(page.context == target and page.after_sequence == cursor and len(page.events) <= 1,
                 "BROKER_OPTIONS_RESPONSE_INVALID", "Runner ownership observation changed scope or delivery cursor.")
-        result = await self.repository.snapshot(target, observed_runner_head=page.head_sequence, protection_query=protection_query)
+        result = await self.repository.snapshot(target, observed_runner_head=page.head_sequence, protection_query=protection_query, research=research)
         await self.guard.guard(target)
         return result

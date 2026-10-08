@@ -13,7 +13,7 @@ from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Hash, 
 from ati_shared_sdk.common.options.canonical import strict_json_loads
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.http_errors import option_error_response
-from ati_shared_sdk.common.options.models import CreateProposal, ExecutionTarget, OptionExecutionSpec, StartBasket
+from ati_shared_sdk.common.options.models import Consent, CreateProposal, ExecutionTarget, OptionExecutionSpec, StartBasket
 
 from .controls import CloseRound, EmergencyRound, RepriceRound, TightenRound
 from .grants import StopEntries
@@ -57,21 +57,32 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, close_callbacks
     async def worker():
         while True:
             try:
-                await service.run_once()
+                await service.run_once(include_exchange=False)
             except asyncio.CancelledError:
                 raise
             except Exception:
                 logging.getLogger(__name__).exception("Local option opening remains pending; retained IDs will be recovered")
             await asyncio.sleep(1)
 
+    async def exchange_worker():
+        while True:
+            try:
+                await service.run_exchange_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logging.getLogger(__name__).exception("Local exchange remains pending; retained IDs will be recovered")
+            await asyncio.sleep(1)
+
     @asynccontextmanager
     async def lifespan(app):
-        task = asyncio.create_task(worker()) if worker_enabled else None
+        tasks = [asyncio.create_task(worker()), asyncio.create_task(exchange_worker())] if worker_enabled else []
         try:
             yield
         finally:
-            if task:
+            for task in tasks:
                 task.cancel()
+            for task in tasks:
                 try:
                     await task
                 except asyncio.CancelledError:
@@ -117,6 +128,18 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, close_callbacks
     @app.get("/options-api/v1/events")
     async def events(cursor: int = Query(default=0, ge=0), limit: int = Query(default=100, ge=1, le=200), user=Depends(get_current_user)):
         return await service.repository.events.feed(user.username, cursor=cursor, limit=limit)
+
+    def research():
+        require(service.research is not None, "EXCHANGE_UNCONFIGURED", "Paired research configuration is required.")
+        return service.research
+
+    @app.get("/options-api/v1/consent")
+    async def get_consent(user=Depends(get_current_user)):
+        return await research().get(user.username)
+
+    @app.post("/options-api/v1/consent", status_code=202)
+    async def update_consent(request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        return await research().update(await body(request, Consent), user.username, key)
 
     def importer():
         require(service.imports is not None, "EXCHANGE_UNCONFIGURED", "Trusted exchange configuration is required.")
