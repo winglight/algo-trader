@@ -95,6 +95,11 @@ class FlexStatements:
                     wire = strict_json_loads(prior["payload"])
                     require(digest(wire) == prior["payload_hash"], "FLEX_REVISION_CONFLICT", "Stored Flex event changed.")
                     old = option_from_payload(OptionLifecycleEvent, wire)
+                    financial = {"signed_option_contracts_delta", "delivered_shares", "cash_delta"}
+                    before, after = event_economics(old), event_economics(item)
+                    require({k: v for k, v in before.items() if k not in financial} ==
+                            {k: v for k, v in after.items() if k not in financial},
+                            "FLEX_REVISION_CONFLICT", "Flex revision changed lifecycle identity.")
                     latest_seen = prior["latest_seen_local"] or prior["generated_local"]
                     if economics == prior["economics_hash"]:
                         await session.execute("""UPDATE broker_option_flex_revision SET latest_seen_local=:generated
@@ -110,7 +115,23 @@ class FlexStatements:
                     if generated == latest_seen:
                         unresolved.append("FLEX_REVISION_CONFLICT:" + identity)
                         continue
+                    if old.signed_option_contracts_delta == 0 and item.signed_option_contracts_delta != 0:
+                        unresolved.append("FLEX_REVERSAL_REINSTATEMENT_REQUIRES_REVIEW:" + identity)
+                        events.append(old)
+                        continue
+                    if item.signed_option_contracts_delta == 0:
+                        source = await row(session, """SELECT raw_payload FROM broker_option_lifecycle_evidence
+                            WHERE account_key=:key AND raw_hash=:proof""", {**params, "proof": item.raw_ref})
+                        require(source is not None and sha256(bytes(source["raw_payload"])).hexdigest() == item.raw_ref,
+                                "FLEX_REVERSAL_SOURCE_INVALID", "Reversal must retain its native row proof.")
+                        proof = strict_json_loads(bytes(source["raw_payload"]))
+                        require(proof.get("source") == "IB_FLEX_EAE_REVERSAL" and proof.get("file_ref") == file_hash
+                                and proof.get("original_economics") == before,
+                                "FLEX_REVERSAL_SOURCE_INVALID", "Reversal must identify the latest lifecycle economics.")
                     item = replace(item, revision=old.revision + 1, correction_of_revision=old.revision)
+                elif item.signed_option_contracts_delta == 0:
+                    unresolved.append("FLEX_REVERSAL_ORIGINAL_MISSING:" + identity)
+                    continue
                 payload = dataclass_to_payload(item)
                 await session.execute("""INSERT INTO broker_option_flex_revision
                     (account_key,activity_key,revision,file_hash,generated_local,latest_seen_local,effective_date,economics_hash,payload_hash,payload)

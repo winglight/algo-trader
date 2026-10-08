@@ -28,7 +28,7 @@ from src.account.options_projection import RunnerAccountEvidence
 from src.broker_runner.options_lifecycle import OptionLifecycleArchive
 
 
-async def assignment(target, short, sessions, observed, *, account_http, broker, contracts=1):
+async def assignment(target, short, sessions, observed, *, account_http, broker, contracts=1, canceled=False, expected_revision=None):
     path = Path(__file__).resolve().parents[2] / "adapters/packages/ibkr-paper/tests/test_options_reads.py"
     spec = importlib.util.spec_from_file_location("ib_flex_native_fixture", path)
     module = importlib.util.module_from_spec(spec)
@@ -45,6 +45,18 @@ async def assignment(target, short, sessions, observed, *, account_http, broker,
         for element in tree.findall("FlexStatements/FlexStatement/OptionEAE/OptionEAE"):
             element.set("quantity", str(int(element.get("quantity")) * contracts))
             element.set("proceeds", str(Decimal(element.get("proceeds")) * contracts))
+    if canceled:
+        statement = tree.find("FlexStatements/FlexStatement")
+        statement.set("whenGenerated", "20261007;220002")
+        for original in statement.findall("OptionEAE/OptionEAE"):
+            quantity = int(original.get("quantity"))
+            ET.SubElement(statement.find("Trades"), "Trade", accountId=native_account,
+                currency="USD", assetCategory=original.get("assetCategory"), levelOfDetail="EXECUTION",
+                conid=original.get("conid"), symbol=original.get("symbol"), multiplier="100",
+                tradeID="cancel-" + original.get("tradeID"), origTradeID=original.get("tradeID"),
+                origTradeDate=original.get("date"), origTradePrice=original.get("tradePrice"),
+                tradePrice=original.get("tradePrice"), quantity=str(-quantity),
+                proceeds=str(-Decimal(original.get("proceeds"))), buySell="BUY" if quantity < 0 else "SELL")
     raw = ET.tostring(tree)
     scope = RunnerAccountEvidence.scope(target)
     archive = OptionLifecycleArchive(sessions)
@@ -81,17 +93,20 @@ async def assignment(target, short, sessions, observed, *, account_http, broker,
         page = await runner.option_lifecycle_events(ActivityQuery(**asdict(scope), since=None, cursor=None, limit=200))
         assert page.complete and len(page.events) == 1
         item = page.events[0]
-        assert item.revision == contracts and item.signed_option_contracts_delta == contracts
-        assert item.correction_of_revision == (1 if contracts == 2 else None)
+        expected = expected_revision or (3 if canceled else contracts)
+        assert item.revision == expected and item.signed_option_contracts_delta == (0 if expected == 3 else contracts)
+        assert item.correction_of_revision == (expected - 1 if expected > 1 else None)
     async with sessions() as session:
         saved = (await session.execute("SELECT file_hash FROM broker_option_flex_day WHERE account_key=:key AND trade_date='2026-10-07'",
             {"key": scope.execution_target})).mappings().first()
-        assert saved["file_hash"] == request.file_hash
+        if expected_revision is None:
+            assert saved["file_hash"] == request.file_hash
     await archive.flex_state(scope).save(source_key, None)
     assert await archive.flex_state(scope).load(source_key) is None
     from algo_trader_broker_adapter_ibkr_paper.options_cash_fees import parse as parse_cash_fees
     stored_raw = await OptionLifecycleArchive(sessions).flex_state(scope).source_statement()
-    assert stored_raw == raw
+    if expected_revision is None:
+        assert stored_raw == raw
     async def retain_evidence(value): return await archive.retain(scope, value)
     native_fees, fee_reasons = await parse_cash_fees(stored_raw, account=native_account, retain=retain_evidence)
     assert not fee_reasons and [fee.fee_cash for fee in native_fees] == ["0.12", "-0.02"]

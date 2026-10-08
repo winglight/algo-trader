@@ -308,16 +308,18 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                         # An explicit normalized zero revision cancels the
                         # previous economic effect; omitted broker rows cannot.
                         previous_event = corrected
-                        canceled = copy(previous_event, revision=previous_event.revision + 1,
-                            correction_of_revision=previous_event.revision, signed_option_contracts_delta=0,
-                            delivered_shares=0, cash_delta="0", raw_ref="explicit-normalized-reversal-fixture")
-                        if broker_name == "ALPACA":
+                        if broker_name == "IBKR":
+                            canceled = await assignment(target, short, account_sessions, observed.as_of,
+                                account_http=http, broker=broker, contracts=2, canceled=True)
+                            assert await assignment(target, short, account_sessions, observed.as_of,
+                                account_http=http, broker=broker, expected_revision=3) == canceled
+                        else:
                             canceled = await alpaca_assignment(target, short, account_sessions, status="canceled", contracts=2)
-                            assert canceled.revision == 3 and canceled.correction_of_revision == corrected.revision
-                            assert canceled.signed_option_contracts_delta == canceled.delivered_shares == 0 and canceled.cash_delta == "0"
                             # Re-reading original executed bytes after cancel must
                             # return the saved latest revision, never revive it.
                             assert await alpaca_assignment(target, short, account_sessions) == canceled
+                        assert canceled.revision == 3 and canceled.correction_of_revision == corrected.revision
+                        assert canceled.signed_option_contracts_delta == canceled.delivered_shares == 0 and canceled.cash_delta == "0"
                         broker.option_account_observation.return_value = copy(observed, snapshot_id="assignment-reversed",
                             positions=positions, lifecycle_events=[canceled])
                         reversal = LifecycleAllocationRequest(context=target, command_id="reverse-owned-assignment",

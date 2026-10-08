@@ -506,3 +506,27 @@ The original native IB read flow verifies fee +0.12 / credit -0.02 and raw proof
 references. The original Account -> Orders flow imports that same statement,
 reopens its durable original, parses the fees and reads the retained unallocated
 Account entries through HTTP. No new scenario or database schema was added.
+
+## IB Flex explicit lifecycle reversal
+
+The existing EAE parser recognizes Trades execution detail whose origTradeID
+identifies the exact EAE option and, for assignment/exercise, its linked stock
+delivery. Both reversing rows must retain account, currency, contract, original
+date/price, opposite quantity and opposite proceeds. Expiration has no delivery
+row. The archive retains original EAE evidence, statement and reversal proof.
+Lifecycle trade IDs are excluded from the TWS execution/commission projection;
+an assignment reversal must not become an ordinary option trade bust.
+
+The existing account-locked Flex revision store requires a retained predecessor
+with identical lifecycle identity and original economics before accepting zero
+economic effect. It preserves report ordering and predecessor links. Missing
+report rows cannot cancel activity; an ordinary later EAE row cannot revive a
+reversed event. Unsupported/incomplete evidence remains unresolved.
+
+The original IB Account -> Orders allocation/reversal walkthrough now consumes
+explicit XML reversal rows instead of a manually normalized zero fixture. It
+verifies correction, reversal, restart, old-statement replay and owned-lot
+restoration in the existing flow. No schema or public wire change is required.
+This locked synthetic layout is not a real-account capability certificate.
+IB documents origTradeID/original date/original price in its Trades reference:
+https://www.ibkrguides.com/reportingreference/reportguide/tradesfq.htm
