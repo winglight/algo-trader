@@ -92,3 +92,7 @@
 
 /* Match the prototype snapshot columns while preserving frozen source values. */
 .frozen-plan-legs th:not(:first-child),.frozen-plan-legs td:not(:first-child){text-align:right}.confirmed-workspace .plan-summary .plan-facts>div{padding:7px 0}
+
+/* Keep the prototype's navigation hierarchy and compact frozen net-policy summary. */
+.sidebar nav{overflow-y:auto;min-height:0}.sidebar nav .navgroup{margin-top:18px;margin-bottom:4px}.sidebar nav .navgroup:first-child{margin-top:18px}.sidebarfoot{flex-shrink:0}
+.frozen-plan-context{font-size:10px;color:var(--muted);line-height:1.65;margin:8px 0 0}.confirmed-workspace .plan-summary .plan-facts{margin:12px 0 0}
