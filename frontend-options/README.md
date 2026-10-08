@@ -103,3 +103,5 @@ CSV 从同一 owner 查询生成，包含 report_as_of、projection_revision、r
 2026-10-09 已确认工作区再次与 Local 原型实际导入、确认但未开始的 `#/trade/{id}` 页面同视口复核（1440×950 / 390×844）。修正固定 700px SVG viewBox 与 max-height 组合造成宽屏绘图区居中、两侧留白的问题：图表按所在卡片实际宽度绘制，布局调整、放大和视口切换只重绘已有数据；坐标文字保持正常比例。同步对齐顶部阶段条、组合摘要列比例、交易时段和只读计划数值列的间距与对齐。保留现有 8:4 入场/计划和整行行情、事件的排列。
 
 验证：TypeScript/Vite 构建通过（26 modules）；原隔离浏览器主流程 1 passed（17.30s），同一流程内核对双栏比例、图表画布与容器宽度及手机无整页溢出。实际查看桌面首屏、完整页面和手机截图。对照文件为 test-results/prototype-plan-confirmed-top.png / prototype-plan-confirmed-comparison.png；更新实现截图为 workbench-plan-confirmed-top.png / workbench-plan-confirmed.png / workbench-plan-confirmed-mobile.png。本轮没有修改交易后端、门控或增加业务验收场景，缺失的实际状态和报价继续显示未知。
+
+2026-10-09 同尺寸视觉复核：直接运行 Local HTML 原型的确认后等待状态，与 1440×950 实现截图对照；顶部摘要、状态/时段和 8/4 工作区顺序及位置一致。进一步将入场检查行间距调为原型的 9px，收紧冻结合约行的间距与字重，保留合约日期和冻结来源。沿用原隔离浏览器主流程及 390px 截图验证；真实报价、逐腿保护缺失继续显示未知，不使用原型合成行情补齐。对照原型截图保存在忽略的 test-results/prototype-plan-confirmed*.png。
