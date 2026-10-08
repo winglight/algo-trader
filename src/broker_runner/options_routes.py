@@ -239,6 +239,42 @@ async def lifecycle(request: Request):
     return await _invoke(request, ActivityQuery, OptionActivityPage, "option_lifecycle_events", allowed=frozenset({"account"}))
 
 
+@router.post("/lifecycle/flex/import")
+async def import_flex_statement(request: Request):
+    from ati_shared_sdk.common.options.flex import read_flex_upload
+    runtime = _authorize(request, frozenset({"account"}))
+    require(not request.query_params, "FLEX_FILE_INVALID", "Flex import has no query overrides.")
+    try:
+        upload = await read_flex_upload(request.stream())
+    except ValidationError as exc:
+        raise OptionDomainError("FLEX_FILE_INVALID", "A scoped original XML file and hash are required.") from exc
+    scope = RunnerOptionContext.scope(upload.context)
+    try:
+        active, verified = await runtime.verified_account(scope)
+        require(active.adapter_id == "ibkr_paper" and verified.broker == "IBKR", "FLEX_BROKER_INVALID", "Flex import requires the verified IB adapter.")
+        archive = getattr(request.app.state, "option_lifecycle_archive", None)
+        normalizer = getattr(runtime, "normalizer", None)
+        require(archive is not None and normalizer is not None, "FLEX_STORAGE_UNAVAILABLE", "Flex imports require durable source and qualification storage.")
+        active.bind_option_account(verified)
+        async def retain(raw):
+            return await archive.retain(scope, raw)
+        async def resolve(native, symbol):
+            try:
+                return await normalizer._resolve(upload.context, active.adapter_id, native, symbol)
+            except OptionDomainError:
+                raise BrokerContractError("Flex lifecycle needs retained exact qualification") from None
+        store = archive.flex_state(scope)
+        await active.import_option_flex_statement(scope, upload.raw_bytes(), retain_evidence=retain,
+            resolve_contract=resolve, flex_state=store)
+        checked, _ = await runtime.guard(scope)
+        require(checked is active, "EXECUTION_TARGET_CHANGED", "Adapter changed while importing the statement.")
+        return (await store.receipt(upload.file_hash)).model_dump(mode="json")
+    except BrokerContractError as exc:
+        raise OptionDomainError("FLEX_FILE_INVALID", str(exc)) from exc
+    except BrokerConnectionError as exc:
+        raise OptionDomainError("BROKER_CONNECTION_UNAVAILABLE", "Verified IB connection is unavailable.", status=503) from exc
+
+
 @router.post("/events/query")
 async def journal_events(request: Request):
     runtime = _authorize(request, frozenset({"orders", "account"}))

@@ -14,6 +14,7 @@ class BrokerAccountEvidencePort(Protocol):
     async def guard_target(self, target: ExecutionTarget) -> None: ...
     async def option_account_capabilities(self, target: ExecutionTarget) -> OptionAccountCapabilities: ...
     async def option_account_observation(self, target: ExecutionTarget) -> BrokerAccountObservation: ...
+    async def import_flex_statement(self, request): ...
 
 
 class OrdersOwnershipPort(Protocol):
@@ -75,3 +76,13 @@ class OptionAccountEvidenceService:
         result = await self.repository.fees(target, after_cursor=cursor, limit=limit)
         await self.guard(target)
         return result
+
+    async def import_flex_statement(self, request):
+        await self.guard(request.context)
+        result = await self.broker.import_flex_statement(request)
+        require(result.context == request.context and result.file_hash == request.file_hash,
+                "FLEX_RECEIPT_INVALID", "Statement receipt changed context or file.")
+        await self.guard(request.context)
+        # The normal snapshot collector still owns Account financial projection.
+        # Importing source evidence does not bypass fresh positions/ownership.
+        return result.model_dump(mode="json")

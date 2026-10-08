@@ -163,9 +163,12 @@ class OptionLifecycleAllocationService:
             previous = history[0] if history else None
             require(request.previous_event_ref == (previous.event.revision_ref if previous else None),
                     "LIFECYCLE_REVISION_CONFLICT", "The previously allocated revision changed.")
-            require((previous is None and event.revision == 1 and event.correction_of_revision is None) or
+            # The current Account revision replaces the last actually allocated
+            # projection. Intermediate, unallocated reports have no lot effect.
+            require(previous is None or
                     (previous is not None and event.revision > previous.event.revision
-                     and event.correction_of_revision == previous.event.revision
+                     and event.correction_of_revision is not None
+                     and event.correction_of_revision >= previous.event.revision
                      and event.contract_id == previous.event.contract_id),
                     "LIFECYCLE_REVISION_CONFLICT", "Allocation needs the explicit current correction lineage.")
             _, states, _, projection, _, _ = await ownership_projection(session, target,
