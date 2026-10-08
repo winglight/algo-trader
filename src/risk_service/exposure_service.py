@@ -1,11 +1,14 @@
 """Orders-only shared account admission. Account reads precede account locking."""
 
 from typing import Mapping, Protocol
+from datetime import timedelta
 
 from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.exposure import AccountExposureClaim, ExposureCommit, ExposureRelease, ExposureReserve
 from ati_shared_sdk.common.options.models import ExecutionTarget, Reservation
+from ati_shared_sdk.common.options.canonical import utc_datetime
+from ati_shared_sdk.common.options.stock_control import StockTerminalQuery, StockTerminalEvidence
 
 from .exposure_repository import AccountScope, ExposureRepository, ExposureRequest
 
@@ -22,6 +25,7 @@ class ExposureService:
         # the presence of a generic adapter. Empty means no certified estimator.
         self.certified_sources = {key: frozenset(assets) for key, assets in certified_sources.items()}
         self.admission_policies = None
+        self.terminal_orders = None
 
     @staticmethod
     def scope(target):
@@ -114,16 +118,41 @@ class ExposureService:
         request = ExposureRelease.model_validate(request.model_dump(mode="json"))
         scope, target = self.scope(request.context), request.context
         body = {"reservation_id": reservation_id, **request.model_dump(mode="json")}
+        previous = await self.repository.command_receipt(scope, request.command_id, "RELEASE", body)
+        if previous is not None:
+            return previous
+        stored = await self.repository.get(scope, reservation_id)
+        if stored is None:
+            raise OptionDomainError("RESERVATION_NOT_FOUND", "Reservation is not in this account.", status=404)
+        self.wire(stored, target)
+        terminal = None
+        if stored["status"] in {"COMMITTED", "REFLECTED"}:
+            require(self.terminal_orders is not None and request.orders_evidence_ref is not None
+                    and stored["bound_legacy_order_id"] is not None, "EXPOSURE_UNRESOLVED",
+                    "Committed exposure needs independently verified Orders terminal evidence.")
+            query = StockTerminalQuery(context=target, order_id=int(stored["bound_legacy_order_id"]),
+                reservation_id=reservation_id, evidence_ref=request.orders_evidence_ref)
+            terminal = StockTerminalEvidence.model_validate((await self.terminal_orders.exposure_terminal(query)).model_dump(mode="json"))
+            require(terminal.query == query and terminal.order_payload_hash == stored["order_payload_hash"],
+                    "EXPOSURE_TERMINAL_INVALID", "Orders terminal proof differs from the committed order.")
         async def execute(repo):
             row = await repo.get(scope, reservation_id)
             if row is None:
                 raise OptionDomainError("RESERVATION_NOT_FOUND", "Reservation is not in this account.", status=404)
             self.wire(row, target)
-            # A supplied reference is not verified terminal evidence. Until the
-            # Orders terminal proof port is wired, committed exposure is retained.
-            require(row["status"] in {"HELD", "RELEASED", "EXPIRED"}, "EXPOSURE_UNRESOLVED",
+            require(row["status"] in {"HELD", "RELEASED", "EXPIRED"} or terminal is not None, "EXPOSURE_UNRESOLVED",
                     "Committed exposure needs independently verified Orders terminal evidence.")
-            return self.wire(await repo.release(scope, reservation_id, expected_version=request.expected_version), target)
+            if terminal is not None:
+                checked = utc_datetime(terminal.checked_at)
+                require(checked <= repo.clock() < checked + timedelta(seconds=2),
+                        "EXPOSURE_TERMINAL_EXPIRED", "Orders terminal proof expired before release.")
+                require(row["bound_legacy_order_id"] == str(terminal.query.order_id)
+                        and row["order_payload_hash"] == terminal.order_payload_hash,
+                        "EXPOSURE_TERMINAL_INVALID", "Reservation binding changed during reconciliation.")
+            return self.wire(await repo.release(scope, reservation_id, expected_version=request.expected_version,
+                confirmed_no_exposure=terminal is not None,
+                orders_evidence_ref=terminal.query.evidence_ref if terminal else None,
+                terminal_evidence=terminal.model_dump(mode="json") if terminal else None), target)
         return await self.repository.public_command(scope, request.command_id, "RELEASE", body, execute)
 
     async def authorize_dispatch(self, request):

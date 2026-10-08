@@ -10259,6 +10259,26 @@ class OrderExecutionService:
         _require_legacy_order(order)
         if order.id is None:
             raise OrderExecutionError("order is missing a primary key identifier")
+        if self._exposure_admission is not None and await self._exposure_admission.repository.has_order(order.id):
+            from .stock_control import cancel_admitted
+            try:
+                evidence = await cancel_admitted(self._exposure_admission, order.id, self._guarded_runner_client)
+                evidence.require_zero_terminal()
+            except OptionDomainError as exc:
+                raise OrderExecutionError(str(exc)) from exc
+            previous_order = self._snapshot_order(order)
+            status = {"CANCELLED": OrderStatus.CANCELLED, "EXPIRED": OrderStatus.CANCELLED,
+                      "REJECTED": OrderStatus.REJECTED}[evidence.state.status]
+            updates = {"status": status, "remaining_quantity": 0.0}
+            if reason:
+                updates["notes"] = self._merge_notes(order.notes, reason)
+            updated = await self._repository.update_fields(order.id, updates)
+            if updated is None:
+                raise OrderNotFoundError(f"order {order.id} disappeared during admitted cancellation")
+            await self._maybe_publish_status(updated, datetime.now(timezone.utc), True, None, previous_record=previous_order)
+            self._clear_fill_markers(order.id)
+            self._cancel_market_timeout(order.id)
+            return updated
         if order.status in _TERMINAL_STATUSES:
             raise OrderExecutionError(
                 f"order {order.id} is already in terminal state: {order.status.value if order.status else 'unknown'}"

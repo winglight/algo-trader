@@ -45,6 +45,7 @@ from src.broker_runner.options_context_repository import OptionContextRepository
 from src.broker_runner.options_journal import RunnerOptionJournal
 from src.broker_runner.dispatch_routes import router as broker_dispatch_router
 from src.broker_runner.stock_dispatch import GuardedStockDispatch, StockDispatchRepository
+from src.broker_runner.stock_control import GuardedStockControl, StockControlRepository
 from src.broker_runner.option_dispatch import GuardedOptionDispatch, OptionDispatchRepository
 from src.broker_runner.option_dispatch_routes import router as option_dispatch_router
 from ati_shared_sdk.common.options.dispatch_client import OrdersDispatchClient, RiskDispatchClient
@@ -756,6 +757,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             dispatch = GuardedStockDispatch(StockDispatchRepository(create_session_factory(database_engine)),
                 app.state.option_context, orders=None, risk=None)
             app.state.stock_dispatch_service = dispatch
+            app.state.stock_control_service = GuardedStockControl(dispatch, StockControlRepository(create_session_factory(database_engine)))
             option_dispatch = GuardedOptionDispatch(OptionDispatchRepository(create_session_factory(database_engine)), app.state.option_context)
             app.state.option_dispatch_service = option_dispatch
             option_activity_task = asyncio.create_task(RunnerOptionActivityWorker(
@@ -823,6 +825,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 with suppress(asyncio.CancelledError):
                     await option_activity_task
             app.state.stock_dispatch_service = None
+            app.state.stock_control_service = None
             app.state.option_dispatch_service = None
             app.state.admission_control = None
             await stop_discovered_service_clients(dispatch_bootstrap_task, dispatch_bootstrap)
@@ -879,6 +882,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     app.state.option_context = None
     app.state.admission_control = None
     app.state.stock_dispatch_service = None
+    app.state.stock_control_service = None
     app.state.option_dispatch_service = None
     app.include_router(option_dispatch_router)
     app.state.option_journal = None

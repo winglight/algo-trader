@@ -520,6 +520,7 @@ def create_app(
             exposure_repository = ExposureRepository(repository.session_factory)
         exposure_service = ExposureService(exposure_repository, account=exposure_account,
             certified_sources=resources.exposure_certified_sources)
+        exposure_service.terminal_orders = resources.option_guardian_orders
         app.state.exposure_service = exposure_service
         protection_repository = OptionProtectionRepository(exposure_repository)
         guardian = OptionGuardian(protection_repository, orders=resources.option_guardian_orders, account=exposure_account,
@@ -617,6 +618,7 @@ def create_app(
             if resources.option_guardian_orders is None:
                 guardian.orders = clients.get("option_guardian_orders")
                 admission_activation.orders = guardian.orders
+                exposure_service.terminal_orders = guardian.orders
             if resources.account_admission_runner is None:
                 admission_activation.runner = clients.get("account_admission_runner")
             if resources.option_guardian_market is None:
@@ -663,7 +665,7 @@ def create_app(
                     timeout=settings.account_rest_timeout, base_url_resolver=resolver.endpoint.resolve),
                 metadata_keys=("account_base_url", "rest_base_url", "api_url", "url"),
             ),)
-        if (guardian_enabled or admission_policies.rules) and risk_token and resources.option_guardian_orders is None:
+        if risk_token and resources.option_guardian_orders is None:
             exposure_specs += (DiscoveredServiceClientSpec(
                 service_name=settings.orders_service_name, state_attr="option_guardian_orders",
                 factory=lambda resolver: OptionOrdersClient("", service_token=risk_token,

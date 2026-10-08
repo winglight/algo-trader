@@ -530,7 +530,8 @@ class ExposureRepository:
             return self._read(row)
 
     async def release(self, account: AccountScope, reservation_id: str, *, expected_version: int,
-                      orders_evidence_ref: str | None = None, confirmed_no_exposure: bool = False) -> dict:
+                      orders_evidence_ref: str | None = None, confirmed_no_exposure: bool = False,
+                      terminal_evidence: dict | None = None) -> dict:
         """Trusted Orders reconciliation may release claims; a timeout is not evidence."""
         require(type(expected_version) is int and expected_version >= 1, "VERSION_CONFLICT", "Expected version must be positive.")
         async with self.sessions() as session:
@@ -547,6 +548,6 @@ class ExposureRepository:
                 remaining_cash=0,resource_version=resource_version+1,release_evidence_ref=:evidence
                 WHERE reservation_id=:id""", {"evidence": orders_evidence_ref, "id": reservation_id})
             await self._event(session, account.key, reservation_id, "RESERVATION_RELEASED",
-                              {"reservation_id": reservation_id, "orders_evidence_ref": orders_evidence_ref})
+                              {"reservation_id": reservation_id, "orders_evidence_ref": orders_evidence_ref, "terminal_evidence": terminal_evidence})
             row = await self._row(session, "SELECT * FROM account_exposure_claims WHERE reservation_id=:id", {"id": reservation_id})
             return self._read(row)
