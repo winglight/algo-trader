@@ -78,7 +78,7 @@
   .workspace-stage-notice{padding:10px;margin-bottom:10px}.workspace-overview{padding:10px;margin-bottom:10px}
   .workspace-metrics{gap:8px}.workspace-metrics strong{font-size:11px}.workspace-metrics small{font-size:9px}
   .plan-statusbar{padding:10px 12px;margin-bottom:10px;gap:10px}.plan-statusbar h2{font-size:14px}.plan-statusbar button{font-size:11px;padding:7px 9px}
-  .plan-schedule{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:12px;margin-bottom:12px}
+  .plan-schedule{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:12px;margin-bottom:12px;align-items:start}
   .plan-schedule>div:nth-child(-n+2)>strong{font-size:12px}.plan-schedule small{font-size:9px}.plan-schedule>button{grid-column:1/-1}
   .workspace-toolbar{gap:8px}.workspace-toolbar>div{gap:5px}.workspace-toolbar button{padding:6px;font-size:10px}
   .workspace-pane .workspace-panelhead{min-height:38px;padding:7px 10px}.workspace-panelhead h3{font-size:12px}

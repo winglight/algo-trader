@@ -34,6 +34,7 @@ def test_visible_workbench_import_details_and_navigation():
     fee_allocated = False
     consent_version = 0
     consent_value = None
+    installed_pin=dict(template_id='pricing-fixture',version=1,kind='PRICING',content_hash='7'*64)
     price_layers = [dict(leg_id=leg["leg_id"], selected_source="A", effective_reference_price="4.23" if i == 0 else "2.93",
         a=dict(bid="4.20" if i == 0 else "2.93", ask="4.23" if i == 0 else "2.96", as_of="2026-10-08T12:00:00Z"),
         b=dict(model_price=None, reason_codes=["MODEL_NOT_CERTIFIED_FOR_ENTRY"])) for i, leg in enumerate(spec["legs"])]
@@ -163,7 +164,7 @@ def test_visible_workbench_import_details_and_navigation():
                         native_combo=True,capability_ready=False,reason_codes=['CAPABILITY_NOT_CERTIFIED'])])
             elif path == '/templates/installed':
                 payload=dict(items=[dict(template_id='T01',version=1,kind='PRICING',content_hash='e'*64,name='报价边界定价',algorithm='quote-boundary/1',
-                    source='LOCAL_RELEASE',status='INSTALLED',references=dict(confirmed_versions=1,current_baskets=1))],as_of='2026-10-08T12:00:00Z')
+                    source='LOCAL_RELEASE',status='INSTALLED',references=dict(confirmed_versions=1,current_baskets=1)),dict(**installed_pin,name='已安装报价规则',algorithm='quote-boundary/1',source='SIGNED_PACKAGE',status='INSTALLED',certification='RESEARCH_ONLY',references=dict(confirmed_versions=0,current_baskets=0))],as_of='2026-10-08T12:00:00Z')
             elif path == '/templates/installed/T01/1':
                 payload=dict(template_id='T01',version=1,kind='PRICING',content_hash='e'*64,name='报价边界定价',definition=dict(algorithm='quote-boundary/1'),
                     required_inputs=['EXECUTABLE_BID_ASK','NATIVE_NET_TICK'],changes_confirmed_plans=False)
@@ -245,6 +246,14 @@ def test_visible_workbench_import_details_and_navigation():
                 basket_version += 1
                 saved_draft = {**request.post_data_json, "spec": spec}
                 payload = saved_draft
+            elif path == '/baskets/basket-fixture/templates/apply':
+                assert request.post_data_json==dict(expected_version=basket_version,pin=installed_pin,parameters={})
+                basket_version+=1
+                saved_draft['spec']['template_pins']=[installed_pin]
+                payload=saved_draft
+            elif path == '/templates/install':
+                assert request.headers['idempotency-key'] and request.post_data_json==dict(envelope=dict(jws='isolated-template-file'))
+                payload=dict(**installed_pin,status='INSTALLED',certification='RESEARCH_ONLY',changes_confirmed_plans=False)
             elif path == "/baskets/basket-fixture/proposals":
                 assert request.post_data_json["expected_version"] == basket_version
                 payload = dict(resource_id="proposal-fixture", status="SUCCEEDED")
@@ -427,6 +436,12 @@ def test_visible_workbench_import_details_and_navigation():
         page.locator('#preferences [name="total_fee_bound_cash"]').fill("5.2")
         assert not any("/proposals" in call[1] for call in calls)
         page.get_by_role("button", name="保存交易参数", exact=True).click()
+        assert not any('/templates/installed' in call[1] for call in calls)
+        page.get_by_role('button',name='选择已安装模板',exact=True).click()
+        page.get_by_role('button',name='应用到草案',exact=True).wait_for()
+        page.screenshot(path=str(output/'workbench-template-application.png'),full_page=True,animations='disabled')
+        page.get_by_role('button',name='应用到草案',exact=True).click()
+        page.get_by_text('模板已应用到草案。请重新生成方案并预检确认。',exact=True).wait_for()
         page.get_by_role("button", name="获取当前报价并生成方案").click()
         page.get_by_role("button", name="采用此方案").click()
         page.get_by_role("button", name="预检当前草案").click()
@@ -891,7 +906,7 @@ def test_visible_workbench_import_details_and_navigation():
         page.get_by_role('button',name='原合约重新评估',exact=True).click()
         assert page.locator('#preferences').is_visible()
         assert len([call for call in calls if call[0]=='POST'])==archive_posts
-        assert not any('/accounts/current' in call[1] or '/templates/installed' in call[1] for call in calls)
+        assert not any('/accounts/current' in call[1] or '/templates/install' == urlparse(call[1]).path.removeprefix('/options-api/v1') for call in calls)
         page.get_by_role('link',name='账户与 Adapter 能力',exact=True).click()
         page.get_by_role('heading',name='当前执行账户',exact=True).wait_for()
         assert page.get_by_role('cell',name='暂不可用于入场',exact=False).is_visible()
@@ -907,9 +922,9 @@ def test_visible_workbench_import_details_and_navigation():
         page.screenshot(path=str(output/'workbench-account-capabilities-mobile.png'),full_page=True,animations='disabled')
         page.set_viewport_size({'width':1440,'height':950})
         page.get_by_role('link',name='本地已安装规则',exact=True).click()
-        page.get_by_role('button',name='查看定义',exact=True).wait_for()
+        page.get_by_role('button',name='查看定义',exact=True).first.wait_for()
         assert not any('/templates/installed/T01/1' in call[1] for call in calls)
-        page.get_by_role('button',name='查看定义',exact=True).click()
+        page.get_by_role('button',name='查看定义',exact=True).first.click()
         page.get_by_role('heading',name='T01 · v1 定义',exact=True).wait_for()
         assert 'quote-boundary/1' in page.locator('#installed-template-detail .audit-json').inner_text()
         assert page.get_by_role('link',name='1 个当前组合 →',exact=True).get_attribute('href') == '/options/baskets?template_id=T01&template_version=1'
@@ -925,10 +940,12 @@ def test_visible_workbench_import_details_and_navigation():
         page.get_by_role('button',name='收起',exact=True).click()
         assert page.locator('#installed-template-detail').is_hidden()
         assert len([call for call in calls if call[0]=='POST']) == archive_posts
+        page.locator('#install-template-file').set_input_files(dict(name='template.json',mimeType='application/json',buffer=b'{"jws":"isolated-template-file"}'))
+        page.get_by_text('已安装 pricing-fixture v1。已确认计划保留原版本。',exact=True).wait_for()
         page.get_by_role("link", name="接收箱", exact=True).click()
         page.locator("#upload").set_input_files(dict(name="signed-options.json", mimeType="application/json", buffer=b'{"jws":"isolated-fixture"}'))
         page.get_by_role("heading", name="方案来源与复核").wait_for()
-        assert len([call for call in calls if call[0] == "POST"]) == 18
+        assert len([call for call in calls if call[0] == "POST"]) == 20
         assert not errors, errors
         page.screenshot(path=str(output / "workbench-desktop.png"), full_page=True)
         page.set_viewport_size({"width": 390, "height": 844})
