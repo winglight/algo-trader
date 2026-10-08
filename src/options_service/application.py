@@ -32,6 +32,7 @@ from .research_views import ResearchBatchQuery, batch_page, batch_detail
 from .reconciliation_views import reconciliation_page, lifecycle_page
 from .delivery_views import delivery_page
 from .lifecycle_review import ReviewLifecycle, review_lifecycle, allocate_lifecycle
+from .market_views import ChartHistoryQuery, frozen_market, history_page, quote_events
 
 
 class CreateBasket(EvidenceModel):
@@ -303,6 +304,16 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     @app.get("/options-api/v1/baskets/{basket_id}/calendar")
     async def get_calendar(basket_id: str, trade_date: date | None = None, user=Depends(get_current_user)):
         return await calendar_details(service, basket_id, user.username, trade_date)
+
+    @app.get("/options-api/v1/baskets/{basket_id}/market/history")
+    async def market_history(basket_id: str, query: ChartHistoryQuery = Depends(), user=Depends(get_current_user)):
+        return await history_page(service, basket_id, user.username, query)
+
+    @app.get("/options-api/v1/baskets/{basket_id}/market/events")
+    async def market_events(basket_id: str, plan_id: str, follow: bool = True, user=Depends(get_current_user)):
+        spec, market = await frozen_market(service, basket_id, user.username, plan_id)
+        return StreamingResponse(quote_events(service, basket_id, user.username, plan_id, spec, market, user.expires_at, follow=follow),
+            media_type="text/event-stream", headers={"Cache-Control":"no-cache", "X-Accel-Buffering":"no"})
 
     @app.get("/options-api/v1/baskets/{basket_id}/fees/pending")
     async def pending_fees(basket_id: str, cursor: int = Query(default=0, ge=0),

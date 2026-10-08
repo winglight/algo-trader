@@ -335,3 +335,21 @@ includes the basket. Summaries remain bounded and omit full event payloads;
 existing explicit /audit/{sequence} retains details. The workspace reads the
 first 20 only when its event area is visible, with explicit older-page/refresh
 actions and request cancellation on navigation or page hiding.
+
+Confirmed workspace market reads:
+- GET /baskets/{id}/market/history accepts plan_id, bounded UTC window (default
+  frozen trade date in New York), timeframe 1/5/15/30Min, limit<=500 and scoped
+  cursor. Owner, current plan, frozen native bindings and Runner generation are
+  checked. Existing typed Market history returns raw trade OHLC only; coverage
+  remains independent of exhausted acquisition pagination. No net OHLC is made.
+- GET /baskets/{id}/market/events opens the existing Market/Runner quote lease
+  through public PubSubChannel. Quotes are reduced with Shared quote_value in
+  LIQUIDATION mode: signed ratios, bid/ask side, source, age and leg skew are
+  checked. Missing or stale valuation stays null. It is display-only, not an
+  entry/protection certificate, and does not alter execution authorization.
+  JWT expiry, disconnect and cancellation close the remote owner lease.
+  follow=false ends after all legs arrive or five seconds.
+The UI only subscribes while visible and expanded; leaving the viewport, page
+  hiding or navigation aborts the stream. Historical reads/next pages are
+  bounded explicit operations. Underlying charts and live owned PnL remain
+  required; option chart references do not stand in for those missing inputs.
