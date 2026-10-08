@@ -4,6 +4,7 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, Query, Request
 from fastapi.responses import StreamingResponse
@@ -23,6 +24,7 @@ from .proposals import AdoptProposal, SaveDraft, T01, T01_PIN
 from .queries import ListOptions, LocalQueries
 from .preferences import PlanPreferences, save_preferences
 from .round_views import read_round
+from .execution_views import execution_page
 
 
 class CreateBasket(EvidenceModel):
@@ -304,6 +306,12 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     @app.get("/options-api/v1/rounds/{round_id}/control-context")
     async def round_control_context(round_id: str, user=Depends(get_current_user)):
         return await read_round(service, round_id, user.username, fresh=True)
+
+    @app.get("/options-api/v1/rounds/{round_id}/execution")
+    async def round_execution(round_id: str, kind: Literal["groups", "fills", "lots"] = "groups",
+        cursor: str | None = Query(default=None, max_length=2048), limit: int = Query(default=50, ge=1, le=100),
+        user=Depends(get_current_user)):
+        return await execution_page(service, round_id, user.username, kind=kind, cursor=cursor, limit=limit)
 
     @app.post("/options-api/v1/rounds/{round_id}/cancel", status_code=202)
     async def cancel_round(round_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
