@@ -10,6 +10,7 @@ from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.models import CommandAccepted
 
 from .controls import LocalControlRepository
+from .grants import DailyGrantRepository, entry_trigger
 
 
 class LocalOptionsService:
@@ -18,6 +19,7 @@ class LocalOptionsService:
         self.worker_lock = asyncio.Lock()
         self.protection = protection
         self.controls = LocalControlRepository(repository)
+        self.grants = DailyGrantRepository(repository)
 
     async def create(self, request, subject, command_id):
         await self.guard.guard(request.execution_target)
@@ -48,6 +50,52 @@ class LocalOptionsService:
     async def start(self, basket_id, request, subject, command_id):
         await self.guard.guard(request.execution_target)
         return await self.repository.start(basket_id, request, subject, command_id)
+
+    async def approve_daily(self, basket_id, request, subject, command_id):
+        await self.repository.read(basket_id, subject)
+        await self.guard.guard(request.execution_target)
+        return await self.grants.approve(basket_id, request, subject, command_id)
+
+    async def stop_entries(self, basket_id, request, subject, command_id):
+        await self.repository.read(basket_id, subject)
+        await self.guard.guard(request.execution_target)
+        return await self.grants.stop(basket_id, request, subject, command_id)
+
+    async def advance_daily(self, grant_id):
+        from zoneinfo import ZoneInfo
+        from ati_shared_sdk.common.options.canonical import utc_datetime
+        from ati_shared_sdk.common.options.models import StartBasket
+        async with self.worker_lock:
+            saved = await self.grants.get(grant_id)
+            grant = saved["grant"]
+            if grant["status"] != "AVAILABLE":
+                return
+            entry = OptionEntryRequest.model_validate(saved["evaluation_request"])
+            current = await self.repository.read(grant["basket_id"], grant["approved_by"])
+            async with self.repository.sessions() as session:
+                now = await self.repository.now(session)
+            if now >= utc_datetime(grant["expires_at"]) or now.astimezone(ZoneInfo("America/New_York")).date().isoformat() > grant["trade_date"]:
+                return await self.grants.record_check(grant_id, reason="GRANT_EXPIRED")
+            if current["plan"] is None or current["plan"]["plan_id"] != saved["plan_id"]:
+                return await self.grants.record_check(grant_id, reason="PLAN_CHANGED")
+            if now < utc_datetime(entry.spec.entry_policy.valid_from):
+                return await self.grants.record_check(grant_id, reason="ENTRY_WINDOW_NOT_OPEN")
+            await self.guard.guard(entry.context)
+            # This preflight is read-only. Blocking capability/price/data does
+            # not consume the day's opportunity or allocate a round.
+            decision = await self.risk.evaluate(entry)
+            require(decision.request_hash == digest(entry.model_dump(mode="json")), "ENTRY_RESPONSE_INVALID", "Risk reviewed another daily-first entry.")
+            if not decision.allowed:
+                return await self.grants.record_check(grant_id, decision=decision)
+            async with self.repository.sessions() as session:
+                checked_at = await self.repository.now(session)
+            if not entry_trigger(entry, decision.evidence, checked_at):
+                return await self.grants.record_check(grant_id, reason="ENTRY_TRIGGER_UNMET")
+            await self.guard.guard(entry.context)
+            request = StartBasket(expected_version=current["resource_version"], plan_hash=grant["plan_hash"],
+                trade_date=grant["trade_date"], execution_target=entry.context)
+            return await self.repository.start(grant["basket_id"], request, grant["approved_by"], "auto_" + grant_id,
+                daily_grant_id=grant_id, daily_decision=decision)
 
     async def cancel(self, round_id, request, subject, command_id):
         await self.repository.round(round_id, subject)
@@ -267,6 +315,15 @@ class LocalOptionsService:
         return await self.reconcile(current["round_id"])
 
     async def run_once(self):
+        for identity in await self.grants.pending():
+            try:
+                await self.advance_daily(identity)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                code = getattr(exc, "code", "DAILY_ENTRY_UNAVAILABLE")
+                await self.grants.record_check(identity, reason=code)
+                logging.getLogger(__name__).warning("Daily-first grant %s remains pending: %s", identity, code)
         for identity in await self.controls.pending():
             try:
                 await self.process_control(identity)

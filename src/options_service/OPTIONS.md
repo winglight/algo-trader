@@ -1,7 +1,7 @@
 # Local options orchestration
 
 The independent service owns local baskets, immutable confirmed plans, manual
-single-round grants and durable opening work. It uses Shared SDK contracts and
+single-round and explicit daily-first grants, and durable opening work. It uses Shared SDK contracts and
 HTTP clients. It does not import Account, Market, Risk or Orders implementations,
 write their tables, send broker orders or author normal exits.
 
@@ -25,6 +25,9 @@ conflict. Basket revision conflicts return HTTP 409.
 |POST `/{id}/plans/preview` under the baskets prefix|`expected_version`, strict `OptionExecutionSpec`; retain independent Risk/Account/Market review, no reservation or order|
 |POST `/{id}/plans/confirm`|`expected_version`, `review_id`, `review_hash`; enforce server preview expiry and save immutable PlanVersion; authenticated user, confirmation time and quote evidence are server derived|
 |POST `/{id}/start`|Frozen `StartBasket`; return 202 with unique PREPARING round|
+|POST `/{id}/grants/daily-first` under the baskets prefix|Frozen `StartBasket` scope; separate explicit approval, return 201 AVAILABLE grant; does not reserve funds or send orders|
+|GET `/options-api/v1/grants/{id}`|User-scoped grant, immutable evaluation request, current status/round, latest read-only decision and reasons|
+|POST `/{id}/stop` under the baskets prefix|`execution_target`, basket `expected_version`, current New York `trade_date`, audit `reason`; revoke unused automatic grants and suppress today's automatic entry; leave active rounds protected|
 |GET `/options-api/v1/rounds/{id}`|User-scoped durable entry/grant/preparation/intake/protection projection|
 |POST `/options-api/v1/rounds/{id}/cancel`|Complete `context`, round `expected_version`, audit `reason`; persist the authenticated user intent, return 202|
 |POST `/options-api/v1/rounds/{id}/close`|`context`, round `expected_version`, audit `reason`, `expected_protection_version`, optional `requested_groups`; Guardian USER exit request|
@@ -34,11 +37,31 @@ conflict. Basket revision conflicts return HTTP 409.
 |GET `/options-api/v1/rounds/{id}/writer`|Current Orders writer lease/version and latest emergency status, scoped to the frozen round and authenticated owner|
 |GET `/options-api/v1/controls/{id}`|User-scoped retained request, authenticated audit, phase, backend evidence/result and error codes|
 
-Start is manual even when a plan requests DAILY_FIRST_APPROVED; automated first
-round authorization is a separate remaining workflow. Each explicit start claims
-one manual grant under the basket lock. Confirming creates no orders. Start
+Each explicit Start is manual even when a plan requests DAILY_FIRST_APPROVED.
+It claims one new manual grant under the basket lock, superseding any unused
+automatic permission. Confirming creates no orders. Start
 enforces the current New York trading date, plan window, daily/total round limits
 and one unresolved round per basket. Replay returns the original round receipt.
+
+A DAILY_FIRST_APPROVED plan requires the separate daily-first approval endpoint.
+The grant pins the exact plan, account context and trading date, and is finite.
+The worker waits for its entry window, performs a read-only independent Risk
+preflight, and checks executable signed entry quotes against the frozen trigger.
+Debit uses price at or below the limit; credit compares positive receipt at or
+above its threshold. Missing capability/data, blocked policy or an unmet trigger
+retains AVAILABLE without allocating a round or consuming the day opportunity.
+
+Under the same basket lock, an eligible worker checks the fresh preflight expiry,
+current plan/context, stop gate, quotas and absence of any earlier round that day;
+then claims the grant/day opportunity and persists the unique PREPARING round in
+one transaction. Actual preparation and dispatch independently reassess inputs.
+The day opportunity stays consumed through rejection or proven unsent cancellation
+even when the trading round count is refunded. Restart and new plan versions cannot
+reset it. Later rounds require new manual Start commands. Grant status follows the
+retained round's CLAIMED/CONSUMED/REVOKED state. Plan confirmation revokes unused
+older grants, expiry ends unused permissions, and a new trading day requires its
+own approval. Stop suppresses automatic entry for the current day and revokes
+unused future grants; it never initiates cancellation or exit of an active round.
 
 The durable round row is the opening work queue. The worker restores the exact
 entry IDs after restart, calls Risk prepare, persists the full verified preparation
@@ -107,5 +130,5 @@ reservation release plus Local CLOSED/READY. Broker and account certification
 inputs remain explicit fixtures, not live certification.
 
 Remaining L01 work includes signed imports and review/accept, standalone proposal
-generation, daily-first authorization and event delivery. Compose/registry publication and
+generation and event delivery. Compose/registry publication and
 UI are handled in their original REL01/F02 work packages.

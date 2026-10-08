@@ -140,6 +140,8 @@ class LocalOptionsRepository:
                 "quote_as_of": min(quote["as_of"] for quote in decision["evidence"]["market"]["quotes"])}
             spec = OptionExecutionSpec.model_validate(spec)
             require(spec.plan_version == basket["plan_version"] + 1, "PLAN_VERSION_CONFLICT", "Plan version must advance once.")
+            from .grants import DailyGrantRepository
+            await DailyGrantRepository(self).revoke_available(session, basket_id, "PLAN_CHANGED")
             plan = dict(plan_id="plan_" + str(uuid4()), basket_id=basket_id, version=spec.plan_version,
                         spec=spec.model_dump(mode="json"), content_hash="0" * 64,
                         resource_version=basket["resource_version"] + 1, status="CONFIRMED")
@@ -154,8 +156,10 @@ class LocalOptionsRepository:
             await self.receipt(session, basket_id, subject, command_id, "CONFIRM", body, result)
             return result
 
-    async def start(self, basket_id, request, subject, command_id):
+    async def start(self, basket_id, request, subject, command_id, *, daily_grant_id=None, daily_decision=None):
         body = request.model_dump(mode="json")
+        if daily_grant_id is not None:
+            body = {**body, "daily_grant_id": daily_grant_id}
         async with self.sessions() as session:
             basket = await self.basket(session, basket_id, subject, lock=True)
             prior = await self.previous(session, basket_id, subject, command_id, "START", body)
@@ -176,6 +180,7 @@ class LocalOptionsRepository:
                     "ROUND_ACTIVE", "This basket already has an unresolved round.")
             count = await row(session, """SELECT COUNT(*) AS attempts,
                 COALESCE(SUM(entry_counted=1),0) AS total,
+                COALESCE(SUM(trade_date=:day),0) AS daily_attempts,
                 COALESCE(SUM(entry_counted=1 AND trade_date=:day),0) AS daily
                 FROM option_local_round WHERE basket_id=:id""", {"id": basket_id, "day": request.trade_date})
             require(count["daily"] < spec.entry_policy.daily_round_limit and count["total"] < spec.entry_policy.total_round_limit,
@@ -183,9 +188,17 @@ class LocalOptionsRepository:
             identity = "round_" + str(uuid4())
             entry = OptionEntryRequest(context=spec.execution_target, spec=spec, round_id=identity,
                 command_id="open_" + str(uuid4()), order_group_id="group_" + str(uuid4()), intent_id="intent_" + str(uuid4()))
-            grant = EntryGrant(grant_id="grant_" + str(uuid4()), basket_id=basket_id, plan_hash=request.plan_hash,
-                execution_target=spec.execution_target, trade_date=request.trade_date, mode="MANUAL_SINGLE_ROUND", max_rounds=1,
-                approved_by=subject, approved_at=utc_string(now), expires_at=spec.entry_policy.entry_deadline, status="CLAIMED")
+            from .grants import DailyGrantRepository
+            grants = DailyGrantRepository(self)
+            if daily_grant_id is not None:
+                require(count["daily_attempts"] == 0, "DAILY_FIRST_ALREADY_STARTED", "Further rounds require a new manual start.")
+                grant = await grants.claim(session, basket, plan, daily_grant_id, identity, daily_decision, now)
+            else:
+                # Explicit manual start supersedes an unused automatic permit.
+                await grants.revoke_available(session, basket_id, "MANUAL_START")
+                grant = EntryGrant(grant_id="grant_" + str(uuid4()), basket_id=basket_id, plan_hash=request.plan_hash,
+                    execution_target=spec.execution_target, trade_date=request.trade_date, mode="MANUAL_SINGLE_ROUND", max_rounds=1,
+                    approved_by=subject, approved_at=utc_string(now), expires_at=spec.entry_policy.entry_deadline, status="CLAIMED")
             payload = {"round_id": identity, "basket_id": basket_id, "round_no": count["attempts"] + 1,
                        "state": "PREPARING", "entry_request": entry.model_dump(mode="json"), "grant": grant.model_dump(mode="json"),
                        "preparation": None, "accepted": None, "reasons": [], "resource_version": 1, "entry_counted": True,
@@ -247,6 +260,8 @@ class LocalOptionsRepository:
                 return False
             require(result["round_id"] == round_id and result["basket_id"] == item["basket_id"], "LOCAL_STATE_CONFLICT", "Round identity changed.")
             result = {**result, "resource_version": saved["resource_version"] + 1}
+            from .grants import DailyGrantRepository
+            await DailyGrantRepository(self).sync_round(session, result)
             await session.execute("""UPDATE option_local_round SET state=:state,payload=:payload,payload_hash=:hash,
                 resource_version=resource_version+1,entry_counted=:counted,
                 active_basket_id=:active WHERE round_id=:id""", {"id": round_id, "state": result["state"],
