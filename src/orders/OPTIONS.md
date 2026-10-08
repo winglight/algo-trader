@@ -366,3 +366,22 @@ updates the original order's terminal state. Completed records leave the worker
 scan across restarts. REFLECTED removes duplicate cash/BP deduction and retains
 the full original position-risk claim; it is not a flat-position release. Zero-fill
 terminal cancellation continues to use the separate existing RELEASED path.
+
+## Owned cash reductions
+
+An admitted USD stock SELL/CLOSE now reserves specific whole-share executions
+from reflected original BUY orders. Existing entry attribution links (or an
+explicit parent entry order) identify the requested position; Orders verifies
+the original native instrument, strategy owner, fills and reflected Risk receipt.
+The account lock serializes `order_cash_reduction` and `order_cash_close_lot`, so
+another close cannot consume already reserved or closed quantities. A caller's
+reduce-only flag alone is insufficient.
+
+Risk independently reads `/internal/exposure/v1/orders/reduction-evidence` at
+reserve, claim and dispatch; Runner still requires both service authorizations.
+The close reserves the configured fee bound without assuming sale proceeds and
+adds no position risk. Verified reductions bypass entry halt and the position
+risk ceiling while retaining account, funds, identity and quantity checks.
+Native terminal reconciliation consumes the filled allocation and releases only
+its unfilled quantity. The original entry risk remains until a separate proof
+shows all of that entry's owned executions have closed.

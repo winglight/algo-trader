@@ -7,7 +7,7 @@ from typing import Protocol
 from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import decimal_string, decimal_value, digest, utc_datetime, utc_string
-from ati_shared_sdk.common.options.cash_exposure import CashAdmissionPolicy, CashInstrumentEvidence, CashOrderInput, estimate_cash_opening
+from ati_shared_sdk.common.options.cash_exposure import CashAdmissionPolicy, CashInstrumentEvidence, CashOrderInput, estimate_cash_order
 from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.exposure import AccountExposureClaim, ExposureReserve
 from ati_shared_sdk.common.options.models import ExecutionTarget
@@ -79,7 +79,7 @@ class CashExposurePlanner:
             symbol=submission.symbol, asset_class=asset, side=_value(submission.side), quantity=str(quantity),
             order_type=_value(submission.order_type), limit_price=None if price is None else str(price), currency=submission.currency,
             reduce_only=submission.reduce_only, position_effect=_value(submission.position_effect))
-        estimate = estimate_cash_opening(inputs, instrument, policy.fees, now=self.clock())
+        estimate = estimate_cash_order(inputs, instrument, policy.fees, now=self.clock())
         value = await self.account.snapshot(target, refresh=False)
         account = AccountEvidenceSnapshot.model_validate(value.model_dump(mode="json"))
         require(account.observation.execution_target == target, "EXECUTION_TARGET_CHANGED", "Account returned another context.")
@@ -89,18 +89,24 @@ class CashExposurePlanner:
         require(payload_hash == submission_hash(submission), "CONTENT_HASH_CONFLICT", "Submission changed while planning.")
         # Recheck expiry after the Account request without generating a new
         # estimate timestamp. Identical inputs always produce the same plan.
-        estimate = estimate_cash_opening(inputs, instrument, policy.fees, now=self.clock())
+        estimate = estimate_cash_order(inputs, instrument, policy.fees, now=self.clock())
         owner_domain = "MANUAL" if _value(submission.order_source) == "manual" else "LEGACY"
         owner = str(submission.metrics_owner_id or submission.strategy or order.id)
+        reduction = None
+        if estimate.estimation_source == "cash-owned-close-v1":
+            from .cash_reduction import CashReductionRepository
+            reduction = await CashReductionRepository(self.repository).prepare(target, order, submission,
+                instrument, owner_domain, owner, payload_hash)
         request = ExposureReserve(account_checkpoint=account.checkpoint, order_payload_hash=payload_hash,
             claim=AccountExposureClaim(execution_target=target, owner_domain=owner_domain, owner_id=owner,
-                command_id="legacy-admission-" + digest([account_key(target), order.id]), opening_or_reducing="OPENING",
+                command_id="legacy-admission-" + digest([account_key(target), order.id]), opening_or_reducing="REDUCING" if reduction else "OPENING",
                 required_cash=estimate.required_cash, required_buying_power=estimate.required_buying_power,
                 incremental_max_loss_cash=estimate.incremental_max_loss_cash,
-                contract_deltas=[dict(instrument_id=instrument.instrument_id, asset_class=asset, signed_quantity=decimal_string(decimal_value(str(quantity))))],
+                contract_deltas=[dict(instrument_id=instrument.instrument_id, asset_class=asset,
+                    signed_quantity=decimal_string(decimal_value(str(quantity)) * (-1 if reduction else 1)))],
                 estimation_source=estimate.estimation_source, estimation_as_of=estimate.estimation_as_of,
                 expires_at=utc_string(min(utc_datetime(estimate.expires_at), utc_datetime(policy.expires_at))),
-                broker_snapshot_id=account.observation.snapshot_id))
+                broker_snapshot_id=account.observation.snapshot_id, reduction_ref=reduction.reduction_ref if reduction else None))
         state = await self.repository.prepare(order.id, request, estimation_evidence=estimate,
             policy_evidence=policy.model_dump(mode="json"))
         return state["request"]

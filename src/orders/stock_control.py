@@ -1,6 +1,7 @@
 """Retain admitted cash-order control and independently queryable terminal proof."""
 
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from uuid import uuid4
 
 from ati_shared_sdk.common.options.account_evidence import account_key
@@ -143,6 +144,9 @@ class CashControlRepository:
             await session.execute("UPDATE orders SET status=:status,remaining_quantity=0 WHERE id=:order",
                 {"order": command.original.intent.order_id,
                  "status": "Rejected" if evidence.state.status == "REJECTED" else "Cancelled"})
+            from .cash_reduction import CashReductionRepository
+            await CashReductionRepository(self.dispatch).settle(session, command.context,
+                command.original.intent.order_id, Decimal(0), evidence.evidence_hash)
 
 
 async def cancel_admitted(admission, order_id, runner):
