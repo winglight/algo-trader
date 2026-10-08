@@ -451,3 +451,33 @@ Risk can call authenticated `POST /broker/options/v1/admission/enforce` with an 
 Runner persists enforcement in `broker_account_admission_fence`, bound to the verified native account and its profile identity hash. Enabling it drains ordinary writes in this process before committing the fence; no SQL lock spans broker I/O. Legacy stock/future/option, v2, modification, cancellation and provider close routes cross the same control. A coordinated account must use admitted Orders routes; controlled stock and options dispatch retain their independent authorities. No ordinary caller can disable the fence.
 
 The fence survives controller replacement and does not require an in-memory option binding to reject an ordinary coordinated-account write. When another account is coordinated on the same broker/environment, an ordinary stock/future/option request must match the verified selected native account; the Runner pins omitted account selection instead of trusting broker defaults. Other adapter families retain their existing path. Local/Public installer SQL matches. The existing cash dispatch and actual application lifecycle flows exercise enforcement, normal admitted dispatch and persistent status. Orders readiness and Risk budget activation remain separate integration work.
+
+
+## Alpaca native lifecycle revisions
+
+Alpaca lifecycle reads and Account snapshots use Runner-owned durable revision
+state. The adapter retains the original NTA and matching OPTRD bytes before
+interpretation. The same source/activity ID must keep its canonical contract,
+kind, broker date, underlying and currency. `executed` establishes the original;
+changed economics require an explicit `correct` state and the retained original.
+An explicit `canceled` state must match the latest original quantities/cash,
+including a canceled matching delivery for exercise/assignment. It produces a
+zero economic revision linked to its predecessor. Missing rows and ordinary
+changed `executed` observations never imply cancellation/correction.
+
+Account-scoped SQL locking assigns revisions and prevents duplicate versions.
+Replayed original proof returns the latest stored revision, including after
+Runner/adapter restart, so it cannot revive a canceled activity. Raw evidence
+remains in the existing archive. The Local/public SQL lifecycle block includes
+`broker_option_lifecycle_account` and `broker_option_lifecycle_revision`.
+Existing Account/Orders allocation applies the corrected effect and explicitly
+reverses it on cancellation; delivered assets remain REVIEW_ONLY until reviewed.
+There is no HTTP endpoint for submitting lifecycle facts or revisions.
+
+The original Account -> Orders HTTP/MariaDB walkthrough now reads native-shaped
+Alpaca NTAs through the actual adapter and authenticated Runner route before
+using the existing allocation/reversal assertions. IB retains its original
+Flex flow. This is fixture verification, not a Paper/Live capability certificate.
+Alpaca's common NTA schema lists `executed`, `correct`, `canceled`:
+https://github.com/alpacahq/alpaca-docs/blob/master/oas/broker/openapi.yaml
+Actual Trading-account revision semantics remain subject to account certification.

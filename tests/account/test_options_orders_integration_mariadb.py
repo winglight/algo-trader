@@ -27,7 +27,7 @@ from src.orders.options_lifecycle_allocation import OptionLifecycleAllocationSer
 from src.orders.routes.options_lifecycle import router as lifecycle_router
 from src.orders.routes.options_fees import router as fees_router
 from src.orders.options_fee_review import OptionFeeReviewService
-from tests.account.test_options_repository_mariadb import database as account_database, evidence, copy, activity
+from tests.account.test_options_repository_mariadb import database as account_database, evidence, copy
 from tests.orders.test_options_groups_mariadb import database as orders_database, inputs, prepare, record, execution
 from tests.orders.test_options_ownership_mariadb import app as orders_app, make_service, native_link
 
@@ -185,7 +185,8 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                             from tests.account.ib_flex_fixture import assignment
                             event = await assignment(target, short, account_sessions, observed.as_of, account_http=http, broker=broker)
                         else:
-                            event = activity(observed, contract_id=short.contract.contract_id, cash_delta=cash)
+                            from tests.account.alpaca_lifecycle_fixture import assignment as alpaca_assignment
+                            event = await alpaca_assignment(target, short, account_sessions)
                         after_assignment = [copy(p, signed_contracts=-1, cost_basis_cash="-240")
                             if p.contract.contract_id == short.contract.contract_id else p for p in positions]
                         broker.option_account_observation.return_value = copy(observed, snapshot_id="assignment",
@@ -220,29 +221,38 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                         if broker_name == "IBKR":
                             corrected = await assignment(target, short, account_sessions, observed.as_of,
                                 account_http=http, broker=broker, contracts=2)
-                            revised_positions = [copy(p, signed_contracts=0, cost_basis_cash="0")
-                                if p.contract.contract_id == short.contract.contract_id else p for p in positions]
-                            broker.option_account_observation.return_value = copy(observed, snapshot_id="assignment-corrected",
-                                positions=revised_positions, lifecycle_events=[corrected])
-                            correction = LifecycleAllocationRequest(context=target, command_id="correct-owned-assignment",
-                                event_ref=corrected.revision_ref, previous_event_ref=event.revision_ref,
-                                allocations=[dict(lot_id=owned_short["lot_id"], contracts=2)])
-                            revised = await options.allocate_lifecycle(correction)
-                            assert revised.event.revision == 2 and revised.event.correction_of_revision == 1
-                            assert revised.attributions[0].delivered_shares == -200
-                            assert Decimal(revised.attributions[0].cash_delta) == 2 * Decimal(cash)
-                            assert await options.allocate_lifecycle(correction) == revised
-                            latest = await consumer.snapshot(target, refresh=True)
-                            assert latest.ownership.allocated_lifecycle_refs == [corrected.revision_ref]
-                            assert not latest.unallocated_lifecycle
+                        else:
+                            corrected = await alpaca_assignment(target, short, account_sessions, status="correct", contracts=2)
+                        revised_positions = [copy(p, signed_contracts=0, cost_basis_cash="0")
+                            if p.contract.contract_id == short.contract.contract_id else p for p in positions]
+                        broker.option_account_observation.return_value = copy(observed, snapshot_id="assignment-corrected",
+                            positions=revised_positions, lifecycle_events=[corrected])
+                        correction = LifecycleAllocationRequest(context=target, command_id="correct-owned-assignment",
+                            event_ref=corrected.revision_ref, previous_event_ref=event.revision_ref,
+                            allocations=[dict(lot_id=owned_short["lot_id"], contracts=2)])
+                        revised = await options.allocate_lifecycle(correction)
+                        assert revised.event.revision == 2 and revised.event.correction_of_revision == 1
+                        assert revised.attributions[0].delivered_shares == -200
+                        assert Decimal(revised.attributions[0].cash_delta) == 2 * Decimal(cash)
+                        assert await options.allocate_lifecycle(correction) == revised
+                        latest = await consumer.snapshot(target, refresh=True)
+                        assert latest.ownership.allocated_lifecycle_refs == [corrected.revision_ref]
+                        assert not latest.unallocated_lifecycle
                         assert all(item.unallocated_signed_contracts == 0 for item in allocated.position_diffs)
                         assert "DELIVERED_ASSET_REVIEW_REQUIRED" in allocated.blocking_reasons and not allocated.complete
                         # An explicit normalized zero revision cancels the
                         # previous economic effect; omitted broker rows cannot.
-                        previous_event = corrected if broker_name == "IBKR" else event
+                        previous_event = corrected
                         canceled = copy(previous_event, revision=previous_event.revision + 1,
                             correction_of_revision=previous_event.revision, signed_option_contracts_delta=0,
                             delivered_shares=0, cash_delta="0", raw_ref="explicit-normalized-reversal-fixture")
+                        if broker_name == "ALPACA":
+                            canceled = await alpaca_assignment(target, short, account_sessions, status="canceled", contracts=2)
+                            assert canceled.revision == 3 and canceled.correction_of_revision == corrected.revision
+                            assert canceled.signed_option_contracts_delta == canceled.delivered_shares == 0 and canceled.cash_delta == "0"
+                            # Re-reading original executed bytes after cancel must
+                            # return the saved latest revision, never revive it.
+                            assert await alpaca_assignment(target, short, account_sessions) == canceled
                         broker.option_account_observation.return_value = copy(observed, snapshot_id="assignment-reversed",
                             positions=positions, lifecycle_events=[canceled])
                         reversal = LifecycleAllocationRequest(context=target, command_id="reverse-owned-assignment",
