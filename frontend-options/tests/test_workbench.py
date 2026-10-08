@@ -68,6 +68,26 @@ def test_visible_workbench_import_details_and_navigation():
             elif path == "/baskets":
                 payload = dict(items=[dict(basket_id="basket-fixture", underlying="SPY", status="DRAFT", resource_version=1,
                     execution_target=target, created_at="2026-10-08T12:00:00Z")], next_cursor=None)
+            elif path == "/calendar":
+                common = dict(basket_id="basket-fixture", round_id="round-fixture", execution_target=target,
+                    underlying="SPY", status="RUNNING", plan_version=1, source="ROUND", overnight="DENY",
+                    trade_date=spec["entry_policy"]["trade_date"], expiry_date=spec["legs"][0]["contract"]["expiry"])
+                items = [{**common, "event_id": "action-fixture", "kind": "EXIT_DUE", "label": "必须退出", "at": spec["exit_policy"]["due_at"]},
+                    {**common, "event_id": "expiry-fixture", "kind": "EXPIRY", "label": "合约到期日", "at": None}]
+                kind = parse_qs(urlparse(request.url).query).get("kind", [None])[0]
+                payload = dict(items=[item for item in items if not kind or (item["kind"] == "EXPIRY") == (kind == "EXPIRY")],
+                    next_cursor=None, as_of="2026-10-08T12:00:00Z", projection_revision=0)
+            elif path == "/baskets/basket-fixture/calendar":
+                trade_date = parse_qs(urlparse(request.url).query).get("trade_date", [spec["entry_policy"]["trade_date"]])[0]
+                payload = dict(basket_id="basket-fixture", round_id="round-fixture", execution_target=target, plan_version=1, source="ROUND",
+                    policy=spec["exit_policy"] | dict(entry_deadline=spec["entry_policy"]["entry_deadline"]),
+                    evidence=dict(query=dict(context=target, legs=spec["legs"], trade_date=trade_date), capability_status="UNKNOWN",
+                        entry_deadline=None, due_at=None, expires_at="2026-10-08T12:01:00Z", reason_codes=["BROKER_RULE_NOT_CERTIFIED"],
+                        calendar=dict(trade_date=trade_date, timezone="America/New_York", observed_at="2026-10-08T12:00:00Z", revision="fixture", sources=[],
+                            sessions=[dict(canonical_id=leg["contract"]["contract_id"], is_trading_day=True,
+                                session_open_at=trade_date+"T13:30:00Z", session_close_at=trade_date+"T20:00:00Z",
+                                broker_entry_cutoff_at=None, broker_close_cutoff_at=None, exercise_cutoff_at=None, reason_codes=[])
+                                for leg in spec["legs"]])))
             elif path == "/baskets/basket-fixture":
                 payload = dict(basket_id="basket-fixture", status="READY" if confirmed_plan else "DRAFT", execution_target=target,
                     resource_version=basket_version, plan=confirmed_plan, draft=saved_draft, origin=dict(selection=selection),
@@ -256,6 +276,26 @@ def test_visible_workbench_import_details_and_navigation():
         page.get_by_text("lot-fixture", exact=True).wait_for()
         page.get_by_role("button", name="收起委托与成交").click()
         assert page.locator("#execution-content").is_hidden()
+        page.get_by_role("link", name="到期与动作日历", exact=True).click()
+        page.get_by_role("columnheader", name="UTC 时刻", exact=True).wait_for()
+        assert not any("/basket-fixture/calendar" in call[1] for call in calls)
+        assert "未提供确切时刻" in page.locator("#content").inner_text()
+        page.screenshot(path=str(output / "workbench-calendar.png"), full_page=True)
+        page.get_by_role("button", name="查看券商边界", exact=True).first.click()
+        page.get_by_role("heading", name="动作时钟与券商边界", exact=True).wait_for()
+        assert "UNKNOWN" in page.locator("#detail").inner_text()
+        assert page.locator(".calendar-session").first.get_by_text("未知", exact=True).count() == 3
+        assert not page.locator(".technical-details").get_attribute("open")
+        page.screenshot(path=str(output / "workbench-calendar-detail.png"), full_page=True)
+        page.set_viewport_size({"width": 390, "height": 844})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.screenshot(path=str(output / "workbench-calendar-mobile.png"), full_page=True)
+        page.set_viewport_size({"width": 1440, "height": 950})
+        page.get_by_role("button", name="← 返回列表", exact=True).click()
+        page.locator('#filters [name="kind"]').select_option("EXPIRY")
+        page.get_by_role("button", name="查询", exact=True).click()
+        page.get_by_role("cell", name="合约到期日", exact=False).wait_for()
+        assert "必须退出" not in page.locator("#content").inner_text()
         page.get_by_role("link", name="接收箱", exact=True).click()
         page.locator("#upload").set_input_files(dict(name="signed-options.json", mimeType="application/json", buffer=b'{"jws":"isolated-fixture"}'))
         page.get_by_role("heading", name="方案来源与复核").wait_for()
