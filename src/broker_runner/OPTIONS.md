@@ -481,3 +481,28 @@ Flex flow. This is fixture verification, not a Paper/Live capability certificate
 Alpaca's common NTA schema lists `executed`, `correct`, `canceled`:
 https://github.com/alpacahq/alpaca-docs/blob/master/oas/broker/openapi.yaml
 Actual Trading-account revision semantics remain subject to account certification.
+
+
+## IB Flex account fees and credits
+
+Account snapshots now read CashTransactions from the latest persisted original
+Activity Flex statement through the existing account-scoped Flex state port.
+The adapter selects explicit Other Fees, Advisor Fees, Client Fees, Commission
+Adjustments and Transaction Fees. It requires a unique original transactionID,
+matching account, USD and a broker date inside statement coverage. Original cash
+amount is negated into fee cash, preserving positive cash credits as negative
+fees. Report-local time is not converted into an invented UTC timestamp.
+
+Original XML, complete cash row proof and file/ordinal manifest remain in the
+existing archive. tradeID/conid never stand in for a TWS execId. These fees enter
+the existing Account ledger as UNALLOCATED; they do not automatically modify a
+fill or debit the already observed account cash a second time. Native execution
+commissions retain the existing independent Orders path. Missing/invalid sources
+and unsupported fee rows produce fee quality reasons; source completeness is
+still false. This does not assert that an account fee is an option fee or that
+all execution refunds have been reconciled.
+
+The original native IB read flow verifies fee +0.12 / credit -0.02 and raw proof
+references. The original Account -> Orders flow imports that same statement,
+reopens its durable original, parses the fees and reads the retained unallocated
+Account entries through HTTP. No new scenario or database schema was added.

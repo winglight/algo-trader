@@ -23,6 +23,7 @@ from ati_shared_sdk.common.options.http_errors import option_error_response
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
 from src.broker_runner.options_routes import router
 from ati_shared_sdk.common.options.account_evidence import LifecycleEvidence
+from ati_shared_sdk.common.options.account_evidence import AccountFeeEvidence
 from src.account.options_projection import RunnerAccountEvidence
 from src.broker_runner.options_lifecycle import OptionLifecycleArchive
 
@@ -88,6 +89,13 @@ async def assignment(target, short, sessions, observed, *, account_http, broker,
         assert saved["file_hash"] == request.file_hash
     await archive.flex_state(scope).save(source_key, None)
     assert await archive.flex_state(scope).load(source_key) is None
+    from algo_trader_broker_adapter_ibkr_paper.options_cash_fees import parse as parse_cash_fees
+    stored_raw = await OptionLifecycleArchive(sessions).flex_state(scope).source_statement()
+    assert stored_raw == raw
+    async def retain_evidence(value): return await archive.retain(scope, value)
+    native_fees, fee_reasons = await parse_cash_fees(stored_raw, account=native_account, retain=retain_evidence)
+    assert not fee_reasons and [fee.fee_cash for fee in native_fees] == ["0.12", "-0.02"]
+    broker.fixture_flex_fees = [AccountFeeEvidence.model_validate(asdict(fee)) for fee in native_fees]
     return LifecycleEvidence(source=item.source, activity_id=item.event_id, revision=item.revision, kind=item.kind,
         contract_id=item.canonical_id, signed_option_contracts_delta=item.signed_option_contracts_delta,
         underlying=item.underlying, delivered_shares=item.delivered_shares, cash_delta=item.cash_delta,

@@ -34,6 +34,20 @@ class FlexStatements:
     def __init__(self, sessions, scope):
         self.sessions, self.scope = sessions, scope
 
+    async def source_statement(self):
+        async with self.sessions() as session:
+            saved = await row(session, """SELECT s.file_hash,e.raw_payload
+                FROM broker_option_flex_statement s JOIN broker_option_lifecycle_evidence e
+                  ON e.account_key=s.account_key AND e.raw_hash=s.file_hash
+                WHERE s.account_key=:key
+                ORDER BY s.generated_local DESC,s.received_at DESC,s.file_hash DESC LIMIT 1""",
+                {"key": self.scope.execution_target})
+        if saved is None:
+            return None
+        raw = bytes(saved["raw_payload"])
+        require(sha256(raw).hexdigest() == saved["file_hash"], "FLEX_FILE_INVALID", "Stored Flex statement changed.")
+        return raw
+
     async def trade_cancellations(self, raw, proofs):
         from .options_flex_trades import FlexTradeCancellations
         return await FlexTradeCancellations(self.sessions).retain(self.scope, raw, proofs)
