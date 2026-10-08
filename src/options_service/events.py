@@ -40,6 +40,9 @@ class LocalEvents:
         require(type(cursor) is int and cursor >= 0 and type(limit) is int and 1 <= limit <= 200,
                 "EVENT_CURSOR_INVALID", "Use a nonnegative cursor and a limit from 1 to 200.")
         async with self.repository.sessions() as session:
+            head = await row(session, "SELECT sequence FROM option_local_event_cursor WHERE subject=:subject", {"subject": subject})
+            sequence = head["sequence"] if head else 0
+            require(cursor <= sequence, "EVENT_CURSOR_AHEAD", "Reset the projection before resuming an unknown cursor.")
             rows = (await session.execute("""SELECT * FROM option_local_event
                 WHERE subject=:subject AND sequence>:cursor ORDER BY sequence LIMIT :limit""",
                 dict(subject=subject, cursor=cursor, limit=limit))).mappings().all()
@@ -49,7 +52,7 @@ class LocalEvents:
                 require(event["payload_hash"] == digest(event["payload"]), "LOCAL_EVENT_CHANGED", "Event payload changed.")
                 items.append({"sequence": item["sequence"], "event": event})
             return {"items": items, "next_cursor": rows[-1]["sequence"] if rows else cursor,
-                    "as_of": utc_string(await self.repository.now(session))}
+                    "as_of": utc_string(await self.repository.now(session)), "projection_revision": sequence}
 
 
 class LocalReceiptDelivery:

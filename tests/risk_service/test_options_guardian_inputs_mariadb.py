@@ -446,6 +446,22 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 path = "/options-api/v1/baskets/" + spec.basket_id
                                 draft = (await local_http.get(path)).json()
                                 assert draft["status"] == "DRAFT" and draft["plan"] is None
+                                # The same user can discover the imported basket
+                                # through the workbench, without fetching its spec.
+                                spare_id = spec.basket_id + "-draft"
+                                created = await local_http.post("/options-api/v1/baskets", headers={"Idempotency-Key": "workbench-draft"},
+                                    json={"basket_id": spare_id, "execution_target": target.model_dump(mode="json")})
+                                assert created.status_code == 201, created.text
+                                first_page = (await local_http.get("/options-api/v1/baskets", params={"limit": 1})).json()
+                                assert first_page["next_cursor"] and len(first_page["items"]) == 1
+                                second_page = (await local_http.get("/options-api/v1/baskets", params={"limit": 1, "cursor": first_page["next_cursor"]})).json()
+                                assert second_page["next_cursor"] is None
+                                assert {item["basket_id"] for item in first_page["items"] + second_page["items"]} == {spec.basket_id, spare_id}
+                                assert all("spec" not in item and "draft" not in item and "origin" not in item for item in first_page["items"] + second_page["items"])
+                                filtered = (await local_http.get("/options-api/v1/baskets", params={"underlying": spec.legs[0].contract.underlying})).json()
+                                assert [item["basket_id"] for item in filtered["items"]] == [spec.basket_id]
+                                foreign = create_access_token(subject + "-other", secret="local-fixture-only", expire_minutes=5)
+                                assert (await local_http.get("/options-api/v1/baskets", headers={"Authorization": "Bearer " + foreign})).json()["items"] == []
                                 assert draft["origin"]["selection"] == selection.model_dump(mode="json", by_alias=True)
                                 async with sessions() as session:
                                     outbox = (await session.execute("SELECT event_id FROM option_local_outbox WHERE event_id=:id", {"id": imported_receipt["receipt_id"]})).mappings().first()
@@ -559,6 +575,17 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert started.status_code == 202, started.text
                                 assert (await local_http.post(path + "/start", headers={"Idempotency-Key": "start"}, json=start_body)).json() == started.json()
                                 round_id = started.json()["round_id"]
+                                rounds_page = (await local_http.get("/options-api/v1/rounds", params={"basket_id": spec.basket_id, "status": "PREPARING"})).json()
+                                assert [item["round_id"] for item in rounds_page["items"]] == [round_id]
+                                summary = rounds_page["items"][0]
+                                assert summary["plan_id"] == (await local_http.get(path)).json()["plan"]["plan_id"]
+                                assert summary["plan_version"] == spec.plan_version and summary["execution_target"] == target.model_dump(mode="json")
+                                assert "entry_request" not in summary and "preparation" not in summary
+                                feed = (await local_http.get("/options-api/v1/events", params={"limit": 200})).json()
+                                resumed = await local_http.get("/options-api/v1/events", params={"follow": False, "limit": 1},
+                                    headers={"Accept": "text/event-stream", "Last-Event-ID": str(feed["next_cursor"] - 1)})
+                                assert resumed.status_code == 200 and resumed.headers["content-type"].startswith("text/event-stream")
+                                assert [line for line in resumed.text.splitlines() if line.startswith("id:")] == ["id: " + str(feed["next_cursor"])]
                                 # Reconstruct the repository/service before the
                                 # durable worker consumes the opening request.
                                 local = LocalOptionsService(LocalOptionsRepository(sessions), risk=entry_client, orders=options, guard=guard,
