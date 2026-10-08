@@ -153,9 +153,13 @@ class OptionFillRepository:
             account = await self._lock(session, target)
             return await self.record_fee_in_transaction(session, target, account, fee=fee, raw_ref=raw_ref)
 
-    async def record_fee_in_transaction(self, session, target: ExecutionTarget, account, *, fee: FeeRevision, raw_ref: str) -> dict:
+    async def record_fee_in_transaction(self, session, target: ExecutionTarget, account, *, fee: FeeRevision, raw_ref: str, fee_source="BROKER") -> dict:
         """Caller owns the stable account lock and commits the event inbox atomically."""
         _reference(raw_ref)
+        require(fee_source in {"BROKER", "ACCOUNT"}, "FEE_SOURCE_INVALID", "Fee source is service-owned.")
+        if target.broker == "IBKR":
+            from .options_fee_components import project
+            fee, raw_ref = await project(session, account_key(target), fee, raw_ref, fee_source)
         key, payload = account_key(target), fee.model_dump(mode="json")
         payload_hash = digest(payload)
         identity = await self._row(session, "SELECT order_fill_id FROM option_execution_identity WHERE account_key=:key AND fill_id=:fill LIMIT 1",
@@ -175,7 +179,10 @@ class OptionFillRepository:
                 await self._project_fee(session, key, fee.fill_id, row_id)
             await self._outbox(session, account, "FEE_REVISION", payload)
             await project_ownership(session, target)
-        return {"fill_id": fee.fill_id, "revision": fee.revision, "linked": row_id is not None, "order_fill_id": row_id}
+        result = {"fill_id": fee.fill_id, "revision": fee.revision, "linked": row_id is not None, "order_fill_id": row_id}
+        if fee_source == "ACCOUNT":
+            result.update(projected_fee=fee.model_dump(mode="json"), projection_raw_ref=raw_ref)
+        return result
 
     async def _view(self, session, key, row_id):
         row = await self._row(session, "SELECT * FROM order_fills WHERE id=:id", {"id": row_id})

@@ -84,6 +84,61 @@ async def review_fee_flow(orders_application, orders_http, collector, target, ba
     assert proof.ownership.lots and all(abs(item.signed_remaining_contracts) == 2 for item in proof.ownership.lots)
 
 
+async def review_ib_fee_flow(orders_application, orders_http, collector, target, basket_id, fill, account, fills, cash):
+    """Continue the original fee/refund review with retained native commissions."""
+    from ati_shared_sdk.common.options.canonical import digest
+    from ati_shared_sdk.common.http_security import create_access_token
+    from ati_shared_sdk.common.options.models import FeeRevision
+    from src.options_service.application import create_app
+    from src.options_service.service import LocalOptionsService
+
+    base = FeeRevision(fill_id=fill.fill_id, revision=1, fee_cash="0.6", currency="USD",
+        status="FINAL", effective_at=fill.effective_at)
+    await fills.record_fee(target, fee=base, raw_ref="explicit-ib-commission-fixture")
+    assert await collector.collect(target) == 0
+    orders_application.state.option_fee_review_service = OptionFeeReviewService(collector)
+    orders = OptionOrdersClient("http://orders", service_token="s" * 32, client=orders_http)
+    async def read(basket, subject):
+        assert (basket, subject) == (basket_id, "fee-reviewer")
+        return {"execution_target": target.model_dump(mode="json")}
+    repository = SimpleNamespace(read=read, sessions=collector.sessions,
+        operation_id=lambda basket, subject, command: digest([basket, subject, command]))
+    app = create_app(LocalOptionsService(repository, risk=None, orders=orders, guard=collector.guard),
+        jwt_secret="f" * 32, worker_enabled=False)
+    token = create_access_token("fee-reviewer", secret="f" * 32, expire_minutes=10)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local",
+        headers={"Authorization": "Bearer " + token}) as local:
+        path = f"/options-api/v1/baskets/{basket_id}/fees"
+        pending = (await local.get(path + "/pending")).json()["fees"]
+        assert [item["fee"]["fee_cash"] for item in pending] == ["0.12", "-0.02"]
+        for index, expected in enumerate(("0.72", "0.7")):
+            request = dict(fee_key=pending[index]["fee_key"], fee_hash=pending[index]["fee_hash"],
+                fill_id=fill.fill_id, expected_fee_revision=index + 1,
+                reason="Reviewed cash adjustment separate from the retained execution commission.")
+            response = await local.post(path + "/allocate", json=request,
+                headers={"Idempotency-Key": "review-ib-fee-" + str(index)})
+            assert response.status_code == 200, response.text
+            receipt = response.json()
+            assert receipt["revision"]["fee_cash"] == expected and receipt["revision"]["status"] == "PROVISIONAL"
+            orders_application.state.option_fee_review_service = OptionFeeReviewService(
+                OptionAccountFeeCollector(collector.sessions, collector.client, collector.guard))
+            assert (await local.post(path + "/allocate", json=request,
+                headers={"Idempotency-Key": "review-ib-fee-" + str(index)})).json() == receipt
+        assert (await local.get(path + "/pending")).json()["fees"] == []
+    # The next native fee revision changes only the base, retaining both
+    # reviewed adjustments and an independent financial revision sequence.
+    updated = base.model_copy(update=dict(revision=2, fee_cash="0.62"))
+    await fills.record_fee(target, fee=updated, raw_ref="explicit-ib-commission-correction-fixture")
+    financial = await fills.get_fill(target, fill.fill_id)
+    assert financial["fee"]["revision"] == 4 and financial["commission_decimal"] == "0.72"
+    await fills.record_fee(target, fee=updated, raw_ref="replayed-ib-commission-fixture")
+    await fills.record_fee(target, fee=base, raw_ref="replayed-original-ib-commission-fixture")
+    assert await fills.get_fill(target, fill.fill_id) == financial
+    proof = await account.snapshot(target, refresh=True)
+    assert len(proof.ownership.allocated_fee_refs) == 2 and proof.observation.cash_available == cash
+    assert all(abs(lot.signed_remaining_contracts) == 2 for lot in proof.ownership.lots)
+
+
 @pytest.mark.parametrize("broker_name", ["ALPACA", "IBKR"])
 def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_block_external_changes(broker_name):
     async def scenario():
@@ -204,6 +259,9 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                             assert [entry.fee.fee_cash for entry in fee_page.fees] == ["0.12", "-0.02"]
                             assert all(entry.allocation_status == "UNALLOCATED" for entry in fee_page.fees)
                             assert all(entry.fee.broker_execution_id is None for entry in fee_page.fees)
+                            await review_ib_fee_flow(orders_application, orders_http,
+                                OptionAccountFeeCollector(sessions, orders_account, orders_application.state.option_ownership_service.guard),
+                                target, spec.basket_id, native_fill, consumer, fills, observed.cash_available)
                         orders_application.state.option_lifecycle_service = OptionLifecycleAllocationService(
                             orders_application.state.option_ownership_service, orders_account)
                         options = OptionOrdersClient("http://orders", service_token="s" * 32, client=orders_http)
