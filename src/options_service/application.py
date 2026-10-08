@@ -13,11 +13,12 @@ from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Hash, 
 from ati_shared_sdk.common.options.canonical import strict_json_loads
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.http_errors import option_error_response
-from ati_shared_sdk.common.options.models import ExecutionTarget, OptionExecutionSpec, StartBasket
+from ati_shared_sdk.common.options.models import CreateProposal, ExecutionTarget, OptionExecutionSpec, StartBasket
 
 from .controls import CloseRound, EmergencyRound, RepriceRound, TightenRound
 from .grants import StopEntries
 from .imports import AcceptImport, ReceiveImport, ReviewImport
+from .proposals import AdoptProposal, SaveDraft, T01, T01_PIN
 
 
 class CreateBasket(EvidenceModel):
@@ -142,6 +143,39 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, close_callbacks
         payload = await body(request, ReviewPlan)
         require(payload.spec.basket_id == basket_id, "BASKET_CHANGED", "URL and plan basket differ.")
         return await service.review(payload, user.username, key)
+
+    def proposer():
+        require(service.proposals is not None, "PROPOSALS_UNCONFIGURED", "Local Market proposal configuration is required.")
+        return service.proposals
+
+    @app.get("/options-api/v1/proposal-templates")
+    async def proposal_templates(user=Depends(get_current_user)):
+        return {"items": [{"pin": T01_PIN, "content": T01}],
+                "model_reason_codes": ["MODEL_NOT_CERTIFIED_FOR_ENTRY"]}
+
+    @app.post("/options-api/v1/baskets/{basket_id}/draft")
+    async def save_draft(basket_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        payload = await body(request, SaveDraft)
+        require(payload.spec.basket_id == basket_id, "BASKET_CHANGED", "URL and draft basket differ.")
+        return await proposer().save_draft(payload, user.username, key)
+
+    @app.post("/options-api/v1/baskets/{basket_id}/proposals", status_code=202)
+    async def proposals(basket_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        result = await proposer().generate(basket_id, await body(request, CreateProposal), user.username, key)
+        return result["job"]
+
+    @app.get("/options-api/v1/proposal-jobs/{proposal_id}")
+    async def proposal_job(proposal_id: str, user=Depends(get_current_user)):
+        result = await proposer().get(proposal_id, user.username)
+        return {"job": result["job"], "result": result}
+
+    @app.get("/options-api/v1/proposals/{proposal_id}")
+    async def get_proposal(proposal_id: str, user=Depends(get_current_user)):
+        return await proposer().get(proposal_id, user.username)
+
+    @app.post("/options-api/v1/baskets/{basket_id}/proposals/{proposal_id}/adopt")
+    async def adopt_proposal(basket_id: str, proposal_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        return await proposer().adopt(basket_id, proposal_id, await body(request, AdoptProposal), user.username, key)
 
     @app.post("/options-api/v1/baskets/{basket_id}/plans/confirm")
     async def confirm(basket_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):

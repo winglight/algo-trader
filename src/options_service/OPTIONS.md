@@ -166,6 +166,34 @@ service, consumes the work queue, then verifies the original open/close and
 reservation release plus Local CLOSED/READY. Broker and account certification
 inputs remain explicit fixtures, not live certification.
 
-Remaining L01 work includes standalone proposal generation and event delivery.
+The Local proposal flow uses the existing frozen `CreateProposal` request and
+returns a durable `JobAccepted` (HTTP 202, SUCCEEDED for the bounded quote
+calculation), with an owner-scoped job/result URL. First save explicit next-plan
+preferences using POST `/baskets/{id}/draft`: expected_version, complete spec,
+one A/MANUAL price input per leg, nonnegative adverse_buffer and an explicit
+assumed total_fee_bound_cash. This is a draft snapshot, not confirmation.
+GET `/proposal-templates` exposes the installed T01 version and hash. POST
+`/baskets/{id}/proposals` freezes current local Market evidence and returns T01
+and CUSTOM variants with quote/model/manual sources, certified net tick,
+valuation time and estimated expiry risk. Fee assumptions are labeled; Risk
+independently obtains its authoritative funding/fee policy at preview/start.
+
+POST `/baskets/{id}/proposals/{id}/adopt` carries expected_version,
+proposal_hash and variant_id. Adoption checks freshness/version and updates
+only the durable draft; quote refresh/generation preserves manual values.
+Preview the adopted spec using the returned resource_version, then confirm
+through the existing server-held Risk review. Neither generation nor adoption
+creates a plan, grant, reservation or order. T01 includes its buffer once and
+sets max_adverse_slippage=0; CUSTOM preserves explicit execution preferences.
+B/T03/T05 model entry remains blocked with MODEL_NOT_CERTIFIED_FOR_ENTRY per
+the original M6 boundary. Template lifecycle/policy-template installation is
+handled by the original T01 work package, not inferred from arbitrary pins.
+
+Configure the existing explicit ATI_OPTIONS_IMPORT_FEED to assemble the Local
+Market proposal port even if exchange trust is absent. New installations and
+upgrades need option_local_draft and option_local_proposal from the synchronized
+LOCAL_ORCHESTRATION SQL block.
+
+Remaining L01 work includes event delivery.
 Compose/registry publication and
 UI are handled in their original REL01/F02 work packages.

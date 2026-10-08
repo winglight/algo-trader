@@ -1,0 +1,243 @@
+"""Durable Local drafts and quote proposals; none grants trading authority."""
+
+from typing import Literal
+
+from pydantic import Field, model_validator
+
+from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Hash, Identifier
+from ati_shared_sdk.common.options.canonical import decimal_string, decimal_value, digest, utc_datetime, utc_string
+from ati_shared_sdk.common.options.economics import expiry_risk, quote_boundary_limit, quote_value, signed_net
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
+from ati_shared_sdk.common.options.market import OptionMarketQuery
+from ati_shared_sdk.common.options.models import ExecutionTarget, JobAccepted, OptionExecutionSpec
+
+from .repository import checked, row, wire
+
+
+T01 = {"algorithm": "quote-boundary/1", "pricing": "CROSS_BID_ASK_PLUS_BUFFER",
+       "rounding": "FLOOR_CERTIFIED_NET_TICK", "max_adverse_slippage": "0"}
+T01_PIN = {"template_id": "T01", "version": 1, "kind": "PRICING", "content_hash": digest(T01)}
+
+
+class LegPriceInput(EvidenceModel):
+    leg_id: Identifier
+    selected_source: Literal["A", "MANUAL"]
+    manual_price: str | None = None
+    override_reason: str | None = Field(default=None, max_length=1000)
+
+    @model_validator(mode="after")
+    def manual(self):
+        if self.selected_source == "MANUAL":
+            require(self.manual_price is not None and decimal_value(self.manual_price) >= 0
+                    and bool(self.override_reason and self.override_reason.strip()),
+                    "MANUAL_PRICE_REASON_REQUIRED", "Manual premiums need a nonnegative Decimal and an explanation.")
+        else:
+            require(self.manual_price is None and self.override_reason is None,
+                    "PRICE_SOURCE_INVALID", "Quote selection cannot contain manual values.")
+        return self
+
+
+class SaveDraft(EvidenceModel):
+    expected_version: int = Field(ge=1)
+    spec: OptionExecutionSpec
+    price_inputs: list[LegPriceInput] = Field(min_length=1, max_length=4)
+    adverse_buffer: str
+    total_fee_bound_cash: str
+
+    @model_validator(mode="after")
+    def inputs(self):
+        require(len({item.leg_id for item in self.price_inputs}) == len(self.price_inputs)
+                and {item.leg_id for item in self.price_inputs} == {leg.leg_id for leg in self.spec.legs},
+                "CONTRACT_MISMATCH", "Draft pricing needs one source per leg.")
+        require(decimal_value(self.adverse_buffer) >= 0 and decimal_value(self.total_fee_bound_cash) >= 0,
+                "PRICE_INPUT_INVALID", "Buffer and assumed fee bound must be nonnegative.")
+        require(len("; ".join(item.override_reason for item in self.price_inputs if item.override_reason)) <= 1000,
+                "MANUAL_PRICE_REASON_TOO_LONG", "Combined override reasons must fit the frozen confirmation record.")
+        return self
+
+
+class AdoptProposal(EvidenceModel):
+    expected_version: int = Field(ge=1)
+    proposal_hash: Hash
+    variant_id: Literal["T01", "CUSTOM"]
+
+
+class LocalProposalService:
+    def __init__(self, service, *, market, feed):
+        require(bool(feed), "PROPOSAL_FEED_UNCONFIGURED", "Proposal quotes require an explicit local feed.")
+        self.service, self.repository, self.market, self.feed = service, service.repository, market, feed
+
+    async def get(self, proposal_id, subject):
+        async with self.repository.sessions() as session:
+            saved = await row(session, "SELECT * FROM option_local_proposal WHERE proposal_id=:id", {"id": proposal_id})
+            if saved is None:
+                raise OptionDomainError("PROPOSAL_NOT_FOUND", "Proposal was not found.", status=404)
+            await self.repository.basket(session, saved["basket_id"], subject)
+            return checked(saved["payload"], saved["payload_hash"])
+
+    async def save_draft(self, request, subject, command_id):
+        await self.service.check_plan_source(request.spec, subject)
+        await self.service.guard.guard(request.spec.execution_target)
+        body, basket_id = request.model_dump(mode="json"), request.spec.basket_id
+        async with self.repository.sessions() as session:
+            basket = await self.repository.basket(session, basket_id, subject, lock=True)
+            prior = await self.repository.previous(session, basket_id, subject, command_id, "DRAFT", body)
+            if prior:
+                return prior
+            self.repository.version(basket, request.expected_version)
+            require(await row(session, "SELECT round_id FROM option_local_round WHERE active_basket_id=:id", {"id": basket_id}) is None,
+                    "ROUND_ACTIVE", "A running round keeps its confirmed plan.")
+            require(request.spec.plan_version == basket["plan_version"] + 1,
+                    "PLAN_VERSION_CONFLICT", "Draft must name the next plan version.")
+            result = {"basket_id": basket_id, "resource_version": request.expected_version + 1, **body}
+            await self._draft(session, basket_id, result)
+            await self.repository.receipt(session, basket_id, subject, command_id, "DRAFT", body, result)
+            return result
+
+    async def _draft(self, session, basket_id, result):
+        await session.execute("""INSERT INTO option_local_draft (basket_id,payload,payload_hash)
+            VALUES (:id,:payload,:hash) ON DUPLICATE KEY UPDATE payload=:payload,payload_hash=:hash""",
+            {"id": basket_id, "payload": wire(result), "hash": digest(result)})
+        await session.execute("UPDATE option_local_basket SET resource_version=resource_version+1 WHERE basket_id=:id", {"id": basket_id})
+
+    async def generate(self, basket_id, request, subject, command_id):
+        body = request.model_dump(mode="json")
+        async with self.repository.sessions() as session:
+            basket = await self.repository.basket(session, basket_id, subject)
+            prior = await self.repository.previous(session, basket_id, subject, command_id, "PROPOSAL", body)
+            if prior:
+                return prior
+            self.repository.version(basket, request.expected_version)
+            saved = await row(session, "SELECT * FROM option_local_draft WHERE basket_id=:id", {"id": basket_id})
+            require(saved is not None, "PLAN_DRAFT_REQUIRED", "Save explicit execution preferences before generating proposals.")
+            draft = checked(saved["payload"], saved["payload_hash"])
+            require(draft["spec"]["plan_version"] == basket["plan_version"] + 1,
+                    "PLAN_DRAFT_REQUIRED", "Save preferences for the next plan before generating another proposal.")
+        require(not request.template_pins or [item.model_dump(mode="json") for item in request.template_pins] == [T01_PIN],
+                "TEMPLATE_NOT_INSTALLED", "Only the locally installed immutable T01 pricing version is executable.")
+        spec = OptionExecutionSpec.model_validate(draft["spec"])
+        await self.service.check_plan_source(spec, subject)
+        await self.service.guard.guard(spec.execution_target)
+        query = OptionMarketQuery(context=spec.execution_target, legs=spec.legs, bindings=spec.bindings,
+            purpose="ENTRY", feed=self.feed, max_age_ms=spec.entry_policy.max_quote_age_ms,
+            max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms)
+        market = await self.market.snapshot(query)
+        await self.service.guard.guard(spec.execution_target)
+        async with self.repository.sessions() as session:
+            basket = await self.repository.basket(session, basket_id, subject, lock=True)
+            prior = await self.repository.previous(session, basket_id, subject, command_id, "PROPOSAL", body)
+            if prior:
+                return prior
+            self.repository.version(basket, request.expected_version)
+            now = await self.repository.now(session)
+            require(request.target_at is None or now < utc_datetime(request.target_at), "TARGET_EXPIRED", "Target has expired.")
+            quotes = {quote.contract_id: quote for quote in market.quotes}
+            value = quote_value(spec.legs, market.quotes, now=now, purpose="ENTRY",
+                max_age_ms=query.max_age_ms, max_leg_skew_ms=query.max_leg_skew_ms,
+                allowed_sources=frozenset({(spec.execution_target.broker, self.feed)}))
+            reasons = list(value.reasons) + list(market.quality_reasons)
+            if not market.executable or now >= utc_datetime(market.expires_at):
+                reasons.append("QUOTE_NOT_EXECUTABLE")
+            shape = market.execution_shape
+            certified = "PAPER_CERTIFIED" if spec.execution_target.environment == "PAPER" else "LIVE_CERTIFIED"
+            tick = shape.get("net_tick") if shape and shape["capability"]["status"] == certified else None
+            if tick is None:
+                reasons.append("PRICE_TICK_UNKNOWN")
+            inputs = {item["leg_id"]: item for item in draft["price_inputs"]}
+            layers, manual_prices = [], {}
+            for leg in spec.legs:
+                quote, source = quotes.get(leg.contract.contract_id), inputs[leg.leg_id]
+                reference = source["manual_price"] if source["selected_source"] == "MANUAL" else (
+                    (quote.ask if leg.ratio > 0 else quote.bid) if quote else None)
+                if reference is not None:
+                    manual_prices[leg.contract.contract_id] = reference
+                layers.append({"leg_id": leg.leg_id, "signed_ratio": leg.ratio,
+                    "quantity": abs(leg.ratio) * request.groups, "multiplier": leg.contract.multiplier,
+                    "a": quote.model_dump(mode="json") if quote else None,
+                    "b": {"model_price": None, "reason_codes": ["MODEL_NOT_CERTIFIED_FOR_ENTRY"]},
+                    **source, "effective_reference_price": reference})
+            variants = []
+            for kind in ("T01", "CUSTOM"):
+                missing = list(reasons)
+                if kind == "CUSTOM" and len(manual_prices) != len(spec.legs):
+                    missing.append("QUOTE_MISSING")
+                limit = None
+                if not missing:
+                    limit = decimal_string(quote_boundary_limit(decimal_string(value.value) if kind == "T01"
+                        else decimal_string(signed_net(spec.legs, manual_prices)),
+                        adverse_buffer=draft["adverse_buffer"] if kind == "T01" else "0", certified_net_tick=tick))
+                candidate = None
+                risk = None
+                if limit is not None:
+                    candidate = spec.model_dump(mode="json")
+                    candidate["groups"] = request.groups
+                    candidate["order_policy"]["entry_signed_limit"] = limit
+                    if kind == "T01":
+                        candidate["order_policy"]["max_adverse_slippage"] = "0"
+                        candidate["entry_policy"]["trigger"] = "IMMEDIATE_WHEN_ELIGIBLE"
+                    candidate["template_pins"] = [T01_PIN] if kind == "T01" else []
+                    candidate["confirmation"].update(confirmed_by=subject, confirmed_at=utc_string(now),
+                        review_snapshot_hash=market.snapshot_hash,
+                        quote_as_of=utc_string(value.as_of), manual_override_reason=(
+                            ("; ".join(item["override_reason"] for item in draft["price_inputs"] if item["override_reason"]) or None)
+                            if kind == "CUSTOM" else None))
+                    candidate = OptionExecutionSpec.model_validate(candidate).model_dump(mode="json")
+                    payoff = expiry_risk(spec.legs, entry_signed_price=limit, groups=request.groups,
+                        total_fee_bound_cash=draft["total_fee_bound_cash"])
+                    risk = {"max_loss_cash": decimal_string(payoff.max_loss_cash) if payoff.max_loss_cash is not None else None,
+                        "unbounded": payoff.unbounded, "assumed_fee_bound_cash": draft["total_fee_bound_cash"]}
+                    if payoff.unbounded:
+                        missing.append("UNBOUNDED_RISK")
+                variants.append({"variant_id": kind, "entry_signed_limit": limit, "spec": candidate,
+                    "price_layers": ([{**item, "selected_source": "A", "effective_reference_price":
+                        (item["a"]["ask"] if item["signed_ratio"] > 0 else item["a"]["bid"]) if item["a"] else None,
+                        "override_reason": None} for item in layers] if kind == "T01" else layers),
+                    "expiry_risk_cash": risk, "available": not missing, "reason_codes": sorted(set(missing))})
+            result = {"proposal_id": self.repository.operation_id(basket_id, subject, command_id),
+                "basket_id": basket_id, "resource_version": request.expected_version, "basket_hash": digest(draft),
+                "valuation_at": utc_string(now), "target_at": request.target_at,
+                "pricing_template_pin": T01_PIN, "input_hash": digest([draft, body, market.model_dump(mode="json")]),
+                "price_layers": layers, "market_evidence": market.model_dump(mode="json"), "variants": variants,
+                "model_evidence": {"available": False, "reason_codes": ["MODEL_NOT_CERTIFIED_FOR_ENTRY"]}}
+            result["job"] = JobAccepted(job_id=result["proposal_id"], status="SUCCEEDED", resource_id=result["proposal_id"],
+                resource_version=request.expected_version, status_url="/options-api/v1/proposal-jobs/" + result["proposal_id"],
+                correlation_id=command_id).model_dump(mode="json")
+            result["proposal_hash"] = digest(result)
+            await session.execute("INSERT INTO option_local_proposal (proposal_id,basket_id,payload,payload_hash) VALUES (:id,:basket,:payload,:hash)",
+                {"id": result["proposal_id"], "basket": basket_id, "payload": wire(result), "hash": digest(result)})
+            await self.repository.receipt(session, basket_id, subject, command_id, "PROPOSAL", body, result)
+            return result
+
+    async def adopt(self, basket_id, proposal_id, request, subject, command_id):
+        body = {"proposal_id": proposal_id, **request.model_dump(mode="json")}
+        current = await self.repository.read(basket_id, subject)
+        await self.service.guard.guard(ExecutionTarget.model_validate(current["execution_target"]))
+        async with self.repository.sessions() as session:
+            basket = await self.repository.basket(session, basket_id, subject, lock=True)
+            prior = await self.repository.previous(session, basket_id, subject, command_id, "ADOPT", body)
+            if prior:
+                return prior
+            self.repository.version(basket, request.expected_version)
+            require(await row(session, "SELECT round_id FROM option_local_round WHERE active_basket_id=:id", {"id": basket_id}) is None,
+                    "ROUND_ACTIVE", "Finish the current round before adopting another plan.")
+            saved = await row(session, "SELECT * FROM option_local_proposal WHERE proposal_id=:id AND basket_id=:basket",
+                {"id": proposal_id, "basket": basket_id})
+            if saved is None:
+                raise OptionDomainError("PROPOSAL_NOT_FOUND", "Proposal was not found.", status=404)
+            proposal = checked(saved["payload"], saved["payload_hash"])
+            require(proposal["proposal_hash"] == request.proposal_hash and proposal["resource_version"] == request.expected_version,
+                    "PROPOSAL_CHANGED", "Proposal belongs to another draft version.")
+            now = await self.repository.now(session)
+            require(now < utc_datetime(proposal["market_evidence"]["expires_at"]), "PROPOSAL_STALE", "Refresh quotes and generate another proposal.")
+            require(proposal["target_at"] is None or now < utc_datetime(proposal["target_at"]), "TARGET_EXPIRED", "Target has expired.")
+            variant = next(item for item in proposal["variants"] if item["variant_id"] == request.variant_id)
+            require(variant["available"], "PROPOSAL_BLOCKED", "This variant lacks executable inputs.")
+            draft_row = await row(session, "SELECT * FROM option_local_draft WHERE basket_id=:id", {"id": basket_id})
+            draft = checked(draft_row["payload"], draft_row["payload_hash"])
+            require(digest(draft) == proposal["basket_hash"], "PROPOSAL_CHANGED", "Draft inputs have changed.")
+            result = {**draft, "spec": variant["spec"], "resource_version": request.expected_version + 1,
+                "adopted_proposal_id": proposal_id, "adopted_variant_id": request.variant_id,
+                "price_layers": variant["price_layers"]}
+            await self._draft(session, basket_id, result)
+            await self.repository.receipt(session, basket_id, subject, command_id, "ADOPT", body, result)
+            return result

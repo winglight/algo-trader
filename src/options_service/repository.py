@@ -92,7 +92,10 @@ class LocalOptionsRepository:
         async with self.sessions() as session:
             item = await self.basket(session, basket_id, subject)
             result = dict(basket_id=basket_id, status=item["status"], resource_version=item["resource_version"],
-                          execution_target=checked(item["context"], item["context_hash"]), plan=None, origin=None)
+                          execution_target=checked(item["context"], item["context_hash"]), plan=None, origin=None, draft=None)
+            draft = await row(session, "SELECT * FROM option_local_draft WHERE basket_id=:id", {"id": basket_id})
+            if draft is not None:
+                result["draft"] = checked(draft["payload"], draft["payload_hash"])
             origin = await row(session, "SELECT * FROM option_local_origin WHERE basket_id=:id", {"id": basket_id})
             if origin is not None:
                 result["origin"] = checked(origin["payload"], origin["payload_hash"])

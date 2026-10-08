@@ -14,33 +14,42 @@ from .grants import DailyGrantRepository, entry_trigger
 
 
 class LocalOptionsService:
-    def __init__(self, repository, *, risk, orders, guard, protection=None, imports=None):
+    def __init__(self, repository, *, risk, orders, guard, protection=None, imports=None, market=None, feed=None):
         self.repository, self.risk, self.orders, self.guard = repository, risk, orders, guard
         self.worker_lock = asyncio.Lock()
         self.protection = protection
         self.controls = LocalControlRepository(repository)
         self.grants = DailyGrantRepository(repository)
         self.imports = imports
+        from .proposals import LocalProposalService
+        self.proposals = LocalProposalService(self, market=market, feed=feed) if market is not None else None
 
     async def create(self, request, subject, command_id):
         await self.guard.guard(request.execution_target)
         return await self.repository.create(request, subject, command_id)
 
-    async def review(self, request, subject, command_id):
-        require(request.spec.confirmation.confirmed_by == subject,
+    async def check_plan_source(self, spec, subject):
+        require(spec.confirmation.confirmed_by == subject,
                 "CONFIRMATION_SUBJECT_CHANGED", "The plan must identify the authenticated user.")
-        current = await self.repository.read(request.spec.basket_id, subject)
-        require(current["execution_target"] == request.spec.execution_target.model_dump(mode="json"),
+        current = await self.repository.read(spec.basket_id, subject)
+        require(current["execution_target"] == spec.execution_target.model_dump(mode="json"),
                 "EXECUTION_TARGET_CHANGED", "Plan context differs from the basket.")
         if current["origin"] is not None:
             origin = current["origin"]
-            require(request.spec.selection_hash == origin["selection"]["content_hash"]
-                    and [leg.model_dump(mode="json") for leg in request.spec.legs] == origin["selection"]["legs"],
+            require(spec.selection_hash == origin["selection"]["content_hash"]
+                    and [leg.model_dump(mode="json") for leg in spec.legs] == origin["selection"]["legs"],
                     "IMPORTED_SELECTION_CHANGED", "An imported basket keeps its original selection and economic legs.")
             bindings = {item["canonical_id"]: item for item in origin["bindings"]}
             require(all((item.provider_contract_id, item.local_symbol, item.exchange) ==
                 (bindings[item.contract_id]["broker_contract_id"], bindings[item.contract_id]["local_symbol"], bindings[item.contract_id]["exchange"])
-                for item in request.spec.bindings), "CONTRACT_BINDING_CHANGED", "Plan differs from the reviewed local mappings.")
+                for item in spec.bindings), "CONTRACT_BINDING_CHANGED", "Plan differs from the reviewed local mappings.")
+        return current
+
+    async def review(self, request, subject, command_id):
+        current = await self.check_plan_source(request.spec, subject)
+        if current["draft"] is not None:
+            require(current["draft"]["spec"] == request.spec.model_dump(mode="json"),
+                    "PLAN_DRAFT_CHANGED", "Save edited preferences before requesting a new review.")
         await self.guard.guard(request.spec.execution_target)
         identity = self.repository.operation_id(request.spec.basket_id, subject, command_id)
         entry = OptionEntryRequest(context=request.spec.execution_target, spec=request.spec,
