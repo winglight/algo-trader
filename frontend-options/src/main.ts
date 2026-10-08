@@ -8,7 +8,7 @@ import {calendarList,calendarDetail} from './calendar-page';
 import {healthPage,auditList,auditDetail} from './operations-page';
 import {performancePage} from './performance-page';
 import {settingsPage,settingsUnavailable,bindSettings,researchBatchDetail} from './settings-page';
-import {downloadPerformance} from './api';
+import {downloadPerformance,downloadDiagnostics} from './api';
 import './style.css';
 
 type Row=Record<string,unknown>;
@@ -40,6 +40,11 @@ function list(page:Page){const path=section==='inbox'?'imports':section==='order
     `<footer><span>更新于 ${esc(page.as_of)}</span>${page.next_cursor?`<button id="next">下一页</button>`:''}</footer>`;
   document.querySelector('#content')!.setAttribute('aria-busy','false');
   if(section==='settings')bindSettings(page,controller.signal,esc,load,error=>notice(error instanceof Error?error.message:'设置未保存',true),()=>{dirty=true;});
+  document.querySelectorAll<HTMLButtonElement>('[data-diagnostics]').forEach(button=>button.addEventListener('click',async()=>{
+    button.disabled=true;try{await downloadDiagnostics(button.dataset.diagnostics || undefined,controller.signal);}
+    catch(error){if(!controller.signal.aborted)notice(error instanceof Error?error.message:'诊断下载失败',true);}
+    finally{if(button.isConnected)button.disabled=false;}
+  }));
   const search=new URLSearchParams(location.search);
   for(const name of ['underlying','account_id','status','from_date','to_date','plan_version','kind','event_type','aggregate_id']){const field=document.querySelector<HTMLInputElement|HTMLSelectElement>(`[name="${name}"]`);if(field) field.value=search.get(name) || '';}
   document.querySelector<HTMLButtonElement>('#performance-export')?.addEventListener('click',async event=>{const button=event.currentTarget as HTMLButtonElement;button.disabled=true;const search=new URLSearchParams(location.search);search.delete('cursor');try{await downloadPerformance(search,controller.signal);}catch(error){if(!controller.signal.aborted)notice(error instanceof Error?error.message:'导出失败',true);}finally{button.disabled=false;}});

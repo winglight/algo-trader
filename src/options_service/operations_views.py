@@ -16,7 +16,7 @@ class AuditQuery(EvidenceModel):
     basket_id: Identifier | None = None
 
 
-async def audit_page(repository, subject, query):
+async def audit_page(repository, subject, query, *, include_trace=False):
     scope = digest([subject, query.event_type, query.aggregate_id, query.basket_id])
     conditions, params = ["subject=:subject"], dict(subject=subject, limit=query.limit + 1)
     for name in ("event_type", "aggregate_id"):
@@ -61,6 +61,8 @@ async def audit_page(repository, subject, query):
         require(event["payload_hash"] == digest(event["payload"]), "LOCAL_EVENT_CHANGED", "Audit event payload changed.")
         items.append({"sequence": record["sequence"], **{key: event[key] for key in (
             "event_id", "event_type", "event_time", "aggregate_type", "aggregate_id", "aggregate_version", "execution_target")}})
+        if include_trace:
+            items[-1].update(causation_command_id=event.get('causation_command_id'), payload_hash=event['payload_hash'])
     next_cursor = base64.urlsafe_b64encode(canonical_bytes(dict(scope=scope, sequence=records[query.limit - 1]["sequence"]))).decode() if len(records) > query.limit else None
     return dict(items=items, next_cursor=next_cursor, as_of=now)
 

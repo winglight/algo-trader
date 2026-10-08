@@ -27,6 +27,7 @@ from .round_views import read_round
 from .execution_views import execution_page
 from .calendar_views import CalendarQuery, calendar_page, calendar_details
 from .operations_views import AuditQuery, audit_page, audit_detail, health_view
+from .diagnostics import diagnostic_report
 from .performance import PerformanceQuery, performance_page
 from .research_views import ResearchBatchQuery, batch_page, batch_detail
 from .reconciliation_views import reconciliation_page, lifecycle_page
@@ -292,6 +293,12 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     @app.get("/options-api/v1/audit")
     async def list_audit(query: AuditQuery = Depends(), user=Depends(get_current_user)):
         return await audit_page(service.repository, user.username, query)
+
+    @app.get("/options-api/v1/operations/diagnostics")
+    async def export_diagnostics(round_id: Identifier | None = None, user=Depends(get_current_user)):
+        report = await diagnostic_report(service, user.username, workers, round_id)
+        return Response(canonical_bytes(report), media_type='application/json', headers={
+            'Content-Disposition':'attachment; filename="options-diagnostics.json"', 'Cache-Control':'no-store'})
 
     @app.get("/options-api/v1/audit/{sequence}")
     async def read_audit(sequence: int, user=Depends(get_current_user)):
