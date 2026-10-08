@@ -170,6 +170,50 @@ class NativeCashExecution(OptionDTO):
 
 
 @dataclass(frozen=True, slots=True)
+class NativeStockPosition(OptionDTO):
+    instrument_id: str
+    symbol: str
+    signed_quantity: str
+    currency: Literal["USD"]
+    raw_ref: str
+    broker_as_of: str
+    received_at: str
+
+    def __post_init__(self):
+        OptionDTO.__post_init__(self)
+        reference(self.symbol)
+        check(bool(re.fullmatch(r"(?:ALPACA:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|IBKR:[1-9][0-9]*)", self.instrument_id)),
+              "Stock inventory needs native asset identity")
+        check(bool(re.fullmatch(r"[0-9a-f]{64}", self.raw_ref)), "Stock inventory needs retained native evidence")
+        decimal_wire(self.signed_quantity)
+        check(timestamp(self.broker_as_of) <= timestamp(self.received_at), "Stock received before observation")
+
+
+@dataclass(frozen=True, slots=True)
+class NativeStockInventory(OptionDTO):
+    source: Literal["ALPACA_POSITIONS", "IB_POSITION_MULTI"]
+    positions: tuple[NativeStockPosition, ...]
+    complete: bool
+    reason_codes: tuple[str, ...]
+    as_of: str
+    received_at: str
+    raw_ref: str
+
+    def __post_init__(self):
+        OptionDTO.__post_init__(self)
+        check(len(self.positions) <= 10000 and len({item.instrument_id for item in self.positions}) == len(self.positions),
+              "Stock inventory must be bounded and net per native asset")
+        check(len(self.reason_codes) <= 1000 and (not self.complete or not self.reason_codes),
+              "Unresolved stock inventory cannot claim completeness")
+        check(bool(re.fullmatch(r"[0-9a-f]{64}", self.raw_ref)), "Stock inventory needs its native collection")
+        check(timestamp(self.as_of) <= timestamp(self.received_at), "Stock inventory received before observation")
+        prefix = "ALPACA:" if self.source == "ALPACA_POSITIONS" else "IBKR:"
+        for item in self.positions:
+            check(item.instrument_id.startswith(prefix) and timestamp(item.received_at) <= timestamp(self.received_at)
+                  and timestamp(item.broker_as_of) <= timestamp(self.as_of), "Stock position differs from enclosing inventory")
+
+
+@dataclass(frozen=True, slots=True)
 class OptionAccountState(OptionDTO):
     scope: OptionScope
     snapshot_id: str
@@ -195,6 +239,7 @@ class OptionAccountState(OptionDTO):
     fees_complete: bool = False
     fee_quality_reasons: tuple[str, ...] = ()
     cash_executions: tuple[NativeCashExecution, ...] | None = field(default=None, metadata={"omit_if_none": True})
+    stock_inventory: NativeStockInventory | None = field(default=None, metadata={"omit_if_none": True})
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)
@@ -220,3 +265,6 @@ class OptionAccountState(OptionDTO):
         check(len(cash) <= 10000 and len({item.activity_id for item in cash}) == len(cash), "Duplicate or excessive cash activities")
         for item in cash:
             check(timestamp(item.effective_at) <= timestamp(self.observed_at), "Cash activity must precede account funds observation")
+        if self.stock_inventory is not None:
+            check(timestamp(self.stock_inventory.received_at) <= timestamp(self.received_at),
+                  "Stock inventory is newer than enclosing account observation")
