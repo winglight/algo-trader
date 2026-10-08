@@ -77,7 +77,7 @@ from src.risk_service.exposure_account_collector import ExposureAccountCollector
 from src.risk_service.exposure_service import ExposureService
 from tests.account.test_options_api_security import app_for as account_app
 from tests.account.test_options_repository_mariadb import evidence, copy
-from tests.orders.test_options_groups_mariadb import database as orders_database, inputs, rehash, record
+from tests.orders.test_options_groups_mariadb import database as orders_database, inputs, rehash, record, execution
 from tests.risk_service.test_exposure_repository_mariadb import database
 from tests.market_data.options_quotes_fixture import market_environment
 
@@ -349,8 +349,10 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://options",
                                     headers={"Authorization": "Bearer " + authorization}) as local_http:
                                 selection_wire = json.loads((ROOT.parent / "ati-shared-sdk/tests/options/fixtures/golden-lifecycle.json").read_text())["selection"]
+                                # Existing synthetic fills use a fixed historical effective_at;
+                                # freeze the selection before that fixture execution time.
                                 selection_wire.update(selection_id="selection_" + str(uuid4()), legs=[leg.model_dump(mode="json") for leg in spec.legs],
-                                    created_at=utc_string(datetime.now(timezone.utc)), target_at=None, view=None)
+                                    created_at=utc_string(utc_datetime(execution(command).effective_at) - timedelta(minutes=1)), target_at=None, view=None)
                                 selection_wire["content_hash"] = content_hash("OptionSelection", selection_wire)
                                 selection = OptionSelection.model_validate(selection_wire)
                                 issued = datetime.now(timezone.utc)
@@ -366,9 +368,23 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 from ati_shared_sdk.common.options.exchange_client import OptionExchangeClient
                                 from src.options_service.exchange_pull import LocalInboxPuller
                                 from src.options_service.events import LocalReceiptDelivery
-                                delivered_receipts, downloads = [], []
+                                delivered_receipts, downloads, research_consents, research_batches = [], [], [], []
                                 async def paired_exchange(request):
                                     assert request.headers["authorization"] == "Bearer fixture-pairing-only"
+                                    from ati_shared_sdk.common.options.research_exchange import ResearchConsent, ResearchBatch
+                                    if request.url.path == "/strategy-studio/options/v1/exchange/consent":
+                                        consent = ResearchConsent.model_validate(json.loads(request.content))
+                                        research_consents.append(consent)
+                                        return httpx.Response(200, json=dict(instance_id=consent.instance_id, environment=consent.environment,
+                                            revision=consent.revision, content_hash=digest(consent.model_dump(mode="json")), status="ACCEPTED"))
+                                    if request.url.path == "/strategy-studio/options/v1/exchange/execution-samples":
+                                        batch = ResearchBatch.model_validate(json.loads(request.content))
+                                        assert research_consents[-1].enabled and batch.consent_ref.revision == research_consents[-1].revision
+                                        research_batches.append(batch)
+                                        return httpx.Response(200, json=dict(batch_id=batch.batch_id, digest=batch.digest,
+                                            results=[dict(instance_id=event.sample.instance_id, source_event_id=event.sample.source_event_id,
+                                                revision=event.sample.revision, content_hash=event.sample.content_hash, status="ACCEPTED",
+                                                projection_revision=event.sample.revision, committed_at=utc_string(datetime.now(timezone.utc))) for event in batch.events]))
                                     base = "/strategy-studio/options/v1/exchange/bundles"
                                     if request.method == "GET" and request.url.path == base:
                                         return httpx.Response(200, json={"items": [dict(bundle_id=bundle_wire["bundle_id"],
@@ -984,11 +1000,75 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert (await exposure.get(scope, emergency_open.order_group.reservation_id))["status"] == "RELEASED"
                             await local.run_once()
                             assert (await local.repository.round(round_id))["state"] == "CLOSED"
+                            from src.options_service.research import LocalResearchService
+                            from ati_shared_sdk.common.options.models import FeeRevision
+                            from ati_shared_sdk.common.options.research_exchange import sample_projection
+                            peer_http = httpx.AsyncClient(transport=httpx.MockTransport(paired_exchange))
+                            exchange = OptionExchangeClient("http://paired-studio", pairing_token="fixture-pairing-only", client=peer_http)
+                            local.research = LocalResearchService(local, exchange, verifier.audience, subject)
                             writer_app = local_options_app(local, jwt_secret="local-fixture-only", worker_enabled=False)
                             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=writer_app), base_url="http://options",
                                     headers={"Authorization": "Bearer " + authorization}) as writer_http:
                                 status = await writer_http.get("/options-api/v1/rounds/" + round_id + "/writer")
                                 assert status.status_code == 200 and status.json()["emergency"]["phase"] == "CLOSED", status.text
+                                consent_path = "/options-api/v1/consent"
+                                initial = await writer_http.get(consent_path)
+                                assert initial.status_code == 200 and initial.json()["resource_version"] == 0
+                                await local.research.run_once()
+                                assert not research_consents and not research_batches
+                                enabled = dict(expected_version=0, enabled=True, scopes=["ROUND_FACTS", "FEES", "EXECUTION_QUALITY"])
+                                consent_response = await writer_http.post(consent_path, headers={"Idempotency-Key": "research-enable"}, json=enabled)
+                                assert consent_response.status_code == 202, consent_response.text
+                                assert (await writer_http.post(consent_path, headers={"Idempotency-Key": "research-enable"}, json=enabled)).json() == consent_response.json()
+                                for _ in range(8):
+                                    async with sessions() as session:
+                                        await session.execute("UPDATE option_local_research_consent SET next_attempt_at=UTC_TIMESTAMP(6) WHERE scope_hash=:scope", {"scope": local.research.scope})
+                                    await local.research.run_once()
+                                    if research_batches:
+                                        break
+                                async with sessions() as session:
+                                    producer_status = (await session.execute("SELECT round_id,last_error FROM option_local_research_round WHERE scope_hash=:scope", {"scope": local.research.scope})).mappings().all()
+                                assert research_batches, producer_status
+                                actual_event = research_batches[0].events[0]
+                                assert actual_event.sample.status == "CLOSED"
+                                assert actual_event.sample.selection_id == selection.selection_id
+                                assert actual_event.details.actual_fills
+                                assert {item.source for item in actual_event.details.actual_fills} == {"ALPACA"}
+                                sample_projection(actual_event, selection)
+                                acknowledged = (await writer_http.get(consent_path)).json()
+                                assert acknowledged["delivery_ack"]["status"] == "ACCEPTED" and acknowledged["pending_count"] == 0
+                                # Resume the same producer; unchanged facts keep
+                                # their revision. A real Orders fee update restates it.
+                                local.research = LocalResearchService(local, exchange, verifier.audience, subject)
+                                async def poll_research_round():
+                                    async with sessions() as session:
+                                        await session.execute("INSERT IGNORE INTO option_local_research_round (scope_hash,round_id) SELECT :scope,r.round_id FROM option_local_round r JOIN option_local_basket b ON b.basket_id=r.basket_id WHERE b.subject=:subject", {"scope": local.research.scope, "subject": subject})
+                                        await session.execute("UPDATE option_local_research_round SET next_attempt_at=DATE_ADD(UTC_TIMESTAMP(6), INTERVAL 1 HOUR) WHERE scope_hash=:scope", {"scope": local.research.scope})
+                                        await session.execute("UPDATE option_local_research_round SET next_attempt_at=UTC_TIMESTAMP(6) WHERE scope_hash=:scope AND round_id=:round", {"scope": local.research.scope, "round": actual_event.sample.round_id})
+                                        await session.execute("UPDATE option_local_research_consent SET next_attempt_at=UTC_TIMESTAMP(6) WHERE scope_hash=:scope", {"scope": local.research.scope})
+                                    await local.research.run_once()
+                                await poll_research_round()
+                                assert len(research_batches) == 1, [(event.sample.round_id, event.sample.revision) for batch in research_batches for event in batch.events]
+                                fee_fill = actual_event.details.actual_fills[0]
+                                original_fee = next((fee for fee in actual_event.details.fee_revisions if fee.fill_id == fee_fill.fill_id), None)
+                                fee = FeeRevision(fill_id=fee_fill.fill_id, revision=original_fee.revision + 1 if original_fee else 1,
+                                    fee_cash="0.71", currency="USD", status="FINAL", effective_at=fee_fill.effective_at)
+                                await fills.record_fee(target, fee=fee, raw_ref="fixture-research-fee")
+                                await poll_research_round()
+                                assert len(research_batches) == 2
+                                corrected = research_batches[-1].events[0]
+                                assert corrected.sample.source_event_id == actual_event.sample.source_event_id
+                                assert corrected.sample.round_id == actual_event.sample.round_id and corrected.sample.revision == actual_event.sample.revision + 1
+                                assert fee in corrected.details.fee_revisions
+                                sample_projection(corrected, selection)
+                                revoked = await writer_http.post(consent_path, headers={"Idempotency-Key": "research-revoke"},
+                                    json=dict(expected_version=1, enabled=False, scopes=[]))
+                                assert revoked.status_code == 202, revoked.text
+                                await local.research.run_once()
+                                assert research_consents[-1].revision == 2 and not research_consents[-1].enabled
+                                assert len(research_batches) == 2
+                                assert (await writer_http.get(consent_path)).json()["resource_version"] == 2
+                            await peer_http.aclose()
                             assert not any(actual.values()) and len(market.native.submitted) == 11
                             event_feed = await LocalOptionsRepository(sessions).events.feed(subject, limit=200)
                             assert any(item["event"]["event_type"] == "round.state" and
@@ -997,6 +1077,12 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                     async with sessions() as session:
                         await session.execute("DELETE FROM option_local_event WHERE JSON_UNQUOTE(JSON_EXTRACT(payload,'$.execution_target.account_id'))=:account", {"account": target.account_id})
                         await session.execute("DELETE FROM option_local_event_cursor WHERE subject=:subject AND NOT EXISTS (SELECT 1 FROM option_local_event WHERE subject=:subject)", {"subject": spec.confirmation.confirmed_by})
+                        research_scopes = (await session.execute("SELECT scope_hash FROM option_local_research_consent WHERE subject=:subject", {"subject": spec.confirmation.confirmed_by})).mappings().all()
+                        for research_scope in research_scopes:
+                            await session.execute("DELETE FROM option_local_event WHERE JSON_UNQUOTE(JSON_EXTRACT(payload,'$.aggregate_id'))=:scope OR JSON_UNQUOTE(JSON_EXTRACT(payload,'$.aggregate_id')) IN (SELECT round_id FROM option_local_research_round WHERE scope_hash=:scope)", {"scope": research_scope["scope_hash"]})
+                            for table in ("option_local_research_outbox", "option_local_research_round", "option_local_research_consent_version"):
+                                await session.execute(f"DELETE FROM {table} WHERE scope_hash=:scope", {"scope": research_scope["scope_hash"]})
+                            await session.execute("DELETE FROM option_local_research_consent WHERE scope_hash=:scope", {"scope": research_scope["scope_hash"]})
                         for table in ("option_local_draft", "option_local_proposal", "option_local_day", "option_local_grant", "option_local_control", "option_local_operation", "option_local_round", "option_local_plan", "option_local_origin"):
                             await session.execute(f"DELETE FROM {table} WHERE basket_id IN (SELECT basket_id FROM option_local_basket WHERE account_key=:key)", {"key": scope.key})
                         await session.execute("DELETE FROM option_local_basket WHERE account_key=:key", {"key": scope.key})

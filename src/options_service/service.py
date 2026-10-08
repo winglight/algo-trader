@@ -28,6 +28,8 @@ class LocalOptionsService:
         from .exchange_pull import LocalInboxPuller
         self.inbox_pull = LocalInboxPuller(repository, imports, exchange, exchange_subject) if (
             exchange is not None and imports is not None and exchange_subject is not None) else None
+        from .research import LocalResearchService
+        self.research = LocalResearchService(self, exchange, imports.verifier.audience, exchange_subject) if self.inbox_pull is not None else None
 
     async def create(self, request, subject, command_id):
         await self.guard.guard(request.execution_target)
@@ -354,7 +356,7 @@ class LocalOptionsService:
         # Persisted close request IDs and versions survive response loss.
         return await self.reconcile(current["round_id"])
 
-    async def run_once(self):
+    async def run_once(self, *, include_exchange=True):
         if self.imports is not None:
             await self.imports.run_once()
         for identity in await self.grants.pending():
@@ -401,10 +403,16 @@ class LocalOptionsService:
                     current["reasons"] = [code]
                     await self.repository.transition(identity, current["state"], current)
                 logging.getLogger(__name__).warning("Local round %s remains pending: %s", identity, code)
+        if include_exchange:
+            await self.run_exchange_once()
+
+    async def run_exchange_once(self):
         if self.inbox_pull is not None:
             await self.inbox_pull.run_once()
         if self.delivery is not None:
             await self.delivery.run_once()
+        if self.research is not None:
+            await self.research.run_once()
 
     async def reconcile(self, round_id):
         from ati_shared_sdk.common.options.protection import ProtectionDetails
