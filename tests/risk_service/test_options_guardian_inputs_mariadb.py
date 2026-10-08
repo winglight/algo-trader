@@ -858,6 +858,24 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert executions.json()["items"] and all(isinstance(fill["price"], str) for fill in executions.json()["items"])
                                 inventory = (await execution_http.get(execution_path, params={"kind": "lots"})).json()
                                 assert all(lot["signed_remaining_contracts"] == 0 for lot in inventory["items"])
+                                # Local reports remain available without research consent.
+                                projected = await local.performance.refresh(round_id, subject)
+                                assert projected['realized'] and projected['round_id'] == round_id
+                                report_path = '/options-api/v1/performance'
+                                report = await execution_http.get(report_path, params={'view':'rounds'})
+                                assert report.status_code == 200, report.text
+                                assert report.json()['summary']['closed_rounds'] == 1
+                                assert report.json()['items'][0]['entry_cashflow'] == projected['entry_cashflow']
+                                assert report.json()['summary']['net_pnl'] == projected['net_pnl']
+                                template_id = projected['template_pins'][0]['template_id'] if projected['template_pins'] else 'CUSTOM'
+                                template_report = await execution_http.get(report_path, params={'template_id':template_id})
+                                assert template_report.status_code == 200, template_report.text
+                                assert template_report.json()['summary']['closed_rounds'] == 1
+                                csv_report = await execution_http.get(report_path + '/export')
+                                assert csv_report.status_code == 200 and round_id in csv_report.text
+                                assert 'report_as_of,environment,round_id' in csv_report.text
+                                live_report = await execution_http.get(report_path, params={'environment':'LIVE'})
+                                assert live_report.json()['items'] == [] and live_report.json()['summary']['closed_rounds'] == 0
                                 health_response = await execution_http.get("/options-api/v1/operations/health")
                                 assert health_response.status_code == 200, health_response.text
                                 health = health_response.json()
@@ -880,6 +898,8 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert (await execution_http.get(audit_path, headers={"Authorization": "Bearer " + outsider})).status_code == 404
                                 outsider_health = (await execution_http.get("/options-api/v1/operations/health", headers={"Authorization": "Bearer " + outsider})).json()
                                 assert outsider_health["round_states"] == {} and outsider_health["rounds"]["items"] == []
+                                outsider_report = await execution_http.get(report_path, headers={'Authorization':'Bearer ' + outsider})
+                                assert outsider_report.json()['items'] == [] and outsider_report.json()['summary']['closed_rounds'] == 0
                             assert (await local.repository.read(spec.basket_id, subject))["status"] == "READY"
                             assert closed.terminal_receipt is not None and not closed.health_reasons
                             assert len(closed.terminal_receipt.terminal_groups) == 4
@@ -1163,7 +1183,13 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 original_fee = next((fee for fee in actual_event.details.fee_revisions if fee.fill_id == fee_fill.fill_id), None)
                                 fee = FeeRevision(fill_id=fee_fill.fill_id, revision=original_fee.revision + 1 if original_fee else 1,
                                     fee_cash="0.71", currency="USD", status="FINAL", effective_at=fee_fill.effective_at)
+                                before_fee_projection = await local.performance.refresh(round_id, subject)
                                 await fills.record_fee(target, fee=fee, raw_ref="fixture-research-fee")
+                                after_fee_projection = await local.performance.refresh(round_id, subject)
+                                assert after_fee_projection['financial_sequence'] > before_fee_projection['financial_sequence']
+                                revised_report = await writer_http.get('/options-api/v1/performance', params={'view':'rounds','basket_id':spec.basket_id})
+                                assert revised_report.status_code == 200, revised_report.text
+                                assert sum(item['round_id']==round_id for item in revised_report.json()['items']) == 1
                                 await poll_research_round()
                                 assert len(research_batches) == 2
                                 corrected = research_batches[-1].events[0]
@@ -1193,7 +1219,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             for table in ("option_local_research_outbox", "option_local_research_round", "option_local_research_consent_version"):
                                 await session.execute(f"DELETE FROM {table} WHERE scope_hash=:scope", {"scope": research_scope["scope_hash"]})
                             await session.execute("DELETE FROM option_local_research_consent WHERE scope_hash=:scope", {"scope": research_scope["scope_hash"]})
-                        for table in ("option_local_draft", "option_local_proposal", "option_local_day", "option_local_grant", "option_local_control", "option_local_operation", "option_local_round", "option_local_plan", "option_local_origin"):
+                        for table in ("option_local_performance", "option_local_draft", "option_local_proposal", "option_local_day", "option_local_grant", "option_local_control", "option_local_operation", "option_local_round", "option_local_plan", "option_local_origin"):
                             await session.execute(f"DELETE FROM {table} WHERE basket_id IN (SELECT basket_id FROM option_local_basket WHERE account_key=:key)", {"key": scope.key})
                         await session.execute("DELETE FROM option_local_basket WHERE account_key=:key", {"key": scope.key})
                         # RECEIVED imports do not yet have an account context.

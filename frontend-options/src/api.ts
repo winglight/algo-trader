@@ -46,3 +46,11 @@ export async function watch(cursor:number,signal:AbortSignal,onEvent:(event:Reco
     }
   }} finally {await reader.cancel().catch(()=>{});reader.releaseLock();}
 }
+
+export async function downloadPerformance(search:URLSearchParams,signal:AbortSignal){
+  const token=sessionToken();if(!token)throw new ApiError('AUTH_REQUIRED','请先登录。',401);
+  const response=await fetch('/options-api/v1/performance/export?'+search,{signal,headers:{Accept:'text/csv',Authorization:`Bearer ${token}`}});
+  if(!response.ok){const payload=await response.json(),problem=payload.detail||payload.error||payload;throw new ApiError(problem.code||'EXPORT_FAILED',problem.message||'导出未完成。',response.status);}
+  const blob=await response.blob();if(signal.aborted)return;
+  const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download='options-performance.csv';link.click();URL.revokeObjectURL(url);
+}

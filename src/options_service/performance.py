@@ -1,0 +1,253 @@
+"""Local actual execution projections, independent of Cloud/research consent."""
+import asyncio
+import base64
+import csv
+import io
+from datetime import timezone
+from decimal import Decimal, localcontext
+from typing import Literal
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
+from pydantic import Field
+from ati_shared_sdk.common.options.account_evidence import Identifier
+from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_string, decimal_value as D, digest, strict_json_loads, utc_datetime, utc_string
+from ati_shared_sdk.common.options.entry_client import OptionEntryPrepared
+from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
+from ati_shared_sdk.common.options.contract import content_hash
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
+from ati_shared_sdk.common.options.ledger import project_cashflows
+from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery
+from .queries import ListOptions
+from .repository import checked, row, wire
+
+
+class PerformanceQuery(ListOptions):
+    environment: Literal['PAPER', 'LIVE'] = 'PAPER'
+    view: Literal['templates', 'rounds'] = 'templates'
+    template_id: Identifier | None = None
+    template_version: int | None = Field(default=None, ge=1)
+
+
+class LocalPerformance:
+    def __init__(self, service):
+        self.service, self.repository = service, service.repository
+
+    async def run_once(self):
+        # One bounded read per pass. Lease and backoff survive process loss;
+        # this separate loop never holds up entry/exit or research delivery.
+        token = str(uuid4())
+        async with self.repository.sessions() as session:
+            candidate = await row(session, """SELECT r.round_id,b.subject FROM option_local_round r
+                JOIN option_local_basket b ON b.basket_id=r.basket_id
+                LEFT JOIN option_local_performance p ON p.round_id=r.round_id
+                WHERE JSON_TYPE(JSON_EXTRACT(r.payload,'$.preparation'))='OBJECT'
+                  AND (p.round_id IS NULL OR (p.next_attempt_at<=UTC_TIMESTAMP(6)
+                    AND (p.lease_until IS NULL OR p.lease_until<=UTC_TIMESTAMP(6))))
+                ORDER BY COALESCE(p.next_attempt_at,r.created_at),r.round_id LIMIT 1""", {})
+            if candidate is None:
+                return
+            identity = candidate['round_id']
+            await session.execute("""INSERT INTO option_local_performance (round_id,basket_id)
+                SELECT round_id,basket_id FROM option_local_round WHERE round_id=:id
+                ON DUPLICATE KEY UPDATE round_id=round_id""", dict(id=identity))
+            claim = await session.execute("""UPDATE option_local_performance SET lease_token=:token,
+                lease_until=DATE_ADD(UTC_TIMESTAMP(6),INTERVAL 60 SECOND)
+                WHERE round_id=:id AND next_attempt_at<=UTC_TIMESTAMP(6) AND (lease_until IS NULL OR lease_until<=UTC_TIMESTAMP(6))""", dict(id=identity, token=token))
+            if claim.rowcount != 1:
+                return
+        error = None
+        try:
+            async with asyncio.timeout(25):
+                await self.refresh(identity, candidate['subject'], token=token)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            error = getattr(exc, 'code', 'PERFORMANCE_SOURCE_UNAVAILABLE')
+        finally:
+            async with self.repository.sessions() as session:
+                await session.execute("""UPDATE option_local_performance SET lease_token=NULL,lease_until=NULL,
+                    last_error=:error,next_attempt_at=DATE_ADD(UTC_TIMESTAMP(6),INTERVAL 30 SECOND)
+                    WHERE round_id=:id AND lease_token=:token""", dict(id=identity, token=token, error=error))
+
+    async def refresh(self, identity, subject, *, token=None):
+        current = await self.repository.round(identity, subject)
+        entry = OptionEntryRequest.model_validate(current['entry_request'])
+        prepared = OptionEntryPrepared.model_validate(current['preparation']).check(entry)
+        query = ProtectionOrdersQuery(context=entry.context,
+            protection_session_id=prepared.protection.session.protection_session_id,
+            basket_id=current['basket_id'], round_id=identity,
+            plan_hash=content_hash('OptionExecutionSpec', entry.spec.model_dump(mode='json')))
+        # Exact immutable scope also permits reading historical accounts. This
+        # private authenticated read cannot trade or change the current account.
+        evidence = await self.service.orders.research_snapshot(query)
+        require(evidence.protection.query == query, 'PERFORMANCE_SCOPE_CHANGED', 'Orders returned another round.')
+        protection = evidence.protection
+        actions = {item.order_group.order_group_id: item.order_group.action for item in protection.groups}
+        cash = project_cashflows(evidence.fills, evidence.fee_revisions, group_actions=actions)
+        actual = [fill for fill in evidence.fills if not fill.is_bust]
+        opening = [fill.effective_at for fill in actual if actions[fill.order_group_id] == 'OPEN']
+        closing = [fill.effective_at for fill in actual if actions[fill.order_group_id] != 'OPEN']
+        flat = not any(cash.quantities.values()) and not any(lot.signed_remaining_contracts or lot.reserved_close_contracts for lot in protection.lots)
+        terminal = all(item.order_group.status in {'FILLED', 'CANCELED', 'REJECTED', 'EXPIRED'} for item in protection.groups)
+        realized = current['state'] == 'CLOSED' and bool(opening) and bool(closing) and flat and terminal and protection.ownership.complete
+        opened = min(opening, key=utc_datetime) if opening else None
+        closed = max(closing, key=utc_datetime) if realized else None
+        timeline_valid = closed is not None and utc_datetime(closed) >= utc_datetime(opened)
+        ny = ZoneInfo('America/New_York')
+        async with self.repository.sessions() as session:
+            plan = await row(session, 'SELECT plan_id FROM option_local_plan WHERE basket_id=:basket AND version=:version', dict(basket=current['basket_id'], version=entry.spec.plan_version))
+            controls = (await session.execute("SELECT payload,payload_hash FROM option_local_control WHERE round_id=:id", dict(id=identity))).mappings().all()
+        manual = sorted({value['kind'] for item in controls if (value := checked(item['payload'], item['payload_hash']))['phase'] == 'SUCCEEDED'})
+        with localcontext() as ctx:
+            ctx.prec = 160
+            value = dict(round_id=identity, basket_id=current['basket_id'], round_no=current['round_no'],
+                execution_target=entry.context.model_dump(mode='json'), underlying=entry.spec.legs[0].contract.underlying,
+                plan_id=plan['plan_id'] if plan else None, plan_version=entry.spec.plan_version, plan_hash=query.plan_hash,
+                template_pins=[pin.model_dump(mode='json') for pin in entry.spec.template_pins],
+                state=current['state'], round_version=current['resource_version'], trade_date=entry.spec.entry_policy.trade_date,
+                realized=realized, opened_at=opened, closed_at=closed,
+                closed_ny_date=utc_datetime(closed).astimezone(ny).date().isoformat() if closed else None,
+                holding_minutes=decimal_string((Decimal(str((utc_datetime(closed)-utc_datetime(opened)).total_seconds())) / 60).quantize(Decimal('0.000000000001'))) if timeline_valid else None,
+                overnight=utc_datetime(closed).astimezone(ny).date() > utc_datetime(opened).astimezone(ny).date() if timeline_valid else None,
+                entry_cashflow=decimal_string(cash.entry_cashflow), exit_cashflow=decimal_string(cash.exit_cashflow),
+                gross_pnl=decimal_string(cash.entry_cashflow+cash.exit_cashflow) if realized else None,
+                fees_cash=decimal_string(cash.fees_cash) if cash.fees_cash is not None else None,
+                fees_status='UNKNOWN' if cash.fees_cash is None else 'FINAL' if cash.fees_final else 'PROVISIONAL',
+                net_pnl=decimal_string(cash.net_cashflow) if realized and cash.net_cashflow is not None else None,
+                entry_risk_bound_cash=prepared.reservation.held_risk_cash, manual_interventions=manual,
+                fill_count=cash.fill_count, total_traded_contracts=cash.total_traded_contracts,
+                missing_fee_fill_ids=list(cash.missing_fee_fill_ids), quantities=cash.quantities,
+                reconciliation_complete=protection.ownership.complete, quality_reasons=protection.ownership.quality_reasons + (['EXECUTION_TIME_ORDER_UNKNOWN'] if closed and not timeline_valid else []),
+                financial_sequence=protection.financial_sequence, raw_sequence=protection.raw_sequence)
+        async with self.repository.sessions() as session:
+            latest = await row(session, 'SELECT resource_version FROM option_local_round WHERE round_id=:id FOR UPDATE', dict(id=identity))
+            require(latest['resource_version'] == current['resource_version'], 'PERFORMANCE_ROUND_CHANGED', 'Round changed during the read.')
+            await session.execute("""INSERT INTO option_local_performance (round_id,basket_id)
+                VALUES (:id,:basket) ON DUPLICATE KEY UPDATE round_id=round_id""", dict(id=identity, basket=current['basket_id']))
+            saved = await row(session, 'SELECT * FROM option_local_performance WHERE round_id=:id FOR UPDATE', dict(id=identity))
+            if token is not None:
+                require(saved['lease_token'] == token and saved['lease_until'] > await self.repository.now(session),
+                    'PERFORMANCE_LEASE_EXPIRED', 'Projection lease expired.')
+            if saved['payload_hash'] != digest(value):
+                await session.execute("""UPDATE option_local_performance SET payload=:payload,payload_hash=:hash,
+                    revision=revision+1 WHERE round_id=:id""", dict(id=identity, payload=wire(value), hash=digest(value)))
+            await session.execute("""UPDATE option_local_performance SET observed_at=UTC_TIMESTAMP(6),source_as_of=:source,
+                last_error=NULL WHERE round_id=:id""", dict(id=identity, source=utc_datetime(protection.ownership.as_of).replace(tzinfo=None)))
+        return value
+
+
+def metrics(items):
+    closed = [item for item in items if item['realized']]
+    known = [item for item in closed if item['net_pnl'] is not None]
+    with localcontext() as ctx:
+        ctx.prec = 160
+        total = lambda name: decimal_string(sum((D(item[name]) for item in closed), Decimal(0))) if closed and all(item[name] is not None for item in closed) else None
+        gains = sum((max(Decimal(0), D(item['net_pnl'])) for item in known), Decimal(0))
+        losses = sum((max(Decimal(0), -D(item['net_pnl'])) for item in known), Decimal(0))
+        net = total('net_pnl')
+        return dict(closed_rounds=len(closed), known_net_rounds=len(known), winning_rounds=sum(D(item['net_pnl']) > 0 for item in known),
+            net_pnl=net, gross_pnl=total('gross_pnl'), fees_cash=total('fees_cash'),
+            provisional_rounds=sum(item['fees_status'] != 'FINAL' for item in closed),
+            average_net=decimal_string((D(net)/len(closed)).quantize(Decimal('0.000000000001'))) if closed and net is not None else None,
+            profit_factor=decimal_string((gains/losses).quantize(Decimal('0.000000000001'))) if losses and len(known)==len(closed) else None,
+            max_round_loss=decimal_string(max((max(Decimal(0), -D(item['net_pnl'])) for item in known), default=Decimal(0))) if len(known)==len(closed) and closed else None,
+            average_holding_minutes=decimal_string((sum((D(item['holding_minutes']) for item in closed), Decimal(0))/len(closed)).quantize(Decimal('0.000000000001'))) if closed and all(item['holding_minutes'] is not None for item in closed) else None,
+            overnight_rounds=sum(item['overnight'] is True for item in closed), manual_rounds=sum(bool(item['manual_interventions']) for item in closed),
+            max_drawdown=None, drawdown_reason='EQUITY_SERIES_REQUIRED')
+
+
+async def performance_page(repository, subject, query, *, export=False):
+    require(query.from_date is None or query.to_date is None or query.from_date <= query.to_date, 'QUERY_DATE_RANGE_INVALID', 'Invalid date range.')
+    require(query.template_version is None or query.template_id is not None, 'QUERY_TEMPLATE_REQUIRED', 'Template version requires a template ID.')
+    filters = query.model_dump(mode='json', exclude={'cursor', 'limit'})
+    scope = digest([subject, filters])
+    conditions, params = ['b.subject=:subject', "JSON_UNQUOTE(JSON_EXTRACT(b.context,'$.environment'))=:environment"], dict(subject=subject, environment=query.environment)
+    for name in ('account_id', 'broker'):
+        if getattr(query, name) is not None:
+            conditions.append(f"JSON_UNQUOTE(JSON_EXTRACT(b.context,'$.{name}'))=:{name}")
+            params[name] = getattr(query, name)
+    for name, column in (('basket_id','r.basket_id'),('status','r.state'),('plan_id','l.plan_id'),('plan_version','l.version')):
+        if getattr(query, name) is not None:
+            conditions.append(column+'=:'+name)
+            params[name] = getattr(query, name)
+    if query.template_id:
+        pin = dict(template_id=query.template_id)
+        if query.template_version is not None:
+            pin['version'] = query.template_version
+        clause="JSON_CONTAINS(r.payload,:pin,'$.entry_request.spec.template_pins')=1"
+        if query.template_id == 'CUSTOM' and query.template_version is None:
+            clause="("+clause+" OR JSON_LENGTH(r.payload,'$.entry_request.spec.template_pins')=0)"
+        conditions.append(clause)
+        params['pin'] = wire(pin)
+    if query.underlying:
+        conditions.append("JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.entry_request.spec.legs[0].contract.underlying'))=:underlying")
+        params['underlying'] = query.underlying
+    for name, op in (('from_date','>='),('to_date','<=')):
+        if getattr(query, name):
+            conditions.append("COALESCE(JSON_UNQUOTE(JSON_EXTRACT(p.payload,'$.closed_ny_date')),r.trade_date)"+op+':'+name)
+            params[name] = str(getattr(query, name))
+    # Scan only retained local summaries to compute full-filter totals. Never
+    # fan out into one remote request per round from a page or export request.
+    async with repository.sessions() as session:
+        records = (await session.execute("""SELECT r.round_id,r.resource_version,r.state,JSON_TYPE(JSON_EXTRACT(r.payload,'$.preparation'))='OBJECT' AS prepared,p.payload,p.payload_hash,p.revision,
+            p.observed_at,p.source_as_of,p.last_error FROM option_local_round r
+            JOIN option_local_basket b ON b.basket_id=r.basket_id
+            LEFT JOIN option_local_plan l ON l.basket_id=r.basket_id AND l.version=JSON_EXTRACT(r.payload,'$.entry_request.spec.plan_version')
+            LEFT JOIN option_local_performance p ON p.round_id=r.round_id WHERE """+' AND '.join(conditions)+' ORDER BY r.created_at,r.round_id', params)).mappings().all()
+        now = utc_string(await repository.now(session))
+    items, pending = [], 0
+    versions = []
+    for record in records:
+        versions.append([record['round_id'], record['resource_version'], record['revision'], record['last_error']])
+        if not record['payload']:
+            pending += bool(record['prepared'])
+            continue
+        value = checked(record['payload'], record['payload_hash'])
+        fresh = value['round_version'] == record['resource_version']
+        if not fresh:
+            pending += 1
+        value.update(projection_current=fresh, source_error=record['last_error'],
+            observed_at=utc_string(record['observed_at'].replace(tzinfo=timezone.utc)),
+            source_as_of=utc_string(record['source_as_of'].replace(tzinfo=timezone.utc)))
+        # A changed Local lifecycle cannot retain a realized headline while the
+        # financial projection is catching up (e.g. a reopened late fill).
+        if not fresh:
+            value.update(realized=False, net_pnl=None)
+        items.append(value)
+    checkpoint = digest(versions)
+    offset = 0
+    if query.cursor:
+        try:
+            cursor = strict_json_loads(base64.b64decode(query.cursor, altchars=b'-_', validate=True))
+            require(isinstance(cursor,dict) and set(cursor)=={'scope','checkpoint','offset'} and cursor['scope']==scope and type(cursor['offset']) is int and cursor['offset'] > 0, 'QUERY_CURSOR_INVALID', 'Invalid performance cursor.')
+            if cursor['checkpoint'] != checkpoint:
+                raise OptionDomainError('PERFORMANCE_PAGE_CHANGED', 'Projection changed; refresh the first page.', status=409)
+            offset = cursor['offset']
+        except (ValueError,TypeError,KeyError):
+            require(False,'QUERY_CURSOR_INVALID','Invalid performance cursor.')
+    slices = {}
+    for item in items:
+        keys={(pin['template_id'],pin['version'],pin['kind'],pin['content_hash']) for pin in item['template_pins']}
+        for key in keys or {('CUSTOM',0,'CUSTOM','')}:
+            slices.setdefault(key,[]).append(item)
+    groups = [dict(template_id=key[0],template_version=key[1] or None,kind=key[2],content_hash=key[3],**metrics(values)) for key,values in sorted(slices.items())]
+    if export:
+        require(len(items)<=10000, 'EXPORT_TOO_LARGE', 'Narrow the export range to at most 10000 rounds.')
+        output=io.StringIO(); fields=['round_id','basket_id','plan_version','state','realized','closed_ny_date','entry_cashflow','exit_cashflow','gross_pnl','fees_cash','fees_status','net_pnl','observed_at','source_as_of','source_error']
+        writer=csv.DictWriter(output,fieldnames=['report_as_of','environment']+fields);writer.writeheader()
+        for item in items:
+            cells={name:item.get(name) for name in fields}
+            for name in ('round_id','basket_id','state','source_error'):
+                cell=cells[name]
+                if isinstance(cell,str) and cell.startswith(('=','+','-','@','\t','\r','\n')):
+                    cells[name]="'"+cell
+            writer.writerow(dict(report_as_of=now,environment=query.environment,**cells))
+        return output.getvalue()
+    page_items = groups if query.view == 'templates' else items
+    require(offset == 0 or offset < len(page_items), 'QUERY_CURSOR_INVALID', 'Cursor exceeds the current view.')
+    next_cursor = base64.urlsafe_b64encode(canonical_bytes(dict(scope=scope,checkpoint=checkpoint,offset=offset+query.limit))).decode() if offset+query.limit<len(page_items) else None
+    return dict(items=page_items[offset:offset+query.limit],next_cursor=next_cursor,as_of=now,checkpoint=checkpoint,
+        summary=metrics(items), view=query.view, pending_projection_rounds=pending,
+        source_error_rounds=sum(bool(record['last_error']) for record in records),
+        environment=query.environment,basis='LOCAL_ACTUAL_EXECUTIONS',filters=filters)
