@@ -826,6 +826,25 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert closed.session.status == "CLOSED" and closed.session.active_close_group_id is None
                             await local.run_once()
                             assert (await local.repository.round(round_id))["state"] == "CLOSED"
+                            execution_app = local_options_app(local, jwt_secret="local-fixture-only", worker_enabled=False)
+                            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=execution_app), base_url="http://options",
+                                    headers={"Authorization": "Bearer " + authorization}) as execution_http:
+                                execution_path = "/options-api/v1/rounds/" + round_id + "/execution"
+                                first = await execution_http.get(execution_path, params={"kind": "groups", "limit": 1})
+                                assert first.status_code == 200, first.text
+                                page = first.json()
+                                assert len(page["items"]) == 1 and page["next_cursor"] and page["source_state"] == "ORDERS"
+                                assert "ownership" not in page and "entry_request" not in page
+                                second = await execution_http.get(execution_path, params={"kind": "groups", "limit": 1, "cursor": page["next_cursor"]})
+                                assert second.status_code == 200, second.text
+                                assert second.json()["items"][0]["group_id"] != page["items"][0]["group_id"]
+                                executions = await execution_http.get(execution_path, params={"kind": "fills"})
+                                assert executions.status_code == 200, executions.text
+                                assert executions.json()["items"] and all(isinstance(fill["price"], str) for fill in executions.json()["items"])
+                                inventory = (await execution_http.get(execution_path, params={"kind": "lots"})).json()
+                                assert all(lot["signed_remaining_contracts"] == 0 for lot in inventory["items"])
+                                outsider = create_access_token("execution-outsider-" + str(uuid4()), secret="local-fixture-only", expire_minutes=5)
+                                assert (await execution_http.get(execution_path, headers={"Authorization": "Bearer " + outsider})).status_code == 404
                             assert (await local.repository.read(spec.basket_id, subject))["status"] == "READY"
                             assert closed.terminal_receipt is not None and not closed.health_reasons
                             assert len(closed.terminal_receipt.terminal_groups) == 4

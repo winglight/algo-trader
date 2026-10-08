@@ -4,6 +4,7 @@ import os
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 from playwright.sync_api import sync_playwright
 
@@ -98,6 +99,17 @@ def test_visible_workbench_import_details_and_navigation():
                 assert request.post_data_json["plan_hash"] == "d"*64
                 assert request.post_data_json["expected_version"] == basket_version
                 payload = dict(resource_id="round-fixture", status="ACCEPTED")
+            elif path == "/rounds/round-fixture/execution":
+                query = parse_qs(urlparse(request.url).query)
+                kind = query["kind"][0]
+                fixtures = dict(groups=[dict(group_id="open-fixture", intent_id="intent-fixture", command_id="command-fixture", action="OPEN",
+                    status="SUBMISSION_UNKNOWN", groups=2, signed_limit="1.3", resource_version=3, progress_reasons=["BROKER_QUERY_REQUIRED"])],
+                    fills=[dict(fill_id="fill-fixture", broker_execution_id="native-execution-fixture", order_group_id="open-fixture",
+                        contract_id=spec["legs"][0]["contract"]["contract_id"], side="BUY", contracts=1, price="4.123456789012", multiplier=100,
+                        effective_at="2026-10-08T12:00:00Z", source="IBKR", revision=1, is_bust=False, fee_cash=None, fee_status=None)],
+                    lots=[dict(lot_id="lot-fixture", contract_id=spec["legs"][0]["contract"]["contract_id"], signed_remaining_contracts=1, reserved_close_contracts=0)])
+                payload = dict(round_id="round-fixture", kind=kind, items=fixtures[kind], next_cursor=None, source_state="ORDERS",
+                    reconciliation=dict(complete=False, as_of="2026-10-08T12:00:00Z", quality_reasons=["ORDER_STATE_UNRESOLVED"]))
             elif path == "/rounds/round-fixture/control-context":
                 common = dict(context=target, expected_version=round_version)
                 payload = dict(round_id="round-fixture", resource_version=round_version, state="ARMED", control_context=dict(
@@ -129,9 +141,10 @@ def test_visible_workbench_import_details_and_navigation():
                 control_id = "control-" + operation
                 payload = dict(resource_id=control_id, status="ACCEPTED")
             elif path == "/rounds/round-fixture":
-                payload = dict(round_id="round-fixture", resource_version=1, round_no=1, state="PREPARING", entry_request=dict(context=target, spec=spec))
+                payload = dict(round_id="round-fixture", resource_version=1, round_no=1, state="OPEN_ACCEPTED", entry_request=dict(context=target, spec=spec))
             elif path == "/rounds":
-                payload = dict(items=[], next_cursor=None)
+                payload = dict(items=[dict(round_id="round-fixture", basket_id="basket-fixture", state="OPEN_ACCEPTED", plan_version=1,
+                    round_no=1, execution_target=target, underlying="SPY", created_at="2026-10-08T12:00:00Z")], next_cursor=None)
             else:
                 raise AssertionError("Unexpected hidden/detail request: " + path)
             request_route.fulfill(content_type="application/json", body=json.dumps(payload))
@@ -213,7 +226,27 @@ def test_visible_workbench_import_details_and_navigation():
         page.get_by_role("button", name="读取操作结果").click()
         page.locator("#control-receipt-result").get_by_text("指令已处理", exact=False).wait_for()
         page.get_by_role("link", name="交易轮次", exact=True).click()
-        page.get_by_role("heading", name="暂无交易轮次").wait_for()
+        page.get_by_role("button", name="查看", exact=True).wait_for()
+        assert not any("/execution?" in call[1] for call in calls)
+        page.get_by_role("link", name="订单与对账", exact=True).click()
+        page.get_by_role("button", name="查看", exact=True).click()
+        page.get_by_text("提交未知，待对账", exact=True).wait_for()
+        assert not any("kind=fills" in call[1] or "kind=lots" in call[1] for call in calls)
+        assert not page.get_by_role("button", name="重发", exact=True).count()
+        page.screenshot(path=str(output / "workbench-orders.png"), full_page=True)
+        page.get_by_role("tab", name="成交与费用", exact=True).click()
+        page.get_by_text("4.123456789012 / 100", exact=True).wait_for()
+        page.get_by_text("尚无费用证据", exact=True).wait_for()
+        assert not any("kind=lots" in call[1] for call in calls)
+        page.screenshot(path=str(output / "workbench-executions.png"), full_page=True)
+        page.set_viewport_size({"width": 390, "height": 844})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.screenshot(path=str(output / "workbench-executions-mobile.png"), full_page=True)
+        page.set_viewport_size({"width": 1440, "height": 950})
+        page.get_by_role("tab", name="实际归属持仓", exact=True).click()
+        page.get_by_text("lot-fixture", exact=True).wait_for()
+        page.get_by_role("button", name="收起委托与成交").click()
+        assert page.locator("#execution-content").is_hidden()
         page.get_by_role("link", name="接收箱", exact=True).click()
         page.locator("#upload").set_input_files(dict(name="signed-options.json", mimeType="application/json", buffer=b'{"jws":"isolated-fixture"}'))
         page.get_by_role("heading", name="方案来源与复核").wait_for()
