@@ -45,3 +45,7 @@ GET `/rounds/{id}/execution?kind=groups|fills|lots&limit=50` 从已保留的准�
 研究同步与设置只在可见时 GET `/consent`，默认未同意；允许上传时 ROUND_FACTS 必选，可另选 FEES/EXECUTION_QUALITY。通过已有 CAS/Idempotency-Key 写同意版本，保存后明确区分本地持久化与 Studio ACK；停止上传提交 enabled=false/scopes=[]，不取消保护或删除原始交易事实。冲突保留选择，须刷新核对，不自动覆盖或重试。未配对/非配对所有者显示不可用，不创建演示配置。
 
 只有点击“查看研究批次”才 GET `/research/batches`（当前配对、按状态过滤、limit≤100、查询范围绑定的倒序游标）；摘要不含完整研究事件和 ACK，显式点击后 GET `/research/batches/{id}` 校验原批次及精确匹配 ACK，内容默认折叠。状态区分待传输/处理中、匹配 ACK、停止、冲突和隔离，可跳原交易轮次核对。后台继续原版本/同意/幂等交付，不提供换 ID 重发或虚构成功。收起、切换或隐藏页面取消请求，未展开区域不读取。界面未实际对真实 Studio 账号开启同意。
+
+对账缺口与生命周期标签仅在点击后分别 GET `/rounds/{id}/reconciliation`、`/rounds/{id}/lifecycle`。前者显示当前 Orders 待核对委托/归属及 Guardian 留存的保护、Account 对账证据；各来源时刻、版本和租约分开显示，账户合约总量不冒充本轮数量。游标绑定用户/轮次及证据版本，读取时间自身不改变金融分页；缺口列表不返回其他组合的 Lot 或账户观察全文。
+
+生命周期查询每次读取既有 Orders 账户档案的一页（最多 100 条），筛选本轮归属；某页没有本轮记录时仍可有下一页，不在请求内遍历账户档案。列表为历史修订回执，只列本轮已归属的期权/交割股票/现金变化、来源和日期，不累加为当前股票仓位。显式点击才 GET `/rounds/{id}/lifecycle/{sequence}`，只返回本轮 attributions，原命令/hash 等默认折叠；无精确时刻则保留 date-only。关闭、切换、隐藏取消请求，手机表格在容器内横向滚动。没有提供自动归属、忽略缺口或股票退出操作；人工生命周期归属与 reduce-only 交割股票退出等原后续范围仍保留。

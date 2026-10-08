@@ -17,6 +17,7 @@ from ati_shared_sdk.common.options.account_client import OptionAccountClient
 from ati_shared_sdk.common.options.broker_journal import JournalPage
 from ati_shared_sdk.common.options.lifecycle_allocation import LifecycleAllocationRequest, LifecycleAllocationQuery
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
+from src.options_service.reconciliation_views import owned_lifecycle_receipt
 from src.account.options_repository import OptionAccountRepository
 from src.account.options_service import OptionAccountEvidenceService
 from src.account.routes.options import router
@@ -270,6 +271,12 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                             event_ref=event.revision_ref, previous_event_ref=None,
                             allocations=[dict(lot_id=owned_short["lot_id"], contracts=1)])
                         receipt = await options.allocate_lifecycle(allocation)
+                        own = receipt.attributions[0]
+                        projected = owned_lifecycle_receipt(receipt,own.basket_id,own.round_id,detail=True)
+                        assert projected['delivered_shares'] == -100 and projected['cash_delta'] == own.cash_delta
+                        assert projected['effective_at'] == receipt.event.effective_at and projected['effective_date'] == receipt.event.effective_date
+                        assert projected['attributions'] == [item.model_dump(mode='json') for item in receipt.attributions if item.round_id==own.round_id and item.basket_id==own.basket_id]
+                        assert owned_lifecycle_receipt(receipt,'another-basket',own.round_id,detail=True) is None
                         assert receipt.review_required and receipt.disposition == "REVIEW_ONLY"
                         assert receipt.attributions[0].delivered_shares == -100
                         assert Decimal(receipt.attributions[0].cash_delta) == Decimal(cash)

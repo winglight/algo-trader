@@ -1,10 +1,11 @@
 import {request} from './api';
 import {feeReview} from './fee-review';
+import {bindLifecycleDetails, lifecycleView, reconciliationView} from './reconciliation-panel';
 
 type Row = Record<string, unknown>;
 const row = (value: unknown): Row => value && typeof value === 'object' ? value as Row : {};
 const rows = (value: unknown): Row[] => Array.isArray(value) ? value.map(row) : [];
-const labels: Record<string, string> = {groups: '委托', fills: '成交与费用', lots: '实际归属持仓'};
+const labels: Record<string, string> = {groups: '委托', fills: '成交与费用', lots: '实际归属持仓', reconciliation: '对账缺口', lifecycle: '生命周期与交割'};
 const states: Record<string, string> = {PENDING: '待处理', SENDING: '发送中', SUBMISSION_UNKNOWN: '提交未知，待对账',
   ACKNOWLEDGED: '已受理', PARTIALLY_FILLED: '部分成交', FILLED: '已成交', CANCEL_PENDING: '撤单待确认',
   CANCELED: '已撤单', REJECTED: '已拒绝', EXPIRED: '已失效'};
@@ -18,7 +19,7 @@ export function bindExecutionPanel(round: Row, signal: AbortSignal, esc: (value:
   const panel = document.querySelector<HTMLElement>('#detail')!;
   const content = panel.querySelector<HTMLElement>('#execution-content')!;
   const button = panel.querySelector<HTMLButtonElement>('#open-execution')!;
-  const path = '/rounds/' + encodeURIComponent(String(round.round_id)) + '/execution';
+  const base = '/rounds/' + encodeURIComponent(String(round.round_id));
   const legs = rows(row(row(round.entry_request).spec).legs);
   let kind = 'groups', current: Row | null = null, loading = false, visible = false, revision = 0;
   let queryController = new AbortController();
@@ -46,8 +47,10 @@ export function bindExecutionPanel(round: Row, signal: AbortSignal, esc: (value:
       <td>${esc(item.effective_at)}<small>${esc(item.source)} · 成交修订 ${esc(item.revision)}</small><details class="order-identity"><summary>成交身份</summary><p>${esc(item.broker_execution_id)}</p><p>${esc(item.fill_id)}</p></details></td></tr>`));
     if (facts.length && kind === 'lots') body = table(['合约', '实际带符号张数', '已预留平仓张数', '归属 Lot'], facts.map(item => `<tr><td>${contract(item.contract_id)}</td>
       <td>${esc(item.signed_remaining_contracts)}</td><td>${esc(item.reserved_close_contracts)}</td><td class="mono">${esc(item.lot_id)}</td></tr>`));
+    if (current && kind === 'reconciliation') body = reconciliationView(current,esc,contract);
+    if (current && kind === 'lifecycle') body = lifecycleView(current,esc,contract);
     content.innerHTML = `<div class="execution-tabs" role="tablist" aria-label="订单事实">${Object.entries(labels).map(([value, label]) => `<button role="tab" aria-selected="${value === kind}" data-execution-tab="${value}">${label}</button>`).join('')}</div>
-      <div class="execution-status">${current?.source_state === 'NOT_PREPARED' ? '本轮尚未完成准备，尚无 Orders 查询依据。' : current ? `Orders 观察时刻 ${esc(reconciliation.as_of)} · ${reconciliation.complete ? '账户归属证据完整' : '账户归属仍需对账'}` : '选择后读取当前 Orders 事实。'}</div>
+      <div class="execution-status">${current?.source_state === 'NOT_PREPARED' ? '本轮尚未完成准备，尚无 Orders 查询依据。' : current?.kind === 'lifecycle' ? 'Orders 生命周期归属档案 · 按本轮筛选' : current ? `Orders 观察时刻 ${esc(reconciliation.as_of)} · ${reconciliation.complete ? '账户归属证据完整' : '账户归属仍需对账'}` : '选择后读取当前 Orders 事实。'}</div>
       ${Array.isArray(reconciliation.quality_reasons) && reconciliation.quality_reasons.length ? `<p class="notice">${reconciliation.quality_reasons.map(esc).join('、')}</p>` : ''}
       ${message ? `<p class="notice error" role="alert">${esc(message)}</p>` : ''}
       ${kind==='fills'?'<section id="fee-review" class="fee-review" hidden></section>':''}
@@ -62,6 +65,7 @@ export function bindExecutionPanel(round: Row, signal: AbortSignal, esc: (value:
       const fill=facts.find(item=>item.fill_id===button.dataset.feeFill);if(!fill)return;
       closeFeeReview?.();closeFeeReview=feeReview(content.querySelector<HTMLElement>('#fee-review')!,String(current?.basket_id ?? round.basket_id),fill,queryController.signal,esc,contract(fill.contract_id));
     }));
+    if (kind === 'lifecycle' && current) bindLifecycleDetails(content,base+'/lifecycle',queryController.signal,esc,contract);
     content.querySelector('#refresh-execution')?.addEventListener('click', () => void load());
     content.querySelector('#next-execution')?.addEventListener('click', () => void load(String(current?.next_cursor)));
   }
@@ -70,8 +74,9 @@ export function bindExecutionPanel(round: Row, signal: AbortSignal, esc: (value:
     const localRevision = ++revision;
     loading = true; render();
     try {
-      const query = new URLSearchParams({kind, limit: '50'}); if (cursor) query.set('cursor', cursor);
-      const result = await request<Row>(path + '?' + query, queryController.signal);
+      const scoped = kind === 'reconciliation' || kind === 'lifecycle';
+      const query = new URLSearchParams({limit: '50'}); if (!scoped) query.set('kind',kind); if (cursor) query.set('cursor', cursor);
+      const result = await request<Row>(base + '/' + (scoped ? kind : 'execution') + '?' + query, queryController.signal);
       if (!active() || revision !== localRevision) return;
       current = result; loading = false; render();
     } catch (error) {
