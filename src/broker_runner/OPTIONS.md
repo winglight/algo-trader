@@ -38,6 +38,41 @@ historical quotes.
 
 `/broker/options/v1` is a private service API, separate from the legacy broker routes. Adapter-facing requests use closed `options/1.0` DTOs from `algo-trader-broker-sdk`; the durable feed uses separate strict Shared SDK journal envelopes. All normalized monetary values are decimal strings. The shared `BrokerRunnerClient` has typed methods for every read route and never falls back to the legacy float/symbol endpoints.
 
+## Account certification records
+
+`BROKER_RUNNER_OPTIONS_CERTIFICATES` is a server-owned JSON array of reviewed
+`option-account-certificate/1` records. It defaults to `[]`; neither HTTP callers
+nor a successful fixture run can issue a certificate. Configuration is consumed
+on Runner startup, and removing/changing a record requires a Runner restart.
+Existing connection generations fence requests from the previous process.
+
+Each record pins broker, PAPER/LIVE environment, stable option account ID,
+adapter ID/version, the native capability revision and (for IB) the current
+server API version. It contains reviewed_by, reviewed_at, expires_at,
+evidence_kind (`ENGINEERING_FIXTURE`, `BROKER_PAPER` or `BROKER_LIVE`), features
+with immutable SHA256 evidence references, permitted feeds, and explicit P0
+shape/tick evidence. Optional account approval includes approval_level,
+permitted_structures and trading_entitlement. `certificate_hash` is the canonical
+SHA256 of the complete normalized record without that field. The schema is
+defined in `options_certification.AccountCertificate`; a content hash preserves
+the record, and does not independently prove the operator's evidence genuine.
+
+The original reviewed broker evidence must be retained by the operator at those
+references. Runner archives the consumed normalized certificate in its existing
+account-scoped evidence table before publishing capabilities or permissions.
+Read clients and normal dispatch use the same certified-read path and capability
+revision. Expiry, account/environment/version mismatch or a changed IB server
+version restores native capability reporting. Native DENIED/UNSUPPORTED statuses,
+read-only trading, unknown data entitlement and missing Greek time/model/unit
+facts remain authoritative. Account-state completeness is not upgraded.
+
+Engineering evidence yields FIXTURE_VERIFIED and cannot grant account approval
+or pass the PAPER/LIVE trading gate. Only explicitly supplied reviewed broker
+records can supply their matching certification level. P0 shapes remain one or
+two legs, ratio one, native routing, no native replacement/mixed open-close;
+certification does not add unsupported order types. This code consumes evidence,
+and does not certify or activate any actual account by itself.
+
 ## Native lifecycle evidence
 
 Apply `ATI_OPTIONS_V9_LIFECYCLE_EVIDENCE` and the updated Account schema section.

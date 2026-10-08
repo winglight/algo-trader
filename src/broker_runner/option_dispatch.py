@@ -122,7 +122,7 @@ class GuardedOptionDispatch:
         approval = await self.orders.authorize_option(command)
         active, verified = await self.context.verified_account(scope)
         active.bind_option_account(verified)
-        caps = await active.option_capabilities(scope)
+        caps = await self.context.certified_read(scope) if isinstance(self.context, RunnerOptionContext) else await active.option_capabilities(scope)
         certified = "LIVE_CERTIFIED" if scope.environment == "live" else "PAPER_CERTIFIED"
         now = datetime.now(timezone.utc)
         selected = {leg.leg_id for leg in group.legs}
