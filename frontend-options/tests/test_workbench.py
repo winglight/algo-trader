@@ -69,6 +69,19 @@ def test_visible_workbench_import_details_and_navigation():
             elif path == "/baskets":
                 payload = dict(items=[dict(basket_id="basket-fixture", underlying="SPY", status="DRAFT", resource_version=1,
                     execution_target=target, created_at="2026-10-08T12:00:00Z")], next_cursor=None)
+            elif path == "/operations/health":
+                payload = dict(as_of="2026-10-08T12:00:00Z", database_status="READABLE", workers=dict(
+                    trading=dict(state="DISABLED", last_cycle_at=None, last_error=None), exchange=dict(state="DISABLED", last_cycle_at=None, last_error=None)),
+                    dependencies=[dict(name="Risk / Guardian", status="CONFIGURED", connection_status="NOT_PROBED")],
+                    controls=dict(pending_count=1, oldest_pending_at="2026-10-08T11:59:00Z"), research_consent=None,
+                    research_outbox=[dict(state="PENDING", count=2, oldest_at="2026-10-08T11:58:00Z")], round_states=dict(OPEN_ACCEPTED=1),
+                    rounds=dict(items=[dict(round_id="round-fixture", basket_id="basket-fixture", underlying="SPY", round_no=1,
+                        execution_target=target, state="OPEN_ACCEPTED", plan_version=1, reasons=["ORDERS_READ_REQUIRED"])], next_cursor=None, as_of="2026-10-08T12:00:00Z"))
+            elif path in ("/audit", "/audit/21"):
+                event = dict(event_id="audit-fixture", event_type="round.state", event_time="2026-10-08T12:00:00Z", aggregate_type="ExecutionRound",
+                    aggregate_id="round-fixture", aggregate_version=2, execution_target=target)
+                payload = dict(items=[dict(sequence=21, **event)], next_cursor=None, as_of="2026-10-08T12:00:00Z") if path=="/audit" else dict(
+                    sequence=21, event={**event, "producer":"options-service", "causation_command_id":"start-fixture", "payload_hash":"3"*64, "payload":dict(state="OPEN_ACCEPTED")})
             elif path == "/calendar":
                 common = dict(basket_id="basket-fixture", round_id="round-fixture", execution_target=target,
                     underlying="SPY", status="RUNNING", plan_version=1, source="ROUND", overnight="DENY",
@@ -318,6 +331,27 @@ def test_visible_workbench_import_details_and_navigation():
         page.get_by_role("button", name="查询", exact=True).click()
         page.get_by_role("cell", name="合约到期日", exact=False).wait_for()
         assert "必须退出" not in page.locator("#content").inner_text()
+        page.get_by_role("link", name="运行健康", exact=True).click()
+        page.get_by_role("heading", name="当前进程与依赖状态", exact=True).wait_for()
+        assert "连接可用性：未探测" in page.locator("#content").inner_text()
+        assert not any("/audit" in call[1] for call in calls)
+        page.screenshot(path=str(output / "workbench-health.png"), full_page=True)
+        page.set_viewport_size({"width": 390, "height": 844})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+        page.screenshot(path=str(output / "workbench-health-mobile.png"), full_page=True)
+        page.set_viewport_size({"width": 1440, "height": 950})
+        page.get_by_role("link", name="操作审计", exact=True).click()
+        page.get_by_role("button", name="查看事件", exact=True).wait_for()
+        assert not any("/audit/21" in call[1] for call in calls)
+        page.screenshot(path=str(output / "workbench-audit.png"), full_page=True)
+        page.get_by_role("button", name="查看事件", exact=True).click()
+        page.get_by_role("heading", name="操作事件详情", exact=True).wait_for()
+        assert page.get_by_role("link", name="打开对应轮次 →", exact=True).get_attribute("href") == "/options/rounds/round-fixture"
+        assert not page.get_by_text("start-fixture", exact=True).is_visible()
+        page.get_by_text("事件内容与追踪信息", exact=True).click()
+        page.get_by_text("start-fixture", exact=True).wait_for()
+        page.screenshot(path=str(output / "workbench-audit-detail.png"), full_page=True)
         page.get_by_role("link", name="接收箱", exact=True).click()
         page.locator("#upload").set_input_files(dict(name="signed-options.json", mimeType="application/json", buffer=b'{"jws":"isolated-fixture"}'))
         page.get_by_role("heading", name="方案来源与复核").wait_for()
