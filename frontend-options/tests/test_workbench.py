@@ -21,6 +21,7 @@ def test_visible_workbench_import_details_and_navigation():
     calls, errors = [], []
     reviewed = False
     accepted = False
+    started = False
     basket_version = 1
     saved_draft = None
     confirmed_plan = None
@@ -38,7 +39,7 @@ def test_visible_workbench_import_details_and_navigation():
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.add_init_script("localStorage.setItem('algoTrader.accessToken','isolated-ui-user');")
         def route(request_route):
-            nonlocal reviewed, accepted, basket_version, saved_draft, confirmed_plan, round_version, control_id, fee_allocated, consent_version, consent_value
+            nonlocal reviewed, accepted, started, basket_version, saved_draft, confirmed_plan, round_version, control_id, fee_allocated, consent_version, consent_value
             request = request_route.request
             calls.append((request.method, request.url, request.post_data_json))
             assert request.headers["authorization"] == "Bearer isolated-ui-user"
@@ -74,6 +75,16 @@ def test_visible_workbench_import_details_and_navigation():
                         quote_as_of=at,net_liquidation=str(Decimal('1.24')+Decimal('.01')*index),quality_reasons=[],warnings=[],display_only=True,
                         underlying_quote=dict(bid=str(Decimal('600.10')+Decimal('.01')*index),ask=str(Decimal('600.12')+Decimal('.01')*index),
                             last=str(Decimal('600.11')+Decimal('.01')*index),as_of=at,source="IBKR:native_stock_market"),underlying_status="OBSERVED")
+                    frame['workspace']=dict(source_state='ORDERS' if started else 'NOT_STARTED',round_id='round-fixture' if started else None,
+                        round_state='OPEN_ACCEPTED' if started else None,round_no=1 if started else None,next_action_at=spec['exit_policy']['due_at'] if started else spec['entry_policy']['entry_deadline'],
+                        next_action_reason='必须退出' if started else '计划入场截止',observed_at=at,
+                        position=dict(positions=[dict(leg_id=leg['leg_id'],signed_contracts=2*leg['ratio'],reserved_close_contracts=0,
+                            entry_average='2.4' if i==0 else '1.1',bid=quotes[i]['bid'],ask=quotes[i]['ask']) for i,leg in enumerate(spec['legs'])],
+                            matched_groups=2,residual={},ownership_complete=True,ownership_as_of=at,quote_as_of=at,
+                            unrealized_gross_cash=str(Decimal('-12')+Decimal('2')*index),realized_gross_cash='0',round_net_cash=None,
+                            fees_cash=None,fees_final=False,missing_fee_count=2,quality_reasons=[]) if started else None,
+                        protection=dict(active=True,status='ARMED',effective_stop_value='1',retained_stop_value='1',highwater_value=None,
+                            quantities_agree=True,resource_version=7,lease_expires_at='2099-10-09T12:00:00Z') if started else None)
                     frames.append(f'id: {index+1}\nevent: market_quote\ndata: '+json.dumps(frame)+'\n\n')
                 request_route.fulfill(content_type="text/event-stream",body=''.join(frames))
                 return
@@ -173,7 +184,7 @@ def test_visible_workbench_import_details_and_navigation():
                                 broker_entry_cutoff_at=None, broker_close_cutoff_at=None, exercise_cutoff_at=None, reason_codes=[])
                                 for leg in spec["legs"]])))
             elif path == "/baskets/basket-fixture":
-                payload = dict(basket_id="basket-fixture", status="READY" if confirmed_plan else "DRAFT", execution_target=target,
+                payload = dict(basket_id="basket-fixture", status="RUNNING" if started else "READY" if confirmed_plan else "DRAFT", execution_target=target,
                     resource_version=basket_version, plan=confirmed_plan, draft=saved_draft, origin=dict(selection=selection),
                     plan_reference_snapshot=dict(plan_id='plan-fixture',basket_id='basket-fixture',plan_version=1,spec_hash='d'*64,
                         legs=[dict(leg_id=leg['leg_id'],selected_source='A',entry_reference_price=layer['effective_reference_price'],
@@ -209,6 +220,7 @@ def test_visible_workbench_import_details_and_navigation():
             elif path == "/baskets/basket-fixture/start":
                 assert request.post_data_json["plan_hash"] == "d"*64
                 assert request.post_data_json["expected_version"] == basket_version
+                started = True
                 payload = dict(resource_id="round-fixture", status="ACCEPTED")
             elif path == "/baskets/basket-fixture/fees/pending":
                 payload = dict(fees=[] if fee_allocated else [dict(cursor=1, fee_key="1"*64, fee_hash="2"*64,
@@ -378,7 +390,9 @@ def test_visible_workbench_import_details_and_navigation():
         assert 'SL / TP 按下方组合净价执行' in page.locator('.plan-summary').inner_text()
         assert not any('/audit' in call[1] for call in calls)
         assert page.get_by_role('link', name='查看本组合操作事件 →').get_attribute('href') == '/options/audit?basket_id=basket-fixture'
-        assert not any('/market/history' in call[1] or '/market/events' in call[1] for call in calls)
+        assert not any('/market/history' in call[1] for call in calls)
+        page.wait_for_function('document.querySelector("[data-workspace-health]").textContent !== "正在读取本轮状态"')
+        assert any('/market/events' in call[1] for call in calls)
         page.locator('#workspace-market').scroll_into_view_if_needed()
         page.locator('.native-candle').first.wait_for()
         page.locator('#market-net svg').wait_for()
@@ -473,6 +487,27 @@ def test_visible_workbench_import_details_and_navigation():
         page.get_by_role("heading", name="交易轮次", exact=True, level=1).wait_for()
         page.get_by_role("heading", name="本轮冻结计划").wait_for()
         assert not any("/control-context" in call[1] or "/writer" in call[1] for call in calls)
+        # Inspect the same started round in the prototype's holding workspace.
+        page.get_by_role('link', name='交易组合', exact=True).click()
+        page.get_by_role('button', name='查看', exact=True).click()
+        page.locator('#workspace-position:not([hidden])').wait_for()
+        assert page.locator('[data-workspace-quantity]').inner_text() == '+2 / -2'
+        assert page.locator('#workspace-entry').is_hidden() and page.locator('#workspace-protection').is_visible()
+        assert page.locator('[data-workspace-net]').inner_text() == '—'
+        assert '费用未齐' in page.locator('[data-workspace-net-note]').inner_text() or '未实时观察' in page.locator('[data-workspace-net-note]').inner_text()
+        page.locator('.workspace-owned-legs > summary').click()
+        assert page.locator('.workspace-owned-legs tbody tr').count() == 2
+        assert page.locator('.workspace-owned-legs tbody tr').first.locator('td').nth(1).inner_text() == '+2'
+        assert page.locator('.workspace-owned-legs tbody tr').nth(1).locator('td').nth(1).inner_text() == '-2'
+        page.evaluate('window.scrollTo(0,0)')
+        page.screenshot(path=str(output/'workbench-position.png'),full_page=True,animations='disabled')
+        page.set_viewport_size({'width':390,'height':844})
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.evaluate('window.scrollTo(0,0)')
+        page.screenshot(path=str(output/'workbench-position-mobile.png'),full_page=True,animations='disabled')
+        page.set_viewport_size({'width':1440,'height':950})
+        page.get_by_role('link', name='查看本轮成交与操作 →',exact=True).click()
+        page.get_by_role('heading',name='本轮冻结计划').wait_for()
         for action, field, value in [("tighten", "new_stop_value", "0.9"), ("reprice", "new_signed_limit", "1.4"), ("close", "requested_groups", "1")]:
             page.get_by_role("button", name="读取最新保护和委托").click()
             page.locator('#round-action-form [name="action"]').select_option(action)

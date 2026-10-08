@@ -33,6 +33,7 @@ from .reconciliation_views import reconciliation_page, lifecycle_page
 from .delivery_views import delivery_page
 from .lifecycle_review import ReviewLifecycle, review_lifecycle, allocate_lifecycle
 from .market_views import ChartHistoryQuery, frozen_market, history_page, quote_events
+from .workspace_views import workspace_page
 
 
 class CreateBasket(EvidenceModel):
@@ -304,6 +305,10 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     @app.get("/options-api/v1/baskets/{basket_id}/calendar")
     async def get_calendar(basket_id: str, trade_date: date | None = None, user=Depends(get_current_user)):
         return await calendar_details(service, basket_id, user.username, trade_date)
+
+    @app.get("/options-api/v1/baskets/{basket_id}/workspace")
+    async def workspace(basket_id: str, plan_id: str, user=Depends(get_current_user)):
+        return await workspace_page(service, basket_id, user.username, plan_id)
 
     @app.get("/options-api/v1/baskets/{basket_id}/market/history")
     async def market_history(basket_id: str, query: ChartHistoryQuery = Depends(), user=Depends(get_current_user)):

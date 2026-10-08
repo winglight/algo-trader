@@ -1,6 +1,12 @@
 type PaneState={id:string,span:number,height:number|null,collapsed:boolean};
 const widths=[4,6,8,12];
-const defaults=():PaneState[]=>[
+const defaults=(stage='waiting'):PaneState[]=>stage==='position'?[
+  {id:'workspace-position',span:12,height:null,collapsed:false},
+  {id:'workspace-market',span:8,height:null,collapsed:false},
+  {id:'workspace-protection',span:4,height:null,collapsed:false},
+  {id:'workspace-legs',span:12,height:null,collapsed:false},
+  {id:'workspace-events',span:12,height:null,collapsed:false},
+]:[
   {id:'workspace-entry',span:8,height:null,collapsed:false},
   {id:'workspace-plan',span:4,height:null,collapsed:false},
   {id:'workspace-market',span:12,height:null,collapsed:false},
@@ -15,25 +21,30 @@ export function bindWorkspaceLayout(workspace:HTMLElement,item:Record<string,unk
   const editButton=workspace.querySelector<HTMLButtonElement>('#workspace-layout')!;
   const fullButton=workspace.querySelector<HTMLButtonElement>('#workspace-fullscreen')!;
   const narrow=matchMedia('(max-width:1120px)');
-  const panes=new Map(defaults().map(p=>[p.id,workspace.querySelector<HTMLElement>('#'+p.id)!]));
+  let stage='waiting';
+  const toolbarNote=workspace.querySelector<HTMLElement>('.workspace-toolbar>small')!,waitingNote=toolbarNote.textContent;
+  const panes=new Map([...defaults(),...defaults('position')].map(p=>[p.id,workspace.querySelector<HTMLElement>('#'+p.id)!]));
   // Match the prototype's four-panel grid; the original analysis stays collapsed below it.
   workspace.insertBefore(editor,grid.nextSibling);
   panes.forEach(pane=>grid.append(pane));
-  const key=()=>`ati-options-layout.v1:${item.basket_id}:${(item.plan as {version:number}).version}:${narrow.matches?'narrow':'wide'}`;
+  const key=()=>`ati-options-layout.v1:${item.basket_id}:${(item.plan as {version:number}).version}:${stage}:${narrow.matches?'narrow':'wide'}`;
   let activeKey=key();
-  let state=defaults(),editing=false,dragging:string|null=null,expanded:string|null=null,scrollBefore=0;
+  let state=defaults(stage),editing=false,dragging:string|null=null,expanded:string|null=null,scrollBefore=0;
   const read=()=>{try{
     const value:unknown=JSON.parse(localStorage.getItem(activeKey) || 'null');
-    if(Array.isArray(value) && value.length===panes.size && new Set(value.map(p=>p?.id)).size===panes.size && value.every(p=>
-      p && panes.has(p.id) && widths.includes(p.span) && typeof p.collapsed==='boolean' &&
+    if(Array.isArray(value) && value.length===defaults(stage).length && new Set(value.map(p=>p?.id)).size===defaults(stage).length && value.every(p=>
+      p && defaults(stage).some(value=>value.id===p.id) && widths.includes(p.span) && typeof p.collapsed==='boolean' &&
       (p.height===null || Number.isInteger(p.height) && p.height>=140 && p.height<=1200)))return value as PaneState[];
-  }catch{/* Storage may be unavailable; layout remains usable for this visit. */}return defaults();};
+  }catch{/* Storage may be unavailable; layout remains usable for this visit. */}return defaults(stage);};
   const save=()=>{try{localStorage.setItem(activeKey,JSON.stringify(state));}catch{/* No trading data depends on storage. */}};
   function render(){
+    workspace.classList.toggle('holding-workspace',stage==='position');toolbarNote.textContent=stage==='position'?'实际仓位优先 · 原分析只读 · 后台保护持续运行':waitingNote;
     workspace.classList.toggle('layout-editing',editing);editButton.textContent=editing?'完成调整':'调整布局';editButton.setAttribute('aria-pressed',String(editing));
+    panes.forEach((pane,id)=>pane.hidden=!state.some(value=>value.id===id));
     state.forEach((value,index)=>{
       const pane=panes.get(value.id)!,title=pane.querySelector('h3')!.textContent!;
-      if(grid.children[index]!==pane)grid.insertBefore(pane,grid.children[index] ?? null);
+      const shown=Array.from(grid.children).filter(child=>!(child as HTMLElement).hidden);
+      if(shown[index]!==pane)grid.insertBefore(pane,shown[index] ?? null);
       pane.style.setProperty('--pane-span',String(value.span));pane.classList.toggle('pane-collapsed',value.collapsed && expanded!==value.id);
       const body=pane.querySelector<HTMLElement>('.workspace-pane-body')!;
       body.style.height=value.height===null?'':value.height+'px';body.style.overflow=value.height===null?'':'auto';
@@ -50,7 +61,7 @@ export function bindWorkspaceLayout(workspace:HTMLElement,item:Record<string,unk
     const wasExpanded=expanded!==null;
     if(!expanded && id)scrollBefore=window.scrollY;
     expanded=id;workspace.classList.toggle('has-expanded-pane',id!==null);
-    if(id!=='workspace-market')clearChart();
+    if(id!=='workspace-market' && id!=='workspace-legs')clearChart();
     panes.forEach((pane,paneId)=>{
       pane.classList.toggle('pane-expanded',id===paneId);
       const button=pane.querySelector<HTMLButtonElement>('[data-pane-expand]')!;
@@ -59,7 +70,7 @@ export function bindWorkspaceLayout(workspace:HTMLElement,item:Record<string,unk
     render();if(!id && wasExpanded)window.scrollTo({top:scrollBefore});
   }
   function clearChart(){
-    panes.get('workspace-market')!.classList.remove('chart-focus');
+    panes.forEach(pane=>pane.classList.remove('chart-focus'));
     workspace.querySelectorAll('.chart-expanded').forEach(chart=>chart.classList.remove('chart-expanded'));
     workspace.querySelectorAll('[data-chart-expand]').forEach(button=>{button.setAttribute('aria-pressed','false');button.setAttribute('aria-label',button.getAttribute('aria-label')!.replace(/^还原/,'放大'));});
   }
@@ -83,14 +94,14 @@ export function bindWorkspaceLayout(workspace:HTMLElement,item:Record<string,unk
   workspace.addEventListener('click',event=>{
     const button=(event.target as Element).closest<HTMLButtonElement>('button');if(!button)return;
     if(button.id==='workspace-layout'){editing=!editing;render();}
-    if(button.id==='workspace-reset'){maximize(null);state=defaults();render();save();}
+    if(button.id==='workspace-reset'){maximize(null);state=defaults(stage);render();save();}
     if(button.id==='workspace-fullscreen')fullscreen(!document.body.classList.contains('options-workspace-fullscreen'));
     if(button.dataset.paneCollapse){const value=state.find(p=>p.id===button.dataset.paneCollapse)!;if(expanded===value.id)maximize(null);value.collapsed=!value.collapsed;render();save();}
     if(button.dataset.paneExpand)maximize(expanded===button.dataset.paneExpand?null:button.dataset.paneExpand);
     if(button.dataset.chartExpand){
       const chart=workspace.querySelector<HTMLElement>('#'+button.dataset.chartExpand)!;
       if(chart.classList.contains('chart-expanded'))maximize(null);
-      else{clearChart();chart.classList.add('chart-expanded');panes.get('workspace-market')!.classList.add('chart-focus');button.setAttribute('aria-pressed','true');button.setAttribute('aria-label',button.getAttribute('aria-label')!.replace(/^放大/,'还原'));maximize('workspace-market');}
+      else{clearChart();chart.classList.add('chart-expanded');const parent=chart.closest<HTMLElement>('.workspace-pane')!;parent.classList.add('chart-focus');button.setAttribute('aria-pressed','true');button.setAttribute('aria-label',button.getAttribute('aria-label')!.replace(/^放大/,'还原'));maximize(parent.id);}
     }
     if(button.dataset.paneUp)move(button.dataset.paneUp,state.findIndex(p=>p.id===button.dataset.paneUp)-1);
     if(button.dataset.paneDown)move(button.dataset.paneDown,state.findIndex(p=>p.id===button.dataset.paneDown)+1);
@@ -128,6 +139,13 @@ export function bindWorkspaceLayout(workspace:HTMLElement,item:Record<string,unk
     render();save();
   },{signal});
   document.addEventListener('keydown',event=>{if(event.key==='Escape'){if(expanded)maximize(null);else fullscreen(false);}},{signal});
+  workspace.addEventListener('workspace-stage',event=>{
+    const next=(event as CustomEvent<{hasExposure:boolean}>).detail.hasExposure?'position':'waiting';if(next===stage)return;
+    maximize(null);stage=next;activeKey=key();state=read();
+    const host=workspace.querySelector(stage==='position'?'[data-position-leg-charts]':'#workspace-market .workspace-charts')!;
+    workspace.querySelectorAll<HTMLElement>('[data-market-leg]').forEach(chart=>{if(stage==='position')host.append(chart);else host.insertBefore(chart,workspace.querySelector('#market-net'));});
+    render();
+  },{signal});
   narrow.addEventListener('change',()=>{endResize();maximize(null);activeKey=key();state=read();render();},{signal});
   signal.addEventListener('abort',()=>{endResize();summarySize.disconnect();fullscreen(false);},{once:true});
 }

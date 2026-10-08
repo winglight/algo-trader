@@ -1,6 +1,7 @@
 import {request} from './api';
 import {marketMarkup,bindMarket} from './market-workspace';
 import {bindWorkspaceLayout} from './workspace-layout';
+import {positionMarkup,bindWorkspaceFacts} from './workspace-position';
 type Row=Record<string,unknown>;
 const row=(value:unknown):Row=>value && typeof value==='object'?value as Row:{};
 const rows=(value:unknown):Row[]=>Array.isArray(value)?value.map(row):[];
@@ -14,23 +15,24 @@ export function panelHead(id:string,title:string,extra=''){
 export function workspaceSummary(item:Row,esc:Escape){
   const plan=row(item.plan),spec=row(plan.spec),policy=row(spec.entry_policy),exit=row(spec.exit_policy);
   const selection=row(row(item.origin).selection),legs=rows(spec.legs);
-  const metric=(label:string,value:unknown,note:string)=>`<div><label>${label}</label><strong>${esc(value)}</strong><small>${note}</small></div>`;
+  const metric=(id:string,label:string,value:unknown,note:string)=>`<div><label>${label}</label><strong data-workspace-${id}>${esc(value)}</strong><small data-workspace-${id}-note>${note}</small></div>`;
   return `<section class="card workspace-overview" aria-label="组合状态摘要"><div class="card-title"><h3>${esc(selection.underlying)} · 组合状态</h3><span class="badge">确认版本 v${esc(plan.version)}</span></div><div class="workspace-metrics">
     <div><label>底层 Bid / Ask / 最新价</label><strong data-underlying-summary>— / — / —</strong><small data-underlying-summary-time>进入行情区域后更新报价</small></div>
-    ${metric('实际数量 / 合约张数','—',`${legs.length} 个固定合约 · 实际数量须核对轮次`)}
-    ${metric('净浮盈','—','尚无本页实时持仓估值')}
-    ${metric('有效 SL','—','计划止损不代表已激活保护')}
-    ${metric('计划入场截止',time(policy.entry_deadline),'实际下一动作须核对轮次')}
-    </div><div class="workspace-overview-foot"><span>已保存确认计划 · 行情与执行状态未在本页实时观察</span><span>必须退出 ${esc(time(exit.due_at))}</span></div></section>`;
+    ${metric('quantity','实际数量 / 合约张数','—',`${legs.length} 个固定合约 · 读取本轮归属数量`)}
+    ${metric('net','本轮净清算损益','—','实际现金流与持仓清算参考 · 未计未来平仓费')}
+    ${metric('stop','有效 SL','—','计划止损不代表已激活保护')}
+    ${metric('next','下一必须动作',time(policy.entry_deadline),'计划入场截止 · 读取本轮状态')}
+    </div><div class="workspace-overview-foot"><span data-workspace-health>正在读取本轮状态</span><span>必须退出 ${esc(time(exit.due_at))}</span></div></section>`;
 }
 
 export function workspaceFooter(item:Row,esc:Escape){
-  return `<section id="workspace-market" class="card workspace-pane">${panelHead('workspace-market','行情工作区 · 底层 / 组合')}<div class="workspace-pane-body pad">${marketMarkup(item,esc)}</div></section><section id="workspace-events" class="card workspace-pane">${panelHead('workspace-events','事件与审计')}<div class="workspace-pane-body pad"><div id="workspace-timeline" aria-live="polite"><p class="section-note">进入此区域后加载本组合的保存、确认与轮次事件。</p></div><div class="workspace-event-actions"><button type="button" id="workspace-events-refresh">刷新事件</button><a class="button" data-nav href="/options/audit?basket_id=${encodeURIComponent(String(item.basket_id))}">查看本组合操作事件 →</a></div></div></section>`;
+  return `${positionMarkup(panelHead)}<section id="workspace-market" class="card workspace-pane">${panelHead('workspace-market','行情工作区 · 底层 / 组合')}<div class="workspace-pane-body pad">${marketMarkup(item,esc)}</div></section><section id="workspace-events" class="card workspace-pane">${panelHead('workspace-events','事件与审计')}<div class="workspace-pane-body pad"><div id="workspace-timeline" aria-live="polite"><p class="section-note">进入此区域后加载本组合的保存、确认与轮次事件。</p></div><div class="workspace-event-actions"><button type="button" id="workspace-events-refresh">刷新事件</button><a class="button" data-nav href="/options/audit?basket_id=${encodeURIComponent(String(item.basket_id))}">查看本组合操作事件 →</a></div></div></section>`;
 }
 
 export function bindWorkspaceFrame(item:Row,signal:AbortSignal,esc:Escape){
   const workspace=document.querySelector<HTMLElement>('.confirmed-workspace');if(!workspace)return;
   bindWorkspaceLayout(workspace,item,signal);
+  bindWorkspaceFacts(workspace,item,signal,esc);
   bindTimeline(workspace,item,signal,esc);
   bindMarket(workspace,item,signal,esc);
 }

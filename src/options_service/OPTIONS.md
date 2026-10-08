@@ -367,3 +367,32 @@ errors do not become synthetic stock prices. Legacy stock DTO float values are
 converted to strings for display only, not option price/financial authority.
 Top underlying metrics update only while the market pane is observed; live
 owned quantity, PnL, active protection and the full prototype still require work.
+
+### Owned workspace valuation (2026-10-09)
+
+- GET `/baskets/{id}/workspace?plan_id=...` reads the owner-checked active/latest
+  round, exact frozen plan, existing scoped Orders research evidence and Guardian
+  details. It does not evaluate Guardian, refresh broker accounts, submit orders,
+  or change protection. A latest round from another plan requires inspection;
+  it is never treated as zero inventory for the current plan.
+- The existing Market SSE adds a bounded workspace summary. Orders and Guardian
+  are read at most once per three seconds while that page stream is observed,
+  rather than once per quote. Quote pricing still uses current source, age and
+  skew checks; plan/context changes and cancellation retain the existing guards.
+- Shared `position_value` uses actual owned lots, unique fill revisions and actual
+  fees. Remaining cost follows the opening fill lot identity. Display separates
+  remaining-position gross unrealized PnL, round gross realized PnL, and round net
+  liquidation PnL (actual opening/closing cash + owned liquidation cash - known
+  incurred fees). Unknown fees remain null; no future closing fee is estimated.
+  Lifecycle/quantity disagreement, incomplete ownership or stale quotes cannot
+  fabricate a current PnL. Unrepresentable entry averages remain unknown.
+- Effective SL is active only for exposed, reconciled quantities matching the
+  Guardian, a live owned Guardian lease and an appropriate active session state.
+  Retained stop, status and lease are separate from activation. Flat/prepared or
+  recovering states cannot turn a planned/retained stop into active protection.
+- Top summary, expanded holding metrics and visible charts share the existing
+  quote transport. Native history is requested only for visible charts. Holding
+  layout prioritizes owned positions, underlying/net charts, protection, all
+  option charts and events. When no observed region is visible, or the page backgrounds/navigates, the stream is canceled;
+  disconnected values retain quantity/as-of facts but clear current valuation
+  and activation. Operations link to the existing round controls and receipts.

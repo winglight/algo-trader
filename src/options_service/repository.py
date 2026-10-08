@@ -241,6 +241,20 @@ class LocalOptionsRepository:
             await self.receipt(session, basket_id, subject, command_id, "START", body, result)
             return result
 
+    async def workspace_round(self, basket_id, subject, plan_id):
+        async with self.sessions() as session:
+            basket = await self.basket(session, basket_id, subject)
+            require(basket["current_plan_id"] == plan_id, "CHART_PLAN_CHANGED", "Refresh the confirmed workspace plan.")
+            item = await row(session, """SELECT * FROM option_local_round WHERE basket_id=:id
+                ORDER BY (active_basket_id IS NOT NULL) DESC,round_no DESC LIMIT 1""", {"id": basket_id})
+            if item is None:
+                return None
+            result = checked(item["payload"], item["payload_hash"])
+            require(result["basket_id"] == basket_id and result["round_id"] == item["round_id"],
+                    "ROUND_CHANGED", "Workspace round identity differs from its retained row.")
+            result.setdefault("resource_version", item["resource_version"])
+            return result
+
     async def round(self, round_id, subject=None):
         async with self.sessions() as session:
             item = await row(session, "SELECT * FROM option_local_round WHERE round_id=:id", {"id": round_id})
