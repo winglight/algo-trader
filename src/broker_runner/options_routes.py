@@ -58,6 +58,19 @@ async def _invoke(request, request_type, response_type, method, *, allowed=READE
         active.bind_option_account(verified)
         dispatch = getattr(request.app.state, "option_dispatch_service", None)
         lifecycle = getattr(request.app.state, "option_lifecycle_archive", None)
+        normalizer = getattr(runtime, "normalizer", None)
+        flex_options = {}
+        if active.adapter_id == "ibkr_paper" and lifecycle is not None:
+            flex_options["flex_state"] = lifecycle.flex_state(scope)
+            if normalizer is not None:
+                target = ExecutionTarget(broker=verified.broker, environment=scope.environment.upper(), account_id=scope.account,
+                    profile_id=scope.profile_id, expected_generation=scope.expected_generation)
+                async def resolve_contract(native, symbol):
+                    try:
+                        return await normalizer._resolve(target, active.adapter_id, native, symbol)
+                    except OptionDomainError:
+                        raise BrokerContractError("Flex lifecycle needs retained exact qualification") from None
+                flex_options["resolve_contract"] = resolve_contract
         async def retain_lifecycle(raw):
             return await lifecycle.retain(scope, raw)
         if method == "reconcile_options" and dispatch is not None:
@@ -65,9 +78,9 @@ async def _invoke(request, request_type, response_type, method, *, allowed=READE
                 return await dispatch.repository.native_request(scope, client_order_id)
             result = await active.reconcile_options(parsed, resolve_order=resolve_order)
         elif method == "option_lifecycle_events" and lifecycle is not None:
-            result = await active.option_lifecycle_events(parsed, retain_evidence=retain_lifecycle)
+            result = await active.option_lifecycle_events(parsed, retain_evidence=retain_lifecycle, **flex_options)
         elif method == "option_account_state" and lifecycle is not None:
-            result = await active.option_account_state(parsed, retain_lifecycle=retain_lifecycle)
+            result = await active.option_account_state(parsed, retain_lifecycle=retain_lifecycle, **flex_options)
         else:
             result = await getattr(active, method)(parsed)
         checked, _ = await runtime.guard(scope)

@@ -101,6 +101,11 @@ async def test_native_ib_account_read_flow_projects_into_account(monkeypatch):
         booked = observation.cash_executions[0]
         assert (booked.source, booked.execution_id, booked.broker_order_id, booked.price) == (
             "IB_ACCOUNT_EXECUTION", "0001.fixture.980.02", "IBKR_PERM_ID:20980", "19.5")
+        assert len(observation.lifecycle_events) == 1
+        lifecycle = observation.lifecycle_events[0]
+        assert (lifecycle.source, lifecycle.kind, lifecycle.delivered_shares, lifecycle.cash_delta,
+                lifecycle.effective_date, lifecycle.effective_at) == (
+                    "IB_FLEX_EAE", "ASSIGNMENT", -100, "59500", "2026-10-07", None)
 
     async def project_snapshot(adapter, scope, contracts, bindings, snapshot):
         from dataclasses import asdict

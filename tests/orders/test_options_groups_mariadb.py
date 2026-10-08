@@ -89,7 +89,7 @@ def inputs(target, suffix="main"):
     spec["execution_target"] = target.model_dump(mode="json")
     spec["basket_id"] = target.account_id + suffix
     for binding in spec["bindings"]:
-        binding.update(profile_id=target.profile_id, generation=target.expected_generation)
+        binding.update(profile_id=target.profile_id, generation=target.expected_generation, broker=target.broker)
     spec = OptionExecutionSpec.model_validate(spec)
     command = deepcopy(FIXTURE["commands"][0])
     command["bindings"] = spec.model_dump(mode="json")["bindings"]
@@ -119,7 +119,7 @@ def execution(command, leg_index=0, *, fill_id=None, native=None, revision=1, qu
     identity = fill_id or group.action.lower() + "-" + leg.leg_id
     return Fill(fill_id=identity, broker_execution_id=native or "fixture-" + identity, revision=revision,
         order_group_id=group.order_group_id, leg_id=leg.leg_id, contract_id=leg.contract_id, side=leg.side,
-        contracts=quantity, price="1.123456789012", multiplier=100, effective_at="2026-10-05T14:00:00Z", source="ALPACA", is_bust=bust)
+        contracts=quantity, price="1.123456789012", multiplier=100, effective_at="2026-10-05T14:00:00Z", source=group.execution_target.broker, is_bust=bust)
 
 
 async def record(repo, fills, target, command, leg_index=0, **kwargs):
