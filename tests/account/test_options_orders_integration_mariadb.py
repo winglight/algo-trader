@@ -237,5 +237,26 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                             assert not latest.unallocated_lifecycle
                         assert all(item.unallocated_signed_contracts == 0 for item in allocated.position_diffs)
                         assert "DELIVERED_ASSET_REVIEW_REQUIRED" in allocated.blocking_reasons and not allocated.complete
+                        # An explicit normalized zero revision cancels the
+                        # previous economic effect; omitted broker rows cannot.
+                        previous_event = corrected if broker_name == "IBKR" else event
+                        canceled = copy(previous_event, revision=previous_event.revision + 1,
+                            correction_of_revision=previous_event.revision, signed_option_contracts_delta=0,
+                            delivered_shares=0, cash_delta="0", raw_ref="explicit-normalized-reversal-fixture")
+                        broker.option_account_observation.return_value = copy(observed, snapshot_id="assignment-reversed",
+                            positions=positions, lifecycle_events=[canceled])
+                        reversal = LifecycleAllocationRequest(context=target, command_id="reverse-owned-assignment",
+                            event_ref=canceled.revision_ref, previous_event_ref=previous_event.revision_ref, allocations=[])
+                        reversed_receipt = await options.allocate_lifecycle(reversal)
+                        assert not reversed_receipt.review_required and not reversed_receipt.attributions
+                        orders_application.state.option_lifecycle_service = OptionLifecycleAllocationService(
+                            orders_application.state.option_ownership_service, orders_account)
+                        assert await options.allocate_lifecycle(reversal) == reversed_receipt
+                        restored_position = await consumer.snapshot(target, refresh=True)
+                        assert restored_position.ownership.allocated_lifecycle_refs == [canceled.revision_ref]
+                        assert not restored_position.unallocated_lifecycle
+                        assert "DELIVERED_ASSET_REVIEW_REQUIRED" not in restored_position.blocking_reasons
+                        assert next(lot for lot in restored_position.ownership.lots if lot.lot_id == owned_short["lot_id"]).signed_remaining_contracts == -2
+                        assert all(item.unallocated_signed_contracts == 0 for item in restored_position.position_diffs)
                         assert await restored.by_checkpoint(target, first["checkpoint"]) == first
     asyncio.run(scenario())
