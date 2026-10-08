@@ -177,6 +177,39 @@ async def delivery_exit_main_flow(fixture):
                 execution = financial.delivery_exits[0].executions[0]
                 assert execution.fee_cash == '0.123456789012' and execution.fee_status == 'PROVISIONAL'
                 assert project_round_cashflows(financial).delivery_exit_cashflow == direction * 2000
+                from src.options_service.research_lifecycle import research_lifecycle
+                actions = {item.order_group.order_group_id:item.order_group.action for item in financial.protection.groups}
+                public_cash, public = research_lifecycle(financial, scope='isolated-research', include_fees=True, actions=actions)
+                assert public_cash.delivery_exit_cashflow == direction * 2000
+                assert public_cash.lifecycle_cashflow == Decimal(event.cash_delta)
+                assert public['delivery_exits'][0]['executions'][0]['fee_cash'] == '0.123456789012'
+                assert public['lifecycle_effects'][0]['activity_id'] != event.activity_id
+                assert target.account_id not in wire(public) and 'context' not in wire(public)
+                # Validate the export from these actual retained Orders facts
+                # through the same public contract consumed by Cloud.
+                import json
+                from ati_shared_sdk.common.options.canonical import decimal_string
+                from ati_shared_sdk.common.options.contract import content_hash
+                from ati_shared_sdk.common.options.models import IngestExecutionSample, OptionSelection
+                from ati_shared_sdk.common.options.research_exchange import sample_projection
+                golden = json.loads((Path(__file__).resolve().parents[3] / 'ati-shared-sdk/tests/options/fixtures/golden-lifecycle.json').read_text())
+                sample = dict(golden['sample'], schema='option.execution-sample/v2', environment='PAPER', status='RESIDUAL_EXPOSURE',
+                    plan_hash=financial_query.plan_hash, opened_at=min(fill.effective_at for fill in financial.fills),
+                    closed_at=None, closed_ny_date=None, entry_cashflow=decimal_string(public_cash.entry_cashflow),
+                    exit_cashflow=decimal_string(public_cash.exit_cashflow), option_exit_cashflow=decimal_string(public_cash.option_exit_cashflow),
+                    lifecycle_cashflow=decimal_string(public_cash.lifecycle_cashflow), delivery_exit_cashflow=decimal_string(public_cash.delivery_exit_cashflow),
+                    fees_cash=decimal_string(public_cash.known_fees_cash), fees_status='PROVISIONAL', net_pnl=None,
+                    stock_fill_count=public_cash.stock_fill_count, closed_stock_shares=public_cash.closed_stock_shares)
+                sample['content_hash'] = content_hash('OptionExecutionSampleV2', sample)
+                details = dict(sample_ref={key:sample[key] for key in ('instance_id','source_event_id','revision','content_hash')},
+                    actual_fills=[fill.model_dump(mode='json') for fill in financial.fills],
+                    fee_revisions=[fee.model_dump(mode='json') for fee in financial.fee_revisions], interventions=[], **public)
+                projected = sample_projection(IngestExecutionSample.model_validate(dict(sample=sample, details=details)),
+                    OptionSelection.model_validate(golden['selection']))
+                assert projected.exit_cashflow == public_cash.exit_cashflow and projected.quantities == public_cash.quantities
+                hidden_cash, hidden = research_lifecycle(financial, scope='isolated-research', include_fees=False, actions=actions)
+                assert hidden['delivery_exits'][0]['executions'][0]['fee_cash'] is None
+                assert hidden_cash.fees_cash is None and hidden_cash.known_fees_cash == 0
                 assert (await local.post(path,json=payload,headers={'Idempotency-Key':command_id})).json()==accepted.json()
                 assert fixture.adapter.place_stock_order_guarded.await_count==3
         finally:

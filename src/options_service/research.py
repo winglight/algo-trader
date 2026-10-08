@@ -152,7 +152,7 @@ class LocalResearchService:
                 if previous["evidence_hash"] == fingerprint:
                     return
                 event["sample"]["revision"] = previous["revision"] + 1
-                event["sample"]["content_hash"] = content_hash("OptionExecutionSample", event["sample"])
+                event["sample"]["content_hash"] = content_hash("OptionExecutionSampleV2" if event["sample"]["schema"] == "option.execution-sample/v2" else "OptionExecutionSample", event["sample"])
                 event["details"]["sample_ref"] = {key: event["sample"][key] for key in ("instance_id", "source_event_id", "revision", "content_hash")}
                 typed = IngestExecutionSample.model_validate(event)
                 data = dict(events=[typed.model_dump(mode="json", by_alias=True)], consent_ref=dict(revision=consent.revision, content_hash=digest(consent.model_dump(mode="json"))))
@@ -185,25 +185,33 @@ class LocalResearchService:
         query = ProtectionOrdersQuery(context=entry.context, protection_session_id=prepared.protection.session.protection_session_id,
             basket_id=current["basket_id"], round_id=identity, plan_hash=content_hash("OptionExecutionSpec", entry.spec.model_dump(mode="json")))
         evidence = await self.service.orders.research_snapshot(query)
-        require(not evidence.lifecycle_effects and not evidence.delivery_exits,
-                'RESEARCH_LIFECYCLE_CONTRACT_REQUIRED',
-                'Lifecycle rounds require the lifecycle research contract; do not publish incomplete option-only cash.')
         if not evidence.fills:
             return None, None
         actions = {item.order_group.order_group_id: item.order_group.action for item in evidence.protection.groups}
         fees = evidence.fee_revisions if "FEES" in consent.scopes else []
-        projection = project_cashflows(evidence.fills, fees, group_actions=actions)
+        lifecycle = bool(evidence.lifecycle_effects or evidence.delivery_exits or evidence.delivery_lots)
+        lifecycle_facts = {}
+        if lifecycle:
+            from .research_lifecycle import research_lifecycle
+            projection, lifecycle_facts = research_lifecycle(evidence, scope=self.scope,
+                include_fees='FEES' in consent.scopes, actions=actions)
+        else:
+            projection = project_cashflows(evidence.fills, fees, group_actions=actions)
         flat = not any(projection.quantities.values())
+        if lifecycle:
+            flat &= projection.delivery_flat and projection.quantities_agree and evidence.protection.ownership.complete
+            flat &= not any(lot.reserved_close_contracts for lot in evidence.protection.lots)
+            flat &= all(item.order_group.status in {'FILLED','CANCELED','REJECTED','EXPIRED'} for item in evidence.protection.groups)
         inventory = split_inventory(selection.legs, {leg.leg_id: projection.quantities.get(leg.contract.contract_id, 0) for leg in selection.legs})
-        aligned = not inventory.residual
+        aligned = not inventory.residual and (not lifecycle or projection.delivery_flat)
         status = "CLOSED" if flat and current["state"] == "CLOSED" else ("OPEN" if aligned else "RESIDUAL_EXPOSURE")
-        opening = [fill.effective_at for fill in evidence.fills if actions[fill.order_group_id] == "OPEN"]
+        opening = [fill.effective_at for fill in evidence.fills if not fill.is_bust and actions[fill.order_group_id] == "OPEN"]
         require(bool(opening), "RESEARCH_OPENING_REQUIRED", "Actual research requires an opening execution.")
-        sample = dict(schema="option.execution-sample/v1", instance_id=self.audience.instance_id, environment=self.audience.environment,
+        sample = dict(schema="option.execution-sample/v2" if lifecycle else "option.execution-sample/v1", instance_id=self.audience.instance_id, environment=self.audience.environment,
             source_event_id="sample_" + digest([self.scope, identity]), revision=1, selection_id=selection.selection_id, round_id=identity,
-            plan_hash=query.plan_hash, status=status, opened_at=min(opening, key=utc_datetime), closed_at=max((fill.effective_at for fill in evidence.fills), key=utc_datetime) if status == "CLOSED" else None,
+            plan_hash=query.plan_hash, status=status, opened_at=min(opening, key=utc_datetime), closed_at=(projection.closing_at if lifecycle else max((fill.effective_at for fill in evidence.fills), key=utc_datetime)) if status == "CLOSED" else None,
             entry_cashflow=decimal_string(projection.entry_cashflow), exit_cashflow=decimal_string(projection.exit_cashflow),
-            fees_cash=decimal_string(exact_sum(D(fee.fee_cash) for fee in fees)),
+            fees_cash=decimal_string(projection.known_fees_cash if lifecycle else exact_sum(D(fee.fee_cash) for fee in fees)),
             net_pnl=decimal_string(projection.net_cashflow) if status == "CLOSED" and projection.net_cashflow is not None else None,
             fees_status="FINAL" if projection.fees_final else "PROVISIONAL", consent_revision=consent.revision, content_hash="0" * 64)
         interventions = []
@@ -217,9 +225,14 @@ class LocalResearchService:
                     from datetime import timezone
                     interventions.append(dict(event_id=item["control_id"], kind=kinds[value["kind"]],
                         effective_at=utc_string(item["created_at"].replace(tzinfo=timezone.utc)), reason=value["request"]["reason"]))
-        sample["content_hash"] = content_hash("OptionExecutionSample", sample)
+        if lifecycle:
+            sample.update(closed_ny_date=projection.closing_ny_date if status == 'CLOSED' else None,
+                option_exit_cashflow=decimal_string(projection.option_exit_cashflow), lifecycle_cashflow=decimal_string(projection.lifecycle_cashflow),
+                delivery_exit_cashflow=decimal_string(projection.delivery_exit_cashflow), stock_fill_count=projection.stock_fill_count,
+                closed_stock_shares=projection.closed_stock_shares)
+        sample["content_hash"] = content_hash('OptionExecutionSampleV2' if lifecycle else 'OptionExecutionSample', sample)
         details = dict(sample_ref={key: sample[key] for key in ("instance_id", "source_event_id", "revision", "content_hash")},
-            actual_fills=[fill.model_dump(mode="json") for fill in evidence.fills], fee_revisions=[fee.model_dump(mode="json") for fee in fees], interventions=interventions)
+            actual_fills=[fill.model_dump(mode="json") for fill in evidence.fills], fee_revisions=[fee.model_dump(mode="json") for fee in fees], interventions=interventions, **lifecycle_facts)
         event = dict(sample=sample, details=details)
         sample_projection(IngestExecutionSample.model_validate(event), selection)
         return event, digest(event)
