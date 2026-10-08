@@ -25,12 +25,63 @@ from src.orders.options_account_fees import OptionAccountFeeCollector
 from src.orders.options_collector import OptionJournalCollector
 from src.orders.options_lifecycle_allocation import OptionLifecycleAllocationService
 from src.orders.routes.options_lifecycle import router as lifecycle_router
+from src.orders.routes.options_fees import router as fees_router
+from src.orders.options_fee_review import OptionFeeReviewService
 from tests.account.test_options_repository_mariadb import database as account_database, evidence, copy, activity
 from tests.orders.test_options_groups_mariadb import database as orders_database, inputs, prepare, record, execution
 from tests.orders.test_options_ownership_mariadb import app as orders_app, make_service, native_link
 
 
 pytestmark = pytest.mark.integration
+
+
+async def review_fee_flow(orders_application, orders_http, collector, target, basket_id, fill_id, account, fills, cash):
+    """Continue the existing unlinked fee through the Local user API."""
+    from ati_shared_sdk.common.options.canonical import digest
+    from ati_shared_sdk.common.http_security import create_access_token
+    from src.options_service.application import create_app
+    from src.options_service.service import LocalOptionsService
+
+    orders_application.state.option_fee_review_service = OptionFeeReviewService(collector)
+    orders = OptionOrdersClient("http://orders", service_token="s" * 32, client=orders_http)
+    async def read(basket, subject):
+        if basket != basket_id or subject != "fee-reviewer":
+            raise OptionDomainError("BASKET_NOT_FOUND", "Basket is not owned by this user.", status=404)
+        return {"execution_target": target.model_dump(mode="json")}
+    repository = SimpleNamespace(read=read, sessions=collector.sessions,
+        operation_id=lambda basket, subject, command: digest([basket, subject, command]))
+    service = LocalOptionsService(repository, risk=None, orders=orders, guard=collector.guard)
+    app = create_app(service, jwt_secret="f" * 32, worker_enabled=False)
+    token = create_access_token("fee-reviewer", secret="f" * 32, expire_minutes=10)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local",
+        headers={"Authorization": "Bearer " + token}) as local:
+        path = f"/options-api/v1/baskets/{basket_id}/fees"
+        response = await local.get(path + "/pending")
+        assert response.status_code == 200, response.text
+        pending = response.json()["fees"]
+        assert len(pending) == 1 and pending[0]["fee"]["broker_execution_id"] is None
+        request = dict(fee_key=pending[0]["fee_key"], fee_hash=pending[0]["fee_hash"], fill_id=fill_id,
+            expected_fee_revision=2, reason="Associate the retained ORF fee after explicit user review.")
+        stale = await local.post(path + "/allocate", json={**request, "expected_fee_revision": 1},
+            headers={"Idempotency-Key": "stale-fee-review"})
+        assert stale.status_code == 409 and stale.json()["error"]["code"] == "ACCOUNT_FEE_REVISION_CONFLICT"
+        response = await local.post(path + "/allocate", json=request, headers={"Idempotency-Key": "review-unlinked-fee"})
+        assert response.status_code == 200, response.text
+        receipt = response.json()
+        assert receipt["request"]["reviewed_by"] == "fee-reviewer" and receipt["fee"]["broker_execution_id"] is None
+        assert receipt["revision"]["revision"] == 3 and receipt["revision"]["fee_cash"] == "0.27"
+        orders_application.state.option_fee_review_service = OptionFeeReviewService(
+            OptionAccountFeeCollector(collector.sessions, collector.client, collector.guard))
+        assert (await local.post(path + "/allocate", json=request,
+            headers={"Idempotency-Key": "review-unlinked-fee"})).json() == receipt
+        assert (await local.get(path + "/pending")).json()["fees"] == []
+        assert (await local.post(path + "/allocate", json={**request, "reason": "changed"},
+            headers={"Idempotency-Key": "review-unlinked-fee"})).status_code == 409
+    financial = await fills.get_fill(target, fill_id)
+    assert financial["fee"]["revision"] == 3 and financial["commission_decimal"] == "0.27"
+    proof = await account.snapshot(target, refresh=True)
+    assert len(proof.ownership.allocated_fee_refs) == 3 and proof.observation.cash_available == cash
+    assert proof.ownership.lots and all(abs(item.signed_remaining_contracts) == 2 for item in proof.ownership.lots)
 
 
 @pytest.mark.parametrize("broker_name", ["ALPACA", "IBKR"])
@@ -66,6 +117,7 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                 orders_application = orders_app(make_service(sessions, target))
                 orders_application.state.options_service_auth = OptionServiceAuth({"account": "a" * 32, "options": "s" * 32})
                 orders_application.include_router(lifecycle_router)
+                orders_application.include_router(fees_router)
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=orders_application), base_url="http://orders") as orders_http:
                     remote = OptionOrdersClient("http://orders", service_token="a" * 32, client=orders_http)
                     application = FastAPI()
@@ -114,6 +166,8 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                             collector.account_fees = OptionAccountFeeCollector(sessions, orders_account, guard)
                             await collector.collect(target)
                             assert await fills.get_fill(target, native_fill.fill_id) == financial
+                            await review_fee_flow(orders_application, orders_http, collector.account_fees,
+                                target, spec.basket_id, native_fill.fill_id, consumer, fills, observed.cash_available)
                         # External position changes are differences, never new allocated lots.
                         external = copy(positions[0], signed_contracts=3, cost_basis_cash="720")
                         broker.option_account_observation.return_value = copy(observed, snapshot_id="external", positions=[external, positions[1]],

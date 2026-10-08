@@ -435,3 +435,21 @@ position. Missing/ambiguous original rows do not infer a cancellation. The
 LIFECYCLE_EVIDENCE installer block now includes broker_option_flex_trade_cancel;
 install it before enabling the updated IB normalizer. This does not certify
 account source completeness or turn provisional commissions into final fees.
+
+Unreferenced Account fees now have a reviewed attribution port. Local user GET
+`/options-api/v1/baskets/{id}/fees/pending` returns retained fee identities,
+hashes and reasons. POST `/fees/allocate` takes fee_key, fee_hash, fill_id,
+expected_fee_revision and reason with Idempotency-Key. Options checks basket
+ownership, derives the current context and authenticated reviewer, and calls
+Orders' private `/internal/options/v1/fees/query|allocate` typed ports.
+
+The original fee amount and currency come only from the authenticated Account
+receipt. Orders checks the exact source hash, unallocated state, actual fill,
+same basket and current fee revision. Explicit native execution references keep
+their automatic path. An existing fee projection from another source cannot
+be overwritten. The reviewed component joins the same Decimal fee aggregate;
+financial revision, attribution and immutable review command commit together.
+Replays return the original receipt and stale versions return 409. Reviewed
+ownership references retain the source page and financial audit. Fees remain
+PROVISIONAL; this operation does not change position quantity or Account cash.
+Install the ORDERS_CONSUMER option_account_fee_review table before use.
