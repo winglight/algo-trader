@@ -52,11 +52,15 @@ export async function watchStream(path:string,signal:AbortSignal,onEvent:(event:
 }
 
 export async function downloadPerformance(search:URLSearchParams,signal:AbortSignal){
+  return downloadCsv('/performance/export','options-performance.csv',search,signal);
+}
+
+export async function downloadCsv(path:string,filename:string,search:URLSearchParams,signal:AbortSignal){
   const token=sessionToken();if(!token)throw new ApiError('AUTH_REQUIRED','请先登录。',401);
-  const response=await fetch('/options-api/v1/performance/export?'+search,{signal,headers:{Accept:'text/csv',Authorization:`Bearer ${token}`}});
+  const response=await fetch('/options-api/v1'+path+'?'+search,{signal,headers:{Accept:'text/csv',Authorization:`Bearer ${token}`}});
   if(!response.ok){const payload=await response.json(),problem=payload.detail||payload.error||payload;throw new ApiError(problem.code||'EXPORT_FAILED',problem.message||'导出未完成。',response.status);}
   const blob=await response.blob();if(signal.aborted)return;
-  const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download='options-performance.csv';link.click();URL.revokeObjectURL(url);
+  const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=filename;link.click();URL.revokeObjectURL(url);
 }
 
 export async function downloadDiagnostics(roundId:string|undefined,signal:AbortSignal){

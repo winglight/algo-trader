@@ -507,3 +507,32 @@ credentials, raw broker events, complete entry specs, balances and audit bodies.
 Cache-Control is no-store. The existing health page offers general and per-round
 download buttons, reads only on click, and cancels on navigation/visibility loss.
 It does not upload the report, issue trades, retry commands or alter consent.
+
+
+## Workbench filters and summary CSV
+
+GET `/baskets/export`, `/rounds/export`, `/calendar/export`, and `/audit/export`
+reuse their list query objects and authenticated owner scope. The Orders page
+uses `/rounds`; it exports round summaries, with execution details still under
+the original explicit round tabs. Common filters include broker/environment,
+account, underlying, basket, plan ID/version, template ID/version, state and
+inclusive date bounds. Template version requires its ID; CUSTOM matches an
+empty template pin list. Historical rounds and active calendar entries use the
+frozen plan. Audit plan/template filters match bound rounds, controls, grants
+or the original plan confirmation receipt, never the basket's latest plan.
+Audit state means a state stored in that event; events without one do not match.
+Creation/audit dates are UTC; rounds use the NY trade date; calendar uses the
+plan trade date, falling back to expiry when no plan exists.
+
+The UTF-8/BOM CSV contains summary columns, report_as_of, projection_revision
+and report_filters, including all filtered rows rather than the current page.
+Page cursors are rejected. The export reads bounded pages, rejects more than
+10000 rows and returns EXPORT_SOURCE_CHANGED/409 if the owner's event revision
+changes during the read. CSV text cells protect spreadsheet formula prefixes.
+Headers include no-store, X-Options-As-Of, X-Options-Projection-Revision and
+X-Options-Row-Count, including empty exports. The existing Gateway forwards
+these headers and Content-Disposition. Date-only expiry at remains empty.
+Unbound import audit events retain empty account/plan fields in full exports.
+No raw audit payload, broker request, trading command, retry or consent write is
+performed. Other detail-list exports and account/template settings remain in
+the original implementation scope.

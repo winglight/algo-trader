@@ -88,3 +88,8 @@ GET `/rounds/{id}/execution?kind=groups|fills|lots&limit=50` 从已保留的准�
 2026-10-09 运行健康页新增“下载脱敏诊断包”和“下载本轮诊断”，仅点击后 GET `/operations/diagnostics`，下载 JSON 到用户本机。服务端按所有者读取当前进程、持久队列、最多 50 轮/50 事件及选定轮次的留存 Risk/保护/行情摘要；账户/对象/命令脱敏，只保留错误码、时间和输入哈希，无凭据、原始报文或完整账户账本。覆盖上限与不同读取时点明确保留，不冒充全量或实时券商状态。页面离开/隐藏取消下载请求，不触发交易、重试、上传或同意变更。
 
 验证：原隔离浏览器流程 1 passed（14.53s），含两次 JSON 下载、按需 GET 和 390px 无整页溢出；TypeScript/Vite 构建 22 modules。空隔离 MariaDB 中原 Guardian HTTP 开平仓流程 1 passed（82.00s），含真实诊断脱敏/内容哈希/所有者隔离及无新发单断言；服务边界 17 passed（12.16s）。实际查看 `test-results/workbench-health.png` 和 `workbench-health-mobile.png`。
+
+
+2026-10-09 组合、轮次、订单入口、日历和审计的筛选与 CSV：默认显示标的、环境、账户、状态，更多筛选提供日期、券商、组合、计划 ID/版本和模板 ID/版本；日历另有动作/到期筛选，审计另有事件类型和对象 ID。已应用条件随 URL、分页和刷新保留；导出使用已查询条件的全部结果，排除页游标，不使用尚未提交的输入。模板版本必须同时指定模板 ID，CUSTOM 匹配没有模板绑定的计划。
+
+CSV 从同一 owner 查询生成，包含 report_as_of、projection_revision、report_filters、账户环境及列表摘要，最多 10000 条；导出期间事件版本改变会要求刷新重试，不返回混合结果。空结果保留列头和响应时间/数量头。创建/审计日期按 UTC，轮次按纽约交易日，日历按计划交易日、无计划时按到期日；日期型到期的 at 保持空。审计的状态指事件保存的状态，计划/模板条件只匹配事件关联的冻结版本，不借用后来的确认版本。只点击下载才 GET，不提交交易或研究同意。Gateway 保留下载文件名及 X-Options 读取时间/版本/数量头，原 Gateway 检查通过（1 passed，1.06s）。原浏览器流程通过（1 passed，13.88s），原 HTTP/MariaDB 开平仓通过（1 passed，80.03s），直接消费者/边界 20 passed；截图 test-results/workbench-list-filters.png 与 workbench-list-filters-mobile.png。

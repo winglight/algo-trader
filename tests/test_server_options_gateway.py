@@ -32,6 +32,11 @@ def test_options_namespace_preserves_commands_events_and_entitlement():
             assert request.headers["last-event-id"] == "7"
             return httpx.Response(200, content=b'id: 8\nevent: option_event\ndata: {"event_id":"retained"}\n\n',
                 headers={"Content-Type": "text/event-stream", "Cache-Control": "no-cache"})
+        if request.url.path.endswith('/export'):
+            return httpx.Response(200, text='report_as_of,basket_id\n', headers={
+                'Content-Type':'text/csv', 'Content-Disposition':'attachment; filename="options-baskets.csv"',
+                'Cache-Control':'no-store', 'X-Options-As-Of':'2026-10-09T00:00:00Z',
+                'X-Options-Projection-Revision':'8', 'X-Options-Row-Count':'0'})
         if request.method == "POST":
             assert request.headers["idempotency-key"] == "same-command"
             assert request.content == b'{"context":null,"envelope":{}}'
@@ -50,7 +55,12 @@ def test_options_namespace_preserves_commands_events_and_entitlement():
         response=client.get("/options-api/v1/events?follow=false",headers={**headers,"Accept":"text/event-stream","Last-Event-ID":"7"})
         assert response.status_code == 200 and "id: 8" in response.text
         assert response.headers["content-type"] == "text/event-stream"
+        response=client.get('/options-api/v1/baskets/export?environment=PAPER',headers=headers)
+        assert response.status_code == 200 and response.text == 'report_as_of,basket_id\n'
+        assert response.headers['content-disposition'] == 'attachment; filename="options-baskets.csv"'
+        assert response.headers['x-options-as-of'] == '2026-10-09T00:00:00Z'
+        assert response.headers['x-options-row-count'] == '0' and response.headers['x-options-projection-revision'] == '8'
         state["runtime_lease"]["entitlements"]["local_trading.enabled"] = False
         manager.save_state(state)
         assert client.post("/options-api/v1/imports",headers=headers,json={}).status_code == 403
-        assert len(seen) == 3
+        assert len(seen) == 4

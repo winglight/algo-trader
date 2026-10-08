@@ -1,5 +1,7 @@
 """Browser verification of the first Local workbench slice, isolated API input."""
 import json
+import csv
+import io
 import os
 from copy import deepcopy
 from datetime import datetime, timezone, timedelta
@@ -54,6 +56,18 @@ def test_visible_workbench_import_details_and_navigation():
         page = browser.new_page(viewport={"width": 1440, "height": 950})
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.add_init_script("localStorage.setItem('algoTrader.accessToken','isolated-ui-user');")
+        def download_list(kind, expected=None):
+            with page.expect_download() as pending:
+                page.get_by_role('button',name='导出 CSV',exact=True).click()
+            result = pending.value
+            assert result.suggested_filename == 'options-'+kind+'.csv'
+            exported = list(csv.DictReader(io.StringIO(Path(result.path()).read_text())))
+            assert exported[0]['basket_id'] == 'basket-fixture'
+            request = next(call for call in reversed(calls) if urlparse(call[1]).path.endswith('/'+kind+'/export'))
+            search = parse_qs(urlparse(request[1]).query)
+            assert request[0] == 'GET' and 'cursor' not in search and 'limit' not in search
+            for key,value in (expected or {}).items():
+                assert search[key] == [value]
         def route(request_route):
             nonlocal reviewed, accepted, started, basket_version, saved_draft, confirmed_plan, round_version, control_id, fee_allocated, consent_version, consent_value, delivery_result_reads
             request = request_route.request
@@ -138,6 +152,9 @@ def test_visible_workbench_import_details_and_navigation():
                 payload=dict(items=[metadata],next_cursor=None,as_of='2026-10-08T12:00:00Z',environment='PAPER') if path=='/research/batches' else dict(
                     **metadata,batch=dict(batch_id='research-fixture',events=[dict(sample=dict(round_id='round-fixture'))]),
                     ack=dict(batch_id='research-fixture',results=[dict(status='ACCEPTED',accepted_revision=1)]))
+            elif path in ('/baskets/export','/rounds/export','/calendar/export','/audit/export'):
+                request_route.fulfill(content_type='text/csv',body='report_as_of,basket_id\n2026-10-08T12:00:00Z,basket-fixture\n')
+                return
             elif path == '/performance/export':
                 request_route.fulfill(content_type='text/csv',body='report_as_of,environment,round_id\n2026-10-08T12:00:00Z,PAPER,round-fixture\n')
                 return
@@ -370,6 +387,8 @@ def test_visible_workbench_import_details_and_navigation():
         page.get_by_role("link", name="打开交易草案 basket-fixture").wait_for()
         page.get_by_role("link", name="交易组合", exact=True).click()
         page.get_by_role("button", name="查看", exact=True).wait_for()
+        assert not any('/baskets/export' in call[1] for call in calls)
+        download_list('baskets')
         assert not any("/baskets/basket-fixture" in call[1] or "/rounds" in call[1] for call in calls)
         page.get_by_role("button", name="查看", exact=True).click()
         page.locator("#detail .workspace-title .context").wait_for()
@@ -569,8 +588,30 @@ def test_visible_workbench_import_details_and_navigation():
         page.locator("#control-receipt-result").get_by_text("指令已处理", exact=False).wait_for()
         page.get_by_role("link", name="交易轮次", exact=True).click()
         page.get_by_role("button", name="查看", exact=True).wait_for()
+        download_list('rounds')
         assert not any("/execution?" in call[1] for call in calls)
         page.get_by_role("link", name="订单与对账", exact=True).click()
+        page.get_by_role("button", name="查看", exact=True).wait_for()
+        page.locator('.filter-advanced>summary').click()
+        applied = dict(underlying='SPY',environment='PAPER',account_id='DU-FIXTURE',status='OPEN_ACCEPTED',
+            broker='IBKR',basket_id='basket-fixture',plan_id='plan-fixture',plan_version='1',
+            template_id='T01',template_version='1',from_date='2026-10-08',to_date='2026-10-08')
+        for name,value in applied.items():
+            field=page.locator('#filters [name="'+name+'"]')
+            if name in ('broker','environment','underlying'):
+                field.select_option(value)
+            else:
+                field.fill(value)
+        page.get_by_role('button',name='查询',exact=True).click()
+        page.get_by_role('button',name='查看',exact=True).wait_for()
+        assert page.locator('.filter-advanced').get_attribute('open') is not None
+        assert page.locator('#filters [name="template_id"]').input_value() == 'T01'
+        download_list('rounds',applied)
+        page.screenshot(path=str(output/'workbench-list-filters.png'),full_page=True)
+        page.set_viewport_size({'width':390,'height':844})
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.screenshot(path=str(output/'workbench-list-filters-mobile.png'),full_page=True)
+        page.set_viewport_size({'width':1440,'height':950})
         page.get_by_role("button", name="查看", exact=True).click()
         page.get_by_text("提交未知，待对账", exact=True).wait_for()
         assert not any("kind=fills" in call[1] or "kind=lots" in call[1] for call in calls)
@@ -704,6 +745,7 @@ def test_visible_workbench_import_details_and_navigation():
         page.get_by_role("button", name="查询", exact=True).click()
         page.get_by_role("cell", name="合约到期日", exact=False).wait_for()
         assert "必须退出" not in page.locator("#content").inner_text()
+        download_list('calendar',{'kind':'EXPIRY'})
         page.get_by_role("link", name="运行健康", exact=True).click()
         page.get_by_role("heading", name="当前进程与依赖状态", exact=True).wait_for()
         assert "连接可用性：未探测" in page.locator("#content").inner_text()
@@ -724,6 +766,7 @@ def test_visible_workbench_import_details_and_navigation():
         page.set_viewport_size({"width": 1440, "height": 950})
         page.get_by_role("link", name="操作审计", exact=True).click()
         page.get_by_role("button", name="查看事件", exact=True).wait_for()
+        download_list('audit')
         assert not any("/audit/21" in call[1] for call in calls)
         page.screenshot(path=str(output / "workbench-audit.png"), full_page=True)
         page.get_by_role("button", name="查看事件", exact=True).click()

@@ -1,6 +1,8 @@
 """Guardian consumes real Orders/Account APIs and storage with synthetic broker facts."""
 
 import asyncio
+import csv
+import io
 from datetime import datetime, timedelta, timezone
 from dataclasses import replace
 from pathlib import Path
@@ -1014,7 +1016,46 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert any(item["event_type"] == "command.confirm" for item in timeline.json()["items"])
                                 assert any(item["aggregate_type"] == "ExecutionRound" and item["aggregate_id"] == round_id for item in timeline.json()["items"])
                                 assert not any(item["aggregate_id"] == spare_id for item in timeline.json()["items"])
+                                # Same original trade, queried/exported through each workbench view.
+                                scoped_filters = dict(basket_id=spec.basket_id, broker=target.broker, environment=target.environment,
+                                    account_id=target.account_id, underlying=spec.legs[0].contract.underlying,
+                                    plan_version=projected['plan_version'], template_id=template_id)
+                                if projected['template_pins']:
+                                    scoped_filters['template_version'] = projected['template_pins'][0]['version']
+                                for view in ('baskets','rounds','calendar','audit'):
+                                    endpoint = '/options-api/v1/' + view
+                                    response = await execution_http.get(endpoint,params=scoped_filters)
+                                    assert response.status_code == 200, response.text
+                                    listed = response.json()
+                                    assert listed['items'], (view, listed)
+                                    exported = await execution_http.get(endpoint+'/export',params={**scoped_filters,'limit':1})
+                                    assert exported.status_code == 200, exported.text
+                                    exported_rows = list(csv.DictReader(io.StringIO(exported.text.lstrip('\ufeff'))))
+                                    assert len(exported_rows) == len(listed['items'])
+                                    assert all(item['basket_id'] == spec.basket_id and item['account_id'] == target.account_id for item in exported_rows)
+                                    assert all(item['projection_revision'] == str(listed['projection_revision']) for item in exported_rows)
+                                    assert exported.headers['x-options-row-count'] == str(len(exported_rows))
+                                    assert exported.headers['x-options-as-of'] and exported.headers['cache-control'] == 'no-store'
+                                    assert (await execution_http.get(endpoint,params={**scoped_filters,'template_version':999})).json()['items'] == []
+                                    assert (await execution_http.get(endpoint,params={**scoped_filters,'environment':'LIVE'})).json()['items'] == []
+                                all_baskets = await execution_http.get('/options-api/v1/baskets/export',params={'limit':1})
+                                assert len(list(csv.DictReader(io.StringIO(all_baskets.text.lstrip('\ufeff'))))) == 2
+                                all_audit = await execution_http.get('/options-api/v1/audit/export')
+                                assert all_audit.status_code == 200, all_audit.text
+                                assert any(item['event_type'] == 'import.command.receive' for item in csv.DictReader(io.StringIO(all_audit.text.lstrip('\ufeff'))))
+                                assert (await execution_http.get('/options-api/v1/baskets/export',params={'cursor':first_page['next_cursor']})).status_code == 422
+                                assert (await execution_http.get('/options-api/v1/rounds',params={'template_version':1})).status_code == 422
+                                assert (await execution_http.get('/options-api/v1/calendar',params={'from_date':'2026-10-09','to_date':'2026-10-08'})).status_code == 422
+                                expired_only = await execution_http.get('/options-api/v1/calendar/export',params={'basket_id':spec.basket_id,'kind':'EXPIRY'})
+                                expiry_rows = list(csv.DictReader(io.StringIO(expired_only.text.lstrip('\ufeff'))))
+                                assert len(expiry_rows) == 1 and expiry_rows[0]['at'] == '' and expiry_rows[0]['expiry_date']
+                                dated_audit = await execution_http.get('/options-api/v1/audit',params={'basket_id':spec.basket_id,'from_date':timeline.json()['items'][0]['event_time'][:10],
+                                    'to_date':timeline.json()['items'][0]['event_time'][:10],'event_type':'round.state','status':'CLOSED'})
+                                assert dated_audit.status_code == 200 and dated_audit.json()['items']
                                 outsider = create_access_token("execution-outsider-" + str(uuid4()), secret="local-fixture-only", expire_minutes=5)
+                                for view in ('baskets','rounds','calendar','audit'):
+                                    empty_export = await execution_http.get('/options-api/v1/'+view+'/export',headers={'Authorization':'Bearer '+outsider})
+                                    assert empty_export.status_code == 200 and empty_export.headers['x-options-row-count'] == '0'
                                 assert (await execution_http.get(diagnostic_path,params={'round_id':round_id},headers={'Authorization':'Bearer '+outsider})).status_code == 404
                                 assert (await execution_http.get(execution_path, headers={"Authorization": "Bearer " + outsider})).status_code == 404
                                 assert (await execution_http.get(audit_path, headers={"Authorization": "Bearer " + outsider})).status_code == 404
