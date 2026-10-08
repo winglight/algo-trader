@@ -76,6 +76,8 @@ async def _invoke(request, request_type, response_type, method, *, allowed=READE
         certificates = getattr(runtime, "certificates", None)
         if method in {"option_capabilities", "option_account_permissions"} and certificates is not None and certificates.records:
             result = await runtime.certified_read(scope, permissions=method == "option_account_permissions")
+        elif method == "option_calendar" and active.adapter_id == "ibkr_paper" and getattr(runtime, "calendar_rules", None) is not None and runtime.calendar_rules.records:
+            result = await runtime.calendar_with_rules(parsed)
         elif method == "reconcile_options" and dispatch is not None:
             async def resolve_order(client_order_id):
                 return await dispatch.repository.native_request(scope, client_order_id)

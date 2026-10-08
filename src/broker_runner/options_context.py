@@ -25,7 +25,7 @@ class RunnerOptionContext:
     def __init__(self, repository: OptionContextRepository, *, profile_service,
                  active_adapter: Callable, active_profile: Callable, selected_profile: Callable,
                  switch_guard: Callable, stable_identity_key_configured: bool,
-                 runner_instance_id: str | None = None, journal=None, normalizer=None, certificates=None):
+                 runner_instance_id: str | None = None, journal=None, normalizer=None, certificates=None, calendar_rules=None):
         self.repository = repository
         self.profiles = profile_service
         self.active_adapter, self.active_profile = active_adapter, active_profile
@@ -41,6 +41,8 @@ class RunnerOptionContext:
         self._event_binding = None
         from .options_certification import OptionCertificates
         self.certificates = certificates or OptionCertificates()
+        from .options_calendar_rules import BrokerCalendarRules
+        self.calendar_rules = calendar_rules or BrokerCalendarRules()
 
     def connection_changed(self):
         # Called synchronously by the runner connection listener. In-flight
@@ -218,6 +220,39 @@ class RunnerOptionContext:
         require(checked is active, "EXECUTION_TARGET_CHANGED", "Adapter changed while reading certification.")
         validate_read_response(scope, result, adapter_id=active.adapter_id)
         return result
+
+    async def calendar_with_rules(self, query):
+        from algo_trader_broker_sdk import dataclass_to_payload
+        from algo_trader_broker_sdk.options import option_from_payload
+        from algo_trader_broker_sdk.options_calendar import OptionCalendar
+        from ati_shared_sdk.common.broker.options_validation import scope_of, validate_read_response
+        from ati_shared_sdk.common.options.canonical import canonical_bytes
+        from .options_lifecycle import OptionLifecycleArchive
+        scope = scope_of(query)
+        active, verified = await self.verified_account(scope)
+        target = self._bound[1]
+        require(verified.broker == "IBKR", "CALENDAR_RULE_INVALID", "Configured rules belong to IB.")
+        active.bind_option_account(verified)
+        native = option_from_payload(OptionCalendar, dataclass_to_payload(await active.option_calendar(query)))
+        validate_read_response(query, native, adapter_id=active.adapter_id)
+        capabilities = await self.certified_read(scope)
+        require(self.normalizer is not None and self.journal is not None, "CALENDAR_STORAGE_UNAVAILABLE", "Calendar rules need exact qualification and durable evidence.")
+        contracts = {}
+        for binding in query.bindings:
+            result = await self.normalizer._resolve(target, active.adapter_id, binding.broker_contract_id, binding.local_symbol)
+            require(result.canonical_id == binding.canonical_id, "CONTRACT_BINDING_CHANGED", "Calendar binding changed economic identity.")
+            contracts[result.canonical_id] = result.contract
+        calendar, applied = self.calendar_rules.apply(query, native, capabilities, contracts)
+        archive = OptionLifecycleArchive(self.journal.sessions)
+        for rule in applied:
+            reference = await archive.retain(scope, canonical_bytes(rule.model_dump(mode="json", exclude={"rule_hash"})))
+            require(reference == rule.rule_hash, "CALENDAR_RULE_INVALID", "Calendar archive changed rule contents.")
+        if applied:
+            await archive.retain(scope, canonical_bytes(dict(source="IB_REVIEWED_CALENDAR", native=dataclass_to_payload(native),
+                result=dataclass_to_payload(calendar), capability_revision=capabilities.revision)))
+        checked, _ = await self.guard(scope)
+        require(checked is active, "EXECUTION_TARGET_CHANGED", "Connection changed while applying broker calendar rules.")
+        return calendar
 
     async def guarded_stock_order(self, scope, request, *, authorize, check_authority=None):
         """Internal dispatch port; the caller must independently prove admission.

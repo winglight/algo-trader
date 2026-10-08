@@ -67,6 +67,63 @@ def test_ib_opt_and_bag_retain_native_identity_before_socket_send(monkeypatch):
             retained, opening_groups = [], []
             commands = {}
 
+            async def calendar_reader(adapter, request):
+                from src.broker_runner.options_calendar_rules import BrokerCalendarRules
+                from src.broker_runner.options_certification import OptionCertificates
+                from tests.broker_runner.test_options_certification import certificate
+                from src.market_data.options_service import OptionMarketService
+                from ati_shared_sdk.common.options.market_calendar import OptionMarketCalendarQuery
+                from ati_shared_sdk.common.options.canonical import canonical_bytes
+                scope = RunnerOptionContext.scope(target)
+                # Reviewed broker facts below are explicit engineering inputs;
+                # no real certificate or cutoff is installed in configuration.
+                rule = dict(schema_version="option-broker-calendar-rule/1", broker="IBKR", environment="PAPER",
+                    account_id=target.account_id, adapter_version=adapter.manifest().adapter_version,
+                    underlying="SPY", on_expiry=False, date_from="2026-10-01", date_until="2026-11-06",
+                    session_open="09:30", session_close="16:15", entry_cutoff="15:55", close_cutoff="16:00",
+                    exercise_cutoff="17:25", source_url="https://example.test/reviewed-ib-calendar-fixture",
+                    checked_at="2026-10-01T00:00:00Z", valid_from="2026-10-01T00:00:00Z",
+                    valid_until="2026-11-07T00:00:00Z", rule_revision="synthetic-calendar-v1")
+                rule["rule_hash"] = digest(rule)
+                rules = BrokerCalendarRules.from_json(canonical_bytes([rule]).decode())
+                actual = await adapter.option_capabilities(scope)
+                wire = certificate(actual, broker="IBKR", ib_server_version=178, evidence_kind="BROKER_PAPER",
+                    features={"calendar": [rule["rule_hash"]]}, feeds=list(actual.feeds), approval_level=None,
+                    permitted_structures=[], trading_entitlement="UNKNOWN")
+                runtime = RunnerOptionContext(object(), profile_service=None, active_adapter=lambda: adapter,
+                    active_profile=lambda: target.profile_id, selected_profile=lambda: target.profile_id,
+                    switch_guard=lambda: False, stable_identity_key_configured=True, journal=journal,
+                    normalizer=normalizer, certificates=OptionCertificates([wire]), calendar_rules=rules)
+                runtime._bound = None, target, "DU-OPTIONS-FIXTURE"
+                async def guard(checked):
+                    assert checked == scope
+                    return adapter, "DU-OPTIONS-FIXTURE"
+                async def verified(checked):
+                    await guard(checked)
+                    return adapter, adapter._option_account_binding
+                runtime.guard, runtime.verified_account = guard, verified
+                legs, bindings = [], []
+                for index, binding in enumerate(request.bindings):
+                    contract = adapter._option_catalog[binding.broker_contract_id][1]
+                    leg_id = "L" + str(index + 1)
+                    legs.append(dict(leg_id=leg_id, contract={"contract_id": contract.canonical_id,
+                        **dataclass_to_payload(contract.key)}, ratio=1 if index == 0 else -1))
+                    bindings.append(dict(leg_id=leg_id, contract_id=contract.canonical_id, broker="IBKR", environment="PAPER",
+                        profile_id=target.profile_id, generation=target.expected_generation, provider_contract_id=binding.broker_contract_id,
+                        local_symbol=binding.local_symbol, exchange=binding.exchange, trading_class="SPY", min_tick="0.01",
+                        qualified_at=binding.qualified_at, metadata_hash=binding.metadata_version))
+                query = OptionMarketCalendarQuery(context=target, legs=legs, bindings=bindings, trade_date=request.trade_date)
+                async with runner_http(journal, runtime, role="market") as (client, _, _):
+                    result = await OptionMarketService(client).calendar(query)
+                    assert result.reason_codes == [] and result.capability_status == "PAPER_CERTIFIED"
+                    assert (result.due_at, result.entry_deadline) == ("2026-10-08T19:45:00Z", "2026-10-08T19:30:00Z")
+                    assert all(row["exercise_cutoff_at"] == "2026-10-08T21:25:00Z" for row in result.calendar["sessions"])
+                    assert (await OptionMarketService(client).calendar(query)).calendar["revision"] == result.calendar["revision"]
+                async with sessions() as session:
+                    row = (await session.execute("""SELECT raw_payload FROM broker_option_lifecycle_evidence
+                        WHERE account_key=:key AND raw_hash=:hash""", {"key": account_key(target), "hash": rule["rule_hash"]})).mappings().first()
+                assert row is not None and bytes(row["raw_payload"]) == canonical_bytes({k:v for k,v in rule.items() if k != "rule_hash"})
+
             async def preview(adapter, request):
                 scope = RunnerOptionContext.scope(target)
                 async def guard(checked):
@@ -214,7 +271,7 @@ def test_ib_opt_and_bag_retain_native_identity_before_socket_send(monkeypatch):
                 spec.loader.exec_module(module)
                 await module.read_flow(monkeypatch, scope=RunnerOptionContext.scope(target), exercise_orders=True,
                                        gate_factory=factory, consume_event=consume_event, cancel_sender=cancel_sender,
-                                       reconcile_reader=recovery, preview_reader=preview)
+                                       reconcile_reader=recovery, preview_reader=preview, calendar_reader=calendar_reader)
                 assert len(retained) == 2 and len({(r["client_id"], r["order_id"]) for r in retained}) == 2
                 collector = OptionJournalCollector(sessions, None, None)
                 await collector.ingest(await journal.page(query(target)))

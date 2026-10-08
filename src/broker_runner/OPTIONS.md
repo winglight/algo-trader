@@ -73,6 +73,32 @@ two legs, ratio one, native routing, no native replacement/mixed open-close;
 certification does not add unsupported order types. This code consumes evidence,
 and does not certify or activate any actual account by itself.
 
+## Reviewed IB calendar cutoffs
+
+`BROKER_RUNNER_OPTIONS_CALENDAR_RULES` defaults to `[]`. Server-owned
+`option-broker-calendar-rule/1` records supply the original design's explicit
+broker rules, separately from ATI close/entry buffers. Each record binds the
+stable IB account/environment, adapter version, SPY or QQQ, expiry/non-expiry
+day, inclusive date range, and exact native New York session open/close times.
+Entry, close and exercise cutoffs are explicit HH:MM values; source_url,
+checked_at, valid_from, valid_until and rule_revision preserve their provenance.
+`rule_hash` is the canonical SHA256 of the record without that field.
+
+The current account certificate's calendar feature must reference that rule_hash.
+Runner also checks current source validity, the complete requested trading day,
+exact retained contract qualifications and matching native liquidHours. Missing
+or ambiguous rules preserve specific blocking reasons; a regular-session rule
+cannot silently apply to a half day. The rule and the native/result calendar
+proof are retained in the existing account archive. Responses pin both native
+calendar and rule revisions and cannot outlive the account certificate/source.
+Local Market continues using the shared deadline algorithm and confirmed buffers.
+
+Exercise instructions may have a cutoff after option trading has ended. The
+broker DTO now permits that time on the same New York market day, while entry
+and close cutoffs must still lie inside the native session. This does not extend
+trading hours or enable exercise/DNE instructions. No cutoff defaults or actual
+account certification are introduced by these empty configuration settings.
+
 ## Native lifecycle evidence
 
 Apply `ATI_OPTIONS_V9_LIFECYCLE_EVIDENCE` and the updated Account schema section.
