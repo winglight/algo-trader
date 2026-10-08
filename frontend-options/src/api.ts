@@ -32,8 +32,11 @@ export async function request<T>(path:string, signal:AbortSignal, body?:unknown,
   return payload as T;
 }
 export async function watch(cursor:number,signal:AbortSignal,onEvent:(event:Record<string,unknown>,sequence:number)=>void){
-  const token=sessionToken(); if(!token) return;
-  const response=await fetch('/options-api/v1/events',{signal,headers:{Accept:'text/event-stream',Authorization:`Bearer ${token}`,'Last-Event-ID':String(cursor)}});
+  return watchStream('/events',signal,(event,_type,id)=>{if(id)onEvent(event,Number(id));},{'Last-Event-ID':String(cursor)});
+}
+export async function watchStream(path:string,signal:AbortSignal,onEvent:(event:Record<string,unknown>,type:string,id:string|undefined)=>void,extra:Record<string,string>={}){
+  const token=sessionToken(); if(!token) throw new ApiError('AUTH_REQUIRED','请先登录。',401);
+  const response=await fetch('/options-api/v1'+path,{signal,headers:{Accept:'text/event-stream',Authorization:`Bearer ${token}`,...extra}});
   if(!response.ok || !response.body) throw new ApiError('EVENTS_UNAVAILABLE','状态连接已断开，请刷新。',response.status);
   const reader=response.body.getReader(), decoder=new TextDecoder(); let buffer='';
   try {while(!signal.aborted){const next=await reader.read();if(next.done) break;
@@ -42,7 +45,8 @@ export async function watch(cursor:number,signal:AbortSignal,onEvent:(event:Reco
     while((boundary=buffer.indexOf('\n\n'))>=0){const frame=buffer.slice(0,boundary);buffer=buffer.slice(boundary+2);
       const lines=frame.split('\n'), id=lines.find(line=>line.startsWith('id:'))?.slice(3).trim();
       const data=lines.filter(line=>line.startsWith('data:')).map(line=>line.slice(5).trimStart()).join('\n');
-      if(id && data) onEvent(JSON.parse(data),Number(id));
+      const type=lines.find(line=>line.startsWith('event:'))?.slice(6).trim() || 'message';
+      if(data) onEvent(JSON.parse(data),type,id);
     }
   }} finally {await reader.cancel().catch(()=>{});reader.releaseLock();}
 }

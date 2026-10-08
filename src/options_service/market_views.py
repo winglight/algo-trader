@@ -1,0 +1,154 @@
+"""Owner-scoped charts from frozen contracts and the existing Market transport."""
+import asyncio
+import base64
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
+from pydantic import Field, model_validator
+from algo_trader_broker_sdk import dataclass_to_payload
+from algo_trader_broker_sdk.errors import BrokerError
+from algo_trader_broker_sdk.options import OptionContract, OptionContractKey, OptionHistoryRequest, QualificationRequest, QuoteSubscription
+from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Identifier
+from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_string, digest, strict_json_loads, utc_datetime, utc_string
+from ati_shared_sdk.common.options.contract import content_hash
+from ati_shared_sdk.common.options.economics import quote_value
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
+from ati_shared_sdk.common.options.market_reads import market_scope
+from ati_shared_sdk.common.options.models import OptionExecutionSpec, Quote
+
+
+class ChartHistoryQuery(EvidenceModel):
+    plan_id: Identifier
+    time_from: str | None = None
+    time_to: str | None = None
+    timeframe: str = Field(default="1Min", pattern=r"^(1|5|15|30)Min$")
+    cursor: str | None = Field(default=None, max_length=8192)
+    limit: int = Field(default=200, ge=1, le=500)
+
+    @model_validator(mode="after")
+    def window(self):
+        require((self.time_from is None) == (self.time_to is None), "CHART_WINDOW_INVALID", "Use both history window bounds.")
+        if self.time_from is not None:
+            require(timedelta(0) < utc_datetime(self.time_to) - utc_datetime(self.time_from) <= timedelta(days=1),
+                    "CHART_WINDOW_INVALID", "Chart history is bounded to one day.")
+        return self
+
+
+async def frozen_market(service, basket_id, subject, plan_id):
+    basket = await service.repository.read(basket_id, subject)
+    plan = basket["plan"]
+    require(plan is not None and plan["plan_id"] == plan_id, "CHART_PLAN_CHANGED", "Refresh the confirmed workspace plan.")
+    spec = OptionExecutionSpec.model_validate(plan["spec"])
+    require(service.proposals is not None, "OPTION_MARKET_UNAVAILABLE", "Local Market is unavailable.")
+    await service.guard.guard(spec.execution_target)
+    return spec, service.proposals.market
+
+
+async def native_bindings(service, market, spec):
+    contracts = tuple(OptionContract(canonical_id=leg.contract.contract_id,
+        key=OptionContractKey(**leg.contract.model_dump(exclude={"contract_id"})), last_trade_at=None,
+        exercise_cutoff_at=None, calendar_version=None, status="UNKNOWN") for leg in spec.legs)
+    resolved = await market.resolve(spec.execution_target, QualificationRequest(
+        **dataclass_to_payload(market_scope(spec.execution_target)), contracts=contracts))
+    frozen = {item.contract_id: item for item in spec.bindings}
+    bindings = []
+    for result in resolved.results:
+        require(result.status == "EXACT" and result.binding is not None, "CONTRACT_QUALIFICATION_REQUIRED", "Chart contracts must resolve exactly.")
+        binding, original = result.binding, frozen[result.canonical_id]
+        require((binding.broker_contract_id, binding.local_symbol, binding.exchange) ==
+                (original.provider_contract_id, original.local_symbol, original.exchange),
+                "CONTRACT_BINDING_CHANGED", "Chart qualification differs from the frozen contract.")
+        bindings.append(binding)
+    await service.guard.guard(spec.execution_target)
+    return tuple(bindings)
+
+
+async def history_page(service, basket_id, subject, query):
+    spec, market = await frozen_market(service, basket_id, subject, query.plan_id)
+    if query.time_from is None:
+        start = datetime.fromisoformat(spec.entry_policy.trade_date).replace(tzinfo=ZoneInfo("America/New_York"))
+        time_from, time_to = utc_string(start), utc_string(start + timedelta(days=1))
+    else:
+        time_from, time_to = query.time_from, query.time_to
+    scope = digest([subject, basket_id, query.plan_id, content_hash("OptionExecutionSpec", spec.model_dump(mode="json")),
+        time_from, time_to, query.timeframe, query.limit])
+    native_cursor = None
+    if query.cursor is not None:
+        try:
+            cursor = strict_json_loads(base64.b64decode(query.cursor, altchars=b"-_", validate=True))
+            require(isinstance(cursor, dict) and set(cursor) == {"scope", "native"} and cursor["scope"] == scope
+                    and isinstance(cursor["native"], str) and 0 < len(cursor["native"]) <= 4096,
+                    "QUERY_CURSOR_INVALID", "Cursor belongs to another chart window or plan.")
+            native_cursor = cursor["native"]
+        except (ValueError, TypeError):
+            raise OptionDomainError("QUERY_CURSOR_INVALID", "Invalid chart cursor.") from None
+    try:
+        bindings = await native_bindings(service, market, spec)
+        request = OptionHistoryRequest(**dataclass_to_payload(market_scope(spec.execution_target)), bindings=bindings,
+            feed="provider_native", purpose="RESEARCH", max_age_ms=spec.entry_policy.max_quote_age_ms,
+            max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms, data_kind="BAR", time_from=time_from, time_to=time_to,
+            timeframe=query.timeframe, adjustment="raw", cursor=native_cursor, limit=query.limit)
+        page = await market.history(spec.execution_target, request)
+    except BrokerError as exc:
+        raise OptionDomainError(exc.code, str(exc), status=502) from exc
+    await service.guard.guard(spec.execution_target)
+    next_cursor = base64.urlsafe_b64encode(canonical_bytes(dict(scope=scope, native=page.next_cursor))).decode() if page.next_cursor is not None else None
+    return dict(basket_id=basket_id, plan_id=query.plan_id, plan_version=spec.plan_version,
+        execution_target=spec.execution_target.model_dump(mode="json"), time_from=time_from, time_to=time_to,
+        timeframe=query.timeframe, bars=[dataclass_to_payload(bar) for bar in page.bars], next_cursor=next_cursor,
+        acquisition_complete=page.complete, coverage=page.coverage, source=page.source, observed_at=page.observed_at,
+        price_basis="NATIVE_TRADE_OHLC_RAW", display_only=True)
+
+
+def quote_frame(spec, feed, latest, now):
+    quotes = list(latest.values())
+    valuation = quote_value(spec.legs, quotes, now=now, purpose="LIQUIDATION",
+        max_age_ms=spec.entry_policy.max_quote_age_ms, max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms,
+        allowed_sources=frozenset({(spec.execution_target.broker, feed)}))
+    return dict(quotes=[quote.model_dump(mode="json") for quote in quotes], feed=feed,
+        observed_at=utc_string(now), quote_as_of=utc_string(valuation.as_of) if valuation.as_of else None,
+        net_liquidation=decimal_string(valuation.value) if valuation.value is not None else None,
+        quality_reasons=list(valuation.reasons), warnings=list(valuation.warnings), display_only=True)
+
+
+async def quote_events(service, basket_id, subject, plan_id, spec, market, expires_at, *, follow=True):
+    source, pending = None, None
+    try:
+        require(service.market_pubsub is not None, "OPTION_STREAM_UNAVAILABLE", "Quote subscriptions require Local Redis transport.")
+        bindings = await native_bindings(service, market, spec)
+        source = await market.stream_quotes(spec.execution_target, QuoteSubscription(
+            **dataclass_to_payload(market_scope(spec.execution_target)), bindings=bindings, feed=service.proposals.feed,
+            purpose="RESEARCH", max_age_ms=spec.entry_policy.max_quote_age_ms,
+            max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms,
+            owner_id="workspace_" + digest([subject, basket_id, plan_id, str(uuid4())]), lease_seconds=15), pubsub=service.market_pubsub)
+        latest, sequence = {}, 0
+        deadline = expires_at if follow else min(expires_at, datetime.now(timezone.utc) + timedelta(seconds=5))
+        while datetime.now(timezone.utc) < deadline:
+            await service.guard.guard(spec.execution_target)
+            if pending is None:
+                pending = asyncio.create_task(anext(source))
+            done, _ = await asyncio.wait({pending}, timeout=1)
+            if done:
+                native = pending.result()
+                pending = None
+                quote = Quote(**dict(contract_id=native.canonical_id, as_of=native.quote_at,
+                    **{name:getattr(native, name) for name in Quote.model_fields if name not in {"contract_id", "as_of"}}))
+                prior = latest.get(quote.contract_id)
+                if prior is None or utc_datetime(quote.as_of) >= utc_datetime(prior.as_of):
+                    latest[quote.contract_id] = quote
+            frame = quote_frame(spec, service.proposals.feed, latest, datetime.now(timezone.utc))
+            frame.update(basket_id=basket_id, plan_id=plan_id, plan_version=spec.plan_version)
+            sequence += 1
+            yield f"id: {sequence}\nevent: market_quote\ndata: " + canonical_bytes(frame).decode() + "\n\n"
+            if not follow and len(latest) == len(spec.legs):
+                return
+    except (OptionDomainError, BrokerError, StopAsyncIteration) as exc:
+        yield "event: market_error\ndata: " + canonical_bytes(dict(code=getattr(exc, "code", "OPTION_STREAM_ENDED"),
+            message=str(exc) or "Quote stream ended; restart to refresh.")).decode() + "\n\n"
+    finally:
+        if pending is not None:
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+        if source is not None:
+            await source.aclose()

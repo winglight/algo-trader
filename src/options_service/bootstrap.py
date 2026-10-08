@@ -15,7 +15,7 @@ from ati_shared_sdk.common.options.orders_client import OptionOrdersClient
 from ati_shared_sdk.common.options.protection import OptionProtectionClient
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
 from ati_shared_sdk.database import DatabaseSettings, create_async_engine
-from ati_shared_sdk.redis_client import RedisClientManager, RedisSettings
+from ati_shared_sdk.redis_client import RedisClientManager, RedisSettings, PubSubChannel
 from ati_shared_sdk.redis_client.service_registry import ServiceRegistrar, ServiceRegistrationConfig
 from ati_shared_sdk.shared import ServiceConfigResolver
 
@@ -92,7 +92,7 @@ def create_runtime(env=None):
         "EXCHANGE_PULL_UNCONFIGURED", "Automatic reception requires paired transport and trusted exchange configuration.")
     service = LocalOptionsService(repository, risk=risk, orders=orders, guard=guard, protection=protection, imports=imports,
         market=market if env.get("ATI_OPTIONS_IMPORT_FEED") else None, feed=env.get("ATI_OPTIONS_IMPORT_FEED"), exchange=exchange,
-        exchange_subject=env.get("ATI_OPTIONS_EXCHANGE_SUBJECT"))
+        exchange_subject=env.get("ATI_OPTIONS_EXCHANGE_SUBJECT"), market_pubsub=PubSubChannel(redis))
     registrar = ServiceRegistrar(redis, ServiceRegistrationConfig(name="options",
         registry_key=env.get("SERVICE_REGISTRY_KEY", "services:registry"),
         url=env.get("OPTIONS_SERVICE_ADVERTISE_URL", "http://127.0.0.1:8118"),

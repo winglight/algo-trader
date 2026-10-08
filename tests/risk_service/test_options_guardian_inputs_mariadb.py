@@ -350,7 +350,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 market=OptionMarketClient("http://market", service_token=tokens["options"], client=market.client._client))
                             local = LocalOptionsService(local_repository, risk=entry_client, orders=options, guard=guard,
                                 protection=OptionProtectionClient("http://risk", service_token=tokens["options"], client=risk_http), imports=imports,
-                                market=imports.market, feed="OPRA")
+                                market=imports.market, feed="OPRA", market_pubsub=market.bus)
                             subject = spec.confirmation.confirmed_by
                             app = local_options_app(local, jwt_secret="local-fixture-only", worker_enabled=False)
                             authorization = create_access_token(subject, secret="local-fixture-only", expire_minutes=5)
@@ -539,6 +539,23 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     "2.6" if leg.ratio > 0 else "1.1" for leg in spec.legs]
                                 assert all(item["selected_source"] == "MANUAL" and item["quote_as_of"] is None for item in references["legs"])
                                 assert (await LocalOptionsRepository(sessions).read(spec.basket_id, subject))["plan_reference_snapshot"] == references
+                                chart_query = dict(plan_id=confirmed.json()["plan_id"], time_from="2026-10-06T14:00:00Z",
+                                    time_to="2026-10-06T14:01:00Z", limit=1)
+                                chart = await local_http.get(path + "/market/history", params=chart_query)
+                                assert chart.status_code == 200, chart.text
+                                assert chart.json()["bars"][0]["open"] == "1.123456789012"
+                                assert chart.json()["price_basis"] == "NATIVE_TRADE_OHLC_RAW"
+                                assert chart.json()["coverage"] == "PARTIAL" and chart.json()["next_cursor"]
+                                chart_next = await local_http.get(path + "/market/history", params=dict(chart_query, cursor=chart.json()["next_cursor"]))
+                                assert chart_next.status_code == 200, chart_next.text
+                                assert chart_next.json()["acquisition_complete"] and chart_next.json()["coverage"] == "PARTIAL"
+                                chart_stream = await local_http.get(path + "/market/events", params=dict(plan_id=confirmed.json()["plan_id"], follow="false"))
+                                assert chart_stream.status_code == 200, chart_stream.text
+                                chart_frames = [json.loads(line[6:]) for line in chart_stream.text.splitlines() if line.startswith("data: ")]
+                                assert chart_frames[-1]["net_liquidation"] == "1.3", chart_stream.text
+                                assert chart_frames[-1]["quality_reasons"] == [] and chart_frames[-1]["display_only"]
+                                assert market.manager.active_stream_count == 0
+                                assert market.sockets[-1].closed and not market.native.submitted
                                 start_body = confirmed_details["start_request"]
                                 assert start_body == {"expected_version": 4, "plan_hash": content_hash("OptionExecutionSpec", spec.model_dump(mode="json")),
                                     "trade_date": spec.entry_policy.trade_date, "execution_target": target.model_dump(mode="json")}

@@ -1,4 +1,5 @@
 import {request} from './api';
+import {marketMarkup,bindMarket} from './market-workspace';
 type Row=Record<string,unknown>;
 const row=(value:unknown):Row=>value && typeof value==='object'?value as Row:{};
 const rows=(value:unknown):Row[]=>Array.isArray(value)?value.map(row):[];
@@ -23,18 +24,13 @@ export function workspaceSummary(item:Row,esc:Escape){
 }
 
 export function workspaceFooter(item:Row,esc:Escape){
-  const spec=row(row(item.plan).spec),legs=rows(spec.legs),policy=row(spec.order_policy),exit=row(spec.exit_policy);
-  const chart=(title:string,note:string,wide=false)=>`<article class="workspace-chart ${wide?'chart-wide':''}"><div class="card-title"><h3>${title}</h3><small>尚无行情序列</small></div><div class="chart-unavailable"><span>暂无可展示的行情</span><small>${note}</small></div></article>`;
-  return `<section id="workspace-market" class="card workspace-pane">${panelHead('workspace-market','行情工作区 · 底层 / 组合')}<div class="workspace-pane-body pad"><p class="section-note">底层、逐腿与同步净价工作区。当前接口未提供历史或实时序列，保留空态。</p><div class="workspace-charts">
-    ${chart(`${esc(row(legs[0]?.contract).underlying)} 底层走势`,'尚无底层报价与 K 线数据',true)}
-    ${legs.map((leg,index)=>{const contract=row(leg.contract);return chart(`L${index+1} · ${esc(contract.expiry)} ${esc(contract.strike)} ${contract.right==='C'?'Call':'Put'}`,'尚无该合约的 Bid / Ask 序列');}).join('')}
-    ${chart('组合同步净清算价（非 K 线）',`确认净限价 ${esc(policy.entry_signed_limit)} · 初始 SL ${esc(exit.initial_stop_value)} · TP ${esc(exit.take_profit_value ?? '未设置')}`,true)}
-    </div></div></section><section id="workspace-events" class="card workspace-pane">${panelHead('workspace-events','事件与审计')}<div class="workspace-pane-body pad"><div id="workspace-timeline" aria-live="polite"><p class="section-note">进入此区域后加载本组合的保存、确认与轮次事件。</p></div><div class="workspace-event-actions"><button type="button" id="workspace-events-refresh">刷新事件</button><a class="button" data-nav href="/options/audit?basket_id=${encodeURIComponent(String(item.basket_id))}">查看本组合操作事件 →</a></div></div></section>`;
+  return `<section id="workspace-market" class="card workspace-pane">${panelHead('workspace-market','行情工作区 · 底层 / 组合')}<div class="workspace-pane-body pad">${marketMarkup(item,esc)}</div></section><section id="workspace-events" class="card workspace-pane">${panelHead('workspace-events','事件与审计')}<div class="workspace-pane-body pad"><div id="workspace-timeline" aria-live="polite"><p class="section-note">进入此区域后加载本组合的保存、确认与轮次事件。</p></div><div class="workspace-event-actions"><button type="button" id="workspace-events-refresh">刷新事件</button><a class="button" data-nav href="/options/audit?basket_id=${encodeURIComponent(String(item.basket_id))}">查看本组合操作事件 →</a></div></div></section>`;
 }
 
 export function bindWorkspaceFrame(item:Row,signal:AbortSignal,esc:Escape){
   const workspace=document.querySelector<HTMLElement>('.confirmed-workspace');if(!workspace)return;
   bindTimeline(workspace,item,signal,esc);
+  bindMarket(workspace,item,signal,esc);
   workspace.addEventListener('click',event=>{
     const button=(event.target as Element).closest<HTMLButtonElement>('button');if(!button)return;
     if(button.dataset.paneCollapse){const pane=document.getElementById(button.dataset.paneCollapse);if(!pane)return;

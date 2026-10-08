@@ -47,6 +47,20 @@ def test_visible_workbench_import_details_and_navigation():
                     request_route.fulfill(content_type="text/event-stream", body=": keepalive\n\n")
                     return
                 payload = dict(items=[], next_cursor=0, projection_revision=0)
+            elif path.endswith('/market/history'):
+                assert parse_qs(urlparse(request.url).query)['plan_id'] == ['plan-fixture']
+                payload = dict(bars=[dict(canonical_id=leg['contract']['contract_id'], time="2026-10-08T13:30:00Z",
+                    open="4.11" if i == 0 else "2.91", high="4.24" if i == 0 else "2.98", low="4.10" if i == 0 else "2.90",
+                    close="4.20" if i == 0 else "2.93", volume=10) for i,leg in enumerate(spec['legs'])],
+                    next_cursor=None, source="ISOLATED_FIXTURE:provider_native", coverage="PARTIAL", acquisition_complete=True,
+                    time_from="2026-10-08T04:00:00Z",time_to="2026-10-09T04:00:00Z")
+            elif path.endswith('/market/events'):
+                quotes=[dict(contract_id=leg['contract']['contract_id'],bid="4.20" if i == 0 else "2.93",ask="4.23" if i == 0 else "2.96",
+                    as_of="2026-10-08T13:30:00Z",quality="EXECUTABLE") for i,leg in enumerate(spec['legs'])]
+                frame=dict(plan_id="plan-fixture",quotes=quotes,feed="OPRA",observed_at="2026-10-08T13:30:00Z",
+                    quote_as_of="2026-10-08T13:30:00Z",net_liquidation="1.24",quality_reasons=[],warnings=[],display_only=True)
+                request_route.fulfill(content_type="text/event-stream",body="id: 1\nevent: market_quote\ndata: "+json.dumps(frame)+"\n\n")
+                return
             elif path == "/imports" and request.method == "POST":
                 assert request.headers["idempotency-key"] and request.post_data_json["context"] is None
                 payload = dict(import_id="received", status="RECEIVED")
@@ -174,7 +188,7 @@ def test_visible_workbench_import_details_and_navigation():
                 assert request.post_data_json["review_hash"] == "f"*64
                 assert not any(call[1].endswith("/start") for call in calls)
                 basket_version += 1
-                confirmed_plan = dict(version=1, spec=spec, content_hash="d"*64)
+                confirmed_plan = dict(plan_id="plan-fixture", version=1, spec=spec, content_hash="d"*64)
                 payload = confirmed_plan
             elif path == "/baskets/basket-fixture/start":
                 assert request.post_data_json["plan_hash"] == "d"*64
@@ -348,6 +362,16 @@ def test_visible_workbench_import_details_and_navigation():
         assert 'SL / TP 按下方组合净价执行' in page.locator('.plan-summary').inner_text()
         assert not any('/audit' in call[1] for call in calls)
         assert page.get_by_role('link', name='查看本组合操作事件 →').get_attribute('href') == '/options/audit?basket_id=basket-fixture'
+        assert not any('/market/history' in call[1] or '/market/events' in call[1] for call in calls)
+        page.locator('#workspace-market').scroll_into_view_if_needed()
+        page.locator('.native-candle').first.wait_for()
+        page.locator('#market-net svg').wait_for()
+        assert '1.24' in page.locator('#market-net svg title').text_content()
+        assert page.locator('#market-net [data-net-value]').inner_text() == '—'
+        assert page.locator('.native-candle').count() == len(spec['legs'])
+        assert page.locator('[data-market-leg]').first.locator('[data-quotes] svg').count() == 1
+        assert '部分覆盖' in page.locator('#market-window').inner_text()
+        assert '连接已结束' in page.locator('#market-status').inner_text()
         page.locator('#workspace-events').scroll_into_view_if_needed()
         page.locator('.workspace-timeline').get_by_text('价格计划已确认').wait_for()
         assert len([call for call in calls if '/audit?basket_id=' in call[1]]) == 1
