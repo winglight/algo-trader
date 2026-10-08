@@ -54,6 +54,8 @@ from src.orders.options_leases import OptionWriterLeaseRepository
 from src.orders.options_group_service import OptionGroupService
 from ati_shared_sdk.common.options.cancel import OptionCancelClient, OptionCancelRequest
 from ati_shared_sdk.common.options.reprice import OptionReplaceRequest
+from src.orders.options_lifecycle_allocation import OptionLifecycleAllocationService
+from src.orders.routes.options_lifecycle import router as lifecycle_router
 from src.orders.options_terminal import OptionTerminalService
 from src.orders.options_emergency import OptionEmergencyService
 from ati_shared_sdk.common.options.emergency import OptionEmergencyRequest
@@ -129,7 +131,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                 orders_app.state.option_writer_service = OptionWriterLeaseService(OptionWriterLeaseRepository(order_sessions), guard)
                 orders_app.state.option_ownership_service = OptionOwnershipService(OptionOwnershipRepository(order_sessions), guard, runner)
                 orders_app.state.option_journal_collector = OptionJournalCollector(order_sessions, runner, guard)
-                for router in (leases_router, inputs_router, ownership_router, events_router, groups_router):
+                for router in (leases_router, inputs_router, ownership_router, events_router, groups_router, lifecycle_router):
                     orders_app.include_router(router)
                 repository = OptionProtectionRepository(exposure)
                 risk_app = FastAPI()
@@ -209,6 +211,8 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert permissions.data_entitlement == "UNKNOWN" and permissions.lifecycle_support == "UNKNOWN"
                             orders_app.state.option_group_service.runner = market.orders_runner
                             account = OptionAccountClient("http://account", service_token=tokens["risk"], client=account_http)
+                            orders_app.state.option_lifecycle_service = OptionLifecycleAllocationService(orders_app.state.option_ownership_service,
+                                OptionAccountClient("http://account", service_token=tokens["orders"], client=account_http))
                             orders_app.state.option_terminal_service = OptionTerminalService(orders_app.state.option_ownership_service,
                                 account=OptionAccountClient("http://account", service_token=tokens["orders"], client=account_http))
                             emergency = OptionEmergencyService(orders_app.state.option_group_service,
@@ -858,6 +862,19 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert executions.json()["items"] and all(isinstance(fill["price"], str) for fill in executions.json()["items"])
                                 inventory = (await execution_http.get(execution_path, params={"kind": "lots"})).json()
                                 assert all(lot["signed_remaining_contracts"] == 0 for lot in inventory["items"])
+                                round_path = '/options-api/v1/rounds/' + round_id
+                                gaps = await execution_http.get(round_path + '/reconciliation', params={'limit':1})
+                                assert gaps.status_code == 200, gaps.text
+                                assert gaps.json()['evidence_sources']['orders']['financial_sequence'] > 0
+                                assert gaps.json()['evidence_sources']['guardian']['state'] == 'CLOSED'
+                                assert 'observation' not in gaps.json() and 'ownership' not in gaps.json()
+                                if gaps.json()['next_cursor']:
+                                    next_gaps = await execution_http.get(round_path + '/reconciliation', params={'limit':1,'cursor':gaps.json()['next_cursor']})
+                                    assert next_gaps.status_code == 200, next_gaps.text
+                                lifecycle = await execution_http.get(round_path + '/lifecycle')
+                                assert lifecycle.status_code == 200, lifecycle.text
+                                assert lifecycle.json()['items'] == [] and lifecycle.json()['next_cursor'] is None
+                                assert (await execution_http.get(round_path + '/lifecycle/1')).status_code == 404
                                 # Local reports remain available without research consent.
                                 projected = await local.performance.refresh(round_id, subject)
                                 assert projected['realized'] and projected['round_id'] == round_id
@@ -896,6 +913,8 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 outsider = create_access_token("execution-outsider-" + str(uuid4()), secret="local-fixture-only", expire_minutes=5)
                                 assert (await execution_http.get(execution_path, headers={"Authorization": "Bearer " + outsider})).status_code == 404
                                 assert (await execution_http.get(audit_path, headers={"Authorization": "Bearer " + outsider})).status_code == 404
+                                for suffix in ('/reconciliation','/lifecycle','/lifecycle/1'):
+                                    assert (await execution_http.get(round_path + suffix,headers={'Authorization':'Bearer ' + outsider})).status_code == 404
                                 outsider_health = (await execution_http.get("/options-api/v1/operations/health", headers={"Authorization": "Bearer " + outsider})).json()
                                 assert outsider_health["round_states"] == {} and outsider_health["rounds"]["items"] == []
                                 outsider_report = await execution_http.get(report_path, headers={'Authorization':'Bearer ' + outsider})

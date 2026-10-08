@@ -10,12 +10,10 @@ from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery
 
 
-async def execution_page(service, round_id, subject, *, kind, cursor=None, limit=50):
+async def round_orders_evidence(service, round_id, subject):
     current = await service.repository.round(round_id, subject)
     entry = OptionEntryRequest.model_validate(current["entry_request"])
-    scope = digest([subject, round_id, kind])
-    items, offset = [], 0
-    reconciliation = None
+    evidence = None
     if current.get("preparation"):
         prepared = OptionEntryPrepared.model_validate(current["preparation"]).check(entry)
         query = ProtectionOrdersQuery(context=entry.context,
@@ -26,6 +24,14 @@ async def execution_page(service, round_id, subject, *, kind, cursor=None, limit
         evidence = await service.orders.research_snapshot(query)
         await service.guard.guard(entry.context)
         require(evidence.protection.query == query, "EXECUTION_SCOPE_CHANGED", "Orders returned another round.")
+    return current, entry, evidence
+
+
+async def execution_page(service, round_id, subject, *, kind, cursor=None, limit=50):
+    current, entry, evidence = await round_orders_evidence(service, round_id, subject)
+    scope = digest([subject, round_id, kind])
+    items, offset, reconciliation = [], 0, None
+    if evidence is not None:
         protection = evidence.protection
         reconciliation = dict(complete=protection.ownership.complete, as_of=protection.ownership.as_of,
             quality_reasons=protection.ownership.quality_reasons,

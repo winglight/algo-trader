@@ -190,6 +190,23 @@ def test_visible_workbench_import_details_and_navigation():
                     lots=[dict(lot_id="lot-fixture", contract_id=spec["legs"][0]["contract"]["contract_id"], signed_remaining_contracts=1, reserved_close_contracts=0)])
                 payload = dict(round_id="round-fixture", basket_id="basket-fixture", kind=kind, items=fixtures[kind], next_cursor=None, source_state="ORDERS",
                     reconciliation=dict(complete=False, as_of="2026-10-08T12:00:00Z", quality_reasons=["ORDER_STATE_UNRESOLVED"]))
+            elif path == '/rounds/round-fixture/reconciliation':
+                payload=dict(round_id='round-fixture',basket_id='basket-fixture',kind='reconciliation',source_state='ORDERS',next_cursor=None,
+                    reconciliation=dict(as_of='2026-10-08T12:00:00Z',complete=False,quality_reasons=['POSITION_MISMATCH']),
+                    evidence_sources=dict(orders=dict(as_of='2026-10-08T12:00:00Z',financial_sequence=12),
+                        guardian=dict(state='RECONCILE_REQUIRED',version=7,last_evaluated_at='2026-10-08T11:59:59Z',lease_expires_at='2026-10-08T12:00:15Z'),
+                        account=dict(as_of='2026-10-08T11:59:58Z',recorded_at='2026-10-08T11:59:59Z')),
+                    items=[dict(kind='POSITION_DIFF',source='Account',identity=spec['legs'][0]['contract']['contract_id'],reasons=['POSITION_MISMATCH'],
+                        facts=dict(round_signed_contracts=1,broker_signed_contracts=2,account_owned_signed_contracts=1,unallocated_signed_contracts=1)),
+                        dict(kind='UNALLOCATED_LIFECYCLE',source='Account',identity=spec['legs'][0]['contract']['contract_id'],reasons=['LIFECYCLE_OWNERSHIP_REQUIRED'],
+                            facts=dict(kind='ASSIGNMENT',revision=1,effective_date='2026-10-08'))])
+            elif path in ('/rounds/round-fixture/lifecycle','/rounds/round-fixture/lifecycle/9'):
+                receipt=dict(sequence=9,event_ref='lifecycle-fixture',kind='ASSIGNMENT',source='IB_ACCOUNT',revision=1,correction_of_revision=None,
+                    contract_id=spec['legs'][0]['contract']['contract_id'],effective_at=None,effective_date='2026-10-08',allocated_at='2026-10-08T12:00:00Z',
+                    disposition='REVIEW_ONLY',review_required=True,signed_option_contracts_delta=1,delivered_shares=-100,cash_delta='60000.123456789012')
+                payload=dict(kind='lifecycle',items=[receipt],next_cursor=None,source_state='LIFECYCLE_ARCHIVE') if path.endswith('/lifecycle') else dict(
+                    receipt={**receipt,'attributions':[dict(lot_id='lot-fixture',round_id='round-fixture',basket_id='basket-fixture',
+                        contract_id=receipt['contract_id'],signed_option_contracts_delta=1,delivered_shares=-100,cash_delta=receipt['cash_delta'])]})
             elif path == "/rounds/round-fixture/control-context":
                 common = dict(context=target, expected_version=round_version)
                 payload = dict(round_id="round-fixture", resource_version=round_version, state="ARMED", control_context=dict(
@@ -341,6 +358,28 @@ def test_visible_workbench_import_details_and_navigation():
         page.set_viewport_size({"width": 1440, "height": 950})
         page.get_by_role("tab", name="实际归属持仓", exact=True).click()
         page.get_by_text("lot-fixture", exact=True).wait_for()
+        assert not any('/reconciliation?' in call[1] or '/lifecycle?' in call[1] for call in calls)
+        page.get_by_role('tab',name='对账缺口',exact=True).click()
+        page.get_by_text('持仓差异',exact=True).wait_for()
+        page.get_by_text('账户 broker 张数：2',exact=True).wait_for()
+        page.screenshot(path=str(output / 'workbench-reconciliation.png'),full_page=True)
+        assert not any('/lifecycle?' in call[1] for call in calls)
+        page.get_by_role('tab',name='生命周期与交割',exact=True).click()
+        page.get_by_text('交割需复核',exact=True).wait_for()
+        page.get_by_text('2026-10-08 · 仅日期',exact=True).wait_for()
+        assert not any('/lifecycle/9' in call[1] for call in calls)
+        page.screenshot(path=str(output / 'workbench-lifecycle.png'),full_page=True)
+        page.get_by_role('button',name='查看归属回执',exact=True).click()
+        page.get_by_role('heading',name='生命周期归属回执',exact=True).wait_for()
+        page.get_by_text('60000.123456789012',exact=True).wait_for()
+        assert not page.locator('#lifecycle-receipt pre').is_visible()
+        page.screenshot(path=str(output / 'workbench-lifecycle-detail.png'),full_page=True)
+        page.set_viewport_size({'width':390,'height':844})
+        page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.screenshot(path=str(output / 'workbench-lifecycle-mobile.png'),full_page=True)
+        page.get_by_role('button',name='关闭归属回执',exact=True).click()
+        page.set_viewport_size({'width':1440,'height':950})
         page.get_by_role("button", name="收起委托与成交").click()
         assert page.locator("#execution-content").is_hidden()
         page.get_by_role("link", name="到期与动作日历", exact=True).click()
