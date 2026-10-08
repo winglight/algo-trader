@@ -30,6 +30,8 @@ conflict. Basket revision conflicts return HTTP 409.
 |POST `/options-api/v1/rounds/{id}/close`|`context`, round `expected_version`, audit `reason`, `expected_protection_version`, optional `requested_groups`; Guardian USER exit request|
 |POST `/options-api/v1/rounds/{id}/tighten`|Same scope/audit/versions plus `new_stop_value`; Risk enforces that the effective stop cannot decrease|
 |POST `/options-api/v1/rounds/{id}/reprice`|`context`, round `expected_version`, audit `reason`, `group_id`, `expected_group_version`, `new_signed_limit`, `quote_snapshot_hash`; only this round's OPEN/CLOSE groups|
+|POST `/options-api/v1/rounds/{id}/emergency-close`|`context`, round `expected_version`, audit `reason`, `expected_writer_version`, explicit `confirmed: true`; persist user-authorized Orders takeover|
+|GET `/options-api/v1/rounds/{id}/writer`|Current Orders writer lease/version and latest emergency status, scoped to the frozen round and authenticated owner|
 |GET `/options-api/v1/controls/{id}`|User-scoped retained request, authenticated audit, phase, backend evidence/result and error codes|
 
 Start is manual even when a plan requests DAILY_FIRST_APPROVED; automated first
@@ -87,6 +89,17 @@ further opening. CLOSE repricing is forwarded through Risk; Guardian owns its
 terminal reconciliation and successor. Local never supplies positions, leases,
 replacement quantities or native send authorization.
 
+Emergency takeover requires explicit confirmation and the observed Orders writer
+version. Local rejects an unexpired Guardian lease before accepting the command;
+Orders independently rechecks expiry and version under its own lock. Local records
+the authenticated subject, a stable confirmation ID and database confirmation time
+with the exact backend command. This entry uses the retained preparation and
+Orders ports, so it does not require a live Risk response. Orders retains sole
+emergency dispatch authority, reconciles any inherited close before sending the
+remaining exit, and reports ACTIVE/CLOSED through the writer endpoint. Guardian
+resumes reservation release after the existing emergency terminal proof. The
+control receipt records acceptance; the emergency/round states record completion.
+
 The existing HTTP/MariaDB Guardian main flow now creates, previews, confirms and
 starts its ordinary successful round through this API, reconstructs the Local
 service, consumes the work queue, then verifies the original open/close and
@@ -94,6 +107,5 @@ reservation release plus Local CLOSED/READY. Broker and account certification
 inputs remain explicit fixtures, not live certification.
 
 Remaining L01 work includes signed imports and review/accept, standalone proposal
-generation, daily-first authorization, the emergency takeover user entry and event
-delivery. Compose/registry publication and
+generation, daily-first authorization and event delivery. Compose/registry publication and
 UI are handled in their original REL01/F02 work packages.
