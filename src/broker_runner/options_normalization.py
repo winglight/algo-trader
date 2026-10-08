@@ -88,6 +88,9 @@ class RunnerOptionNormalizer:
         if raw["normalized_hash"] is not None: return True
         try:
             require(sha256(raw["raw_payload"]).hexdigest() == raw["raw_hash"], "RAW_AUTHORITY_CONFLICT", "Native bytes changed.")
+            from .options_flex_trades import SOURCE, FlexTradeCancellations, check_native_cancellation
+            if raw["source"] == SOURCE:
+                return await FlexTradeCancellations(self.sessions).process(target, receipt_id)
             observed = ExecutionTarget.model_validate(_payload(raw["observed_target"]))
             require(account_key(observed) == account_key(target), "EXECUTION_TARGET_CHANGED", "Raw evidence changed stable account.")
             event = OptionRawEvent(scope_of(observed), raw["source"], raw["raw_payload"], raw["native_event_id"])
@@ -103,6 +106,7 @@ class RunnerOptionNormalizer:
             async with self.sessions() as session:
                 account = await self.journal._lock(session, observed)
                 await self.recheck_qualifications(session, observed, adapter.adapter_id, resolutions)
+                await check_native_cancellation(session, observed, facts)
                 await self.journal.normalize_in_transaction(session, observed, account, receipt_id, facts)
             return True
         except (BrokerContractError, OptionDomainError, ValidationError) as exc:

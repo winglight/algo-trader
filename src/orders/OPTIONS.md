@@ -418,3 +418,20 @@ the original only after Risk proves its claim unchanged. Orders that have crosse
 the send boundary continue to require native terminal reconciliation; this API
 cannot edit them. Install the synchronized LEGACY_ADMISSION amendment table and
 the EXPOSURE command constraint update before enabling the new path.
+
+IB Activity Flex imports and configured report reads also retain explicit
+option trade cancellations from Trades execution detail. The original trade
+must be uniquely linked by origTradeID (and origTransactionID when present),
+with reversing quantity and matching native contract, original price and date.
+Runner archives the original XML and publishes a pending raw journal receipt;
+normalization resumes after restart and requires matching retained TWS
+execution evidence. A matched cancellation posts a sparse bust revision to the
+existing Orders ledger, restating the original execution time and retaining
+independent fees. Overlapping reports cannot book the cancellation twice.
+
+Later TWS revisions of the cancelled execution family remain unresolved for
+reconciliation instead of colliding with the bust revision or restoring the
+position. Missing/ambiguous original rows do not infer a cancellation. The
+LIFECYCLE_EVIDENCE installer block now includes broker_option_flex_trade_cancel;
+install it before enabling the updated IB normalizer. This does not certify
+account source completeness or turn provisional commissions into final fees.
