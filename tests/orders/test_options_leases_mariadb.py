@@ -399,6 +399,8 @@ def test_orders_application_lifecycle_uses_existing_database_and_closes_its_scop
                 assert app.state.option_writer_service.repository.sessions is sessions
                 assert app.state.option_journal_collector.sessions is sessions
                 assert app.state.option_journal_collector.client is broker
+                assert app.state.option_journal_collector.account_fees.sessions is sessions
+                assert app.state.option_journal_collector.account_fees.client is app.state.option_terminal_service.account
                 assert app.state.option_ownership_service.repository.sessions is sessions
                 assert app.state.option_ownership_service.runner is broker
                 assert app.state.option_lifecycle_service.ownership is app.state.option_ownership_service

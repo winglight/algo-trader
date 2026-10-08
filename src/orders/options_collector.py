@@ -23,6 +23,7 @@ class OptionJournalCollector:
         self.sessions, self.client, self.guard = session_factory, client, guard
         self.inbox = OptionEventInbox(session_factory)
         self._after_account = ""
+        self.account_fees = None
 
     async def _cursor(self, session, target):
         await session.execute("""INSERT INTO option_broker_feed_cursor (account_key) VALUES (:key)
@@ -107,6 +108,13 @@ class OptionJournalCollector:
                 "BROKER_OPTIONS_RESPONSE_INVALID", "Runner changed the requested feed scope or cursor.")
         consumed = await self.ingest(page)
         applied = await self.replay(target, limit=limit)
+        if self.account_fees is not None:
+            try:
+                await self.account_fees.collect(target, limit=limit)
+            except OptionDomainError as exc:
+                LOGGER.debug("Option account fees await source: %s", exc.code)
+            except Exception:
+                LOGGER.exception("Option account fee collection failed")
         async with self.sessions() as session:
             await lock_account(session, target)
             cursor = await self._cursor(session, target)

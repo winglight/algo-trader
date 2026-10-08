@@ -329,3 +329,25 @@ Delivered stock and cash stay `REVIEW_ONLY`; ownership reports
 operation neither trades delivered assets nor adds another cash debit or fee.
 An unallocated new broker revision remains blocking in Account. Broader lifecycle
 types and broker-source completeness are not inferred by attribution.
+
+## Account fee attribution
+
+The existing journal collector also reads authenticated Account fee pages after
+execution replay. It retains immutable native fee records and complete source
+pages in `option_account_fee_receipt`, with persistent delivery/replay cursors.
+An Alpaca fee with an explicit execution ID can attach only to one retained
+option execution, either directly or through its validated REST/WS alias.
+Unreferenced, unmatched or conflicting fees remain pending for reconciliation.
+
+Multiple native fee components are summed with Decimal into a new fee revision
+on the same fill. Attribution, the exact commission projection and financial
+outbox commit together; retries and restart do not add another charge. A fee
+projection owned by another source is never overwritten. The projection keeps
+the execution's economic time for cost restatement; original native fee dates
+and timestamps remain in the Account page. Fees stay PROVISIONAL without source
+finality, and this operation does not change Account cash or create executions.
+
+Orders ownership includes verified `allocated_fee_refs`; after Account refresh,
+its existing fee list reports ALLOCATED for those records. Missing fees or source
+completeness are not inferred from successful allocation. Empty allocation refs
+are omitted from the wire to preserve previous evidence serialization.

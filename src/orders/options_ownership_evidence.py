@@ -15,6 +15,7 @@ from ati_shared_sdk.common.options.protection import ProtectionOrdersEvidence, P
 
 from .options_ownership import check_lot_identity, lot_values, ownership_projection, payload, rows
 from .options_store import lock_account, row
+from .options_account_fees import allocated_fee_refs
 
 
 MAX_EVIDENCE_ROWS = 10000
@@ -141,6 +142,9 @@ class OptionOwnershipRepository:
             wire = dict(execution_target=target.model_dump(mode="json"), as_of=utc_string(now), complete=not reasons,
                 lots=[lot.model_dump(mode="json") for lot in lots], allocated_lifecycle_refs=sorted(projection.allocated_lifecycle_refs),
                 unresolved_order_refs=sorted(unresolved), owned_order_refs=owned, quality_reasons=sorted(reasons))
+            fee_refs = await allocated_fee_refs(session, key)
+            if fee_refs:
+                wire["allocated_fee_refs"] = fee_refs
             # Account persists this entire evidence object with its checkpoint.
             # Delivery progress proves neither source completeness nor lifecycle allocation.
             checkpoint = digest({"evidence": wire, "financial_sequence": account["account_sequence"],
