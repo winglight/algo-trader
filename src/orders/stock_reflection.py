@@ -118,6 +118,9 @@ class CashReflectionRepository(CashControlRepository):
                 WHERE account_key=:key AND order_id=:order""", {"key": account_key(query.context), "order": query.order_id,
                 "receipt": canonical_bytes(wire).decode(), "hash": digest(wire)})
             state = evidence.native_evidence.state
+            from .cash_reduction import CashReductionRepository
+            await CashReductionRepository(self.dispatch).settle(session, query.context, query.order_id,
+                Decimal(state.filled_quantity), query.evidence_ref)
             await session.execute("UPDATE orders SET status=:status,filled_quantity=:filled,remaining_quantity=0 WHERE id=:order",
                 {"order": query.order_id, "filled": Decimal(state.filled_quantity),
                  "status": "Filled" if state.status == "FILLED" else "Rejected" if state.status == "REJECTED" else "Cancelled"})

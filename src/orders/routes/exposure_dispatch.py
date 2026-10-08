@@ -64,6 +64,27 @@ async def readiness(request: Request):
     return (await admission_readiness(request.app.state, target)).model_dump(mode="json")
 
 
+@router.post("/reduction-evidence")
+async def reduction_evidence(request: Request):
+    from ati_shared_sdk.common.options.cash_reduction import CashReductionQuery
+    from ..cash_reduction import CashReductionRepository
+    auth = getattr(request.app.state, "options_service_auth", None)
+    require(auth is not None, "SERVICE_AUTH_UNCONFIGURED", "Explicit service authentication is required.")
+    auth.authenticate(request.headers.get("authorization"), allowed=frozenset({"risk"}))
+    require(not request.query_params, "CASH_OWNERSHIP_INVALID", "Closing proof does not accept overrides.")
+    try:
+        query = CashReductionQuery.model_validate(strict_json_loads(await request.body()))
+    except ValidationError as exc:
+        raise OptionDomainError("CASH_OWNERSHIP_INVALID", "A complete closing allocation reference is required.") from exc
+    dispatch = getattr(request.app.state, "exposure_dispatch_repository", None)
+    guard = getattr(request.app.state, "exposure_dispatch_guard", None)
+    require(dispatch is not None and guard is not None, "CASH_OWNERSHIP_UNAVAILABLE", "Closing ownership is unavailable.")
+    await guard.guard(query.context)
+    result = await CashReductionRepository(dispatch).proof(query)
+    await guard.guard(query.context)
+    return result
+
+
 @router.post("/authorize")
 async def authorize(request: Request):
     auth = getattr(request.app.state, "options_service_auth", None)

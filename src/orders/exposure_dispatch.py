@@ -15,7 +15,7 @@ from uuid import uuid4
 
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_string, decimal_value, digest, strict_json_loads, utc_datetime, utc_string
-from ati_shared_sdk.common.options.cash_exposure import CashAdmissionPolicy, CashExposureEstimate, estimate_cash_opening
+from ati_shared_sdk.common.options.cash_exposure import CashAdmissionPolicy, CashExposureEstimate, estimate_cash_order
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.exposure import ExposureCommit, ExposureReserve
 from ati_shared_sdk.common.options.models import Reservation
@@ -71,7 +71,7 @@ class ExposureDispatchRepository:
                     "EXPOSURE_DISPATCH_CONFLICT", "Retained estimation evidence changed.")
             estimate = CashExposureEstimate.model_validate(evidence["estimate"])
             policy = CashAdmissionPolicy.model_validate(evidence["policy"])
-            reproduced = estimate_cash_opening(estimate.order, estimate.instrument, estimate.fees,
+            reproduced = estimate_cash_order(estimate.order, estimate.instrument, estimate.fees,
                 now=max(utc_datetime(estimate.instrument.as_of), utc_datetime(estimate.fees.as_of)))
             claim = request.claim
             require(reproduced == estimate and policy.enabled and policy.context == claim.execution_target and
@@ -84,7 +84,8 @@ class ExposureDispatchRepository:
                     claim.expires_at == utc_string(min(utc_datetime(estimate.expires_at), utc_datetime(policy.expires_at))) and
                     len(claim.contract_deltas) == 1 and
                     (claim.contract_deltas[0].instrument_id, claim.contract_deltas[0].asset_class, claim.contract_deltas[0].signed_quantity) ==
-                    (estimate.order.instrument_id, estimate.order.asset_class, estimate.order.quantity),
+                    (estimate.order.instrument_id, estimate.order.asset_class, decimal_string(decimal_value(estimate.order.quantity) *
+                        (-1 if estimate.order.side == "SELL" else 1))),
                     "EXPOSURE_DISPATCH_CONFLICT", "Retained cash estimate does not reproduce the admitted claim.")
             result["estimate"], result["policy"] = estimate, policy
         if result["reservation_receipt"] is not None:
@@ -126,9 +127,12 @@ class ExposureDispatchRepository:
                 (claim.execution_target, stored["order_id"], claim.command_id, stored["reservation_id"], stored["order_payload_hash"],
                  digest(claim.model_dump(mode="json")), stored["request"].account_checkpoint, claim.expires_at),
                 "EXPOSURE_DISPATCH_CONFLICT", "Native request is not this order's immutable admission.")
-        require(claim.owner_domain in {"LEGACY", "MANUAL"} and claim.opening_or_reducing == "OPENING" and
+        require(claim.owner_domain in {"LEGACY", "MANUAL"} and
+                ((claim.opening_or_reducing == "OPENING" and command.stock.side == "BUY") or
+                 (claim.opening_or_reducing == "REDUCING" and command.stock.side == "SELL" and claim.reduction_ref is not None)) and
                 len(claim.contract_deltas) == 1 and claim.contract_deltas[0].asset_class == "US_EQUITY" and
-                decimal_value(claim.contract_deltas[0].signed_quantity) == decimal_value(command.stock.quantity),
+                decimal_value(claim.contract_deltas[0].signed_quantity) == decimal_value(command.stock.quantity) *
+                    (-1 if command.stock.side == "SELL" else 1),
                 "EXPOSURE_DISPATCH_CONFLICT", "Native stock order does not match admitted exposure.")
         if stored.get("estimate") is not None:
             estimate, stock = stored["estimate"].order, command.stock
@@ -158,6 +162,14 @@ class ExposureDispatchRepository:
             stored = self._read(await row(session, "SELECT * FROM order_exposure_dispatch WHERE account_key=:key AND order_id=:order", params))
             require(stored["phase"] == "SENDING" and stored.get("native_dispatch") == command,
                     "EXPOSURE_DISPATCH_UNRESOLVED", "Orders has no active send for this exact native payload.")
+            if stored["request"].claim.reduction_ref is not None:
+                from .cash_reduction import CashReductionRepository
+                from ati_shared_sdk.common.options.cash_reduction import CashReductionQuery
+                proof = await CashReductionRepository(self)._proof(session, CashReductionQuery(context=command.context,
+                    reduction_ref=stored["request"].claim.reduction_ref))
+                require(proof.allocation.order_id == command.intent.order_id and
+                        proof.allocation.order_payload_hash == command.intent.order_payload_hash,
+                        "CASH_OWNERSHIP_INVALID", "Closing allocation belongs to another send.")
             clock = await row(session, "SELECT UTC_TIMESTAMP(6) AS now", {})
             now = clock["now"].replace(tzinfo=timezone.utc)
             deadline = min(now + timedelta(seconds=2), utc_datetime(command.intent.expires_at))
@@ -268,10 +280,12 @@ class LegacyExposureAdmission:
         require(not modification, "EXPOSURE_MODIFICATION_REQUIRES_RECONCILIATION",
                 "Coordinated modifications need a verified replacement and exposure adjustment.")
         request = ExposureReserve.model_validate(request.model_dump(mode="json"))
-        require(request.claim.owner_domain in {"LEGACY", "MANUAL"} and request.claim.opening_or_reducing == "OPENING",
+        require(request.claim.owner_domain in {"LEGACY", "MANUAL"} and
+                (request.claim.opening_or_reducing == "OPENING" or request.claim.reduction_ref is not None),
                 "EXPOSURE_REDUCTION_REQUIRES_OWNERSHIP", "Owned reductions and option groups require their dedicated proof paths.")
         effect = submission.position_effect.value if isinstance(submission.position_effect, Enum) else submission.position_effect
-        require(not submission.reduce_only and effect not in {"CLOSE", "REDUCE", "REVERSE"},
+        require((request.claim.opening_or_reducing == "OPENING" and not submission.reduce_only and effect not in {"CLOSE", "REDUCE", "REVERSE"})
+                or (request.claim.opening_or_reducing == "REDUCING" and effect == "CLOSE" and request.claim.reduction_ref is not None),
                 "EXPOSURE_REDUCTION_REQUIRES_OWNERSHIP", "A caller's closing flag does not prove owned quantities.")
         asset = {"STK": "US_EQUITY", "FUT": "FUTURE", "CRYPTO_SPOT": "CRYPTO_SPOT",
                  "CRYPTO_PERPETUAL": "CRYPTO_PERPETUAL"}.get(submission.sec_type)

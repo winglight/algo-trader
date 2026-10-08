@@ -7,7 +7,8 @@ from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.exposure import AccountExposureClaim, ExposureCommit, ExposureRelease, ExposureReserve, ExposureReflect
 from ati_shared_sdk.common.options.models import ExecutionTarget, Reservation
-from ati_shared_sdk.common.options.canonical import utc_datetime
+from ati_shared_sdk.common.options.canonical import decimal_value, utc_datetime
+from ati_shared_sdk.common.options.cash_reduction import CashReductionQuery, CashReductionEvidence
 from ati_shared_sdk.common.options.stock_control import StockTerminalQuery, StockTerminalEvidence, StockReflectionEvidence
 
 from .exposure_repository import AccountScope, ExposureRepository, ExposureRequest
@@ -34,14 +35,33 @@ class ExposureService:
     def certify(self, claim):
         require(claim.owner_domain in {"LEGACY", "MANUAL"}, "OPTIONS_PREPARATION_REQUIRED",
                 "Option entries use the atomic reservation and Guardian preparation path.")
-        require(claim.opening_or_reducing == "OPENING", "EXPOSURE_REDUCTION_REQUIRES_OWNERSHIP",
+        require(claim.opening_or_reducing == "OPENING" or
+                (claim.estimation_source == "cash-owned-close-v1" and claim.reduction_ref is not None), "EXPOSURE_REDUCTION_REQUIRES_OWNERSHIP",
                 "A reduction requires verified owned quantities and closing allocation.")
-        allowed = self.certified_sources.get(claim.estimation_source, frozenset())
-        if claim.estimation_source == "cash-limit-v1" and "US_EQUITY" not in allowed and self.admission_policies is not None:
+        source = "cash-limit-v1" if claim.estimation_source == "cash-owned-close-v1" else claim.estimation_source
+        allowed = self.certified_sources.get(source, frozenset())
+        if source == "cash-limit-v1" and "US_EQUITY" not in allowed and self.admission_policies is not None:
             self.admission_policies.resolve(claim.execution_target, self.repository.clock())
             allowed = allowed | {"US_EQUITY"}
         require(all(delta.asset_class in allowed for delta in claim.contract_deltas),
                 "EXPOSURE_ESTIMATE_UNAVAILABLE", "No certified estimator covers these assets.")
+
+    async def reduction(self, claim, payload_hash, order_id=None):
+        if claim.opening_or_reducing != "REDUCING":
+            return None
+        require(self.terminal_orders is not None, "CASH_OWNERSHIP_UNAVAILABLE", "Risk needs independently authenticated closing allocations.")
+        query = CashReductionQuery(context=claim.execution_target, reduction_ref=claim.reduction_ref)
+        proof = CashReductionEvidence.model_validate((await self.terminal_orders.cash_reduction(query)).model_dump(mode="json"))
+        allocation = proof.allocation
+        require(proof.query == query and allocation.order_payload_hash == payload_hash
+                and (order_id is None or str(allocation.order_id) == str(order_id))
+                and (allocation.owner_domain, allocation.owner_id) == (claim.owner_domain, claim.owner_id)
+                and len(claim.contract_deltas) == 1 and claim.contract_deltas[0].asset_class == "US_EQUITY"
+                and claim.contract_deltas[0].instrument_id == allocation.instrument_id
+                and decimal_value(claim.contract_deltas[0].signed_quantity) == -allocation.quantity
+                and decimal_value(claim.incremental_max_loss_cash) == 0,
+                "CASH_OWNERSHIP_INVALID", "Reduction must match its reserved original executions and complete closing order.")
+        return proof
 
     async def proof(self, target):
         require(self.account is not None, "ACCOUNT_EVIDENCE_UNAVAILABLE", "Risk needs independently authenticated Account evidence.")
@@ -86,9 +106,10 @@ class ExposureService:
             required_cash=claim.required_cash, incremental_risk_cash=claim.incremental_max_loss_cash,
             estimation_source=claim.estimation_source, snapshot_id=claim.broker_snapshot_id,
             account_checkpoint=request.account_checkpoint, source_claim=claim)
+        reduction = await self.reduction(claim, request.order_payload_hash)
         async def execute(repo):
-            await repo.verify_account_evidence(evidence)
-            return self.wire(await repo.reserve(internal), target)
+            await repo.verify_account_evidence(evidence, reducing=reduction is not None)
+            return self.wire(await repo.reserve(internal, reduction_evidence=reduction), target)
         return await self.repository.public_command(scope, claim.command_id, "RESERVE", body, execute)
 
     async def claim(self, reservation_id, request: ExposureCommit):
@@ -104,11 +125,12 @@ class ExposureService:
         self.wire(row, target)
         self.certify(AccountExposureClaim.model_validate(row["source_claim"]))
         evidence = await self.proof(target)
+        reduction = await self.reduction(AccountExposureClaim.model_validate(row["source_claim"]), request.order_payload_hash, request.order_id)
         async def execute(repo):
-            await repo.verify_account_evidence(evidence)
+            await repo.verify_account_evidence(evidence, reducing=reduction is not None)
             claimed = await repo.claim(scope, reservation_id, expected_version=request.expected_version,
                 order_id=request.order_id, order_payload_hash=request.order_payload_hash,
-                profile_id=target.profile_id, generation=target.expected_generation)
+                profile_id=target.profile_id, generation=target.expected_generation, reduction_evidence=reduction)
             require(claimed["account_checkpoint"] == evidence.checkpoint, "ACCOUNT_CHECKPOINT_CHANGED",
                     "A fresh claim command cannot authorize dispatch against a changed Account checkpoint.")
             return self.wire(claimed, target)
@@ -201,4 +223,6 @@ class ExposureService:
         self.wire(stored, request.context)
         self.certify(AccountExposureClaim.model_validate(stored["source_claim"]))
         evidence = await self.proof(request.context)
-        return await self.repository.authorize_dispatch(request, evidence)
+        reduction = await self.reduction(AccountExposureClaim.model_validate(stored["source_claim"]),
+            request.intent.order_payload_hash, request.intent.order_id)
+        return await self.repository.authorize_dispatch(request, evidence, reduction_evidence=reduction)

@@ -70,12 +70,13 @@ class ExposureRequest(AdmissionModel):
 
     @model_validator(mode="after")
     def nonzero_estimate(self):
-        require(any(decimal_value(getattr(self, name)) > 0 for name in
+        reducing = self.source_claim is not None and self.source_claim.opening_or_reducing == "REDUCING"
+        require(reducing or any(decimal_value(getattr(self, name)) > 0 for name in
                     ("required_bp_cash", "required_cash", "incremental_risk_cash")),
                 "EXPOSURE_ESTIMATE_UNAVAILABLE", "Opening exposure cannot use an all-zero estimate.")
         if self.source_claim is not None:
             claim = self.source_claim
-            require(claim.opening_or_reducing == "OPENING", "EXPOSURE_REDUCTION_REQUIRES_OWNERSHIP", "Reduction uses a verified owned-quantity path.")
+            require(not reducing or claim.reduction_ref is not None, "EXPOSURE_REDUCTION_REQUIRES_OWNERSHIP", "Reduction uses a verified owned-quantity path.")
             require((claim.execution_target.broker, claim.execution_target.environment, claim.execution_target.account_id,
                 claim.execution_target.profile_id, claim.execution_target.expected_generation, claim.command_id,
                 claim.owner_domain, claim.owner_id, claim.required_cash, claim.required_buying_power,
@@ -192,7 +193,7 @@ class ExposureRepository:
             require(digest(receipt) == result["receipt_hash"], "EXPOSURE_RECEIPT_CONFLICT", "Exposure command receipt changed.")
             return receipt
 
-    async def verify_account_evidence(self, evidence: AccountEvidenceSnapshot):
+    async def verify_account_evidence(self, evidence: AccountEvidenceSnapshot, *, reducing=False):
         """Compare a remotely collected proof inside the financial transaction.
 
         A caller in public_command uses the bound repository, so this check and
@@ -203,7 +204,7 @@ class ExposureRepository:
         scope = AccountScope(broker=target.broker, environment=target.environment, account_id=target.account_id)
         async with self.sessions() as session:
             budget = await self._lock(session, scope.key)
-            self._ready(budget, self._now())
+            self._ready(budget, self._now(), reducing=reducing)
             evidence.require_fresh(self.clock())
             require(evidence.complete, "ACCOUNT_RECONCILIATION_REQUIRED", "Account evidence has unresolved exposure or permissions.")
             observation = evidence.observation
@@ -223,7 +224,7 @@ class ExposureRepository:
             {"id": str(uuid4()), "key": account_key, "aggregate": aggregate_id, "kind": event_type,
              "hash": digest(payload), "payload": canonical_bytes(payload).decode(), "now": self._now()})
 
-    async def authorize_dispatch(self, request, evidence):
+    async def authorize_dispatch(self, request, evidence, *, reduction_evidence=None):
         """Fresh read under the budget lock; never replay a claim-command receipt."""
         intent, target = request.intent, request.context
         scope = AccountScope(broker=target.broker, environment=target.environment, account_id=target.account_id)
@@ -234,10 +235,11 @@ class ExposureRepository:
                 yield session
             bound = copy(self)
             bound.sessions = same_session
-            await bound.verify_account_evidence(evidence)
             stored = await self._row(session, "SELECT * FROM account_exposure_claims WHERE account_key=:key AND reservation_id=:id",
                                      {"key": scope.key, "id": intent.reservation_id})
             require(stored is not None, "RESERVATION_NOT_FOUND", "Dispatch reservation is missing.")
+            reducing = self._reduction(stored, reduction_evidence)
+            await bound.verify_account_evidence(evidence, reducing=reducing)
             stored = self._read(stored)
             claim = AccountExposureClaim.model_validate(stored["source_claim"])
             require(stored["status"] == "COMMITTED" and stored["owner_domain"] in {"LEGACY", "MANUAL"} and
@@ -367,7 +369,7 @@ class ExposureRepository:
         return evidence
 
     @staticmethod
-    def _ready(budget, now):
+    def _ready(budget, now, *, reducing=False):
         if budget.get("admission_evidence") is not None:
             proof = strict_json_loads(budget["admission_evidence"])
             require(digest(proof) == budget["admission_evidence_hash"], "ADMISSION_EVIDENCE_INVALID", "Account activation proof changed.")
@@ -379,17 +381,32 @@ class ExposureRepository:
         require(budget["all_order_writers_admission_version"] >= 1, "ADMISSION_WRITERS_INCOMPLETE", "Not all account order writers use admission.")
         require(budget["complete"] and budget["unresolved_orders"] == 0 and budget["unallocated_positions"] == 0,
                 "ACCOUNT_RECONCILIATION_REQUIRED", "Unresolved account risk blocks new entry.")
-        require(not budget["global_halt"], "ACCOUNT_HALTED", "Account has halted new exposure.")
+        require(reducing or not budget["global_halt"], "ACCOUNT_HALTED", "Account has halted new exposure.")
         require(budget["as_of"] is not None and timedelta(0) <= now - budget["as_of"] <= timedelta(seconds=5),
                 "ACCOUNT_SNAPSHOT_STALE", "Account snapshot must be at most five seconds old.")
 
     @staticmethod
-    def _capacity(budget, totals, bp, cash, risk):
+    def _capacity(budget, totals, bp, cash, risk, *, reducing=False):
         with localcontext() as context:
             context.prec = 160
             require(totals["bp"] + bp <= min(budget["free_bp_cash"], budget["bp_limit_cash"]), "ACCOUNT_BP_EXCEEDED", "Shared account buying power is insufficient.")
             require(totals["cash"] + cash <= budget["cash_available"], "ACCOUNT_CASH_EXCEEDED", "Shared account cash is insufficient.")
-            require(totals["risk"] + risk + budget["open_risk_cash"] <= budget["max_open_risk_cash"], "ACCOUNT_RISK_EXCEEDED", "Shared account risk budget is insufficient.")
+            require((reducing and risk == 0) or totals["risk"] + risk + budget["open_risk_cash"] <= budget["max_open_risk_cash"], "ACCOUNT_RISK_EXCEEDED", "Shared account risk budget is insufficient.")
+
+    def _reduction(self, stored, proof):
+        source = stored.get("source_claim")
+        if isinstance(source, str):
+            source = strict_json_loads(source)
+        claim = AccountExposureClaim.model_validate(source) if source is not None else None
+        if claim is None or claim.opening_or_reducing != "REDUCING":
+            require(proof is None, "CASH_OWNERSHIP_INVALID", "Opening cannot use a closing proof.")
+            return False
+        require(proof is not None and proof.query.context == claim.execution_target
+                and proof.query.reduction_ref == claim.reduction_ref
+                and proof.allocation.order_payload_hash == stored["order_payload_hash"]
+                and utc_datetime(proof.checked_at) <= self.clock() < utc_datetime(proof.checked_at) + timedelta(seconds=2),
+                "CASH_OWNERSHIP_INVALID", "Reduction requires a current independent Orders allocation.")
+        return True
 
     async def evaluate_requirements(self, evidence, metrics):
         """Read-only capacity check; actual preparation repeats this under lock."""
@@ -410,7 +427,7 @@ class ExposureRepository:
             self._capacity(budget, totals, *(decimal_value(value) for value in
                 (metrics.required_buying_power, metrics.required_cash, metrics.incremental_max_loss_cash)))
 
-    async def reserve(self, request: ExposureRequest) -> dict:
+    async def reserve(self, request: ExposureRequest, *, reduction_evidence=None) -> dict:
         request = ExposureRequest.model_validate(request.model_dump(mode="json"))
         key = request.account.key
         payload_hash = digest(request.model_dump(mode="json"))
@@ -426,7 +443,8 @@ class ExposureRepository:
                 require(timedelta(0) <= now - utc_datetime(request.source_claim.estimation_as_of).replace(tzinfo=None) <= timedelta(seconds=5) and
                         now < utc_datetime(request.source_claim.expires_at).replace(tzinfo=None),
                         "EXPOSURE_ESTIMATE_EXPIRED", "A fresh conservative estimate is required.")
-            self._ready(budget, now)
+            reducing = self._reduction(request.model_dump(mode="json"), reduction_evidence)
+            self._ready(budget, now, reducing=reducing)
             require(budget["profile_id"] == request.profile_id and budget["generation"] == request.expected_generation,
                     "EXECUTION_TARGET_CHANGED", "Admission target changed.")
             require((budget.get("broker_snapshot_id") or budget["snapshot_id"]) == request.snapshot_id and budget["account_checkpoint"] == request.account_checkpoint,
@@ -442,7 +460,7 @@ class ExposureRepository:
                 COALESCE(SUM(remaining_cash),0) AS cash, COALESCE(SUM(held_risk_cash),0) AS risk
                 FROM account_exposure_claims WHERE account_key=:key AND status IN ('HELD','COMMITTED','REFLECTED')""", {"key": key})
             self._capacity(budget, totals, *(decimal_value(getattr(request, field)) for field in
-                ("required_bp_cash", "required_cash", "incremental_risk_cash")))
+                ("required_bp_cash", "required_cash", "incremental_risk_cash")), reducing=reducing)
             reservation_id = (option_reservation_id(request.source_claim.execution_target, request.command_id)
                 if request.owner_domain == "OPTIONS" and request.source_claim is not None else str(uuid4()))
             await session.execute("""INSERT INTO account_exposure_claims
@@ -469,7 +487,7 @@ class ExposureRepository:
 
     async def claim(self, account: AccountScope, reservation_id: str, *, expected_version: int,
                     order_id: str, order_payload_hash: str, profile_id: str, generation: int,
-                    protection_ready: bool = False) -> dict:
+                    protection_ready: bool = False, reduction_evidence=None) -> dict:
         """Bind once before any send. OPTIONS requires authenticated PREPARED evidence."""
         require(type(expected_version) is int and expected_version >= 1, "VERSION_CONFLICT", "Expected version must be positive.")
         require(bool(order_id), "ORDER_AUTHORITY_INVALID", "Order identity is required.")
@@ -481,13 +499,14 @@ class ExposureRepository:
             require(row["order_payload_hash"] == order_payload_hash, "CONTENT_HASH_CONFLICT", "Order differs from risk-approved payload.")
             require(row["profile_id"] == profile_id and row["generation"] == generation,
                     "EXECUTION_TARGET_CHANGED", "Claim differs from the reserved execution target.")
+            reducing = self._reduction(row, reduction_evidence)
             column = "bound_order_group_id" if row["owner_domain"] == "OPTIONS" else "bound_legacy_order_id"
             if row["status"] in ("COMMITTED", "REFLECTED"):
                 require(row[column] == order_id, "ORDER_AUTHORITY_INVALID", "Reservation is bound to another order.")
                 return self._read(row)
             require(row["resource_version"] == expected_version, "VERSION_CONFLICT", "Reservation version changed.")
             require(row["status"] == "HELD" and row["expires_at"] > self._now(), "RESERVATION_EXPIRED", "Only an unexpired HELD claim can be committed.")
-            self._ready(budget, self._now())
+            self._ready(budget, self._now(), reducing=reducing)
             require(budget["profile_id"] == profile_id and budget["generation"] == generation, "EXECUTION_TARGET_CHANGED", "Account changed before claim.")
             require(budget["account_checkpoint"] == row["account_checkpoint"], "ACCOUNT_CHECKPOINT_CHANGED",
                     "Account changed after reservation; obtain a new admission decision.")

@@ -42,7 +42,8 @@ from src.broker_runner.options_routes import router as context_router
 from src.broker_runner.stock_dispatch import GuardedStockDispatch, StockDispatchRepository
 from src.broker_runner.stock_control import GuardedStockControl, StockControlRepository
 from src.orders.repository import OrderRepository
-from ati_shared_sdk.common.orders import OrderStatus
+from ati_shared_sdk.common.orders import OrderStatus, OrderSide
+from ati_shared_sdk.common.options.cash_reduction import CashReductionQuery
 from src.orders.config import OrdersServiceSettings
 from src.orders.options_lease_service import RunnerOptionContextGuard
 from src.orders.exposure_providers import build_cash_admission
@@ -96,10 +97,12 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 assert connection.scope.account == env.target.account_id
                 adapter.submission_gate_version = 1
                 async def native(request, gate):
+                    if request.side == "SELL":
+                        await native_adapter._validate_stock_order(request)
                     await gate.prepare()
                     gate.consume()
                     assert request.account == adapter.native and request.symbol == "SPY" and request.limit_price == 20
-                    return OrderResult(adapter_id="alpaca_paper", adapter_order_id="00000000-0000-4000-8000-000000000001", status="Submitted",
+                    return OrderResult(adapter_id="alpaca_paper", adapter_order_id="00000000-0000-4000-8000-000000000004" if request.side == "SELL" else "00000000-0000-4000-8000-000000000001", status="Submitted",
                         filled=0, remaining=1, avg_fill_price=None, contract={"symbol": "SPY", "secType": "STK"})
                 adapter.place_stock_order_guarded = AsyncMock(side_effect=native)
                 adapter.submit_option_order_guarded = AsyncMock()
@@ -149,7 +152,7 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                     async def guard_target(self, target):
                         await guard.guard(target)
                     async def option_account_observation(self, target):
-                        native = await self.projection.option_account_observation(target) if self.spent else None
+                        native = await self.projection.option_account_observation(target) if self.projection is not None else None
                         env.now[0] = datetime.now(timezone.utc)
                         self.values = evidence(target, env.now[0])
                         snapshot = native.snapshot_id if native is not None else "activation-native-" + str(self.spent)
@@ -227,6 +230,9 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 # Continue this admitted order through the real adapter's REST
                 # read and DELETE boundary. Only the external broker is synthetic.
                 native_status, deletes, activities = ["new"], [], []
+                close_status, native_position = ["new"], [1]
+                close_native_id = "00000000-0000-4000-8000-000000000004"
+                close_client_id = env.target.account_id + "-close"
                 execution_id = "00000000-0000-4000-8000-000000000003"
                 archive = {}
                 def transport(request):
@@ -244,18 +250,22 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                         native_status[0] = "pending_cancel"
                         return httpx.Response(204)
                     assert request.method == "GET" and request.url.path in {
-                        "/v2/orders:by_client_order_id", "/v2/orders/" + result.adapter_order_id}
+                        "/v2/orders:by_client_order_id", "/v2/orders/" + result.adapter_order_id, "/v2/orders/" + close_native_id}
+                    closing = request.url.path.endswith(close_native_id) or request.url.params.get("client_order_id") == close_client_id
                     if request.url.path == "/v2/orders:by_client_order_id":
-                        assert request.url.params["client_order_id"] == retained["native_dispatch"].stock.client_order_id
-                    return httpx.Response(200, json=dict(id=result.adapter_order_id,
+                        assert request.url.params["client_order_id"] in {retained["native_dispatch"].stock.client_order_id, close_client_id}
+                    status = close_status[0] if closing else native_status[0]
+                    return httpx.Response(200, json=dict(id=close_native_id if closing else result.adapter_order_id,
                         asset_id="00000000-0000-4000-8000-000000000002", asset_class="us_equity", order_class="simple",
-                        client_order_id=retained["native_dispatch"].stock.client_order_id, symbol="SPY", side="buy",
-                        type="limit", time_in_force="day", qty="1", limit_price="20", filled_qty="1" if native_status[0] == "filled" else "0.000",
-                        status=native_status[0]))
+                        client_order_id=close_client_id if closing else retained["native_dispatch"].stock.client_order_id,
+                        symbol="SPY", side="sell" if closing else "buy", type="limit", time_in_force="day", qty="1",
+                        limit_price="20", filled_qty="1" if status == "filled" else "0.000", status=status))
                 settings = dict(alpaca_api_key_id="fixture-key", alpaca_secret_key="fixture-secret")
                 backend = AlpacaClients(AlpacaPaperSettings.from_mapping(settings), option_http_transport=httpx.MockTransport(transport))
                 native_adapter = AlpacaPaperAdapter(settings, backend=backend)
                 native_adapter._connected, native_adapter._account_id = True, adapter.native
+                backend.get_asset = adapter._backend.get_asset
+                backend.get_positions = AsyncMock(side_effect=lambda: [dict(symbol="SPY", qty=str(native_position[0]))])
                 async def retain(raw):
                     reference = sha256(raw).hexdigest()
                     archive[reference] = raw
@@ -311,9 +321,53 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 await worker.tick()
                 assert len(deletes) == 1
                 assert (await env.client.get(retained["reservation_id"], env.target)).resource_version == reflected.resource_version
+                # Continue the same position through the existing controlled
+                # send path. Orders reserves original executions; halt only
+                # prevents opening, not this independently proved reduction.
+                runner_app.state.stock_dispatch_service = GuardedStockDispatch(StockDispatchRepository(env.sessions), context,
+                    orders=OrdersDispatchClient("http://orders", service_token="b" * 32, client=orders_http),
+                    risk=RiskDispatchClient("http://risk", service_token="b" * 32, client=env.client._client))
+                close_submission = replace(env.submission, side=OrderSide.SELL, position_effect="CLOSE", reduce_only=True,
+                    parent_order_id=str(env.order.id), client_order_id=close_client_id)
+                env.other.adapter_id, env.other.entry_order_links = "alpaca_paper", []
+                current_account = await remote_account.snapshot(env.target, refresh=True)
+                await env.repo.refresh_account(current_account)
+                async with env.sessions() as session:
+                    await session.execute("UPDATE account_exposure_budget SET global_halt=TRUE WHERE account_key=:key", {"key": env.scope.key})
+                async def close_send(intent):
+                    return await service._submit_to_ib(submission=close_submission, sec_type="STK", exchange="SMART",
+                        currency="USD", tif="DAY", admission_intent=intent)
+                close_receipt = await admission.dispatch(env.other, close_submission, close_send)
+                assert close_receipt.adapter_order_id == close_native_id
+                closing = await env.dispatch_repo.get(env.target, env.other.id)
+                assert closing["request"].claim.opening_or_reducing == "REDUCING"
+                assert closing["receipt"].held_risk_cash == "0" and closing["estimate"].required_cash == "1"
+                proof = await env.service.terminal_orders.cash_reduction(CashReductionQuery(context=env.target,
+                    reduction_ref=closing["request"].claim.reduction_ref))
+                assert proof.allocation.quantity == 1 and proof.allocation.lots[0].entry_order_id == env.order.id
+                # The same owned share cannot be allocated to another close.
+                from src.orders.cash_reduction import CashReductionRepository
+                with pytest.raises(OptionDomainError, match="CASH_OWNERSHIP_EXCEEDED"):
+                    await CashReductionRepository(env.dispatch_repo).prepare(env.target,
+                        SimpleNamespace(id=env.other.id + 100000, entry_order_links=[]), close_submission,
+                        closing["estimate"].instrument, "MANUAL", str(env.other.id), "f" * 64)
+                close_status[0], native_position[0] = "filled", 0
+                closing_execution = "00000000-0000-4000-8000-000000000005"
+                await service._repository.insert_fill(OrderFillRecord(order_id=env.other.id,
+                    adapter_id="alpaca_paper", adapter_execution_id=closing_execution,
+                    fill_time=datetime.now(timezone.utc), quantity=1, price=20, currency="USD"))
+                activities.append(dict(id="202610080002::" + closing_execution, activity_type="FILL", type="fill",
+                    order_id=close_native_id, symbol="SPY", side="sell", qty="1", price="20",
+                    transaction_time=utc_string(datetime.now(timezone.utc))))
+                assert await worker.tick() == [env.other.id]
+                async with env.sessions() as session:
+                    lot = (await session.execute("SELECT * FROM order_cash_close_lot WHERE account_key=:key", {"key": env.scope.key})).mappings().one()
+                    assert lot["active_quantity"] == lot["consumed_quantity"] == 1
+                assert (await env.client.get(retained["reservation_id"], env.target)).held_risk_cash == reflected.held_risk_cash
+                assert await CashOrderReconciler(service).tick() == []
             finally:
                 async with env.sessions() as session:
-                    for table in ("order_cash_reflection", "order_cash_terminal", "order_cash_control", "broker_cash_order_evidence", "broker_cash_cancel"):
+                    for table in ("order_cash_close_lot", "order_cash_reduction", "order_cash_reflection", "order_cash_terminal", "order_cash_control", "broker_cash_order_evidence", "broker_cash_cancel"):
                         await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": env.scope.key})
                     await session.execute("DELETE FROM broker_stock_dispatch WHERE account_key=:key", {"key": env.scope.key})
                     await session.execute("DELETE FROM broker_account_admission_fence WHERE account_id=:id", {"id": env.target.account_id})
