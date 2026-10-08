@@ -474,8 +474,15 @@ cash components; view=days groups each realized round once by New York close dat
 with scoped pagination, explicit day drilldown and daily CSV. No page request
 collects remote financial evidence or issues a trade.
 
-The current Cloud v1 sample contract has no lifecycle cash fields. The producer
-therefore returns RESEARCH_LIFECYCLE_CONTRACT_REQUIRED for such rounds rather than
-publishing incomplete option-only performance. Extending that original exchange
-contract and Cloud projection remains required; this phase completes local
-cash/statistics, not all lifecycle reporting or the full goal.
+Lifecycle rounds now use option.execution-sample/v2 in the original research
+outbox. Pure option rounds retain the frozen v1 wire. The producer exports only
+current native attributions linked to actual opening fills, scoped opaque activity
+and stock-exit identities, actual delivery executions and pending/reserved shares.
+Private account context/approval/raw events are omitted. FEES consent filters both
+option and stock fees; missing fees preserve unknown net. Shared validation runs
+before queueing. CLOSED requires complete, terminal, flat option/delivery facts;
+closed_ny_date retains date-only closure without manufacturing an exact time.
+Cloud reuses the same cash algorithm and updates the same source_event_id/round
+revision with an exactly matching ACK. No new consent or user confirmation step
+is introduced. This replaces the temporary RESEARCH_LIFECYCLE_CONTRACT_REQUIRED
+guard; broader Studio statistics/UI and the full goal remain in progress.
