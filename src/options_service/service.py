@@ -18,6 +18,8 @@ class LocalOptionsService:
         self.repository, self.risk, self.orders, self.guard = repository, risk, orders, guard
         self.worker_lock = asyncio.Lock()
         self.protection = protection
+        from .performance import LocalPerformance
+        self.performance = LocalPerformance(self)
         self.controls = LocalControlRepository(repository)
         self.grants = DailyGrantRepository(repository)
         self.imports = imports

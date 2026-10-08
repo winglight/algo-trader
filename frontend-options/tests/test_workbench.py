@@ -69,6 +69,20 @@ def test_visible_workbench_import_details_and_navigation():
             elif path == "/baskets":
                 payload = dict(items=[dict(basket_id="basket-fixture", underlying="SPY", status="DRAFT", resource_version=1,
                     execution_target=target, created_at="2026-10-08T12:00:00Z")], next_cursor=None)
+            elif path == '/performance/export':
+                request_route.fulfill(content_type='text/csv',body='report_as_of,environment,round_id\n2026-10-08T12:00:00Z,PAPER,round-fixture\n')
+                return
+            elif path == '/performance':
+                search = parse_qs(urlparse(request.url).query)
+                view = search.get('view',['templates'])[0]
+                summary = dict(closed_rounds=1,known_net_rounds=1,winning_rounds=1,net_pnl='74.8',gross_pnl='80',fees_cash='5.2',
+                    provisional_rounds=0,average_net='74.8',profit_factor=None,max_round_loss='0',average_holding_minutes='15',overnight_rounds=0,manual_rounds=1)
+                item = dict(template_id='T01',template_version=1,kind='PRICING',**summary) if view=='templates' else dict(
+                    round_id='round-fixture',basket_id='basket-fixture',round_no=1,plan_version=1,underlying='SPY',execution_target=target,
+                    state='CLOSED',realized=True,projection_current=True,closed_ny_date='2026-10-08',entry_cashflow='-260',exit_cashflow='340',
+                    net_pnl='74.8',fees_cash='5.2',fees_status='FINAL',source_as_of='2026-10-08T12:00:00Z')
+                payload = dict(items=[item],next_cursor=None,as_of='2026-10-08T12:00:00Z',summary=summary,view=view,
+                    pending_projection_rounds=0,source_error_rounds=0,environment='PAPER',filters={key:values[0] for key,values in search.items()})
             elif path == "/operations/health":
                 payload = dict(as_of="2026-10-08T12:00:00Z", database_status="READABLE", workers=dict(
                     trading=dict(state="DISABLED", last_cycle_at=None, last_error=None), exchange=dict(state="DISABLED", last_cycle_at=None, last_error=None)),
@@ -352,6 +366,24 @@ def test_visible_workbench_import_details_and_navigation():
         page.get_by_text("事件内容与追踪信息", exact=True).click()
         page.get_by_text("start-fixture", exact=True).wait_for()
         page.screenshot(path=str(output / "workbench-audit-detail.png"), full_page=True)
+        assert not any('/performance' in call[1] for call in calls)
+        page.get_by_role('link',name='方案绩效',exact=True).click()
+        page.get_by_role('link',name='T01 · v1',exact=True).wait_for()
+        assert '74.8 USD' in page.locator('#content').inner_text()
+        assert not any('/performance/export' in call[1] for call in calls)
+        page.screenshot(path=str(output / 'workbench-performance.png'),full_page=True)
+        page.set_viewport_size({'width':390,'height':844})
+        page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.screenshot(path=str(output / 'workbench-performance-mobile.png'),full_page=True)
+        page.set_viewport_size({'width':1440,'height':950})
+        with page.expect_download() as download:
+            page.get_by_role('button',name='导出当前明细 CSV',exact=True).click()
+        assert download.value.suggested_filename == 'options-performance.csv'
+        page.get_by_role('link',name='T01 · v1',exact=True).click()
+        page.get_by_role('link',name='核对成交与费用 →',exact=True).wait_for()
+        assert page.get_by_role('link',name='核对成交与费用 →',exact=True).get_attribute('href') == '/options/rounds/round-fixture'
+        page.screenshot(path=str(output / 'workbench-performance-rounds.png'),full_page=True)
         page.get_by_role("link", name="接收箱", exact=True).click()
         page.locator("#upload").set_input_files(dict(name="signed-options.json", mimeType="application/json", buffer=b'{"jws":"isolated-fixture"}'))
         page.get_by_role("heading", name="方案来源与复核").wait_for()

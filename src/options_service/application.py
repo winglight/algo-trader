@@ -7,7 +7,7 @@ from datetime import date, datetime, timezone
 from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, Response
 from pydantic import Field
 
 from ati_shared_sdk.common.http_security import AuthenticatedUser, InvalidTokenError, get_current_user, parse_authorization_header, verify_token
@@ -27,6 +27,7 @@ from .round_views import read_round
 from .execution_views import execution_page
 from .calendar_views import CalendarQuery, calendar_page, calendar_details
 from .operations_views import AuditQuery, audit_page, audit_detail, health_view
+from .performance import PerformanceQuery, performance_page
 
 
 class CreateBasket(EvidenceModel):
@@ -63,7 +64,7 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     require(bool(jwt_secret), "AUTH_UNCONFIGURED", "Local user JWT signing configuration is required.")
 
     workers = {name: dict(enabled=worker_enabled, state="NOT_STARTED" if worker_enabled else "DISABLED", started_at=None,
-        last_cycle_at=None, last_error=None) for name in ("trading", "exchange")}
+        last_cycle_at=None, last_error=None) for name in ("trading", "exchange", "performance")}
 
     def observed(name, state, error=None):
         value = workers[name]
@@ -94,13 +95,25 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
                 logging.getLogger(__name__).exception("Local exchange remains pending; retained IDs will be recovered")
             await asyncio.sleep(1)
 
+    async def performance_worker():
+        while True:
+            try:
+                await service.performance.run_once()
+                observed("performance", "CYCLE_COMPLETED")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                observed("performance", "ERROR", getattr(exc, "code", "PERFORMANCE_UNAVAILABLE"))
+                logging.getLogger(__name__).exception("Local performance projection remains pending")
+            await asyncio.sleep(1)
+
     @asynccontextmanager
     async def lifespan(app):
         tasks = []
         try:
             for start in start_callbacks:
                 await start()
-            tasks = [asyncio.create_task(worker()), asyncio.create_task(exchange_worker())] if worker_enabled else []
+            tasks = [asyncio.create_task(worker()), asyncio.create_task(exchange_worker()), asyncio.create_task(performance_worker())] if worker_enabled else []
             if worker_enabled:
                 for value in workers.values():
                     value.update(state="STARTED", started_at=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
@@ -246,6 +259,16 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     @app.get("/options-api/v1/baskets/{basket_id}")
     async def read(basket_id: str, user=Depends(get_current_user)):
         return await service.repository.read(basket_id, user.username)
+
+    @app.get("/options-api/v1/performance")
+    async def performance(query: PerformanceQuery = Depends(), user=Depends(get_current_user)):
+        return await performance_page(service.repository, user.username, query)
+
+    @app.get("/options-api/v1/performance/export")
+    async def export_performance(query: PerformanceQuery = Depends(), user=Depends(get_current_user)):
+        require(query.cursor is None, "EXPORT_CURSOR_UNSUPPORTED", "Export uses the complete filter, without a page cursor.")
+        result = await performance_page(service.repository, user.username, query, export=True)
+        return Response(content="\ufeff" + result, media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="options-performance.csv"'})
 
     @app.get("/options-api/v1/operations/health")
     async def operations_health(cursor: str | None = Query(default=None, max_length=2048),
