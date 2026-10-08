@@ -245,3 +245,15 @@ reflected receipt. Original entry and related zero-risk closing claims release
 in one account transaction with the complete proof, Account checkpoint, outbox
 and command receipt. Entry halt does not block this reconciliation; incomplete
 closing coverage retains the original position risk.
+
+Account settings are read and saved through Options-authenticated
+`GET/POST /internal/exposure/v1/accounts/limits`. They share the stable account
+lock and permanent `LIMITS` command receipts. Local administrators can set
+nonnegative maximum open risk cash and buying-power claim limits, bounded by
+Risk's installed server policy. Zero blocks corresponding new exposure. The
+setting has its own CAS version, actor, timestamp and transactional outbox;
+Account refresh preserves it. It cannot activate an account, replace Account
+funds or baseline risk, renew certification, clear halt/recovery, or edit frozen
+plans. Evaluation, reservation, replacement and opening claim/dispatch use the
+lower of user and server limits. Lowering a limit does not cancel existing
+orders or close positions; verified reductions keep their existing path.

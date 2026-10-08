@@ -570,3 +570,12 @@ the installed pricing pin for its quote variant. CUSTOM pricing removes its pric
 pin; saving edited preferences clears template pins. Valuation, precheck, user
 confirmation and start remain independent. Research publication stays RESEARCH_ONLY;
 installation does not certify models or broker capabilities.
+
+`GET /accounts/current/limits` reads Risk's current shared-account limits and
+usage after guarding the established execution context. `POST` requires Local
+administrator authority, explicit context, expected setting version and an
+Idempotency-Key. It forwards only maximum open risk cash and buying-power
+claim limit, with the authenticated actor, to Risk's durable command boundary.
+No caller-supplied balances, certification or account activation flags are
+accepted. The account and research settings pages expose this panel only after
+a user click, including when Studio pairing is unavailable.

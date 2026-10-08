@@ -47,7 +47,7 @@ async def database():
         yield repository, scope, now, sessions
     finally:
         async with sessions() as session:
-            for table in ("risk_exposure_command", "risk_exposure_outbox", "account_exposure_claims", "account_exposure_budget"):
+            for table in ("account_exposure_limits", "risk_exposure_command", "risk_exposure_outbox", "account_exposure_claims", "account_exposure_budget"):
                 await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": scope.key})
         await engine.dispose()
 

@@ -149,6 +149,7 @@ class ExposureRepository:
     async def _lock(self, session, account_key):
         budget = await self._row(session, "SELECT * FROM account_exposure_budget WHERE account_key=:key FOR UPDATE", {"key": account_key})
         require(budget is not None, "ACCOUNT_ADMISSION_UNAVAILABLE", "Account budget has not been reconciled.")
+        budget['_limits'] = await self._row(session, 'SELECT * FROM account_exposure_limits WHERE account_key=:key', {'key': account_key})
         return budget
 
     async def public_command(self, account, command_id, operation, request, callback):
@@ -245,6 +246,7 @@ class ExposureRepository:
             reducing = self._reduction(stored, reduction_evidence)
             await bound.verify_account_evidence(evidence, reducing=reducing, delivery_evidence=reduction_evidence)
             await self._stock_close_capacity(session, budget, self._read(stored)['source_claim'])
+            await self._check_pending_limits(session, budget, reducing=reducing)
             stored = self._read(stored)
             claim = AccountExposureClaim.model_validate(stored["source_claim"])
             require(stored["status"] == "COMMITTED" and stored["owner_domain"] in {"LEGACY", "MANUAL"} and
@@ -438,11 +440,14 @@ class ExposureRepository:
 
     @staticmethod
     def _capacity(budget, totals, bp, cash, risk, *, reducing=False):
+        limits = budget if reducing else budget.get('_limits') or budget
+        maximum_risk = min(budget['max_open_risk_cash'], limits['max_open_risk_cash'])
+        maximum_bp = min(budget['bp_limit_cash'], limits['bp_limit_cash'])
         with localcontext() as context:
             context.prec = 160
-            require(totals["bp"] + bp <= min(budget["free_bp_cash"], budget["bp_limit_cash"]), "ACCOUNT_BP_EXCEEDED", "Shared account buying power is insufficient.")
+            require(totals["bp"] + bp <= min(budget["free_bp_cash"], maximum_bp), "ACCOUNT_BP_EXCEEDED", "Shared account buying power is insufficient.")
             require(totals["cash"] + cash <= budget["cash_available"], "ACCOUNT_CASH_EXCEEDED", "Shared account cash is insufficient.")
-            require((reducing and risk == 0) or totals["risk"] + risk + budget["open_risk_cash"] <= budget["max_open_risk_cash"], "ACCOUNT_RISK_EXCEEDED", "Shared account risk budget is insufficient.")
+            require((reducing and risk == 0) or totals["risk"] + risk + budget["open_risk_cash"] <= maximum_risk, "ACCOUNT_RISK_EXCEEDED", "Shared account risk budget is insufficient.")
 
     def _reduction(self, stored, proof):
         source = stored.get("source_claim")
@@ -477,6 +482,24 @@ class ExposureRepository:
                 (status IN ('COMMITTED','REFLECTED') OR (status='HELD' AND expires_at>:now))""", {"key": key, "now": self._now()})
             self._capacity(budget, totals, *(decimal_value(value) for value in
                 (metrics.required_buying_power, metrics.required_cash, metrics.incremental_max_loss_cash)))
+
+    async def account_limits(self, target):
+        from .account_limits import read_limits
+        return await read_limits(self, target)
+
+    async def update_account_limits(self, request):
+        from .account_limits import update_limits
+        return await update_limits(self, request)
+
+    async def _check_pending_limits(self, session, budget, *, reducing=False):
+        if reducing or budget.get('_limits') is None:
+            return
+        totals = await self._row(session, """SELECT COALESCE(SUM(remaining_bp_cash),0) AS bp,
+            COALESCE(SUM(remaining_cash),0) AS cash, COALESCE(SUM(held_risk_cash),0) AS risk
+            FROM account_exposure_claims WHERE account_key=:key AND
+            (status IN ('COMMITTED','REFLECTED') OR (status='HELD' AND expires_at>:now))""",
+            {'key': budget['account_key'], 'now': self._now()})
+        self._capacity(budget, totals, Decimal(0), Decimal(0), Decimal(0))
 
     async def reserve(self, request: ExposureRequest, *, reduction_evidence=None) -> dict:
         request = ExposureRequest.model_validate(request.model_dump(mode="json"))
@@ -606,6 +629,7 @@ class ExposureRepository:
             require(row["status"] == "HELD" and row["expires_at"] > self._now(), "RESERVATION_EXPIRED", "Only an unexpired HELD claim can be committed.")
             self._ready(budget, self._now(), reducing=reducing, delivery_evidence=reduction_evidence)
             await self._stock_close_capacity(session, budget, self._read(row)['source_claim'])
+            await self._check_pending_limits(session, budget, reducing=reducing)
             require(budget["profile_id"] == profile_id and budget["generation"] == generation, "EXECUTION_TARGET_CHANGED", "Account changed before claim.")
             require(budget["account_checkpoint"] == row["account_checkpoint"], "ACCOUNT_CHECKPOINT_CHANGED",
                     "Account changed after reservation; obtain a new admission decision.")

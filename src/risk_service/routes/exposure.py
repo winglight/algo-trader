@@ -25,6 +25,36 @@ dispatch_router = APIRouter(prefix="/internal/exposure/v1/dispatch", tags=["acco
 activation_router = APIRouter(prefix="/internal/exposure/v1/accounts", tags=["account-admission"])
 
 
+def limits_auth(request: Request):
+    auth = getattr(request.app.state, 'options_service_auth', None)
+    require(auth is not None, 'SERVICE_AUTH_UNCONFIGURED', 'Explicit service authentication is required.')
+    return auth.authenticate(request.headers.get('authorization'), allowed=frozenset({'options'}))
+
+
+def limit_context(request: Request, execution_target: str = Query(pattern=r'^[0-9a-f]{64}$'),
+                  account_id: str = Query(min_length=1, max_length=128), profile_id: str = Query(min_length=1, max_length=128),
+                  expected_generation: str = Query(pattern=r'^[1-9][0-9]*$', max_length=16),
+                  broker: Literal['ALPACA','IBKR'] = Query(), environment: Literal['PAPER','LIVE'] = Query()):
+    fields = {'execution_target','account_id','profile_id','expected_generation','broker','environment'}
+    require(set(request.query_params) == fields and all(len(request.query_params.getlist(k)) == 1 for k in fields),
+        'EXPOSURE_REQUEST_INVALID', 'One complete execution context is required.')
+    target = ExecutionTarget(account_id=account_id, profile_id=profile_id, expected_generation=int(expected_generation),
+        broker=broker, environment=environment)
+    require(account_key(target) == execution_target, 'EXECUTION_TARGET_CHANGED', 'Execution context hash differs.')
+    return target
+
+
+@activation_router.get('/limits', dependencies=[Depends(limits_auth)])
+async def read_account_limits(request: Request, target=Depends(limit_context)):
+    return (await service(request).repository.account_limits(target)).model_dump(mode='json')
+
+
+@activation_router.post('/limits', dependencies=[Depends(limits_auth)])
+async def save_account_limits(request: Request):
+    from ati_shared_sdk.common.options.account_limits import AccountLimitsUpdate
+    return (await service(request).repository.update_account_limits(await body(request, AccountLimitsUpdate))).model_dump(mode='json')
+
+
 @activation_router.post("/activate")
 async def activate_account(request: Request):
     from ati_shared_sdk.common.options.admission_activation import AccountAdmissionActivate
