@@ -151,7 +151,7 @@ def test_visible_workbench_import_details_and_navigation():
         page.get_by_role("button", name="查看", exact=True).wait_for()
         assert not any("/baskets/basket-fixture" in call[1] or "/rounds" in call[1] for call in calls)
         page.get_by_role("button", name="查看", exact=True).click()
-        page.locator("#detail .context").wait_for()
+        page.locator("#detail .workspace-title .context").wait_for()
         assert "DU-FIXTURE" in page.locator("#detail").inner_text()
         page.get_by_role("button", name="编辑下一版交易计划").click()
         for policy in ("entry_policy", "order_policy", "risk_policy", "exit_policy"):
@@ -179,7 +179,16 @@ def test_visible_workbench_import_details_and_navigation():
         page.screenshot(path=str(output / "workbench-plan-review.png"), full_page=True)
         page.get_by_role("button", name="确认此交易计划").click()
         page.get_by_role("button", name="开始本次交易").wait_for()
+        assert page.locator("#content").is_hidden()
+        assert not page.locator(".technical-details").get_attribute("open")
+        editor, summary = page.locator(".plan-editor").bounding_box(), page.locator(".plan-summary").bounding_box()
+        assert editor["x"] < summary["x"] and abs(editor["y"] - summary["y"]) < 2
+        assert page.locator("body").evaluate("element => getComputedStyle(element).color") == "rgb(33, 50, 70)"
         page.screenshot(path=str(output / "workbench-plan-confirmed.png"), full_page=True)
+        page.set_viewport_size({"width": 390, "height": 844})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.screenshot(path=str(output / "workbench-plan-confirmed-mobile.png"), full_page=True)
+        page.set_viewport_size({"width": 1440, "height": 950})
         page.get_by_role("button", name="开始本次交易").click()
         page.get_by_role("heading", name="交易轮次", exact=True, level=1).wait_for()
         page.get_by_role("heading", name="本轮冻结计划").wait_for()
