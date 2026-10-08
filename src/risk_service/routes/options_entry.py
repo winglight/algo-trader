@@ -66,3 +66,13 @@ async def prepare(request: Request):
 async def replace_entry(request: Request):
     from ati_shared_sdk.common.options.reprice import OptionEntryReplacementRequest
     return await entry_service(request).replace(await body(request, OptionEntryReplacementRequest))
+
+
+@preparation_router.post("/entry-preparations")
+async def prepare_outcome(request: Request):
+    return await entry_service(request).outcome(await body(request, OptionEntryRequest))
+
+
+@preparation_router.post("/entry-preparations/cancel")
+async def cancel_preparation(request: Request):
+    return await entry_service(request).outcome(await body(request, OptionEntryRequest), cancel=True)

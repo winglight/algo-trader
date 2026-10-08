@@ -32,6 +32,12 @@ class ConfirmPlan(EvidenceModel):
     review_hash: Hash
 
 
+class CancelRound(EvidenceModel):
+    context: ExecutionTarget
+    expected_version: int = Field(ge=1)
+    reason: str = Field(min_length=1, max_length=1000)
+
+
 def create_app(service, *, jwt_secret: str, worker_enabled=True, close_callbacks=()):
     require(bool(jwt_secret), "AUTH_UNCONFIGURED", "Local user JWT signing configuration is required.")
 
@@ -120,5 +126,9 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, close_callbacks
     @app.get("/options-api/v1/rounds/{round_id}")
     async def round_details(round_id: str, user=Depends(get_current_user)):
         return await service.repository.round(round_id, user.username)
+
+    @app.post("/options-api/v1/rounds/{round_id}/cancel", status_code=202)
+    async def cancel_round(round_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        return await service.cancel(round_id, await body(request, CancelRound), user.username, key)
 
     return app

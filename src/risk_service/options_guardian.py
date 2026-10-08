@@ -244,6 +244,16 @@ class OptionGuardian:
                     continue
                 try:
                     current = await self.observe(details)
+                    openings = [item for item in current.orders_evidence.groups
+                        if item.order_group.action == "OPEN" and item.order_group.status not in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}]
+                    if openings and (current.active_close_intent_id is not None
+                            or utc_datetime(current.spec.entry_policy.entry_deadline) <= utc_datetime(current.orders_evidence.ownership.as_of)):
+                        for item in openings:
+                            if item.order_group.status != "CANCEL_PENDING":
+                                await self._orders().cancel_group(item.order_group.order_group_id, OptionCancelRequest(
+                                    context=state.execution_target, command_id="entry-cancel-" + str(uuid4()),
+                                    expected_version=item.resource_version, reason=current.close_reason or "ENTRY_DEADLINE"))
+                        continue
                     if (current.entry_authorization is not None and current.orders_evidence is not None
                             and not current.orders_evidence.groups and not any(leg.signed_contracts for leg in current.session.actual_legs)
                             and (current.active_close_intent_id is not None

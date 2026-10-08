@@ -82,6 +82,11 @@ class OptionProtectionRepository:
         key, hashed = account_key(target), digest(body if identity_request is None else identity_request)
         async with self.sessions() as session:
             await self.exposure._lock(session, key)
+            if operation == "PREPARE" and identity_request is not None:
+                from .options_entry_resolution import terminal
+                from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
+                fenced = await terminal(self, session, OptionEntryRequest.model_validate(identity_request))
+                require(fenced is None, "ENTRY_PREPARATION_FINISHED", "This entry was permanently rejected or canceled.")
             previous = await self.exposure._row(session, """SELECT * FROM option_protection_command
                 WHERE account_key=:key AND command_id=:command""", {"key": key, "command": command_id})
             if previous:

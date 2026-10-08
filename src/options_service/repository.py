@@ -175,8 +175,8 @@ class LocalOptionsRepository:
             require(await row(session, "SELECT round_id FROM option_local_round WHERE active_basket_id=:id", {"id": basket_id}) is None,
                     "ROUND_ACTIVE", "This basket already has an unresolved round.")
             count = await row(session, """SELECT COUNT(*) AS attempts,
-                COALESCE(SUM(state<>'BLOCKED'),0) AS total,
-                COALESCE(SUM(state<>'BLOCKED' AND trade_date=:day),0) AS daily
+                COALESCE(SUM(entry_counted=1),0) AS total,
+                COALESCE(SUM(entry_counted=1 AND trade_date=:day),0) AS daily
                 FROM option_local_round WHERE basket_id=:id""", {"id": basket_id, "day": request.trade_date})
             require(count["daily"] < spec.entry_policy.daily_round_limit and count["total"] < spec.entry_policy.total_round_limit,
                     "ROUND_LIMIT_REACHED", "The confirmed round limits have been reached.")
@@ -188,7 +188,8 @@ class LocalOptionsRepository:
                 approved_by=subject, approved_at=utc_string(now), expires_at=spec.entry_policy.entry_deadline, status="CLAIMED")
             payload = {"round_id": identity, "basket_id": basket_id, "round_no": count["attempts"] + 1,
                        "state": "PREPARING", "entry_request": entry.model_dump(mode="json"), "grant": grant.model_dump(mode="json"),
-                       "preparation": None, "accepted": None, "reasons": []}
+                       "preparation": None, "accepted": None, "reasons": [], "resource_version": 1, "entry_counted": True,
+                       "cancel_requested": None, "cancel_close_request": None}
             await session.execute("""INSERT INTO option_local_round
                 (round_id,basket_id,trade_date,round_no,active_basket_id,payload,payload_hash)
                 VALUES (:id,:basket,:day,:number,:basket,:payload,:hash)""", {"id": identity, "basket": basket_id,
@@ -205,7 +206,36 @@ class LocalOptionsRepository:
                 raise OptionDomainError("ROUND_NOT_FOUND", "Round was not found.", status=404)
             if subject is not None:
                 await self.basket(session, item["basket_id"], subject)
-            return checked(item["payload"], item["payload_hash"])
+            result = checked(item["payload"], item["payload_hash"])
+            result.setdefault("resource_version", item["resource_version"])
+            result.setdefault("entry_counted", bool(item["entry_counted"]))
+            return result
+
+    async def cancel(self, round_id, request, subject, command_id):
+        body = request.model_dump(mode="json")
+        async with self.sessions() as session:
+            item = await row(session, "SELECT basket_id FROM option_local_round WHERE round_id=:id", {"id": round_id})
+            if item is None:
+                raise OptionDomainError("ROUND_NOT_FOUND", "Round was not found.", status=404)
+            await self.basket(session, item["basket_id"], subject, lock=True)
+            prior = await self.previous(session, item["basket_id"], subject, command_id, "CANCEL_ROUND", {"round_id": round_id, **body})
+            if prior is not None:
+                return prior
+            saved = await row(session, "SELECT * FROM option_local_round WHERE round_id=:id FOR UPDATE", {"id": round_id})
+            current = checked(saved["payload"], saved["payload_hash"])
+            self.version(saved, request.expected_version)
+            require(current["entry_request"]["context"] == body["context"], "EXECUTION_TARGET_CHANGED", "Cancel context differs from the frozen round.")
+            require(current["state"] not in {"CLOSED", "CANCELED", "BLOCKED"}, "ROUND_FINISHED", "The round is already terminal.")
+            require(not current.get("cancel_requested"), "ROUND_CANCEL_PENDING", "A cancellation is already pending.")
+            current.update(resource_version=saved["resource_version"] + 1,
+                cancel_requested={"command_id": "cancel_" + self.operation_id(item["basket_id"], subject, command_id),
+                                  "approved_by": subject, "reason": request.reason})
+            await session.execute("""UPDATE option_local_round SET resource_version=resource_version+1,payload=:payload,payload_hash=:hash
+                WHERE round_id=:id""", {"id": round_id, "payload": wire(current), "hash": digest(current)})
+            result = {"round_id": round_id, "state": current["state"], "cancel_requested": current["cancel_requested"],
+                      "resource_version": current["resource_version"]}
+            await self.receipt(session, item["basket_id"], subject, command_id, "CANCEL_ROUND", {"round_id": round_id, **body}, result)
+            return result
 
     async def transition(self, round_id, expected_state, result):
         async with self.sessions() as session:
@@ -213,17 +243,20 @@ class LocalOptionsRepository:
             await row(session, "SELECT basket_id FROM option_local_basket WHERE basket_id=:id FOR UPDATE", {"id": item["basket_id"]})
             saved = await row(session, "SELECT * FROM option_local_round WHERE round_id=:id FOR UPDATE", {"id": round_id})
             checked(saved["payload"], saved["payload_hash"])
-            if saved["state"] != expected_state:
+            if saved["state"] != expected_state or saved["resource_version"] != result["resource_version"]:
                 return False
             require(result["round_id"] == round_id and result["basket_id"] == item["basket_id"], "LOCAL_STATE_CONFLICT", "Round identity changed.")
+            result = {**result, "resource_version": saved["resource_version"] + 1}
             await session.execute("""UPDATE option_local_round SET state=:state,payload=:payload,payload_hash=:hash,
+                resource_version=resource_version+1,entry_counted=:counted,
                 active_basket_id=:active WHERE round_id=:id""", {"id": round_id, "state": result["state"],
-                "payload": wire(result), "hash": digest(result), "active": None if result["state"] in {"BLOCKED", "CLOSED"} else item["basket_id"]})
-            if result["state"] in {"BLOCKED", "CLOSED"} and expected_state != result["state"]:
+                "counted": bool(result["entry_counted"]),
+                "payload": wire(result), "hash": digest(result), "active": None if result["state"] in {"BLOCKED", "CLOSED", "CANCELED"} else item["basket_id"]})
+            if result["state"] in {"BLOCKED", "CLOSED", "CANCELED"} and expected_state != result["state"]:
                 await session.execute("UPDATE option_local_basket SET status='READY',resource_version=resource_version+1 WHERE basket_id=:id", {"id": item["basket_id"]})
             return True
 
     async def pending(self):
         async with self.sessions() as session:
-            result = await session.execute("SELECT round_id FROM option_local_round WHERE state<>'CLOSED' AND state<>'BLOCKED' ORDER BY created_at LIMIT 100")
+            result = await session.execute("SELECT round_id FROM option_local_round WHERE state NOT IN ('CLOSED','BLOCKED','CANCELED') ORDER BY created_at LIMIT 100")
             return [item["round_id"] for item in result.mappings().all()]
