@@ -22,6 +22,7 @@ def test_visible_workbench_import_details_and_navigation():
     reviewed = False
     accepted = False
     started = False
+    closed = False
     basket_version = 1
     saved_draft = None
     confirmed_plan = None
@@ -33,6 +34,20 @@ def test_visible_workbench_import_details_and_navigation():
     price_layers = [dict(leg_id=leg["leg_id"], selected_source="A", effective_reference_price="4.23" if i == 0 else "2.93",
         a=dict(bid="4.20" if i == 0 else "2.93", ask="4.23" if i == 0 else "2.96", as_of="2026-10-08T12:00:00Z"),
         b=dict(model_price=None, reason_codes=["MODEL_NOT_CERTIFIED_FOR_ENTRY"])) for i, leg in enumerate(spec["legs"])]
+    def workspace_facts(at, quotes):
+        return dict(source_state='ORDERS' if started else 'NOT_STARTED',round_id='round-fixture' if started else None,
+            round_state='CLOSED' if closed else 'OPEN_ACCEPTED' if started else None,round_no=1 if started else None,
+            stage='archive' if closed else 'position' if started else 'waiting',
+            archive=dict(checked_at=at,close_reason='USER_CLOSE',plan_version=1) if closed else None,
+            next_action_at=None if closed else spec['exit_policy']['due_at'] if started else spec['entry_policy']['entry_deadline'],
+            next_action_reason='本轮已完成；下一轮须重新开始' if closed else '必须退出' if started else '计划入场截止',observed_at=at,
+            position=dict(positions=[dict(leg_id=leg['leg_id'],signed_contracts=0 if closed else 2*leg['ratio'],reserved_close_contracts=0,
+                entry_average=None if closed else '2.4' if i==0 else '1.1',bid=quotes[i]['bid'],ask=quotes[i]['ask']) for i,leg in enumerate(spec['legs'])],
+                matched_groups=0 if closed else 2,residual={},ownership_complete=True,ownership_as_of=at,quote_as_of=at,
+                unrealized_gross_cash='0' if closed else '-12',realized_gross_cash='80' if closed else '0',round_net_cash='74.8' if closed else None,
+                fees_cash='5.2' if closed else None,fees_final=closed,missing_fee_count=0 if closed else 2,quality_reasons=[]) if started else None,
+            protection=dict(active=not closed,status='CLOSED' if closed else 'ARMED',effective_stop_value=None if closed else '1',retained_stop_value='1',highwater_value=None,
+                quantities_agree=True,resource_version=7,lease_expires_at='2099-10-09T12:00:00Z') if started else None)
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True, executable_path=os.getenv("CHROMIUM_EXECUTABLE", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"))
         page = browser.new_page(viewport={"width": 1440, "height": 950})
@@ -63,6 +78,9 @@ def test_visible_workbench_import_details_and_navigation():
                         close=str(Decimal('600.20')+Decimal('.03')*index),volume='1000') for index in range(6)],source="IBKR:native_stock_market",coverage="PARTIAL"),
                     underlying_error=None, next_cursor=None, source="ISOLATED_FIXTURE:provider_native", coverage="PARTIAL", acquisition_complete=True,
                     time_from="2026-10-08T04:00:00Z",time_to="2026-10-09T04:00:00Z")
+            elif path.endswith('/workspace'):
+                assert parse_qs(urlparse(request.url).query)['plan_id']==['plan-fixture']
+                payload=workspace_facts('2026-10-08T13:30:05Z',[dict(bid='4.2',ask='4.23'),dict(bid='2.93',ask='2.96')])
             elif path.endswith('/market/events'):
                 frames=[]
                 for index in range(6):
@@ -75,16 +93,7 @@ def test_visible_workbench_import_details_and_navigation():
                         quote_as_of=at,net_liquidation=str(Decimal('1.24')+Decimal('.01')*index),quality_reasons=[],warnings=[],display_only=True,
                         underlying_quote=dict(bid=str(Decimal('600.10')+Decimal('.01')*index),ask=str(Decimal('600.12')+Decimal('.01')*index),
                             last=str(Decimal('600.11')+Decimal('.01')*index),as_of=at,source="IBKR:native_stock_market"),underlying_status="OBSERVED")
-                    frame['workspace']=dict(source_state='ORDERS' if started else 'NOT_STARTED',round_id='round-fixture' if started else None,
-                        round_state='OPEN_ACCEPTED' if started else None,round_no=1 if started else None,next_action_at=spec['exit_policy']['due_at'] if started else spec['entry_policy']['entry_deadline'],
-                        next_action_reason='必须退出' if started else '计划入场截止',observed_at=at,
-                        position=dict(positions=[dict(leg_id=leg['leg_id'],signed_contracts=2*leg['ratio'],reserved_close_contracts=0,
-                            entry_average='2.4' if i==0 else '1.1',bid=quotes[i]['bid'],ask=quotes[i]['ask']) for i,leg in enumerate(spec['legs'])],
-                            matched_groups=2,residual={},ownership_complete=True,ownership_as_of=at,quote_as_of=at,
-                            unrealized_gross_cash=str(Decimal('-12')+Decimal('2')*index),realized_gross_cash='0',round_net_cash=None,
-                            fees_cash=None,fees_final=False,missing_fee_count=2,quality_reasons=[]) if started else None,
-                        protection=dict(active=True,status='ARMED',effective_stop_value='1',retained_stop_value='1',highwater_value=None,
-                            quantities_agree=True,resource_version=7,lease_expires_at='2099-10-09T12:00:00Z') if started else None)
+                    frame['workspace']=workspace_facts(at,quotes)
                     frames.append(f'id: {index+1}\nevent: market_quote\ndata: '+json.dumps(frame)+'\n\n')
                 request_route.fulfill(content_type="text/event-stream",body=''.join(frames))
                 return
@@ -139,7 +148,7 @@ def test_visible_workbench_import_details_and_navigation():
                 item = dict(template_id='T01',template_version=1,kind='PRICING',**summary) if view=='templates' else dict(
                     round_id='round-fixture',basket_id='basket-fixture',round_no=1,plan_version=1,underlying='SPY',execution_target=target,
                     state='CLOSED',realized=True,projection_current=True,closed_ny_date='2026-10-08',entry_cashflow='-260',exit_cashflow='340',
-                    net_pnl='74.8',fees_cash='5.2',fees_status='FINAL',source_as_of='2026-10-08T12:00:00Z')
+                    net_pnl='74.8',fees_cash='5.2',fees_status='FINAL',source_as_of='2026-10-08T12:00:00Z',opened_at='2026-10-08T13:30:00Z',closed_at='2026-10-08T13:45:00Z',overnight=False,template_pins=[dict(template_id='T01',version=1)])
                 payload = dict(items=[item],next_cursor=None,as_of='2026-10-08T12:00:00Z',summary=summary,view=view,
                     pending_projection_rounds=0,source_error_rounds=0,environment='PAPER',filters={key:values[0] for key,values in search.items()})
             elif path == "/operations/health":
@@ -184,7 +193,7 @@ def test_visible_workbench_import_details_and_navigation():
                                 broker_entry_cutoff_at=None, broker_close_cutoff_at=None, exercise_cutoff_at=None, reason_codes=[])
                                 for leg in spec["legs"]])))
             elif path == "/baskets/basket-fixture":
-                payload = dict(basket_id="basket-fixture", status="RUNNING" if started else "READY" if confirmed_plan else "DRAFT", execution_target=target,
+                payload = dict(basket_id="basket-fixture", status="READY" if closed else "RUNNING" if started else "READY" if confirmed_plan else "DRAFT", execution_target=target,
                     resource_version=basket_version, plan=confirmed_plan, draft=saved_draft, origin=dict(selection=selection),
                     plan_reference_snapshot=dict(plan_id='plan-fixture',basket_id='basket-fixture',plan_version=1,spec_hash='d'*64,
                         legs=[dict(leg_id=leg['leg_id'],selected_source='A',entry_reference_price=layer['effective_reference_price'],
@@ -720,6 +729,35 @@ def test_visible_workbench_import_details_and_navigation():
         page.get_by_role('button',name='停止研究上传',exact=True).click()
         page.get_by_text('已停止',exact=True).wait_for()
         assert not page.locator('#research-enabled').is_checked()
+        # The same original round's completed phase is read-only until an
+        # explicit next start; no additional trading scenario or POST.
+        closed = True
+        archive_posts=len([call for call in calls if call[0]=='POST'])
+        page.get_by_role('link',name='交易组合',exact=True).click()
+        page.get_by_role('button',name='查看',exact=True).click()
+        page.locator('.archive-workspace #workspace-results:not([hidden])').wait_for()
+        page.locator('#workspace-results .archive-rounds').wait_for()
+        assert page.locator('#workspace-entry').is_hidden() and page.locator('#workspace-position').is_hidden()
+        assert page.locator('#workspace-protection').is_hidden() and page.locator('#workspace-archive').is_visible()
+        assert page.locator('[data-workspace-quantity]').inner_text()=='0 / 0'
+        assert page.locator('[data-workspace-net]').inner_text()=='74.8'
+        assert '已完成轮次' in page.locator('#workspace-results').inner_text()
+        assert '74.8' in page.locator('#workspace-results').inner_text()
+        assert page.get_by_role('button',name='手动开始下一轮',exact=True).is_visible()
+        assert 'basket_id=basket-fixture' in page.get_by_role('link',name='查看本组合绩效报表 →',exact=True).get_attribute('href')
+        page.evaluate('window.scrollTo(0,0)')
+        page.screenshot(path=str(output/'workbench-archive.png'),full_page=True,animations='disabled')
+        page.set_viewport_size({'width':390,'height':844})
+        page.evaluate('() => new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))')
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.screenshot(path=str(output/'workbench-archive-mobile.png'),full_page=True,animations='disabled')
+        page.set_viewport_size({'width':1440,'height':950})
+        page.get_by_role('button',name='查看原分析与确认快照',exact=True).click()
+        assert page.locator('.plan-editor').get_attribute('open') is not None
+        assert page.locator('#preferences').is_hidden()
+        page.get_by_role('button',name='原合约重新评估',exact=True).click()
+        assert page.locator('#preferences').is_visible()
+        assert len([call for call in calls if call[0]=='POST'])==archive_posts
         page.get_by_role("link", name="接收箱", exact=True).click()
         page.locator("#upload").set_input_files(dict(name="signed-options.json", mimeType="application/json", buffer=b'{"jws":"isolated-fixture"}'))
         page.get_by_role("heading", name="方案来源与复核").wait_for()

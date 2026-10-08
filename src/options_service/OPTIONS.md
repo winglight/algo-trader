@@ -396,3 +396,30 @@ owned quantity, PnL, active protection and the full prototype still require work
   option charts and events. When no observed region is visible, or the page backgrounds/navigates, the stream is canceled;
   disconnected values retain quantity/as-of facts but clear current valuation
   and activation. Operations link to the existing round controls and receipts.
+
+
+### Completed workspace and next-plan observation (2026-10-09)
+
+The visible workspace response adds a backend-derived `stage` and an `archive`
+summary. Archive requires Local and Guardian CLOSED, the original validated
+terminal receipt for this exact round, current complete and flat owned lots,
+no close reservations, terminal order groups and no valuation quality gaps.
+Late quantities or unresolved terminal facts return the position/review stage.
+Fees may remain unknown or provisional; archive does not invent a zero fee.
+
+A subsequent confirmed plan may observe an older completed round only after
+that same proof succeeds against its original spec and exact execution context.
+The new plan returns NOT_STARTED with no position and a separate `previous_round`
+identity. Old lots, fills, costs and fees never become new-plan observations.
+The final read also checks round identity and resource version. This is display
+state; all existing start, reservation and risk gates remain in force.
+
+The overview first performs one visible owner-scoped workspace GET. Completed
+facts therefore do not depend on successful native quote qualification or an
+available quote subscription. The archive panel reads the existing retained
+`/performance` projection for the basket/environment only while visible and
+expanded; refresh and pagination are explicit, hiding/navigating cancels reads.
+No request collects remote performance or generates a new round. The original
+start button is moved into the archive actions, retaining its CAS/idempotency
+handler. Revaluation opens the existing editor; confirmation and start remain
+separate actions. Historical results do not change with subsequent market quotes.

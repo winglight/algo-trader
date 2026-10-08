@@ -21,23 +21,36 @@ async def load_workspace(service, basket_id, subject, plan_id, spec=None):
     if current is None:
         return source
     entry = OptionEntryRequest.model_validate(current["entry_request"])
-    require(entry.spec == spec, "WORKSPACE_ROUND_PLAN_CHANGED", "The latest round belongs to another plan; inspect that round before continuing.")
+    observed_spec = entry.spec
+    same_plan = observed_spec == spec
+    require(same_plan or current["state"] == "CLOSED" and observed_spec.execution_target == spec.execution_target,
+            "WORKSPACE_ROUND_PLAN_CHANGED", "The latest round belongs to another plan; inspect that round before continuing.")
+    source["spec"] = observed_spec
     if current.get("preparation"):
         current, entry, evidence = await round_orders_evidence(service, current["round_id"], subject)
-        require(entry.spec == spec, "WORKSPACE_ROUND_PLAN_CHANGED", "Workspace round plan changed during observation.")
+        require(entry.spec == observed_spec, "WORKSPACE_ROUND_PLAN_CHANGED", "Workspace round plan changed during observation.")
         prepared = OptionEntryPrepared.model_validate(current["preparation"]).check(entry)
         require(service.protection is not None, "PROTECTION_UNAVAILABLE", "Current Guardian evidence is unavailable.")
         await service.guard.guard(entry.context)
         details = await service.protection.get(prepared.protection.session.protection_session_id, entry.context)
-        require(details.spec == spec and details.session.round_id == current["round_id"] and
+        require(details.spec == observed_spec and details.session.round_id == current["round_id"] and
             details.session.protection_session_id == prepared.protection.session.protection_session_id and
             details.session.execution_target == entry.context,
             "PROTECTION_SCOPE_CHANGED", "Guardian returned another workspace round.")
         await service.guard.guard(entry.context)
         source.update(current=current, evidence=evidence, protection=details)
     latest = await service.repository.workspace_round(basket_id, subject, plan_id)
-    require(latest is not None and latest["round_id"] == current["round_id"],
+    require(latest is not None and latest["round_id"] == current["round_id"] and latest["resource_version"] == current["resource_version"],
             "WORKSPACE_ROUND_CHANGED", "Workspace round changed during observation; refresh.")
+    if not same_plan:
+        previous = workspace_view(source, (), now=datetime.now(timezone.utc), feed="provider_native")
+        require(previous["stage"] == "archive", "WORKSPACE_ROUND_PLAN_CHANGED",
+                "The previous plan still has unresolved round facts; inspect it before continuing.")
+        # New confirmation does not re-label historical lots or turn them into
+        # the new plan's zero inventory. Keep its completed identity separately.
+        return dict(spec=spec, current=None, evidence=None, protection=None,
+            previous_round=dict(round_id=current["round_id"], round_no=current["round_no"],
+                plan_version=observed_spec.plan_version, checked_at=previous["archive"]["checked_at"]))
     return source
 
 
@@ -46,7 +59,8 @@ def workspace_view(source, quotes, *, now, feed):
     result = dict(source_state="ORDERS" if evidence is not None else "NOT_PREPARED" if current else "NOT_STARTED",
         round_id=current["round_id"] if current else None, round_state=current["state"] if current else None,
         round_no=current["round_no"] if current else None, observed_at=utc_string(now),
-        position=None, protection=None, next_action_at=spec.entry_policy.entry_deadline,
+        previous_round=source.get("previous_round"),
+        position=None, protection=None, stage="waiting", archive=None, next_action_at=spec.entry_policy.entry_deadline,
         next_action_reason="本轮入场截止" if current else "计划入场截止", display_only=True)
     if evidence is not None:
         result["position"] = position_value(spec, evidence, quotes, now=now, feed=feed)
@@ -56,6 +70,8 @@ def workspace_view(source, quotes, *, now, feed):
         observed = {item.leg_id: item.signed_contracts for item in session.actual_legs}
         agrees = all(observed.get(identity, 0) == quantity for identity, quantity in actual.items()) and set(observed) <= set(actual)
         exposed = any(actual.values())
+        if exposed or not evidence.protection.ownership.complete:
+            result["stage"] = "position"
         if exposed:
             result.update(next_action_at=spec.exit_policy.due_at, next_action_reason="必须退出")
         leased = bool(session.guardian_owner and session.guardian_epoch > 0 and session.lease_expires_at and now < utc_datetime(session.lease_expires_at))
@@ -70,6 +86,22 @@ def workspace_view(source, quotes, *, now, feed):
             result.update(next_action_at=None, next_action_reason="退出处理中" if session.status.startswith("EXIT") else "需核对与恢复")
         elif session.status in {"CLOSED", "FLAT_PENDING_RECONCILE"}:
             result.update(next_action_at=None, next_action_reason="本轮无期权敞口" if session.status == "CLOSED" else "等待平仓对账")
+        # The terminal receipt has already verified native terminal orders,
+        # option and delivered-asset reconciliation. A fresh owned read must
+        # still be flat; a retained CLOSED label alone is insufficient.
+        terminal = details.terminal_receipt
+        flat = not exposed and not any(item["reserved_close_contracts"] for item in result["position"]["positions"])
+        groups_terminal = all(item.order_group.status in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}
+                              for item in evidence.protection.groups)
+        archived = (current["state"] == "CLOSED" and session.status == "CLOSED" and terminal is not None
+                    and terminal.request.query == evidence.protection.query and flat and groups_terminal
+                    and evidence.protection.ownership.complete and not result["position"]["quality_reasons"])
+        if archived:
+            result.update(stage="archive", archive=dict(checked_at=terminal.checked_at,
+                close_reason=details.close_reason, plan_version=spec.plan_version),
+                next_action_at=None, next_action_reason="本轮已完成；下一轮须重新开始")
+        elif current["state"] == "CLOSED":
+            result.update(stage="position", next_action_at=None, next_action_reason="终态事实待核对")
     return result
 
 
