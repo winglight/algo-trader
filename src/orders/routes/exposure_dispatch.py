@@ -9,6 +9,37 @@ from ati_shared_sdk.common.options.guarded_dispatch import StockDispatchCommand
 router = APIRouter(prefix="/internal/exposure/v1/orders", tags=["order-dispatch"])
 
 
+async def cash_control(request, *, terminal):
+    from ati_shared_sdk.common.options.stock_control import StockControlCommand, StockTerminalQuery
+    from ..stock_control import CashControlRepository
+    auth = getattr(request.app.state, "options_service_auth", None)
+    require(auth is not None, "SERVICE_AUTH_UNCONFIGURED", "Explicit service authentication is required.")
+    auth.authenticate(request.headers.get("authorization"), allowed=frozenset({"risk" if terminal else "broker-runner"}))
+    require(not request.query_params, "CASH_CONTROL_INVALID", "Cash control proof does not accept overrides.")
+    try:
+        command = (StockTerminalQuery if terminal else StockControlCommand).model_validate(strict_json_loads(await request.body()))
+    except ValidationError as exc:
+        raise OptionDomainError("CASH_CONTROL_INVALID", "A complete original order scope is required.") from exc
+    dispatch = getattr(request.app.state, "exposure_dispatch_repository", None)
+    guard = getattr(request.app.state, "exposure_dispatch_guard", None)
+    require(dispatch is not None and guard is not None, "CASH_CONTROL_UNAVAILABLE", "Cash control and connection guard are required.")
+    await guard.guard(command.context)
+    repository = CashControlRepository(dispatch)
+    result = await (repository.terminal(command) if terminal else repository.authorize(command))
+    await guard.guard(command.context)
+    return result
+
+
+@router.post("/authorize-cancel")
+async def authorize_cash_cancel(request: Request):
+    return await cash_control(request, terminal=False)
+
+
+@router.post("/terminal-evidence")
+async def cash_terminal(request: Request):
+    return await cash_control(request, terminal=True)
+
+
 @router.post("/readiness")
 async def readiness(request: Request):
     from ati_shared_sdk.common.options.models import ExecutionTarget

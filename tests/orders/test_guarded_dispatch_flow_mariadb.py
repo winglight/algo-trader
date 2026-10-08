@@ -6,6 +6,7 @@ The Orders/Risk/Runner services, clients, connection fence and journals are real
 
 import asyncio
 import json
+import re
 from contextlib import AsyncExitStack
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -19,6 +20,8 @@ from fastapi import FastAPI
 
 from algo_trader_broker_sdk import OrderResult
 from algo_trader_broker_adapter_alpaca_paper.adapter import AlpacaPaperAdapter
+from algo_trader_broker_adapter_alpaca_paper.clients import AlpacaClients
+from algo_trader_broker_adapter_alpaca_paper.settings import AlpacaPaperSettings
 from ati_shared_sdk.common.broker.client import BrokerRunnerClient
 from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot, OptionAccountClient
 from ati_shared_sdk.common.options.admission_activation import AccountAdmissionActivate
@@ -35,6 +38,9 @@ from src.broker_runner.admission_control import RunnerAdmissionControl, ordinary
 from src.broker_runner.options_context_repository import OptionContextRepository
 from src.broker_runner.options_routes import router as context_router
 from src.broker_runner.stock_dispatch import GuardedStockDispatch, StockDispatchRepository
+from src.broker_runner.stock_control import GuardedStockControl, StockControlRepository
+from src.orders.repository import OrderRepository
+from ati_shared_sdk.common.orders import OrderStatus
 from src.orders.config import OrdersServiceSettings
 from src.orders.options_lease_service import RunnerOptionContextGuard
 from src.orders.exposure_providers import build_cash_admission
@@ -74,6 +80,7 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                     block = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("--"))
                     for statement in block.split(";"):
                         if statement.strip(): await session.execute(statement)
+                await session.execute(re.search(r"CREATE TABLE IF NOT EXISTS order_fills \([\s\S]*?\n\);", sql).group())
                 await session.execute("""INSERT INTO option_broker_account_identity (account_id,broker,environment,native_identity_hash)
                     VALUES (:account,'ALPACA','PAPER',:hash)""", {"account": env.target.account_id, "hash": identity})
             try:
@@ -86,13 +93,13 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                     await gate.prepare()
                     gate.consume()
                     assert request.account == adapter.native and request.symbol == "SPY" and request.limit_price == 20
-                    return OrderResult(adapter_id="alpaca_paper", adapter_order_id="synthetic-native-order", status="Submitted",
+                    return OrderResult(adapter_id="alpaca_paper", adapter_order_id="00000000-0000-4000-8000-000000000001", status="Submitted",
                         filled=0, remaining=1, avg_fill_price=None, contract={"symbol": "SPY", "secType": "STK"})
                 adapter.place_stock_order_guarded = AsyncMock(side_effect=native)
                 adapter.submit_option_order_guarded = AsyncMock()
                 adapter.cancel_option_order_guarded = AsyncMock()
                 adapter._backend = SimpleNamespace(get_asset=AsyncMock(return_value={
-                    "id": "synthetic-SPY-asset", "class": "us_equity", "status": "active",
+                    "id": "00000000-0000-4000-8000-000000000002", "class": "us_equity", "status": "active",
                     "tradable": True, "exchange": "ARCA", "fractionable": True}))
                 adapter.qualify_contract = MethodType(AlpacaPaperAdapter.qualify_contract, adapter)
                 adapter.request_contract_details = MethodType(AlpacaPaperAdapter.request_contract_details, adapter)
@@ -107,7 +114,7 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 owned = copy(owned, checkpoint="native-flow")
                 env.value = AccountEvidenceSnapshot.model_validate(await env.account.record(observed, owned, caps))
                 await env.repo.install_snapshot(budget(env.value))
-                fees = copy(env.fees, instrument_id="ALPACA:synthetic-SPY-asset", expires_at=end)
+                fees = copy(env.fees, instrument_id="ALPACA:00000000-0000-4000-8000-000000000002", expires_at=end)
                 policies_json = json.dumps([dict(broker=env.target.broker, environment=env.target.environment,
                     account_id=env.target.account_id, symbol="SPY", policy_id=env.policy.policy_id,
                     revision=1, fees=fees.model_dump(mode="json"))])
@@ -156,8 +163,11 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 runner_app.state.stock_dispatch_service = GuardedStockDispatch(StockDispatchRepository(env.sessions), context,
                     orders=OrdersDispatchClient("http://orders", service_token="b" * 32, client=orders_http),
                     risk=RiskDispatchClient("http://risk", service_token="b" * 32, client=env.client._client))
-                service = OrderExecutionService(SimpleNamespace(), OrdersServiceSettings(), exposure_admission=admission,
+                service = OrderExecutionService(OrderRepository(env.sessions), OrdersServiceSettings(), exposure_admission=admission,
                                                 guarded_runner_client=runner)
+                runner_app.state.stock_control_service = GuardedStockControl(runner_app.state.stock_dispatch_service,
+                    StockControlRepository(env.sessions))
+                env.service.terminal_orders = OptionOrdersClient("http://orders", service_token=TOKENS["risk"], client=orders_http)
                 orders_app.state.order_service = service
                 orders_app.state.option_group_service = OptionGroupService(OptionOrderGroupRepository(env.sessions),
                     guard=guard, runner=runner, risk=OptionProtectionClient("http://risk",
@@ -184,7 +194,7 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                     return await service._submit_to_ib(submission=env.submission, sec_type="STK", exchange="SMART",
                         currency="USD", tif="DAY", admission_intent=intent)
                 result = await admission.dispatch(env.order, env.submission, send)
-                assert result.adapter_order_id == "synthetic-native-order"
+                assert result.adapter_order_id == "00000000-0000-4000-8000-000000000001"
                 retained = await env.dispatch_repo.get(env.target, env.order.id)
                 assert retained["phase"] == "ACKNOWLEDGED" and retained["native_dispatch"].stock.quantity == "1"
                 assert retained["estimate"].instrument.instrument_id == fees.instrument_id
@@ -201,8 +211,53 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 repeated = await runner.place_guarded_stock_order(retained["native_dispatch"])
                 assert repeated == result
                 adapter.place_stock_order_guarded.assert_awaited_once()
+                # Continue this admitted order through the real adapter's REST
+                # read and DELETE boundary. Only the external broker is synthetic.
+                native_status, deletes = ["new"], []
+                def transport(request):
+                    assert request.url.host == "paper-api.alpaca.markets"
+                    if request.url.path == "/v2/account":
+                        return httpx.Response(200, json={"id": adapter.native})
+                    if request.method == "DELETE":
+                        assert request.url.path == "/v2/orders/00000000-0000-4000-8000-000000000001"
+                        deletes.append(request)
+                        native_status[0] = "canceled"
+                        return httpx.Response(204)
+                    assert request.method == "GET" and request.url.path == "/v2/orders:by_client_order_id"
+                    assert request.url.params["client_order_id"] == retained["native_dispatch"].stock.client_order_id
+                    return httpx.Response(200, json=dict(id=result.adapter_order_id,
+                        asset_id="00000000-0000-4000-8000-000000000002", asset_class="us_equity", order_class="simple",
+                        client_order_id=retained["native_dispatch"].stock.client_order_id, symbol="SPY", side="buy",
+                        type="limit", time_in_force="day", qty="1", limit_price="20", filled_qty="0.000",
+                        status=native_status[0]))
+                settings = dict(alpaca_api_key_id="fixture-key", alpaca_secret_key="fixture-secret")
+                backend = AlpacaClients(AlpacaPaperSettings.from_mapping(settings), option_http_transport=httpx.MockTransport(transport))
+                native_adapter = AlpacaPaperAdapter(settings, backend=backend)
+                native_adapter._connected, native_adapter._account_id = True, adapter.native
+                adapter.cash_order_control_version = 1
+                adapter.bind_option_account = native_adapter.bind_option_account
+                adapter.read_cash_order = native_adapter.read_cash_order
+                adapter.cancel_cash_order_guarded = native_adapter.cancel_cash_order_guarded
+                cancelled = await service._cancel_record(await service._repository.get_by_id(env.order.id))
+                assert cancelled.status == OrderStatus.CANCELLED and cancelled.remaining_quantity == 0
+                released = await env.client.get(retained["reservation_id"], env.target)
+                assert released.status == "RELEASED" and released.remaining_bp_cash == "0"
+                assert len(deletes) == 1
+                async with env.sessions() as session:
+                    native_row = (await session.execute("SELECT * FROM broker_cash_cancel WHERE account_key=:key", {"key": env.scope.key})).mappings().one()
+                    assert native_row["phase"] == "REQUESTED" and native_row["native_payload"] and native_row["native_hash"]
+                    terminal = (await session.execute("SELECT evidence_hash FROM order_cash_terminal WHERE account_key=:key", {"key": env.scope.key})).mappings().one()
+                    ledger = await env.repo.get(env.scope, retained["reservation_id"])
+                    assert ledger["release_evidence_ref"] == terminal["evidence_hash"]
+                # Repeating the user's control action observes the terminal order;
+                # it never issues a second broker cancellation or releases twice.
+                await service._cancel_record(cancelled)
+                assert len(deletes) == 1
+                assert (await env.client.get(retained["reservation_id"], env.target)).resource_version == released.resource_version
             finally:
                 async with env.sessions() as session:
+                    for table in ("order_cash_terminal", "order_cash_control", "broker_cash_order_evidence", "broker_cash_cancel"):
+                        await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": env.scope.key})
                     await session.execute("DELETE FROM broker_stock_dispatch WHERE account_key=:key", {"key": env.scope.key})
                     await session.execute("DELETE FROM broker_account_admission_fence WHERE account_id=:id", {"id": env.target.account_id})
                     await session.execute("DELETE FROM option_broker_connection WHERE account_id=:id", {"id": env.target.account_id})

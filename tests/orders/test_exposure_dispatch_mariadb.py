@@ -30,7 +30,7 @@ async def setup():
         order_ids = []
         async with env.sessions() as session:
             for name in ("orders", "option_order_account"):
-                await session.execute(re.search(r"CREATE TABLE IF NOT EXISTS " + name + r" \([\s\S]*?\n\) ENGINE=[^;]+;", sql).group())
+                await session.execute(re.search(r"CREATE TABLE IF NOT EXISTS " + name + r" \([\s\S]*?\n\)(?: ENGINE=[^;]+)?;", sql).group())
             for stmt in block.split(";"):
                 if stmt.strip(): await session.execute(stmt)
             for _ in range(2):

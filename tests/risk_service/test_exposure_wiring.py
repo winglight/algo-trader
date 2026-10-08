@@ -71,9 +71,11 @@ def test_account_client_discovery_is_lazy_and_lifetime_ownership_is_explicit(mon
                 assert isinstance(activation.runner, BrokerRunnerClient)
                 assert activation.exposure is service and activation.policies.rules[0].account.account_id == "configured-account"
                 assert service.admission_policies is activation.policies
+                assert service.terminal_orders is activation.orders
             else:
                 assert not clients and service.account is injected
-                assert len(bootstraps[0].clients) == 4
+                assert len(bootstraps[0].clients) == (5 if mode == "injected" else 4)
+                assert isinstance(service.terminal_orders, OptionOrdersClient) if mode == "injected" else service.terminal_orders is None
         assert instance.state.exposure_service is None and instance.state.exposure_account_evidence is None
         if clients:
             clients[0].aclose.assert_awaited_once()
