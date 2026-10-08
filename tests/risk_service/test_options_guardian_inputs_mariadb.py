@@ -389,6 +389,34 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     outbox = (await session.execute("SELECT event_id FROM option_local_outbox WHERE event_id=:id", {"id": imported_receipt["receipt_id"]})).mappings().first()
                                     assert outbox is not None
                                 assert not market.native.submitted
+                                # Drain the actual minimal receipt to a paired
+                                # peer transport; only its matching ACK completes
+                                # the durable delivery record.
+                                from ati_shared_sdk.common.options.exchange_client import OptionExchangeClient
+                                from src.options_service.events import LocalReceiptDelivery
+                                delivered_receipts = []
+                                async def paired_receipt(request):
+                                    assert request.url.path == "/strategy-studio/options/v1/exchange/receipts"
+                                    assert request.headers["authorization"] == "Bearer fixture-pairing-only"
+                                    received = json.loads(request.content)
+                                    assert received["bundle_id"] == imported_receipt["bundle_id"]
+                                    delivered_receipts.append(received)
+                                    return httpx.Response(200, json={"receipt_id": received["receipt_id"],
+                                        "revision": received["revision"], "content_hash": received["content_hash"], "status": "ACCEPTED"})
+                                async with httpx.AsyncClient(transport=httpx.MockTransport(paired_receipt)) as peer_http:
+                                    exchange = OptionExchangeClient("http://paired-studio", pairing_token="fixture-pairing-only", client=peer_http)
+                                    delivery = LocalReceiptDelivery(local_repository, exchange)
+                                    await delivery.run_once()
+                                    await LocalReceiptDelivery(LocalOptionsRepository(sessions), exchange).run_once()
+                                    assert [item["results"][0]["status"] for item in delivered_receipts] == ["RECEIVED", "REVIEWED", "ACCEPTED_AS_DRAFT"]
+                                    assert delivered_receipts[-1] == imported_receipt
+                                    assert [item["revision"] for item in delivered_receipts] == [1, 2, 3]
+                                feed = (await local_http.get("/options-api/v1/events", params={"limit": 2})).json()
+                                assert len(feed["items"]) == 2
+                                assert (await local_http.get("/options-api/v1/events", params={"limit": 2})).json()["items"] == feed["items"]
+                                following = (await local_http.get("/options-api/v1/events", params={"cursor": feed["next_cursor"], "limit": 200})).json()
+                                assert all(item["sequence"] > feed["next_cursor"] for item in following["items"])
+                                assert any(item["event"]["event_type"] == "import.command.accept" for item in following["items"])
                                 draft_body = {"expected_version": 1, "spec": spec.model_dump(mode="json"),
                                     "adverse_buffer": "0", "total_fee_bound_cash": "5.2",
                                     "price_inputs": [{"leg_id": leg.leg_id, "selected_source": "MANUAL",
@@ -932,16 +960,21 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 status = await writer_http.get("/options-api/v1/rounds/" + round_id + "/writer")
                                 assert status.status_code == 200 and status.json()["emergency"]["phase"] == "CLOSED", status.text
                             assert not any(actual.values()) and len(market.native.submitted) == 11
+                            event_feed = await LocalOptionsRepository(sessions).events.feed(subject, limit=200)
+                            assert any(item["event"]["event_type"] == "round.state" and
+                                item["event"]["payload"]["state"] == "CLOSED" for item in event_feed["items"])
                 finally:
                     async with sessions() as session:
+                        await session.execute("DELETE FROM option_local_event WHERE JSON_UNQUOTE(JSON_EXTRACT(payload,'$.execution_target.account_id'))=:account", {"account": target.account_id})
+                        await session.execute("DELETE FROM option_local_event_cursor WHERE subject=:subject AND NOT EXISTS (SELECT 1 FROM option_local_event WHERE subject=:subject)", {"subject": spec.confirmation.confirmed_by})
                         for table in ("option_local_draft", "option_local_proposal", "option_local_day", "option_local_grant", "option_local_control", "option_local_operation", "option_local_round", "option_local_plan", "option_local_origin"):
                             await session.execute(f"DELETE FROM {table} WHERE basket_id IN (SELECT basket_id FROM option_local_basket WHERE account_key=:key)", {"key": scope.key})
                         await session.execute("DELETE FROM option_local_basket WHERE account_key=:key", {"key": scope.key})
-                        import_rows = (await session.execute("SELECT import_id FROM option_local_import WHERE JSON_UNQUOTE(JSON_EXTRACT(payload,'$.context.account_id'))=:id", {"id": target.account_id})).mappings().all()
+                        import_rows = (await session.execute("SELECT import_id,payload FROM option_local_import WHERE JSON_UNQUOTE(JSON_EXTRACT(payload,'$.context.account_id'))=:id", {"id": target.account_id})).mappings().all()
                         for imported in import_rows:
-                            operations = (await session.execute("SELECT receipt FROM option_local_import_operation WHERE import_id=:id AND kind='ACCEPT'", {"id": imported["import_id"]})).mappings().all()
-                            for operation in operations:
-                                await session.execute("DELETE FROM option_local_outbox WHERE event_id=:id", {"id": json.loads(operation["receipt"])["receipt_id"]})
+                            bundle_id = json.loads(imported["payload"])["bundle"]["bundle_id"]
+                            await session.execute("DELETE FROM option_local_delivery WHERE event_id IN (SELECT event_id FROM option_local_outbox WHERE JSON_UNQUOTE(JSON_EXTRACT(payload,'$.bundle_id'))=:bundle)", {"bundle": bundle_id})
+                            await session.execute("DELETE FROM option_local_outbox WHERE JSON_UNQUOTE(JSON_EXTRACT(payload,'$.bundle_id'))=:bundle", {"bundle": bundle_id})
                             for table in ("option_local_import_operation", "option_local_import_review"):
                                 await session.execute(f"DELETE FROM {table} WHERE import_id=:id", {"id": imported["import_id"]})
                             await session.execute("DELETE FROM option_local_import WHERE import_id=:id", {"id": imported["import_id"]})

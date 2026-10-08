@@ -194,6 +194,29 @@ Market proposal port even if exchange trust is absent. New installations and
 upgrades need option_local_draft and option_local_proposal from the synchronized
 LOCAL_ORCHESTRATION SQL block.
 
-Remaining L01 work includes event delivery.
+L01 now has Local event and receipt delivery ports; production Exchange intake
+and frontend projections remain dependent on S03/F02.
 Compose/registry publication and
 UI are handled in their original REL01/F02 work packages.
+
+Local durable events are appended in the same transaction as command receipts
+and authoritative import/round/control/grant changes. GET `/options-api/v1/events`
+uses the authenticated user's permanent integer cursor and limit 1..200; replay
+of the same cursor returns retained events. Per-user cursor locks serialize
+commits, so a reconnect cannot skip an uncommitted lower sequence. Events carry
+aggregate version, full execution target, causation and payload hashes. Round
+heartbeat-only updates do not emit business changes. Consumers use events to
+refresh authoritative projections; receipt success never implies a fill.
+
+Reception, completed review and explicit acceptance each retain a monotonically
+versioned frozen ImportReceipt in the effect transaction. The receipt relay
+sends only these ImportReceipt objects, using the configured
+paired Studio endpoint and credential. Set ATI_OPTIONS_EXCHANGE_URL and
+ATI_OPTIONS_PAIRING_TOKEN together to enable it. HTTP completion is insufficient:
+the peer ACK must match receipt_id, revision and content_hash and report
+ACCEPTED/DUPLICATE. Outbox originals remain; ACKs and delivery failures are
+persisted, failed attempts wait 30 seconds, and restart resumes unacknowledged
+receipts. No pairing configuration means no outbound calls. Production Studio
+receipt intake/pairing belongs to S03; execution-sample delivery belongs to X01.
+Install the Local/Public LOCAL_IMPORTS event cursor, event and delivery tables
+before using this runtime.

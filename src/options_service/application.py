@@ -5,7 +5,7 @@ import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
-from fastapi import Depends, FastAPI, Header, Request
+from fastapi import Depends, FastAPI, Header, Query, Request
 from pydantic import Field
 
 from ati_shared_sdk.common.http_security import AuthenticatedUser, InvalidTokenError, get_current_user, parse_authorization_header, verify_token
@@ -105,6 +105,10 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, close_callbacks
     @app.get("/health")
     async def health():
         return {"service": "options", "status": "ok"}
+
+    @app.get("/options-api/v1/events")
+    async def events(cursor: int = Query(default=0, ge=0), limit: int = Query(default=100, ge=1, le=200), user=Depends(get_current_user)):
+        return await service.repository.events.feed(user.username, cursor=cursor, limit=limit)
 
     def importer():
         require(service.imports is not None, "EXCHANGE_UNCONFIGURED", "Trusted exchange configuration is required.")

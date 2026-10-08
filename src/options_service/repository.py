@@ -30,6 +30,8 @@ def checked(value, expected_hash):
 class LocalOptionsRepository:
     def __init__(self, sessions):
         self.sessions = sessions
+        from .events import LocalEvents
+        self.events = LocalEvents(self)
 
     async def basket(self, session, basket_id, subject, *, lock=False):
         item = await row(session, "SELECT * FROM option_local_basket WHERE basket_id=:id" +
@@ -56,6 +58,8 @@ class LocalOptionsRepository:
             VALUES (:id,:basket,:kind,:request,:receipt,:hash)""", {
             "id": self.operation_id(basket_id, subject, command_id), "basket": basket_id, "kind": kind,
             "request": digest(request), "receipt": wire(result), "hash": digest(result)})
+        await self.events.basket(session, basket_id, "command." + kind.lower(), command_id,
+            {"command_id": command_id, "kind": kind, "receipt": result})
 
     @staticmethod
     async def now(session):
@@ -261,7 +265,7 @@ class LocalOptionsRepository:
             item = await row(session, "SELECT basket_id FROM option_local_round WHERE round_id=:id", {"id": round_id})
             await row(session, "SELECT basket_id FROM option_local_basket WHERE basket_id=:id FOR UPDATE", {"id": item["basket_id"]})
             saved = await row(session, "SELECT * FROM option_local_round WHERE round_id=:id FOR UPDATE", {"id": round_id})
-            checked(saved["payload"], saved["payload_hash"])
+            previous = checked(saved["payload"], saved["payload_hash"])
             if saved["state"] != expected_state or saved["resource_version"] != result["resource_version"]:
                 return False
             require(result["round_id"] == round_id and result["basket_id"] == item["basket_id"], "LOCAL_STATE_CONFLICT", "Round identity changed.")
@@ -275,6 +279,11 @@ class LocalOptionsRepository:
                 "payload": wire(result), "hash": digest(result), "active": None if result["state"] in {"BLOCKED", "CLOSED", "CANCELED"} else item["basket_id"]})
             if result["state"] in {"BLOCKED", "CLOSED", "CANCELED"} and expected_state != result["state"]:
                 await session.execute("UPDATE option_local_basket SET status='READY',resource_version=resource_version+1 WHERE basket_id=:id", {"id": item["basket_id"]})
+            from .events import round_summary
+            if round_summary(previous) != round_summary(result):
+                await self.events.basket(session, item["basket_id"], "round.state", result["entry_request"]["command_id"],
+                    {**round_summary(result), "resource_version": result["resource_version"]},
+                    aggregate_type="ExecutionRound", aggregate_id=round_id, version=result["resource_version"])
             return True
 
     async def pending(self):
