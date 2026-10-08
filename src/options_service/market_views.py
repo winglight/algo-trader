@@ -17,6 +17,7 @@ from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.market_reads import market_scope
 from ati_shared_sdk.common.options.models import OptionExecutionSpec, Quote
 from ati_shared_sdk.common.options.underlying_market import UnderlyingHistoryQuery, UnderlyingSubscription
+from .workspace_views import load_workspace, workspace_view
 
 
 class ChartHistoryQuery(EvidenceModel):
@@ -142,9 +143,19 @@ async def quote_events(service, basket_id, subject, plan_id, spec, market, expir
         except (OptionDomainError, BrokerError) as exc:
             underlying_error = exc.code
         latest, sequence = {}, 0
+        workspace_source, workspace_error, workspace_refresh_at = None, None, 0
         deadline = expires_at if follow else min(expires_at, datetime.now(timezone.utc) + timedelta(seconds=5))
         while datetime.now(timezone.utc) < deadline:
             await service.guard.guard(spec.execution_target)
+            if asyncio.get_running_loop().time() >= workspace_refresh_at:
+                try:
+                    workspace_source = await load_workspace(service, basket_id, subject, plan_id, spec)
+                    workspace_error = None
+                except OptionDomainError as exc:
+                    if exc.code == "CHART_PLAN_CHANGED":
+                        raise
+                    workspace_source, workspace_error = None, dict(code=exc.code, message=str(exc))
+                workspace_refresh_at = asyncio.get_running_loop().time() + 3
             if pending is None:
                 pending = asyncio.create_task(anext(source))
             if underlying_source is not None and underlying_pending is None:
@@ -169,6 +180,8 @@ async def quote_events(service, basket_id, subject, plan_id, spec, market, expir
                     latest[quote.contract_id] = quote
             frame = quote_frame(spec, service.proposals.feed, latest, datetime.now(timezone.utc))
             frame.update(basket_id=basket_id, plan_id=plan_id, plan_version=spec.plan_version)
+            frame.update(workspace=workspace_view(workspace_source, latest.values(), now=datetime.now(timezone.utc),
+                feed=service.proposals.feed) if workspace_source is not None else None, workspace_error=workspace_error)
             age = (datetime.now(timezone.utc) - utc_datetime(underlying.as_of)).total_seconds() * 1000 if underlying is not None else None
             fresh = age is not None and 0 <= age <= spec.entry_policy.max_quote_age_ms and underlying_error is None
             frame.update(underlying_quote=underlying.model_dump(mode="json") if fresh else None,

@@ -539,6 +539,12 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     "2.6" if leg.ratio > 0 else "1.1" for leg in spec.legs]
                                 assert all(item["selected_source"] == "MANUAL" and item["quote_as_of"] is None for item in references["legs"])
                                 assert (await LocalOptionsRepository(sessions).read(spec.basket_id, subject))["plan_reference_snapshot"] == references
+                                workspace_query = dict(plan_id=confirmed.json()["plan_id"])
+                                empty_workspace = await local_http.get(path + "/workspace", params=workspace_query)
+                                assert empty_workspace.status_code == 200, empty_workspace.text
+                                assert empty_workspace.json()["source_state"] == "NOT_STARTED" and empty_workspace.json()["position"] is None
+                                assert (await local_http.get(path + "/workspace", params=workspace_query,
+                                    headers={"Authorization": "Bearer " + foreign})).status_code == 404
                                 chart_query = dict(plan_id=confirmed.json()["plan_id"], time_from="2026-10-06T14:00:00Z",
                                     time_to="2026-10-06T14:01:00Z", limit=1)
                                 chart = await local_http.get(path + "/market/history", params=chart_query)
@@ -754,11 +760,29 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert held.last_evaluation.action == "HOLD" and held.last_evaluation.liquidation_value == "1.3"
                             assert held.last_evaluation.entry_signed_premium == "0"
                             from decimal import Decimal
+                            async def workspace_facts():
+                                app = local_options_app(local, jwt_secret="local-fixture-only", worker_enabled=False)
+                                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://options",
+                                        headers={"Authorization": "Bearer " + authorization}) as workspace_http:
+                                    response = await workspace_http.get(path + "/workspace", params=workspace_query)
+                                    assert response.status_code == 200, response.text
+                                    return response.json()
+                            owned_workspace = await workspace_facts()
+                            assert owned_workspace["round_id"] == round_id and owned_workspace["position"]["matched_groups"] == 2
+                            assert [item["signed_contracts"] for item in owned_workspace["position"]["positions"]] == [2,-2]
+                            assert [item["entry_average"] for item in owned_workspace["position"]["positions"]] == ["1.123456789012"] * 2
+                            assert owned_workspace["position"]["unrealized_gross_cash"] == "260"
+                            assert owned_workspace["position"]["realized_gross_cash"] == "0"
+                            assert owned_workspace["position"]["round_gross_cash"] == "260"
+                            assert owned_workspace["position"]["round_net_cash"] is None and owned_workspace["position"]["missing_fee_count"] == 4
+                            assert owned_workspace["protection"]["active"]
+                            assert owned_workspace["protection"]["effective_stop_value"] == held.session.effective_stop_value
                             tightened_stop = str((Decimal(held.session.effective_stop_value) + Decimal("1.3")) / 2)
                             tightened = await user_control("tighten", {"expected_protection_version": held.session.resource_version,
                                 "new_stop_value": tightened_stop}, "tighten")
                             assert tightened["phase"] == "SUCCEEDED", tightened
                             assert Decimal(tightened["result"]["session"]["effective_stop_value"]) == Decimal(tightened_stop)
+                            assert Decimal((await workspace_facts())["protection"]["effective_stop_value"]) == Decimal(tightened_stop)
                             held = await repository.get(identity, target)
                             market.native.long_bid = "1.5"
                             triggered = await guardian.evaluate(held)
@@ -877,6 +901,11 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert closed.session.status == "CLOSED" and closed.session.active_close_group_id is None
                             await local.run_once()
                             assert (await local.repository.round(round_id))["state"] == "CLOSED"
+                            flat_workspace = await workspace_facts()
+                            assert flat_workspace["round_state"] == "CLOSED" and not flat_workspace["protection"]["active"]
+                            assert flat_workspace["protection"]["effective_stop_value"] is None
+                            assert all(item["signed_contracts"] == 0 for item in flat_workspace["position"]["positions"])
+                            assert flat_workspace["position"]["liquidation_cash"] == "0"
                             execution_app = local_options_app(local, jwt_secret="local-fixture-only", worker_enabled=False)
                             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=execution_app), base_url="http://options",
                                     headers={"Authorization": "Bearer " + authorization}) as execution_http:
