@@ -348,8 +348,22 @@ Confirmed workspace market reads:
   checked. Missing or stale valuation stays null. It is display-only, not an
   entry/protection certificate, and does not alter execution authorization.
   JWT expiry, disconnect and cancellation close the remote owner lease.
-  follow=false ends after all legs arrive or five seconds.
+  follow=false ends after all legs and an underlying observation/status arrive, or five seconds.
 The UI only subscribes while visible and expanded; leaving the viewport, page
   hiding or navigation aborts the stream. Historical reads/next pages are
-  bounded explicit operations. Underlying charts and live owned PnL remain
-  required; option chart references do not stand in for those missing inputs.
+  bounded explicit operations. Live owned PnL remains required; chart references
+  do not stand in for owned quantity or active protection evidence.
+
+Underlying history/quotes use private Shared DTOs and the existing native stock
+read methods through Market and the same verified Runner context. History
+returns raw stock OHLC within the chart window (max 1500 bars); native history
+coverage is PARTIAL or UNAVAILABLE, never assumed complete from nonempty rows.
+Realtime uses a separate stock owner lease on the existing stream manager,
+listener-before-activation, heartbeat, strict stream sequence and full context
+checks. Scope/connection nonce is checked before native reads and publishing.
+Local multiplexes both sources into the existing workspace SSE and closes both
+on cancellation. Stock quotes that age out become null independently; source
+errors do not become synthetic stock prices. Legacy stock DTO float values are
+converted to strings for display only, not option price/financial authority.
+Top underlying metrics update only while the market pane is observed; live
+owned quantity, PnL, active protection and the full prototype still require work.

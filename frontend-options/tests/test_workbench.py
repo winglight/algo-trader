@@ -2,7 +2,8 @@
 import json
 import os
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
+from decimal import Decimal
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -49,17 +50,32 @@ def test_visible_workbench_import_details_and_navigation():
                 payload = dict(items=[], next_cursor=0, projection_revision=0)
             elif path.endswith('/market/history'):
                 assert parse_qs(urlparse(request.url).query)['plan_id'] == ['plan-fixture']
-                payload = dict(bars=[dict(canonical_id=leg['contract']['contract_id'], time="2026-10-08T13:30:00Z",
-                    open="4.11" if i == 0 else "2.91", high="4.24" if i == 0 else "2.98", low="4.10" if i == 0 else "2.90",
-                    close="4.20" if i == 0 else "2.93", volume=10) for i,leg in enumerate(spec['legs'])],
-                    next_cursor=None, source="ISOLATED_FIXTURE:provider_native", coverage="PARTIAL", acquisition_complete=True,
+                bar_time=lambda index:(datetime(2026,10,8,13,30,tzinfo=timezone.utc)+timedelta(minutes=index)).isoformat().replace('+00:00','Z')
+                payload = dict(bars=[dict(canonical_id=leg['contract']['contract_id'],time=bar_time(index),
+                    open=str(Decimal('4.11' if i == 0 else '2.91')+Decimal('.02')*index),
+                    high=str(Decimal('4.24' if i == 0 else '2.98')+Decimal('.02')*index),
+                    low=str(Decimal('4.10' if i == 0 else '2.90')+Decimal('.02')*index),
+                    close=str(Decimal('4.20' if i == 0 else '2.93')+Decimal('.02')*index), volume=10)
+                    for i,leg in enumerate(spec['legs']) for index in range(6)],
+                    underlying=dict(bars=[dict(time=bar_time(index),open=str(Decimal('600.10')+Decimal('.03')*index),
+                        high=str(Decimal('600.25')+Decimal('.03')*index),low=str(Decimal('600.05')+Decimal('.03')*index),
+                        close=str(Decimal('600.20')+Decimal('.03')*index),volume='1000') for index in range(6)],source="IBKR:native_stock_market",coverage="PARTIAL"),
+                    underlying_error=None, next_cursor=None, source="ISOLATED_FIXTURE:provider_native", coverage="PARTIAL", acquisition_complete=True,
                     time_from="2026-10-08T04:00:00Z",time_to="2026-10-09T04:00:00Z")
             elif path.endswith('/market/events'):
-                quotes=[dict(contract_id=leg['contract']['contract_id'],bid="4.20" if i == 0 else "2.93",ask="4.23" if i == 0 else "2.96",
-                    as_of="2026-10-08T13:30:00Z",quality="EXECUTABLE") for i,leg in enumerate(spec['legs'])]
-                frame=dict(plan_id="plan-fixture",quotes=quotes,feed="OPRA",observed_at="2026-10-08T13:30:00Z",
-                    quote_as_of="2026-10-08T13:30:00Z",net_liquidation="1.24",quality_reasons=[],warnings=[],display_only=True)
-                request_route.fulfill(content_type="text/event-stream",body="id: 1\nevent: market_quote\ndata: "+json.dumps(frame)+"\n\n")
+                frames=[]
+                for index in range(6):
+                    at=(datetime(2026,10,8,13,30,tzinfo=timezone.utc)+timedelta(seconds=index)).isoformat().replace('+00:00','Z')
+                    quotes=[dict(contract_id=leg['contract']['contract_id'],
+                        bid=str(Decimal('4.20' if i == 0 else '2.93')+Decimal('.02' if i == 0 else '.01')*index),
+                        ask=str(Decimal('4.23' if i == 0 else '2.96')+Decimal('.02' if i == 0 else '.01')*index),
+                        as_of=at,quality="EXECUTABLE") for i,leg in enumerate(spec['legs'])]
+                    frame=dict(plan_id="plan-fixture",quotes=quotes,feed="OPRA",observed_at=at,
+                        quote_as_of=at,net_liquidation=str(Decimal('1.24')+Decimal('.01')*index),quality_reasons=[],warnings=[],display_only=True,
+                        underlying_quote=dict(bid=str(Decimal('600.10')+Decimal('.01')*index),ask=str(Decimal('600.12')+Decimal('.01')*index),
+                            last=str(Decimal('600.11')+Decimal('.01')*index),as_of=at,source="IBKR:native_stock_market"),underlying_status="OBSERVED")
+                    frames.append(f'id: {index+1}\nevent: market_quote\ndata: '+json.dumps(frame)+'\n\n')
+                request_route.fulfill(content_type="text/event-stream",body=''.join(frames))
                 return
             elif path == "/imports" and request.method == "POST":
                 assert request.headers["idempotency-key"] and request.post_data_json["context"] is None
@@ -366,9 +382,12 @@ def test_visible_workbench_import_details_and_navigation():
         page.locator('#workspace-market').scroll_into_view_if_needed()
         page.locator('.native-candle').first.wait_for()
         page.locator('#market-net svg').wait_for()
-        assert '1.24' in page.locator('#market-net svg title').text_content()
+        assert '1.24' in page.locator('#market-net svg title').first.text_content()
         assert page.locator('#market-net [data-net-value]').inner_text() == '—'
-        assert page.locator('.native-candle').count() == len(spec['legs'])
+        assert page.locator('.native-candle').count() == 6 * (len(spec['legs']) + 1)
+        assert '600.10' in page.locator('#market-underlying [data-underlying-candles] svg title').first.text_content()
+        assert page.locator('#market-underlying [data-underlying-live] svg').count() == 1
+        assert page.locator('[data-underlying-summary]').inner_text() == '— / — / —'
         assert page.locator('[data-market-leg]').first.locator('[data-quotes] svg').count() == 1
         assert '部分覆盖' in page.locator('#market-window').inner_text()
         assert '连接已结束' in page.locator('#market-status').inner_text()

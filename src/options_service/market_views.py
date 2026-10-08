@@ -16,6 +16,7 @@ from ati_shared_sdk.common.options.economics import quote_value
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.market_reads import market_scope
 from ati_shared_sdk.common.options.models import OptionExecutionSpec, Quote
+from ati_shared_sdk.common.options.underlying_market import UnderlyingHistoryQuery, UnderlyingSubscription
 
 
 class ChartHistoryQuery(EvidenceModel):
@@ -94,11 +95,22 @@ async def history_page(service, basket_id, subject, query):
         raise OptionDomainError(exc.code, str(exc), status=502) from exc
     await service.guard.guard(spec.execution_target)
     next_cursor = base64.urlsafe_b64encode(canonical_bytes(dict(scope=scope, native=page.next_cursor))).decode() if page.next_cursor is not None else None
+    underlying = None
+    underlying_error = None
+    if query.cursor is None:
+        try:
+            underlying = await market.underlying_history(UnderlyingHistoryQuery(context=spec.execution_target,
+                underlying=spec.legs[0].contract.underlying, time_from=time_from, time_to=time_to, timeframe=query.timeframe))
+            underlying = underlying.model_dump(mode="json")
+        except (OptionDomainError, BrokerError) as exc:
+            underlying_error = dict(code=exc.code, message=str(exc))
+    await service.guard.guard(spec.execution_target)
     return dict(basket_id=basket_id, plan_id=query.plan_id, plan_version=spec.plan_version,
         execution_target=spec.execution_target.model_dump(mode="json"), time_from=time_from, time_to=time_to,
         timeframe=query.timeframe, bars=[dataclass_to_payload(bar) for bar in page.bars], next_cursor=next_cursor,
         acquisition_complete=page.complete, coverage=page.coverage, source=page.source, observed_at=page.observed_at,
-        price_basis="NATIVE_TRADE_OHLC_RAW", display_only=True)
+        price_basis="NATIVE_TRADE_OHLC_RAW", display_only=True,
+        underlying=underlying, underlying_error=underlying_error)
 
 
 def quote_frame(spec, feed, latest, now):
@@ -113,7 +125,7 @@ def quote_frame(spec, feed, latest, now):
 
 
 async def quote_events(service, basket_id, subject, plan_id, spec, market, expires_at, *, follow=True):
-    source, pending = None, None
+    source, pending, underlying_source, underlying_pending = None, None, None, None
     try:
         require(service.market_pubsub is not None, "OPTION_STREAM_UNAVAILABLE", "Quote subscriptions require Local Redis transport.")
         bindings = await native_bindings(service, market, spec)
@@ -122,14 +134,32 @@ async def quote_events(service, basket_id, subject, plan_id, spec, market, expir
             purpose="RESEARCH", max_age_ms=spec.entry_policy.max_quote_age_ms,
             max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms,
             owner_id="workspace_" + digest([subject, basket_id, plan_id, str(uuid4())]), lease_seconds=15), pubsub=service.market_pubsub)
+        underlying, underlying_error = None, None
+        try:
+            underlying_source = await market.stream_underlying_quotes(UnderlyingSubscription(context=spec.execution_target,
+                underlying=spec.legs[0].contract.underlying,
+                owner_id="underlying_" + digest([subject, basket_id, plan_id, str(uuid4())])), pubsub=service.market_pubsub)
+        except (OptionDomainError, BrokerError) as exc:
+            underlying_error = exc.code
         latest, sequence = {}, 0
         deadline = expires_at if follow else min(expires_at, datetime.now(timezone.utc) + timedelta(seconds=5))
         while datetime.now(timezone.utc) < deadline:
             await service.guard.guard(spec.execution_target)
             if pending is None:
                 pending = asyncio.create_task(anext(source))
-            done, _ = await asyncio.wait({pending}, timeout=1)
-            if done:
+            if underlying_source is not None and underlying_pending is None:
+                underlying_pending = asyncio.create_task(anext(underlying_source))
+            tasks = {pending} | ({underlying_pending} if underlying_pending is not None else set())
+            done, _ = await asyncio.wait(tasks, timeout=1, return_when=asyncio.FIRST_COMPLETED)
+            if underlying_pending is not None and underlying_pending in done:
+                try:
+                    underlying = underlying_pending.result()
+                except (OptionDomainError, BrokerError, StopAsyncIteration) as exc:
+                    underlying_error = getattr(exc, "code", "UNDERLYING_STREAM_ENDED")
+                    await underlying_source.aclose()
+                    underlying_source = None
+                underlying_pending = None
+            if pending in done:
                 native = pending.result()
                 pending = None
                 quote = Quote(**dict(contract_id=native.canonical_id, as_of=native.quote_at,
@@ -139,9 +169,13 @@ async def quote_events(service, basket_id, subject, plan_id, spec, market, expir
                     latest[quote.contract_id] = quote
             frame = quote_frame(spec, service.proposals.feed, latest, datetime.now(timezone.utc))
             frame.update(basket_id=basket_id, plan_id=plan_id, plan_version=spec.plan_version)
+            age = (datetime.now(timezone.utc) - utc_datetime(underlying.as_of)).total_seconds() * 1000 if underlying is not None else None
+            fresh = age is not None and 0 <= age <= spec.entry_policy.max_quote_age_ms and underlying_error is None
+            frame.update(underlying_quote=underlying.model_dump(mode="json") if fresh else None,
+                underlying_status="OBSERVED" if fresh else underlying_error or ("STALE" if underlying is not None else "WAITING"))
             sequence += 1
             yield f"id: {sequence}\nevent: market_quote\ndata: " + canonical_bytes(frame).decode() + "\n\n"
-            if not follow and len(latest) == len(spec.legs):
+            if not follow and len(latest) == len(spec.legs) and (underlying is not None or underlying_error is not None):
                 return
     except (OptionDomainError, BrokerError, StopAsyncIteration) as exc:
         yield "event: market_error\ndata: " + canonical_bytes(dict(code=getattr(exc, "code", "OPTION_STREAM_ENDED"),
@@ -152,3 +186,8 @@ async def quote_events(service, basket_id, subject, plan_id, spec, market, expir
             await asyncio.gather(pending, return_exceptions=True)
         if source is not None:
             await source.aclose()
+        if underlying_pending is not None:
+            underlying_pending.cancel()
+            await asyncio.gather(underlying_pending, return_exceptions=True)
+        if underlying_source is not None:
+            await underlying_source.aclose()

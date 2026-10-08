@@ -13,6 +13,7 @@ from ati_shared_sdk.common.options.canonical import strict_json_loads
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.market import OptionMarketQuery
 from ati_shared_sdk.common.options.market_calendar import OptionMarketCalendarQuery
+from ati_shared_sdk.common.options.underlying_market import UnderlyingHistoryQuery, UnderlyingSubscription, UnderlyingControl
 
 router = APIRouter(prefix="/internal/options/v1", tags=["option-market"])
 
@@ -75,6 +76,33 @@ async def raw_snapshot(request: Request):
 @router.post("/history")
 async def history(request: Request):
     return await _native_read(request, OptionHistoryRequest, "option_history")
+
+
+@router.post("/underlying/history")
+async def underlying_history(request: Request):
+    return await _read(request, UnderlyingHistoryQuery, "underlying_history")
+
+
+@router.post("/underlying/subscriptions", status_code=201)
+async def underlying_subscribe(request: Request):
+    service, query = await _query(request, UnderlyingSubscription)
+    return await service.underlying_lease(query)
+
+
+async def _underlying_control(request, subscription_id, operation):
+    service, query = await _query(request, UnderlyingControl)
+    require(query.subscription_id == subscription_id, "UNDERLYING_STREAM_OWNER_INVALID", "Underlying subscription identity differs.")
+    return await service.underlying_lease(query, operation=operation)
+
+
+@router.post("/underlying/subscriptions/{subscription_id}/heartbeat")
+async def underlying_heartbeat(request: Request, subscription_id: str):
+    return await _underlying_control(request, subscription_id, "heartbeat")
+
+
+@router.post("/underlying/subscriptions/{subscription_id}/stop")
+async def underlying_stop(request: Request, subscription_id: str):
+    return await _underlying_control(request, subscription_id, "stop")
 
 
 @router.post("/quotes/subscriptions", status_code=201)

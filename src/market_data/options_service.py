@@ -20,6 +20,20 @@ class OptionMarketService:
     def __init__(self, runner):
         self.runner = runner
 
+    async def underlying_history(self, query):
+        from ati_shared_sdk.common.options.market_reads import market_scope
+        await self.runner.guard_option_context(market_scope(query.context))
+        page = await self.runner.underlying_history(query)
+        await self.runner.guard_option_context(market_scope(query.context))
+        return page.model_dump(mode="json")
+
+    async def underlying_lease(self, query, *, operation=None):
+        path = "/underlying/subscriptions"
+        if operation is not None:
+            require(operation in {"heartbeat", "stop"}, "MARKET_REQUEST_INVALID", "Unknown lease operation.")
+            path += "/" + query.subscription_id + "/" + operation
+        return await self.runner._options_http(path, query.model_dump(mode="json"), expected_status=201 if operation is None else 200)
+
     async def native_read(self, request, method):
         require(self.runner is not None, "OPTION_MARKET_UNAVAILABLE", "Market needs an authenticated Runner transport.")
         scope = scope_of(request)
