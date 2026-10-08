@@ -26,6 +26,7 @@ conflict. Basket revision conflicts return HTTP 409.
 |POST `/{id}/plans/confirm`|`expected_version`, `review_id`, `review_hash`; enforce server preview expiry and save immutable PlanVersion; authenticated user, confirmation time and quote evidence are server derived|
 |POST `/{id}/start`|Frozen `StartBasket`; return 202 with unique PREPARING round|
 |GET `/options-api/v1/rounds/{id}`|User-scoped durable entry/grant/preparation/intake/protection projection|
+|POST `/options-api/v1/rounds/{id}/cancel`|Complete `context`, round `expected_version`, audit `reason`; persist the authenticated user intent, return 202|
 
 Start is manual even when a plan requests DAILY_FIRST_APPROVED; automated first
 round authorization is a separate remaining workflow. Each explicit start claims
@@ -39,6 +40,24 @@ before Orders intake, and resumes intake using the same frozen command. A lost
 response retains PREPARING/OPEN_REQUESTED and the active basket slot. It never
 automatically creates a replacement native order. Orders' existing worker owns
 claim and dispatch; Guardian owns protection and every normal exit.
+
+The preparation outcome API returns the original PREPARED receipt or a permanent
+REJECTED/CANCELED fence for this exact request/round. Risk stores that fence under
+the same account lock as reservation/preparation; its prepare transaction checks
+the fence before committing. Explicit rejection ends the Local attempt as BLOCKED
+and releases only its local round count/slot. Transport errors remain pending.
+An unprepared cancellation ends as CANCELED. If Risk had already prepared (even
+when the response was lost), cancellation recovers that receipt and persists a
+Guardian USER close request with stable command/version before sending it.
+Only explicit version rejection permits refreshing its internal Risk version;
+uncertain responses replay the original request. Guardian cancels still-active
+openings on an exit intent or entry deadline, then uses ordinary terminal evidence
+and owned-lot protection. Local never classifies prepared exposure as absent.
+
+Round mutations use persisted resource versions as well as state CAS, preventing
+a stale worker from overwriting a concurrent user cancellation. A terminal proof
+of no Orders intake or only NOT_SENT groups refunds the pending daily/total round
+count; broker-sent rounds keep their count. There is no automatic restart.
 
 The worker projects Guardian states into the same round. CLOSED requires its
 retained terminal reconciliation and no active close group, then the Local
@@ -54,6 +73,6 @@ reservation release plus Local CLOSED/READY. Broker and account certification
 inputs remain explicit fixtures, not live certification.
 
 Remaining L01 work includes signed imports and review/accept, standalone proposal
-generation, explicit preparation rejection/cancellation recovery, daily-first
+generation, daily-first
 authorization, user controls and event delivery. Compose/registry publication and
 UI are handled in their original REL01/F02 work packages.

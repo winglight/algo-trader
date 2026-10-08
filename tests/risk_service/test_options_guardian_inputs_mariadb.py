@@ -324,33 +324,6 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert (await exposure.get(scope, unaccepted_command.order_group.reservation_id))["status"] == "RELEASED"
                             assert not market.native.submitted and not market.native.cancellations
                             await refresh_budget()
-                            canceled_entry = copy(entry_request, command_id="unsent-" + str(uuid4()),
-                                round_id=entry_request.round_id + "-unsent", order_group_id=entry_request.order_group_id + "-unsent",
-                                intent_id=entry_request.intent_id + "-unsent")
-                            canceled_preparation = await entry_client.prepare(canceled_entry)
-                            unsent = canceled_preparation.protection.entry_authorization.command
-                            await options.submit_group(unsent)
-                            before_cancel = await groups.details(target, unsent.order_group.order_group_id)
-                            unsent_request = OptionCancelRequest(context=target, command_id="cancel-unsent-" + str(uuid4()),
-                                expected_version=before_cancel["resource_version"], reason="USER")
-                            unsent_client = OptionCancelClient("http://orders", service_token=tokens["options"], client=orders_http)
-                            unsent_accepted = await unsent_client.request_cancel(unsent.order_group.order_group_id, unsent_request)
-                            assert await unsent_client.request_cancel(unsent.order_group.order_group_id, unsent_request) == unsent_accepted
-                            aborted = await groups.details(target, unsent.order_group.order_group_id)
-                            assert aborted["order_group"]["status"] == "CANCELED" and aborted["admission_phase"] == "ABORTED"
-                            with pytest.raises(OptionDomainError, match="DISPATCH_NOT_PENDING"):
-                                await orders_app.state.option_group_service.dispatch(unsent)
-                            await orders_app.state.option_group_service.run_once()
-                            assert not market.native.submitted and not market.native.cancellations
-                            assert (await exposure.get(scope, unsent.order_group.reservation_id))["status"] == "HELD"
-                            await guardian.observe_once()
-                            canceled_session = await repository.get(canceled_preparation.protection.session.protection_session_id, target)
-                            assert canceled_session.session.status == "CLOSED", canceled_session.health_reasons
-                            assert canceled_session.close_reason == "CANCELED_BEFORE_OPEN"
-                            no_send = canceled_session.terminal_receipt.terminal_groups[0]
-                            assert no_send.raw_receipt_id is None and no_send.unsent_cancellation.original == unsent
-                            assert (await exposure.get(scope, unsent.order_group.reservation_id))["status"] == "RELEASED"
-                            await refresh_budget()
                             # The existing successful round now enters through
                             # actual Local create/preview/confirm/start HTTP.
                             local_repository = LocalOptionsRepository(sessions)
@@ -377,6 +350,36 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert not market.native.submitted
                                 start_body = {"expected_version": 2, "plan_hash": content_hash("OptionExecutionSpec", spec.model_dump(mode="json")),
                                     "trade_date": spec.entry_policy.trade_date, "execution_target": target.model_dump(mode="json")}
+                                # The original accepted-but-unsent cancellation
+                                # now enters through Local's durable user intent.
+                                canceled_start = await local_http.post(path + "/start", headers={"Idempotency-Key": "start-unsent"}, json=start_body)
+                                assert canceled_start.status_code == 202, canceled_start.text
+                                canceled_round = canceled_start.json()["round_id"]
+                                await local.run_once()
+                                canceled_state = await local.repository.round(canceled_round)
+                                canceled_preparation = OptionEntryPrepared.model_validate(canceled_state["preparation"])
+                                unsent = canceled_preparation.protection.entry_authorization.command
+                                cancellation = {"context": target.model_dump(mode="json"),
+                                    "expected_version": canceled_state["resource_version"], "reason": "user canceled before sending"}
+                                cancel_path = "/options-api/v1/rounds/" + canceled_round + "/cancel"
+                                canceled = await local_http.post(cancel_path, headers={"Idempotency-Key": "cancel-unsent"}, json=cancellation)
+                                assert canceled.status_code == 202, canceled.text
+                                assert (await local_http.post(cancel_path, headers={"Idempotency-Key": "cancel-unsent"}, json=cancellation)).json() == canceled.json()
+                                await local.run_once()
+                                await guardian.observe_once()
+                                await guardian.observe_once()
+                                await local.run_once()
+                                closed_cancellation = await local.repository.round(canceled_round)
+                                assert closed_cancellation["state"] == "CLOSED", closed_cancellation
+                                assert not closed_cancellation["entry_counted"]
+                                aborted = await groups.details(target, unsent.order_group.order_group_id)
+                                assert aborted["order_group"]["status"] == "CANCELED" and aborted["admission_phase"] == "ABORTED"
+                                with pytest.raises(OptionDomainError, match="DISPATCH_NOT_PENDING"):
+                                    await orders_app.state.option_group_service.dispatch(unsent)
+                                assert not market.native.submitted and not market.native.cancellations
+                                assert (await exposure.get(scope, unsent.order_group.reservation_id))["status"] == "RELEASED"
+                                await refresh_budget()
+                                start_body["expected_version"] = (await local_http.get(path)).json()["resource_version"]
                                 started = await local_http.post(path + "/start", headers={"Idempotency-Key": "start"}, json=start_body)
                                 assert started.status_code == 202, started.text
                                 assert (await local_http.post(path + "/start", headers={"Idempotency-Key": "start"}, json=start_body)).json() == started.json()
@@ -794,6 +797,6 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                         for table in ("option_local_operation", "option_local_round", "option_local_plan"):
                             await session.execute(f"DELETE FROM {table} WHERE basket_id IN (SELECT basket_id FROM option_local_basket WHERE account_key=:key)", {"key": scope.key})
                         await session.execute("DELETE FROM option_local_basket WHERE account_key=:key", {"key": scope.key})
-                        for table in ("option_entry_policy_definition", "broker_option_cancel", "broker_option_lifecycle_evidence", "broker_option_dispatch", "option_entry_replacement", "option_protection_command", "option_protection_session", "option_account_outbox", "option_account_fee", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):
+                        for table in ("option_entry_resolution", "option_entry_policy_definition", "broker_option_cancel", "broker_option_lifecycle_evidence", "broker_option_dispatch", "option_entry_replacement", "option_protection_command", "option_protection_session", "option_account_outbox", "option_account_fee", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):
                             await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": scope.key})
     asyncio.run(scenario())

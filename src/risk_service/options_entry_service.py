@@ -120,3 +120,9 @@ class OptionEntryService:
         receipt = await self.repository.prepare(estimate, spec, orders_checkpoint=account.ownership.checkpoint, lease=lease,
             entry_authorization=authority, account_evidence=account, entry_request=request)
         return self.public_receipt(request, receipt)
+
+    async def outcome(self, request, *, cancel=False):
+        from .options_entry_resolution import outcome
+        request = OptionEntryRequest.model_validate(request.model_dump(mode="json"))
+        require(request.replacement is None, "ENTRY_REPLACEMENT_PROOF_REQUIRED", "Only original entries use preparation resolution.")
+        return (await outcome(self, request, cancel=cancel)).model_dump(mode="json")
