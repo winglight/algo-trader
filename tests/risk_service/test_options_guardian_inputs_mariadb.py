@@ -341,7 +341,8 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             imports = LocalImportService(local_repository, verifier=verifier, guard=guard, feed="OPRA",
                                 market=OptionMarketClient("http://market", service_token=tokens["options"], client=market.client._client))
                             local = LocalOptionsService(local_repository, risk=entry_client, orders=options, guard=guard,
-                                protection=OptionProtectionClient("http://risk", service_token=tokens["options"], client=risk_http), imports=imports)
+                                protection=OptionProtectionClient("http://risk", service_token=tokens["options"], client=risk_http), imports=imports,
+                                market=imports.market, feed="OPRA")
                             subject = spec.confirmation.confirmed_by
                             app = local_options_app(local, jwt_secret="local-fixture-only", worker_enabled=False)
                             authorization = create_access_token(subject, secret="local-fixture-only", expire_minutes=5)
@@ -388,17 +389,44 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     outbox = (await session.execute("SELECT event_id FROM option_local_outbox WHERE event_id=:id", {"id": imported_receipt["receipt_id"]})).mappings().first()
                                     assert outbox is not None
                                 assert not market.native.submitted
+                                draft_body = {"expected_version": 1, "spec": spec.model_dump(mode="json"),
+                                    "adverse_buffer": "0", "total_fee_bound_cash": "5.2",
+                                    "price_inputs": [{"leg_id": leg.leg_id, "selected_source": "MANUAL",
+                                        "manual_price": "2.6" if leg.ratio > 0 else "1.1", "override_reason": "user premium limit"}
+                                        for leg in spec.legs]}
+                                saved_draft = await local_http.post(path + "/draft", headers={"Idempotency-Key": "draft"}, json=draft_body)
+                                assert saved_draft.status_code == 200, saved_draft.text
+                                proposal_body = {"expected_version": 2, "groups": spec.groups, "template_pins": [], "target_at": None}
+                                proposed = await local_http.post(path + "/proposals", headers={"Idempotency-Key": "proposal"}, json=proposal_body)
+                                assert proposed.status_code == 202 and proposed.json()["status"] == "SUCCEEDED", proposed.text
+                                proposal = (await local_http.get(proposed.json()["status_url"])).json()["result"]
+                                assert all(item["available"] for item in proposal["variants"]), proposal
+                                assert proposal["variants"][0]["entry_signed_limit"] == "1.5"
+                                assert proposal["variants"][0]["spec"]["order_policy"]["max_adverse_slippage"] == "0"
+                                assert (await local_http.post(path + "/proposals", headers={"Idempotency-Key": "proposal"}, json=proposal_body)).json() == proposed.json()
+                                assert (await local_http.get("/options-api/v1/proposals/" + proposal["proposal_id"])).json() == proposal
+                                assert proposal["model_evidence"]["reason_codes"] == ["MODEL_NOT_CERTIFIED_FOR_ENTRY"]
+                                # Adopting a pricing source updates only the
+                                # durable draft; Risk still independently reviews.
+                                adopt_body = {"expected_version": 2, "proposal_hash": proposal["proposal_hash"], "variant_id": "CUSTOM"}
+                                adopted = await local_http.post(path + "/proposals/" + proposal["proposal_id"] + "/adopt",
+                                    headers={"Idempotency-Key": "adopt"}, json=adopt_body)
+                                assert adopted.status_code == 200, adopted.text
+                                assert adopted.json()["price_inputs"] == draft_body["price_inputs"]
+                                spec = type(spec).model_validate(adopted.json()["spec"])
+                                assert spec.order_policy.entry_signed_limit == "1.5"
+                                assert not market.native.submitted
                                 preview = await local_http.post(path + "/plans/preview", headers={"Idempotency-Key": "preview"},
-                                    json={"expected_version": 1, "spec": spec.model_dump(mode="json")})
+                                    json={"expected_version": 3, "spec": spec.model_dump(mode="json")})
                                 assert preview.status_code == 200 and preview.json()["decision"]["allowed"], preview.text
                                 review = preview.json()
-                                confirmation = {"expected_version": 1, "review_id": review["review_id"], "review_hash": review["review_hash"]}
+                                confirmation = {"expected_version": 3, "review_id": review["review_id"], "review_hash": review["review_hash"]}
                                 confirmed = await local_http.post(path + "/plans/confirm", headers={"Idempotency-Key": "confirm"}, json=confirmation)
                                 assert confirmed.status_code == 200, confirmed.text
                                 assert (await local_http.post(path + "/plans/confirm", headers={"Idempotency-Key": "confirm"}, json=confirmation)).json() == confirmed.json()
                                 spec = type(spec).model_validate(confirmed.json()["spec"])
                                 assert not market.native.submitted
-                                start_body = {"expected_version": 2, "plan_hash": content_hash("OptionExecutionSpec", spec.model_dump(mode="json")),
+                                start_body = {"expected_version": 4, "plan_hash": content_hash("OptionExecutionSpec", spec.model_dump(mode="json")),
                                     "trade_date": spec.entry_policy.trade_date, "execution_target": target.model_dump(mode="json")}
                                 # The original accepted-but-unsent cancellation
                                 # now enters through Local's durable user intent.
@@ -906,7 +934,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert not any(actual.values()) and len(market.native.submitted) == 11
                 finally:
                     async with sessions() as session:
-                        for table in ("option_local_day", "option_local_grant", "option_local_control", "option_local_operation", "option_local_round", "option_local_plan", "option_local_origin"):
+                        for table in ("option_local_draft", "option_local_proposal", "option_local_day", "option_local_grant", "option_local_control", "option_local_operation", "option_local_round", "option_local_plan", "option_local_origin"):
                             await session.execute(f"DELETE FROM {table} WHERE basket_id IN (SELECT basket_id FROM option_local_basket WHERE account_key=:key)", {"key": scope.key})
                         await session.execute("DELETE FROM option_local_basket WHERE account_key=:key", {"key": scope.key})
                         import_rows = (await session.execute("SELECT import_id FROM option_local_import WHERE JSON_UNQUOTE(JSON_EXTRACT(payload,'$.context.account_id'))=:id", {"id": target.account_id})).mappings().all()

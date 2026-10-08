@@ -80,6 +80,7 @@ def create_runtime(env=None):
     verifier = exchange_verifier(env)
     imports = LocalImportService(repository, verifier=verifier, market=market, guard=guard,
         feed=env.get("ATI_OPTIONS_IMPORT_FEED")) if verifier is not None else None
-    service = LocalOptionsService(repository, risk=risk, orders=orders, guard=guard, protection=protection, imports=imports)
+    service = LocalOptionsService(repository, risk=risk, orders=orders, guard=guard, protection=protection, imports=imports,
+        market=market if env.get("ATI_OPTIONS_IMPORT_FEED") else None, feed=env.get("ATI_OPTIONS_IMPORT_FEED"))
     return create_app(service, jwt_secret=env["JWT_SECRET"],
         close_callbacks=(risk.aclose, orders.aclose, protection.aclose, market.aclose, runner.close, engine.dispose, redis.close))
