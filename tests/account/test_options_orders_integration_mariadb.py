@@ -33,9 +33,10 @@ from tests.orders.test_options_ownership_mariadb import app as orders_app, make_
 pytestmark = pytest.mark.integration
 
 
-def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_block_external_changes():
+@pytest.mark.parametrize("broker_name", ["ALPACA", "IBKR"])
+def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_block_external_changes(broker_name):
     async def scenario():
-        async with account_database() as (account, target, now, account_sessions):
+        async with account_database(broker=broker_name) as (account, target, now, account_sessions):
             account.clock = lambda: datetime.now(timezone.utc)
             now[0] = account.clock()
             async with orders_database(target) as (groups, fills, sessions, _):
@@ -58,6 +59,8 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                 observed = copy(observed, positions=positions, open_order_refs=[owned_ref], fees=[fee,
                     {**fee, "activity_id": "fee-2", "fee_cash": "0.03", "raw_ref": "native-fee-2"},
                     {**fee, "activity_id": "unlinked-fee", "broker_execution_id": None, "raw_ref": "native-fee-3"}])
+                if broker_name == "IBKR":
+                    observed = copy(observed, fees=[])
                 broker = SimpleNamespace(guard_target=AsyncMock(), option_account_observation=AsyncMock(return_value=observed),
                     option_account_capabilities=AsyncMock(return_value=caps))
                 orders_application = orders_app(make_service(sessions, target))
@@ -86,30 +89,31 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                         assert refreshed.json()["complete"] and refreshed.json()["account_sequence"] == 2
                         assert refreshed.json()["observation"] == first["observation"]
                         assert refreshed.json()["checkpoint"] != first["checkpoint"]
-                        # Existing background journal pass also attributes exact Account fees.
-                        orders_account = OptionAccountClient("http://account", service_token="o" * 32, client=http)
-                        guard = orders_application.state.option_ownership_service.guard
-                        async def journal(query):
-                            return JournalPage(context=query.context, after_sequence=0, head_sequence=0,
-                                next_sequence=0, has_more=False, events=[])
-                        runner = SimpleNamespace(option_journal_events=AsyncMock(side_effect=journal))
-                        collector = OptionJournalCollector(sessions, runner, guard)
-                        collector.account_fees = OptionAccountFeeCollector(sessions, orders_account, guard)
-                        assert all(entry.allocation_status == "UNALLOCATED" for entry in (await orders_account.fees(target)).fees)
-                        await collector.collect(target)
-                        financial = await fills.get_fill(target, native_fill.fill_id)
-                        assert financial["commission_decimal"] == "0.15" and financial["fee"]["revision"] == 2
-                        assert financial["fee"]["status"] == "PROVISIONAL"
-                        assert financial["fee"]["effective_at"] == native_fill.effective_at
-                        allocated_fees = await consumer.snapshot(target, refresh=True)
-                        assert len(allocated_fees.ownership.allocated_fee_refs) == 2
-                        assert allocated_fees.observation.cash_available == observed.cash_available
-                        fee_page = await orders_account.fees(target)
-                        assert [entry.allocation_status for entry in fee_page.fees] == ["ALLOCATED", "ALLOCATED", "UNALLOCATED"]
-                        assert all(entry.fee.effective_date == "2026-10-06" and entry.fee.effective_at is None for entry in fee_page.fees)
-                        collector.account_fees = OptionAccountFeeCollector(sessions, orders_account, guard)
-                        await collector.collect(target)
-                        assert await fills.get_fill(target, native_fill.fill_id) == financial
+                        if broker_name == "ALPACA":
+                            # Existing background journal pass also attributes exact Account fees.
+                            orders_account = OptionAccountClient("http://account", service_token="o" * 32, client=http)
+                            guard = orders_application.state.option_ownership_service.guard
+                            async def journal(query):
+                                return JournalPage(context=query.context, after_sequence=0, head_sequence=0,
+                                    next_sequence=0, has_more=False, events=[])
+                            runner = SimpleNamespace(option_journal_events=AsyncMock(side_effect=journal))
+                            collector = OptionJournalCollector(sessions, runner, guard)
+                            collector.account_fees = OptionAccountFeeCollector(sessions, orders_account, guard)
+                            assert all(entry.allocation_status == "UNALLOCATED" for entry in (await orders_account.fees(target)).fees)
+                            await collector.collect(target)
+                            financial = await fills.get_fill(target, native_fill.fill_id)
+                            assert financial["commission_decimal"] == "0.15" and financial["fee"]["revision"] == 2
+                            assert financial["fee"]["status"] == "PROVISIONAL"
+                            assert financial["fee"]["effective_at"] == native_fill.effective_at
+                            allocated_fees = await consumer.snapshot(target, refresh=True)
+                            assert len(allocated_fees.ownership.allocated_fee_refs) == 2
+                            assert allocated_fees.observation.cash_available == observed.cash_available
+                            fee_page = await orders_account.fees(target)
+                            assert [entry.allocation_status for entry in fee_page.fees] == ["ALLOCATED", "ALLOCATED", "UNALLOCATED"]
+                            assert all(entry.fee.effective_date == "2026-10-06" and entry.fee.effective_at is None for entry in fee_page.fees)
+                            collector.account_fees = OptionAccountFeeCollector(sessions, orders_account, guard)
+                            await collector.collect(target)
+                            assert await fills.get_fill(target, native_fill.fill_id) == financial
                         # External position changes are differences, never new allocated lots.
                         external = copy(positions[0], signed_contracts=3, cost_basis_cash="720")
                         broker.option_account_observation.return_value = copy(observed, snapshot_id="external", positions=[external, positions[1]],
@@ -123,7 +127,11 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                         short = next(leg for leg in spec.legs if leg.ratio < 0)
                         from decimal import Decimal
                         cash = str(Decimal(short.contract.strike) * 100)
-                        event = activity(observed, contract_id=short.contract.contract_id, cash_delta=cash)
+                        if broker_name == "IBKR":
+                            from tests.account.ib_flex_fixture import assignment
+                            event = await assignment(target, short, account_sessions, observed.as_of)
+                        else:
+                            event = activity(observed, contract_id=short.contract.contract_id, cash_delta=cash)
                         after_assignment = [copy(p, signed_contracts=-1, cost_basis_cash="-240")
                             if p.contract.contract_id == short.contract.contract_id else p for p in positions]
                         broker.option_account_observation.return_value = copy(observed, snapshot_id="assignment",
