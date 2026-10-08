@@ -98,6 +98,10 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                         for statement in block.split(";"):
                             if statement.strip(): await session.execute(statement)
                 spec, command = inputs(target)
+                # Inbox and background jobs are user scoped. A fixed fixture
+                # user can see unfinished imports from an earlier interrupted run.
+                spec = copy(spec, confirmation=copy(spec.confirmation,
+                    confirmed_by="guardian-test-" + scope.account_id).model_dump(mode="json"))
                 now = datetime.now(timezone.utc)
                 exposure.clock = lambda: datetime.now(timezone.utc)
                 spec = copy(spec, entry_policy=copy(spec.entry_policy,
@@ -1086,7 +1090,8 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                         for table in ("option_local_draft", "option_local_proposal", "option_local_day", "option_local_grant", "option_local_control", "option_local_operation", "option_local_round", "option_local_plan", "option_local_origin"):
                             await session.execute(f"DELETE FROM {table} WHERE basket_id IN (SELECT basket_id FROM option_local_basket WHERE account_key=:key)", {"key": scope.key})
                         await session.execute("DELETE FROM option_local_basket WHERE account_key=:key", {"key": scope.key})
-                        import_rows = (await session.execute("SELECT import_id,payload FROM option_local_import WHERE JSON_UNQUOTE(JSON_EXTRACT(payload,'$.context.account_id'))=:id", {"id": target.account_id})).mappings().all()
+                        # RECEIVED imports do not yet have an account context.
+                        import_rows = (await session.execute("SELECT import_id,payload FROM option_local_import WHERE subject=:subject", {"subject": spec.confirmation.confirmed_by})).mappings().all()
                         for imported in import_rows:
                             bundle_id = json.loads(imported["payload"])["bundle"]["bundle_id"]
                             await session.execute("DELETE FROM option_local_delivery WHERE event_id IN (SELECT event_id FROM option_local_outbox WHERE JSON_UNQUOTE(JSON_EXTRACT(payload,'$.bundle_id'))=:bundle)", {"bundle": bundle_id})
@@ -1097,6 +1102,8 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             await session.execute("DELETE FROM option_local_event WHERE JSON_UNQUOTE(JSON_EXTRACT(payload,'$.aggregate_id'))=:id", {"id": imported["import_id"]})
                             await session.execute("DELETE FROM option_local_import WHERE import_id=:id", {"id": imported["import_id"]})
                         await session.execute("DELETE FROM option_local_exchange_pull WHERE subject=:subject AND NOT EXISTS (SELECT 1 FROM option_local_exchange_pull_item WHERE scope_hash=option_local_exchange_pull.scope_hash)", {"subject": spec.confirmation.confirmed_by})
+                        await session.execute("DELETE FROM option_local_event WHERE subject=:subject", {"subject": spec.confirmation.confirmed_by})
+                        await session.execute("DELETE FROM option_local_event_cursor WHERE subject=:subject", {"subject": spec.confirmation.confirmed_by})
                         for table in ("option_entry_resolution", "option_entry_policy_definition", "broker_option_cancel", "broker_option_lifecycle_evidence", "broker_option_dispatch", "option_entry_replacement", "option_protection_command", "option_protection_session", "option_account_outbox", "option_account_fee", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):
                             await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": scope.key})
     asyncio.run(scenario())
