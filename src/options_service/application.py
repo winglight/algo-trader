@@ -43,6 +43,14 @@ class CancelRound(EvidenceModel):
     reason: str = Field(min_length=1, max_length=1000)
 
 
+class ReviewFee(EvidenceModel):
+    fee_key: Hash
+    fee_hash: Hash
+    fill_id: Identifier
+    expected_fee_revision: int = Field(ge=0, le=2**53 - 2)
+    reason: str = Field(min_length=1, max_length=1000)
+
+
 def create_app(service, *, jwt_secret: str, worker_enabled=True, close_callbacks=()):
     require(bool(jwt_secret), "AUTH_UNCONFIGURED", "Local user JWT signing configuration is required.")
 
@@ -141,6 +149,15 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, close_callbacks
     @app.get("/options-api/v1/baskets/{basket_id}")
     async def read(basket_id: str, user=Depends(get_current_user)):
         return await service.repository.read(basket_id, user.username)
+
+    @app.get("/options-api/v1/baskets/{basket_id}/fees/pending")
+    async def pending_fees(basket_id: str, cursor: int = Query(default=0, ge=0),
+        limit: int = Query(default=100, ge=1, le=100), user=Depends(get_current_user)):
+        return await service.pending_fees(basket_id, user.username, cursor, limit)
+
+    @app.post("/options-api/v1/baskets/{basket_id}/fees/allocate")
+    async def allocate_fee(basket_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        return await service.allocate_fee(basket_id, await body(request, ReviewFee), user.username, key)
 
     @app.post("/options-api/v1/baskets/{basket_id}/plans/preview")
     async def review(basket_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):

@@ -30,6 +30,22 @@ class LocalOptionsService:
         await self.guard.guard(request.execution_target)
         return await self.repository.create(request, subject, command_id)
 
+    async def pending_fees(self, basket_id, subject, cursor, limit):
+        from ati_shared_sdk.common.options.fee_allocation import PendingFeeQuery
+        current = await self.repository.read(basket_id, subject)
+        query = PendingFeeQuery(context=current["execution_target"], basket_id=basket_id, after_cursor=cursor, limit=limit)
+        await self.guard.guard(query.context)
+        return await self.orders.pending_fees(query)
+
+    async def allocate_fee(self, basket_id, request, subject, command_id):
+        from ati_shared_sdk.common.options.fee_allocation import FeeAllocationRequest
+        current = await self.repository.read(basket_id, subject)
+        command = FeeAllocationRequest(context=current["execution_target"], basket_id=basket_id,
+            command_id="fee_review_" + self.repository.operation_id(basket_id, subject, command_id),
+            reviewed_by=subject, **request.model_dump(mode="json"))
+        await self.guard.guard(command.context)
+        return await self.orders.allocate_fee(command)
+
     async def check_plan_source(self, spec, subject):
         require(spec.confirmation.confirmed_by == subject,
                 "CONFIRMATION_SUBJECT_CHANGED", "The plan must identify the authenticated user.")

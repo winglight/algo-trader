@@ -40,6 +40,9 @@ async def allocated_fee_refs(session, key):
     for item in receipts:
         checked_receipt(item)
         allocation = payload(item["allocation_payload"])
+        if "review_request" in allocation:
+            from .options_fee_review import checked_review
+            await checked_review(session, item, checked_receipt(item), allocation)
         revision = await row(session, "SELECT * FROM option_fee_revision WHERE account_key=:key AND fill_id=:fill AND revision=:revision",
             {"key": key, "fill": item["fill_id"], "revision": item["fee_revision"]})
         require(digest(allocation) == item["allocation_hash"] and item["fee_key"] in allocation["fee_keys"] and
@@ -132,39 +135,46 @@ class OptionAccountFeeCollector:
             require(target.broker == "ALPACA" and fee.source == "ALPACA_ACCOUNT_FEE" and fee.broker_execution_id is not None,
                     "ACCOUNT_FEE_REFERENCE_REQUIRED", "Only an explicitly referenced native execution fee can be attributed.")
             fill = await self._execution(session, key, fee.broker_execution_id)
-            components = await rows(session, """SELECT * FROM option_account_fee_receipt
-                WHERE account_key=:key AND fill_id=:fill AND state='APPLIED' ORDER BY fee_revision LIMIT 10001""",
-                {"key": key, "fill": fill.fill_id})
-            require(len(components) < 10000, "ACCOUNT_FEE_LIMIT", "Execution fee components exceed the reconciliation budget.")
-            latest = await row(session, "SELECT * FROM option_fee_revision WHERE account_key=:key AND fill_id=:fill ORDER BY revision DESC LIMIT 1",
-                {"key": key, "fill": fill.fill_id})
-            if latest:
-                require(bool(components), "ACCOUNT_FEE_SOURCE_CONFLICT", "Another source already owns this execution's fee projection.")
-                prior = components[-1]
-                previous_allocation = payload(prior["allocation_payload"])
-                require(digest(previous_allocation) == prior["allocation_hash"] and prior["fee_revision"] == latest["revision"] and
-                        latest["raw_ref"] == "account-fees:" + prior["allocation_hash"] and
-                        payload(latest["payload"]) == previous_allocation["revision"] and
-                        latest["payload_hash"] == digest(previous_allocation["revision"]),
-                        "ACCOUNT_FEE_SOURCE_CONFLICT", "The current fee projection is not owned by these Account components.")
-            else:
-                require(not components, "ACCOUNT_FEE_CONFLICT", "Applied fee components lost their financial revision.")
-            native_fees = [checked_receipt(component) for component in components] + [fee]
-            with localcontext() as context:
-                context.prec = 160
-                cash = decimal_string(sum((Decimal(value.fee_cash) for value in native_fees), Decimal(0)))
-            revision = FeeRevision(fill_id=fill.fill_id, revision=(latest["revision"] + 1 if latest else 1),
-                fee_cash=cash, currency="USD", status="PROVISIONAL", effective_at=fill.effective_at)
-            allocation = dict(account_key=key, fill=fill.model_dump(mode="json"),
-                fee_keys=sorted([component["fee_key"] for component in components] + [fee_key]),
-                revision=revision.model_dump(mode="json"), time_basis="EXECUTION_COST_RESTATEMENT")
-            allocation_hash = digest(allocation)
-            await self.fills.record_fee_in_transaction(session, target, account, fee=revision, raw_ref="account-fees:" + allocation_hash)
-            await session.execute("""UPDATE option_account_fee_receipt SET state='APPLIED',reason=NULL,
-                fill_id=:fill,fee_revision=:revision,allocation_payload=:payload,allocation_hash=:hash,attributed_at=UTC_TIMESTAMP(6)
-                WHERE account_key=:key AND fee_key=:fee""", {"key": key, "fee": fee_key, "fill": fill.fill_id,
-                "revision": revision.revision, "payload": canonical_bytes(allocation).decode(), "hash": allocation_hash})
+            await self.post(session, target, account, item, fee, fill)
             return True
+
+    async def post(self, session, target, account, item, fee, fill, *, review=None):
+        key, fee_key = account_key(target), item["fee_key"]
+        components = await rows(session, """SELECT * FROM option_account_fee_receipt
+            WHERE account_key=:key AND fill_id=:fill AND state='APPLIED' ORDER BY fee_revision LIMIT 10001""",
+            {"key": key, "fill": fill.fill_id})
+        require(len(components) < 10000, "ACCOUNT_FEE_LIMIT", "Execution fee components exceed the reconciliation budget.")
+        latest = await row(session, "SELECT * FROM option_fee_revision WHERE account_key=:key AND fill_id=:fill ORDER BY revision DESC LIMIT 1",
+            {"key": key, "fill": fill.fill_id})
+        if latest:
+            require(bool(components), "ACCOUNT_FEE_SOURCE_CONFLICT", "Another source already owns this execution's fee projection.")
+            prior = components[-1]
+            previous_allocation = payload(prior["allocation_payload"])
+            require(digest(previous_allocation) == prior["allocation_hash"] and prior["fee_revision"] == latest["revision"] and
+                    latest["raw_ref"] == "account-fees:" + prior["allocation_hash"] and
+                    payload(latest["payload"]) == previous_allocation["revision"] and
+                    latest["payload_hash"] == digest(previous_allocation["revision"]),
+                    "ACCOUNT_FEE_SOURCE_CONFLICT", "The current fee projection is not owned by these Account components.")
+        else:
+            require(not components, "ACCOUNT_FEE_CONFLICT", "Applied fee components lost their financial revision.")
+        native_fees = [checked_receipt(component) for component in components] + [fee]
+        with localcontext() as context:
+            context.prec = 160
+            cash = decimal_string(sum((Decimal(value.fee_cash) for value in native_fees), Decimal(0)))
+        revision = FeeRevision(fill_id=fill.fill_id, revision=(latest["revision"] + 1 if latest else 1),
+            fee_cash=cash, currency="USD", status="PROVISIONAL", effective_at=fill.effective_at)
+        allocation = dict(account_key=key, fill=fill.model_dump(mode="json"),
+            fee_keys=sorted([component["fee_key"] for component in components] + [fee_key]),
+            revision=revision.model_dump(mode="json"), time_basis="EXECUTION_COST_RESTATEMENT")
+        if review is not None:
+            allocation["review_request"] = review.model_dump(mode="json")
+        allocation_hash = digest(allocation)
+        await self.fills.record_fee_in_transaction(session, target, account, fee=revision, raw_ref="account-fees:" + allocation_hash)
+        await session.execute("""UPDATE option_account_fee_receipt SET state='APPLIED',reason=NULL,
+            fill_id=:fill,fee_revision=:revision,allocation_payload=:payload,allocation_hash=:hash,attributed_at=UTC_TIMESTAMP(6)
+            WHERE account_key=:key AND fee_key=:fee""", {"key": key, "fee": fee_key, "fill": fill.fill_id,
+            "revision": revision.revision, "payload": canonical_bytes(allocation).decode(), "hash": allocation_hash})
+        return revision, allocation_hash
 
     async def collect(self, target, *, limit=100):
         require(type(limit) is int and 1 <= limit <= 100, "PAGE_INVALID", "Fee collection uses a bounded batch.")
