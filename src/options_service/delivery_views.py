@@ -1,4 +1,5 @@
 """Owner-scoped latest lifecycle delivery effects, separate from stock inventory."""
+import re
 from ati_shared_sdk.common.options.canonical import digest
 from ati_shared_sdk.common.options.delivery_lots import DeliveryLotQuery
 from ati_shared_sdk.common.options.entry_client import OptionEntryPrepared
@@ -15,7 +16,9 @@ async def delivery_page(service,round_id,subject,*,cursor=None,limit=50):
     position={}
     if cursor:
         position=decode_cursor(cursor,scope)
-        require(set(position)=={'scope','checkpoint','after'},'QUERY_CURSOR_INVALID','Invalid delivery cursor.')
+        require(set(position)=={'scope','checkpoint','after'} and all(isinstance(position.get(key),str)
+            and re.fullmatch(r'[0-9a-f]{64}',position[key]) for key in ('checkpoint','after')),
+            'QUERY_CURSOR_INVALID','Invalid delivery cursor.')
     if not current.get('preparation'):
         if cursor:
             raise OptionDomainError('DELIVERY_PAGE_CHANGED','Round preparation changed; refresh the first page.',status=409)
