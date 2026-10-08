@@ -105,3 +105,5 @@ CSV 从同一 owner 查询生成，包含 report_as_of、projection_revision、r
 验证：TypeScript/Vite 构建通过（26 modules）；原隔离浏览器主流程 1 passed（17.30s），同一流程内核对双栏比例、图表画布与容器宽度及手机无整页溢出。实际查看桌面首屏、完整页面和手机截图。对照文件为 test-results/prototype-plan-confirmed-top.png / prototype-plan-confirmed-comparison.png；更新实现截图为 workbench-plan-confirmed-top.png / workbench-plan-confirmed.png / workbench-plan-confirmed-mobile.png。本轮没有修改交易后端、门控或增加业务验收场景，缺失的实际状态和报价继续显示未知。
 
 2026-10-09 同尺寸视觉复核：直接运行 Local HTML 原型的确认后等待状态，与 1440×950 实现截图对照；顶部摘要、状态/时段和 8/4 工作区顺序及位置一致。进一步将入场检查行间距调为原型的 9px，收紧冻结合约行的间距与字重，保留合约日期和冻结来源。沿用原隔离浏览器主流程及 390px 截图验证；真实报价、逐腿保护缺失继续显示未知，不使用原型合成行情补齐。对照原型截图保存在忽略的 test-results/prototype-plan-confirmed*.png。
+
+2026-10-09 按用户反馈再次核对确认后等待页：导航恢复“本地独立执行 / 服务查询与运行”分组，面包屑显示当前组合；冻结计划卡片按合约、组合入场净限价、初始组合 SL、组合 TP 排列，组数与单位说明收至卡片尾部。保留原有 8/4 双栏及真实缺失状态。TypeScript/Vite 构建通过（26 modules），原隔离浏览器主流程 1 passed（17.87s），实际查看 1440×950 首屏和 390px 完整截图；未增加交易后端改动或验收场景。
