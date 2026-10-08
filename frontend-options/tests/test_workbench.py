@@ -307,18 +307,32 @@ def test_visible_workbench_import_details_and_navigation():
         page.get_by_role("button", name="开始本次交易").wait_for()
         assert page.locator("#content").is_hidden()
         assert not page.locator(".technical-details").get_attribute("open")
-        editor, summary = page.locator(".plan-editor").bounding_box(), page.locator(".plan-summary").bounding_box()
-        assert editor["x"] < summary["x"] and abs(editor["y"] - summary["y"]) < 2
-        assert page.locator(".plan-editor #start-plan").count() == 1
+        entry, summary = page.locator(".plan-entry-panel").bounding_box(), page.locator(".plan-summary").bounding_box()
+        assert entry["x"] < summary["x"] and abs(entry["y"] - summary["y"]) < 2
+        assert abs(entry["width"] / summary["width"] - 2) < 0.1
+        assert page.locator(".plan-statusbar #start-plan").count() == 1
         assert page.locator(".plan-summary #start-plan").count() == 0
+        assert not page.locator(".plan-editor").get_attribute("open")
+        assert page.locator(".plan-legs").is_hidden()
+        assert page.locator(".plan-schedule").is_visible()
+        assert "开始时校验" in page.locator(".entry-checks").inner_text()
+        assert "600 Call" in page.locator(".frozen-plan-legs").inner_text()
+        assert page.locator(".plan-statusbar").bounding_box()["y"] < entry["y"]
+        page.locator(".plan-editor > summary").click()
         assert page.locator(".plan-legs").get_by_role("columnheader", name="A 报价参考").count() == 1
         assert "4.23" in page.locator(".plan-legs").inner_text()
         assert "模型尚未认证" in page.locator(".plan-legs").inner_text()
+        page.locator(".plan-editor > summary").click()
         assert page.locator("body").evaluate("element => getComputedStyle(element).color") == "rgb(33, 50, 70)"
-        page.screenshot(path=str(output / "workbench-plan-confirmed.png"), full_page=True)
+        page.evaluate("window.scrollTo(0,0)")
+        page.evaluate("() => new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
+        page.screenshot(path=str(output / "workbench-plan-confirmed.png"), full_page=True, animations="disabled")
         page.set_viewport_size({"width": 390, "height": 844})
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        page.screenshot(path=str(output / "workbench-plan-confirmed-mobile.png"), full_page=True)
+        assert page.locator(".plan-entry-panel").bounding_box()["y"] < page.locator(".plan-summary").bounding_box()["y"]
+        page.evaluate("window.scrollTo(0,0)")
+        page.evaluate("() => new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
+        page.screenshot(path=str(output / "workbench-plan-confirmed-mobile.png"), full_page=True, animations="disabled")
         page.set_viewport_size({"width": 1440, "height": 950})
         page.get_by_role("button", name="开始本次交易").click()
         page.get_by_role("heading", name="交易轮次", exact=True, level=1).wait_for()
