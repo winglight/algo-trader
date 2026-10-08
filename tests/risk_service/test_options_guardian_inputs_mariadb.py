@@ -39,6 +39,11 @@ from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
 from src.account.options_projection import RunnerAccountEvidence
 from src.account.options_repository import OptionAccountRepository
 from src.account.options_service import OptionAccountEvidenceService
+from src.options_service.application import create_app as local_options_app
+from src.options_service.repository import LocalOptionsRepository
+from src.options_service.service import LocalOptionsService
+from ati_shared_sdk.common.http_security import create_access_token
+from ati_shared_sdk.common.options.entry_client import OptionEntryPrepared
 from src.orders.options_collector import OptionJournalCollector
 from src.orders.options_leases import OptionWriterLeaseRepository
 from src.orders.options_group_service import OptionGroupService
@@ -82,7 +87,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
             async with orders_database(target) as (groups, fills, order_sessions, _):
                 sql = (ROOT / "data/algo_trader.sql").read_text()
                 async with sessions() as session:
-                    for suffix in ("PROTECTION", "ACCOUNT", "OPTION_DISPATCH", "LIFECYCLE_EVIDENCE", "ENTRY_POLICY"):
+                    for suffix in ("PROTECTION", "ACCOUNT", "OPTION_DISPATCH", "LIFECYCLE_EVIDENCE", "ENTRY_POLICY", "LOCAL_ORCHESTRATION"):
                         block = sql.split(f"-- ATI_OPTIONS_V9_{suffix}_BEGIN")[1].split(f"-- ATI_OPTIONS_V9_{suffix}_END")[0]
                         block = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("--"))
                         for statement in block.split(";"):
@@ -346,8 +351,46 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert no_send.raw_receipt_id is None and no_send.unsent_cancellation.original == unsent
                             assert (await exposure.get(scope, unsent.order_group.reservation_id))["status"] == "RELEASED"
                             await refresh_budget()
-                            preparation = await entry_client.prepare(entry_request)
-                            assert await entry_client.prepare(entry_request) == preparation
+                            # The existing successful round now enters through
+                            # actual Local create/preview/confirm/start HTTP.
+                            local_repository = LocalOptionsRepository(sessions)
+                            local = LocalOptionsService(local_repository, risk=entry_client, orders=options, guard=guard,
+                                protection=OptionProtectionClient("http://risk", service_token=tokens["options"], client=risk_http))
+                            subject = spec.confirmation.confirmed_by
+                            app = local_options_app(local, jwt_secret="local-fixture-only", worker_enabled=False)
+                            authorization = create_access_token(subject, secret="local-fixture-only", expire_minutes=5)
+                            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://options",
+                                    headers={"Authorization": "Bearer " + authorization}) as local_http:
+                                path = "/options-api/v1/baskets/" + spec.basket_id
+                                created = await local_http.post("/options-api/v1/baskets", headers={"Idempotency-Key": "create"},
+                                    json={"basket_id": spec.basket_id, "execution_target": target.model_dump(mode="json")})
+                                assert created.status_code == 201 and created.json()["status"] == "DRAFT", created.text
+                                preview = await local_http.post(path + "/plans/preview", headers={"Idempotency-Key": "preview"},
+                                    json={"expected_version": 1, "spec": spec.model_dump(mode="json")})
+                                assert preview.status_code == 200 and preview.json()["decision"]["allowed"], preview.text
+                                review = preview.json()
+                                confirmation = {"expected_version": 1, "review_id": review["review_id"], "review_hash": review["review_hash"]}
+                                confirmed = await local_http.post(path + "/plans/confirm", headers={"Idempotency-Key": "confirm"}, json=confirmation)
+                                assert confirmed.status_code == 200, confirmed.text
+                                assert (await local_http.post(path + "/plans/confirm", headers={"Idempotency-Key": "confirm"}, json=confirmation)).json() == confirmed.json()
+                                spec = type(spec).model_validate(confirmed.json()["spec"])
+                                assert not market.native.submitted
+                                start_body = {"expected_version": 2, "plan_hash": content_hash("OptionExecutionSpec", spec.model_dump(mode="json")),
+                                    "trade_date": spec.entry_policy.trade_date, "execution_target": target.model_dump(mode="json")}
+                                started = await local_http.post(path + "/start", headers={"Idempotency-Key": "start"}, json=start_body)
+                                assert started.status_code == 202, started.text
+                                assert (await local_http.post(path + "/start", headers={"Idempotency-Key": "start"}, json=start_body)).json() == started.json()
+                                round_id = started.json()["round_id"]
+                                # Reconstruct the repository/service before the
+                                # durable worker consumes the opening request.
+                                local = LocalOptionsService(LocalOptionsRepository(sessions), risk=entry_client, orders=options, guard=guard,
+                                    protection=OptionProtectionClient("http://risk", service_token=tokens["options"], client=risk_http))
+                                await local.run_once()
+                                advanced = await local.repository.round(round_id)
+                                assert advanced["state"] == "OPEN_ACCEPTED", advanced
+                                assert await local.advance(round_id) == advanced
+                                entry_request = OptionEntryRequest.model_validate(advanced["entry_request"])
+                                preparation = OptionEntryPrepared.model_validate(advanced["preparation"]).check(entry_request)
                             receipt = preparation.model_dump(mode="json")
                             identity = preparation.protection.session.protection_session_id
                             command = preparation.protection.entry_authorization.command
@@ -520,6 +563,9 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert fees.quality_reasons == ["FEE_SOURCE_RECONCILIATION_REQUIRED"]
                             closed = await guardian.finalize(flat)
                             assert closed.session.status == "CLOSED" and closed.session.active_close_group_id is None
+                            await local.run_once()
+                            assert (await local.repository.round(round_id))["state"] == "CLOSED"
+                            assert (await local.repository.read(spec.basket_id, subject))["status"] == "READY"
                             assert closed.terminal_receipt is not None and not closed.health_reasons
                             assert len(closed.terminal_receipt.terminal_groups) == 4
                             released = await exposure.get(scope, receipt["reservation"]["reservation_id"])
@@ -745,6 +791,9 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert not any(actual.values()) and len(market.native.submitted) == 11
                 finally:
                     async with sessions() as session:
+                        for table in ("option_local_operation", "option_local_round", "option_local_plan"):
+                            await session.execute(f"DELETE FROM {table} WHERE basket_id IN (SELECT basket_id FROM option_local_basket WHERE account_key=:key)", {"key": scope.key})
+                        await session.execute("DELETE FROM option_local_basket WHERE account_key=:key", {"key": scope.key})
                         for table in ("option_entry_policy_definition", "broker_option_cancel", "broker_option_lifecycle_evidence", "broker_option_dispatch", "option_entry_replacement", "option_protection_command", "option_protection_session", "option_account_outbox", "option_account_fee", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):
                             await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": scope.key})
     asyncio.run(scenario())

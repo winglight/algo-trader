@@ -1,0 +1,229 @@
+"""Local basket/plan/round authority; no writes to other services' tables."""
+
+from datetime import datetime, timezone
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
+from ati_shared_sdk.common.options.account_evidence import account_key
+from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads, utc_datetime, utc_string
+from ati_shared_sdk.common.options.contract import content_hash
+from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
+from ati_shared_sdk.common.options.models import EntryGrant, OptionExecutionSpec, PlanVersion
+
+
+async def row(session, sql, params):
+    value = (await session.execute(sql, params)).mappings().first()
+    return dict(value) if value is not None else None
+
+
+def wire(value):
+    return canonical_bytes(value).decode()
+
+
+def checked(value, expected_hash):
+    result = strict_json_loads(value)
+    require(digest(result) == expected_hash, "LOCAL_STATE_CONFLICT", "Retained Local evidence changed.")
+    return result
+
+
+class LocalOptionsRepository:
+    def __init__(self, sessions):
+        self.sessions = sessions
+
+    async def basket(self, session, basket_id, subject, *, lock=False):
+        item = await row(session, "SELECT * FROM option_local_basket WHERE basket_id=:id" +
+                         (" FOR UPDATE" if lock else ""), {"id": basket_id})
+        if item is None or item["subject"] != subject:
+            raise OptionDomainError("BASKET_NOT_FOUND", "Basket was not found.", status=404)
+        return item
+
+    @staticmethod
+    def operation_id(basket_id, subject, command_id):
+        return digest([basket_id, subject, command_id])
+
+    async def previous(self, session, basket_id, subject, command_id, kind, request):
+        identity = self.operation_id(basket_id, subject, command_id)
+        item = await row(session, "SELECT * FROM option_local_operation WHERE operation_id=:id", {"id": identity})
+        if item:
+            require(item["kind"] == kind and item["request_hash"] == digest(request),
+                    "IDEMPOTENCY_CONFLICT", "Command already has another operation or payload.")
+            return checked(item["receipt"], item["receipt_hash"])
+
+    async def receipt(self, session, basket_id, subject, command_id, kind, request, result):
+        await session.execute("""INSERT INTO option_local_operation
+            (operation_id,basket_id,kind,request_hash,receipt,receipt_hash)
+            VALUES (:id,:basket,:kind,:request,:receipt,:hash)""", {
+            "id": self.operation_id(basket_id, subject, command_id), "basket": basket_id, "kind": kind,
+            "request": digest(request), "receipt": wire(result), "hash": digest(result)})
+
+    @staticmethod
+    async def now(session):
+        result = await row(session, "SELECT UTC_TIMESTAMP(6) AS now", {})
+        return result["now"].replace(tzinfo=timezone.utc)
+
+    @staticmethod
+    def version(basket, expected):
+        if basket["resource_version"] != expected:
+            raise OptionDomainError("RESOURCE_VERSION_CONFLICT", "Refresh the current basket version.", status=409)
+
+    async def create(self, request, subject, command_id):
+        body = request.model_dump(mode="json")
+        async with self.sessions() as session:
+            # INSERT serializes initial creation; only the same owner/context
+            # may replay it. Foreign baskets are never disclosed.
+            await session.execute("""INSERT INTO option_local_basket
+                (basket_id,subject,account_key,context,context_hash) VALUES (:id,:subject,:key,:context,:hash)
+                ON DUPLICATE KEY UPDATE basket_id=basket_id""", {
+                "id": request.basket_id, "subject": subject, "key": account_key(request.execution_target),
+                "context": wire(body["execution_target"]), "hash": digest(body["execution_target"])})
+            basket = await self.basket(session, request.basket_id, subject, lock=True)
+            prior = await self.previous(session, request.basket_id, subject, command_id, "CREATE", body)
+            if prior:
+                return prior
+            require(checked(basket["context"], basket["context_hash"]) == body["execution_target"],
+                    "EXECUTION_TARGET_CHANGED", "Basket already binds another account context.")
+            result = {"basket_id": request.basket_id, "status": basket["status"],
+                      "resource_version": basket["resource_version"], "execution_target": body["execution_target"]}
+            await self.receipt(session, request.basket_id, subject, command_id, "CREATE", body, result)
+            return result
+
+    async def read(self, basket_id, subject):
+        async with self.sessions() as session:
+            item = await self.basket(session, basket_id, subject)
+            result = dict(basket_id=basket_id, status=item["status"], resource_version=item["resource_version"],
+                          execution_target=checked(item["context"], item["context_hash"]), plan=None)
+            if item["current_plan_id"]:
+                plan = await row(session, "SELECT * FROM option_local_plan WHERE plan_id=:id", {"id": item["current_plan_id"]})
+                result["plan"] = PlanVersion.model_validate(checked(plan["payload"], plan["payload_hash"])).model_dump(mode="json")
+            return result
+
+    async def save_review(self, request, subject, command_id, decision):
+        body = request.model_dump(mode="json")
+        async with self.sessions() as session:
+            basket = await self.basket(session, request.spec.basket_id, subject, lock=True)
+            prior = await self.previous(session, request.spec.basket_id, subject, command_id, "REVIEW", body)
+            if prior:
+                return prior
+            self.version(basket, request.expected_version)
+            require(checked(basket["context"], basket["context_hash"]) == body["spec"]["execution_target"],
+                    "EXECUTION_TARGET_CHANGED", "Plan context differs from the basket.")
+            result = {"review_id": self.operation_id(request.spec.basket_id, subject, command_id),
+                      "request": body, "decision": decision.model_dump(mode="json")}
+            result["review_hash"] = digest(result)
+            await self.receipt(session, request.spec.basket_id, subject, command_id, "REVIEW", body, result)
+            return result
+
+    async def confirm(self, basket_id, request, subject, command_id):
+        body = request.model_dump(mode="json")
+        async with self.sessions() as session:
+            basket = await self.basket(session, basket_id, subject, lock=True)
+            prior = await self.previous(session, basket_id, subject, command_id, "CONFIRM", body)
+            if prior:
+                return prior
+            self.version(basket, request.expected_version)
+            active = await row(session, "SELECT round_id FROM option_local_round WHERE active_basket_id=:id", {"id": basket_id})
+            require(active is None, "ROUND_ACTIVE", "Finish the current round before confirming a new plan.")
+            saved = await row(session, "SELECT * FROM option_local_operation WHERE operation_id=:id AND basket_id=:basket AND kind='REVIEW'",
+                              {"id": request.review_id, "basket": basket_id})
+            require(saved is not None, "PLAN_REVIEW_REQUIRED", "A retained server review is required.")
+            review = checked(saved["receipt"], saved["receipt_hash"])
+            require(review["review_hash"] == request.review_hash and review["request"]["expected_version"] == request.expected_version,
+                    "PLAN_REVIEW_CHANGED", "Confirmation differs from the reviewed basket version.")
+            decision, now = review["decision"], await self.now(session)
+            require(decision["allowed"] and decision["evidence"] is not None,
+                    "PLAN_REVIEW_BLOCKED", "The reviewed plan is not eligible for confirmation.")
+            require(now < utc_datetime(decision["evidence"]["expires_at"]), "PLAN_REVIEW_EXPIRED", "Refresh the plan preview.")
+            spec = review["request"]["spec"]
+            spec["confirmation"] = {**spec["confirmation"], "confirmed_by": subject, "confirmed_at": utc_string(now),
+                "review_snapshot_hash": decision["evidence"]["market"]["snapshot_hash"],
+                "quote_as_of": min(quote["as_of"] for quote in decision["evidence"]["market"]["quotes"])}
+            spec = OptionExecutionSpec.model_validate(spec)
+            require(spec.plan_version == basket["plan_version"] + 1, "PLAN_VERSION_CONFLICT", "Plan version must advance once.")
+            plan = dict(plan_id="plan_" + str(uuid4()), basket_id=basket_id, version=spec.plan_version,
+                        spec=spec.model_dump(mode="json"), content_hash="0" * 64,
+                        resource_version=basket["resource_version"] + 1, status="CONFIRMED")
+            plan["content_hash"] = content_hash("PlanVersion", plan)
+            result = PlanVersion.model_validate(plan).model_dump(mode="json")
+            await session.execute("""INSERT INTO option_local_plan (plan_id,basket_id,version,payload,payload_hash)
+                VALUES (:id,:basket,:version,:payload,:hash)""", {"id": result["plan_id"], "basket": basket_id,
+                "version": result["version"], "payload": wire(result), "hash": digest(result)})
+            await session.execute("""UPDATE option_local_basket SET current_plan_id=:plan,plan_version=:version,
+                resource_version=resource_version+1,status='READY' WHERE basket_id=:id""",
+                {"id": basket_id, "plan": result["plan_id"], "version": result["version"]})
+            await self.receipt(session, basket_id, subject, command_id, "CONFIRM", body, result)
+            return result
+
+    async def start(self, basket_id, request, subject, command_id):
+        body = request.model_dump(mode="json")
+        async with self.sessions() as session:
+            basket = await self.basket(session, basket_id, subject, lock=True)
+            prior = await self.previous(session, basket_id, subject, command_id, "START", body)
+            if prior:
+                return prior
+            self.version(basket, request.expected_version)
+            require(basket["current_plan_id"] is not None, "PLAN_CONFIRMATION_REQUIRED", "Confirm a plan before starting.")
+            saved = await row(session, "SELECT * FROM option_local_plan WHERE plan_id=:id", {"id": basket["current_plan_id"]})
+            plan = PlanVersion.model_validate(checked(saved["payload"], saved["payload_hash"]))
+            spec = plan.spec
+            require(request.execution_target == spec.execution_target and request.plan_hash == content_hash("OptionExecutionSpec", spec.model_dump(mode="json")),
+                    "PLAN_REVIEW_CHANGED", "Start must name the exact confirmed plan and context.")
+            now = await self.now(session)
+            require(request.trade_date == spec.entry_policy.trade_date == now.astimezone(ZoneInfo("America/New_York")).date().isoformat()
+                    and utc_datetime(spec.entry_policy.valid_from) <= now < utc_datetime(spec.entry_policy.entry_deadline),
+                    "ENTRY_WINDOW_CLOSED", "Start requires the confirmed current trading date and entry window.")
+            require(await row(session, "SELECT round_id FROM option_local_round WHERE active_basket_id=:id", {"id": basket_id}) is None,
+                    "ROUND_ACTIVE", "This basket already has an unresolved round.")
+            count = await row(session, """SELECT COUNT(*) AS attempts,
+                COALESCE(SUM(state<>'BLOCKED'),0) AS total,
+                COALESCE(SUM(state<>'BLOCKED' AND trade_date=:day),0) AS daily
+                FROM option_local_round WHERE basket_id=:id""", {"id": basket_id, "day": request.trade_date})
+            require(count["daily"] < spec.entry_policy.daily_round_limit and count["total"] < spec.entry_policy.total_round_limit,
+                    "ROUND_LIMIT_REACHED", "The confirmed round limits have been reached.")
+            identity = "round_" + str(uuid4())
+            entry = OptionEntryRequest(context=spec.execution_target, spec=spec, round_id=identity,
+                command_id="open_" + str(uuid4()), order_group_id="group_" + str(uuid4()), intent_id="intent_" + str(uuid4()))
+            grant = EntryGrant(grant_id="grant_" + str(uuid4()), basket_id=basket_id, plan_hash=request.plan_hash,
+                execution_target=spec.execution_target, trade_date=request.trade_date, mode="MANUAL_SINGLE_ROUND", max_rounds=1,
+                approved_by=subject, approved_at=utc_string(now), expires_at=spec.entry_policy.entry_deadline, status="CLAIMED")
+            payload = {"round_id": identity, "basket_id": basket_id, "round_no": count["attempts"] + 1,
+                       "state": "PREPARING", "entry_request": entry.model_dump(mode="json"), "grant": grant.model_dump(mode="json"),
+                       "preparation": None, "accepted": None, "reasons": []}
+            await session.execute("""INSERT INTO option_local_round
+                (round_id,basket_id,trade_date,round_no,active_basket_id,payload,payload_hash)
+                VALUES (:id,:basket,:day,:number,:basket,:payload,:hash)""", {"id": identity, "basket": basket_id,
+                "day": request.trade_date, "number": count["attempts"] + 1, "payload": wire(payload), "hash": digest(payload)})
+            await session.execute("UPDATE option_local_basket SET resource_version=resource_version+1,status='RUNNING' WHERE basket_id=:id", {"id": basket_id})
+            result = {"round_id": identity, "state": "PREPARING", "resource_version": basket["resource_version"] + 1}
+            await self.receipt(session, basket_id, subject, command_id, "START", body, result)
+            return result
+
+    async def round(self, round_id, subject=None):
+        async with self.sessions() as session:
+            item = await row(session, "SELECT * FROM option_local_round WHERE round_id=:id", {"id": round_id})
+            if item is None:
+                raise OptionDomainError("ROUND_NOT_FOUND", "Round was not found.", status=404)
+            if subject is not None:
+                await self.basket(session, item["basket_id"], subject)
+            return checked(item["payload"], item["payload_hash"])
+
+    async def transition(self, round_id, expected_state, result):
+        async with self.sessions() as session:
+            item = await row(session, "SELECT basket_id FROM option_local_round WHERE round_id=:id", {"id": round_id})
+            await row(session, "SELECT basket_id FROM option_local_basket WHERE basket_id=:id FOR UPDATE", {"id": item["basket_id"]})
+            saved = await row(session, "SELECT * FROM option_local_round WHERE round_id=:id FOR UPDATE", {"id": round_id})
+            checked(saved["payload"], saved["payload_hash"])
+            if saved["state"] != expected_state:
+                return False
+            require(result["round_id"] == round_id and result["basket_id"] == item["basket_id"], "LOCAL_STATE_CONFLICT", "Round identity changed.")
+            await session.execute("""UPDATE option_local_round SET state=:state,payload=:payload,payload_hash=:hash,
+                active_basket_id=:active WHERE round_id=:id""", {"id": round_id, "state": result["state"],
+                "payload": wire(result), "hash": digest(result), "active": None if result["state"] in {"BLOCKED", "CLOSED"} else item["basket_id"]})
+            if result["state"] in {"BLOCKED", "CLOSED"} and expected_state != result["state"]:
+                await session.execute("UPDATE option_local_basket SET status='READY',resource_version=resource_version+1 WHERE basket_id=:id", {"id": item["basket_id"]})
+            return True
+
+    async def pending(self):
+        async with self.sessions() as session:
+            result = await session.execute("SELECT round_id FROM option_local_round WHERE state<>'CLOSED' AND state<>'BLOCKED' ORDER BY created_at LIMIT 100")
+            return [item["round_id"] for item in result.mappings().all()]
