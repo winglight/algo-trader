@@ -14,7 +14,7 @@ from .grants import DailyGrantRepository, entry_trigger
 
 
 class LocalOptionsService:
-    def __init__(self, repository, *, risk, orders, guard, protection=None, imports=None, market=None, feed=None, exchange=None):
+    def __init__(self, repository, *, risk, orders, guard, protection=None, imports=None, market=None, feed=None, exchange=None, exchange_subject=None):
         self.repository, self.risk, self.orders, self.guard = repository, risk, orders, guard
         self.worker_lock = asyncio.Lock()
         self.protection = protection
@@ -25,6 +25,9 @@ class LocalOptionsService:
         self.proposals = LocalProposalService(self, market=market, feed=feed) if market is not None else None
         from .events import LocalReceiptDelivery
         self.delivery = LocalReceiptDelivery(repository, exchange) if exchange is not None else None
+        from .exchange_pull import LocalInboxPuller
+        self.inbox_pull = LocalInboxPuller(repository, imports, exchange, exchange_subject) if (
+            exchange is not None and imports is not None and exchange_subject is not None) else None
 
     async def create(self, request, subject, command_id):
         await self.guard.guard(request.execution_target)
@@ -398,6 +401,8 @@ class LocalOptionsService:
                     current["reasons"] = [code]
                     await self.repository.transition(identity, current["state"], current)
                 logging.getLogger(__name__).warning("Local round %s remains pending: %s", identity, code)
+        if self.inbox_pull is not None:
+            await self.inbox_pull.run_once()
         if self.delivery is not None:
             await self.delivery.run_once()
 

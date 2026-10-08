@@ -84,8 +84,11 @@ def create_runtime(env=None):
     exchange = None
     if env.get("ATI_OPTIONS_EXCHANGE_URL") or env.get("ATI_OPTIONS_PAIRING_TOKEN"):
         exchange = OptionExchangeClient(env.get("ATI_OPTIONS_EXCHANGE_URL"), pairing_token=env.get("ATI_OPTIONS_PAIRING_TOKEN"))
+    require(not env.get("ATI_OPTIONS_EXCHANGE_SUBJECT") or (exchange is not None and imports is not None),
+        "EXCHANGE_PULL_UNCONFIGURED", "Automatic reception requires paired transport and trusted exchange configuration.")
     service = LocalOptionsService(repository, risk=risk, orders=orders, guard=guard, protection=protection, imports=imports,
-        market=market if env.get("ATI_OPTIONS_IMPORT_FEED") else None, feed=env.get("ATI_OPTIONS_IMPORT_FEED"), exchange=exchange)
+        market=market if env.get("ATI_OPTIONS_IMPORT_FEED") else None, feed=env.get("ATI_OPTIONS_IMPORT_FEED"), exchange=exchange,
+        exchange_subject=env.get("ATI_OPTIONS_EXCHANGE_SUBJECT"))
     return create_app(service, jwt_secret=env["JWT_SECRET"],
         close_callbacks=(risk.aclose, orders.aclose, protection.aclose, market.aclose, runner.close, engine.dispose, redis.close)
             + ((exchange.aclose,) if exchange is not None else ()))

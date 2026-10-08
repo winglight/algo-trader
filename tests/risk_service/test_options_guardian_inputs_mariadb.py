@@ -363,12 +363,54 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 bundle_wire["payload_hash"] = content_hash("SelectionBundlePayload", bundle_wire)
                                 signed = sign_selection_bundle(SelectionBundlePayload.model_validate(bundle_wire), private_key=signing_key,
                                     kid="fixture-key", request_id="fixture-import")
-                                import_body = {"context": target.model_dump(mode="json"), "envelope": signed.model_dump(mode="json")}
-                                received_import = await local_http.post("/options-api/v1/imports", headers={"Idempotency-Key": "receive-import"}, json=import_body)
-                                assert received_import.status_code == 202, received_import.text
-                                assert (await local_http.post("/options-api/v1/imports", headers={"Idempotency-Key": "receive-import"}, json=import_body)).json() == received_import.json()
+                                from ati_shared_sdk.common.options.exchange_client import OptionExchangeClient
+                                from src.options_service.exchange_pull import LocalInboxPuller
+                                from src.options_service.events import LocalReceiptDelivery
+                                delivered_receipts, downloads = [], []
+                                async def paired_exchange(request):
+                                    assert request.headers["authorization"] == "Bearer fixture-pairing-only"
+                                    base = "/strategy-studio/options/v1/exchange/bundles"
+                                    if request.method == "GET" and request.url.path == base:
+                                        return httpx.Response(200, json={"items": [dict(bundle_id=bundle_wire["bundle_id"],
+                                            instance_id="fixture-instance", environment="PAPER", state="AVAILABLE", resource_version=1,
+                                            payload_hash=bundle_wire["payload_hash"], expires_at=utc_string(issued + timedelta(seconds=600)), error_code=None)],
+                                            "next_cursor": None, "as_of": utc_string(datetime.now(timezone.utc)), "projection_revision": 1})
+                                    if request.method == "GET" and request.url.path == base + "/" + bundle_wire["bundle_id"]:
+                                        downloads.append(bundle_wire["bundle_id"])
+                                        return httpx.Response(200, json=signed.model_dump(mode="json"))
+                                    assert request.method == "POST" and request.url.path == "/strategy-studio/options/v1/exchange/receipts"
+                                    received = json.loads(request.content)
+                                    assert received["bundle_id"] == bundle_wire["bundle_id"]
+                                    delivered_receipts.append(received)
+                                    return httpx.Response(200, json={"receipt_id": received["receipt_id"],
+                                        "revision": received["revision"], "content_hash": received["content_hash"], "status": "ACCEPTED"})
+                                peer_http = httpx.AsyncClient(transport=httpx.MockTransport(paired_exchange))
+                                exchange = OptionExchangeClient("http://paired-studio", pairing_token="fixture-pairing-only", client=peer_http)
+                                local.inbox_pull = LocalInboxPuller(local_repository, imports, exchange, subject)
                                 await local.run_once()
-                                reviewed_import = (await local_http.get(received_import.json()["status_url"])).json()
+                                inbox_page = (await local_http.get("/options-api/v1/imports", params={"limit": 1})).json()
+                                assert len(inbox_page["items"]) == 1 and inbox_page["next_cursor"] is None
+                                assert set(inbox_page["items"][0]) == {"import_id", "status", "resource_version", "created_at"}
+                                import_path = "/options-api/v1/imports/" + inbox_page["items"][0]["import_id"]
+                                received = (await local_http.get(import_path)).json()
+                                assert received["status"] == "RECEIVED" and received["context"] is None and received["review"] is None
+                                assert not market.native.submitted
+                                # Poller reconstruction and another page do not
+                                # duplicate downloads, inbox rows or receipts.
+                                async with sessions() as session:
+                                    await session.execute("UPDATE option_local_exchange_pull SET next_attempt_at=UTC_TIMESTAMP(6) WHERE scope_hash=:scope",
+                                        {"scope": local.inbox_pull.scope})
+                                local.inbox_pull = LocalInboxPuller(LocalOptionsRepository(sessions), imports, exchange, subject)
+                                await local.run_once()
+                                assert downloads == [bundle_wire["bundle_id"]]
+                                received_import = await local_http.post("/options-api/v1/imports", headers={"Idempotency-Key": "receive-import"},
+                                    json={"envelope": signed.model_dump(mode="json")})
+                                assert received_import.status_code == 202 and received_import.json()["status_url"] == import_path
+                                review_requested = await local_http.post(import_path + "/review", headers={"Idempotency-Key": "review-import"},
+                                    json={"context": target.model_dump(mode="json"), "expected_version": received["resource_version"]})
+                                assert review_requested.status_code == 202, review_requested.text
+                                await local.run_once()
+                                reviewed_import = (await local_http.get(import_path)).json()
                                 assert reviewed_import["status"] == "REVIEWED", reviewed_import
                                 import_review = reviewed_import["review"]
                                 assert import_review["items"][0]["quotes"]["complete"]
@@ -389,28 +431,16 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     outbox = (await session.execute("SELECT event_id FROM option_local_outbox WHERE event_id=:id", {"id": imported_receipt["receipt_id"]})).mappings().first()
                                     assert outbox is not None
                                 assert not market.native.submitted
-                                # Drain the actual minimal receipt to a paired
-                                # peer transport; only its matching ACK completes
-                                # the durable delivery record.
-                                from ati_shared_sdk.common.options.exchange_client import OptionExchangeClient
-                                from src.options_service.events import LocalReceiptDelivery
-                                delivered_receipts = []
-                                async def paired_receipt(request):
-                                    assert request.url.path == "/strategy-studio/options/v1/exchange/receipts"
-                                    assert request.headers["authorization"] == "Bearer fixture-pairing-only"
-                                    received = json.loads(request.content)
-                                    assert received["bundle_id"] == imported_receipt["bundle_id"]
-                                    delivered_receipts.append(received)
-                                    return httpx.Response(200, json={"receipt_id": received["receipt_id"],
-                                        "revision": received["revision"], "content_hash": received["content_hash"], "status": "ACCEPTED"})
-                                async with httpx.AsyncClient(transport=httpx.MockTransport(paired_receipt)) as peer_http:
-                                    exchange = OptionExchangeClient("http://paired-studio", pairing_token="fixture-pairing-only", client=peer_http)
-                                    delivery = LocalReceiptDelivery(local_repository, exchange)
-                                    await delivery.run_once()
-                                    await LocalReceiptDelivery(LocalOptionsRepository(sessions), exchange).run_once()
-                                    assert [item["results"][0]["status"] for item in delivered_receipts] == ["RECEIVED", "REVIEWED", "ACCEPTED_AS_DRAFT"]
-                                    assert delivered_receipts[-1] == imported_receipt
-                                    assert [item["revision"] for item in delivered_receipts] == [1, 2, 3]
+                                # The same paired transport returns all three
+                                # durable receipts; reconstruction retains ACKs.
+                                delivery = LocalReceiptDelivery(local_repository, exchange)
+                                await delivery.run_once()
+                                await LocalReceiptDelivery(LocalOptionsRepository(sessions), exchange).run_once()
+                                assert [item["results"][0]["status"] for item in delivered_receipts] == ["RECEIVED", "REVIEWED", "ACCEPTED_AS_DRAFT"]
+                                assert delivered_receipts[-1] == imported_receipt
+                                assert [item["revision"] for item in delivered_receipts] == [1, 2, 3]
+                                await peer_http.aclose()
+                                local.inbox_pull = None
                                 feed = (await local_http.get("/options-api/v1/events", params={"limit": 2})).json()
                                 assert len(feed["items"]) == 2
                                 assert (await local_http.get("/options-api/v1/events", params={"limit": 2})).json()["items"] == feed["items"]
@@ -977,7 +1007,10 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             await session.execute("DELETE FROM option_local_outbox WHERE JSON_UNQUOTE(JSON_EXTRACT(payload,'$.bundle_id'))=:bundle", {"bundle": bundle_id})
                             for table in ("option_local_import_operation", "option_local_import_review"):
                                 await session.execute(f"DELETE FROM {table} WHERE import_id=:id", {"id": imported["import_id"]})
+                            await session.execute("DELETE FROM option_local_exchange_pull_item WHERE import_id=:id", {"id": imported["import_id"]})
+                            await session.execute("DELETE FROM option_local_event WHERE JSON_UNQUOTE(JSON_EXTRACT(payload,'$.aggregate_id'))=:id", {"id": imported["import_id"]})
                             await session.execute("DELETE FROM option_local_import WHERE import_id=:id", {"id": imported["import_id"]})
+                        await session.execute("DELETE FROM option_local_exchange_pull WHERE subject=:subject AND NOT EXISTS (SELECT 1 FROM option_local_exchange_pull_item WHERE scope_hash=option_local_exchange_pull.scope_hash)", {"subject": spec.confirmation.confirmed_by})
                         for table in ("option_entry_resolution", "option_entry_policy_definition", "broker_option_cancel", "broker_option_lifecycle_evidence", "broker_option_dispatch", "option_entry_replacement", "option_protection_command", "option_protection_session", "option_account_outbox", "option_account_fee", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):
                             await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": scope.key})
     asyncio.run(scenario())
