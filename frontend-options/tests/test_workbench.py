@@ -401,6 +401,9 @@ def test_visible_workbench_import_details_and_navigation():
         assert page.locator(".plan-statusbar #start-plan").count() == 1
         assert page.locator(".plan-summary #start-plan").count() == 0
         assert not page.locator(".plan-editor").get_attribute("open")
+        assert page.locator('.pagehead').is_hidden()
+        assert page.locator('.workspace-pagehead').is_visible()
+        assert page.locator('.workspace-stage-notice').bounding_box()['y'] < page.locator('.workspace-overview').bounding_box()['y']
         assert page.locator(".plan-legs").is_hidden()
         assert page.locator(".plan-schedule").is_visible()
         assert "开始时校验" in page.locator(".entry-checks").inner_text()
@@ -488,6 +491,12 @@ def test_visible_workbench_import_details_and_navigation():
         page.keyboard.press('Escape')
         assert page.locator('.pane-expanded').count() == 0 and page.locator('#market-net').is_visible()
         assert len([call for call in calls if call[0] == 'POST']) == posts_before_layout
+        posts_before_settings = len([call for call in calls if call[0] == 'POST'])
+        page.get_by_role('button', name='交易设置 ⚙', exact=True).click()
+        assert page.locator('#preferences').is_visible()
+        assert page.locator('.plan-editor').get_attribute('open') is not None
+        assert len([call for call in calls if call[0] == 'POST']) == posts_before_settings
+        page.locator('.plan-editor > summary').click()
         page.locator(".plan-editor > summary").click()
         assert page.locator(".plan-legs").get_by_role("columnheader", name="A 报价参考").count() == 1
         assert "4.23" in page.locator(".plan-legs").inner_text()

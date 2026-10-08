@@ -48,7 +48,7 @@ function list(page:Page){const path=section==='inbox'?'imports':section==='order
 async function details(id:string,path:string,tradeDate?:string){const revision=generation;selected=id;dirty=false;detailController.abort();detailController=new AbortController();const detailSignal=detailController.signal;
   const panel=document.querySelector<HTMLElement>('#detail')!;panel.hidden=false;panel.innerHTML='正在读取详情…';
   try{const endpoint=path==='calendar'?`/baskets/${encodeURIComponent(id)}/calendar${tradeDate?'?trade_date='+encodeURIComponent(tradeDate):''}`:`/${path}/${encodeURIComponent(id)}`;const item=await request<Row>(endpoint,detailSignal);if(revision!==generation || selected!==id)return;
-    let body='';
+    let body='',workspaceHeader='';
     if(path==='research/batches'){body=researchBatchDetail(item,esc);
     }else if(path==='audit'){body=auditDetail(item,esc);
     }else if(path==='calendar'){body=calendarDetail(item,esc);
@@ -61,7 +61,8 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
       const structures:Record<string,string>={LONG_CALL:'买入看涨',LONG_PUT:'买入看跌',CALL_DEBIT_VERTICAL:'看涨借记价差',PUT_DEBIT_VERTICAL:'看跌借记价差',CALL_CREDIT_VERTICAL:'看涨贷记价差',PUT_CREDIT_VERTICAL:'看跌贷记价差',STRADDLE:'跨式',STRANGLE:'宽跨式',BUTTERFLY:'蝶式',IRON_CONDOR:'铁鹰式',IRON_BUTTERFLY:'铁蝶式'};
       document.querySelector('h1')!.textContent=String(selection.underlying ?? '期权')+' · '+(structures[text(selection.structure)] ?? '交易计划');
       document.querySelector('.pagehead p')!.textContent=confirmed && !unconfirmed?'已确认价格计划。开始本轮前，由服务端重新检查入场条件。':descriptions.baskets;
-      body=`<div class="workspace-title"><div><div class="workspace-caption">${esc(structures[text(selection.structure)] ?? selection.structure)} · ${target(item.execution_target)}</div></div>${badge(running?'RUNNING':unconfirmed?'待确认新版本':confirmed?'已确认计划':item.status)}</div>
+      if(confirmed && !unconfirmed)workspaceHeader=`<header class="workspace-pagehead"><div><small>OPTIONS / WORKSPACE</small><h2>${esc(document.querySelector('h1')!.textContent)}</h2><div class="workspace-caption">${esc(selection.underlying)} · ${esc(structures[text(selection.structure)] ?? selection.structure)} · ${target(item.execution_target)}</div></div><button id="close-detail">返回组合库</button></header>`;
+      body=`${confirmed && !unconfirmed?'':`<div class="workspace-title"><div><div class="workspace-caption">${esc(structures[text(selection.structure)] ?? selection.structure)} · ${target(item.execution_target)}</div></div>${badge(running?'RUNNING':unconfirmed?'待确认新版本':confirmed?'已确认计划':item.status)}</div>`}
         ${confirmed && !unconfirmed?'':`<div class="summary-grid"><div><dt>计划状态</dt><strong>${running?'运行中':unconfirmed?'下一版待确认':'草案'}</strong><small>确认后冻结本版参数</small></div><div><dt>计划版本</dt><strong>${esc(spec.plan_version ?? plan.version)}</strong><small>${confirmed?'当前确认 v'+esc(plan.version):'尚未确认'}</small></div><div><dt>本地交易组数</dt><strong>${esc(spec.groups)}</strong><small>${target(item.execution_target)}</small></div></div>`}
         `+planActions(item,esc);
     }else{const preparation=object(item.preparation),protection=object(item.protection ?? preparation.protection),session=object(protection.session);
@@ -80,7 +81,7 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
     }
     panel.className=path==='imports'?'panel':'detail-workspace';
     document.querySelector<HTMLElement>('#content')!.hidden=true;
-    panel.innerHTML=`<div class="detail-toolbar"><button id="close-detail">← 返回列表</button></div>${body}`;
+    panel.innerHTML=`${workspaceHeader || '<div class="detail-toolbar"><button id="close-detail">← 返回列表</button></div>'}${body}`;
     panel.dataset.object=id;
     if(path==='imports')bindImportActions(item,controller.signal,esc,()=>details(id,path),error=>notice(error instanceof Error?error.message:'操作未完成',true));
     if(path==='baskets')bindWorkspaceFrame(item,detailSignal,esc);
