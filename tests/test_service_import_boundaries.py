@@ -22,6 +22,33 @@ def test_runtime_services_do_not_import_other_service_implementations():
     assert _check.violations(ROOT / "src", SDK / "src/ati_shared_sdk/common") == []
 
 
+def test_all_dockerfiles_copy_existing_local_sources():
+    assert _check.docker_copy_violations(ROOT) == []
+
+
+def test_docker_source_check_rejects_deleted_sources_and_unmatched_globs(tmp_path):
+    docker = tmp_path / "docker"
+    docker.mkdir()
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "service.env.example").touch()
+    (docker / "Dockerfile.market_data").write_text(
+        "FROM base\n"
+        "COPY src/dom ./src/dom\n"
+        "COPY config/*.env.example ./config/\n"
+        "COPY scripts/missing*.py ./scripts/\n"
+        "COPY --from=ati_shared_sdk . ./packages/ati-shared-sdk\n"
+        "COPY --from=build /wheelhouse /tmp/wheelhouse\n"
+    )
+
+    failures = _check.docker_copy_violations(tmp_path)
+
+    assert failures == [
+        "docker/Dockerfile.market_data:2: COPY source does not exist: src/dom",
+        "docker/Dockerfile.market_data:4: COPY source does not exist: scripts/missing*.py",
+    ]
+
+
 def test_boundary_check_rejects_nested_and_dynamic_imports(tmp_path):
     source = tmp_path / "src"
     (source / "strategy_spec_service").mkdir(parents=True)
@@ -66,6 +93,8 @@ def test_image_build_steps_and_application_import_with_only_packaged_source(tmp_
     for line in (ROOT / "docker" / dockerfile).read_text().splitlines():
         if line.strip().startswith("RUN python ./"):
             arguments = shlex.split(line)[2:]
+            if arguments[0] == "./cleanup_source.py":
+                arguments.append(str(tmp_path / "src"))
             run_python(arguments, line)
             if arguments[0].startswith("./scripts/env/generate_"):
                 executed_generators.add(Path(arguments[0]).name)
@@ -80,7 +109,9 @@ def test_image_build_steps_and_application_import_with_only_packaged_source(tmp_
             continue
         target = tmp_path / destination
         for pattern in parts[1:-1]:
-            for source in ROOT.glob(pattern):
+            sources = list(ROOT.glob(pattern))
+            assert sources, f"{dockerfile}: COPY source does not exist: {pattern}"
+            for source in sources:
                 if source.is_dir():
                     shutil.copytree(source, target, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
                 else:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import os
 from pathlib import Path
+import shlex
 
 SERVICE_OWNERS = {
     "server": "backend", "indicator_library": "backend",
@@ -88,6 +89,26 @@ def violations(source_root: Path, sdk_root: Path) -> list[str]:
     return problems
 
 
+def docker_copy_violations(project: Path) -> list[str]:
+    """Catch stale local COPY paths before starting expensive image builds."""
+    problems = []
+    for dockerfile in sorted((project / "docker").glob("Dockerfile*")):
+        for number, line in enumerate(dockerfile.read_text().splitlines(), 1):
+            if not line.lstrip().upper().startswith("COPY "):
+                continue
+            parts = shlex.split(line, comments=True)
+            # Stage and named-context sources are not in the main context.
+            if any(part.startswith("--from=") for part in parts[1:]):
+                continue
+            sources = [part for part in parts[1:-1] if not part.startswith("--")]
+            for source in sources:
+                if not any(project.glob(source)):
+                    problems.append(
+                        f"{dockerfile.relative_to(project)}:{number}: COPY source does not exist: {source}"
+                    )
+    return problems
+
+
 def main() -> int:
     project = Path(__file__).resolve().parents[2]
     sdk_package = Path(os.environ.get("ATI_SHARED_SDK_DIR", str(project / "packages" / "ati-shared-sdk")))
@@ -96,10 +117,11 @@ def main() -> int:
         print(f"Shared SDK common package not found: {sdk}")
         return 1
     problems = violations(project / "src", sdk)
+    problems.extend(docker_copy_violations(project))
     if problems:
-        print("Service import boundary violations:\n" + "\n".join(problems))
+        print("Service import or Docker source violations:\n" + "\n".join(problems))
         return 1
-    print("Service import boundaries validated")
+    print("Service import boundaries and Docker COPY sources validated")
     return 0
 
 

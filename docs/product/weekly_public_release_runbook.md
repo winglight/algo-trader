@@ -42,12 +42,14 @@ bash algo-trader/scripts/deploy/weekly_public_release.sh --install-cron
 可重跑默认命令；它重新同步源码并执行完整发布，复用现有 Docker 构建缓存，
 不是从任意阶段续跑。版本文件仍只在所有运行镜像和健康检查通过后更新。
 
-构建前先执行 `scripts/deploy/check_service_imports.py` 检查服务导入边界。
+构建前先执行 `scripts/deploy/check_service_imports.py` 检查服务导入边界，
+并核对 `docker/Dockerfile*` 中本地 `COPY` 的源路径及通配符匹配结果。
+已删除的目录或文件会在开始镜像构建前报错，输出 Dockerfile、行号和缺失路径。
 服务间调用使用 HTTP/消息接口；共享枚举、协议、算法及工具统一放在同级
 `ati-shared-sdk/src/ati_shared_sdk/common/`。旧导入路径仅作兼容，不得作为
 其他服务的新依赖，也不得通过复制其他服务目录补齐镜像依赖。
 
-构建后进入独立的 `image_validation` 阶段，验证全部十个公开 Python 应用
+构建后进入独立的 `image_validation` 阶段，验证全部九个公开 Python 应用
 镜像的入口导入，通过后才执行安装更新。源码布局回归检查可运行：
 
 ```bash
