@@ -1,4 +1,5 @@
 import {ApiError,request,sessionToken,watch} from './api';
+import {importActions,bindImportActions} from './import-actions';
 import './style.css';
 
 type Row=Record<string,unknown>;
@@ -38,7 +39,7 @@ async function details(id:string,path:string){const revision=generation;selected
     if(path==='imports'){const bundle=object(item.bundle),review=object(item.review);
       body=`<h2>方案来源与复核</h2>${badge(item.status)}<dl>${fact('签发方',bundle.iss)}${fact('环境',bundle.environment)}${fact('来源 hash',bundle.payload_hash)}${fact('有效期',typeof bundle.exp==='number'?new Date(bundle.exp*1000).toISOString():undefined)}${fact('复核版本',review.review_version)}</dl>${reasons(item.reasons)}`+
         array(bundle.selections).map(value=>{const selection=object(value);return `<h3>${esc(selection.underlying)} · ${esc(selection.structure)}</h3>${legs(selection.legs)}`;}).join('')+
-        array(review.items).map(value=>{const result=object(value);return `<h3>${esc(result.item_id ?? result.selection_id)} ${badge(result.status)}</h3>${reasons(result.reason_codes)}`;}).join('');
+        array(review.items).map(value=>{const result=object(value);return `<h3>${esc(result.item_id ?? result.selection_id)} ${badge(result.status)}</h3>${reasons(result.reason_codes)}<div class="table-wrap"><table><thead><tr><th>本地合约</th><th>券商合约 ID</th><th>资格时刻</th></tr></thead><tbody>${array(result.bindings).map(value=>{const binding=object(value);return `<tr><td>${esc(binding.local_symbol)}</td><td>${esc(binding.broker_contract_id)}</td><td>${esc(binding.qualified_at)}</td></tr>`;}).join('')}</tbody></table></div><p>本地报价时刻：${esc(object(result.quotes).observed_at)} · 完整性：${esc(object(result.quotes).complete)}</p>`;}).join('')+importActions(item,esc);
     }else if(path==='baskets'){const plan=object(item.plan),spec=object(plan.spec),origin=object(item.origin),selection=object(origin.selection);
       body=`<h2>交易组合</h2>${target(item.execution_target)}${badge(item.status)}<dl>${fact('组合 ID',item.basket_id)}${fact('计划版本',plan.version)}${fact('计划 hash',plan.content_hash)}${fact('组数',spec.groups)}</dl>${legs(spec.legs ?? selection.legs)}`;
       if(plan.spec)body+=`<h3>已确认的交易设置</h3><dl>${fact('入场方式',object(spec.entry_policy).mode)}${fact('交易日',object(spec.entry_policy).trade_date)}${fact('入场截止',object(spec.entry_policy).entry_deadline)}${fact('计划签名净价',object(spec.order_policy).entry_signed_limit)}${fact('确认人',object(spec.confirmation).confirmed_by)}</dl>`;
@@ -49,6 +50,8 @@ async function details(id:string,path:string){const revision=generation;selected
       body+=`<h3>本轮冻结计划</h3><dl>${fact('计划版本',requestSpec.plan_version)}${fact('组数',requestSpec.groups)}${fact('入场截止',object(requestSpec.entry_policy).entry_deadline)}</dl>`;
     }
     panel.innerHTML=`<div class="heading"><span class="mono">${esc(id)}</span><button id="close-detail">关闭</button></div>${body}`;
+    panel.dataset.object=id;
+    if(path==='imports')bindImportActions(item,controller.signal,esc,()=>details(id,path),error=>notice(error instanceof Error?error.message:'操作未完成',true));
     document.querySelector('#close-detail')!.addEventListener('click',()=>{selected='';panel.hidden=true;});
   }catch(error){if(!controller.signal.aborted)notice(error instanceof Error?error.message:'读取失败',true);}
 }

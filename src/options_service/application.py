@@ -175,6 +175,14 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
         require(service.imports is not None, "EXCHANGE_UNCONFIGURED", "Trusted exchange configuration is required.")
         return service.imports
 
+    @app.get("/options-api/v1/execution-context")
+    async def execution_context(user=Depends(get_current_user)):
+        require(callable(getattr(service.guard, "current", None)), "EXECUTION_CONTEXT_UNAVAILABLE",
+                "Current established broker context is unavailable.")
+        context = await service.guard.current()
+        await service.guard.guard(context)
+        return {"execution_target": context.model_dump(mode="json")}
+
     @app.post("/options-api/v1/imports", status_code=202)
     async def receive_import(request: Request, user=Depends(get_current_user), key=Depends(command_id)):
         return await importer().receive(await body(request, ReceiveImport), user.username, key)
