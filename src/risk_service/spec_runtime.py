@@ -258,9 +258,8 @@ class SpecEEStateStore:
         # cost change at unchanged size may be a close/reopen and resets state.
         return abs(existing.position.quantity - abs(float(quantity))) > 1e-9
 
-    @classmethod
+    @staticmethod
     def _rebase_context(
-        cls,
         existing: EEContext,
         *,
         symbol: str,
@@ -269,36 +268,26 @@ class SpecEEStateStore:
         side: str,
         position_opened_at: str | datetime | None = None,
     ) -> EEContext:
-        """Rebase EE risk levels to the Account service's current average cost."""
+        """Update Account cost without restarting the position's EE lifecycle."""
 
         entry_time = (
             _normalize_position_opened_at(position_opened_at)
             or _normalize_position_opened_at(existing.position.entry_time)
         )
-        if (
-            (existing.protection_states or abs(float(quantity)) < existing.position.quantity)
-            and abs(float(avg_cost) - existing.position.entry_price) <= 1e-9
-        ):
-            # Same-cost reductions retain the frozen initial R, stage and
-            # already tightened protection. They are not a fresh position.
-            context = existing.model_copy(deep=True)
-            context.position.quantity = abs(float(quantity))
-            context.position.entry_time = entry_time
+        # Initial R/ATR, executable SL/TP, activated stages and completed
+        # partial exits belong to the lifecycle, not to a particular Account
+        # snapshot. Rebuilding them would allow an add-on to loosen a profit
+        # stop and seed a different R from the latest ATR.
+        context = existing.model_copy(deep=True)
+        context.position.symbol = symbol
+        context.position.quantity = abs(float(quantity))
+        context.position.entry_time = entry_time
+        if abs(float(avg_cost) - existing.position.entry_price) <= 1e-9:
             return context
-        context = cls._build_context(
-            symbol=symbol,
-            quantity=quantity,
-            avg_cost=avg_cost,
-            side=side,
-            position_opened_at=entry_time,
-        )
-        context.state = "ACTIVE" if existing.state not in {"ERROR", "FROZEN"} else existing.state
-        context.risk.initial_atr = existing.risk.initial_atr
-        context.position.current_price = existing.position.current_price
-        context.state_metrics.holding_bars = existing.state_metrics.holding_bars
-        context.state_metrics.holding_seconds = existing.state_metrics.holding_seconds
-        context.state_metrics.high_watermark = existing.state_metrics.high_watermark
-        context.state_metrics.low_watermark = existing.state_metrics.low_watermark
+        context.position.entry_price = float(avg_cost)
+        # Performance remains measured from Account's current average cost.
+        # Keep the activated stage even if rebased MFE/RR falls below its
+        # activation threshold; protection must not move backwards.
         high = existing.state_metrics.high_watermark
         low = existing.state_metrics.low_watermark
         if side == "long":
@@ -315,8 +304,15 @@ class SpecEEStateStore:
             context.state_metrics.mae_points = (
                 max(float(high) - float(avg_cost), 0.0) if high is not None else 0.0
             )
-        # Cost-basis-dependent risk levels are intentionally cleared.  The
-        # next EE evaluation recomputes them from Account's average cost.
+        if context.position.current_price is not None:
+            direction = 1.0 if side == "long" else -1.0
+            context.risk.unrealized_pnl_points = direction * (
+                context.position.current_price - float(avg_cost)
+            )
+            if context.risk.initial_risk_points:
+                context.risk.current_rr = (
+                    context.risk.unrealized_pnl_points / context.risk.initial_risk_points
+                )
         return context
 
     @staticmethod
