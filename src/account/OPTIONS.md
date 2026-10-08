@@ -33,3 +33,8 @@ Alpaca 已接入原生账户资金、期权持仓和开放订单读取；IB 映�
 账户费用已接入：Alpaca 原生 USD `FEE` 经 Runner 原始字节 archive 进入 `option_account_fee`，以稳定账户、source、完整 activity ID 去重，并与 Account collection/outbox 同事务提交。保留费用子类、精确金额、原生时间或日期、可选执行引用和 raw hash。正费用/负返费来自原始现金变化的反号，不再次从账户余额扣除。后续空页不清除已保存费用，同一身份改变内容报告冲突，不能静默覆盖。
 
 `GET fees?after_cursor=0&limit=100` 和 Shared SDK `OptionAccountClient.fees` 返回持久游标、账户 checkpoint、来源完整性及 `UNALLOCATED` 记录。原生执行引用仅作为候选关联，当前不据此平均分摊到 legs 或生成 Orders fee revision。`fees_complete`/`fee_quality_reasons` 独立于持仓/订单完整性；费用仍待结算时按原持仓事实判断平仓，但不能把缺失费用当零或最终绩效。实际逐笔关联、费用修订与报告结算继续原计划。
+
+
+2026-10-08：原生账户快照增加独立可选 `stock_inventory`。Alpaca 复用 `/v2/positions`，IB 复用带结束标记的 positionMulti，保留原生 asset UUID / conId、USD、方向与精确股数、来源完整性/原因、观察时间及已归档集合/单项原始证据。字段缺失是未知；完整的空集合才表示所覆盖的 USD 股票库存为零；小数股数不截断。未归档或未解析来源不宣称完整。Runner DTO 经 Account 转换并随原 observation/hash 持久化，不另建可失配的库存表。
+
+该库存仍是账户净事实，不是交割 Lot 的归属/可退出数量，也不能从交割事件的股数替代。后续指定交割 Lot 的减仓必须另行核对 Orders 最新归属、实际关闭成交与关闭预留；本次不提供退出发单或自动消费归属。原期权对账完成状态保持独立，不因新增字段缺失而假报空仓。验证复用两家券商原股票开平仓、Runner→Account HTTP 持久化及原指派更正/撤销流程。
