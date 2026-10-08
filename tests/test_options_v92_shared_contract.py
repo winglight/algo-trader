@@ -23,3 +23,25 @@ def test_protocols_cannot_be_coerced_into_one_another():
         OptionExecutionSpec.model_validate(legacy)
     with pytest.raises(ValidationError, match="independent options"):
         StrategySpecDocument.model_validate({**legacy, "protocol": "option-execution/1.0"})
+
+
+def test_research_consumer_recomputes_the_original_cash_walkthrough():
+    import json
+    from pathlib import Path
+    from decimal import Decimal
+    from ati_shared_sdk.common.options.contract import content_hash
+    from ati_shared_sdk.common.options.models import IngestExecutionSample, OptionSelection
+    from ati_shared_sdk.common.options.research_exchange import sample_projection
+
+    fixture = json.loads((Path(__file__).resolve().parents[2] / "ati-shared-sdk/tests/options/fixtures/golden-lifecycle.json").read_text())
+    sample, details = fixture["sample"], fixture["sample_details"]
+    sample["environment"] = "PAPER"
+    sample["content_hash"] = content_hash("OptionExecutionSample", sample)
+    details["sample_ref"]["content_hash"] = sample["content_hash"]
+    for fill in details["actual_fills"]:
+        fill["source"] = "ALPACA"  # Explicit synthetic native-source fixture.
+    result = sample_projection(IngestExecutionSample.model_validate(dict(sample=sample, details=details)),
+        OptionSelection.model_validate(fixture["selection"]))
+    assert (result.entry_cashflow, result.exit_cashflow, result.fees_cash, result.net_cashflow) == (
+        Decimal("-260"), Decimal("340"), Decimal("5.2"), Decimal("74.8"))
+    assert result.fill_count == 4 and not any(result.quantities.values())
