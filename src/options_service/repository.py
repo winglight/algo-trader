@@ -106,6 +106,10 @@ class LocalOptionsRepository:
             if item["current_plan_id"]:
                 plan = await row(session, "SELECT * FROM option_local_plan WHERE plan_id=:id", {"id": item["current_plan_id"]})
                 result["plan"] = PlanVersion.model_validate(checked(plan["payload"], plan["payload_hash"])).model_dump(mode="json")
+                spec = result["plan"]["spec"]
+                result["start_request"] = dict(expected_version=item["resource_version"],
+                    plan_hash=content_hash("OptionExecutionSpec", spec), trade_date=spec["entry_policy"]["trade_date"],
+                    execution_target=result["execution_target"])
             return result
 
     async def save_review(self, request, subject, command_id, decision):

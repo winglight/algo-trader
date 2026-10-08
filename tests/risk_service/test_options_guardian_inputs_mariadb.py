@@ -490,8 +490,13 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     "price_inputs": [{"leg_id": leg.leg_id, "selected_source": "MANUAL",
                                         "manual_price": "2.6" if leg.ratio > 0 else "1.1", "override_reason": "user premium limit"}
                                         for leg in spec.legs]}
-                                saved_draft = await local_http.post(path + "/draft", headers={"Idempotency-Key": "draft"}, json=draft_body)
+                                preferences_body = {key: draft_body[key] for key in ("expected_version", "price_inputs", "adverse_buffer", "total_fee_bound_cash")}
+                                preferences_body.update({key: draft_body["spec"][key] for key in ("groups", "entry_policy", "order_policy", "risk_policy", "exit_policy")})
+                                saved_draft = await local_http.post(path + "/preferences", headers={"Idempotency-Key": "draft"}, json=preferences_body)
                                 assert saved_draft.status_code == 200, saved_draft.text
+                                assert saved_draft.json()["spec"]["legs"] == selection_wire["legs"]
+                                assert saved_draft.json()["spec"]["selection_hash"] == selection.content_hash
+                                assert (await local_http.post(path + "/preferences", headers={"Idempotency-Key": "draft"}, json=preferences_body)).json() == saved_draft.json()
                                 proposal_body = {"expected_version": 2, "groups": spec.groups, "template_pins": [], "target_at": None}
                                 proposed = await local_http.post(path + "/proposals", headers={"Idempotency-Key": "proposal"}, json=proposal_body)
                                 assert proposed.status_code == 202 and proposed.json()["status"] == "SUCCEEDED", proposed.text
@@ -522,7 +527,8 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert (await local_http.post(path + "/plans/confirm", headers={"Idempotency-Key": "confirm"}, json=confirmation)).json() == confirmed.json()
                                 spec = type(spec).model_validate(confirmed.json()["spec"])
                                 assert not market.native.submitted
-                                start_body = {"expected_version": 4, "plan_hash": content_hash("OptionExecutionSpec", spec.model_dump(mode="json")),
+                                start_body = (await local_http.get(path)).json()["start_request"]
+                                assert start_body == {"expected_version": 4, "plan_hash": content_hash("OptionExecutionSpec", spec.model_dump(mode="json")),
                                     "trade_date": spec.entry_policy.trade_date, "execution_target": target.model_dump(mode="json")}
                                 # The original accepted-but-unsent cancellation
                                 # now enters through Local's durable user intent.
