@@ -13,10 +13,11 @@ class AuditQuery(EvidenceModel):
     limit: int = Field(default=50, ge=1, le=100)
     event_type: str | None = Field(default=None, min_length=1, max_length=128)
     aggregate_id: Identifier | None = None
+    basket_id: Identifier | None = None
 
 
 async def audit_page(repository, subject, query):
-    scope = digest([subject, query.event_type, query.aggregate_id])
+    scope = digest([subject, query.event_type, query.aggregate_id, query.basket_id])
     conditions, params = ["subject=:subject"], dict(subject=subject, limit=query.limit + 1)
     for name in ("event_type", "aggregate_id"):
         value = getattr(query, name)
@@ -34,6 +35,23 @@ async def audit_page(repository, subject, query):
             require(False, "QUERY_CURSOR_INVALID", "Invalid audit cursor.")
         conditions.append("sequence<:before")
     async with repository.sessions() as session:
+        if query.basket_id is not None:
+            await repository.basket(session, query.basket_id, subject)
+            params["basket"] = query.basket_id
+            # The existing feed includes basket commands and independently
+            # versioned rounds, grants and controls. Keep their exact identity.
+            conditions.append("""(
+                (JSON_UNQUOTE(JSON_EXTRACT(payload,'$.aggregate_type'))='LocalBasket'
+                    AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.aggregate_id'))=:basket)
+                OR (JSON_UNQUOTE(JSON_EXTRACT(payload,'$.aggregate_type')) IN ('ExecutionRound','ExecutionResearch')
+                    AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.aggregate_id')) IN
+                        (SELECT round_id FROM option_local_round WHERE basket_id=:basket))
+                OR (JSON_UNQUOTE(JSON_EXTRACT(payload,'$.aggregate_type'))='EntryGrant'
+                    AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.aggregate_id')) IN
+                        (SELECT grant_id FROM option_local_grant WHERE basket_id=:basket))
+                OR (JSON_UNQUOTE(JSON_EXTRACT(payload,'$.aggregate_type'))='LocalControl'
+                    AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.aggregate_id')) IN
+                        (SELECT control_id FROM option_local_control WHERE basket_id=:basket)))""")
         records = (await session.execute("SELECT sequence,payload,payload_hash FROM option_local_event WHERE "
             + " AND ".join(conditions) + " ORDER BY sequence DESC LIMIT :limit", params)).mappings().all()
         now = utc_string(await repository.now(session))

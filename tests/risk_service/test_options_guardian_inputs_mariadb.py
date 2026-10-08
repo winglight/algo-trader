@@ -531,7 +531,15 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert (await local_http.post(path + "/plans/confirm", headers={"Idempotency-Key": "confirm"}, json=confirmation)).json() == confirmed.json()
                                 spec = type(spec).model_validate(confirmed.json()["spec"])
                                 assert not market.native.submitted
-                                start_body = (await local_http.get(path)).json()["start_request"]
+                                confirmed_details = (await local_http.get(path)).json()
+                                references = confirmed_details["plan_reference_snapshot"]
+                                assert references["plan_id"] == confirmed.json()["plan_id"]
+                                assert references["spec_hash"] == content_hash("OptionExecutionSpec", spec.model_dump(mode="json"))
+                                assert [item["entry_reference_price"] for item in references["legs"]] == [
+                                    "2.6" if leg.ratio > 0 else "1.1" for leg in spec.legs]
+                                assert all(item["selected_source"] == "MANUAL" and item["quote_as_of"] is None for item in references["legs"])
+                                assert (await LocalOptionsRepository(sessions).read(spec.basket_id, subject))["plan_reference_snapshot"] == references
+                                start_body = confirmed_details["start_request"]
                                 assert start_body == {"expected_version": 4, "plan_hash": content_hash("OptionExecutionSpec", spec.model_dump(mode="json")),
                                     "trade_date": spec.entry_policy.trade_date, "execution_target": target.model_dump(mode="json")}
                                 # The original accepted-but-unsent cancellation
@@ -914,9 +922,15 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 audit_details = await execution_http.get(audit_path)
                                 assert audit_details.status_code == 200, audit_details.text
                                 assert audit_details.json()["event"]["event_id"] == audit["items"][0]["event_id"]
+                                timeline = await execution_http.get("/options-api/v1/audit", params={"basket_id":spec.basket_id,"limit":100})
+                                assert timeline.status_code == 200, timeline.text
+                                assert any(item["event_type"] == "command.confirm" for item in timeline.json()["items"])
+                                assert any(item["aggregate_type"] == "ExecutionRound" and item["aggregate_id"] == round_id for item in timeline.json()["items"])
+                                assert not any(item["aggregate_id"] == spare_id for item in timeline.json()["items"])
                                 outsider = create_access_token("execution-outsider-" + str(uuid4()), secret="local-fixture-only", expire_minutes=5)
                                 assert (await execution_http.get(execution_path, headers={"Authorization": "Bearer " + outsider})).status_code == 404
                                 assert (await execution_http.get(audit_path, headers={"Authorization": "Bearer " + outsider})).status_code == 404
+                                assert (await execution_http.get("/options-api/v1/audit", params={"basket_id":spec.basket_id}, headers={"Authorization":"Bearer "+outsider})).status_code == 404
                                 for suffix in ('/reconciliation','/lifecycle','/lifecycle/1','/delivery-lots'):
                                     assert (await execution_http.get(round_path + suffix,headers={'Authorization':'Bearer ' + outsider})).status_code == 404
                                 outsider_health = (await execution_http.get("/options-api/v1/operations/health", headers={"Authorization": "Bearer " + outsider})).json()
