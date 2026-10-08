@@ -41,6 +41,7 @@ class BrokerRunnerSettings:
     credential_kek_version: str = "v1"
     admin_api_token: str | None = None
     account_hmac_key_base64: str | None = None
+    options_certificates_json: str = "[]"
     controlled_profiles_enabled: bool = False
     profile_state_root: str = "data/broker-profile-state"
     inactive_profile_fund_collection_enabled: bool = False
@@ -134,6 +135,7 @@ class BrokerRunnerSettings:
             account_hmac_key_base64=_optional(
                 source.get("BROKER_RUNNER_ACCOUNT_HMAC_KEY")
             ),
+            options_certificates_json=source.get("BROKER_RUNNER_OPTIONS_CERTIFICATES", "[]"),
             controlled_profiles_enabled=_bool(
                 source.get("BROKER_RUNNER_CONTROLLED_PROFILES_ENABLED"), False
             ),

@@ -73,7 +73,10 @@ async def _invoke(request, request_type, response_type, method, *, allowed=READE
                 flex_options["resolve_contract"] = resolve_contract
         async def retain_lifecycle(raw):
             return await lifecycle.retain(scope, raw)
-        if method == "reconcile_options" and dispatch is not None:
+        certificates = getattr(runtime, "certificates", None)
+        if method in {"option_capabilities", "option_account_permissions"} and certificates is not None and certificates.records:
+            result = await runtime.certified_read(scope, permissions=method == "option_account_permissions")
+        elif method == "reconcile_options" and dispatch is not None:
             async def resolve_order(client_order_id):
                 return await dispatch.repository.native_request(scope, client_order_id)
             result = await active.reconcile_options(parsed, resolve_order=resolve_order)

@@ -25,7 +25,7 @@ class RunnerOptionContext:
     def __init__(self, repository: OptionContextRepository, *, profile_service,
                  active_adapter: Callable, active_profile: Callable, selected_profile: Callable,
                  switch_guard: Callable, stable_identity_key_configured: bool,
-                 runner_instance_id: str | None = None, journal=None, normalizer=None):
+                 runner_instance_id: str | None = None, journal=None, normalizer=None, certificates=None):
         self.repository = repository
         self.profiles = profile_service
         self.active_adapter, self.active_profile = active_adapter, active_profile
@@ -39,6 +39,8 @@ class RunnerOptionContext:
         self.journal = journal
         self.normalizer = normalizer
         self._event_binding = None
+        from .options_certification import OptionCertificates
+        self.certificates = certificates or OptionCertificates()
 
     def connection_changed(self):
         # Called synchronously by the runner connection listener. In-flight
@@ -181,6 +183,41 @@ class RunnerOptionContext:
         target = self._bound[1]
         await self.guard(self.scope(target))
         return target
+
+    async def certified_read(self, scope, *, permissions=False):
+        """Use one server-owned certificate for read clients and native dispatch."""
+        from algo_trader_broker_sdk import dataclass_to_payload
+        from algo_trader_broker_sdk.options import option_from_payload
+        from algo_trader_broker_sdk.options_account import OptionAccountPermissions
+        from algo_trader_broker_sdk.options_capabilities import OptionCapabilities
+        from ati_shared_sdk.common.broker.options_validation import validate_read_response
+        from ati_shared_sdk.common.options.canonical import canonical_bytes
+        active, verified = await self.verified_account(scope)
+        active.bind_option_account(verified)
+        caps = option_from_payload(OptionCapabilities, dataclass_to_payload(await active.option_capabilities(scope)))
+        validate_read_response(scope, caps, adapter_id=active.adapter_id)
+        server_version = None
+        if self.certificates.records and verified.broker == "IBKR":
+            reader = getattr(active, "option_certification_context", None)
+            require(callable(reader), "CERTIFICATE_CONTEXT_UNAVAILABLE", "IB certification requires its current server version.")
+            server_version = await reader(scope)
+        record = self.certificates.select(scope, verified.broker, caps, ib_server_version=server_version)
+        if record is not None:
+            require(self.journal is not None, "CERTIFICATE_STORAGE_UNAVAILABLE", "Certification needs durable evidence retention.")
+            from .options_lifecycle import OptionLifecycleArchive
+            reference = await OptionLifecycleArchive(self.journal.sessions).retain(scope,
+                canonical_bytes(record.model_dump(mode="json", exclude={"certificate_hash"})))
+            require(reference == record.certificate_hash, "CERTIFICATE_INVALID", "Certificate archive changed its contents.")
+        if permissions:
+            result = option_from_payload(OptionAccountPermissions,
+                dataclass_to_payload(await active.option_account_permissions(scope)))
+            result = self.certificates.permissions(result, record)
+        else:
+            result = self.certificates.capabilities(caps, record)
+        checked, _ = await self.guard(scope)
+        require(checked is active, "EXECUTION_TARGET_CHANGED", "Adapter changed while reading certification.")
+        validate_read_response(scope, result, adapter_id=active.adapter_id)
+        return result
 
     async def guarded_stock_order(self, scope, request, *, authorize, check_authority=None):
         """Internal dispatch port; the caller must independently prove admission.
