@@ -49,3 +49,7 @@ GET `/rounds/{id}/execution?kind=groups|fills|lots&limit=50` 从已保留的准�
 对账缺口与生命周期标签仅在点击后分别 GET `/rounds/{id}/reconciliation`、`/rounds/{id}/lifecycle`。前者显示当前 Orders 待核对委托/归属及 Guardian 留存的保护、Account 对账证据；各来源时刻、版本和租约分开显示，账户合约总量不冒充本轮数量。游标绑定用户/轮次及证据版本，读取时间自身不改变金融分页；缺口列表不返回其他组合的 Lot 或账户观察全文。
 
 生命周期查询每次读取既有 Orders 账户档案的一页（最多 100 条），筛选本轮归属；某页没有本轮记录时仍可有下一页，不在请求内遍历账户档案。列表为历史修订回执，只列本轮已归属的期权/交割股票/现金变化、来源和日期，不累加为当前股票仓位。显式点击才 GET `/rounds/{id}/lifecycle/{sequence}`，只返回本轮 attributions，原命令/hash 等默认折叠；无精确时刻则保留 date-only。关闭、切换、隐藏取消请求，手机表格在容器内横向滚动。没有提供自动归属、忽略缺口或股票退出操作；人工生命周期归属与 reduce-only 交割股票退出等原后续范围仍保留。
+
+对账缺口中点击待归属事件的“复核归属”才读取 GET `/rounds/{id}/lifecycle-review?event_ref=...`。Orders 通过独立 Account 刷新当前原生版本，并在账户锁内读取排除同活动旧归属后的实际 Lot；Local 只显示当前用户拥有、账户上下文和冻结腿一致的 Lot，允许在这些实际组合/轮次间明确选择。更正要按本版完整数量重新选择；零值撤销明确替换旧版，不选择 Lot。已有平仓预留的 Lot 不给可归属数量，缺少可归属证据、旧版已归属或涉及其他所有者时禁止提交，不自动猜测分配。
+
+确认归属时须填写依据，通过 POST `/rounds/{id}/lifecycle-review/allocate` 提交当前 review_hash、版本、event_ref/previous_event_ref 和 Lot 张数，不允许输入原生现金/股数。服务端重读并验证完整数量，再写入既有 option_local_control 与永久操作回执；用户身份、依据和精确后台请求先持久化，后台复用原 Orders lifecycle allocate。重启/未知结果沿同一命令 ID 恢复；陈旧预览返回 409，明确原生版本/归属拒绝标 FAILED，来源不可用保留待处理。通过现有 GET `/controls/{id}` 显式核对结果，处理成功与交割股票已退出分开。此功能不发送订单，交割股票 reduce-only 退出和完整生命周期绩效仍属原后续要求。

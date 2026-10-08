@@ -30,6 +30,7 @@ from .operations_views import AuditQuery, audit_page, audit_detail, health_view
 from .performance import PerformanceQuery, performance_page
 from .research_views import ResearchBatchQuery, batch_page, batch_detail
 from .reconciliation_views import reconciliation_page, lifecycle_page
+from .lifecycle_review import ReviewLifecycle, review_lifecycle, allocate_lifecycle
 
 
 class CreateBasket(EvidenceModel):
@@ -392,6 +393,14 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     async def round_reconciliation(round_id: str, cursor: str | None = Query(default=None,max_length=2048),
         limit: int = Query(default=50,ge=1,le=100), user=Depends(get_current_user)):
         return await reconciliation_page(service,round_id,user.username,cursor=cursor,limit=limit)
+
+    @app.get("/options-api/v1/rounds/{round_id}/lifecycle-review")
+    async def lifecycle_review(round_id: str, event_ref: str = Query(pattern="^[0-9a-f]{64}$"),user=Depends(get_current_user)):
+        return await review_lifecycle(service,round_id,user.username,event_ref)
+
+    @app.post("/options-api/v1/rounds/{round_id}/lifecycle-review/allocate",status_code=202)
+    async def lifecycle_allocate(round_id: str,request: Request,user=Depends(get_current_user),key=Depends(command_id)):
+        return await allocate_lifecycle(service,round_id,await body(request,ReviewLifecycle),user.username,key)
 
     @app.get("/options-api/v1/rounds/{round_id}/lifecycle")
     async def round_lifecycle(round_id: str, cursor: str | None = Query(default=None,max_length=2048),

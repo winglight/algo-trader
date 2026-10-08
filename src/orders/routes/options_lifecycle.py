@@ -38,3 +38,19 @@ async def allocate(request: Request):
     service = getattr(request.app.state, "option_lifecycle_service", None)
     require(service is not None, "LIFECYCLE_ALLOCATION_UNAVAILABLE", "Lifecycle attribution is unavailable.")
     return await service.allocate(body)
+
+
+@router.post("/review")
+async def review(request: Request):
+    from ati_shared_sdk.common.options.lifecycle_review import LifecycleReviewQuery
+    auth=getattr(request.app.state,"options_service_auth",None)
+    require(auth is not None,"SERVICE_AUTH_UNCONFIGURED","Lifecycle review requires service authentication.")
+    auth.authenticate(request.headers.get("authorization"),allowed=frozenset({"options"}))
+    require(not request.query_params,"LIFECYCLE_REQUEST_INVALID","Review accepts no query overrides.")
+    try:
+        query=LifecycleReviewQuery.model_validate(strict_json_loads(await request.body()))
+    except ValidationError as exc:
+        raise OptionDomainError("LIFECYCLE_REQUEST_INVALID","An exact event and account are required.") from exc
+    service=getattr(request.app.state,"option_lifecycle_service",None)
+    require(service is not None,"LIFECYCLE_ALLOCATION_UNAVAILABLE","Lifecycle review is unavailable.")
+    return await service.review(query)

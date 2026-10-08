@@ -292,3 +292,15 @@ and delayed retries support service reconstruction without duplicate rounds.
 Consent GET exposes the saved version, matching peer ACK, pending count and last
 exchange error; queued/delivery events are also available in the Local event feed.
 No research action changes a plan, grant, order, reservation or Guardian state.
+
+
+Lifecycle attribution review now uses the Shared LifecycleReviewQuery/Evidence
+private Orders port. Local filters candidate rounds/lots to the authenticated
+owner, exact context and frozen economic legs. The explicit user choice is
+stored as a LIFECYCLE control with reviewed subject/reason and a derived stable
+Orders command ID before execution. Existing control recovery and exact Orders
+receipt validation handle response loss/restarts. Review hashes exclude only
+observation time/checkpoint churn, preserving current native revision, previous
+attribution, eligible quantities and round version. Native cash and shares stay
+server-owned; this operation never submits a broker order. Delivered stock exit
+and complete lifecycle reporting remain required follow-up work.

@@ -1,5 +1,6 @@
 import {request} from './api';
 import {feeReview} from './fee-review';
+import {bindLifecycleReview} from './lifecycle-review';
 import {bindLifecycleDetails, lifecycleView, reconciliationView} from './reconciliation-panel';
 
 type Row = Record<string, unknown>;
@@ -65,6 +66,7 @@ export function bindExecutionPanel(round: Row, signal: AbortSignal, esc: (value:
       const fill=facts.find(item=>item.fill_id===button.dataset.feeFill);if(!fill)return;
       closeFeeReview?.();closeFeeReview=feeReview(content.querySelector<HTMLElement>('#fee-review')!,String(current?.basket_id ?? round.basket_id),fill,queryController.signal,esc,contract(fill.contract_id));
     }));
+    if (kind === 'reconciliation' && current) bindLifecycleReview(content,base,queryController.signal,esc,contract);
     if (kind === 'lifecycle' && current) bindLifecycleDetails(content,base+'/lifecycle',queryController.signal,esc,contract);
     content.querySelector('#refresh-execution')?.addEventListener('click', () => void load());
     content.querySelector('#next-execution')?.addEventListener('click', () => void load(String(current?.next_cursor)));

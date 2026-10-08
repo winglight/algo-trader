@@ -36,6 +36,75 @@ from tests.orders.test_options_ownership_mariadb import app as orders_app, make_
 pytestmark = pytest.mark.integration
 
 
+async def local_lifecycle_flow(sessions, orders, guard, spec, opening, allocation):
+    """Use the original native event and real Orders lots through Local controls."""
+    from pathlib import Path
+    from uuid import uuid4
+    from ati_shared_sdk.common.options.canonical import digest
+    from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
+    from ati_shared_sdk.common.options.lifecycle_allocation import LifecycleAllocationReceipt
+    from ati_shared_sdk.common.http_security import create_access_token
+    from src.options_service.application import CreateBasket, create_app
+    from src.options_service.repository import LocalOptionsRepository, wire
+    from src.options_service.service import LocalOptionsService
+    sql=(Path(__file__).resolve().parents[2]/'data/algo_trader.sql').read_text()
+    async with sessions() as session:
+        for suffix in ('LOCAL_ORCHESTRATION','LOCAL_IMPORTS'):
+            block=sql.split(f'-- ATI_OPTIONS_V9_{suffix}_BEGIN',1)[1].split(f'-- ATI_OPTIONS_V9_{suffix}_END',1)[0]
+            block='\n'.join(line for line in block.splitlines() if not line.lstrip().startswith('--'))
+            for statement in block.split(';'):
+                if statement.strip(): await session.execute(statement)
+    subject='lifecycle-reviewer-'+str(uuid4())
+    repository=LocalOptionsRepository(sessions)
+    await repository.create(CreateBasket(basket_id=spec.basket_id,execution_target=allocation.context),subject,'create-anchor')
+    group=opening.order_group
+    entry=OptionEntryRequest(context=allocation.context,spec=spec,command_id=group.command_id,round_id=group.round_id,
+        order_group_id=group.order_group_id,intent_id=group.intent_id)
+    anchor=dict(round_id=group.round_id,basket_id=spec.basket_id,resource_version=1,state='ARMED',entry_request=entry.model_dump(mode='json'))
+    async with sessions() as session:
+        await session.execute('''INSERT INTO option_local_round (round_id,basket_id,trade_date,round_no,state,payload,payload_hash)
+            VALUES (:id,:basket,:day,1,'ARMED',:payload,:hash)''',dict(id=group.round_id,basket=spec.basket_id,
+            day=spec.entry_policy.trade_date,payload=wire(anchor),hash=digest(anchor)))
+    service=LocalOptionsService(repository,risk=None,orders=orders,guard=guard)
+    app=create_app(service,jwt_secret='lifecycle-fixture',worker_enabled=False)
+    token=create_access_token(subject,secret='lifecycle-fixture',expire_minutes=5)
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://local',headers={'Authorization':'Bearer '+token}) as local:
+            path='/options-api/v1/rounds/'+group.round_id+'/lifecycle-review'
+            response=await local.get(path,params={'event_ref':allocation.event_ref})
+            assert response.status_code==200,response.text
+            review=response.json()
+            assert review['can_allocate'] and review['previous_event_ref']==allocation.previous_event_ref
+            assert 'previous' not in review and 'account_checkpoint' not in review
+            assert {item['lot_id'] for item in review['lots']} >= {choice.lot_id for choice in allocation.allocations}
+            request=dict(context=allocation.context.model_dump(mode='json'),expected_version=review['resource_version'],
+                event_ref=allocation.event_ref,previous_event_ref=allocation.previous_event_ref,review_hash=review['review_hash'],
+                allocations=[choice.model_dump(mode='json') for choice in allocation.allocations],reason='Review the retained native revision against the actual owned lot.')
+            outsider=create_access_token('outsider-'+subject,secret='lifecycle-fixture',expire_minutes=5)
+            assert (await local.get(path,params={'event_ref':allocation.event_ref},headers={'Authorization':'Bearer '+outsider})).status_code==404
+            stale=await local.post(path+'/allocate',json={**request,'review_hash':'0'*64},headers={'Idempotency-Key':'stale-'+allocation.command_id})
+            assert stale.status_code==409,stale.text
+            accepted=await local.post(path+'/allocate',json=request,headers={'Idempotency-Key':allocation.command_id})
+            assert accepted.status_code==202,accepted.text
+            identity=accepted.json()['resource_id']
+            # Rebuild the Local worker before it handles the durable intent.
+            restarted=LocalOptionsService(LocalOptionsRepository(sessions),risk=None,orders=orders,guard=guard)
+            finished=await restarted.process_control(identity)
+            assert finished['phase']=='SUCCEEDED' and finished['approved_by']==subject and finished['request']['reason']==request['reason']
+            result=await local.get('/options-api/v1/controls/'+identity)
+            assert result.status_code==200 and result.json()['phase']=='SUCCEEDED'
+            assert (await local.post(path+'/allocate',json=request,headers={'Idempotency-Key':allocation.command_id})).json()==accepted.json()
+            assert (await restarted.process_control(identity))['result']==finished['result']
+            return LifecycleAllocationReceipt.model_validate(finished['result'])
+    finally:
+        async with sessions() as session:
+            for table in ('option_local_control','option_local_operation','option_local_round'):
+                await session.execute(f'DELETE FROM {table} WHERE basket_id=:basket',dict(basket=spec.basket_id))
+            await session.execute('DELETE FROM option_local_basket WHERE basket_id=:basket',dict(basket=spec.basket_id))
+            for table in ('option_local_event','option_local_event_cursor'):
+                await session.execute(f'DELETE FROM {table} WHERE subject=:subject',dict(subject=subject))
+
+
 async def review_fee_flow(orders_application, orders_http, collector, target, basket_id, fill_id, account, fills, cash):
     """Continue the existing unlinked fee through the Local user API."""
     from ati_shared_sdk.common.options.canonical import digest
@@ -270,7 +339,8 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                         allocation = LifecycleAllocationRequest(context=target, command_id="assign-owned-lot",
                             event_ref=event.revision_ref, previous_event_ref=None,
                             allocations=[dict(lot_id=owned_short["lot_id"], contracts=1)])
-                        receipt = await options.allocate_lifecycle(allocation)
+                        receipt = await local_lifecycle_flow(sessions,options,orders_application.state.option_ownership_service.guard,spec,command,allocation)
+                        allocation = receipt.request
                         own = receipt.attributions[0]
                         projected = owned_lifecycle_receipt(receipt,own.basket_id,own.round_id,detail=True)
                         assert projected['delivered_shares'] == -100 and projected['cash_delta'] == own.cash_delta
@@ -302,7 +372,8 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                         correction = LifecycleAllocationRequest(context=target, command_id="correct-owned-assignment",
                             event_ref=corrected.revision_ref, previous_event_ref=event.revision_ref,
                             allocations=[dict(lot_id=owned_short["lot_id"], contracts=2)])
-                        revised = await options.allocate_lifecycle(correction)
+                        revised = await local_lifecycle_flow(sessions,options,orders_application.state.option_ownership_service.guard,spec,command,correction)
+                        correction = revised.request
                         assert revised.event.revision == 2 and revised.event.correction_of_revision == 1
                         assert revised.attributions[0].delivered_shares == -200
                         assert Decimal(revised.attributions[0].cash_delta) == 2 * Decimal(cash)
@@ -331,7 +402,8 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                             positions=positions, lifecycle_events=[canceled])
                         reversal = LifecycleAllocationRequest(context=target, command_id="reverse-owned-assignment",
                             event_ref=canceled.revision_ref, previous_event_ref=previous_event.revision_ref, allocations=[])
-                        reversed_receipt = await options.allocate_lifecycle(reversal)
+                        reversed_receipt = await local_lifecycle_flow(sessions,options,orders_application.state.option_ownership_service.guard,spec,command,reversal)
+                        reversal = reversed_receipt.request
                         assert not reversed_receipt.review_required and not reversed_receipt.attributions
                         orders_application.state.option_lifecycle_service = OptionLifecycleAllocationService(
                             orders_application.state.option_ownership_service, orders_account)

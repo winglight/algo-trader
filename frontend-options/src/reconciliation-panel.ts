@@ -18,15 +18,15 @@ export function reconciliationView(data: Row, esc: Escape, contract: Escape) {
   const meta=`<p class="section-note">Orders 查询时刻 ${esc(orders.as_of ?? '未知')} · 财务序列 ${esc(orders.financial_sequence ?? '未知')}<br>
     Guardian 状态 ${esc(guardian.state ?? '未知')} · 版本 ${esc(guardian.version ?? '未知')} · 最近评估 ${esc(guardian.last_evaluated_at ?? '未知')} · 租约到期 ${esc(guardian.lease_expires_at ?? '未知')}<br>
     Guardian 留存的 Account 观察时刻 ${esc(account.as_of ?? '未知')} · 记录时刻 ${esc(account.recorded_at ?? '未知')}</p>`;
-  const body=table(['缺口 / 来源','对象与事实','原因'],rows(data.items).map(item=>{
+  const body=table(['缺口 / 来源','对象与事实','原因','处理'],rows(data.items).map(item=>{
     const facts=row(item.facts);
     return `<tr><td><b>${kinds[String(item.kind)] || esc(item.kind)}</b><small>${esc(item.source)}</small></td>
       <td>${item.kind==='POSITION_DIFF'||item.kind==='UNALLOCATED_LIFECYCLE'?contract(item.identity):esc(item.identity)}
       ${Object.entries(facts).filter(([key])=>fields[key]).map(([key,value])=>`<small>${fields[key]}：${esc(value ?? '未知')}</small>`).join('')}</td>
-      <td>${Array.isArray(item.reasons)?item.reasons.map(esc).join('、'):''}</td></tr>`;
+      <td>${Array.isArray(item.reasons)?item.reasons.map(esc).join('、'):''}</td><td>${item.kind==='UNALLOCATED_LIFECYCLE'&&facts.event_ref?`<button data-review-lifecycle="${esc(facts.event_ref)}">复核归属</button>`:''}</td></tr>`;
   }));
   return meta+(rows(data.items).length?body:'<div class="empty"><h3>当前读取未列出缺口</h3><p>仍需结合来源时刻、租约和证据完整性判断。</p></div>')+
-    '<p class="section-note">账户数量是该合约的账户总量；本轮数量只含本轮归属。提交未知时查询原委托，生命周期缺口需要明确归属证据。</p>';
+    '<section id="lifecycle-review" class="fee-review" hidden></section><p class="section-note">账户数量是该合约的账户总量；本轮数量只含本轮归属。提交未知时查询原委托，生命周期缺口需要明确归属证据。</p>';
 }
 
 export function lifecycleView(data: Row, esc: Escape, contract: Escape) {
