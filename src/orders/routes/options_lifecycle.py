@@ -10,6 +10,22 @@ from ati_shared_sdk.common.options.lifecycle_allocation import LifecycleAllocati
 router = APIRouter(prefix="/internal/options/v1/lifecycle", tags=["option-lifecycle"])
 
 
+@router.post('/delivery-lots')
+async def delivery_lots(request: Request):
+    from ati_shared_sdk.common.options.delivery_lots import DeliveryLotQuery
+    auth=getattr(request.app.state,'options_service_auth',None)
+    require(auth is not None,'SERVICE_AUTH_UNCONFIGURED','Delivery queries require service authentication.')
+    auth.authenticate(request.headers.get('authorization'),allowed=frozenset({'options','risk','account'}))
+    require(not request.query_params,'LIFECYCLE_REQUEST_INVALID','Delivery queries accept no overrides.')
+    try:
+        query=DeliveryLotQuery.model_validate(strict_json_loads(await request.body()))
+    except ValidationError as exc:
+        raise OptionDomainError('LIFECYCLE_REQUEST_INVALID','A frozen round delivery query is required.') from exc
+    service=getattr(request.app.state,'option_lifecycle_service',None)
+    require(service is not None,'LIFECYCLE_ALLOCATION_UNAVAILABLE','Delivery ownership is unavailable.')
+    return await service.delivery_lots(query)
+
+
 @router.post("/query")
 async def query(request: Request):
     auth = getattr(request.app.state, "options_service_auth", None)

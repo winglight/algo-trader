@@ -7,7 +7,7 @@ from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_string, decimal_value, digest, utc_string
 from ati_shared_sdk.common.options.contract import content_hash
-from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.lifecycle_allocation import (
     LifecycleAllocationRequest, LifecycleAllocationReceipt, LifecycleLotAttribution,
     LifecycleAllocationQuery, LifecycleAllocationPage, LifecycleLotIdentity,
@@ -102,6 +102,28 @@ def attribute(event, choice, lot, state):
 class OptionLifecycleAllocationService:
     def __init__(self, ownership, account):
         self.ownership, self.account = ownership, account
+
+    async def delivery_lots(self, query):
+        from ati_shared_sdk.common.options.delivery_lots import DeliveryLotQuery,DeliveryLotPage,project_delivery_lots
+        query=DeliveryLotQuery.model_validate(query.model_dump(mode='json'))
+        require(self.ownership is not None and self.ownership.guard is not None,
+            'LIFECYCLE_ALLOCATION_UNAVAILABLE','Delivery queries require scoped Orders ownership.')
+        await self.ownership.guard.guard(query.context)
+        async with self.ownership.repository.sessions() as session:
+            await lock_account(session,query.context)
+            lots=[item for item in project_delivery_lots(await latest(session,query.context))
+                if (item.basket_id,item.round_id)==(query.basket_id,query.round_id)]
+            checkpoint=digest([query.basket_id,query.round_id,[item.model_dump(mode='json') for item in lots]])
+            if query.expected_checkpoint is not None and query.expected_checkpoint!=checkpoint:
+                raise OptionDomainError('DELIVERY_PAGE_CHANGED','Delivery attribution changed; refresh the first page.',status=409)
+            if query.after_lot_id is not None:
+                require(any(item.lot_id==query.after_lot_id for item in lots),'QUERY_CURSOR_INVALID','Delivery cursor is outside this round.')
+            following=[item for item in lots if query.after_lot_id is None or item.lot_id>query.after_lot_id]
+            items=following[:query.limit]
+            now=(await row(session,'SELECT UTC_TIMESTAMP(6) AS now',{}))['now'].replace(tzinfo=timezone.utc)
+        await self.ownership.guard.guard(query.context)
+        return DeliveryLotPage(query=query,items=items,checkpoint=checkpoint,
+            next_lot_id=items[-1].lot_id if items else query.after_lot_id,has_more=len(following)>query.limit,observed_at=utc_string(now))
 
     async def query(self, request):
         from .options_ownership import rows

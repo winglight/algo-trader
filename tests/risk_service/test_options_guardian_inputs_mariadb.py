@@ -874,6 +874,10 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 lifecycle = await execution_http.get(round_path + '/lifecycle')
                                 assert lifecycle.status_code == 200, lifecycle.text
                                 assert lifecycle.json()['items'] == [] and lifecycle.json()['next_cursor'] is None
+                                deliveries=await execution_http.get(round_path+'/delivery-lots')
+                                assert deliveries.status_code==200,deliveries.text
+                                assert deliveries.json()['items']==[] and deliveries.json()['next_cursor'] is None
+                                assert deliveries.json()['source_state']=='LIFECYCLE_ALLOCATION'
                                 assert (await execution_http.get(round_path + '/lifecycle/1')).status_code == 404
                                 # Local reports remain available without research consent.
                                 projected = await local.performance.refresh(round_id, subject)
@@ -913,7 +917,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 outsider = create_access_token("execution-outsider-" + str(uuid4()), secret="local-fixture-only", expire_minutes=5)
                                 assert (await execution_http.get(execution_path, headers={"Authorization": "Bearer " + outsider})).status_code == 404
                                 assert (await execution_http.get(audit_path, headers={"Authorization": "Bearer " + outsider})).status_code == 404
-                                for suffix in ('/reconciliation','/lifecycle','/lifecycle/1'):
+                                for suffix in ('/reconciliation','/lifecycle','/lifecycle/1','/delivery-lots'):
                                     assert (await execution_http.get(round_path + suffix,headers={'Authorization':'Bearer ' + outsider})).status_code == 404
                                 outsider_health = (await execution_http.get("/options-api/v1/operations/health", headers={"Authorization": "Bearer " + outsider})).json()
                                 assert outsider_health["round_states"] == {} and outsider_health["rounds"]["items"] == []

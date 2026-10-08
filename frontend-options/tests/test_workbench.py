@@ -200,6 +200,12 @@ def test_visible_workbench_import_details_and_navigation():
                         facts=dict(round_signed_contracts=1,broker_signed_contracts=2,account_owned_signed_contracts=1,unallocated_signed_contracts=1)),
                         dict(kind='UNALLOCATED_LIFECYCLE',source='Account',identity=spec['legs'][0]['contract']['contract_id'],reasons=['LIFECYCLE_OWNERSHIP_REQUIRED'],
                             facts=dict(kind='ASSIGNMENT',revision=1,effective_date='2026-10-08',event_ref='8'*64))])
+            elif path == '/rounds/round-fixture/delivery-lots':
+                payload=dict(kind='deliveries',source_state='LIFECYCLE_ALLOCATION',as_of='2026-10-08T12:00:00Z',next_cursor=None,
+                    items=[dict(lot_id='delivery-active-lot',delivery_event_id='delivery-active-event',event_ref='delivery-active-revision',revision=2,
+                        source_option_lot_id='lot-fixture',contract_id=spec['legs'][0]['contract']['contract_id'],underlying='SPY',
+                        signed_delivered_shares=-200,cash_delta='120000.246913578024',effective_at=None,effective_date='2026-10-08',
+                        source='IB_ACCOUNT',allocated_at='2026-10-08T12:00:00Z',financial_sequence=11)])
             elif path == '/rounds/round-fixture/lifecycle-review':
                 assert parse_qs(urlparse(request.url).query)['event_ref']==['8'*64]
                 payload=dict(round_id='round-fixture',basket_id='basket-fixture',context=target,resource_version=round_version,review_hash='9'*64,
@@ -448,6 +454,19 @@ def test_visible_workbench_import_details_and_navigation():
         page.evaluate('() => {window.scrollTo(0,0);return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));}')
         page.screenshot(path=str(output/'workbench-lifecycle-reversed.png'),full_page=True,animations='disabled')
         page.get_by_role('button',name='关闭归属回执',exact=True).click()
+        assert not any('/delivery-lots' in call[1] for call in calls)
+        page.get_by_role('tab',name='交割 Lot',exact=True).click()
+        page.get_by_text('120000.246913578024',exact=True).wait_for()
+        assert page.get_by_text('-200',exact=True).is_visible()
+        assert '尚未扣除股票退出成交' in page.locator('#execution-content').inner_text()
+        assert not page.locator('#execution-content .order-identity').get_attribute('open')
+        page.evaluate('() => {window.scrollTo(0,0);return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));}')
+        page.screenshot(path=str(output/'workbench-delivery-lots.png'),full_page=True,animations='disabled')
+        page.set_viewport_size({'width':390,'height':844})
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.evaluate('() => {window.scrollTo(0,0);return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));}')
+        page.screenshot(path=str(output/'workbench-delivery-lots-mobile.png'),full_page=True,animations='disabled')
+        page.set_viewport_size({'width':1440,'height':950})
         page.get_by_role("button", name="收起委托与成交").click()
         assert page.locator("#execution-content").is_hidden()
         page.get_by_role("link", name="到期与动作日历", exact=True).click()
