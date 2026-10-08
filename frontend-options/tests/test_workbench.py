@@ -554,6 +554,7 @@ def test_visible_workbench_import_details_and_navigation():
         chart_panel = page.locator('#workspace-market').bounding_box()
         assert overview['y'] >= 0 and overview['y'] + overview['height'] < chart_panel['y']
         page.locator('#market-underlying svg .native-candle').first.wait_for()
+        assert page.locator('#market-underlying svg').evaluate('el=>Math.abs(el.viewBox.baseVal.width-el.getBoundingClientRect().width)<2')
         page.screenshot(path=str(output / 'workbench-chart-expanded.png'), full_page=False, animations='disabled')
         page.keyboard.press('Escape')
         assert page.locator('.pane-expanded').count() == 0 and page.locator('#market-net').is_visible()
@@ -573,6 +574,10 @@ def test_visible_workbench_import_details_and_navigation():
         page.evaluate("window.scrollTo(0,0)")
         page.evaluate("() => new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
         page.wait_for_function('window.scrollY === 0 && document.querySelector(".topbar").getBoundingClientRect().top === 0')
+        assert abs(page.locator('#workspace-entry').bounding_box()['y'] - page.locator('#workspace-plan').bounding_box()['y']) < 2
+        assert 1.95 < page.locator('#workspace-entry').bounding_box()['width'] / page.locator('#workspace-plan').bounding_box()['width'] < 2.1
+        page.wait_for_function('''() => [...document.querySelectorAll('.workspace-charts svg')].every(el=>
+            Math.abs(el.viewBox.baseVal.width-el.getBoundingClientRect().width)<2)''')
         page.screenshot(path=str(output / "workbench-plan-confirmed-top.png"), full_page=False, animations="disabled")
         page.screenshot(path=str(output / "workbench-plan-confirmed.png"), full_page=True, animations="disabled")
         page.set_viewport_size({"width": 390, "height": 844})
@@ -587,6 +592,8 @@ def test_visible_workbench_import_details_and_navigation():
         page.evaluate("window.scrollTo(0,0)")
         page.evaluate("() => new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
         page.wait_for_function('window.scrollY === 0')
+        page.wait_for_function('''() => [...document.querySelectorAll('.workspace-charts svg')].every(el=>
+            Math.abs(el.viewBox.baseVal.width-el.getBoundingClientRect().width)<2)''')
         page.screenshot(path=str(output / "workbench-plan-confirmed-mobile.png"), full_page=True, animations="disabled")
         page.set_viewport_size({"width": 1440, "height": 950})
         page.get_by_role("button", name="开始本次交易").click()
