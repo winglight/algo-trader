@@ -14,16 +14,19 @@ from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.order_events import native_order_reference
 from ati_shared_sdk.common.options.orders_client import OptionOrdersClient
 from ati_shared_sdk.common.options.account_client import OptionAccountClient
+from ati_shared_sdk.common.options.broker_journal import JournalPage
 from ati_shared_sdk.common.options.lifecycle_allocation import LifecycleAllocationRequest, LifecycleAllocationQuery
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
 from src.account.options_repository import OptionAccountRepository
 from src.account.options_service import OptionAccountEvidenceService
 from src.account.routes.options import router
 from src.orders.options_inbox import OptionEventInbox
+from src.orders.options_account_fees import OptionAccountFeeCollector
+from src.orders.options_collector import OptionJournalCollector
 from src.orders.options_lifecycle_allocation import OptionLifecycleAllocationService
 from src.orders.routes.options_lifecycle import router as lifecycle_router
 from tests.account.test_options_repository_mariadb import database as account_database, evidence, copy, activity
-from tests.orders.test_options_groups_mariadb import database as orders_database, inputs, prepare, record
+from tests.orders.test_options_groups_mariadb import database as orders_database, inputs, prepare, record, execution
 from tests.orders.test_options_ownership_mariadb import app as orders_app, make_service, native_link
 
 
@@ -48,7 +51,13 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                         broker_position_ref=leg.leg_id, broker_binding_id=leg.leg_id,
                         signed_contracts=quantity, cost_basis_cash=str(quantity * 240)))
                 owned_ref = native_order_reference(target, "fixture-session", "17")
-                observed = copy(observed, positions=positions, open_order_refs=[owned_ref])
+                native_fill = execution(command)
+                fee = dict(source="ALPACA_ACCOUNT_FEE", activity_id="fee-1", fee_subtype="ORF", fee_cash="0.12",
+                    currency="USD", effective_at=None, effective_date="2026-10-06",
+                    broker_execution_id=native_fill.broker_execution_id, raw_ref="native-fee-1")
+                observed = copy(observed, positions=positions, open_order_refs=[owned_ref], fees=[fee,
+                    {**fee, "activity_id": "fee-2", "fee_cash": "0.03", "raw_ref": "native-fee-2"},
+                    {**fee, "activity_id": "unlinked-fee", "broker_execution_id": None, "raw_ref": "native-fee-3"}])
                 broker = SimpleNamespace(guard_target=AsyncMock(), option_account_observation=AsyncMock(return_value=observed),
                     option_account_capabilities=AsyncMock(return_value=caps))
                 orders_application = orders_app(make_service(sessions, target))
@@ -77,6 +86,30 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                         assert refreshed.json()["complete"] and refreshed.json()["account_sequence"] == 2
                         assert refreshed.json()["observation"] == first["observation"]
                         assert refreshed.json()["checkpoint"] != first["checkpoint"]
+                        # Existing background journal pass also attributes exact Account fees.
+                        orders_account = OptionAccountClient("http://account", service_token="o" * 32, client=http)
+                        guard = orders_application.state.option_ownership_service.guard
+                        async def journal(query):
+                            return JournalPage(context=query.context, after_sequence=0, head_sequence=0,
+                                next_sequence=0, has_more=False, events=[])
+                        runner = SimpleNamespace(option_journal_events=AsyncMock(side_effect=journal))
+                        collector = OptionJournalCollector(sessions, runner, guard)
+                        collector.account_fees = OptionAccountFeeCollector(sessions, orders_account, guard)
+                        assert all(entry.allocation_status == "UNALLOCATED" for entry in (await orders_account.fees(target)).fees)
+                        await collector.collect(target)
+                        financial = await fills.get_fill(target, native_fill.fill_id)
+                        assert financial["commission_decimal"] == "0.15" and financial["fee"]["revision"] == 2
+                        assert financial["fee"]["status"] == "PROVISIONAL"
+                        assert financial["fee"]["effective_at"] == native_fill.effective_at
+                        allocated_fees = await consumer.snapshot(target, refresh=True)
+                        assert len(allocated_fees.ownership.allocated_fee_refs) == 2
+                        assert allocated_fees.observation.cash_available == observed.cash_available
+                        fee_page = await orders_account.fees(target)
+                        assert [entry.allocation_status for entry in fee_page.fees] == ["ALLOCATED", "ALLOCATED", "UNALLOCATED"]
+                        assert all(entry.fee.effective_date == "2026-10-06" and entry.fee.effective_at is None for entry in fee_page.fees)
+                        collector.account_fees = OptionAccountFeeCollector(sessions, orders_account, guard)
+                        await collector.collect(target)
+                        assert await fills.get_fill(target, native_fill.fill_id) == financial
                         # External position changes are differences, never new allocated lots.
                         external = copy(positions[0], signed_contracts=3, cost_basis_cash="720")
                         broker.option_account_observation.return_value = copy(observed, snapshot_id="external", positions=[external, positions[1]],

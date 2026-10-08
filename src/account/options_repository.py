@@ -239,7 +239,8 @@ class OptionAccountRepository:
             rows = list(result.mappings().all())
             page = rows[:limit]
             return {"fees": [{"cursor": row["sequence"], "fee_key": row["fee_key"],
-                    "fee": self._payload(row["payload"]), "allocation_status": "UNALLOCATED"} for row in page],
+                    "fee": self._payload(row["payload"]), "allocation_status":
+                    "ALLOCATED" if row["fee_key"] in evidence["ownership"].get("allocated_fee_refs", []) else "UNALLOCATED"} for row in page],
                 "next_cursor": page[-1]["sequence"] if page else after_cursor,
                 "has_more": len(rows) > limit, "source_complete": evidence["observation"].get("fees_complete", False),
                 "quality_reasons": evidence["observation"].get("fee_quality_reasons", []),

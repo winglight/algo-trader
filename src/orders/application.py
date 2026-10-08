@@ -50,6 +50,7 @@ from .service import OrderExecutionService
 from .options_leases import OptionWriterLeaseRepository
 from .options_lease_service import OptionWriterLeaseService, RunnerOptionContextGuard
 from .options_collector import OptionJournalCollector
+from .options_account_fees import OptionAccountFeeCollector
 from .options_ownership_evidence import OptionOwnershipRepository, OptionOwnershipService
 from .options_lifecycle_allocation import OptionLifecycleAllocationService
 from .options_groups import OptionOrderGroupRepository
@@ -507,6 +508,9 @@ def create_app(
         app.state.option_journal_collector = resources.option_journal_collector or OptionJournalCollector(
             repository_obj.session_factory, option_runner_client or getattr(resources.option_context_guard, "client", None),
             resources.option_context_guard)
+        if resources.option_journal_collector is None and option_account is not None:
+            app.state.option_journal_collector.account_fees = OptionAccountFeeCollector(
+                repository_obj.session_factory, option_account, resources.option_context_guard)
         app.state.option_ownership_service = OptionOwnershipService(
             resources.option_ownership_repository or OptionOwnershipRepository(repository_obj.session_factory),
             resources.option_context_guard, option_runner_client or getattr(resources.option_context_guard, "client", None))
