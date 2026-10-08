@@ -6,11 +6,12 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
 from fastapi import Depends, FastAPI, Header, Query, Request
+from fastapi.responses import StreamingResponse
 from pydantic import Field
 
 from ati_shared_sdk.common.http_security import AuthenticatedUser, InvalidTokenError, get_current_user, parse_authorization_header, verify_token
 from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Hash, Identifier
-from ati_shared_sdk.common.options.canonical import strict_json_loads
+from ati_shared_sdk.common.options.canonical import canonical_bytes, strict_json_loads
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.http_errors import option_error_response
 from ati_shared_sdk.common.options.models import Consent, CreateProposal, ExecutionTarget, OptionExecutionSpec, StartBasket
@@ -19,6 +20,7 @@ from .controls import CloseRound, EmergencyRound, RepriceRound, TightenRound
 from .grants import StopEntries
 from .imports import AcceptImport, ReceiveImport, ReviewImport
 from .proposals import AdoptProposal, SaveDraft, T01, T01_PIN
+from .queries import ListOptions, LocalQueries
 
 
 class CreateBasket(EvidenceModel):
@@ -126,8 +128,33 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, close_callbacks
         return {"service": "options", "status": "ok"}
 
     @app.get("/options-api/v1/events")
-    async def events(cursor: int = Query(default=0, ge=0), limit: int = Query(default=100, ge=1, le=200), user=Depends(get_current_user)):
-        return await service.repository.events.feed(user.username, cursor=cursor, limit=limit)
+    async def events(cursor: int = Query(default=0, ge=0), limit: int = Query(default=100, ge=1, le=200),
+        accept: str = Header(default=""), last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
+        follow: bool = True, user=Depends(get_current_user)):
+        if last_event_id is not None:
+            require(last_event_id.isascii() and last_event_id.isdecimal() and len(last_event_id) <= 16,
+                    "EVENT_CURSOR_INVALID", "Last-Event-ID must be a nonnegative event sequence.")
+            resumed = int(last_event_id)
+            require(cursor in {0, resumed}, "EVENT_CURSOR_INVALID", "Query cursor and Last-Event-ID differ.")
+            cursor = resumed
+        initial = await service.repository.events.feed(user.username, cursor=cursor, limit=limit)
+        if "text/event-stream" not in accept.lower():
+            return initial
+        async def stream():
+            page, position = initial, cursor
+            while datetime.now(timezone.utc) < user.expires_at:
+                for item in page["items"]:
+                    yield "id: " + str(item["sequence"]) + "\nevent: option_event\ndata: " + canonical_bytes(item["event"]).decode() + "\n\n"
+                position = page["next_cursor"]
+                if not follow:
+                    if len(page["items"]) < limit:
+                        return
+                elif len(page["items"]) < limit:
+                    yield ": keepalive\n\n"
+                    await asyncio.sleep(3)
+                page = await service.repository.events.feed(user.username, cursor=position, limit=limit)
+        return StreamingResponse(stream(), media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     def research():
         require(service.research is not None, "EXCHANGE_UNCONFIGURED", "Paired research configuration is required.")
@@ -172,6 +199,14 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, close_callbacks
     @app.post("/options-api/v1/baskets", status_code=201)
     async def create(request: Request, user=Depends(get_current_user), key=Depends(command_id)):
         return await service.create(await body(request, CreateBasket), user.username, key)
+
+    @app.get("/options-api/v1/baskets")
+    async def list_baskets(query: ListOptions = Depends(), user=Depends(get_current_user)):
+        return await LocalQueries(service.repository).list(user.username, query)
+
+    @app.get("/options-api/v1/rounds")
+    async def list_rounds(query: ListOptions = Depends(), user=Depends(get_current_user)):
+        return await LocalQueries(service.repository).list(user.username, query, rounds=True)
 
     @app.get("/options-api/v1/baskets/{basket_id}")
     async def read(basket_id: str, user=Depends(get_current_user)):

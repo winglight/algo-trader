@@ -190,6 +190,32 @@ B/T03/T05 model entry remains blocked with MODEL_NOT_CERTIFIED_FOR_ENTRY per
 the original M6 boundary. Template lifecycle/policy-template installation is
 handled by the original T01 work package, not inferred from arbitrary pins.
 
+## Workbench summaries and event recovery
+
+GET `/options-api/v1/baskets` and GET `/options-api/v1/rounds` return only
+authenticated-owner summaries, with `items`, `next_cursor`, `as_of` and the
+durable user event `projection_revision`. Limits are 1–200 and pagination uses
+`(created_at,id)`; cursors bind the user, list kind and filters. Supported filters
+are broker, environment, account_id, basket_id, plan_id, plan_version, underlying,
+status and from_date/to_date (trade dates for rounds, creation dates for baskets).
+An imported DRAFT can be filtered by its original selection underlying before
+it has a plan. A round's plan reference comes from its frozen execution spec,
+so publishing or confirming another version cannot relabel its historical row.
+
+Basket summaries omit origin, draft and spec; round summaries omit entry
+requests, preparation and full Risk/Orders evidence. Existing ID detail APIs
+provide those after explicit selection. Lists do not contact a broker, create
+a plan or start an order. Local/public LOCAL_ORCHESTRATION SQL adds a basket
+creation timestamp and owner/creation index for fresh install and upgrade.
+
+GET `/options-api/v1/events` keeps its JSON durable replay behavior. With
+`Accept: text/event-stream`, it emits `option_event` frames whose SSE `id` is
+the persisted sequence. `Last-Event-ID` resumes after a committed sequence;
+an unknown future cursor is rejected before streaming. `follow=false` provides
+bounded replay; the default follows committed updates with keepalive comments.
+The stream stops when the user's JWT expires or the client disconnects. No
+Redis-only event authority or browser-generated state is introduced.
+
 Configure the existing explicit ATI_OPTIONS_IMPORT_FEED to assemble the Local
 Market proposal port even if exchange trust is absent. New installations and
 upgrades need option_local_draft and option_local_proposal from the synchronized
