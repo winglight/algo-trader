@@ -6,15 +6,19 @@ function principal(token:string){
   try{return String(JSON.parse(atob(token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))).sub || token);}
   catch{return token;}
 }
-export async function request<T>(path:string, signal:AbortSignal, body?:unknown):Promise<T> {
+export async function request<T>(path:string, signal:AbortSignal, body?:unknown, refreshCompleted=false):Promise<T> {
   const token=sessionToken();
   if(!token) throw new ApiError('AUTH_REQUIRED','请先在主界面登录。',401);
   const headers:Record<string,string>={Accept:'application/json',Authorization:`Bearer ${token}`};
+  let commandStorage:string|undefined;
   if(body!==undefined){
     headers['Content-Type']='application/json';
     const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(principal(token)+'\n'+path+'\n'+JSON.stringify(body)))))
       .map(x=>x.toString(16).padStart(2,'0')).join('');
     const storageKey='ati.options.command.'+hash;
+    if(refreshCompleted && sessionStorage.getItem(storageKey+'.completed'))sessionStorage.removeItem(storageKey);
+    commandStorage=storageKey;
+    sessionStorage.removeItem(storageKey+'.completed');
     headers['Idempotency-Key']=sessionStorage.getItem(storageKey) || crypto.randomUUID();
     sessionStorage.setItem(storageKey,headers['Idempotency-Key']);
   }
@@ -23,6 +27,7 @@ export async function request<T>(path:string, signal:AbortSignal, body?:unknown)
   const payload=await response.json();
   if(!response.ok){const problem=payload.detail || payload.error || payload;
     throw new ApiError(problem.code || 'REQUEST_FAILED',problem.message || '请求未完成，请刷新当前状态。',response.status);}
+  if(commandStorage)sessionStorage.setItem(commandStorage+'.completed','1');
   return payload as T;
 }
 export async function watch(cursor:number,signal:AbortSignal,onEvent:(event:Record<string,unknown>,sequence:number)=>void){

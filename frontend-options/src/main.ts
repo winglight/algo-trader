@@ -1,5 +1,6 @@
 import {ApiError,request,sessionToken,watch} from './api';
 import {importActions,bindImportActions} from './import-actions';
+import {planActions,bindPlanActions} from './plan-actions';
 import './style.css';
 
 type Row=Record<string,unknown>;
@@ -40,9 +41,10 @@ async function details(id:string,path:string){const revision=generation;selected
       body=`<h2>方案来源与复核</h2>${badge(item.status)}<dl>${fact('签发方',bundle.iss)}${fact('环境',bundle.environment)}${fact('来源 hash',bundle.payload_hash)}${fact('有效期',typeof bundle.exp==='number'?new Date(bundle.exp*1000).toISOString():undefined)}${fact('复核版本',review.review_version)}</dl>${reasons(item.reasons)}`+
         array(bundle.selections).map(value=>{const selection=object(value);return `<h3>${esc(selection.underlying)} · ${esc(selection.structure)}</h3>${legs(selection.legs)}`;}).join('')+
         array(review.items).map(value=>{const result=object(value);return `<h3>${esc(result.item_id ?? result.selection_id)} ${badge(result.status)}</h3>${reasons(result.reason_codes)}<div class="table-wrap"><table><thead><tr><th>本地合约</th><th>券商合约 ID</th><th>资格时刻</th></tr></thead><tbody>${array(result.bindings).map(value=>{const binding=object(value);return `<tr><td>${esc(binding.local_symbol)}</td><td>${esc(binding.broker_contract_id)}</td><td>${esc(binding.qualified_at)}</td></tr>`;}).join('')}</tbody></table></div><p>本地报价时刻：${esc(object(result.quotes).observed_at)} · 完整性：${esc(object(result.quotes).complete)}</p>`;}).join('')+importActions(item,esc);
-    }else if(path==='baskets'){const plan=object(item.plan),spec=object(plan.spec),origin=object(item.origin),selection=object(origin.selection);
-      body=`<h2>交易组合</h2>${target(item.execution_target)}${badge(item.status)}<dl>${fact('组合 ID',item.basket_id)}${fact('计划版本',plan.version)}${fact('计划 hash',plan.content_hash)}${fact('组数',spec.groups)}</dl>${legs(spec.legs ?? selection.legs)}`;
+    }else if(path==='baskets'){const plan=object(item.plan),spec=object(plan.spec ?? object(item.draft).spec),origin=object(item.origin),selection=object(origin.selection);
+      body=`<h2>交易组合</h2>${target(item.execution_target)}${badge(item.status)}<dl>${fact('组合 ID',item.basket_id)}${fact('计划版本',plan.version ?? spec.plan_version)}${fact('计划 hash',plan.content_hash)}${fact('组数',spec.groups)}</dl>${legs(spec.legs ?? selection.legs)}`;
       if(plan.spec)body+=`<h3>已确认的交易设置</h3><dl>${fact('入场方式',object(spec.entry_policy).mode)}${fact('交易日',object(spec.entry_policy).trade_date)}${fact('入场截止',object(spec.entry_policy).entry_deadline)}${fact('计划签名净价',object(spec.order_policy).entry_signed_limit)}${fact('确认人',object(spec.confirmation).confirmed_by)}</dl>`;
+      body+=planActions(item,esc);
     }else{const preparation=object(item.preparation),protection=object(item.protection ?? preparation.protection),session=object(protection.session);
       body=`<h2>交易轮次</h2>${target(object(item.entry_request).context)}${badge(item.state)}<dl>${fact('轮次 ID',item.round_id)}${fact('轮次',item.round_no)}${fact('保护状态',session.status)}${fact('有效止损',session.effective_stop_value)}${fact('关闭订单组',session.active_close_group_id)}${fact('资源版本',item.resource_version)}</dl>${reasons(item.reasons)}${reasons(protection.health_reasons)}`;
       const requestSpec=object(object(item.entry_request).spec);
@@ -52,6 +54,7 @@ async function details(id:string,path:string){const revision=generation;selected
     panel.innerHTML=`<div class="heading"><span class="mono">${esc(id)}</span><button id="close-detail">关闭</button></div>${body}`;
     panel.dataset.object=id;
     if(path==='imports')bindImportActions(item,controller.signal,esc,()=>details(id,path),error=>notice(error instanceof Error?error.message:'操作未完成',true));
+    if(path==='baskets')bindPlanActions(item,controller.signal,esc,()=>details(id,path),error=>notice(error instanceof Error?error.message:'操作未完成',true),()=>{dirty=true;},navigate);
     document.querySelector('#close-detail')!.addEventListener('click',()=>{selected='';panel.hidden=true;});
   }catch(error){if(!controller.signal.aborted)notice(error instanceof Error?error.message:'读取失败',true);}
 }

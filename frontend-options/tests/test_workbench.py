@@ -1,6 +1,8 @@
 """Browser verification of the first Local workbench slice, isolated API input."""
 import json
 import os
+from copy import deepcopy
+from datetime import datetime, timezone
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -8,18 +10,25 @@ from playwright.sync_api import sync_playwright
 
 def test_visible_workbench_import_details_and_navigation():
     workspace = Path(__file__).resolve().parents[3]
-    selection = json.loads((workspace / "ati-shared-sdk/tests/options/fixtures/golden-lifecycle.json").read_text())["selection"]
+    fixture = json.loads((workspace / "ati-shared-sdk/tests/options/fixtures/golden-lifecycle.json").read_text())
+    selection = fixture["selection"]
+    spec = deepcopy(fixture["plan"]["spec"])
     target = dict(broker="IBKR", environment="PAPER", account_id="DU-FIXTURE", profile_id="fixture", expected_generation=1)
+    output = Path(__file__).resolve().parents[1] / "test-results"
+    output.mkdir(exist_ok=True)
     calls, errors = [], []
     reviewed = False
     accepted = False
+    basket_version = 1
+    saved_draft = None
+    confirmed_plan = None
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True, executable_path=os.getenv("CHROMIUM_EXECUTABLE", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"))
         page = browser.new_page(viewport={"width": 1440, "height": 950})
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.add_init_script("localStorage.setItem('algoTrader.accessToken','isolated-ui-user');")
         def route(request_route):
-            nonlocal reviewed, accepted
+            nonlocal reviewed, accepted, basket_version, saved_draft, confirmed_plan
             request = request_route.request
             calls.append((request.method, request.url, request.post_data_json))
             assert request.headers["authorization"] == "Bearer isolated-ui-user"
@@ -54,8 +63,41 @@ def test_visible_workbench_import_details_and_navigation():
                 payload = dict(items=[dict(basket_id="basket-fixture", underlying="SPY", status="DRAFT", resource_version=1,
                     execution_target=target, created_at="2026-10-08T12:00:00Z")], next_cursor=None)
             elif path == "/baskets/basket-fixture":
-                payload = dict(basket_id="basket-fixture", status="DRAFT", execution_target=target, plan=None,
-                    origin=dict(selection=selection))
+                payload = dict(basket_id="basket-fixture", status="READY" if confirmed_plan else "DRAFT", execution_target=target,
+                    resource_version=basket_version, plan=confirmed_plan, draft=saved_draft, origin=dict(selection=selection),
+                    start_request=dict(expected_version=basket_version, execution_target=target, trade_date=spec["entry_policy"]["trade_date"], plan_hash="d"*64))
+            elif path == "/baskets/basket-fixture/preferences":
+                assert "spec" not in request.post_data_json
+                assert request.post_data_json["price_inputs"][0]["selected_source"] == "A"
+                basket_version += 1
+                saved_draft = {**request.post_data_json, "spec": spec}
+                payload = saved_draft
+            elif path == "/baskets/basket-fixture/proposals":
+                assert request.post_data_json["expected_version"] == basket_version
+                payload = dict(resource_id="proposal-fixture", status="SUCCEEDED")
+            elif path == "/proposals/proposal-fixture":
+                payload = dict(proposal_id="proposal-fixture", proposal_hash="c"*64, valuation_at="2026-10-08T12:00:00Z",
+                    variants=[dict(variant_id="T01", available=True, entry_signed_limit="1.5", expiry_risk_cash=dict(max_loss_cash="305.2"), reason_codes=[])])
+            elif path == "/baskets/basket-fixture/proposals/proposal-fixture/adopt":
+                assert request.post_data_json["variant_id"] == "T01"
+                basket_version += 1
+                payload = saved_draft
+            elif path == "/baskets/basket-fixture/plans/preview":
+                assert request.post_data_json["expected_version"] == basket_version
+                payload = dict(review_id="e"*64, review_hash="f"*64, decision=dict(allowed=True, reasons=[], evidence=dict(
+                    expires_at="2099-10-08T12:00:00Z", metrics=dict(entry_cashflow="-300", max_loss_cash="305.2", required_cash="320", required_buying_power="320", total_fee_bound_cash="5.2"))))
+            elif path == "/baskets/basket-fixture/plans/confirm":
+                assert request.post_data_json["review_hash"] == "f"*64
+                assert not any(call[1].endswith("/start") for call in calls)
+                basket_version += 1
+                confirmed_plan = dict(version=1, spec=spec, content_hash="d"*64)
+                payload = confirmed_plan
+            elif path == "/baskets/basket-fixture/start":
+                assert request.post_data_json["plan_hash"] == "d"*64
+                assert request.post_data_json["expected_version"] == basket_version
+                payload = dict(resource_id="round-fixture", status="ACCEPTED")
+            elif path == "/rounds/round-fixture":
+                payload = dict(round_id="round-fixture", resource_version=1, round_no=1, state="PREPARING", entry_request=dict(context=target, spec=spec))
             elif path == "/rounds":
                 payload = dict(items=[], next_cursor=None)
             else:
@@ -79,15 +121,43 @@ def test_visible_workbench_import_details_and_navigation():
         page.get_by_role("button", name="查看", exact=True).click()
         page.locator("#detail .context").wait_for()
         assert "DU-FIXTURE" in page.locator("#detail").inner_text()
+        page.get_by_role("button", name="编辑下一版交易计划").click()
+        for policy in ("entry_policy", "order_policy", "risk_policy", "exit_policy"):
+            for key, value in spec[policy].items():
+                control = page.locator(f'#preferences [name="{policy}.{key}"]')
+                if not control.count():
+                    continue
+                if isinstance(value, bool):
+                    control.set_checked(value)
+                elif control.evaluate("element => element.tagName") == "SELECT":
+                    control.select_option(value)
+                elif control.get_attribute("type") == "datetime-local":
+                    local = datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone().replace(tzinfo=None).isoformat(timespec="seconds")
+                    control.fill(local[:16])
+                else:
+                    control.fill("" if value is None else str(value))
+        page.locator('#preferences [name="adverse_buffer"]').fill("0")
+        page.locator('#preferences [name="total_fee_bound_cash"]').fill("5.2")
+        assert not any("/proposals" in call[1] for call in calls)
+        page.get_by_role("button", name="保存交易参数", exact=True).click()
+        page.get_by_role("button", name="获取当前报价并生成方案").click()
+        page.get_by_role("button", name="采用此方案").click()
+        page.get_by_role("button", name="预检当前草案").click()
+        page.get_by_role("button", name="确认此交易计划").wait_for()
+        page.screenshot(path=str(output / "workbench-plan-review.png"), full_page=True)
+        page.get_by_role("button", name="确认此交易计划").click()
+        page.get_by_role("button", name="开始本次交易").wait_for()
+        page.screenshot(path=str(output / "workbench-plan-confirmed.png"), full_page=True)
+        page.get_by_role("button", name="开始本次交易").click()
+        page.get_by_role("heading", name="交易轮次", exact=True, level=1).wait_for()
+        page.get_by_role("heading", name="本轮冻结计划").wait_for()
         page.get_by_role("link", name="交易轮次", exact=True).click()
         page.get_by_role("heading", name="暂无交易轮次").wait_for()
         page.get_by_role("link", name="接收箱", exact=True).click()
         page.locator("#upload").set_input_files(dict(name="signed-options.json", mimeType="application/json", buffer=b'{"jws":"isolated-fixture"}'))
         page.get_by_role("heading", name="方案来源与复核").wait_for()
-        assert len([call for call in calls if call[0] == "POST"]) == 3
+        assert len([call for call in calls if call[0] == "POST"]) == 9
         assert not errors, errors
-        output = Path(__file__).resolve().parents[1] / "test-results"
-        output.mkdir(exist_ok=True)
         page.screenshot(path=str(output / "workbench-desktop.png"), full_page=True)
         page.set_viewport_size({"width": 390, "height": 844})
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")

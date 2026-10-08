@@ -75,13 +75,14 @@ class LocalProposalService:
             await self.repository.basket(session, saved["basket_id"], subject)
             return checked(saved["payload"], saved["payload_hash"])
 
-    async def save_draft(self, request, subject, command_id):
+    async def save_draft(self, request, subject, command_id, *, receipt_kind="DRAFT", receipt_request=None):
         await self.service.check_plan_source(request.spec, subject)
         await self.service.guard.guard(request.spec.execution_target)
         body, basket_id = request.model_dump(mode="json"), request.spec.basket_id
+        receipt_request = body if receipt_request is None else receipt_request
         async with self.repository.sessions() as session:
             basket = await self.repository.basket(session, basket_id, subject, lock=True)
-            prior = await self.repository.previous(session, basket_id, subject, command_id, "DRAFT", body)
+            prior = await self.repository.previous(session, basket_id, subject, command_id, receipt_kind, receipt_request)
             if prior:
                 return prior
             self.repository.version(basket, request.expected_version)
@@ -91,7 +92,7 @@ class LocalProposalService:
                     "PLAN_VERSION_CONFLICT", "Draft must name the next plan version.")
             result = {"basket_id": basket_id, "resource_version": request.expected_version + 1, **body}
             await self._draft(session, basket_id, result)
-            await self.repository.receipt(session, basket_id, subject, command_id, "DRAFT", body, result)
+            await self.repository.receipt(session, basket_id, subject, command_id, receipt_kind, receipt_request, result)
             return result
 
     async def _draft(self, session, basket_id, result):

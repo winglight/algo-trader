@@ -1,0 +1,83 @@
+"""Build editable preferences from retained sources; no client contract mapping."""
+from pydantic import Field
+
+from ati_shared_sdk.common.options.account_evidence import EvidenceModel
+from ati_shared_sdk.common.options.canonical import digest, utc_datetime, utc_string
+from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.options.models import (
+    OptionEntryPolicy, OptionExitPolicy, OptionOrderPolicy, OptionRiskPolicy, OptionExecutionSpec,
+)
+from .proposals import LegPriceInput, SaveDraft
+
+ALGORITHM_VERSIONS = dict(valuation="quote-only-1.0.0", entry="option-entry-1.0.0", risk="option-risk-1.0.0",
+    exit="option-exit-1.0.0", cashflow="option-cashflow-1.0.0")
+
+
+class PlanPreferences(EvidenceModel):
+    expected_version: int = Field(ge=1)
+    groups: int = Field(ge=1)
+    entry_policy: OptionEntryPolicy
+    order_policy: OptionOrderPolicy
+    risk_policy: OptionRiskPolicy
+    exit_policy: OptionExitPolicy
+    price_inputs: list[LegPriceInput] = Field(min_length=1, max_length=4)
+    adverse_buffer: str
+    total_fee_bound_cash: str
+
+
+async def save_preferences(service, basket_id, request, subject, command_id):
+    body = request.model_dump(mode="json")
+    async with service.repository.sessions() as session:
+        await service.repository.basket(session, basket_id, subject)
+        previous = await service.repository.previous(session, basket_id, subject, command_id, "PREFERENCES", body)
+        if previous is not None:
+            return previous
+    current = await service.repository.read(basket_id, subject)
+    origin = current["origin"]
+    require(origin is not None, "PLAN_SOURCE_REQUIRED", "An accepted source selection is required.")
+    # Reuse the same retained draft's immutable bindings when editing. Initial
+    # construction uses the account's explicit single-contract tick certificate,
+    # never guesses a tick from a combo price or a browser value.
+    prior = current["draft"] or current["plan"]
+    context = current["execution_target"]
+    from ati_shared_sdk.common.options.models import ExecutionTarget
+    target = ExecutionTarget.model_validate(context)
+    await service.guard.guard(target)
+    if prior:
+        bindings = prior["spec"]["bindings"]
+        async with service.repository.sessions() as session:
+            now = await service.repository.now(session)
+    else:
+        require(service.proposals is not None, "PROPOSALS_UNCONFIGURED", "Local Market is required for binding metadata.")
+        capabilities = await service.proposals.market.capabilities(target)
+        async with service.repository.sessions() as session:
+            now = await service.repository.now(session)
+        require(utc_datetime(capabilities.observed_at) <= now < utc_datetime(capabilities.expires_at),
+                "CAPABILITY_EXPIRED", "Refresh broker metadata before saving preferences.")
+        native = {value["canonical_id"]: value for value in origin["bindings"]}
+        bindings = []
+        certified = "PAPER_CERTIFIED" if target.environment == "PAPER" else "LIVE_CERTIFIED"
+        for leg in origin["selection"]["legs"]:
+            contract, raw = leg["contract"], native[leg["contract"]["contract_id"]]
+            shape = [value for value in capabilities.shapes if value.structure == ("LONG_CALL" if contract["right"] == "C" else "LONG_PUT")
+                and value.max_legs == 1 and not value.native_combo and value.capability.status == certified and value.net_tick is not None]
+            require(len({value.net_tick for value in shape}) == 1, "PRICE_TICK_UNKNOWN",
+                    "The account needs explicit single-contract tick metadata; no tick is assumed.")
+            require(raw["adapter_id"] == capabilities.adapter_id and raw["adapter_version"] == capabilities.adapter_version,
+                    "CONTRACT_BINDING_CHANGED", "Review source bindings after an adapter change.")
+            bindings.append(dict(leg_id=leg["leg_id"], contract_id=contract["contract_id"], broker=target.broker,
+                environment=target.environment, profile_id=target.profile_id, generation=target.expected_generation,
+                provider_contract_id=raw["broker_contract_id"], local_symbol=raw["local_symbol"], exchange=raw["exchange"],
+                trading_class=None, min_tick=shape[0].net_tick, qualified_at=raw["qualified_at"],
+                metadata_hash=digest(contract)))
+    spec = OptionExecutionSpec.model_validate(dict(protocol="option-execution/1.0", basket_id=basket_id,
+        selection_hash=origin["selection"]["content_hash"], plan_version=(current["plan"]["version"] if current["plan"] else 0)+1,
+        execution_target=context, legs=origin["selection"]["legs"], bindings=bindings, groups=request.groups,
+        entry_policy=request.entry_policy, order_policy=request.order_policy, risk_policy=request.risk_policy,
+        exit_policy=request.exit_policy, template_pins=[], algorithm_versions=ALGORITHM_VERSIONS,
+        confirmation=dict(review_snapshot_hash="0"*64, quote_as_of=utc_string(now), confirmed_by=subject,
+            confirmed_at=utc_string(now), manual_override_reason="; ".join(value.override_reason for value in request.price_inputs if value.override_reason) or None)))
+    draft = SaveDraft(expected_version=request.expected_version, spec=spec, price_inputs=request.price_inputs,
+        adverse_buffer=request.adverse_buffer, total_fee_bound_cash=request.total_fee_bound_cash)
+    require(service.proposals is not None, "PROPOSALS_UNCONFIGURED", "Local Market proposals are required.")
+    return await service.proposals.save_draft(draft, subject, command_id, receipt_kind="PREFERENCES", receipt_request=body)

@@ -21,6 +21,7 @@ from .grants import StopEntries
 from .imports import AcceptImport, ReceiveImport, ReviewImport
 from .proposals import AdoptProposal, SaveDraft, T01, T01_PIN
 from .queries import ListOptions, LocalQueries
+from .preferences import PlanPreferences, save_preferences
 
 
 class CreateBasket(EvidenceModel):
@@ -252,6 +253,10 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
         payload = await body(request, SaveDraft)
         require(payload.spec.basket_id == basket_id, "BASKET_CHANGED", "URL and draft basket differ.")
         return await proposer().save_draft(payload, user.username, key)
+
+    @app.post("/options-api/v1/baskets/{basket_id}/preferences")
+    async def preferences(basket_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        return await save_preferences(service, basket_id, await body(request, PlanPreferences), user.username, key)
 
     @app.post("/options-api/v1/baskets/{basket_id}/proposals", status_code=202)
     async def proposals(basket_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
