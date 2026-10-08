@@ -18,7 +18,7 @@ class CashReductionRepository:
         self.dispatch, self.sessions = dispatch, dispatch.sessions
         self.reflections = CashReflectionRepository(dispatch)
 
-    async def _entry(self, session, target, order_id):
+    async def _entry(self, session, target, order_id, *, side="BUY"):
         stored = await row(session, "SELECT * FROM order_cash_reflection WHERE account_key=:key AND order_id=:order",
             {"key": account_key(target), "order": order_id})
         entry = await self.reflections._proof(session, stored)
@@ -29,8 +29,8 @@ class CashReductionRepository:
                 and receipt.status == "REFLECTED" and receipt.reservation_id == entry.query.reservation_id
                 and receipt.bound_legacy_order_id == str(order_id) and receipt.claim_hash == original["receipt"].claim_hash
                 and account_key(receipt.execution_target) == account_key(target)
-                and entry.native_evidence.state.query.side == "BUY",
-                "CASH_OWNERSHIP_INVALID", "Entry must retain its original reflected buy and Risk receipt.")
+                and entry.native_evidence.state.query.side == side,
+                "CASH_OWNERSHIP_INVALID", "Execution must retain its original reflected order and Risk receipt.")
         return entry, original["request"].claim
 
     @staticmethod

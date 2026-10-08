@@ -148,6 +148,9 @@ class ExposureService:
             raise OptionDomainError("RESERVATION_NOT_FOUND", "Reservation is not in this account.", status=404)
         self.wire(stored, target)
         terminal = None
+        if request.reason == "OWNED_CASH_FLAT":
+            from .cash_flat import release_flat
+            return await release_flat(self, stored, reservation_id, request, body)
         if stored["status"] in {"COMMITTED", "REFLECTED"}:
             require(self.terminal_orders is not None and request.orders_evidence_ref is not None
                     and stored["bound_legacy_order_id"] is not None, "EXPOSURE_UNRESOLVED",
