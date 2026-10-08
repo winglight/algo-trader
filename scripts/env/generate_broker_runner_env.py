@@ -62,6 +62,7 @@ def _default_content() -> str:
         "BROKER_RUNNER_REQUEST_TIMEOUT_SECONDS": settings.request_timeout_seconds,
         "BROKER_RUNNER_STREAM_QUEUE_SIZE": settings.stream_queue_size,
         "BROKER_RUNNER_OPTIONS_CERTIFICATES": settings.options_certificates_json,
+        "BROKER_RUNNER_OPTIONS_CALENDAR_RULES": settings.options_calendar_rules_json,
         # This authenticates the main API facade to the Broker Runner and must
         # stay identical on both services. Root .env is the shared source.
         "BROKER_RUNNER_ADMIN_TOKEN": (

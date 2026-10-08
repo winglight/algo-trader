@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import date
+from zoneinfo import ZoneInfo
 import re
 
 from .options import OptionDTO, OptionScope, BrokerOptionBinding, check, timestamp
@@ -68,7 +69,11 @@ class OptionTradingSession(OptionDTO):
         elif self.session_open_at is not None and self.session_close_at is not None:
             check(timestamp(self.session_open_at) < timestamp(self.session_close_at), "Invalid session interval")
             check(all(timestamp(self.session_open_at) <= timestamp(value) <= timestamp(self.session_close_at)
-                      for value in times[2:] if value is not None), "Broker cutoff lies outside session")
+                      for value in times[2:4] if value is not None), "Broker trading cutoff lies outside session")
+            if self.exercise_cutoff_at is not None:
+                exercise = timestamp(self.exercise_cutoff_at)
+                check(timestamp(self.session_open_at) <= exercise and exercise.astimezone(ZoneInfo("America/New_York")).date().isoformat() == self.trade_date,
+                      "Exercise cutoff must belong to the same market day")
         if not self.reason_codes:
             check(self.is_trading_day and all(value is not None for value in times[:4]), "Usable calendar requires all entry/close facts")
 

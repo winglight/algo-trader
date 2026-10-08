@@ -37,6 +37,7 @@ from src.broker_runner.admission_control import RunnerAdmissionControl, ordinary
 from src.broker_runner.options_stream_routes import router as option_stream_router
 from src.broker_runner.options_context import RunnerOptionContext
 from src.broker_runner.options_certification import OptionCertificates
+from src.broker_runner.options_calendar_rules import BrokerCalendarRules
 from src.broker_runner.options_lifecycle import OptionLifecycleArchive
 from src.broker_runner.options_normalization import RunnerOptionNormalizer
 from src.broker_runner.options_backfill import RunnerOptionActivityBackfill
@@ -755,6 +756,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 journal=app.state.option_journal,
                 normalizer=RunnerOptionNormalizer(app.state.option_journal),
                 certificates=OptionCertificates.from_json(settings.options_certificates_json),
+                calendar_rules=BrokerCalendarRules.from_json(settings.options_calendar_rules_json),
             )
             dispatch = GuardedStockDispatch(StockDispatchRepository(create_session_factory(database_engine)),
                 app.state.option_context, orders=None, risk=None)
