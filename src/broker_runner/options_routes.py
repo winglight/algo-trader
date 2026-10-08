@@ -60,6 +60,8 @@ async def _invoke(request, request_type, response_type, method, *, allowed=READE
         lifecycle = getattr(request.app.state, "option_lifecycle_archive", None)
         normalizer = getattr(runtime, "normalizer", None)
         flex_options = {}
+        if active.adapter_id == "alpaca_paper" and lifecycle is not None:
+            flex_options["lifecycle_state"] = lifecycle.revision_state(scope)
         if active.adapter_id == "ibkr_paper" and lifecycle is not None:
             flex_options["flex_state"] = lifecycle.flex_state(scope)
             if normalizer is not None:

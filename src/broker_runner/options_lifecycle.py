@@ -15,6 +15,10 @@ class OptionLifecycleArchive:
     def flex_state(self, scope):
         return FlexRequestState(self.sessions, scope)
 
+    def revision_state(self, scope):
+        from .options_lifecycle_revisions import LifecycleRevisions
+        return LifecycleRevisions(self.sessions, scope)
+
     async def retain(self, scope, raw):
         require(type(raw) is bytes and 0 < len(raw) <= 8 * 1024 * 1024,
                 "RAW_PAYLOAD_INVALID", "Lifecycle source must contain bounded original bytes.")
