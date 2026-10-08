@@ -42,7 +42,7 @@ async def ib_database():
         async with database(target) as (groups, _, sessions, _):
             source = (ROOT / "data/algo_trader.sql").read_text()
             async with sessions() as session:
-                for name in ("RUNNER_JOURNAL", "RUNNER_NORMALIZATION", "OPTION_DISPATCH"):
+                for name in ("RUNNER_JOURNAL", "RUNNER_NORMALIZATION", "OPTION_DISPATCH", "LIFECYCLE_EVIDENCE"):
                     block = source.split(f"-- ATI_OPTIONS_V9_{name}_BEGIN", 1)[1].split(f"-- ATI_OPTIONS_V9_{name}_END", 1)[0]
                     block = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("--"))
                     for statement in block.split(";"):
@@ -51,7 +51,9 @@ async def ib_database():
                 yield groups, sessions, target
             finally:
                 async with sessions() as session:
-                    for table in ("broker_option_normalization_attempt", "broker_option_normalization_cursor", "broker_option_qualification",
+                    for table in ("broker_option_flex_trade_cancel", "broker_option_flex_day", "broker_option_flex_revision",
+                                  "broker_option_flex_statement", "broker_option_flex_account", "broker_option_lifecycle_evidence",
+                                  "broker_option_normalization_attempt", "broker_option_normalization_cursor", "broker_option_qualification",
                                   "broker_option_event_outbox", "broker_option_watermark", "broker_option_raw_event", "broker_option_journal_account", "broker_option_cancel", "broker_option_dispatch"):
                         await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": account_key(target)})
 
@@ -232,7 +234,97 @@ def test_ib_opt_and_bag_retain_native_identity_before_socket_send(monkeypatch):
                     fees = (await session.execute("""SELECT revision,status FROM option_fee_revision
                         WHERE account_key=:key ORDER BY revision""", {"key": account_key(target)})).mappings().all()
                     assert [(row["revision"], row["status"]) for row in fees] == [(1, "PROVISIONAL"), (2, "PROVISIONAL")]
+                await flex_cancellation_flow(journal, normalizer, collector, groups, sessions, target, opening_groups[0])
             finally:
                 async with sessions() as session:
                     await session.execute("DELETE FROM broker_option_dispatch WHERE account_key=:key", {"key": account_key(target)})
     asyncio.run(scenario())
+
+
+async def flex_cancellation_flow(journal, normalizer, collector, groups, sessions, target, group_id):
+    """Continue the existing corrected execution through official XML import."""
+    import base64
+    from hashlib import sha256
+    from xml.etree import ElementTree as ET
+    from ati_shared_sdk.common.options.flex import FlexStatementImport
+    from src.broker_runner.options_lifecycle import OptionLifecycleArchive
+    from tests.orders.test_options_groups_mariadb import lots
+    from algo_trader_broker_adapter_ibkr_paper import IBKRPaperAdapter
+    from algo_trader_broker_sdk.options import OptionVerifiedAccount
+
+    async with sessions() as session:
+        records = (await session.execute("""SELECT raw_payload FROM broker_option_raw_event
+            WHERE account_key=:key AND source='IB_OPTION_CALLBACK' ORDER BY received_at,receipt_id""",
+            {"key": account_key(target)})).mappings().all()
+    native = next(strict_json_loads(row["raw_payload"]) for row in records
+        if strict_json_loads(row["raw_payload"]).get("kind") == "execDetails"
+        and strict_json_loads(row["raw_payload"])["execution"]["execId"].endswith(".02"))
+    original = native["execution"]
+    root = ET.Element("FlexQueryResponse", type="AF", queryName="explicit-cancel-fixture")
+    statements = ET.SubElement(root, "FlexStatements", count="1")
+    statement = ET.SubElement(statements, "FlexStatement", accountId=native["native_account_ref"],
+        fromDate="20261007", toDate="20261007", whenGenerated="20261008;220001")
+    for section in ("OptionEAE", "OpenPositions", "CashTransactions"):
+        ET.SubElement(statement, section)
+    trades = ET.SubElement(statement, "Trades")
+    fields = dict(accountId=native["native_account_ref"], assetCategory="OPT", currency="USD", levelOfDetail="EXECUTION",
+        conid=str(native["contract"]["conId"]), symbol=native["contract"]["localSymbol"], multiplier="100",
+        buySell="BUY", quantity="2", tradePrice="1.24", tradeDate="20261007", tradeID="native-trade-1",
+        transactionID="native-transaction-1", ibExecID=original["execId"])
+    ET.SubElement(trades, "Trade", **fields)
+    ET.SubElement(trades, "Trade", **{**fields, "tradeID": "native-cancel-2", "transactionID": "native-transaction-2",
+        "quantity": "-2", "origTradeID": "native-trade-1", "origTransactionID": "native-transaction-1",
+        "origTradeDate": "20261007", "origTradePrice": "1.24"})
+    raw = ET.tostring(root)
+    archive = OptionLifecycleArchive(sessions)
+    scope = RunnerOptionContext.scope(target)
+    ib = SimpleNamespace(isConnected=lambda: True, managedAccounts=lambda: [native["native_account_ref"]])
+    async def read_options(operation): return await operation(ib)
+    # The previous native walkthrough disposes its client. This new process
+    # consumes persisted execution proofs with an explicit synthetic connection.
+    adapter = IBKRPaperAdapter({}, client=SimpleNamespace(read_options=read_options,
+        connection_state_snapshot=lambda: dict(connected=True, connected_since="fixture-import-connection")))
+    adapter.bind_option_account(OptionVerifiedAccount(scope, "IBKR", native["native_account_ref"]))
+    async def guard(checked):
+        assert checked == scope
+        return adapter, native["native_account_ref"]
+    async def verified(checked):
+        await guard(checked)
+        return adapter, adapter._option_account_binding
+    runtime = SimpleNamespace(guard=guard, verified_account=verified, normalizer=normalizer)
+    before = (await journal.page(query(target))).head_sequence
+    request = FlexStatementImport(context=target, file_hash=sha256(raw).hexdigest(), xml_base64=base64.b64encode(raw).decode())
+    async with runner_http(journal, runtime, role="account") as (client, _, app):
+        app.state.option_lifecycle_archive = archive
+        receipt = await client.import_option_flex_statement(request)
+        assert not receipt.complete and receipt.unresolved_refs[0].startswith("FLEX_TRADE_CANCEL_PENDING:")
+        await RunnerOptionNormalizer(journal).replay(adapter, target)
+        receipt = await client.import_option_flex_statement(request)
+        assert receipt.complete
+        assert (await journal.page(query(target))).head_sequence == before + 2
+        await RunnerOptionNormalizer(journal).replay(adapter, target)
+        assert await client.import_option_flex_statement(request) == receipt
+    page = await journal.page(query(target, after=before))
+    bust = page.events[-1].fact
+    assert bust.kind == "EXECUTION" and bust.is_bust and bust.revision == 3
+    assert bust.contracts is None and bust.price is None
+    await collector.ingest(page)
+    await collector.replay(target)
+    assert all(item["signed_remaining_contracts"] == 0 for item in await lots(sessions, target))
+    state = await groups.details(target, group_id)
+    assert "ALLOCATION_PENDING" in state["progress_reasons"]
+    async with sessions() as session:
+        fees = (await session.execute("SELECT revision,status FROM option_fee_revision WHERE account_key=:key ORDER BY revision",
+            {"key": account_key(target)})).mappings().all()
+        assert [(row["revision"], row["status"]) for row in fees] == [(1, "PROVISIONAL"), (2, "PROVISIONAL")]
+    later = deepcopy(native)
+    later["execution"]["execId"] = original["execId"].rpartition(".")[0] + ".03"
+    from ati_shared_sdk.common.options.canonical import canonical_bytes
+    received = await journal.receive(target, source="IB_OPTION_CALLBACK", raw_payload=canonical_bytes(later),
+        native_event_id=later["execution"]["execId"])
+    assert not await RunnerOptionNormalizer(journal).process(adapter, target, received.raw.receipt_id)
+    async with sessions() as session:
+        result = (await session.execute("SELECT reason FROM broker_option_normalization_attempt WHERE receipt_id=:id",
+            {"id": received.raw.receipt_id})).mappings().first()
+        assert result["reason"] == "FLEX_TRADE_CANCEL_REVIEW"
+    assert all(item["signed_remaining_contracts"] == 0 for item in await lots(sessions, target))
