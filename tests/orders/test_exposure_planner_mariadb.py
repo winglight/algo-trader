@@ -47,17 +47,29 @@ def test_real_cash_plan_uses_server_evidence_retains_inputs_and_claims_exact_ful
     async def scenario():
         async with environment() as env:
             env.submission.raw_payload = {"required_cash": "0", "fee_policy": {"opening_fee_cash": "0"}}
+            original = await env.planner.plan(env.order, env.submission)
+            reserved = await env.client.reserve(original)
+            initial = await env.dispatch_repo.record_reservation(env.target, env.order.id, reserved)
+            env.submission.limit_price = 30.0
+            adjusted = await env.admission.revise_unsent(env.order, env.submission,
+                command_id="amend-original-limit", expected_version=initial["version"])
+            assert adjusted.reservation_id == reserved.reservation_id and adjusted.status == "HELD"
+            assert adjusted.held_bp_cash == "32" and adjusted.resource_version == 2
+            # The next first send uses the amended source/receipt; no second
+            # reservation and no native modify callback is involved.
+            assert await env.admission.revise_unsent(env.order, env.submission,
+                command_id="amend-original-limit", expected_version=initial["version"]) == adjusted
             send = AsyncMock(return_value="accepted")
             assert await env.admission.dispatch(env.order, env.submission, send) == "accepted"
             state = await env.dispatch_repo.get(env.target, env.order.id)
             assert state["phase"] == "ACKNOWLEDGED"
-            assert state["estimate"].required_cash == state["request"].claim.required_cash == "22"
-            assert state["estimate"].required_buying_power == state["request"].claim.incremental_max_loss_cash == "22"
+            assert state["estimate"].required_cash == state["request"].claim.required_cash == "32"
+            assert state["estimate"].required_buying_power == state["request"].claim.incremental_max_loss_cash == "32"
             assert state["policy"] == env.policy and state["estimate"].fees == env.fees
             assert state["request"].claim.owner_domain == "MANUAL"
             assert state["request"].order_payload_hash == submission_hash(env.submission)
             receipt = await env.client.get(state["reservation_id"], env.target)
-            assert receipt.held_bp_cash == receipt.held_risk_cash == "22" and receipt.bound_legacy_order_id == str(env.order.id)
+            assert receipt.held_bp_cash == receipt.held_risk_cash == "32" and receipt.bound_legacy_order_id == str(env.order.id)
             send.assert_awaited_once()
     asyncio.run(scenario())
 

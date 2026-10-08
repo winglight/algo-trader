@@ -75,6 +75,12 @@ async def claim(request: Request, reservation_id: str = Depends(identity)):
     return await service(request).claim(reservation_id, await body(request, ExposureCommit))
 
 
+@router.post("/{reservation_id}/adjust")
+async def adjust(request: Request, reservation_id: str = Depends(identity)):
+    from ati_shared_sdk.common.options.exposure import ExposureAdjust
+    return await service(request).adjust(reservation_id, await body(request, ExposureAdjust))
+
+
 @router.post("/{reservation_id}/release")
 async def release(request: Request, reservation_id: str = Depends(identity)):
     return await service(request).release(reservation_id, await body(request, ExposureRelease))
