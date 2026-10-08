@@ -11,6 +11,7 @@ from ati_shared_sdk.common.license_state import LocalLicenseManager
 __all__ = [
     "get_license_manager",
     "get_license_snapshot",
+    "refresh_cloud_license",
     "is_service_licensed",
     "require_service_license",
     "require_runtime_entitlement",
@@ -57,6 +58,23 @@ def get_license_manager(request: Request) -> LocalLicenseManager:
 
 def get_license_snapshot(request: Request) -> dict[str, Any]:
     return get_license_manager(request).snapshot()
+
+
+def refresh_cloud_license(manager: LocalLicenseManager) -> dict[str, Any]:
+    """Let Cloud renew a bound lease even when its local deadline has elapsed."""
+    state = manager.revalidate_cloud_binding()
+    lease = state.get("runtime_lease")
+    if (
+        state.get("environment_id")
+        and state.get("license_state") != "revoked"
+        and isinstance(lease, dict)
+        and lease.get("cloud_lease_id")
+        and lease.get("license_status", "active") == "active"
+    ):
+        # Cloud still checks authentication, binding and membership. Local
+        # expiry must not prevent a valid online grant from being refreshed.
+        return manager.renew_runtime_lease()
+    return state
 
 
 def is_service_licensed(request: Request, service_name: str) -> bool:
