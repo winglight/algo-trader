@@ -48,6 +48,7 @@ async def setup(*, broker="ALPACA"):
                 guard=guard, admission=admission, order=SimpleNamespace(id=order_ids[0]), other=SimpleNamespace(id=order_ids[1]))
         finally:
             async with env.sessions() as session:
+                await session.execute("DELETE FROM order_exposure_amendment WHERE account_key=:key", {"key": env.scope.key})
                 await session.execute("DELETE FROM order_exposure_dispatch WHERE account_key=:key", {"key": env.scope.key})
                 await session.execute("DELETE FROM option_order_account WHERE account_key=:key", {"key": env.scope.key})
                 for identifier in order_ids:

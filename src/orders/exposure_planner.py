@@ -43,6 +43,12 @@ class CashExposurePlanner:
                 "EXPOSURE_POLICY_UNAVAILABLE", "Account policy is stale or dated in the future.")
 
     async def plan(self, order, submission, *, modification=False):
+        return await self._plan(order, submission, modification=modification)
+
+    async def replacement(self, order, submission):
+        return await self._plan(order, submission, replacement=True)
+
+    async def _plan(self, order, submission, *, modification=False, replacement=False):
         require(self.policies is not None, "EXPOSURE_POLICY_UNAVAILABLE", "Authenticated account policy is required.")
         value = await self.policies.resolve(order, submission)
         require(value is not None, "EXPOSURE_POLICY_UNAVAILABLE", "Missing policy is not a disabled account.")
@@ -53,10 +59,10 @@ class CashExposurePlanner:
         if not policy.enabled:
             require(not await self.repository.has_order(order.id), "EXPOSURE_DISPATCH_UNRESOLVED", "Retained admission prevents opting this order out.")
             return None
-        require(not modification, "EXPOSURE_MODIFICATION_REQUIRES_RECONCILIATION", "Replacement needs an exposure adjustment proof.")
+        require(not modification, "EXPOSURE_MODIFICATION_REQUIRES_RECONCILIATION", "Native replacement requires its own reconciliation.")
         payload_hash = submission_hash(submission)
         previous = await self.repository.get(target, order.id)
-        if previous is not None:
+        if previous is not None and not replacement:
             require(previous["request"].claim.execution_target == target and previous["order_payload_hash"] == payload_hash,
                     "CONTENT_HASH_CONFLICT", "Order is already bound to its original admission.")
             require(previous.get("estimate") is not None, "EXPOSURE_ESTIMATE_UNAVAILABLE", "Cash admission requires retained estimation evidence.")
@@ -107,6 +113,11 @@ class CashExposurePlanner:
                 estimation_source=estimate.estimation_source, estimation_as_of=estimate.estimation_as_of,
                 expires_at=utc_string(min(utc_datetime(estimate.expires_at), utc_datetime(policy.expires_at))),
                 broker_snapshot_id=account.observation.snapshot_id, reduction_ref=reduction.reduction_ref if reduction else None))
+        if replacement:
+            require(previous is not None and previous["phase"] in {"PREPARED", "RESERVED"}
+                    and estimate.estimation_source == "cash-limit-v1", "EXPOSURE_ADJUSTMENT_FORBIDDEN",
+                    "Only an unsent supported cash opening can be revised.")
+            return request, estimate, policy
         state = await self.repository.prepare(order.id, request, estimation_evidence=estimate,
             policy_evidence=policy.model_dump(mode="json"))
         return state["request"]

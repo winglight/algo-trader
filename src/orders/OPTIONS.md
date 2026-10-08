@@ -393,3 +393,28 @@ Account activities and its admitted closing claims, then releases the original
 entry and related zero-risk close claims atomically. Partial closes retain the
 entry claim. `order_cash_risk_release` saves the immutable proof and release
 receipt, so a restart or lost reply resumes settlement without another release.
+
+Unsent cash opening amendments use `LegacyExposureAdmission.revise_unsent`
+with an explicit command_id and observed Orders version. The original cash
+estimate, policy, claim and receipt are retained with the freshly calculated
+replacement before any Risk call. Only RESERVED orders without a native
+send payload are eligible. A pending amendment blocks ordinary prepare and
+the final begin_send boundary; response loss resumes the retained request.
+
+Risk's Orders-authenticated POST `/internal/exposure/v1/reservations/{id}/adjust`
+accepts `ExposureAdjust`: context, command_id, expected_version,
+previous_claim_hash and a complete replacement ExposureReserve. It independently
+reads Account and rechecks current budget/context/checkpoint and the complete
+replacement amount under the shared account lock, excluding the original
+reservation from totals. Only unclaimed, unexpired HELD cash openings with the
+same owner, original admission command, instruments and direction may change.
+The same reservation ID is retained; amounts, exact payload/claim hashes and
+resource version change atomically with the command receipt and outbox.
+
+Orders applies only the matching checked receipt and retains an immutable
+amendment record before the next first send. Applied commands replay the original
+receipt. Transport uncertainty remains PENDING; an explicit rejection can unblock
+the original only after Risk proves its claim unchanged. Orders that have crossed
+the send boundary continue to require native terminal reconciliation; this API
+cannot edit them. Install the synchronized LEGACY_ADMISSION amendment table and
+the EXPOSURE command constraint update before enabling the new path.

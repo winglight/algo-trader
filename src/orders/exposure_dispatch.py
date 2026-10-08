@@ -192,6 +192,8 @@ class ExposureDispatchRepository:
         evidence = None if estimation_evidence is None else {"estimate": estimation_evidence.model_dump(mode="json"), "policy": policy_evidence}
         async with self.sessions() as session:
             await lock_account(session, target)
+            from .exposure_adjustment import require_no_adjustment
+            await require_no_adjustment(session, target, order_id)
             existing = await row(session, "SELECT * FROM order_exposure_dispatch WHERE account_key=:key AND order_id=:order", params)
             if existing:
                 require(existing["request_hash"] == digest(request.model_dump(mode="json")),
@@ -239,6 +241,8 @@ class ExposureDispatchRepository:
         params = {"key": account_key(target), "order": order_id}
         async with self.sessions() as session:
             await lock_account(session, target)
+            from .exposure_adjustment import require_no_adjustment
+            await require_no_adjustment(session, target, order_id)
             current = self._read(await row(session, "SELECT * FROM order_exposure_dispatch WHERE account_key=:key AND order_id=:order", params))
             require(current["phase"] == "RESERVED", "EXPOSURE_DISPATCH_UNRESOLVED", "An order that crossed the send boundary cannot be sent again.")
             require(receipt.execution_target == target and receipt.status == "COMMITTED" and
@@ -270,6 +274,10 @@ class LegacyExposureAdmission:
         now = self.clock()
         require(now.tzinfo is not None and utc_datetime(request.claim.estimation_as_of) <= now < utc_datetime(request.claim.expires_at),
                 "EXPOSURE_ESTIMATE_EXPIRED", "A committed reservation does not extend the estimate's validity.")
+
+    async def revise_unsent(self, order, submission, *, command_id, expected_version):
+        from .exposure_adjustment import revise_unsent
+        return await revise_unsent(self, order, submission, command_id=command_id, expected_version=expected_version)
 
     async def dispatch(self, order, submission, send, *, modification=False):
         request = await self.planner.plan(order, submission, modification=modification)

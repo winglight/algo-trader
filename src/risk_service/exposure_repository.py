@@ -479,6 +479,52 @@ class ExposureRepository:
             row = await self._row(session, "SELECT * FROM account_exposure_claims WHERE reservation_id=:id", {"id": reservation_id})
             return self._read(row)
 
+    async def adjust_held(self, reservation_id, request, *, expected_version, previous_claim_hash):
+        key = request.account.key
+        async with self.sessions() as session:
+            budget = await self._lock(session, key)
+            now = self._now()
+            stored = await self._row(session, "SELECT * FROM account_exposure_claims WHERE account_key=:key AND reservation_id=:id FOR UPDATE",
+                {"key": key, "id": reservation_id})
+            require(stored is not None, "RESERVATION_NOT_FOUND", "Reservation is not in this account.")
+            original = self._read(stored)
+            require(stored["status"] == "HELD" and stored["expires_at"] > now
+                    and stored["bound_order_group_id"] is None and stored["bound_legacy_order_id"] is None,
+                    "EXPOSURE_ADJUSTMENT_FORBIDDEN", "Only an unclaimed, unexpired reservation may be edited.")
+            require(stored["resource_version"] == expected_version, "VERSION_CONFLICT", "Reservation version changed.")
+            claim, previous = request.source_claim, AccountExposureClaim.model_validate(original["source_claim"])
+            require(original["claim_hash"] == previous_claim_hash and previous.opening_or_reducing == "OPENING"
+                    and (claim.execution_target, claim.command_id, claim.owner_domain, claim.owner_id, claim.estimation_source) ==
+                        (previous.execution_target, previous.command_id, previous.owner_domain, previous.owner_id, previous.estimation_source)
+                    and [(item.instrument_id, item.asset_class) for item in claim.contract_deltas] ==
+                        [(item.instrument_id, item.asset_class) for item in previous.contract_deltas]
+                    and all(decimal_value(item.signed_quantity) * decimal_value(before.signed_quantity) > 0
+                            for item, before in zip(claim.contract_deltas, previous.contract_deltas)),
+                    "EXPOSURE_ADJUSTMENT_INVALID", "Adjustment cannot change the original account, owner or instruments.")
+            require(timedelta(0) <= now - utc_datetime(claim.estimation_as_of).replace(tzinfo=None) <= timedelta(seconds=5)
+                    and now < utc_datetime(claim.expires_at).replace(tzinfo=None), "EXPOSURE_ESTIMATE_EXPIRED", "Adjustment needs a fresh estimate.")
+            self._ready(budget, now)
+            require((budget["profile_id"], budget["generation"], budget["account_checkpoint"], budget.get("broker_snapshot_id") or budget["snapshot_id"]) ==
+                    (request.profile_id, request.expected_generation, request.account_checkpoint, request.snapshot_id),
+                    "ACCOUNT_CHECKPOINT_CHANGED", "Adjustment differs from the current account context or checkpoint.")
+            totals = await self._row(session, """SELECT COALESCE(SUM(remaining_bp_cash),0) AS bp,
+                COALESCE(SUM(remaining_cash),0) AS cash, COALESCE(SUM(held_risk_cash),0) AS risk FROM account_exposure_claims
+                WHERE account_key=:key AND reservation_id<>:id AND
+                    (status IN ('COMMITTED','REFLECTED') OR (status='HELD' AND expires_at>:now))""", {"key": key, "id": reservation_id, "now": now})
+            self._capacity(budget, totals, *(decimal_value(getattr(request, field)) for field in
+                ("required_bp_cash", "required_cash", "incremental_risk_cash")))
+            await session.execute("""UPDATE account_exposure_claims SET request_hash=:request_hash,order_payload_hash=:order_hash,
+                source_claim=:source,claim_hash=:claim_hash,held_bp_cash=:bp,remaining_bp_cash=:bp,
+                held_cash=:cash,remaining_cash=:cash,held_risk_cash=:risk,account_checkpoint=:checkpoint,
+                expires_at=:expiry,resource_version=resource_version+1 WHERE reservation_id=:id""",
+                dict(id=reservation_id, request_hash=digest(request.model_dump(mode="json")), order_hash=request.order_payload_hash,
+                    source=canonical_bytes(claim.model_dump(mode="json")).decode(), claim_hash=digest(claim.model_dump(mode="json")),
+                    bp=claim.required_buying_power, cash=claim.required_cash, risk=claim.incremental_max_loss_cash,
+                    checkpoint=request.account_checkpoint, expiry=min(now + timedelta(seconds=30), utc_datetime(claim.expires_at).replace(tzinfo=None))))
+            await self._event(session, key, reservation_id, "RESERVATION_ADJUSTED",
+                {"reservation_id": reservation_id, "previous_claim_hash": previous_claim_hash, "claim_hash": digest(claim.model_dump(mode="json"))})
+            return self._read(await self._row(session, "SELECT * FROM account_exposure_claims WHERE reservation_id=:id", {"id": reservation_id}))
+
     async def get(self, account: AccountScope, reservation_id: str) -> dict | None:
         async with self.sessions() as session:
             row = await self._row(session, "SELECT * FROM account_exposure_claims WHERE account_key=:key AND reservation_id=:id",

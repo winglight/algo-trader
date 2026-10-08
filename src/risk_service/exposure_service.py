@@ -112,6 +112,31 @@ class ExposureService:
             return self.wire(await repo.reserve(internal, reduction_evidence=reduction), target)
         return await self.repository.public_command(scope, claim.command_id, "RESERVE", body, execute)
 
+    async def adjust(self, reservation_id, request):
+        from ati_shared_sdk.common.options.exposure import ExposureAdjust
+        request = ExposureAdjust.model_validate(request.model_dump(mode="json"))
+        target, replacement = request.context, request.replacement
+        scope, claim = self.scope(target), replacement.claim
+        body = {"reservation_id": reservation_id, **request.model_dump(mode="json")}
+        prior = await self.repository.command_receipt(scope, request.command_id, "ADJUST", body)
+        if prior is not None:
+            return prior
+        self.certify(claim)
+        evidence = await self.proof(target)
+        require(replacement.account_checkpoint == evidence.checkpoint and claim.broker_snapshot_id == evidence.observation.snapshot_id,
+                "ACCOUNT_CHECKPOINT_CHANGED", "Adjustment requires current independent Account evidence.")
+        internal = ExposureRequest(account=scope, profile_id=target.profile_id, expected_generation=target.expected_generation,
+            command_id=claim.command_id, owner_domain=claim.owner_domain, owner_id=claim.owner_id,
+            order_payload_hash=replacement.order_payload_hash, required_bp_cash=claim.required_buying_power,
+            required_cash=claim.required_cash, incremental_risk_cash=claim.incremental_max_loss_cash,
+            estimation_source=claim.estimation_source, snapshot_id=claim.broker_snapshot_id,
+            account_checkpoint=replacement.account_checkpoint, source_claim=claim)
+        async def execute(repo):
+            await repo.verify_account_evidence(evidence)
+            return self.wire(await repo.adjust_held(reservation_id, internal,
+                expected_version=request.expected_version, previous_claim_hash=request.previous_claim_hash), target)
+        return await self.repository.public_command(scope, request.command_id, "ADJUST", body, execute)
+
     async def claim(self, reservation_id, request: ExposureCommit):
         request = ExposureCommit.model_validate(request.model_dump(mode="json"))
         scope, target = self.scope(request.context), request.context
