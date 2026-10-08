@@ -10,7 +10,7 @@ from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Identi
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads, utc_string
 from ati_shared_sdk.common.options.errors import require
 
-from .repository import checked, row
+from .repository import checked, row, wire
 
 
 class ListOptions(EvidenceModel):
@@ -22,10 +22,32 @@ class ListOptions(EvidenceModel):
     basket_id: Identifier | None = None
     plan_id: Identifier | None = None
     plan_version: int | None = Field(default=None, ge=1)
+    template_id: Identifier | None = None
+    template_version: int | None = Field(default=None, ge=1)
     underlying: Literal["SPY", "QQQ"] | None = None
     status: str | None = Field(default=None, min_length=1, max_length=24)
     from_date: date | None = None
     to_date: date | None = None
+
+
+def validate_filters(query):
+    require(query.from_date is None or query.to_date is None or query.from_date <= query.to_date,
+            "QUERY_DATE_RANGE_INVALID", "The start date must not follow the end date.")
+    require(query.template_version is None or query.template_id is not None,
+            "QUERY_TEMPLATE_REQUIRED", "Template version requires a template ID.")
+
+
+def template_filter(query, expression, conditions, params):
+    if query.template_id is None:
+        return
+    pin = dict(template_id=query.template_id)
+    if query.template_version is not None:
+        pin['version'] = query.template_version
+    clause = f"JSON_CONTAINS({expression},:template_pin)=1"
+    if query.template_id == 'CUSTOM' and query.template_version is None:
+        clause = f"({clause} OR JSON_LENGTH({expression})=0)"
+    conditions.append(clause)
+    params['template_pin'] = wire(pin)
 
 
 class LocalQueries:
@@ -34,8 +56,7 @@ class LocalQueries:
 
     async def list(self, subject, query, *, rounds=False):
         filters = query.model_dump(mode="json", exclude={"cursor", "limit"})
-        require(query.from_date is None or query.to_date is None or query.from_date <= query.to_date,
-                "QUERY_DATE_RANGE_INVALID", "The start date must not follow the end date.")
+        validate_filters(query)
         scope = digest([subject, "rounds" if rounds else "baskets", filters])
         alias, identity = ("r", "round_id") if rounds else ("b", "basket_id")
         conditions, params = ["b.subject=:subject"], {"subject": subject, "limit": query.limit + 1}
@@ -54,6 +75,10 @@ class LocalQueries:
         if query.underlying:
             conditions.append(underlying + "=:underlying")
             params["underlying"] = query.underlying
+        pins = "JSON_EXTRACT(p.payload,'$.spec.template_pins')"
+        if not rounds:
+            pins = f"COALESCE({pins},JSON_EXTRACT(d.payload,'$.spec.template_pins'),JSON_EXTRACT(o.payload,'$.selection.template_pins'))"
+        template_filter(query, pins, conditions, params)
         date_column = "r.trade_date" if rounds else "DATE(b.created_at)"
         for name, comparison in (("from_date", ">="), ("to_date", "<=")):
             if filters[name] is not None:
@@ -80,7 +105,7 @@ class LocalQueries:
         if not rounds:
             join += " LEFT JOIN option_local_draft d ON d.basket_id=b.basket_id LEFT JOIN option_local_origin o ON o.basket_id=b.basket_id"
         async with self.repository.sessions() as session:
-            records = (await session.execute(f"SELECT {columns},{underlying} AS underlying FROM option_local_basket b{join} LEFT JOIN option_local_plan p ON {plan_join} WHERE "
+            records = (await session.execute(f"SELECT {columns},{underlying} AS underlying,{pins} AS template_pins FROM option_local_basket b{join} LEFT JOIN option_local_plan p ON {plan_join} WHERE "
                 + " AND ".join(conditions) + f" ORDER BY {alias}.created_at,{alias}.{identity} LIMIT :limit", params)).mappings().all()
             head = await row(session, "SELECT sequence FROM option_local_event_cursor WHERE subject=:subject", params)
             as_of = utc_string(await self.repository.now(session))
@@ -88,6 +113,7 @@ class LocalQueries:
         for record in records[:query.limit]:
             item = {name: record[name] for name in ("basket_id", "resource_version", "plan_id", "plan_version", "underlying")}
             item.update(execution_target=checked(record["context"], record["context_hash"]),
+                template_pins=strict_json_loads(record["template_pins"]) if record["template_pins"] is not None else [],
                 created_at=utc_string(record["created_at"].replace(tzinfo=timezone.utc)))
             if rounds:
                 from .events import round_summary

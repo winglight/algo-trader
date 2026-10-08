@@ -22,6 +22,7 @@ from .grants import StopEntries
 from .imports import AcceptImport, ReceiveImport, ReviewImport
 from .proposals import AdoptProposal, SaveDraft, T01, T01_PIN
 from .queries import ListOptions, LocalQueries
+from .list_exports import export_list
 from .preferences import PlanPreferences, save_preferences
 from .round_views import read_round
 from .execution_views import execution_page
@@ -271,6 +272,16 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     async def list_rounds(query: ListOptions = Depends(), user=Depends(get_current_user)):
         return await LocalQueries(service.repository).list(user.username, query, rounds=True)
 
+    @app.get('/options-api/v1/baskets/export')
+    async def export_baskets(query: ListOptions = Depends(), user=Depends(get_current_user)):
+        content, headers = await export_list(service.repository, user.username, query, 'baskets')
+        return Response('\ufeff'+content, media_type='text/csv', headers=headers)
+
+    @app.get('/options-api/v1/rounds/export')
+    async def export_rounds(query: ListOptions = Depends(), user=Depends(get_current_user)):
+        content, headers = await export_list(service.repository, user.username, query, 'rounds')
+        return Response('\ufeff'+content, media_type='text/csv', headers=headers)
+
     @app.get("/options-api/v1/baskets/{basket_id}")
     async def read(basket_id: str, user=Depends(get_current_user)):
         return await service.repository.read(basket_id, user.username)
@@ -294,6 +305,11 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     async def list_audit(query: AuditQuery = Depends(), user=Depends(get_current_user)):
         return await audit_page(service.repository, user.username, query)
 
+    @app.get('/options-api/v1/audit/export')
+    async def export_audit(query: AuditQuery = Depends(), user=Depends(get_current_user)):
+        content, headers = await export_list(service.repository, user.username, query, 'audit')
+        return Response('\ufeff'+content, media_type='text/csv', headers=headers)
+
     @app.get("/options-api/v1/operations/diagnostics")
     async def export_diagnostics(round_id: Identifier | None = None, user=Depends(get_current_user)):
         report = await diagnostic_report(service, user.username, workers, round_id)
@@ -308,6 +324,11 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     @app.get("/options-api/v1/calendar")
     async def list_calendar(query: CalendarQuery = Depends(), user=Depends(get_current_user)):
         return await calendar_page(service.repository, user.username, query)
+
+    @app.get('/options-api/v1/calendar/export')
+    async def export_calendar(query: CalendarQuery = Depends(), user=Depends(get_current_user)):
+        content, headers = await export_list(service.repository, user.username, query, 'calendar')
+        return Response('\ufeff'+content, media_type='text/csv', headers=headers)
 
     @app.get("/options-api/v1/baskets/{basket_id}/calendar")
     async def get_calendar(basket_id: str, trade_date: date | None = None, user=Depends(get_current_user)):

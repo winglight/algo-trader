@@ -7,7 +7,7 @@ written to an account registry and is not broker certification evidence.
 from contextlib import asynccontextmanager
 import asyncio
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -24,7 +24,7 @@ from algo_trader_broker_sdk.options import QualificationResult, OptionVerifiedAc
 from algo_trader_broker_sdk.options_capabilities import require_options_extension
 from ati_shared_sdk.common.broker.client import BrokerRunnerClient
 from ati_shared_sdk.common.options.account_evidence import account_key
-from ati_shared_sdk.common.options.canonical import utc_string
+from ati_shared_sdk.common.options.canonical import utc_datetime, utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.http_errors import option_error_response
 from ati_shared_sdk.common.options.market import OptionMarketClient
@@ -254,7 +254,10 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
             certified = capability(scope, "PAPER_CERTIFIED")
             single = replace(certified.shapes[0], structure="LONG_CALL", max_legs=1, native_combo=False)
             return replace(certified, adapter_version=actual.adapter_version, shapes=certified.shapes + (single,),
-                observed_at=actual.observed_at, expires_at=actual.expires_at)
+                # Synthetic evidence is already one second old when received.
+                # Host and container DB clocks can differ by milliseconds;
+                # retain the real expiry and all production freshness checks.
+                observed_at=utc_string(utc_datetime(actual.observed_at)-timedelta(seconds=1)), expires_at=actual.expires_at)
     native = Native()
     assert require_options_extension(native) is native
     bus, sockets = QuoteBus(), []

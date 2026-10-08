@@ -62,3 +62,4 @@
 @media(max-width:760px){.workspace-pagehead{align-items:start}.workspace-pagehead h2{font-size:22px}.workspace-stage-notice{align-items:start;flex-wrap:wrap}.workspace-stage-notice small{display:block;margin-bottom:4px}.plan-schedule{grid-template-columns:minmax(0,1fr)}}
 
 .diagnostic-download{flex-wrap:wrap;margin-bottom:14px}[data-diagnostics]{white-space:nowrap}
+.list-filters .filter-advanced{flex-basis:100%;min-width:0;border-top:1px solid var(--line);padding-top:10px}.filter-advanced>summary{cursor:pointer;color:#637287;font-size:11px}.filter-advanced>.filters{margin-top:12px;margin-bottom:0}.filter-advanced .section-note{margin-bottom:0}

@@ -51,4 +51,5 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
             await client.aclose()
     return StreamingResponse(response_body(), status_code=upstream.status_code,
         headers={key: value for key, value in upstream.headers.items() if key.lower() in
-            {"content-type", "cache-control", "x-accel-buffering", "x-request-id"}})
+            {"content-type", "content-disposition", "cache-control", "x-accel-buffering", "x-request-id",
+             "x-options-as-of", "x-options-projection-revision", "x-options-row-count"}})

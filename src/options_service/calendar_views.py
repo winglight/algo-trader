@@ -9,7 +9,7 @@ from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.market_calendar import OptionMarketCalendarQuery
 from ati_shared_sdk.common.options.models import OptionExecutionSpec
 
-from .queries import ListOptions
+from .queries import ListOptions, template_filter, validate_filters
 from .repository import checked, row
 
 EVENTS = {"ENTRY_OPEN": "允许开始入场", "ENTRY_DEADLINE": "停止本轮入场", "EXIT_DUE": "必须退出", "EXPIRY": "合约到期日"}
@@ -23,8 +23,7 @@ class CalendarQuery(ListOptions):
 async def calendar_page(repository, subject, query):
     filters = query.model_dump(mode="json", exclude={"cursor", "limit"})
     scope = digest([subject, "calendar", filters])
-    require(query.from_date is None or query.to_date is None or query.from_date <= query.to_date,
-        "QUERY_DATE_RANGE_INVALID", "The start date must not follow the end date.")
+    validate_filters(query)
     conditions, params = ["b.subject=:subject"], dict(subject=subject, limit=query.limit + 1)
     for field in ("broker", "environment", "account_id"):
         if filters[field] is not None:
@@ -42,7 +41,9 @@ async def calendar_page(repository, subject, query):
         CASE WHEN r.round_id IS NOT NULL THEN 'ROUND' WHEN p.plan_id IS NOT NULL THEN 'CONFIRMED' ELSE 'DRAFT' END AS source_kind,
         o.payload AS origin_payload,o.payload_hash AS origin_hash FROM option_local_basket b
         LEFT JOIN option_local_round r ON r.active_basket_id=b.basket_id
-        LEFT JOIN option_local_plan p ON p.plan_id=b.current_plan_id
+        LEFT JOIN option_local_plan p ON p.basket_id=b.basket_id AND
+            ((r.round_id IS NOT NULL AND p.version=JSON_EXTRACT(r.payload,'$.entry_request.spec.plan_version'))
+             OR (r.round_id IS NULL AND p.plan_id=b.current_plan_id))
         LEFT JOIN option_local_draft d ON d.basket_id=b.basket_id
         LEFT JOIN option_local_origin o ON o.basket_id=b.basket_id WHERE {' AND '.join(conditions)}"""
     events = [f"SELECT base.*,'{kind}' AS kind,JSON_UNQUOTE(JSON_EXTRACT(spec_json,'$.{path}')) AS event_at FROM base WHERE spec_json IS NOT NULL" for kind, path in PATHS.items()]
@@ -59,6 +60,7 @@ async def calendar_page(repository, subject, query):
         if filters[field] is not None:
             conditions.append(f"{field}=:{field}")
             params[field] = filters[field]
+    template_filter(query, "COALESCE(JSON_EXTRACT(spec_json,'$.template_pins'),JSON_EXTRACT(origin_payload,'$.selection.template_pins'))", conditions, params)
     if query.kind:
         conditions.append("kind='EXPIRY'" if query.kind == "EXPIRY" else "kind<>'EXPIRY'")
     for field, operator in (("from_date", ">="), ("to_date", "<=")):
@@ -102,6 +104,7 @@ async def calendar_page(repository, subject, query):
             execution_target=checked(record["context"], record["context_hash"]), underlying=record["underlying"],
             kind=record["kind"], label=EVENTS[record["kind"]], at=record["event_at"], expiry_date=record["expiry_date"],
             trade_date=record["trade_date"], plan_version=spec.plan_version if spec else None,
+            plan_id=record["plan_id"], template_pins=[pin.model_dump(mode='json') for pin in spec.template_pins] if spec else [],
             source=record["source_kind"] if spec else "SELECTION", overnight=spec.exit_policy.overnight if spec else None))
     cursor = None
     if len(records) > query.limit:
