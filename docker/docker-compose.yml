@@ -261,6 +261,8 @@ services:
     image: node:22-slim
     container_name: algo-trader-frontend
     working_dir: /app
+    environment:
+      OPTIONS_FRONTEND_DEV_URL: http://frontend-options:80
     command: ["bash", "-lc", "./scripts/run/frontend.sh $${FRONTEND_MODE:-dev}"]
     env_file:
       - path: ../frontend/.env.example
@@ -276,6 +278,35 @@ services:
     depends_on:
       backend:
         condition: service_started
+
+  options-service:
+    profiles: ["options"]
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.options-service
+      additional_contexts: *ati-shared-sdk-build-contexts
+    env_file:
+      - path: ../config/options_service.env
+    expose: ["8118"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8118/health', timeout=3).read()"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    restart: unless-stopped
+
+  frontend-options:
+    profiles: ["options"]
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.frontend-options
+    expose: ["80"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    restart: unless-stopped
 
   # Unified service health watchdog
   service-watchdog:

@@ -1,0 +1,56 @@
+"""The Options Gateway preserves identity, command keys and durable SSE IDs."""
+
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
+from src.server.routes.options import router
+from tests.license_redis import make_license_manager
+
+
+def test_options_namespace_preserves_commands_events_and_entitlement():
+    app, seen = FastAPI(), []
+    manager = make_license_manager("options-gateway")
+    state = manager.load_state()
+    state.update(license_state="active", activation_required=False,
+        runtime_lease=dict(cloud_lease_id="options-fixture", user_id="member", tenant_id="tenant",
+            entitlements={"local_trading.enabled": True, "local_trading.monitoring.enabled": True},
+            expires_at=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+            offline_hard_deadline_at=(datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()))
+    manager.save_state(state)
+    app.state.license_manager = manager
+    app.state.options_service_resolver = SimpleNamespace(resolve=AsyncMock(return_value=SimpleNamespace(base_url="http://options")))
+    def upstream(request):
+        seen.append(request)
+        assert request.headers["authorization"] == "Bearer original-local-user"
+        if request.url.path.endswith("/events"):
+            assert request.headers["last-event-id"] == "7"
+            return httpx.Response(200, content=b'id: 8\nevent: option_event\ndata: {"event_id":"retained"}\n\n',
+                headers={"Content-Type": "text/event-stream", "Cache-Control": "no-cache"})
+        if request.method == "POST":
+            assert request.headers["idempotency-key"] == "same-command"
+            assert request.content == b'{"context":null,"envelope":{}}'
+            return httpx.Response(202, json={"status": "RECEIVED"})
+        return httpx.Response(200, json={"items": [], "next_cursor": None})
+    app.state.options_service_transport = httpx.MockTransport(upstream)
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser("member", (), datetime.now(timezone.utc), datetime.now(timezone.utc)+timedelta(hours=1))
+    app.include_router(router)
+    with TestClient(app) as client:
+        headers={"Authorization": "Bearer original-local-user"}
+        assert client.get("/options-api/v1/baskets?limit=50", headers=headers).json()["items"] == []
+        assert seen[-1].url.query == b"limit=50"
+        response=client.post("/options-api/v1/imports", headers={**headers,"Idempotency-Key":"same-command"},
+            content=b'{"context":null,"envelope":{}}')
+        assert response.status_code == 202
+        response=client.get("/options-api/v1/events?follow=false",headers={**headers,"Accept":"text/event-stream","Last-Event-ID":"7"})
+        assert response.status_code == 200 and "id: 8" in response.text
+        assert response.headers["content-type"] == "text/event-stream"
+        state["runtime_lease"]["entitlements"]["local_trading.enabled"] = False
+        manager.save_state(state)
+        assert client.post("/options-api/v1/imports",headers=headers,json={}).status_code == 403
+        assert len(seen) == 3

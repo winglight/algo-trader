@@ -1,0 +1,54 @@
+"""Local options namespace through the existing authenticated Gateway."""
+
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
+
+from ati_shared_sdk.common.http_security import get_current_user
+from ati_shared_sdk.shared.service_config import ServiceConfigResolver
+from src.server.license import require_runtime_entitlement
+
+router = APIRouter(tags=["options"])
+
+
+@router.api_route("/options-api/v1/{path:path}", methods=["GET", "POST"])
+async def proxy_options(path: str, request: Request, user=Depends(get_current_user)):
+    require_runtime_entitlement(request, "local_trading.monitoring.enabled" if request.method == "GET"
+        else "local_trading.enabled", label="期权交易")
+    if any(part in {".", ".."} for part in path.split("/")):
+        raise HTTPException(404, "Not found")
+    resolver = getattr(request.app.state, "options_service_resolver", None)
+    if resolver is None:
+        discovery = getattr(request.app.state, "service_discovery", None)
+        if discovery is None:
+            raise HTTPException(503, detail={"code": "OPTIONS_UNAVAILABLE", "message": "期权服务尚未注册"})
+        resolver = ServiceConfigResolver("options", discovery=discovery)
+        request.app.state.options_service_resolver = resolver
+    base = (await resolver.resolve()).base_url
+    if not base:
+        raise HTTPException(503, detail={"code": "OPTIONS_UNAVAILABLE", "message": "期权服务尚未注册"})
+    headers = {key: value for key, value in request.headers.items() if key.lower() in
+        {"authorization", "accept", "content-type", "idempotency-key", "last-event-id", "x-request-id"}}
+    if "authorization" not in headers and request.cookies.get("access_token"):
+        headers["authorization"] = "Bearer " + request.cookies["access_token"]
+    content = await request.body()
+    if len(content) > 1024 * 1024:
+        raise HTTPException(413, "Request exceeds 1 MiB")
+    client = httpx.AsyncClient(timeout=httpx.Timeout(30, read=None if "text/event-stream" in headers.get("accept", "") else 30),
+        transport=getattr(request.app.state, "options_service_transport", None))
+    try:
+        upstream = await client.send(client.build_request(request.method, base.rstrip("/") + "/options-api/v1/" + path,
+            params=request.query_params, headers=headers, content=content), stream=True)
+    except httpx.HTTPError:
+        await client.aclose()
+        raise HTTPException(503, detail={"code": "OPTIONS_UNAVAILABLE", "message": "期权服务暂不可用"}) from None
+    async def response_body():
+        try:
+            async for chunk in upstream.aiter_bytes():
+                yield chunk
+        finally:
+            await upstream.aclose()
+            await client.aclose()
+    return StreamingResponse(response_body(), status_code=upstream.status_code,
+        headers={key: value for key, value in upstream.headers.items() if key.lower() in
+            {"content-type", "cache-control", "x-accel-buffering", "x-request-id"}})

@@ -16,6 +16,7 @@ from ati_shared_sdk.common.options.protection import OptionProtectionClient
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
 from ati_shared_sdk.database import DatabaseSettings, create_async_engine
 from ati_shared_sdk.redis_client import RedisClientManager, RedisSettings
+from ati_shared_sdk.redis_client.service_registry import ServiceRegistrar, ServiceRegistrationConfig
 from ati_shared_sdk.shared import ServiceConfigResolver
 
 from .application import create_app
@@ -89,6 +90,10 @@ def create_runtime(env=None):
     service = LocalOptionsService(repository, risk=risk, orders=orders, guard=guard, protection=protection, imports=imports,
         market=market if env.get("ATI_OPTIONS_IMPORT_FEED") else None, feed=env.get("ATI_OPTIONS_IMPORT_FEED"), exchange=exchange,
         exchange_subject=env.get("ATI_OPTIONS_EXCHANGE_SUBJECT"))
-    return create_app(service, jwt_secret=env["JWT_SECRET"],
-        close_callbacks=(risk.aclose, orders.aclose, protection.aclose, market.aclose, runner.close, engine.dispose, redis.close)
+    registrar = ServiceRegistrar(redis, ServiceRegistrationConfig(name="options",
+        registry_key=env.get("SERVICE_REGISTRY_KEY", "services:registry"),
+        url=env.get("OPTIONS_SERVICE_ADVERTISE_URL", "http://127.0.0.1:8118"),
+        metadata={"health_path": "/health", "protocol": "option-execution/1.0"}), retry_attempts=1)
+    return create_app(service, jwt_secret=env["JWT_SECRET"], start_callbacks=(registrar.start,),
+        close_callbacks=(registrar.stop, risk.aclose, orders.aclose, protection.aclose, market.aclose, runner.close, engine.dispose, redis.close)
             + ((exchange.aclose,) if exchange is not None else ()))

@@ -1,0 +1,23 @@
+# Local 期权工作台
+
+独立 TypeScript/Vite 前端，通过同源 `/options-api/v1` 调用现有 Local Gateway，使用主界面的 `algoTrader.accessToken`。页面不直连交易服务。
+
+本阶段提供接收箱签名文件导入、来源/腿详情、组合与轮次摘要查询、账户/标的/状态筛选、分页及详情、状态事件提示。详情仅点击后读取，切换页面或后台隐藏时结束原事件连接。计划编辑/确认、单轮/每日许可启动和交易控制表单仍待后续 F02 阶段接入。
+
+## 本地运行
+
+在此目录执行 `npm ci --ignore-scripts`、`npm run dev`。默认地址为 `http://localhost:5175/options/inbox`，API 代理到 `http://127.0.0.1:8000`；可用 `VITE_DEV_PROXY_TARGET` 指定现有 Gateway。
+
+集成主前端时，在 Local 根目录的前端环境设置 `VITE_OPTIONS_UI_ENABLED=true`，同时运行两个前端。主前端 dev/preview 将 `/options/` 转到本工作台；默认目标 `http://localhost:5175`，容器内由 Compose 的 `OPTIONS_FRONTEND_DEV_URL` 指向独立前端容器。应从主前端同一地址登录并点击 Options，确保使用同源登录存储。
+
+## 服务与容器
+
+按 `config/options_service.env.example` 准备未跟踪的 `config/options_service.env`，使用既有 Local 数据库、Redis、JWT_SECRET 和 options 服务令牌。启用导入还须配置已有签名信任、租户/实例/受众；不设置演示密钥或自行开启账户。Options 启动后向既有 Redis 注册 `options`，Gateway 按服务发现转发。
+
+`docker/docker-compose.yml` 的可选 `options` profile 包含独立 options-service 和 frontend-options；默认流程不启动它们。构建使用各自 Dockerfile，期权前端有独立 package-lock。生产主 Nginx 的 `/options/` 和 `/options-api/` 分别转发静态前端与 Gateway，API 事件流关闭缓冲。主前端镜像入口开关是构建参数 `VITE_OPTIONS_UI_ENABLED`，默认 false。
+
+本次只验证源码构建与隔离调试，没有构建/部署容器，也没有连接真实券商。
+
+## 验证
+
+`npm run build` 检查类型并生成独立 dist。浏览器主流程位于 `tests/test_workbench.py`，使用隔离 API 输入验证可见页面请求、按需详情、导入、页面错误和移动端宽度；运行前启动 dev server，默认测试地址 `http://127.0.0.1:24175`，可用 `ATI_OPTIONS_UI_TEST_URL` 修改。Playwright 使用系统 Chrome，可用 `CHROMIUM_EXECUTABLE` 修改。截图输出到忽略的 `test-results/`，不能作为真实账户交易证据。
