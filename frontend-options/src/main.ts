@@ -1,6 +1,7 @@
 import {ApiError,request,sessionToken,watch} from './api';
 import {importActions,bindImportActions} from './import-actions';
 import {planActions,bindPlanActions} from './plan-actions';
+import {roundActions,bindRoundActions} from './round-actions';
 import './style.css';
 
 type Row=Record<string,unknown>;
@@ -50,11 +51,13 @@ async function details(id:string,path:string){const revision=generation;selected
       const requestSpec=object(object(item.entry_request).spec);
       if(array(session.actual_legs).length)body+=`<h3>实际持仓</h3>${legs(array(session.actual_legs).map(value=>{const actual=object(value),frozen=array(requestSpec.legs).map(object).find(leg=>leg.leg_id===actual.leg_id);return {...actual,contract:frozen?.contract};}))}`;
       body+=`<h3>本轮冻结计划</h3><dl>${fact('计划版本',requestSpec.plan_version)}${fact('组数',requestSpec.groups)}${fact('入场截止',object(requestSpec.entry_policy).entry_deadline)}</dl>`;
+      body+=roundActions();
     }
     panel.innerHTML=`<div class="heading"><span class="mono">${esc(id)}</span><button id="close-detail">关闭</button></div>${body}`;
     panel.dataset.object=id;
     if(path==='imports')bindImportActions(item,controller.signal,esc,()=>details(id,path),error=>notice(error instanceof Error?error.message:'操作未完成',true));
     if(path==='baskets')bindPlanActions(item,controller.signal,esc,()=>details(id,path),error=>notice(error instanceof Error?error.message:'操作未完成',true),()=>{dirty=true;},navigate);
+    if(path==='rounds')bindRoundActions(item,controller.signal,esc,error=>notice(error instanceof Error?error.message:'操作未完成',true),()=>{dirty=true;});
     document.querySelector('#close-detail')!.addEventListener('click',()=>{selected='';panel.hidden=true;});
   }catch(error){if(!controller.signal.aborted)notice(error instanceof Error?error.message:'读取失败',true);}
 }
