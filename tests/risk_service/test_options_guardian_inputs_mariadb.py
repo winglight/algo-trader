@@ -559,6 +559,8 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 cancellation = {"context": target.model_dump(mode="json"),
                                     "expected_version": canceled_state["resource_version"], "reason": "user canceled before sending"}
                                 cancel_path = "/options-api/v1/rounds/" + canceled_round + "/cancel"
+                                cancel_view = (await local_http.get(cancel_path.removesuffix("/cancel"))).json()
+                                assert cancel_view["control_context"]["requests"]["cancel"] == {key: value for key, value in cancellation.items() if key != "reason"}
                                 canceled = await local_http.post(cancel_path, headers={"Idempotency-Key": "cancel-unsent"}, json=cancellation)
                                 assert canceled.status_code == 202, canceled.text
                                 assert (await local_http.post(cancel_path, headers={"Idempotency-Key": "cancel-unsent"}, json=cancellation)).json() == canceled.json()
@@ -615,7 +617,22 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 control_app = local_options_app(local, jwt_secret="local-fixture-only", worker_enabled=False)
                                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=control_app), base_url="http://options",
                                         headers={"Authorization": "Bearer " + authorization}) as user_http:
-                                    url = "/options-api/v1/rounds/" + round_id + "/" + operation
+                                    base_path = "/options-api/v1/rounds/" + round_id
+                                    if operation == "emergency-close":
+                                        writer_context = (await user_http.get(base_path + "/writer")).json()
+                                        assert writer_context["takeover_allowed"] is (expected_status == 202)
+                                        body = {**writer_context["control_request"], "reason": body["reason"], "confirmed": values["confirmed"]}
+                                    else:
+                                        response_view = await user_http.get(base_path + "/control-context")
+                                        assert response_view.status_code == 200, response_view.text
+                                        controls = response_view.json()["control_context"]
+                                        if operation == "reprice":
+                                            option = next(item for item in controls["reprice_groups"] if item["group_id"] == values["group_id"])
+                                            body = {**option["request"], "reason": body["reason"], "new_signed_limit": values["new_signed_limit"]}
+                                        else:
+                                            body = {**controls["requests"][operation], "reason": body["reason"],
+                                                **{name: value for name, value in values.items() if not name.startswith("expected_")}}
+                                    url = base_path + "/" + operation
                                     response = await user_http.post(url, headers={"Idempotency-Key": key}, json=body)
                                     assert response.status_code == expected_status, response.text
                                     if expected_status != 202:

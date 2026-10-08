@@ -22,13 +22,15 @@ def test_visible_workbench_import_details_and_navigation():
     basket_version = 1
     saved_draft = None
     confirmed_plan = None
+    round_version = 1
+    control_id = None
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True, executable_path=os.getenv("CHROMIUM_EXECUTABLE", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"))
         page = browser.new_page(viewport={"width": 1440, "height": 950})
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.add_init_script("localStorage.setItem('algoTrader.accessToken','isolated-ui-user');")
         def route(request_route):
-            nonlocal reviewed, accepted, basket_version, saved_draft, confirmed_plan
+            nonlocal reviewed, accepted, basket_version, saved_draft, confirmed_plan, round_version, control_id
             request = request_route.request
             calls.append((request.method, request.url, request.post_data_json))
             assert request.headers["authorization"] == "Bearer isolated-ui-user"
@@ -96,6 +98,36 @@ def test_visible_workbench_import_details_and_navigation():
                 assert request.post_data_json["plan_hash"] == "d"*64
                 assert request.post_data_json["expected_version"] == basket_version
                 payload = dict(resource_id="round-fixture", status="ACCEPTED")
+            elif path == "/rounds/round-fixture/control-context":
+                common = dict(context=target, expected_version=round_version)
+                payload = dict(round_id="round-fixture", resource_version=round_version, state="ARMED", control_context=dict(
+                    requests=dict(cancel=common, close={**common, "expected_protection_version": 7}, tighten={**common, "expected_protection_version": 7}),
+                    reprice_groups=[dict(group_id="open-fixture", action="OPEN", signed_limit="1.3", request={**common,
+                        "group_id": "open-fixture", "expected_group_version": 9, "quote_snapshot_hash": "a"*64})],
+                    writer_available=True, protection_version=7, effective_stop_value="0.8", observed_at="2026-10-08T12:00:00Z"))
+            elif path == "/rounds/round-fixture/writer":
+                payload = dict(takeover_allowed=True, server_time="2026-10-08T12:00:00Z", lease=dict(
+                    guardian_instance_id="guardian-fixture", expires_at="2026-10-08T11:59:59Z"), emergency=None,
+                    control_request=dict(context=target, expected_version=round_version, expected_writer_version=11))
+            elif path.startswith("/controls/"):
+                assert path == "/controls/" + control_id
+                payload = dict(control_id=control_id, phase="SUCCEEDED", reasons=[])
+            elif path.startswith("/rounds/round-fixture/") and request.method == "POST":
+                body = request.post_data_json
+                assert body["expected_version"] == round_version and body["context"] == target and body["reason"]
+                operation = path.rsplit("/", 1)[1]
+                if operation == "tighten":
+                    assert body["expected_protection_version"] == 7 and body["new_stop_value"] == "0.9"
+                elif operation == "reprice":
+                    assert body["expected_group_version"] == 9 and body["quote_snapshot_hash"] == "a"*64
+                    assert body["group_id"] == "open-fixture" and body["new_signed_limit"] == "1.4"
+                elif operation == "close":
+                    assert body["expected_protection_version"] == 7 and body["requested_groups"] == 1
+                else:
+                    assert operation == "emergency-close" and body["confirmed"] is True and body["expected_writer_version"] == 11
+                round_version += 1
+                control_id = "control-" + operation
+                payload = dict(resource_id=control_id, status="ACCEPTED")
             elif path == "/rounds/round-fixture":
                 payload = dict(round_id="round-fixture", resource_version=1, round_no=1, state="PREPARING", entry_request=dict(context=target, spec=spec))
             elif path == "/rounds":
@@ -151,12 +183,32 @@ def test_visible_workbench_import_details_and_navigation():
         page.get_by_role("button", name="开始本次交易").click()
         page.get_by_role("heading", name="交易轮次", exact=True, level=1).wait_for()
         page.get_by_role("heading", name="本轮冻结计划").wait_for()
+        assert not any("/control-context" in call[1] or "/writer" in call[1] for call in calls)
+        for action, field, value in [("tighten", "new_stop_value", "0.9"), ("reprice", "new_signed_limit", "1.4"), ("close", "requested_groups", "1")]:
+            page.get_by_role("button", name="读取最新保护和委托").click()
+            page.locator('#round-action-form [name="action"]').select_option(action)
+            page.locator('#round-action-form [name="reason"]').fill("原设计主流程调试")
+            page.locator(f'#round-action-form [name="{field}"]').fill(value)
+            page.get_by_role("button", name="提交此操作", exact=True).click()
+            page.get_by_role("button", name="读取操作结果").click()
+            page.locator("#control-receipt-result").get_by_text("指令已处理", exact=False).wait_for()
+            assert page.get_by_role("button", name="提交此操作", exact=True).is_disabled()
+        assert not any("/writer" in call[1] for call in calls)
+        page.screenshot(path=str(output / "workbench-round-controls.png"), full_page=True)
+        page.get_by_role("button", name="查看紧急接管").click()
+        emergency = page.get_by_role("button", name="提交紧急接管", exact=True)
+        assert emergency.is_disabled()
+        page.locator('[name="emergency_reason"]').fill("原设计紧急接管调试")
+        page.locator('[name="confirmed"]').check()
+        emergency.click()
+        page.get_by_role("button", name="读取操作结果").click()
+        page.locator("#control-receipt-result").get_by_text("指令已处理", exact=False).wait_for()
         page.get_by_role("link", name="交易轮次", exact=True).click()
         page.get_by_role("heading", name="暂无交易轮次").wait_for()
         page.get_by_role("link", name="接收箱", exact=True).click()
         page.locator("#upload").set_input_files(dict(name="signed-options.json", mimeType="application/json", buffer=b'{"jws":"isolated-fixture"}'))
         page.get_by_role("heading", name="方案来源与复核").wait_for()
-        assert len([call for call in calls if call[0] == "POST"]) == 9
+        assert len([call for call in calls if call[0] == "POST"]) == 13
         assert not errors, errors
         page.screenshot(path=str(output / "workbench-desktop.png"), full_page=True)
         page.set_viewport_size({"width": 390, "height": 844})

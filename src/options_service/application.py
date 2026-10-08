@@ -22,6 +22,7 @@ from .imports import AcceptImport, ReceiveImport, ReviewImport
 from .proposals import AdoptProposal, SaveDraft, T01, T01_PIN
 from .queries import ListOptions, LocalQueries
 from .preferences import PlanPreferences, save_preferences
+from .round_views import read_round
 
 
 class CreateBasket(EvidenceModel):
@@ -298,7 +299,11 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
 
     @app.get("/options-api/v1/rounds/{round_id}")
     async def round_details(round_id: str, user=Depends(get_current_user)):
-        return await service.repository.round(round_id, user.username)
+        return await read_round(service, round_id, user.username)
+
+    @app.get("/options-api/v1/rounds/{round_id}/control-context")
+    async def round_control_context(round_id: str, user=Depends(get_current_user)):
+        return await read_round(service, round_id, user.username, fresh=True)
 
     @app.post("/options-api/v1/rounds/{round_id}/cancel", status_code=202)
     async def cancel_round(round_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):

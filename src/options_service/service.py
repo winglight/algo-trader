@@ -153,7 +153,14 @@ class LocalOptionsService:
         identity = prepared.protection.session.protection_session_id
         lease = await self.orders.writer_lease(identity, entry.context)
         emergency = await self.orders.emergency_status(identity, entry.context)
-        return {"lease": lease.model_dump(mode="json"), "emergency": emergency.model_dump(mode="json") if emergency else None}
+        from ati_shared_sdk.common.options.canonical import utc_datetime, utc_string
+        async with self.repository.sessions() as session:
+            now = await self.repository.now(session)
+        return {"lease": lease.model_dump(mode="json"), "emergency": emergency.model_dump(mode="json") if emergency else None,
+            "server_time": utc_string(now), "takeover_allowed": emergency is None and utc_datetime(lease.expires_at) <= now
+                and current["state"] not in {"CLOSED", "CANCELED", "BLOCKED"},
+            "control_request": dict(context=entry.context.model_dump(mode="json"), expected_version=current["resource_version"],
+                expected_writer_version=lease.resource_version)}
 
     async def control(self, round_id, request, subject, command_id, kind):
         from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionTighten

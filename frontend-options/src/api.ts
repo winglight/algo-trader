@@ -6,6 +6,7 @@ function principal(token:string){
   try{return String(JSON.parse(atob(token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))).sub || token);}
   catch{return token;}
 }
+export const sessionSubject=()=>principal(sessionToken() || '');
 export async function request<T>(path:string, signal:AbortSignal, body?:unknown, refreshCompleted=false):Promise<T> {
   const token=sessionToken();
   if(!token) throw new ApiError('AUTH_REQUIRED','请先在主界面登录。',401);
