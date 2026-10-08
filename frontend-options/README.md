@@ -93,3 +93,5 @@ GET `/rounds/{id}/execution?kind=groups|fills|lots&limit=50` 从已保留的准�
 2026-10-09 组合、轮次、订单入口、日历和审计的筛选与 CSV：默认显示标的、环境、账户、状态，更多筛选提供日期、券商、组合、计划 ID/版本和模板 ID/版本；日历另有动作/到期筛选，审计另有事件类型和对象 ID。已应用条件随 URL、分页和刷新保留；导出使用已查询条件的全部结果，排除页游标，不使用尚未提交的输入。模板版本必须同时指定模板 ID，CUSTOM 匹配没有模板绑定的计划。
 
 CSV 从同一 owner 查询生成，包含 report_as_of、projection_revision、report_filters、账户环境及列表摘要，最多 10000 条；导出期间事件版本改变会要求刷新重试，不返回混合结果。空结果保留列头和响应时间/数量头。创建/审计日期按 UTC，轮次按纽约交易日，日历按计划交易日、无计划时按到期日；日期型到期的 at 保持空。审计的状态指事件保存的状态，计划/模板条件只匹配事件关联的冻结版本，不借用后来的确认版本。只点击下载才 GET，不提交交易或研究同意。Gateway 保留下载文件名及 X-Options 读取时间/版本/数量头，原 Gateway 检查通过（1 passed，1.06s）。原浏览器流程通过（1 passed，13.88s），原 HTTP/MariaDB 开平仓通过（1 passed，80.03s），直接消费者/边界 20 passed；截图 test-results/workbench-list-filters.png 与 workbench-list-filters-mobile.png。
+
+2026-10-09 视觉复核以原型实际导入后 CONFIRMED / 未开始的交易工作区为对照，不能以 V9.2 合同演示页替代。桌面原型与实现均为入场/计划 8:4、行情 12、事件 12 的面板顺序；原型和实现的完整页面都包含底层、逐腿与净价图，长截图本身不能判定布局错误。窄屏曾错误使用顶部展开菜单和单列时段，现恢复原型 48px 图标侧栏、两列交易摘要和紧凑标题/面板间距；图标链接保留可访问名称和悬停标题。业务状态与价格只取真实接口，缺失证据不复制原型合成数字。原型同状态对照截图为 test-results/prototype-plan-confirmed-comparison.png；最终实现截图为 workbench-plan-confirmed-top.png / workbench-plan-confirmed-mobile.png。

@@ -552,6 +552,10 @@ def test_visible_workbench_import_details_and_navigation():
         page.set_viewport_size({"width": 390, "height": 844})
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert page.locator(".plan-entry-panel").bounding_box()["y"] < page.locator(".plan-summary").bounding_box()["y"]
+        assert page.locator('.sidebar').bounding_box()['width'] == 48
+        assert page.get_by_role('link',name='交易组合',exact=True).is_visible()
+        schedule_fields=page.locator('.plan-schedule>div')
+        assert abs(schedule_fields.nth(0).bounding_box()['y']-schedule_fields.nth(1).bounding_box()['y']) < 2
         page.evaluate("window.scrollTo(0,0)")
         page.evaluate("() => new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
         page.wait_for_function('window.scrollY === 0')
