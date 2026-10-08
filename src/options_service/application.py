@@ -1,0 +1,124 @@
+"""Authenticated Local options API, assembled with private typed service ports."""
+
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+
+from fastapi import Depends, FastAPI, Header, Request
+from pydantic import Field
+
+from ati_shared_sdk.common.http_security import AuthenticatedUser, InvalidTokenError, get_current_user, parse_authorization_header, verify_token
+from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Hash, Identifier
+from ati_shared_sdk.common.options.canonical import strict_json_loads
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
+from ati_shared_sdk.common.options.http_errors import option_error_response
+from ati_shared_sdk.common.options.models import ExecutionTarget, OptionExecutionSpec, StartBasket
+
+
+class CreateBasket(EvidenceModel):
+    basket_id: Identifier
+    execution_target: ExecutionTarget
+
+
+class ReviewPlan(EvidenceModel):
+    expected_version: int = Field(ge=1)
+    spec: OptionExecutionSpec
+
+
+class ConfirmPlan(EvidenceModel):
+    expected_version: int = Field(ge=1)
+    review_id: Hash
+    review_hash: Hash
+
+
+def create_app(service, *, jwt_secret: str, worker_enabled=True, close_callbacks=()):
+    require(bool(jwt_secret), "AUTH_UNCONFIGURED", "Local user JWT signing configuration is required.")
+
+    async def worker():
+        while True:
+            try:
+                await service.run_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logging.getLogger(__name__).exception("Local option opening remains pending; retained IDs will be recovered")
+            await asyncio.sleep(1)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        task = asyncio.create_task(worker()) if worker_enabled else None
+        try:
+            yield
+        finally:
+            if task:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+            for close in close_callbacks:
+                await close()
+
+    app = FastAPI(title="Local Options", lifespan=lifespan)
+    app.state.auth_optional = False
+    app.add_exception_handler(OptionDomainError, option_error_response)
+
+    @app.middleware("http")
+    async def authenticate(request, call_next):
+        token = parse_authorization_header(request.headers.get("authorization"))
+        if token:
+            try:
+                claims = verify_token(token, jwt_secret)
+                request.state.user = AuthenticatedUser(username=str(claims["sub"]), roles=tuple(claims.get("roles", [])),
+                    issued_at=datetime.fromtimestamp(claims["iat"], timezone.utc),
+                    expires_at=datetime.fromtimestamp(claims["exp"], timezone.utc))
+            except (InvalidTokenError, KeyError, TypeError, ValueError):
+                request.state.auth_error = "Invalid Local user credential"
+        return await call_next(request)
+
+    async def command_id(idempotency_key: str = Header(alias="Idempotency-Key")):
+        require(bool(idempotency_key.strip()) and len(idempotency_key) <= 128,
+                "COMMAND_ID_INVALID", "A bounded Idempotency-Key is required.")
+        return idempotency_key
+
+    async def body(request, model):
+        from pydantic import ValidationError
+        raw = await request.body()
+        require(len(raw) <= 1024 * 1024, "REQUEST_TOO_LARGE", "Local option commands are bounded to 1 MiB.")
+        try:
+            return model.model_validate(strict_json_loads(raw))
+        except ValidationError as exc:
+            raise OptionDomainError("OPTIONS_REQUEST_INVALID", "Request does not match the Local options contract.") from exc
+
+    @app.get("/health")
+    async def health():
+        return {"service": "options", "status": "ok"}
+
+    @app.post("/options-api/v1/baskets", status_code=201)
+    async def create(request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        return await service.create(await body(request, CreateBasket), user.username, key)
+
+    @app.get("/options-api/v1/baskets/{basket_id}")
+    async def read(basket_id: str, user=Depends(get_current_user)):
+        return await service.repository.read(basket_id, user.username)
+
+    @app.post("/options-api/v1/baskets/{basket_id}/plans/preview")
+    async def review(basket_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        payload = await body(request, ReviewPlan)
+        require(payload.spec.basket_id == basket_id, "BASKET_CHANGED", "URL and plan basket differ.")
+        return await service.review(payload, user.username, key)
+
+    @app.post("/options-api/v1/baskets/{basket_id}/plans/confirm")
+    async def confirm(basket_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        return await service.confirm(basket_id, await body(request, ConfirmPlan), user.username, key)
+
+    @app.post("/options-api/v1/baskets/{basket_id}/start", status_code=202)
+    async def start(basket_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        return await service.start(basket_id, await body(request, StartBasket), user.username, key)
+
+    @app.get("/options-api/v1/rounds/{round_id}")
+    async def round_details(round_id: str, user=Depends(get_current_user)):
+        return await service.repository.round(round_id, user.username)
+
+    return app
