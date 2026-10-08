@@ -31,6 +31,7 @@ from ati_shared_sdk.common.options.market import OptionMarketClient
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
 from src.broker_runner.options_routes import router as runner_router
 from src.broker_runner.options_stream_routes import router as stream_router
+from src.broker_runner.option_underlying_routes import router as underlying_router
 from src.broker_runner.stream_manager import BrokerStreamManager
 from src.broker_runner.option_dispatch_routes import router as dispatch_router
 from src.broker_runner.option_dispatch import GuardedOptionDispatch, OptionDispatchRepository
@@ -201,7 +202,30 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
         native.order_records[body["id"]] = body
         return httpx.Response(201, json=body)
     settings = {"alpaca_api_key_id": "fixture-key", "alpaca_secret_key": "fixture-secret"}
+    stock_streams = []
+    class StockStream:
+        def __init__(self, kind):
+            self.kind, self.closed, self.sent = kind, False, False
+        def __aiter__(self): return self
+        async def __anext__(self):
+            if self.closed: raise StopAsyncIteration
+            if self.sent: await asyncio.Future()
+            self.sent = True
+            now = datetime.now(timezone.utc)
+            return dict(timestamp=now, bid_price=600.10, ask_price=600.12, bid_size=10, ask_size=12) if self.kind == 'quotes' else dict(timestamp=now, price=600.11, size=20)
+        async def close(self): self.closed = True
     class Backend(AlpacaClients):
+        async def get_asset(self, symbol):
+            assert symbol == 'SPY'
+            return dict(id='fixture-spy-stock', symbol=symbol, asset_class='us_equity', status='active', tradable=True, exchange='ARCA')
+        async def get_bars(self, symbol, *, timeframe, start, end):
+            assert symbol == 'SPY' and start == datetime(2026,10,6,14,tzinfo=timezone.utc) and end == datetime(2026,10,6,14,1,tzinfo=timezone.utc)
+            return [dict(timestamp=start, open=600.125, high=600.25, low=600.10, close=600.20, volume=1000)]
+        async def stream_stock(self, symbol, kind):
+            assert symbol == 'SPY' and kind in {'quotes', 'trades'}
+            stream = StockStream(kind)
+            stock_streams.append(stream)
+            return stream
         async def get_account(self):
             return {"id": "fixture-native-account"}
     class Native(AlpacaPaperAdapter):
@@ -261,6 +285,7 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
     runner_app.state.stream_manager = manager
     runner_app.include_router(runner_router)
     runner_app.include_router(stream_router)
+    runner_app.include_router(underlying_router)
     if lifecycle_sessions is not None or dispatch_sessions is not None:
         runner_app.state.option_lifecycle_archive = OptionLifecycleArchive(lifecycle_sessions or dispatch_sessions)
     if dispatch_sessions is not None:
@@ -281,7 +306,7 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
             with patch("alpaca.data.live.websocket.websockets_legacy.connect", connect):
                 try:
                     yield SimpleNamespace(client=OptionMarketClient("http://market", service_token=tokens["risk"], client=market_http), native=native,
-                        orders_runner=orders_runner, account_runner=account_runner, market_runner=runner, manager=manager, sockets=sockets, bus=bus)
+                        orders_runner=orders_runner, account_runner=account_runner, market_runner=runner, manager=manager, sockets=sockets, bus=bus, stock_streams=stock_streams)
                 finally:
                     await manager.stop_all()
                     await native._backend.close()

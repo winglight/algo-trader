@@ -545,6 +545,10 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert chart.status_code == 200, chart.text
                                 assert chart.json()["bars"][0]["open"] == "1.123456789012"
                                 assert chart.json()["price_basis"] == "NATIVE_TRADE_OHLC_RAW"
+                                assert chart.json()["underlying"]["bars"][0]["open"] == "600.125"
+                                assert chart.json()["underlying"]["context"] == target.model_dump(mode="json")
+                                assert chart.json()["underlying"]["source"] == "ALPACA:native_stock_market"
+                                assert chart.json()["underlying"]["coverage"] == "PARTIAL"
                                 assert chart.json()["coverage"] == "PARTIAL" and chart.json()["next_cursor"]
                                 chart_next = await local_http.get(path + "/market/history", params=dict(chart_query, cursor=chart.json()["next_cursor"]))
                                 assert chart_next.status_code == 200, chart_next.text
@@ -554,6 +558,9 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 chart_frames = [json.loads(line[6:]) for line in chart_stream.text.splitlines() if line.startswith("data: ")]
                                 assert chart_frames[-1]["net_liquidation"] == "1.3", chart_stream.text
                                 assert chart_frames[-1]["quality_reasons"] == [] and chart_frames[-1]["display_only"]
+                                assert chart_frames[-1]["underlying_quote"]["bid"] == "600.1", chart_stream.text
+                                assert chart_frames[-1]["underlying_status"] == "OBSERVED"
+                                assert market.stock_streams and all(stream.closed for stream in market.stock_streams)
                                 assert market.manager.active_stream_count == 0
                                 assert market.sockets[-1].closed and not market.native.submitted
                                 start_body = confirmed_details["start_request"]

@@ -15,7 +15,7 @@ export function workspaceSummary(item:Row,esc:Escape){
   const selection=row(row(item.origin).selection),legs=rows(spec.legs);
   const metric=(label:string,value:unknown,note:string)=>`<div><label>${label}</label><strong>${esc(value)}</strong><small>${note}</small></div>`;
   return `<section class="card workspace-overview" aria-label="组合状态摘要"><div class="card-title"><h3>${esc(selection.underlying)} · 组合状态</h3><span class="badge">确认版本 v${esc(plan.version)}</span></div><div class="workspace-metrics">
-    ${metric('底层 Bid / Ask / 最新价','— / — / —','尚未接入工作区实时行情')}
+    <div><label>底层 Bid / Ask / 最新价</label><strong data-underlying-summary>— / — / —</strong><small data-underlying-summary-time>进入行情区域后更新报价</small></div>
     ${metric('实际数量 / 合约张数','—',`${legs.length} 个固定合约 · 实际数量须核对轮次`)}
     ${metric('净浮盈','—','尚无本页实时持仓估值')}
     ${metric('有效 SL','—','计划止损不代表已激活保护')}

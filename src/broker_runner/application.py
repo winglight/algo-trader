@@ -35,6 +35,7 @@ from src.broker_runner.account_routes import router as broker_account_admin_rout
 from src.broker_runner.options_routes import router as broker_options_router
 from src.broker_runner.admission_control import RunnerAdmissionControl, ordinary_entry
 from src.broker_runner.options_stream_routes import router as option_stream_router
+from src.broker_runner.option_underlying_routes import router as option_underlying_router
 from src.broker_runner.options_context import RunnerOptionContext
 from src.broker_runner.options_certification import OptionCertificates
 from src.broker_runner.options_calendar_rules import BrokerCalendarRules
@@ -905,6 +906,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     app.include_router(broker_account_admin_router)
     app.include_router(broker_options_router)
     app.include_router(option_stream_router)
+    app.include_router(option_underlying_router)
     app.include_router(broker_dispatch_router)
 
     @app.exception_handler(BrokerError)

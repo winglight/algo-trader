@@ -1,0 +1,137 @@
+"""Underlying stock charts on the existing, guarded adapter connection."""
+import asyncio
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+import math
+
+from fastapi import APIRouter, Request
+from pydantic import ValidationError
+from algo_trader_broker_sdk import BrokerContractError
+from ati_shared_sdk.common.options.canonical import strict_json_loads, utc_datetime, utc_string, decimal_string
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
+from ati_shared_sdk.common.options.market_reads import market_scope
+from ati_shared_sdk.common.options.underlying_market import (UnderlyingHistoryQuery, UnderlyingHistoryPage,
+    UnderlyingSubscription, UnderlyingLease, UnderlyingControl, UnderlyingQuote)
+
+from .options_routes import _authorize
+from .options_stream_routes import _manager
+
+router = APIRouter(prefix='/broker/options/v1/underlying', tags=['broker-options'])
+MARKET = frozenset({'market'})
+
+
+async def parse(request, model):
+    require(not request.query_params, 'UNDERLYING_REQUEST_INVALID', 'Use the typed scoped body.')
+    try:
+        return model.model_validate(strict_json_loads(await request.body()))
+    except ValidationError as exc:
+        raise OptionDomainError('UNDERLYING_REQUEST_INVALID', 'A complete scoped underlying request is required.') from exc
+
+
+def price(value):
+    if value is None: return None
+    # Legacy stock DTOs carry floats. Preserve their reported value for display;
+    # they never become option execution prices, cash or admission evidence.
+    require(not isinstance(value, bool), 'UNDERLYING_DATA_INVALID', 'Invalid native stock value.')
+    parsed = Decimal(str(value))
+    require(parsed.is_finite(), 'UNDERLYING_DATA_INVALID', 'Native stock value must be finite.')
+    return decimal_string(parsed) if parsed >= 0 else None
+
+
+def contract(symbol):
+    return dict(symbol=symbol, secType='STK', currency='USD', exchange='SMART')
+
+
+async def checked(runtime, query, active, nonce):
+    current, _ = await runtime.guard(market_scope(query.context))
+    require(current is active and runtime._nonce == nonce, 'EXECUTION_TARGET_CHANGED', 'Underlying chart connection changed.')
+
+
+@router.post('/history')
+async def history(request: Request):
+    runtime = _authorize(request, MARKET)
+    query = await parse(request, UnderlyingHistoryQuery)
+    active, _ = await runtime.guard(market_scope(query.context))
+    nonce = runtime._nonce
+    start, end = utc_datetime(query.time_from), utc_datetime(query.time_to)
+    bars = await active.get_historical_data(contract(query.underlying), end_datetime=end,
+        duration=f'{math.ceil((end-start).total_seconds())} S', bar_size=query.timeframe[:-3]+' min',
+        what_to_show='TRADES', use_rth=False)
+    await checked(runtime, query, active, nonce)
+    values = {}
+    for bar in bars:
+        require(bar.time.tzinfo is not None, 'UNDERLYING_DATA_INVALID', 'Native stock bar time must be timezone-aware.')
+        if not start <= bar.time < end: continue
+        value = dict(time=utc_string(bar.time), **{name:price(getattr(bar, name)) for name in ('open','high','low','close','volume')})
+        require(all(value[name] is not None for name in ('open','high','low','close')),
+                'UNDERLYING_DATA_INVALID', 'Native stock OHLC must be present and nonnegative.')
+        require(value['time'] not in values or values[value['time']] == value,
+                'UNDERLYING_DATA_INVALID', 'Native stock history has conflicting bars.')
+        values[value['time']] = value
+    return UnderlyingHistoryPage(**query.model_dump(), bars=sorted(values.values(), key=lambda bar:utc_datetime(bar['time'])),
+        source=query.context.broker+':native_stock_market', observed_at=utc_string(datetime.now(timezone.utc)),
+        coverage='PARTIAL' if values else 'UNAVAILABLE').model_dump(mode='json')
+
+
+@router.post('/subscriptions', status_code=201)
+async def subscribe(request: Request):
+    runtime = _authorize(request, MARKET)
+    query = await parse(request, UnderlyingSubscription)
+    active, _ = await runtime.guard(market_scope(query.context))
+    nonce, manager = runtime._nonce, _manager(request)
+    async def iterate():
+        source, pending = None, None
+        try:
+            source = await active.stream_real_time_price(contract(query.underlying), snapshot=False)
+            while True:
+                await checked(runtime, query, active, nonce)
+                if pending is None: pending = asyncio.create_task(anext(source))
+                done, _ = await asyncio.wait({pending}, timeout=1)
+                if not done: continue
+                try:
+                    native = pending.result()
+                except StopAsyncIteration:
+                    raise BrokerContractError('Native underlying stream ended; restart to refresh.') from None
+                pending = None
+                await checked(runtime, query, active, nonce)
+                require(native.symbol == query.underlying, 'UNDERLYING_DATA_INVALID', 'Native quote has another underlying.')
+                quote = UnderlyingQuote(context=query.context, underlying=query.underlying,
+                    bid=price(native.bid), ask=price(native.ask), last=price(native.last),
+                    as_of=utc_string(native.timestamp), observed_at=utc_string(datetime.now(timezone.utc)),
+                    source=query.context.broker+':native_stock_market')
+                yield quote.model_dump(mode='json')
+        finally:
+            if pending is not None:
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+            if source is not None: await source.aclose()
+    handle = await manager.start_stream('option_underlying_quotes', iterate(), owner_id=query.owner_id,
+        heartbeat_timeout_seconds=query.lease_seconds, require_owner_activation=True,
+        metadata=dict(kind='option_underlying_quotes', request=query))
+    return UnderlyingLease(**query.model_dump(), subscription_id=handle.stream_id, stream_ref=handle.channel,
+        expires_at=utc_string(datetime.now(timezone.utc)+timedelta(seconds=query.lease_seconds))).model_dump(mode='json')
+
+
+async def control(request, subscription_id, *, stop):
+    runtime = _authorize(request, MARKET)
+    query = await parse(request, UnderlyingControl)
+    manager = _manager(request)
+    metadata = manager.stream_metadata(subscription_id)
+    expected = metadata['request'] if metadata is not None and metadata.get('kind') == 'option_underlying_quotes' else None
+    require(query.subscription_id == subscription_id and expected is not None
+        and (query.context, query.underlying, query.owner_id) == (expected.context, expected.underlying, expected.owner_id),
+        'UNDERLYING_STREAM_OWNER_INVALID', 'Underlying quote lease owner or scope changed.')
+    if stop: return dict(stopped=await manager.stop_stream(subscription_id))
+    await runtime.guard(market_scope(query.context))
+    require(manager.heartbeat(subscription_id, query.owner_id), 'UNDERLYING_LEASE_LOST', 'Underlying quote lease ended.')
+    return dict(accepted=True, subscription_id=subscription_id)
+
+
+@router.post('/subscriptions/{subscription_id}/heartbeat')
+async def heartbeat(request: Request, subscription_id: str):
+    return await control(request, subscription_id, stop=False)
+
+
+@router.post('/subscriptions/{subscription_id}/stop')
+async def stop(request: Request, subscription_id: str):
+    return await control(request, subscription_id, stop=True)
