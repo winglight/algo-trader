@@ -591,6 +591,21 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert summary["plan_id"] == (await local_http.get(path)).json()["plan"]["plan_id"]
                                 assert summary["plan_version"] == spec.plan_version and summary["execution_target"] == target.model_dump(mode="json")
                                 assert "entry_request" not in summary and "preparation" not in summary
+                                calendar_response = await local_http.get("/options-api/v1/calendar", params={"basket_id": spec.basket_id, "limit": 1})
+                                assert calendar_response.status_code == 200, calendar_response.text
+                                calendar_page = calendar_response.json()
+                                assert len(calendar_page["items"]) == 1 and calendar_page["next_cursor"]
+                                assert "spec" not in calendar_page["items"][0] and "bindings" not in calendar_page["items"][0]
+                                next_action = await local_http.get("/options-api/v1/calendar", params={"basket_id": spec.basket_id, "limit": 1, "cursor": calendar_page["next_cursor"]})
+                                assert next_action.status_code == 200, next_action.text
+                                assert next_action.json()["items"][0]["event_id"] != calendar_page["items"][0]["event_id"]
+                                action_rows = (await local_http.get("/options-api/v1/calendar", params={"basket_id": spec.basket_id})).json()["items"]
+                                assert {item["kind"] for item in action_rows} == {"ENTRY_OPEN", "ENTRY_DEADLINE", "EXIT_DUE", "EXPIRY"}
+                                assert next(item for item in action_rows if item["kind"] == "EXPIRY")["at"] is None
+                                broker_calendar = await local_http.get("/options-api/v1/baskets/" + spec.basket_id + "/calendar", params={"trade_date": spec.legs[0].contract.expiry})
+                                assert broker_calendar.status_code == 200, broker_calendar.text
+                                assert broker_calendar.json()["evidence"]["query"]["context"] == target.model_dump(mode="json")
+                                assert broker_calendar.json()["plan_version"] == spec.plan_version
                                 feed = (await local_http.get("/options-api/v1/events", params={"limit": 200})).json()
                                 resumed = await local_http.get("/options-api/v1/events", params={"follow": False, "limit": 1},
                                     headers={"Accept": "text/event-stream", "Last-Event-ID": str(feed["next_cursor"] - 1)})

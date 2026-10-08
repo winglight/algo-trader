@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, Query, Request
@@ -25,6 +25,7 @@ from .queries import ListOptions, LocalQueries
 from .preferences import PlanPreferences, save_preferences
 from .round_views import read_round
 from .execution_views import execution_page
+from .calendar_views import CalendarQuery, calendar_page, calendar_details
 
 
 class CreateBasket(EvidenceModel):
@@ -226,6 +227,14 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     @app.get("/options-api/v1/baskets/{basket_id}")
     async def read(basket_id: str, user=Depends(get_current_user)):
         return await service.repository.read(basket_id, user.username)
+
+    @app.get("/options-api/v1/calendar")
+    async def list_calendar(query: CalendarQuery = Depends(), user=Depends(get_current_user)):
+        return await calendar_page(service.repository, user.username, query)
+
+    @app.get("/options-api/v1/baskets/{basket_id}/calendar")
+    async def get_calendar(basket_id: str, trade_date: date | None = None, user=Depends(get_current_user)):
+        return await calendar_details(service, basket_id, user.username, trade_date)
 
     @app.get("/options-api/v1/baskets/{basket_id}/fees/pending")
     async def pending_fees(basket_id: str, cursor: int = Query(default=0, ge=0),
