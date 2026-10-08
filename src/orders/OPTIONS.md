@@ -318,6 +318,15 @@ assigned. Corrections retain the preceding receipt and replace that activity's
 current allocation only with an explicit lineage match. Subsequent fill/bust
 corrections still replay; deficits are retained and flagged for review.
 
+An explicit Account correction with zero option quantity, delivered shares and
+cash can replace a previously allocated event using an empty allocations list.
+It requires the exact previous revision, source/activity, contract and kind;
+a new zero event, an omitted row or an unlinked empty request cannot clear lots.
+Orders retains a new immutable receipt, restores the former option-lot effect,
+updates group/outbox versions and runs the existing late-exposure discovery.
+This consumes normalized authoritative evidence; it does not invent an IB Flex
+cancellation type or treat a missing report row as a broker reversal.
+
 `option_lifecycle_allocation` retains the complete independent Account proof,
 request, immutable receipt, hashes and financial sequence. Allocation, option
 lot projection, group versions and outbox commit together. Retries recover the

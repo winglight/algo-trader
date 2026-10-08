@@ -169,8 +169,15 @@ class OptionLifecycleAllocationService:
                     (previous is not None and event.revision > previous.event.revision
                      and event.correction_of_revision is not None
                      and event.correction_of_revision >= previous.event.revision
-                     and event.contract_id == previous.event.contract_id),
+                     and (event.contract_id, event.kind, event.underlying, event.currency) ==
+                         (previous.event.contract_id, previous.event.kind, previous.event.underlying, previous.event.currency)),
                     "LIFECYCLE_REVISION_CONFLICT", "Allocation needs the explicit current correction lineage.")
+            if event.signed_option_contracts_delta == 0:
+                require(previous is not None and not request.allocations and event.delivered_shares == 0
+                        and decimal_value(event.cash_delta) == 0,
+                        "LIFECYCLE_ALLOCATION_INVALID", "A zero revision must explicitly cancel an existing allocated economic event.")
+            else:
+                require(bool(request.allocations), "LIFECYCLE_ALLOCATION_INVALID", "Nonzero lifecycle allocation requires owned lots.")
             _, states, _, projection, _, _ = await ownership_projection(session, target,
                 exclude_lifecycle_activity=activity_key(event))
             state_by_id = {state["group_id"]: state for state in states}
