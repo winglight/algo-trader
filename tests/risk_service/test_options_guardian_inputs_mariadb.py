@@ -1144,6 +1144,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 consent_path = "/options-api/v1/consent"
                                 initial = await writer_http.get(consent_path)
                                 assert initial.status_code == 200 and initial.json()["resource_version"] == 0
+                                assert initial.json()["pairing"]["environment"] == "PAPER" and initial.json()["pairing"]["connection_status"] == "NOT_PROBED"
                                 await local.research.run_once()
                                 assert not research_consents and not research_batches
                                 enabled = dict(expected_version=0, enabled=True, scopes=["ROUND_FACTS", "FEES", "EXECUTION_QUALITY"])
@@ -1167,6 +1168,16 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 sample_projection(actual_event, selection)
                                 acknowledged = (await writer_http.get(consent_path)).json()
                                 assert acknowledged["delivery_ack"]["status"] == "ACCEPTED" and acknowledged["pending_count"] == 0
+                                batches_path = '/options-api/v1/research/batches'
+                                batch_list = await writer_http.get(batches_path, params={'limit':1})
+                                assert batch_list.status_code == 200, batch_list.text
+                                assert len(batch_list.json()['items']) == 1 and batch_list.json()['items'][0]['state'] == 'ACKED'
+                                assert not {'payload','batch','ack'}.intersection(batch_list.json()['items'][0])
+                                batch_id = batch_list.json()['items'][0]['batch_id']
+                                batch_details = await writer_http.get(batches_path + '/' + batch_id)
+                                assert batch_details.status_code == 200, batch_details.text
+                                assert batch_details.json()['batch']['batch_id'] == batch_details.json()['ack']['batch_id'] == batch_id
+                                assert (await writer_http.get(batches_path + '/' + batch_id, headers={'Authorization':'Bearer '+foreign})).status_code == 403
                                 # Resume the same producer; unchanged facts keep
                                 # their revision. A real Orders fee update restates it.
                                 local.research = LocalResearchService(local, exchange, verifier.audience, subject)
@@ -1197,6 +1208,10 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert corrected.sample.round_id == actual_event.sample.round_id and corrected.sample.revision == actual_event.sample.revision + 1
                                 assert fee in corrected.details.fee_revisions
                                 sample_projection(corrected, selection)
+                                newest_batch = (await writer_http.get(batches_path, params={'limit':1,'state':'ACKED'})).json()
+                                assert newest_batch['next_cursor'] and newest_batch['items'][0]['revision'] == corrected.sample.revision
+                                previous_batch = await writer_http.get(batches_path, params={'limit':1,'state':'ACKED','cursor':newest_batch['next_cursor']})
+                                assert previous_batch.status_code == 200 and previous_batch.json()['items'][0]['batch_id'] != newest_batch['items'][0]['batch_id']
                                 revoked = await writer_http.post(consent_path, headers={"Idempotency-Key": "research-revoke"},
                                     json=dict(expected_version=1, enabled=False, scopes=[]))
                                 assert revoked.status_code == 202, revoked.text

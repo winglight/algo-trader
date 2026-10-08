@@ -41,7 +41,9 @@ class LocalResearchService:
                 consent=checked(current["payload"], current["payload_hash"]) if current and current["payload"] else None,
                 delivery_ack=checked(current["ack"], current["ack_hash"]) if current and current["ack"] else None,
                 last_error=current["last_error"] if current else None, pending_count=count["n"],
-                retention_policy="RETAIN_ACKNOWLEDGED_FACTS")
+                retention_policy="RETAIN_ACKNOWLEDGED_FACTS",
+                pairing=dict(instance_id=self.audience.instance_id, environment=self.audience.environment, connection_status="NOT_PROBED"),
+                as_of=utc_string(await self.repository.now(session)))
 
     async def update(self, request, subject, command_id):
         self.owner(subject)

@@ -26,6 +26,8 @@ def test_visible_workbench_import_details_and_navigation():
     round_version = 1
     control_id = None
     fee_allocated = False
+    consent_version = 0
+    consent_value = None
     price_layers = [dict(leg_id=leg["leg_id"], selected_source="A", effective_reference_price="4.23" if i == 0 else "2.93",
         a=dict(bid="4.20" if i == 0 else "2.93", ask="4.23" if i == 0 else "2.96", as_of="2026-10-08T12:00:00Z"),
         b=dict(model_price=None, reason_codes=["MODEL_NOT_CERTIFIED_FOR_ENTRY"])) for i, leg in enumerate(spec["legs"])]
@@ -35,7 +37,7 @@ def test_visible_workbench_import_details_and_navigation():
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.add_init_script("localStorage.setItem('algoTrader.accessToken','isolated-ui-user');")
         def route(request_route):
-            nonlocal reviewed, accepted, basket_version, saved_draft, confirmed_plan, round_version, control_id, fee_allocated
+            nonlocal reviewed, accepted, basket_version, saved_draft, confirmed_plan, round_version, control_id, fee_allocated, consent_version, consent_value
             request = request_route.request
             calls.append((request.method, request.url, request.post_data_json))
             assert request.headers["authorization"] == "Bearer isolated-ui-user"
@@ -69,6 +71,22 @@ def test_visible_workbench_import_details_and_navigation():
             elif path == "/baskets":
                 payload = dict(items=[dict(basket_id="basket-fixture", underlying="SPY", status="DRAFT", resource_version=1,
                     execution_target=target, created_at="2026-10-08T12:00:00Z")], next_cursor=None)
+            elif path == '/consent':
+                if request.method == 'POST':
+                    body=request.post_data_json
+                    assert request.headers['idempotency-key'] and body['expected_version'] == consent_version
+                    assert body['scopes'] == (['ROUND_FACTS','FEES'] if body['enabled'] else [])
+                    consent_version += 1
+                    consent_value=dict(enabled=body['enabled'],scopes=body['scopes'],revision=consent_version)
+                    payload=dict(status='SUCCEEDED',resource_version=consent_version)
+                else:
+                    payload=dict(resource_version=consent_version,consent=consent_value,delivery_ack=None,last_error=None,pending_count=0,
+                        pairing=dict(instance_id='fixture-local-instance',environment='PAPER',connection_status='NOT_PROBED'),as_of='2026-10-08T12:00:00Z')
+            elif path in ('/research/batches','/research/batches/research-fixture'):
+                metadata=dict(batch_id='research-fixture',round_id='round-fixture',revision=1,consent_revision=1,state='ACKED',last_error=None,created_at='2026-10-08T12:00:00Z')
+                payload=dict(items=[metadata],next_cursor=None,as_of='2026-10-08T12:00:00Z',environment='PAPER') if path=='/research/batches' else dict(
+                    **metadata,batch=dict(batch_id='research-fixture',events=[dict(sample=dict(round_id='round-fixture'))]),
+                    ack=dict(batch_id='research-fixture',results=[dict(status='ACCEPTED',accepted_revision=1)]))
             elif path == '/performance/export':
                 request_route.fulfill(content_type='text/csv',body='report_as_of,environment,round_id\n2026-10-08T12:00:00Z,PAPER,round-fixture\n')
                 return
@@ -384,10 +402,43 @@ def test_visible_workbench_import_details_and_navigation():
         page.get_by_role('link',name='核对成交与费用 →',exact=True).wait_for()
         assert page.get_by_role('link',name='核对成交与费用 →',exact=True).get_attribute('href') == '/options/rounds/round-fixture'
         page.screenshot(path=str(output / 'workbench-performance-rounds.png'),full_page=True)
+        assert not any('/consent' in call[1] or '/research/batches' in call[1] for call in calls)
+        page.get_by_role('link',name='研究同步与设置',exact=True).click()
+        page.get_by_role('heading',name='最小化数据同意',exact=True).wait_for()
+        assert not page.locator('#research-enabled').is_checked()
+        assert page.locator('[name="research_scope"][value="FEES"]').is_disabled()
+        assert not any('/research/batches' in call[1] for call in calls)
+        page.screenshot(path=str(output / 'workbench-research-settings.png'),full_page=True)
+        page.locator('#research-enabled').check()
+        assert page.locator('[name="research_scope"][value="ROUND_FACTS"]').is_checked()
+        page.locator('[name="research_scope"][value="FEES"]').check()
+        page.get_by_role('button',name='保存同意设置',exact=True).click()
+        page.get_by_text('已同意上传',exact=True).wait_for()
+        assert page.get_by_text('等待确认',exact=True).is_visible()
+        assert not any('/research/batches' in call[1] for call in calls)
+        page.screenshot(path=str(output / 'workbench-research-enabled.png'),full_page=True)
+        page.set_viewport_size({'width':390,'height':844})
+        page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.screenshot(path=str(output / 'workbench-research-mobile.png'),full_page=True)
+        page.set_viewport_size({'width':1440,'height':950})
+        page.get_by_role('button',name='查看研究批次',exact=True).click()
+        page.get_by_role('button',name='查看批次',exact=True).wait_for()
+        assert not any('/research/batches/research-fixture' in call[1] for call in calls)
+        page.screenshot(path=str(output / 'workbench-research-batches.png'),full_page=True)
+        page.get_by_role('button',name='查看批次',exact=True).click()
+        page.get_by_role('heading',name='研究批次详情',exact=True).wait_for()
+        assert page.get_by_role('link',name='核对对应交易轮次 →',exact=True).get_attribute('href') == '/options/rounds/round-fixture'
+        assert not page.locator('.audit-json').is_visible()
+        page.screenshot(path=str(output / 'workbench-research-batch-detail.png'),full_page=True)
+        page.get_by_role('button',name='← 返回列表',exact=True).click()
+        page.get_by_role('button',name='停止研究上传',exact=True).click()
+        page.get_by_text('已停止',exact=True).wait_for()
+        assert not page.locator('#research-enabled').is_checked()
         page.get_by_role("link", name="接收箱", exact=True).click()
         page.locator("#upload").set_input_files(dict(name="signed-options.json", mimeType="application/json", buffer=b'{"jws":"isolated-fixture"}'))
         page.get_by_role("heading", name="方案来源与复核").wait_for()
-        assert len([call for call in calls if call[0] == "POST"]) == 14
+        assert len([call for call in calls if call[0] == "POST"]) == 16
         assert not errors, errors
         page.screenshot(path=str(output / "workbench-desktop.png"), full_page=True)
         page.set_viewport_size({"width": 390, "height": 844})
