@@ -28,6 +28,7 @@ from .execution_views import execution_page
 from .calendar_views import CalendarQuery, calendar_page, calendar_details
 from .operations_views import AuditQuery, audit_page, audit_detail, health_view
 from .performance import PerformanceQuery, performance_page
+from .research_views import ResearchBatchQuery, batch_page, batch_detail
 
 
 class CreateBasket(EvidenceModel):
@@ -207,6 +208,14 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     @app.post("/options-api/v1/consent", status_code=202)
     async def update_consent(request: Request, user=Depends(get_current_user), key=Depends(command_id)):
         return await research().update(await body(request, Consent), user.username, key)
+
+    @app.get("/options-api/v1/research/batches")
+    async def research_batches(query: ResearchBatchQuery = Depends(), user=Depends(get_current_user)):
+        return await batch_page(research(), user.username, query)
+
+    @app.get("/options-api/v1/research/batches/{batch_id}")
+    async def research_batch(batch_id: Identifier, user=Depends(get_current_user)):
+        return await batch_detail(research(), user.username, batch_id)
 
     def importer():
         require(service.imports is not None, "EXCHANGE_UNCONFIGURED", "Trusted exchange configuration is required.")
