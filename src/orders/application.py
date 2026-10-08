@@ -593,6 +593,10 @@ def create_app(
         app.state.publisher = publisher_obj
 
         await service.startup()
+        if exposure_admission is not None:
+            from .stock_reconciliation import CashOrderReconciler
+            app.state.cash_order_reconciler = CashOrderReconciler(service)
+            background_tasks.append(asyncio.create_task(app.state.cash_order_reconciler.run(), name="orders.cash-reconciliation"))
         background_tasks.append(
             asyncio.create_task(
                 _backfill_trade_attributions(service),
@@ -615,6 +619,7 @@ def create_app(
             app.state.option_terminal_service = None
             app.state.option_emergency_service = None
             app.state.option_group_service = None
+            app.state.cash_order_reconciler = None
             app.state.exposure_dispatch_repository = None
             app.state.exposure_dispatch_guard = None
             if option_runner_client is not None:
@@ -657,6 +662,7 @@ def create_app(
     app.state.settings = settings
     app.state.resources = resources
     app.state.options_service_auth = option_auth
+    app.state.cash_order_reconciler = None
     app.state.exposure_dispatch_repository = getattr(resources.exposure_admission, "repository", None)
     app.state.exposure_dispatch_guard = resources.option_context_guard
     app.state.option_journal_collector = resources.option_journal_collector

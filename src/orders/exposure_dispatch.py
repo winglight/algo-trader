@@ -101,6 +101,21 @@ class ExposureDispatchRepository:
             result["native_dispatch"] = native
         else:
             require(result.get("native_dispatch_hash") is None, "EXPOSURE_DISPATCH_CONFLICT", "Native dispatch payload is missing.")
+        settlement = result.get("settlement_receipt")
+        if settlement is not None:
+            receipt = Reservation.model_validate(strict_json_loads(settlement))
+            require(digest(receipt.model_dump(mode="json")) == result.get("settlement_receipt_hash")
+                    and result.get("terminal_evidence_ref") is not None
+                    and receipt.execution_target == request.claim.execution_target
+                    and receipt.reservation_id == result["reservation_id"] and receipt.status == "RELEASED"
+                    and receipt.claim_hash == digest(request.claim.model_dump(mode="json"))
+                    and receipt.bound_legacy_order_id == str(result["order_id"])
+                    and receipt.bound_order_group_id is None and decimal_value(receipt.remaining_bp_cash) == 0,
+                    "EXPOSURE_DISPATCH_CONFLICT", "Retained terminal settlement changed.")
+            result["settlement"] = receipt
+        else:
+            require(result.get("settlement_receipt_hash") is None and result.get("terminal_evidence_ref") is None,
+                    "EXPOSURE_DISPATCH_CONFLICT", "Settlement receipt and terminal reference must be retained together.")
         return result
 
     @staticmethod

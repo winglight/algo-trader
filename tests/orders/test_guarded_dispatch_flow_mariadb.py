@@ -47,7 +47,8 @@ from src.orders.exposure_providers import build_cash_admission
 from src.orders.options_groups import OptionOrderGroupRepository
 from src.orders.options_group_service import OptionGroupService
 from src.orders.routes.exposure_dispatch import router as orders_router
-from src.orders.service import OrderExecutionService
+from src.orders.service import OrderExecutionService, OrderExecutionError
+from src.orders.stock_reconciliation import CashOrderReconciler
 from src.risk_service.routes.exposure import dispatch_router as risk_router, activation_router
 from src.risk_service.exposure_activation import AccountAdmissionActivation, AccountAdmissionPolicies
 from src.account.options_service import OptionAccountEvidenceService
@@ -221,7 +222,7 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                     if request.method == "DELETE":
                         assert request.url.path == "/v2/orders/00000000-0000-4000-8000-000000000001"
                         deletes.append(request)
-                        native_status[0] = "canceled"
+                        native_status[0] = "pending_cancel"
                         return httpx.Response(204)
                     assert request.method == "GET" and request.url.path == "/v2/orders:by_client_order_id"
                     assert request.url.params["client_order_id"] == retained["native_dispatch"].stock.client_order_id
@@ -238,8 +239,19 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 adapter.bind_option_account = native_adapter.bind_option_account
                 adapter.read_cash_order = native_adapter.read_cash_order
                 adapter.cancel_cash_order_guarded = native_adapter.cancel_cash_order_guarded
-                cancelled = await service._cancel_record(await service._repository.get_by_id(env.order.id))
+                with pytest.raises(OrderExecutionError, match="EXPOSURE_UNRESOLVED"):
+                    await service._cancel_record(await service._repository.get_by_id(env.order.id))
+                assert (await env.client.get(retained["reservation_id"], env.target)).status == "COMMITTED"
+                worker = CashOrderReconciler(service)
+                assert await worker.tick() == []  # DELETE acceptance has no release authority.
+                native_status[0] = "canceled"
+                assert await worker.tick() == [env.order.id]
+                cancelled = await service._repository.get_by_id(env.order.id)
                 assert cancelled.status == OrderStatus.CANCELLED and cancelled.remaining_quantity == 0
+                completed = await env.dispatch_repo.get(env.target, env.order.id)
+                assert completed["settlement"].status == "RELEASED"
+                restarted = CashOrderReconciler(service)
+                assert await restarted.tick() == []  # Persistent settlement removes completed work.
                 released = await env.client.get(retained["reservation_id"], env.target)
                 assert released.status == "RELEASED" and released.remaining_bp_cash == "0"
                 assert len(deletes) == 1
