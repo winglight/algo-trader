@@ -146,9 +146,10 @@ def test_visible_workbench_import_details_and_navigation():
                 view = search.get('view',['templates'])[0]
                 summary = dict(closed_rounds=1,known_net_rounds=1,winning_rounds=1,net_pnl='74.8',gross_pnl='80',fees_cash='5.2',
                     provisional_rounds=0,average_net='74.8',profit_factor=None,max_round_loss='0',average_holding_minutes='15',overnight_rounds=0,manual_rounds=1)
-                item = dict(template_id='T01',template_version=1,kind='PRICING',**summary) if view=='templates' else dict(
+                item = dict(template_id='T01',template_version=1,kind='PRICING',**summary) if view=='templates' else dict(closed_ny_date='2026-10-08',**summary) if view=='days' else dict(
                     round_id='round-fixture',basket_id='basket-fixture',round_no=1,plan_version=1,underlying='SPY',execution_target=target,
                     state='CLOSED',realized=True,projection_current=True,closed_ny_date='2026-10-08',entry_cashflow='-260',exit_cashflow='340',
+                    option_exit_cashflow='340',lifecycle_cashflow='0',delivery_exit_cashflow='0',stock_fill_count=0,closed_stock_shares=0,
                     net_pnl='74.8',fees_cash='5.2',fees_status='FINAL',source_as_of='2026-10-08T12:00:00Z',opened_at='2026-10-08T13:30:00Z',closed_at='2026-10-08T13:45:00Z',overnight=False,template_pins=[dict(template_id='T01',version=1)])
                 payload = dict(items=[item],next_cursor=None,as_of='2026-10-08T12:00:00Z',summary=summary,view=view,
                     pending_projection_rounds=0,source_error_rounds=0,environment='PAPER',filters={key:values[0] for key,values in search.items()})
@@ -736,6 +737,22 @@ def test_visible_workbench_import_details_and_navigation():
         page.get_by_role('link',name='核对成交与费用 →',exact=True).wait_for()
         assert page.get_by_role('link',name='核对成交与费用 →',exact=True).get_attribute('href') == '/options/rounds/round-fixture'
         page.screenshot(path=str(output / 'workbench-performance-rounds.png'),full_page=True)
+        page.get_by_text('退出现金构成',exact=True).click()
+        assert page.get_by_text('期权平仓 340 USD',exact=True).is_visible()
+        before_view=len(calls)
+        page.locator('#filters [name="view"]').select_option('days')
+        assert len(calls)==before_view
+        page.get_by_role('button',name='查询',exact=True).click()
+        page.get_by_role('columnheader',name='纽约平仓日',exact=True).wait_for()
+        page.screenshot(path=str(output/'workbench-performance-days.png'),full_page=True)
+        page.set_viewport_size({'width':390,'height':844})
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.screenshot(path=str(output/'workbench-performance-days-mobile.png'),full_page=True)
+        page.set_viewport_size({'width':1440,'height':950})
+        page.get_by_role('link',name='2026-10-08',exact=True).click()
+        page.get_by_role('link',name='核对成交与费用 →',exact=True).wait_for()
+        assert page.locator('#filters [name="from_date"]').input_value()=='2026-10-08'
+        assert page.locator('#filters [name="to_date"]').input_value()=='2026-10-08'
         assert not any('/consent' in call[1] or '/research/batches' in call[1] for call in calls)
         page.get_by_role('link',name='研究同步与设置',exact=True).click()
         page.get_by_role('heading',name='最小化数据同意',exact=True).wait_for()

@@ -5948,6 +5948,7 @@ class OrderExecutionService:
         fill = self._extract_execution_fill(update)
         if fill is None:
             return False, None, False, False
+        delivery_commission = await self._delivery_commission_decimal(order, fill)
         fill_tracked = True
         existing = await self._repository.get_fill_by_adapter_execution_id(
             fill.adapter_id, fill.adapter_execution_id
@@ -6031,6 +6032,11 @@ class OrderExecutionService:
                     )
 
             updates: dict[str, Any] = {}
+            if delivery_commission is not None:
+                if delivery_commission != existing.commission_decimal:
+                    updates["commission_decimal"] = delivery_commission
+                if fill.currency and fill.currency != existing.commission_currency:
+                    updates["commission_currency"] = fill.currency
             if fill.quantity is not None and existing.quantity is None:
                 updates["quantity"] = fill.quantity
             if fill.price is not None and existing.price is None:
@@ -6286,6 +6292,7 @@ class OrderExecutionService:
                     fill.adapter_metadata
                 ),
             ),
+            commission_decimal=delivery_commission,
             realized_pnl=fill_realized_pnl,
             currency=fill.currency,
             commission_currency=fill.currency,
@@ -6395,6 +6402,12 @@ class OrderExecutionService:
             return False, self._ensure_aware_datetime(fill.fill_time)
 
         updates: dict[str, Any] = {}
+        delivery_commission = await self._delivery_commission_decimal(order, fill)
+        if delivery_commission is not None:
+            if delivery_commission != existing.commission_decimal:
+                updates["commission_decimal"] = delivery_commission
+            if fill.currency and fill.currency != existing.commission_currency:
+                updates["commission_currency"] = fill.currency
         if fill.commission is not None and (
             existing.commission is None
             or abs(existing.commission - fill.commission) > 1e-9
@@ -6820,6 +6833,16 @@ class OrderExecutionService:
             [self._to_filled_order_snapshot(record) for record in records] + [preview]
         )
         return attributions.get("preview")
+
+    async def _delivery_commission_decimal(self, order, fill):
+        """Retain the reported fee before legacy rounding, for proven delivery exits."""
+        if fill.commission is None or await self._without_delivery_stock_orders([order]):
+            return None
+        from ati_shared_sdk.common.options.canonical import decimal_value, decimal_string
+        amount = decimal_value(str(fill.commission))
+        if amount == 0 and not self._has_authoritative_zero_commission(fill.adapter_metadata):
+            return None
+        return decimal_string(amount)
 
     async def _without_delivery_stock_orders(self, records):
         """Physical delivery exits must not consume the legacy BUY-fill ledger."""

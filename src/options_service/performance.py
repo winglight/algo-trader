@@ -16,7 +16,7 @@ from ati_shared_sdk.common.options.entry_client import OptionEntryPrepared
 from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
 from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
-from ati_shared_sdk.common.options.ledger import project_cashflows
+from ati_shared_sdk.common.options.round_cashflows import project_round_cashflows
 from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery
 from .queries import ListOptions
 from .repository import checked, row, wire
@@ -24,7 +24,7 @@ from .repository import checked, row, wire
 
 class PerformanceQuery(ListOptions):
     environment: Literal['PAPER', 'LIVE'] = 'PAPER'
-    view: Literal['templates', 'rounds'] = 'templates'
+    view: Literal['templates', 'rounds', 'days'] = 'templates'
     template_id: Identifier | None = None
     template_version: int | None = Field(default=None, ge=1)
 
@@ -84,15 +84,15 @@ class LocalPerformance:
         require(evidence.protection.query == query, 'PERFORMANCE_SCOPE_CHANGED', 'Orders returned another round.')
         protection = evidence.protection
         actions = {item.order_group.order_group_id: item.order_group.action for item in protection.groups}
-        cash = project_cashflows(evidence.fills, evidence.fee_revisions, group_actions=actions)
+        cash = project_round_cashflows(evidence)
         actual = [fill for fill in evidence.fills if not fill.is_bust]
         opening = [fill.effective_at for fill in actual if actions[fill.order_group_id] == 'OPEN']
-        closing = [fill.effective_at for fill in actual if actions[fill.order_group_id] != 'OPEN']
-        flat = not any(cash.quantities.values()) and not any(lot.signed_remaining_contracts or lot.reserved_close_contracts for lot in protection.lots)
+        flat = cash.quantities_agree and cash.delivery_flat and not any(cash.quantities.values()) and not any(lot.signed_remaining_contracts or lot.reserved_close_contracts for lot in protection.lots)
         terminal = all(item.order_group.status in {'FILLED', 'CANCELED', 'REJECTED', 'EXPIRED'} for item in protection.groups)
-        realized = current['state'] == 'CLOSED' and bool(opening) and bool(closing) and flat and terminal and protection.ownership.complete
+        realized = current['state'] == 'CLOSED' and bool(opening) and cash.closing_ny_date is not None and flat and terminal and protection.ownership.complete
         opened = min(opening, key=utc_datetime) if opening else None
-        closed = max(closing, key=utc_datetime) if realized else None
+        closed = cash.closing_at if realized else None
+        closed_day = cash.closing_ny_date if realized else None
         timeline_valid = closed is not None and utc_datetime(closed) >= utc_datetime(opened)
         ny = ZoneInfo('America/New_York')
         async with self.repository.sessions() as session:
@@ -107,18 +107,26 @@ class LocalPerformance:
                 template_pins=[pin.model_dump(mode='json') for pin in entry.spec.template_pins],
                 state=current['state'], round_version=current['resource_version'], trade_date=entry.spec.entry_policy.trade_date,
                 realized=realized, opened_at=opened, closed_at=closed,
-                closed_ny_date=utc_datetime(closed).astimezone(ny).date().isoformat() if closed else None,
+                closed_ny_date=closed_day,
                 holding_minutes=decimal_string((Decimal(str((utc_datetime(closed)-utc_datetime(opened)).total_seconds())) / 60).quantize(Decimal('0.000000000001'))) if timeline_valid else None,
-                overnight=utc_datetime(closed).astimezone(ny).date() > utc_datetime(opened).astimezone(ny).date() if timeline_valid else None,
+                overnight=closed_day > utc_datetime(opened).astimezone(ny).date().isoformat() if closed_day and opened else None,
                 entry_cashflow=decimal_string(cash.entry_cashflow), exit_cashflow=decimal_string(cash.exit_cashflow),
+                option_exit_cashflow=decimal_string(cash.option_exit_cashflow), lifecycle_cashflow=decimal_string(cash.lifecycle_cashflow),
+                delivery_exit_cashflow=decimal_string(cash.delivery_exit_cashflow),
                 gross_pnl=decimal_string(cash.entry_cashflow+cash.exit_cashflow) if realized else None,
                 fees_cash=decimal_string(cash.fees_cash) if cash.fees_cash is not None else None,
                 fees_status='UNKNOWN' if cash.fees_cash is None else 'FINAL' if cash.fees_final else 'PROVISIONAL',
                 net_pnl=decimal_string(cash.net_cashflow) if realized and cash.net_cashflow is not None else None,
                 entry_risk_bound_cash=prepared.reservation.held_risk_cash, manual_interventions=manual,
                 fill_count=cash.fill_count, total_traded_contracts=cash.total_traded_contracts,
+                stock_fill_count=cash.stock_fill_count, closed_stock_shares=cash.closed_stock_shares,
+                lifecycle_event_count=len(evidence.lifecycle_effects), delivery_flat=cash.delivery_flat,
                 missing_fee_fill_ids=list(cash.missing_fee_fill_ids), quantities=cash.quantities,
-                reconciliation_complete=protection.ownership.complete, quality_reasons=protection.ownership.quality_reasons + (['EXECUTION_TIME_ORDER_UNKNOWN'] if closed and not timeline_valid else []),
+                reconciliation_complete=protection.ownership.complete, quality_reasons=sorted(set(protection.ownership.quality_reasons
+                    + (['EXECUTION_TIME_ORDER_UNKNOWN'] if closed and not timeline_valid else [])
+                    + (['LIFECYCLE_DATE_ONLY'] if realized and closed is None else [])
+                    + (['PERFORMANCE_QUANTITY_MISMATCH'] if not cash.quantities_agree else [])
+                    + (['DELIVERY_EXIT_RECONCILIATION_REQUIRED'] if not cash.delivery_flat else []))),
                 financial_sequence=protection.financial_sequence, raw_sequence=protection.raw_sequence)
         async with self.repository.sessions() as session:
             latest = await row(session, 'SELECT resource_version FROM option_local_round WHERE round_id=:id FOR UPDATE', dict(id=identity))
@@ -232,9 +240,23 @@ async def performance_page(repository, subject, query, *, export=False):
         for key in keys or {('CUSTOM',0,'CUSTOM','')}:
             slices.setdefault(key,[]).append(item)
     groups = [dict(template_id=key[0],template_version=key[1] or None,kind=key[2],content_hash=key[3],**metrics(values)) for key,values in sorted(slices.items())]
+    days = {}
+    for item in items:
+        if item['realized'] and item['closed_ny_date']:
+            days.setdefault(item['closed_ny_date'], []).append(item)
+    daily = [dict(closed_ny_date=day, **metrics(values)) for day, values in sorted(days.items(), reverse=True)]
     if export:
         require(len(items)<=10000, 'EXPORT_TOO_LARGE', 'Narrow the export range to at most 10000 rounds.')
-        output=io.StringIO(); fields=['round_id','basket_id','plan_version','state','realized','closed_ny_date','entry_cashflow','exit_cashflow','gross_pnl','fees_cash','fees_status','net_pnl','observed_at','source_as_of','source_error']
+        if query.view == 'days':
+            output = io.StringIO()
+            fields = ['closed_ny_date', 'closed_rounds', 'known_net_rounds', 'winning_rounds', 'gross_pnl',
+                'fees_cash', 'net_pnl', 'provisional_rounds', 'average_net', 'profit_factor', 'max_round_loss']
+            writer = csv.DictWriter(output, fieldnames=['report_as_of', 'environment'] + fields)
+            writer.writeheader()
+            for item in daily:
+                writer.writerow(dict(report_as_of=now, environment=query.environment, **{name:item[name] for name in fields}))
+            return output.getvalue()
+        output=io.StringIO(); fields=['round_id','basket_id','plan_version','state','realized','closed_ny_date','entry_cashflow','option_exit_cashflow','lifecycle_cashflow','delivery_exit_cashflow','exit_cashflow','gross_pnl','fees_cash','fees_status','net_pnl','observed_at','source_as_of','source_error']
         writer=csv.DictWriter(output,fieldnames=['report_as_of','environment']+fields);writer.writeheader()
         for item in items:
             cells={name:item.get(name) for name in fields}
@@ -244,7 +266,7 @@ async def performance_page(repository, subject, query, *, export=False):
                     cells[name]="'"+cell
             writer.writerow(dict(report_as_of=now,environment=query.environment,**cells))
         return output.getvalue()
-    page_items = groups if query.view == 'templates' else items
+    page_items = groups if query.view == 'templates' else daily if query.view == 'days' else items
     require(offset == 0 or offset < len(page_items), 'QUERY_CURSOR_INVALID', 'Cursor exceeds the current view.')
     next_cursor = base64.urlsafe_b64encode(canonical_bytes(dict(scope=scope,checkpoint=checkpoint,offset=offset+query.limit))).decode() if offset+query.limit<len(page_items) else None
     return dict(items=page_items[offset:offset+query.limit],next_cursor=next_cursor,as_of=now,checkpoint=checkpoint,

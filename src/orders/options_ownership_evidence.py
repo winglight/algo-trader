@@ -199,6 +199,8 @@ class OptionOwnershipRepository:
             require(all(digest(value) == item["payload_hash"] for item, value in zip(fees, fee_payloads)),
                     "RESEARCH_EVIDENCE_CHANGED", "Retained fee evidence changed.")
             body = dict(protection=protection.model_dump(mode="json"), fills=sorted(fills, key=lambda item: item["fill_id"]), fee_revisions=fee_payloads)
+            from .options_round_financials import round_financial_facts
+            body.update(await round_financial_facts(session, query))
             return ResearchRoundEvidence(checkpoint=digest(body), **body)
 
 
