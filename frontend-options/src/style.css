@@ -84,3 +84,5 @@
   .workspace-pane .workspace-panelhead{min-height:38px;padding:7px 10px}.workspace-panelhead h3{font-size:12px}
   .workspace-chart{padding:10px}.workspace-chart .card-title{flex-wrap:wrap;gap:5px}.workspace-chart .card-title h3{max-width:100%}
 }
+
+.account-limits{margin-bottom:18px}

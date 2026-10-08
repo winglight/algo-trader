@@ -1,3 +1,4 @@
+import {accountLimitsPanel,bindAccountLimits} from './account-limits';
 import {ApiError,request,sessionToken,watch} from './api';
 import {importActions,bindImportActions} from './import-actions';
 import {planActions,bindPlanActions} from './plan-actions';
@@ -41,6 +42,10 @@ function list(page:Page){const path=section==='inbox'?'imports':section==='order
   document.querySelector('#content')!.innerHTML=section==='accounts'?accountPage(page,esc):section==='templates'?installedTemplates(page,esc):section==='settings'?settingsPage(page,esc):section==='performance'?performancePage(page,esc):section==='health'?healthPage(page,esc):section==='audit'?filters()+auditList(page,esc):section==='calendar'?filters()+calendarList(page,esc):upload+filters()+(!page.items.length?`<div class="empty"><h2>暂无${labels[section]}</h2><p>${section==='inbox'?'从 Studio 交付方案后，在这里复核并接受。':'接受方案并创建本地交易计划后，记录会显示在这里。'}</p></div>`:
     `<div class="table-wrap"><table><thead><tr><th>对象</th><th>账户 / 环境</th><th>状态</th><th>版本 / 轮次</th>${section==='orders'?'<th>最近归属张数</th>':''}<th>创建时间</th><th></th></tr></thead><tbody>${page.items.map(item=>`<tr><td><strong>${esc(item.underlying ?? labels[section])}</strong><div class="mono">${esc(item[idField])}</div></td><td>${section==='inbox'?'接受前尚未绑定':target(item.execution_target)}</td><td>${badge(item.status ?? item.state)}</td><td>${esc(item.plan_version ?? item.resource_version)}${item.round_no?' / '+esc(item.round_no):''}</td>${section==='orders'?`<td>${array(object(item.protection).actual_legs).length?array(object(item.protection).actual_legs).map(value=>esc(object(value).signed_contracts)).join(' / '):'待观察'}</td>`:''}<td>${esc(item.created_at)}</td><td><button data-detail="${esc(item[idField])}" data-path="${path}">查看</button></td></tr>`).join('')}</tbody></table></div>`)+
     `<footer><span>更新于 ${esc(page.as_of)}</span>${page.next_cursor?`<button id="next">下一页</button>`:''}</footer>`;
+  if(section==='accounts'||section==='settings'){
+    document.querySelector('#content')!.insertAdjacentHTML('afterbegin',accountLimitsPanel());
+    bindAccountLimits(controller.signal,esc,error=>notice(error instanceof Error?error.message:'限额操作未完成',true),()=>{dirty=true;});
+  }
   document.querySelector('#content')!.setAttribute('aria-busy','false');
   if(section==='templates')bindInstalledTemplates(controller.signal,esc,error=>notice(error instanceof Error?error.message:'定义读取失败',true),load);
   if(section==='settings')bindSettings(page,controller.signal,esc,load,error=>notice(error instanceof Error?error.message:'设置未保存',true),()=>{dirty=true;});
@@ -111,7 +116,7 @@ async function load(){detailController.abort();controller.abort();controller=new
     const page=await request<Page>(`/${path}${section==='settings'?'':'?'+search}`,controller.signal);if(revision!==generation)return;lastCursor=feed.projection_revision;list(page);
     if(match?.[2])await details(decodeURIComponent(match[2]),path);
     if(!document.hidden)void watch(lastCursor,controller.signal,(_event,sequence)=>{lastCursor=sequence;notice(dirty?'交易状态已更新，已保留当前输入。':'交易状态已更新，请刷新查看。');}).catch(()=>{if(revision===generation && !controller.signal.aborted)notice('状态连接已断开，请刷新恢复。',true);});
-  }catch(error){if(revision!==generation || controller.signal.aborted)return;if(section==='settings'&&error instanceof ApiError&&['EXCHANGE_UNCONFIGURED','RESEARCH_OWNER_REQUIRED'].includes(error.code)){document.querySelector('#content')!.innerHTML=settingsUnavailable(error,esc);return;}const message=error instanceof Error?error.message:'读取失败';document.querySelector('#content')!.innerHTML=`<div class="empty"><h2>暂时无法读取</h2><p>${esc(message)}</p></div>`;if(error instanceof ApiError)notice(error.code,true);}
+  }catch(error){if(revision!==generation || controller.signal.aborted)return;if(section==='settings'&&error instanceof ApiError&&['EXCHANGE_UNCONFIGURED','RESEARCH_OWNER_REQUIRED'].includes(error.code)){document.querySelector('#content')!.innerHTML=accountLimitsPanel()+settingsUnavailable(error,esc);bindAccountLimits(controller.signal,esc,error=>notice(error instanceof Error?error.message:'限额操作未完成',true),()=>{dirty=true;});return;}const message=error instanceof Error?error.message:'读取失败';document.querySelector('#content')!.innerHTML=`<div class="empty"><h2>暂时无法读取</h2><p>${esc(message)}</p></div>`;if(error instanceof ApiError)notice(error.code,true);}
 }
 function navigate(path:string){history.pushState(null,'',path);void load();}
 document.addEventListener('click',event=>{const element=(event.target as Element).closest<HTMLElement>('a[data-nav],button');if(!element)return;

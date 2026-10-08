@@ -76,6 +76,7 @@ from src.risk_service.options_protection import OptionProtectionRepository
 from src.risk_service.routes.options_protection import router as risk_router
 from src.risk_service.routes.options_close_permits import router as permits_router
 from src.risk_service.routes.options_entry import router as entry_router, preparation_router
+from src.risk_service.routes.exposure import activation_router
 from src.risk_service.options_entry_service import OptionEntryPolicies, OptionEntryService
 from src.risk_service.exposure_account_collector import ExposureAccountCollector
 from src.risk_service.exposure_service import ExposureService
@@ -144,6 +145,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                 risk_app.include_router(permits_router)
                 risk_app.include_router(entry_router)
                 risk_app.include_router(preparation_router)
+                risk_app.include_router(activation_router)
                 actual = {leg.leg_id: 0 for leg in spec.legs}
                 class Broker:
                     async def guard_target(self, checked):
@@ -567,6 +569,33 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert adopted.json()["price_inputs"] == draft_body["price_inputs"]
                                 spec = type(spec).model_validate(adopted.json()["spec"])
                                 assert spec.order_policy.entry_signed_limit == "1.5"
+                                assert not market.native.submitted
+                                # Exercise the actual account settings on the same original
+                                # entry: zero BP blocks its read-only preview; restore before trading.
+                                limits_path='/options-api/v1/accounts/current/limits'
+                                limits_read=await local_http.get(limits_path)
+                                assert limits_read.status_code==200,limits_read.text
+                                original_limits=limits_read.json()
+                                assert not original_limits['can_edit'] and original_limits['resource_version']==0
+                                limits_body=dict(context=target.model_dump(mode='json'),expected_version=0,
+                                    max_open_risk_cash=original_limits['max_open_risk_cash'],bp_limit_cash='0')
+                                assert (await local_http.post(limits_path,json=limits_body,headers={'Idempotency-Key':'limits'})).status_code==403
+                                limit_headers={'Authorization':'Bearer '+admin,'Idempotency-Key':'limits'}
+                                zero_limits=await local_http.post(limits_path,json=limits_body,headers=limit_headers)
+                                assert zero_limits.status_code==200 and zero_limits.json()['resource_version']==1,zero_limits.text
+                                assert (await local_http.post(limits_path,json=limits_body,headers=limit_headers)).json()==zero_limits.json()
+                                stale=await local_http.post(limits_path,json=limits_body,headers={**limit_headers,'Idempotency-Key':'stale-limits'})
+                                assert stale.status_code==409,stale.text
+                                # The production Account collector must preserve these settings.
+                                await refresh_budget(refresh=True)
+                                assert (await local_http.get(limits_path)).json()['bp_limit_cash']=='0'
+                                blocked_preview=await local_http.post(path+'/plans/preview',headers={'Idempotency-Key':'limits-preview'},
+                                    json={'expected_version':5,'spec':spec.model_dump(mode='json')})
+                                assert blocked_preview.status_code==200 and not blocked_preview.json()['decision']['allowed'],blocked_preview.text
+                                assert 'ACCOUNT_BP_EXCEEDED' in str(blocked_preview.json()),blocked_preview.text
+                                restored_limits=await local_http.post(limits_path,json=dict(limits_body,expected_version=1,
+                                    bp_limit_cash=original_limits['bp_limit_cash']),headers={**limit_headers,'Idempotency-Key':'restore-limits'})
+                                assert restored_limits.status_code==200 and restored_limits.json()['resource_version']==2,restored_limits.text
                                 assert not market.native.submitted
                                 preview = await local_http.post(path + "/plans/preview", headers={"Idempotency-Key": "preview"},
                                     json={"expected_version": 5, "spec": spec.model_dump(mode="json")})

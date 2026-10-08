@@ -34,6 +34,8 @@ def test_visible_workbench_import_details_and_navigation():
     fee_allocated = False
     consent_version = 0
     consent_value = None
+    limits_version=0
+    limits_bp='8000'
     installed_pin=dict(template_id='pricing-fixture',version=1,kind='PRICING',content_hash='7'*64)
     price_layers = [dict(leg_id=leg["leg_id"], selected_source="A", effective_reference_price="4.23" if i == 0 else "2.93",
         a=dict(bid="4.20" if i == 0 else "2.93", ask="4.23" if i == 0 else "2.96", as_of="2026-10-08T12:00:00Z"),
@@ -70,7 +72,7 @@ def test_visible_workbench_import_details_and_navigation():
             for key,value in (expected or {}).items():
                 assert search[key] == [value]
         def route(request_route):
-            nonlocal reviewed, accepted, started, basket_version, saved_draft, confirmed_plan, round_version, control_id, fee_allocated, consent_version, consent_value, delivery_result_reads
+            nonlocal limits_version, limits_bp, reviewed, accepted, started, basket_version, saved_draft, confirmed_plan, round_version, control_id, fee_allocated, consent_version, consent_value, delivery_result_reads
             request = request_route.request
             calls.append((request.method, request.url, request.post_data_json))
             assert request.headers["authorization"] == "Bearer isolated-ui-user"
@@ -153,6 +155,15 @@ def test_visible_workbench_import_details_and_navigation():
                 payload=dict(items=[metadata],next_cursor=None,as_of='2026-10-08T12:00:00Z',environment='PAPER') if path=='/research/batches' else dict(
                     **metadata,batch=dict(batch_id='research-fixture',events=[dict(sample=dict(round_id='round-fixture'))]),
                     ack=dict(batch_id='research-fixture',results=[dict(status='ACCEPTED',accepted_revision=1)]))
+            elif path == '/accounts/current/limits':
+                if request.method=='POST':
+                    assert request.headers['idempotency-key']
+                    assert request.post_data_json==dict(context=target,expected_version=limits_version,max_open_risk_cash='5000',bp_limit_cash='6000')
+                    limits_version+=1
+                    limits_bp='6000'
+                payload=dict(context=target,can_edit=True,configured=limits_version>0,resource_version=limits_version,
+                    max_open_risk_cash='5000',bp_limit_cash=limits_bp,server_max_open_risk_cash='8000',server_bp_limit_cash='8000',
+                    open_risk_cash='0',claimed_risk_cash='0',claimed_bp_cash='0',updated_by=None,updated_at=None,as_of='2026-10-09T06:00:00Z')
             elif path == '/accounts/current':
                 payload=dict(execution_target=target,as_of='2026-10-08T12:00:00Z',entry_authorized=False,feed='OPRA',
                     account=dict(state='CURRENT',observed_at='2026-10-08T12:00:00Z',expires_at='2026-10-08T12:00:30Z',error_code=None,
@@ -569,8 +580,10 @@ def test_visible_workbench_import_details_and_navigation():
         assert page.locator(".plan-entry-panel").bounding_box()["y"] < page.locator(".plan-summary").bounding_box()["y"]
         assert page.locator('.sidebar').bounding_box()['width'] == 48
         assert page.get_by_role('link',name='交易组合',exact=True).is_visible()
-        schedule_fields=page.locator('.plan-schedule>div')
-        assert abs(schedule_fields.nth(0).bounding_box()['y']-schedule_fields.nth(1).bounding_box()['y']) < 2
+        page.wait_for_function("""() => {
+            const fields=document.querySelectorAll('.plan-schedule>div');
+            return fields.length>1 && Math.abs(fields[0].getBoundingClientRect().top-fields[1].getBoundingClientRect().top)<2;
+        }""")
         page.evaluate("window.scrollTo(0,0)")
         page.evaluate("() => new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
         page.wait_for_function('window.scrollY === 0')
@@ -940,12 +953,31 @@ def test_visible_workbench_import_details_and_navigation():
         page.get_by_role('button',name='收起',exact=True).click()
         assert page.locator('#installed-template-detail').is_hidden()
         assert len([call for call in calls if call[0]=='POST']) == archive_posts
+        assert not any('/accounts/current/limits' in call[1] for call in calls)
+        page.get_by_role('link',name='账户与 Adapter 能力',exact=True).click()
+        page.get_by_role('button',name='查看账户限额',exact=True).wait_for()
+        assert not any('/accounts/current/limits' in call[1] for call in calls)
+        page.get_by_role('button',name='查看账户限额',exact=True).click()
+        page.locator('#account-limits-form').wait_for()
+        page.get_by_label('账户购买力占用上限',exact=False).fill('6000')
+        page.get_by_role('button',name='保存账户限额',exact=True).click()
+        page.get_by_text('账户限额已保存，后续准入检查立即使用。',exact=True).wait_for()
+        assert page.get_by_label('账户购买力占用上限',exact=False).input_value()=='6000'
+        page.screenshot(path=str(output/'workbench-account-limits.png'),full_page=True,animations='disabled')
+        page.set_viewport_size({'width':390,'height':844})
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.screenshot(path=str(output/'workbench-account-limits-mobile.png'),full_page=True,animations='disabled')
+        page.set_viewport_size({'width':1440,'height':950})
+        page.get_by_role('button',name='收起限额',exact=True).click()
+        assert page.locator('#account-limits-panel').is_hidden()
+        page.get_by_role('link',name='本地已安装规则',exact=True).click()
+        page.locator('#install-template-file').wait_for(state='attached')
         page.locator('#install-template-file').set_input_files(dict(name='template.json',mimeType='application/json',buffer=b'{"jws":"isolated-template-file"}'))
         page.get_by_text('已安装 pricing-fixture v1。已确认计划保留原版本。',exact=True).wait_for()
         page.get_by_role("link", name="接收箱", exact=True).click()
         page.locator("#upload").set_input_files(dict(name="signed-options.json", mimeType="application/json", buffer=b'{"jws":"isolated-fixture"}'))
         page.get_by_role("heading", name="方案来源与复核").wait_for()
-        assert len([call for call in calls if call[0] == "POST"]) == 20
+        assert len([call for call in calls if call[0] == "POST"]) == 21
         assert not errors, errors
         page.screenshot(path=str(output / "workbench-desktop.png"), full_page=True)
         page.set_viewport_size({"width": 390, "height": 844})

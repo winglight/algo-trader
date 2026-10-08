@@ -243,6 +243,30 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     async def current_account_capabilities(user=Depends(get_current_user)):
         return await account_capabilities(service)
 
+    @app.get('/options-api/v1/accounts/current/limits')
+    async def current_account_limits(user=Depends(get_current_user)):
+        target = await service.guard.current()
+        await service.guard.guard(target)
+        result = await service.risk.account_limits(target)
+        await service.guard.guard(target)
+        require(await service.guard.current() == target, 'EXECUTION_TARGET_CHANGED', 'Current account changed during the read.')
+        return {**result.model_dump(mode='json'), 'can_edit': bool(set(user.roles) & {'admin','super_admin'})}
+
+    @app.post('/options-api/v1/accounts/current/limits')
+    async def save_account_limits(request:Request,user=Depends(get_current_user),key=Depends(command_id)):
+        from .account_views import SaveAccountLimits
+        from ati_shared_sdk.common.options.account_limits import AccountLimitsUpdate
+        from ati_shared_sdk.common.options.canonical import digest
+        if not set(user.roles) & {'admin','super_admin'}:
+            raise OptionDomainError('ACCOUNT_LIMIT_EDIT_FORBIDDEN', 'Account-wide limit changes require a Local administrator.', status=403)
+        command = await body(request, SaveAccountLimits)
+        target = command.context
+        await service.guard.guard(target)
+        require(await service.guard.current() == target, 'EXECUTION_TARGET_CHANGED', 'Refresh the current account before changing its limits.')
+        result = await service.risk.update_account_limits(AccountLimitsUpdate(**command.model_dump(mode='json'),
+            command_id=digest([user.username, key]), actor=user.username))
+        return result.model_dump(mode='json')
+
     @app.get('/options-api/v1/templates/installed')
     async def list_installed_templates(cursor:str|None=Query(None,max_length=2048),limit:int=Query(50,ge=1,le=200),user=Depends(get_current_user)):
         return await installed_templates(service.repository,user.username,cursor=cursor,limit=limit)

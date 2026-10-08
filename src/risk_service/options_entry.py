@@ -54,7 +54,7 @@ async def entry_authority(repository, command, account, *, expected_version=None
     require(group.action == "OPEN", "ENTRY_COMMAND_MISMATCH", "Entry authority accepts only openings.")
     scope = AccountScope(broker=target.broker, environment=target.environment, account_id=target.account_id)
     async with repository.sessions() as session:
-        await repository.exposure._lock(session, account_key(target))
+        budget = await repository.exposure._lock(session, account_key(target))
         details = await repository._read(session, group.protection_session_id, target)
         state, authority = details.session, details.entry_authorization
         terms = authority.risk_evidence.request.replacement if authority and authority.risk_evidence else None
@@ -85,6 +85,7 @@ async def entry_authority(repository, command, account, *, expected_version=None
         exposure = copy(repository.exposure)
         exposure.sessions = bound_session
         await exposure.verify_account_evidence(account)
+        await exposure._check_pending_limits(session, budget)
         stored = await exposure.get(scope, group.reservation_id)
         require(stored is not None and stored["owner_domain"] == "OPTIONS" and stored["owner_id"] == group.round_id
                 and stored["claim_hash"] == authority.claim_hash and stored["order_payload_hash"] == command.payload_hash

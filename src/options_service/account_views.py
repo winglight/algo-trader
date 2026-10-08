@@ -1,5 +1,9 @@
 """Display current Account/adapter evidence without activating or authorizing it."""
 import asyncio
+from pydantic import Field, field_validator
+from ati_shared_sdk.common.options.account_evidence import EvidenceModel
+from ati_shared_sdk.common.options.account_limits import AccountLimitsUpdate
+from ati_shared_sdk.common.options.models import ExecutionTarget
 from datetime import datetime, timezone
 
 from algo_trader_broker_sdk import dataclass_to_payload
@@ -59,3 +63,17 @@ async def account_capabilities(service):
     return dict(execution_target=target.model_dump(mode='json'), as_of=utc_string(now),
         account=account_state, adapter=adapter_state, structures=rows, feed=service.proposals.feed if service.proposals is not None else None,
         entry_authorized=False, basis='READ_ONLY_CURRENT_CAPABILITIES')
+
+
+
+
+class SaveAccountLimits(EvidenceModel):
+    context: ExecutionTarget
+    expected_version: int = Field(ge=0, le=2**53-2)
+    max_open_risk_cash: str
+    bp_limit_cash: str
+
+    @field_validator('max_open_risk_cash', 'bp_limit_cash')
+    @classmethod
+    def amounts(cls, value):
+        return AccountLimitsUpdate.amounts(value)
