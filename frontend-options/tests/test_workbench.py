@@ -25,6 +25,9 @@ def test_visible_workbench_import_details_and_navigation():
     confirmed_plan = None
     round_version = 1
     control_id = None
+    price_layers = [dict(leg_id=leg["leg_id"], selected_source="A", effective_reference_price="4.23" if i == 0 else "2.93",
+        a=dict(bid="4.20" if i == 0 else "2.93", ask="4.23" if i == 0 else "2.96", as_of="2026-10-08T12:00:00Z"),
+        b=dict(model_price=None, reason_codes=["MODEL_NOT_CERTIFIED_FOR_ENTRY"])) for i, leg in enumerate(spec["legs"])]
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True, executable_path=os.getenv("CHROMIUM_EXECUTABLE", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"))
         page = browser.new_page(viewport={"width": 1440, "height": 950})
@@ -80,9 +83,10 @@ def test_visible_workbench_import_details_and_navigation():
                 payload = dict(resource_id="proposal-fixture", status="SUCCEEDED")
             elif path == "/proposals/proposal-fixture":
                 payload = dict(proposal_id="proposal-fixture", proposal_hash="c"*64, valuation_at="2026-10-08T12:00:00Z",
-                    variants=[dict(variant_id="T01", available=True, entry_signed_limit="1.5", expiry_risk_cash=dict(max_loss_cash="305.2"), reason_codes=[])])
+                    price_layers=price_layers, variants=[dict(variant_id="T01", available=True, entry_signed_limit="1.5", expiry_risk_cash=dict(max_loss_cash="305.2"), reason_codes=[])])
             elif path == "/baskets/basket-fixture/proposals/proposal-fixture/adopt":
                 assert request.post_data_json["variant_id"] == "T01"
+                saved_draft["price_layers"] = price_layers
                 basket_version += 1
                 payload = saved_draft
             elif path == "/baskets/basket-fixture/plans/preview":
@@ -196,6 +200,11 @@ def test_visible_workbench_import_details_and_navigation():
         assert not page.locator(".technical-details").get_attribute("open")
         editor, summary = page.locator(".plan-editor").bounding_box(), page.locator(".plan-summary").bounding_box()
         assert editor["x"] < summary["x"] and abs(editor["y"] - summary["y"]) < 2
+        assert page.locator(".plan-editor #start-plan").count() == 1
+        assert page.locator(".plan-summary #start-plan").count() == 0
+        assert page.locator(".plan-legs").get_by_role("columnheader", name="A 报价参考").count() == 1
+        assert "4.23" in page.locator(".plan-legs").inner_text()
+        assert "模型尚未认证" in page.locator(".plan-legs").inner_text()
         assert page.locator("body").evaluate("element => getComputedStyle(element).color") == "rgb(33, 50, 70)"
         page.screenshot(path=str(output / "workbench-plan-confirmed.png"), full_page=True)
         page.set_viewport_size({"width": 390, "height": 844})

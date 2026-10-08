@@ -51,7 +51,7 @@ async function details(id:string,path:string){const revision=generation;selected
       document.querySelector('h1')!.textContent=String(selection.underlying ?? '期权')+' · 交易计划';
       body=`<div class="workspace-title"><div><div class="workspace-caption">${esc(structures[text(selection.structure)] ?? selection.structure)} · ${target(item.execution_target)}</div></div>${badge(running?'RUNNING':unconfirmed?'待确认新版本':confirmed?'已确认计划':item.status)}</div>
         <div class="summary-grid"><div><dt>计划状态</dt><strong>${running?'运行中':unconfirmed?'下一版待确认':confirmed?'已确认':'草案'}</strong><small>确认后冻结本版参数</small></div><div><dt>计划版本</dt><strong>${esc(spec.plan_version ?? plan.version)}</strong><small>${confirmed?'当前确认 v'+esc(plan.version):'尚未确认'}</small></div><div><dt>本地交易组数</dt><strong>${esc(spec.groups)}</strong><small>${target(item.execution_target)}</small></div></div>
-        <div class="lifecycle" aria-label="交易计划阶段"><span class="${confirmed?'done':'active'}">01 草案与估价</span><span class="${confirmed?'active':''}">02 确认计划</span><span>03 独立开始</span><span>04 持仓与保护</span></div>`+planActions(item,esc);
+        `+planActions(item,esc);
     }else{const preparation=object(item.preparation),protection=object(item.protection ?? preparation.protection),session=object(protection.session);
       body=`<h2>交易轮次</h2>${target(object(item.entry_request).context)}${badge(item.state)}<dl>${fact('轮次 ID',item.round_id)}${fact('轮次',item.round_no)}${fact('保护状态',session.status)}${fact('有效止损',session.effective_stop_value)}${fact('关闭订单组',session.active_close_group_id)}${fact('资源版本',item.resource_version)}</dl>${reasons(item.reasons)}${reasons(protection.health_reasons)}`;
       const requestSpec=object(object(item.entry_request).spec);
