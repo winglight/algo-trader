@@ -54,14 +54,14 @@ def evidence(target, now, *, events=None):
 
 
 @asynccontextmanager
-async def database():
+async def database(*, broker="ALPACA"):
     url = os.getenv("ATI_OPTIONS_TEST_DB_URL")
     if not url:
         pytest.skip("ATI_OPTIONS_TEST_DB_URL required; no service database fallback")
     assert urlparse(url).path.lstrip("/").startswith("ati_options_test")
     engine = create_async_engine(DatabaseSettings(url))
     sessions = engine.session_factory()
-    target = ExecutionTarget(account_id="test-" + str(uuid4()), broker="ALPACA", environment="PAPER", profile_id="profile", expected_generation=1)
+    target = ExecutionTarget(account_id="test-" + str(uuid4()), broker=broker, environment="PAPER", profile_id="profile", expected_generation=1)
     now = [utc_datetime("2026-10-05T14:00:00Z")]
     repository = OptionAccountRepository(sessions, clock=lambda: now[0])
     source = (ROOT / "data/algo_trader.sql").read_text()

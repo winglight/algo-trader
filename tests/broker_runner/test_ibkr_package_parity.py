@@ -97,5 +97,9 @@ async def test_native_ib_account_read_flow_projects_into_account(monkeypatch):
         assert all(p.cost_basis_unit == "CASH_TOTAL" for p in observation.positions)
         assert observation.open_order_refs == [native_order_reference(target, "IBKR_PERM_ID", "19001")]
         assert "IB_MANUAL_ORDER_VISIBILITY_UNVERIFIED" in observation.quality_reasons
+        assert len(observation.cash_executions) == 1
+        booked = observation.cash_executions[0]
+        assert (booked.source, booked.execution_id, booked.broker_order_id, booked.price) == (
+            "IB_ACCOUNT_EXECUTION", "0001.fixture.980.02", "IBKR_PERM_ID:20980", "19.5")
 
     await module.read_flow(monkeypatch, scope=RunnerAccountEvidence.scope(target), consume_account=project)

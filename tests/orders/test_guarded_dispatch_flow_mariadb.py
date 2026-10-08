@@ -76,9 +76,14 @@ def app(*routers):
     return result
 
 
-def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_native_receipt():
+@pytest.mark.parametrize("broker", ["ALPACA", "IBKR"])
+def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_native_receipt(broker, monkeypatch):
+    adapter_id = "ibkr_paper" if broker == "IBKR" else "alpaca_paper"
+    entry_native_id = "990" if broker == "IBKR" else "00000000-0000-4000-8000-000000000001"
+    close_native_id = "991" if broker == "IBKR" else "00000000-0000-4000-8000-000000000004"
+    instrument_id = "IBKR:100" if broker == "IBKR" else "ALPACA:00000000-0000-4000-8000-000000000002"
     async def scenario():
-        async with environment() as env, AsyncExitStack() as stack:
+        async with environment(broker=broker) as env, AsyncExitStack() as stack:
             sql = (Path(__file__).resolve().parents[2] / "data/algo_trader.sql").read_text()
             identity = digest(env.target.account_id)
             async with env.sessions() as session:
@@ -89,20 +94,22 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                         if statement.strip(): await session.execute(statement)
                 await session.execute(re.search(r"CREATE TABLE IF NOT EXISTS order_fills \([\s\S]*?\n\);", sql).group())
                 await session.execute("""INSERT INTO option_broker_account_identity (account_id,broker,environment,native_identity_hash)
-                    VALUES (:account,'ALPACA','PAPER',:hash)""", {"account": env.target.account_id, "hash": identity})
+                    VALUES (:account,:broker,'PAPER',:hash)""", {"account": env.target.account_id, "hash": identity, "broker": broker})
+                await session.execute("UPDATE orders SET adapter_id=:adapter WHERE id IN (:entry,:closing)",
+                    {"adapter": adapter_id, "entry": env.order.id, "closing": env.other.id})
             try:
-                context, selection, adapter, profile, _, selected = runtime(OptionContextRepository(env.sessions), identity)
+                context, selection, adapter, profile, _, selected = runtime(OptionContextRepository(env.sessions), identity, broker=broker)
                 profile.profile_id = selected[0] = env.target.profile_id
                 connection = await context.establish(replace(selection, profile_id=env.target.profile_id))
                 assert connection.scope.account == env.target.account_id
                 adapter.submission_gate_version = 1
                 async def native(request, gate):
                     if request.side == "SELL":
-                        await native_adapter._validate_stock_order(request)
+                        await (ib_fixture.validate(request) if broker == "IBKR" else native_adapter._validate_stock_order(request))
                     await gate.prepare()
                     gate.consume()
                     assert request.account == adapter.native and request.symbol == "SPY" and request.limit_price == 20
-                    return OrderResult(adapter_id="alpaca_paper", adapter_order_id="00000000-0000-4000-8000-000000000004" if request.side == "SELL" else "00000000-0000-4000-8000-000000000001", status="Submitted",
+                    return OrderResult(adapter_id=adapter_id, adapter_order_id=close_native_id if request.side == "SELL" else entry_native_id, status="Submitted",
                         filled=0, remaining=1, avg_fill_price=None, contract={"symbol": "SPY", "secType": "STK"})
                 adapter.place_stock_order_guarded = AsyncMock(side_effect=native)
                 adapter.submit_option_order_guarded = AsyncMock()
@@ -112,6 +119,9 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                     "tradable": True, "exchange": "ARCA", "fractionable": True}))
                 adapter.qualify_contract = MethodType(AlpacaPaperAdapter.qualify_contract, adapter)
                 adapter.request_contract_details = MethodType(AlpacaPaperAdapter.request_contract_details, adapter)
+                if broker == "IBKR":
+                    adapter.request_contract_details = AsyncMock(return_value=[dict(contract=dict(symbol="SPY",
+                        secType="STK", currency="USD", conId=100), minTick="0.01", minSize="1", sizeIncrement="1")])
 
                 # Production proof queries use the actual DB clock. Refresh
                 # this old fixture's observations before starting the flow.
@@ -123,7 +133,7 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 owned = copy(owned, checkpoint="native-flow")
                 env.value = AccountEvidenceSnapshot.model_validate(await env.account.record(observed, owned, caps))
                 await env.repo.install_snapshot(budget(env.value))
-                fees = copy(env.fees, instrument_id="ALPACA:00000000-0000-4000-8000-000000000002", expires_at=end)
+                fees = copy(env.fees, instrument_id=instrument_id, expires_at=end)
                 policies_json = json.dumps([dict(broker=env.target.broker, environment=env.target.environment,
                     account_id=env.target.account_id, symbol="SPY", policy_id=env.policy.policy_id,
                     revision=1, fees=fees.model_dump(mode="json"))])
@@ -175,7 +185,7 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 orders_app.state.exposure_dispatch_guard = guard
                 admission = build_cash_admission(env.dispatch_repo, policies_json=policies_json, runner=runner,
                     guard=guard, account=remote_account, risk=env.client)
-                env.order.adapter_id = "alpaca_paper"
+                env.order.adapter_id = adapter_id
                 runner_app.state.stock_dispatch_service = GuardedStockDispatch(StockDispatchRepository(env.sessions), context,
                     orders=OrdersDispatchClient("http://orders", service_token="b" * 32, client=orders_http),
                     risk=RiskDispatchClient("http://risk", service_token="b" * 32, client=env.client._client))
@@ -210,12 +220,15 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                     return await service._submit_to_ib(submission=env.submission, sec_type="STK", exchange="SMART",
                         currency="USD", tif="DAY", admission_intent=intent)
                 result = await admission.dispatch(env.order, env.submission, send)
-                assert result.adapter_order_id == "00000000-0000-4000-8000-000000000001"
+                assert result.adapter_order_id == entry_native_id
                 retained = await env.dispatch_repo.get(env.target, env.order.id)
                 assert retained["phase"] == "ACKNOWLEDGED" and retained["native_dispatch"].stock.quantity == "1"
                 assert retained["estimate"].instrument.instrument_id == fees.instrument_id
                 assert retained["estimate"].instrument.price_step == "0.01" and retained["estimate"].required_cash == "22"
-                adapter._backend.get_asset.assert_awaited_once_with("SPY")
+                if broker == "ALPACA":
+                    adapter._backend.get_asset.assert_awaited_once_with("SPY")
+                else:
+                    adapter.request_contract_details.assert_awaited_once()
                 env.policies.resolve.assert_not_awaited()
                 env.instruments.qualify.assert_not_awaited()
                 assert (await env.client.get(retained["reservation_id"], env.target)).status == "COMMITTED"
@@ -231,9 +244,8 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 # read and DELETE boundary. Only the external broker is synthetic.
                 native_status, deletes, activities = ["new"], [], []
                 close_status, native_position = ["new"], [1]
-                close_native_id = "00000000-0000-4000-8000-000000000004"
                 close_client_id = env.target.account_id + "-close"
-                execution_id = "00000000-0000-4000-8000-000000000003"
+                execution_id = "0001.fixture.990.01" if broker == "IBKR" else "00000000-0000-4000-8000-000000000003"
                 archive = {}
                 def transport(request):
                     assert request.url.host == "paper-api.alpaca.markets"
@@ -260,12 +272,20 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                         client_order_id=close_client_id if closing else retained["native_dispatch"].stock.client_order_id,
                         symbol="SPY", side="sell" if closing else "buy", type="limit", time_in_force="day", qty="1",
                         limit_price="20", filled_qty="1" if status == "filled" else "0.000", status=status))
-                settings = dict(alpaca_api_key_id="fixture-key", alpaca_secret_key="fixture-secret")
-                backend = AlpacaClients(AlpacaPaperSettings.from_mapping(settings), option_http_transport=httpx.MockTransport(transport))
-                native_adapter = AlpacaPaperAdapter(settings, backend=backend)
-                native_adapter._connected, native_adapter._account_id = True, adapter.native
-                backend.get_asset = adapter._backend.get_asset
-                backend.get_positions = AsyncMock(side_effect=lambda: [dict(symbol="SPY", qty=str(native_position[0]))])
+                if broker == "IBKR":
+                    from tests.orders.ib_cash_native_fixture import IBCashNativeFixture
+                    ib_fixture = IBCashNativeFixture(monkeypatch, adapter.native,
+                        retained["native_dispatch"].stock.client_order_id, close_client_id,
+                        native_status, close_status, native_position, activities, deletes)
+                    stack.push_async_callback(ib_fixture.close)
+                    native_adapter = ib_fixture.adapter
+                else:
+                    settings = dict(alpaca_api_key_id="fixture-key", alpaca_secret_key="fixture-secret")
+                    backend = AlpacaClients(AlpacaPaperSettings.from_mapping(settings), option_http_transport=httpx.MockTransport(transport))
+                    native_adapter = AlpacaPaperAdapter(settings, backend=backend)
+                    native_adapter._connected, native_adapter._account_id = True, adapter.native
+                    backend.get_asset = adapter._backend.get_asset
+                    backend.get_positions = AsyncMock(side_effect=lambda: [dict(symbol="SPY", qty=str(native_position[0]))])
                 async def retain(raw):
                     reference = sha256(raw).hexdigest()
                     archive[reference] = raw
@@ -287,7 +307,7 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 native_status[0] = "filled"
                 broker_source.spent = Decimal(20)
                 await service._repository.insert_fill(OrderFillRecord(order_id=env.order.id,
-                    adapter_id="alpaca_paper", adapter_execution_id=execution_id,
+                    adapter_id=adapter_id, adapter_execution_id=execution_id,
                     fill_time=datetime.now(timezone.utc), quantity=1, price=20, currency="USD"))
                 assert await worker.tick() == []  # A newer funds snapshot alone proves no booking.
                 assert worker.last_errors[env.order.id] == "ACCOUNT_EXECUTIONS_UNREFLECTED"
@@ -299,8 +319,12 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 assert await worker.tick() == [env.order.id]
                 booked = (await remote_account.snapshot(env.target, refresh=True)).observation.cash_executions
                 assert len(booked) == 1 and booked[0].execution_id == execution_id
-                assert json.loads(archive[booked[0].activity_ref])["id"] == activities[0]["id"]
-                assert json.loads(archive[booked[0].order_ref])["id"] == result.adapter_order_id
+                if broker == "ALPACA":
+                    assert json.loads(archive[booked[0].activity_ref])["id"] == activities[0]["id"]
+                    assert json.loads(archive[booked[0].order_ref])["id"] == result.adapter_order_id
+                else:
+                    assert json.loads(archive[booked[0].activity_ref])["observation"]["execution"]["execId"] == execution_id
+                    assert json.loads(archive[booked[0].order_ref])["observation"]["order"]["permId"] == 20990
                 completed = await service._repository.get_by_id(env.order.id)
                 assert completed.status == OrderStatus.FILLED and completed.remaining_quantity == 0
                 reflection = CashReflectionRepository(env.dispatch_repo)
@@ -329,7 +353,7 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                     risk=RiskDispatchClient("http://risk", service_token="b" * 32, client=env.client._client))
                 close_submission = replace(env.submission, side=OrderSide.SELL, position_effect="CLOSE", reduce_only=True,
                     parent_order_id=str(env.order.id), client_order_id=close_client_id)
-                env.other.adapter_id, env.other.entry_order_links = "alpaca_paper", []
+                env.other.adapter_id, env.other.entry_order_links = adapter_id, []
                 current_account = await remote_account.snapshot(env.target, refresh=True)
                 await env.repo.refresh_account(current_account)
                 async with env.sessions() as session:
@@ -352,9 +376,9 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                         SimpleNamespace(id=env.other.id + 100000, entry_order_links=[]), close_submission,
                         closing["estimate"].instrument, "MANUAL", str(env.other.id), "f" * 64)
                 close_status[0], native_position[0] = "filled", 0
-                closing_execution = "00000000-0000-4000-8000-000000000005"
+                closing_execution = "0001.fixture.991.01" if broker == "IBKR" else "00000000-0000-4000-8000-000000000005"
                 await service._repository.insert_fill(OrderFillRecord(order_id=env.other.id,
-                    adapter_id="alpaca_paper", adapter_execution_id=closing_execution,
+                    adapter_id=adapter_id, adapter_execution_id=closing_execution,
                     fill_time=datetime.now(timezone.utc), quantity=1, price=20, currency="USD"))
                 activities.append(dict(id="202610080002::" + closing_execution, activity_type="FILL", type="fill",
                     order_id=close_native_id, symbol="SPY", side="sell", qty="1", price="20",

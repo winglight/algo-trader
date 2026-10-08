@@ -59,8 +59,8 @@ def release(env, **updates):
 
 
 @asynccontextmanager
-async def environment():
-    async with account_database() as (account, target, now, sessions):
+async def environment(*, broker="ALPACA"):
+    async with account_database(broker=broker) as (account, target, now, sessions):
         sql = (Path(__file__).resolve().parents[2] / "data/algo_trader.sql").read_text()
         block = sql.split("-- ATI_OPTIONS_V9_EXPOSURE_BEGIN", 1)[1].split("-- ATI_OPTIONS_V9_EXPOSURE_END", 1)[0]
         async with sessions() as session:

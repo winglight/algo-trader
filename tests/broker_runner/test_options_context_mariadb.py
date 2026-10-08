@@ -152,15 +152,16 @@ class FixtureAdapter:
                 AccountSummaryItem(self.native, "NetLiquidation", "10000", "USD")]
 
 
-def runtime(repo, native_hash):
+def runtime(repo, native_hash, *, broker="ALPACA"):
     # Synthetic HMAC adapter keeps a random DB test namespace, while the
     # profile-binding comparison still uses the real credential cipher.
-    native = "fixture-" + native_hash
+    native = ("DU-fixture-" if broker == "IBKR" else "fixture-") + native_hash
+    adapter_id = "ibkr_paper" if broker == "IBKR" else "alpaca_paper"
     cipher = BrokerCredentialCipher(b"k" * 32, hmac_key=b"h" * 32)
-    raw_hash = cipher.account_ref_hash("alpaca_paper", native)
+    raw_hash = cipher.account_ref_hash(adapter_id, native)
     real_hash = cipher.account_ref_hash
-    cipher.account_ref_hash = lambda namespace, value: native_hash if namespace == "options:ALPACA:PAPER" and value == native else real_hash(namespace, value)
-    profile = SimpleNamespace(id="profile-uuid", profile_id="profile-a", adapter_type="alpaca_paper", environment="PAPER",
+    cipher.account_ref_hash = lambda namespace, value: native_hash if namespace == f"options:{broker}:PAPER" and value == native else real_hash(namespace, value)
+    profile = SimpleNamespace(id="profile-uuid", profile_id="profile-a", adapter_type=adapter_id, environment="PAPER",
         enabled=True, configuration_status="valid", current_broker_account_id="legacy-a", revision=1, deleted_at=None)
     account = dict(profile_id=profile.id, status="verified", broker_account_ref_hash=raw_hash)
     class Profiles:
@@ -169,13 +170,14 @@ def runtime(repo, native_hash):
         async def account_view(self, account_id):
             return account if account_id == profile.current_broker_account_id else None
     adapter = FixtureAdapter(native)
+    adapter.adapter_id = adapter_id
     selected = [profile.profile_id]
     async def selection(): return selected[0]
     async def no_switch(): return None
     context = RunnerOptionContext(repo, profile_service=SimpleNamespace(repository=Profiles(), cipher=cipher),
         active_adapter=lambda: adapter, active_profile=lambda: profile.profile_id,
         selected_profile=selection, switch_guard=no_switch, stable_identity_key_configured=True, runner_instance_id="fixture-runner")
-    request = OptionContextRequest("options/1.0", "ALPACA", "paper", profile.profile_id, "legacy-a", 1)
+    request = OptionContextRequest("options/1.0", broker, "paper", profile.profile_id, "legacy-a", 1)
     return context, request, adapter, profile, account, selected
 
 

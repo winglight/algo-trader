@@ -143,7 +143,7 @@ class NativeAccountFee(OptionDTO):
 
 @dataclass(frozen=True, slots=True)
 class NativeCashExecution(OptionDTO):
-    source: Literal["ALPACA_ACCOUNT_FILL"]
+    source: Literal["ALPACA_ACCOUNT_FILL", "IB_ACCOUNT_EXECUTION"]
     activity_id: str
     execution_id: str
     broker_order_id: str
