@@ -168,6 +168,7 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                         snapshot = native.snapshot_id if native is not None else "activation-native-" + str(self.spent)
                         return copy(self.values[0], snapshot_id=snapshot, source_checkpoint=snapshot,
                             cash_executions=native.cash_executions if native is not None else [],
+                            stock_inventory=None if native is None else native.stock_inventory,
                             cash_available=str(Decimal(self.values[0].cash_available) - self.spent),
                             option_buying_power=str(Decimal(self.values[0].option_buying_power) - self.spent))
                     async def option_account_capabilities(self, target):
@@ -254,7 +255,11 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                             cash="80", buying_power="80", options_buying_power="80"))
                     if request.url.path == "/v2/account/activities":
                         return httpx.Response(200, json=activities if request.url.params["activity_types"] == "FILL" else [])
-                    if request.url.path in {"/v2/positions", "/v2/orders"}:
+                    if request.url.path == '/v2/positions':
+                        return httpx.Response(200,json=[] if not native_position[0] else [dict(
+                            asset_id=instrument_id.split(':',1)[1],symbol='SPY',asset_class='us_equity',
+                            qty=str(native_position[0]),side='long')])
+                    if request.url.path == "/v2/orders":
                         return httpx.Response(200, json=[])
                     if request.method == "DELETE":
                         assert request.url.path == "/v2/orders/00000000-0000-4000-8000-000000000001"
@@ -317,7 +322,12 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                     order_id=result.adapter_order_id, symbol="SPY", side="buy", qty="1", price="20",
                     transaction_time=utc_string(datetime.now(timezone.utc))))
                 assert await worker.tick() == [env.order.id]
-                booked = (await remote_account.snapshot(env.target, refresh=True)).observation.cash_executions
+                native_observation = (await remote_account.snapshot(env.target, refresh=True)).observation
+                stock = native_observation.stock_inventory
+                assert stock.complete and len(stock.positions) == 1
+                assert (stock.positions[0].instrument_id,stock.positions[0].signed_quantity) == (instrument_id,'1')
+                assert stock.raw_ref in archive and stock.positions[0].raw_ref in archive
+                booked = native_observation.cash_executions
                 assert len(booked) == 1 and booked[0].execution_id == execution_id
                 if broker == "ALPACA":
                     assert json.loads(archive[booked[0].activity_ref])["id"] == activities[0]["id"]
@@ -384,6 +394,8 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                     order_id=close_native_id, symbol="SPY", side="sell", qty="1", price="20",
                     transaction_time=utc_string(datetime.now(timezone.utc))))
                 assert await worker.tick() == [env.other.id]
+                flat_stock = (await remote_account.snapshot(env.target,refresh=True)).observation.stock_inventory
+                assert flat_stock.complete and sum(Decimal(item.signed_quantity) for item in flat_stock.positions) == 0
                 async with env.sessions() as session:
                     lot = (await session.execute("SELECT * FROM order_cash_close_lot WHERE account_key=:key", {"key": env.scope.key})).mappings().one()
                     assert lot["active_quantity"] == lot["consumed_quantity"] == 1
