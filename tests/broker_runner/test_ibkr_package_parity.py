@@ -102,4 +102,34 @@ async def test_native_ib_account_read_flow_projects_into_account(monkeypatch):
         assert (booked.source, booked.execution_id, booked.broker_order_id, booked.price) == (
             "IB_ACCOUNT_EXECUTION", "0001.fixture.980.02", "IBKR_PERM_ID:20980", "19.5")
 
-    await module.read_flow(monkeypatch, scope=RunnerAccountEvidence.scope(target), consume_account=project)
+    async def project_snapshot(adapter, scope, contracts, bindings, snapshot):
+        from dataclasses import asdict
+        from datetime import datetime, timezone
+        from algo_trader_broker_sdk.options import QualificationBatch, QualificationResult
+        from ati_shared_sdk.common.options.market import OptionMarketQuery, OptionMarketEvidence
+        from ati_shared_sdk.common.options.economics import portfolio_greeks
+        from ati_shared_sdk.common.options.errors import OptionDomainError
+        from src.market_data.options_service import OptionMarketService
+        query = OptionMarketQuery(context=target, purpose="RESEARCH", feed="IBKR_LIVE", max_age_ms=5000,
+            max_leg_skew_ms=1000,
+            legs=[dict(leg_id=f"L{i}", contract=dict(contract_id=contract.canonical_id, **asdict(contract.key)),
+                ratio=1 if i == 0 else -1) for i, contract in enumerate(contracts)],
+            bindings=[dict(leg_id=f"L{i}", contract_id=binding.canonical_id, broker="IBKR", environment="PAPER",
+                profile_id=target.profile_id, generation=1, provider_contract_id=binding.broker_contract_id,
+                local_symbol=binding.local_symbol, exchange=binding.exchange, trading_class=None, min_tick="0.01",
+                qualified_at=binding.qualified_at, metadata_hash="b" * 64) for i, binding in enumerate(bindings)])
+        runner = SimpleNamespace(guard_option_context=AsyncMock(), option_capabilities=adapter.option_capabilities,
+            qualify_option_contracts=AsyncMock(return_value=QualificationBatch(tuple(
+                QualificationResult(contract.canonical_id, "EXACT", binding, contract, ())
+                for contract, binding in zip(contracts, bindings)), snapshot.observed_at)),
+            option_snapshot=AsyncMock(return_value=snapshot))
+        market = await OptionMarketService(runner).snapshot(query)
+        assert len(market.native_greeks) == 2 and not market.executable
+        assert market.native_greeks[0] == dataclass_to_payload(snapshot.quotes[0].native_greeks)
+        assert OptionMarketEvidence.model_validate(market.model_dump(mode="json")) == market
+        with pytest.raises(OptionDomainError, match="GREEKS_MISSING"):
+            portfolio_greeks(query.legs, {leg.leg_id: leg.ratio for leg in query.legs}, market.quotes,
+                             now=datetime.now(timezone.utc))
+
+    await module.read_flow(monkeypatch, scope=RunnerAccountEvidence.scope(target), consume_account=project,
+                           consume_snapshot=project_snapshot)
