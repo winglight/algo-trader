@@ -93,7 +93,8 @@ async def test_native_ib_account_read_flow_projects_into_account(monkeypatch):
         assert observation.option_buying_power == "8000" and observation.bp_semantics == "AVAILABLE_FUNDS"
         assert observation.raw_broker_buying_power["BuyingPower"] == "32000"
         assert [p.signed_contracts for p in observation.positions] == [2, -2]
-        assert all(p.cost_basis_cash is None and p.average_premium_per_unit is None for p in observation.positions)
+        assert [(p.cost_basis_cash, p.average_premium_per_unit) for p in observation.positions] == [("480", "2.4"), ("-180", "0.9")]
+        assert all(p.cost_basis_unit == "CASH_TOTAL" for p in observation.positions)
         assert observation.open_order_refs == [native_order_reference(target, "IBKR_PERM_ID", "19001")]
         assert "IB_MANUAL_ORDER_VISIBILITY_UNVERIFIED" in observation.quality_reasons
 
