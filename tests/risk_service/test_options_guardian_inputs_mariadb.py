@@ -982,6 +982,22 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert health["database_status"] == "READABLE" and health["workers"]["trading"]["state"] == "DISABLED"
                                 assert any(item["round_id"] == round_id for item in health["rounds"]["items"])
                                 assert all(item["connection_status"] == "NOT_PROBED" for item in health["dependencies"])
+                                diagnostic_path = '/options-api/v1/operations/diagnostics'
+                                submitted_before = len(market.native.submitted)
+                                diagnostic_response = await execution_http.get(diagnostic_path,params={'round_id':round_id})
+                                assert diagnostic_response.status_code == 200, diagnostic_response.text
+                                diagnostic = diagnostic_response.json()
+                                assert diagnostic['schema'] == 'option.local-diagnostics/v1' and diagnostic['scope'] == 'ROUND'
+                                assert diagnostic['selected_round']['state'] == 'CLOSED'
+                                assert diagnostic['selected_round']['round_ref'] != round_id
+                                assert len(diagnostic['selected_round']['risk_evidence_hash']) == 64
+                                assert diagnostic['audit'] and len(diagnostic['audit'][0]['input_hash']) == 64
+                                assert diagnostic['content_hash'] == digest({key:value for key,value in diagnostic.items() if key != 'content_hash'})
+                                assert target.account_id not in diagnostic_response.text and subject not in diagnostic_response.text
+                                assert not any(key in diagnostic_response.text for key in ('"account_id"','"execution_target"','"payload"','"entry_request"'))
+                                assert diagnostic_response.headers['cache-control'] == 'no-store'
+                                assert 'attachment' in diagnostic_response.headers['content-disposition']
+                                assert len(market.native.submitted) == submitted_before
                                 audit_response = await execution_http.get("/options-api/v1/audit", params={"limit": 1})
                                 assert audit_response.status_code == 200, audit_response.text
                                 audit = audit_response.json()
@@ -999,6 +1015,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert any(item["aggregate_type"] == "ExecutionRound" and item["aggregate_id"] == round_id for item in timeline.json()["items"])
                                 assert not any(item["aggregate_id"] == spare_id for item in timeline.json()["items"])
                                 outsider = create_access_token("execution-outsider-" + str(uuid4()), secret="local-fixture-only", expire_minutes=5)
+                                assert (await execution_http.get(diagnostic_path,params={'round_id':round_id},headers={'Authorization':'Bearer '+outsider})).status_code == 404
                                 assert (await execution_http.get(execution_path, headers={"Authorization": "Bearer " + outsider})).status_code == 404
                                 assert (await execution_http.get(audit_path, headers={"Authorization": "Bearer " + outsider})).status_code == 404
                                 assert (await execution_http.get("/options-api/v1/audit", params={"basket_id":spec.basket_id}, headers={"Authorization":"Bearer "+outsider})).status_code == 404

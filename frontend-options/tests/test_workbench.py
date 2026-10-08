@@ -153,6 +153,12 @@ def test_visible_workbench_import_details_and_navigation():
                     net_pnl='74.8',fees_cash='5.2',fees_status='FINAL',source_as_of='2026-10-08T12:00:00Z',opened_at='2026-10-08T13:30:00Z',closed_at='2026-10-08T13:45:00Z',overnight=False,template_pins=[dict(template_id='T01',version=1)])
                 payload = dict(items=[item],next_cursor=None,as_of='2026-10-08T12:00:00Z',summary=summary,view=view,
                     pending_projection_rounds=0,source_error_rounds=0,environment='PAPER',filters={key:values[0] for key,values in search.items()})
+            elif path == '/operations/diagnostics':
+                search=parse_qs(urlparse(request.url).query)
+                assert search.get('round_id', ['round-fixture'])[0] == 'round-fixture'
+                payload=dict(schema='option.local-diagnostics/v1',scope='ROUND' if search.get('round_id') else 'USER',
+                    observation_basis='LOCAL_RETAINED_FACTS_AND_CURRENT_PROCESS',rounds=[dict(round_ref='a'*64,state='CLOSED')],
+                    coverage=dict(round_limit=50,more_rounds=False,audit_limit=50,more_audit=False))
             elif path == "/operations/health":
                 payload = dict(as_of="2026-10-08T12:00:00Z", database_status="READABLE", workers=dict(
                     trading=dict(state="DISABLED", last_cycle_at=None, last_error=None), exchange=dict(state="DISABLED", last_cycle_at=None, last_error=None)),
@@ -701,6 +707,14 @@ def test_visible_workbench_import_details_and_navigation():
         page.get_by_role("link", name="运行健康", exact=True).click()
         page.get_by_role("heading", name="当前进程与依赖状态", exact=True).wait_for()
         assert "连接可用性：未探测" in page.locator("#content").inner_text()
+        assert not any('/operations/diagnostics' in call[1] for call in calls)
+        for label,scope in [('下载脱敏诊断包','USER'),('下载本轮诊断','ROUND')]:
+            with page.expect_download() as pending_download:
+                page.get_by_role('button',name=label,exact=True).click()
+            download=pending_download.value
+            assert download.suggested_filename == 'options-diagnostics.json'
+            report=json.loads(Path(download.path()).read_text())
+            assert report['scope'] == scope and 'DU-FIXTURE' not in json.dumps(report)
         assert not any("/audit" in call[1] and "basket_id=basket-fixture" not in call[1] for call in calls)
         page.screenshot(path=str(output / "workbench-health.png"), full_page=True)
         page.set_viewport_size({"width": 390, "height": 844})

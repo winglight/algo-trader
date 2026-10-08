@@ -58,3 +58,10 @@ export async function downloadPerformance(search:URLSearchParams,signal:AbortSig
   const blob=await response.blob();if(signal.aborted)return;
   const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download='options-performance.csv';link.click();URL.revokeObjectURL(url);
 }
+
+export async function downloadDiagnostics(roundId:string|undefined,signal:AbortSignal){
+  const search=new URLSearchParams();if(roundId)search.set('round_id',roundId);
+  const report=await request('/operations/diagnostics?'+search,signal);if(signal.aborted)return;
+  const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));
+  const link=document.createElement('a');link.href=url;link.download='options-diagnostics.json';link.click();URL.revokeObjectURL(url);
+}

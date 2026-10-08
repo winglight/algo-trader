@@ -84,3 +84,7 @@ GET `/rounds/{id}/execution?kind=groups|fills|lots&limit=50` 从已保留的准�
 2026-10-09 同阶段视觉复核：在隔离浏览器内打开 Local 原型 `#/trade/{id}` 的“价格已确认、未开始”阶段，并以 1440×950 与当前工作区对照。修正详情顶部重复留白、组合状态摘要的高度与字号、状态操作区内边距，将交易日/时段等信息集中排列并保留右侧设置入口。入场面板首屏位置由约 778px 收紧到 719px；原型约 696px，实际接口的账户/确认说明仍保留。未填入原型的演示报价或演示准入结果。源码构建（22 modules）及原隔离浏览器主流程通过（1 passed，12.65s），包含 390px 无横向溢出；截图已更新为 `test-results/workbench-plan-confirmed-top.png`、`workbench-plan-confirmed.png`、`workbench-plan-confirmed-mobile.png`。仅为页面视觉修正，不增加业务验收范围或功能完成数。
 
 2026-10-09 生命周期研究回传改用共享 v2 合同：同一轮次的当前生命周期归属、实际交割股票退出及费用质量由原 outbox 发送，Cloud 重新计算并返回匹配 ACK；纯期权轮次继续 v1。上述“Cloud 生命周期合同仍待扩展”记录为上一阶段状态，本次替代临时拒绝发布。无新增用户操作或费用确认步骤，完整 Studio 统计与其他原功能仍按计划继续。
+
+2026-10-09 运行健康页新增“下载脱敏诊断包”和“下载本轮诊断”，仅点击后 GET `/operations/diagnostics`，下载 JSON 到用户本机。服务端按所有者读取当前进程、持久队列、最多 50 轮/50 事件及选定轮次的留存 Risk/保护/行情摘要；账户/对象/命令脱敏，只保留错误码、时间和输入哈希，无凭据、原始报文或完整账户账本。覆盖上限与不同读取时点明确保留，不冒充全量或实时券商状态。页面离开/隐藏取消下载请求，不触发交易、重试、上传或同意变更。
+
+验证：原隔离浏览器流程 1 passed（14.53s），含两次 JSON 下载、按需 GET 和 390px 无整页溢出；TypeScript/Vite 构建 22 modules。空隔离 MariaDB 中原 Guardian HTTP 开平仓流程 1 passed（82.00s），含真实诊断脱敏/内容哈希/所有者隔离及无新发单断言；服务边界 17 passed（12.16s）。实际查看 `test-results/workbench-health.png` 和 `workbench-health-mobile.png`。

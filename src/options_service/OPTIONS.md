@@ -486,3 +486,24 @@ Cloud reuses the same cash algorithm and updates the same source_event_id/round
 revision with an exactly matching ACK. No new consent or user confirmation step
 is introduced. This replaces the temporary RESEARCH_LIFECYCLE_CONTRACT_REQUIRED
 guard; broader Studio statistics/UI and the full goal remain in progress.
+
+
+### Owner-scoped diagnostic download
+
+GET `/operations/diagnostics` downloads `option.local-diagnostics/v1` JSON from
+current Local process/retained database facts only. Optional round_id first
+checks that round's basket owner and includes its retained preparation, Risk
+input/market/plan hashes, protection version/lease, checkpoint references and
+market observation age. Missing evidence remains null; this does not probe a
+broker or certify current protection. The general report has the first 50
+owner-visible rounds and latest 50 audit summaries; a round report scopes those
+lists to its basket. Coverage explicitly reports further rows and separate
+observation times; it is not an atomic snapshot.
+
+The export uses an explicit field allowlist, per-user hashed object/command
+references, sanitized error codes and a canonical content_hash. It omits raw
+account/profile/user identities, endpoint URLs, pairing/consent payloads,
+credentials, raw broker events, complete entry specs, balances and audit bodies.
+Cache-Control is no-store. The existing health page offers general and per-round
+download buttons, reads only on click, and cancels on navigation/visibility loss.
+It does not upload the report, issue trades, retry commands or alter consent.
