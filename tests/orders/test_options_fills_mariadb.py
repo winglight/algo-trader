@@ -85,7 +85,7 @@ async def database():
                 async with sessions() as session:
                     for target in targets:
                         params = {"key": account_key(target)}
-                        for table in ("option_fill_outbox", "option_fee_revision", "option_execution_identity"):
+                        for table in ("option_fill_outbox", "option_fee_component_source", "option_fee_revision", "option_execution_identity"):
                             await session.execute(f"DELETE FROM {table} WHERE account_key=:key", params)
                         await session.execute("DELETE FROM order_fills WHERE order_id IN (SELECT id FROM orders WHERE execution_target_id=:key)", params)
                         await session.execute("DELETE FROM orders WHERE execution_target_id=:key", params)

@@ -74,7 +74,7 @@ async def database(target_override=None):
                     await session.execute("DELETE FROM option_owned_lot WHERE account_key=:key", params)
                     await session.execute("DELETE FROM option_order_leg WHERE group_id IN (SELECT group_id FROM option_order_group WHERE account_key=:key)", params)
                     await session.execute("DELETE FROM option_order_group WHERE account_key=:key", params)
-                    for table in ("option_fill_outbox", "option_fee_revision", "option_execution_identity"):
+                    for table in ("option_fill_outbox", "option_fee_component_source", "option_fee_revision", "option_execution_identity"):
                         await session.execute(f"DELETE FROM {table} WHERE account_key=:key", params)
                     await session.execute("DELETE FROM order_fills WHERE order_id IN (SELECT id FROM orders WHERE execution_target_id=:key)", params)
                     await session.execute("DELETE FROM orders WHERE execution_target_id=:key", params)

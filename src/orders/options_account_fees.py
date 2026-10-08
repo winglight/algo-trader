@@ -46,10 +46,13 @@ async def allocated_fee_refs(session, key):
         revision = await row(session, "SELECT * FROM option_fee_revision WHERE account_key=:key AND fill_id=:fill AND revision=:revision",
             {"key": key, "fill": item["fill_id"], "revision": item["fee_revision"]})
         require(digest(allocation) == item["allocation_hash"] and item["fee_key"] in allocation["fee_keys"] and
-                revision is not None and revision["raw_ref"] == "account-fees:" + item["allocation_hash"] and
+                revision is not None and revision["raw_ref"] == allocation.get("projection_raw_ref", "account-fees:" + item["allocation_hash"]) and
                 payload(revision["payload"]) == allocation["revision"] and
                 revision["payload_hash"] == digest(allocation["revision"]),
                 "ACCOUNT_FEE_CONFLICT", "Fee allocation differs from the retained financial revision.")
+        if "projection_raw_ref" in allocation:
+            from .options_fee_components import check_projection
+            await check_projection(session, key, revision)
         result.append(item["fee_key"])
     return result
 
@@ -146,15 +149,25 @@ class OptionAccountFeeCollector:
         require(len(components) < 10000, "ACCOUNT_FEE_LIMIT", "Execution fee components exceed the reconciliation budget.")
         latest = await row(session, "SELECT * FROM option_fee_revision WHERE account_key=:key AND fill_id=:fill ORDER BY revision DESC LIMIT 1",
             {"key": key, "fill": fill.fill_id})
+        mixed = target.broker == "IBKR"
+        if mixed and not components:
+            require(review is not None, "ACCOUNT_FEE_SOURCE_CONFLICT", "IB account adjustments require explicit review.")
         if latest:
-            require(bool(components), "ACCOUNT_FEE_SOURCE_CONFLICT", "Another source already owns this execution's fee projection.")
-            prior = components[-1]
-            previous_allocation = payload(prior["allocation_payload"])
-            require(digest(previous_allocation) == prior["allocation_hash"] and prior["fee_revision"] == latest["revision"] and
-                    latest["raw_ref"] == "account-fees:" + prior["allocation_hash"] and
-                    payload(latest["payload"]) == previous_allocation["revision"] and
-                    latest["payload_hash"] == digest(previous_allocation["revision"]),
-                    "ACCOUNT_FEE_SOURCE_CONFLICT", "The current fee projection is not owned by these Account components.")
+            if not components:
+                require(target.broker == "IBKR" and review is not None, "ACCOUNT_FEE_SOURCE_CONFLICT",
+                        "Adding an account adjustment to native commissions requires explicit review.")
+                mixed = True
+            else:
+                prior = components[-1]
+                previous_allocation = payload(prior["allocation_payload"])
+                if "projection_raw_ref" in previous_allocation:
+                    await allocated_fee_refs(session, key)
+                else:
+                    require(digest(previous_allocation) == prior["allocation_hash"] and prior["fee_revision"] == latest["revision"] and
+                            latest["raw_ref"] == "account-fees:" + prior["allocation_hash"] and
+                            payload(latest["payload"]) == previous_allocation["revision"] and
+                            latest["payload_hash"] == digest(previous_allocation["revision"]),
+                            "ACCOUNT_FEE_SOURCE_CONFLICT", "The current fee projection is not owned by these Account components.")
         else:
             require(not components, "ACCOUNT_FEE_CONFLICT", "Applied fee components lost their financial revision.")
         native_fees = [checked_receipt(component) for component in components] + [fee]
@@ -163,13 +176,23 @@ class OptionAccountFeeCollector:
             cash = decimal_string(sum((Decimal(value.fee_cash) for value in native_fees), Decimal(0)))
         revision = FeeRevision(fill_id=fill.fill_id, revision=(latest["revision"] + 1 if latest else 1),
             fee_cash=cash, currency="USD", status="PROVISIONAL", effective_at=fill.effective_at)
+        projected = None
+        if mixed:
+            source_ref = "account-fees:" + digest(dict(fee_keys=sorted([component["fee_key"] for component in components] + [fee_key]),
+                fees=[value.model_dump(mode="json") for value in native_fees], review=None if review is None else review.model_dump(mode="json")))
+            projected = await self.fills.record_fee_in_transaction(session, target, account, fee=revision,
+                raw_ref=source_ref, fee_source="ACCOUNT")
+            revision = FeeRevision.model_validate(projected["projected_fee"])
         allocation = dict(account_key=key, fill=fill.model_dump(mode="json"),
             fee_keys=sorted([component["fee_key"] for component in components] + [fee_key]),
             revision=revision.model_dump(mode="json"), time_basis="EXECUTION_COST_RESTATEMENT")
         if review is not None:
             allocation["review_request"] = review.model_dump(mode="json")
+        if projected is not None:
+            allocation["projection_raw_ref"] = projected["projection_raw_ref"]
         allocation_hash = digest(allocation)
-        await self.fills.record_fee_in_transaction(session, target, account, fee=revision, raw_ref="account-fees:" + allocation_hash)
+        if projected is None:
+            await self.fills.record_fee_in_transaction(session, target, account, fee=revision, raw_ref="account-fees:" + allocation_hash)
         await session.execute("""UPDATE option_account_fee_receipt SET state='APPLIED',reason=NULL,
             fill_id=:fill,fee_revision=:revision,allocation_payload=:payload,allocation_hash=:hash,attributed_at=UTC_TIMESTAMP(6)
             WHERE account_key=:key AND fee_key=:fee""", {"key": key, "fee": fee_key, "fill": fill.fill_id,

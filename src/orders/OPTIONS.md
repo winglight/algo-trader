@@ -480,3 +480,34 @@ Replays return the original receipt and stale versions return 409. Reviewed
 ownership references retain the source page and financial audit. Fees remain
 PROVISIONAL; this operation does not change position quantity or Account cash.
 Install the ORDERS_CONSUMER option_account_fee_review table before use.
+
+
+## Reviewed IB account fee components
+
+The existing Local fee review API can now attribute an immutable IB Flex account
+fee/credit to a selected exact execution while preserving its native commission.
+The request still carries only fee identity/hash, fill, basket, expected financial
+revision and the review reason. The server obtains amounts from authenticated
+Account receipts. Original account cash and fill quantity remain unchanged.
+
+IB native commission revisions and reviewed Account fee subtotals retain separate
+source versions in `option_fee_component_source`. The sole financial projection
+remains `option_fee_revision` plus existing order_fills commission_decimal. Account
+components sum once; native commission corrections replace only the native base,
+then reproject the total with the next financial revision. Duplicate/older native
+versions cannot remove reviewed fees or credits. Source proof retains independent
+versions, original times/raw references and the resulting financial revision.
+
+Account components remain PROVISIONAL; review does not certify final fee-source
+completeness. Missing commission is retained as an absent source rather than an
+invented zero source. A later native commission joins the existing components.
+Historical Account-only receipts and ordinary native-only fees remain readable;
+when needed the current pre-existing source is retained before combining it.
+Local/public installer fee-source tables match. Allocation receipts, source proof,
+financial projection and outbox commit under the existing stable account lock.
+
+The original Account/Orders/Local HTTP flow now continues IB fees through the
+same review operation: native 0.60 + fee 0.12 - credit 0.02 = 0.70; a later native
+0.62 revision produces 0.72. Rebuilt handlers and duplicate/old native observations
+retain the same financial result and owned quantities. No new broker order or
+acceptance scenario is introduced.
