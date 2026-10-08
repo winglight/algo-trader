@@ -54,11 +54,22 @@ class LocalOptionsService:
         await self.guard.guard(request.context)
         return await self.repository.cancel(round_id, request, subject, command_id)
 
+    async def writer(self, round_id, subject):
+        current = await self.repository.round(round_id, subject)
+        require(current.get("preparation") is not None, "ROUND_CONTROL_UNAVAILABLE", "The round must be prepared first.")
+        entry = OptionEntryRequest.model_validate(current["entry_request"])
+        prepared = OptionEntryPrepared.model_validate(current["preparation"]).check(entry)
+        await self.guard.guard(entry.context)
+        identity = prepared.protection.session.protection_session_id
+        lease = await self.orders.writer_lease(identity, entry.context)
+        emergency = await self.orders.emergency_status(identity, entry.context)
+        return {"lease": lease.model_dump(mode="json"), "emergency": emergency.model_dump(mode="json") if emergency else None}
+
     async def control(self, round_id, request, subject, command_id, kind):
         from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionTighten
         from ati_shared_sdk.common.options.reprice import OptionReplaceRequest
         current = await self.repository.round(round_id, subject)
-        require(self.protection is not None, "PROTECTION_UNAVAILABLE", "Guardian controls are required.")
+        require(kind == "EMERGENCY" or self.protection is not None, "PROTECTION_UNAVAILABLE", "Guardian controls are required.")
         await self.guard.guard(request.context)
         async with self.repository.sessions() as session:
             prior = await self.repository.previous(session, current["basket_id"], subject, command_id, kind,
@@ -73,6 +84,19 @@ class LocalOptionsService:
         operation = self.repository.operation_id(current["basket_id"], subject, command_id)
         backend = {"session_id": identity}
         common = dict(context=entry.context, command_id="control_" + operation)
+        if kind == "EMERGENCY":
+            from ati_shared_sdk.common.options.canonical import utc_datetime
+            from ati_shared_sdk.common.options.errors import OptionDomainError
+            lease = await self.orders.writer_lease(identity, entry.context)
+            if lease.resource_version != request.expected_writer_version:
+                raise OptionDomainError("VERSION_CONFLICT", "Refresh the observed Orders writer version.", status=409)
+            async with self.repository.sessions() as session:
+                now = await self.repository.now(session)
+            if utc_datetime(lease.expires_at) > now:
+                raise OptionDomainError("WRITER_LEASE_BUSY", "Emergency takeover requires an expired Guardian lease.", status=409)
+            backend["request"] = dict(context=entry.context.model_dump(mode="json"), command_id=common["command_id"],
+                expected_version=request.expected_writer_version, audited_reason=request.reason)
+            return await self.controls.enqueue(round_id, request, subject, command_id, kind, backend)
         if kind == "CLOSE":
             command = ProtectionCloseRequest(**common, expected_version=request.expected_protection_version,
                 reason="USER", requested_groups=request.requested_groups)
@@ -106,6 +130,12 @@ class LocalOptionsService:
             backend, kind = current["backend"], current["kind"]
             target = ExecutionTarget.model_validate(backend["request"]["context"])
             await self.guard.guard(target)
+            if kind == "EMERGENCY":
+                from ati_shared_sdk.common.options.emergency import OptionEmergencyRequest
+                result = await self.orders.emergency_close(backend["session_id"], OptionEmergencyRequest.model_validate(backend["request"]))
+                current.update(phase="SUCCEEDED", result=result.model_dump(mode="json"), reasons=[])
+                await self.controls.save(current)
+                return await self.controls.get(control_id)
             if kind == "REPRICE" and backend["action"] == "OPEN":
                 round_state = await self.repository.round(current["round_id"])
                 require(not round_state.get("cancel_requested"), "ROUND_CANCEL_PENDING", "User cancellation prevents further opening.")
@@ -252,7 +282,8 @@ class LocalOptionsService:
                 # Unavailable or changed reconciliation retains the same IDs.
                 if code in {"VERSION_CONFLICT", "PRICE_POLICY_EXCEEDED", "REPRICE_QUOTE_UNKNOWN",
                             "REPLACE_ALREADY_REQUESTED", "ORDER_ALREADY_TERMINAL", "ENTRY_ALREADY_FILLED",
-                            "ENTRY_REPLACEMENT_BLOCKED", "PROTECTION_CLOSED", "STOP_LOOSENING_FORBIDDEN", "ROUND_CANCEL_PENDING"}:
+                            "ENTRY_REPLACEMENT_BLOCKED", "PROTECTION_CLOSED", "STOP_LOOSENING_FORBIDDEN", "ROUND_CANCEL_PENDING",
+                            "WRITER_LEASE_BUSY", "WRITER_LEASE_VERSION_CONFLICT"}:
                     current["phase"] = "FAILED"
                 await self.controls.save(current)
                 logging.getLogger(__name__).warning("Local control %s remains %s: %s", identity, current["phase"], code)

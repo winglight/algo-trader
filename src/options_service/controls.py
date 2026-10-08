@@ -43,6 +43,17 @@ class RepriceRound(RoundControl):
         return decimal_string(decimal_value(value))
 
 
+class EmergencyRound(RoundControl):
+    expected_writer_version: int = Field(ge=1)
+    confirmed: bool
+
+    @field_validator("confirmed")
+    @classmethod
+    def explicit_confirmation(cls, value):
+        require(value is True, "EMERGENCY_CONFIRMATION_REQUIRED", "Explicit emergency takeover confirmation is required.")
+        return value
+
+
 class LocalControlRepository:
     def __init__(self, rounds):
         self.rounds, self.sessions = rounds, rounds.sessions
@@ -64,6 +75,12 @@ class LocalControlRepository:
             require(current["state"] not in {"PREPARING", "OPEN_REQUESTED", "CLOSED", "CANCELED", "BLOCKED"},
                     "ROUND_CONTROL_UNAVAILABLE", "The prepared active round is required.")
             identity = self.rounds.operation_id(item["basket_id"], subject, command_id)
+            if kind == "EMERGENCY":
+                from ati_shared_sdk.common.options.canonical import utc_string
+                from ati_shared_sdk.common.options.emergency import OptionEmergencyRequest
+                command = {**backend["request"], "user_authorization": dict(subject_id=subject,
+                    confirmation_id="confirm_" + identity, confirmed_at=utc_string(await self.rounds.now(session)))}
+                backend = {**backend, "request": OptionEmergencyRequest.model_validate(command).model_dump(mode="json")}
             payload = dict(control_id=identity, round_id=round_id, basket_id=item["basket_id"], kind=kind,
                 approved_by=subject, request=body, backend=backend, phase="PENDING", resource_version=1,
                 result=None, preparation=None, reasons=[])

@@ -42,6 +42,7 @@ from src.account.options_service import OptionAccountEvidenceService
 from src.options_service.application import create_app as local_options_app
 from src.options_service.repository import LocalOptionsRepository
 from src.options_service.service import LocalOptionsService
+from ati_shared_sdk.common.options.emergency import OptionEmergencyState
 from ati_shared_sdk.common.http_security import create_access_token
 from ati_shared_sdk.common.options.entry_client import OptionEntryPrepared
 from src.orders.options_collector import OptionJournalCollector
@@ -97,7 +98,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                 exposure.clock = lambda: datetime.now(timezone.utc)
                 spec = copy(spec, entry_policy=copy(spec.entry_policy,
                     trade_date=(now - timedelta(minutes=1)).astimezone(ZoneInfo("America/New_York")).date().isoformat(),
-                    valid_from=utc_string(now - timedelta(minutes=1)), entry_deadline=utc_string(now + timedelta(minutes=20))).model_dump(mode="json"),
+                    valid_from=utc_string(now - timedelta(minutes=1)), entry_deadline=utc_string(now + timedelta(minutes=20)), daily_round_limit=2).model_dump(mode="json"),
                     order_policy=copy(spec.order_policy, entry_signed_limit="1.5", max_adverse_slippage="0.1", max_attempts=2).model_dump(mode="json"),
                     risk_policy=copy(spec.risk_policy, max_loss_cash="350", max_bp_claim="350").model_dump(mode="json"),
                     exit_policy=copy(spec.exit_policy, due_at=utc_string(now + timedelta(hours=1))).model_dump(mode="json"))
@@ -397,7 +398,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             receipt = preparation.model_dump(mode="json")
                             identity = preparation.protection.session.protection_session_id
                             command = preparation.protection.entry_authorization.command
-                            async def user_control(operation, values, key):
+                            async def user_control(operation, values, key, expected_status=202):
                                 current_round = await local.repository.round(round_id)
                                 body = {"context": target.model_dump(mode="json"),
                                     "expected_version": current_round["resource_version"], "reason": "user " + operation, **values}
@@ -406,7 +407,9 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                         headers={"Authorization": "Bearer " + authorization}) as user_http:
                                     url = "/options-api/v1/rounds/" + round_id + "/" + operation
                                     response = await user_http.post(url, headers={"Idempotency-Key": key}, json=body)
-                                    assert response.status_code == 202, response.text
+                                    assert response.status_code == expected_status, response.text
+                                    if expected_status != 202:
+                                        return response.json()
                                     assert (await user_http.post(url, headers={"Idempotency-Key": key}, json=body)).json() == response.json()
                                     await local.run_once()
                                     status = await user_http.get(response.json()["status_url"])
@@ -743,10 +746,12 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             # Original emergency path: an inherited working close must
                             # terminate before Orders alone sends the remaining exit.
                             await refresh_budget(refresh=True)
-                            emergency_request = copy(entry_request, command_id="emergency-entry-" + str(uuid4()),
-                                round_id=entry_request.round_id + "-emergency", order_group_id=entry_request.order_group_id + "-emergency",
-                                intent_id=entry_request.intent_id + "-emergency")
-                            emergency_prepared = await entry_client.prepare(emergency_request)
+                            start_body["expected_version"] = (await local.repository.read(spec.basket_id, subject))["resource_version"]
+                            from ati_shared_sdk.common.options.models import StartBasket
+                            emergency_start = await local.start(spec.basket_id, StartBasket.model_validate(start_body), subject, "start-emergency")
+                            round_id = emergency_start["round_id"]
+                            await local.run_once()
+                            emergency_prepared = OptionEntryPrepared.model_validate((await local.repository.round(round_id))["preparation"])
                             emergency_open = emergency_prepared.protection.entry_authorization.command
                             emergency_id = emergency_prepared.protection.session.protection_session_id
                             await options.submit_group(emergency_open)
@@ -767,18 +772,19 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             inherited_ack = await orders_app.state.option_group_service.dispatch(old_authority.command)
                             await consume_native_orders()
                             lease = await orders.writer_lease(emergency_id, target)
-                            takeover = OptionEmergencyRequest(context=target, command_id="emergency-confirm-" + str(uuid4()),
-                                expected_version=lease.resource_version, audited_reason="Explicit fixture user emergency exit",
-                                user_authorization=dict(subject_id="fixture-user", confirmation_id="confirmed-emergency-action",
-                                    confirmed_at=utc_string(datetime.now(timezone.utc))))
-                            with pytest.raises(OptionDomainError, match="WRITER_LEASE_BUSY"):
-                                await options.emergency_close(emergency_id, takeover)
+                            emergency_values = {"expected_writer_version": lease.resource_version, "confirmed": True}
+                            busy = await user_control("emergency-close", emergency_values, "emergency-confirm", expected_status=409)
+                            assert busy["error"]["code"] == "WRITER_LEASE_BUSY"
                             async with sessions() as session:
                                 await session.execute("UPDATE option_writer_lease SET expires_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE session_id=:id",
                                     {"id": emergency_id})
                             original_risk = orders_app.state.option_group_service.risk
                             orders_app.state.option_group_service.risk = None
-                            taken = await options.emergency_close(emergency_id, takeover)
+                            takeover_control = await user_control("emergency-close", emergency_values, "emergency-confirm")
+                            assert takeover_control["phase"] == "SUCCEEDED", takeover_control
+                            takeover = OptionEmergencyRequest.model_validate(takeover_control["backend"]["request"])
+                            assert takeover.user_authorization.subject_id == subject
+                            taken = OptionEmergencyState.model_validate(takeover_control["result"])
                             assert taken.lease.guardian_epoch == lease.guardian_epoch + 1
                             assert taken.details.session.active_close_group_id == old_authority.command.order_group.order_group_id
                             assert await options.emergency_close(emergency_id, takeover) == taken
@@ -821,6 +827,13 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             await guardian.observe_once()
                             assert (await repository.get(emergency_id, target)).session.status == "CLOSED"
                             assert (await exposure.get(scope, emergency_open.order_group.reservation_id))["status"] == "RELEASED"
+                            await local.run_once()
+                            assert (await local.repository.round(round_id))["state"] == "CLOSED"
+                            writer_app = local_options_app(local, jwt_secret="local-fixture-only", worker_enabled=False)
+                            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=writer_app), base_url="http://options",
+                                    headers={"Authorization": "Bearer " + authorization}) as writer_http:
+                                status = await writer_http.get("/options-api/v1/rounds/" + round_id + "/writer")
+                                assert status.status_code == 200 and status.json()["emergency"]["phase"] == "CLOSED", status.text
                             assert not any(actual.values()) and len(market.native.submitted) == 11
                 finally:
                     async with sessions() as session:
