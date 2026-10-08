@@ -1,7 +1,8 @@
 """Durable, independently authorized stock dispatch; no automatic native retry."""
 
-from datetime import datetime, timezone
+from datetime import timedelta, timezone
 import logging
+from time import monotonic
 
 from algo_trader_broker_sdk.options import OptionScope
 from ati_shared_sdk.common.options.account_evidence import account_key
@@ -80,6 +81,7 @@ class StockDispatchRepository:
                  "reservation": intent.reservation_id, "client": command.stock.client_order_id, "hash": command.request_hash,
                  "payload": canonical_bytes(command.model_dump(mode="json")).decode(),
                  "proofs": canonical_bytes(encoded).decode(), "proof_hash": digest(encoded)})
+        return now
 
     async def finish(self, command, receipt=None):
         async with self.sessions() as session:
@@ -99,7 +101,7 @@ class StockDispatchRepository:
 class GuardedStockDispatch:
     def __init__(self, repository, context, *, orders, risk, clock=None):
         self.repository, self.context, self.orders, self.risk = repository, context, orders, risk
-        self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.clock = clock
 
     async def submit(self, command):
         command = StockDispatchCommand.model_validate(command.model_dump(mode="json"))
@@ -110,17 +112,26 @@ class GuardedStockDispatch:
         scope = OptionScope(protocol_version="options/1.0", execution_target=account_key(target),
             account=target.account_id, environment=target.environment.lower(), profile_id=target.profile_id,
             expected_generation=target.expected_generation)
-        proofs, started = {}, False
+        proofs, started, authorized_at, timer_started = {}, False, None, None
         def check():
             require(set(proofs) == {"ORDERS", "RISK"}, "DISPATCH_AUTHORIZATION_INVALID", "Both current authority proofs are required.")
-            for authority, proof in proofs.items(): proof.check(command, authority, self.clock())
+            require(authorized_at is not None and timer_started is not None,
+                    "DISPATCH_AUTHORIZATION_INVALID", "Native send needs the retained database authorization time.")
+            # The independent proofs and durable send transaction use the same
+            # database clock. Keep checking expiry at the synchronous native
+            # boundary with elapsed monotonic time, not another host's clock.
+            now = self.clock() if self.clock is not None else authorized_at + timedelta(seconds=monotonic()-timer_started)
+            for authority, proof in proofs.items(): proof.check(command, authority, now)
         async def authorize():
-            nonlocal started
+            nonlocal started, authorized_at, timer_started
             proofs["ORDERS"] = await self.orders.authorize(command)
             proofs["RISK"] = await self.risk.authorize(command)
-            check()
-            await self.repository.begin_send(command, proofs)
+            # Start before the database round trip, so lock/commit latency can
+            # only shorten the remaining authority lifetime.
+            timer_started = monotonic()
+            authorized_at = await self.repository.begin_send(command, proofs)
             started = True
+            check()
         try:
             result = await self.context.guarded_stock_order(scope, command.stock.to_broker(target),
                 authorize=authorize, check_authority=check)
