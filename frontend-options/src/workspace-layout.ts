@@ -6,6 +6,11 @@ const defaults=(stage='waiting'):PaneState[]=>stage==='position'?[
   {id:'workspace-protection',span:4,height:null,collapsed:false},
   {id:'workspace-legs',span:12,height:null,collapsed:false},
   {id:'workspace-events',span:12,height:null,collapsed:false},
+]:stage==='archive'?[
+  {id:'workspace-results',span:8,height:null,collapsed:false},
+  {id:'workspace-archive',span:4,height:null,collapsed:false},
+  {id:'workspace-market',span:12,height:null,collapsed:false},
+  {id:'workspace-events',span:12,height:null,collapsed:false},
 ]:[
   {id:'workspace-entry',span:8,height:null,collapsed:false},
   {id:'workspace-plan',span:4,height:null,collapsed:false},
@@ -23,7 +28,7 @@ export function bindWorkspaceLayout(workspace:HTMLElement,item:Record<string,unk
   const narrow=matchMedia('(max-width:1120px)');
   let stage='waiting';
   const toolbarNote=workspace.querySelector<HTMLElement>('.workspace-toolbar>small')!,waitingNote=toolbarNote.textContent;
-  const panes=new Map([...defaults(),...defaults('position')].map(p=>[p.id,workspace.querySelector<HTMLElement>('#'+p.id)!]));
+  const panes=new Map([...defaults(),...defaults('position'),...defaults('archive')].map(p=>[p.id,workspace.querySelector<HTMLElement>('#'+p.id)!]));
   // Match the prototype's four-panel grid; the original analysis stays collapsed below it.
   workspace.insertBefore(editor,grid.nextSibling);
   panes.forEach(pane=>grid.append(pane));
@@ -38,7 +43,7 @@ export function bindWorkspaceLayout(workspace:HTMLElement,item:Record<string,unk
   }catch{/* Storage may be unavailable; layout remains usable for this visit. */}return defaults(stage);};
   const save=()=>{try{localStorage.setItem(activeKey,JSON.stringify(state));}catch{/* No trading data depends on storage. */}};
   function render(){
-    workspace.classList.toggle('holding-workspace',stage==='position');toolbarNote.textContent=stage==='position'?'实际仓位优先 · 原分析只读 · 后台保护持续运行':waitingNote;
+    workspace.classList.toggle('holding-workspace',stage==='position');workspace.classList.toggle('archive-workspace',stage==='archive');workspace.dataset.stage=stage;toolbarNote.textContent=stage==='position'?'实际仓位优先 · 原分析只读 · 后台保护持续运行':stage==='archive'?'本轮已完成 · 成交与费用保留 · 下一轮须重新开始':waitingNote;
     workspace.classList.toggle('layout-editing',editing);editButton.textContent=editing?'完成调整':'调整布局';editButton.setAttribute('aria-pressed',String(editing));
     panes.forEach((pane,id)=>pane.hidden=!state.some(value=>value.id===id));
     state.forEach((value,index)=>{
@@ -140,10 +145,12 @@ export function bindWorkspaceLayout(workspace:HTMLElement,item:Record<string,unk
   },{signal});
   document.addEventListener('keydown',event=>{if(event.key==='Escape'){if(expanded)maximize(null);else fullscreen(false);}},{signal});
   workspace.addEventListener('workspace-stage',event=>{
-    const next=(event as CustomEvent<{hasExposure:boolean}>).detail.hasExposure?'position':'waiting';if(next===stage)return;
+    const next=(event as CustomEvent<{stage:string}>).detail.stage;if(!['waiting','position','archive'].includes(next) || next===stage)return;
     maximize(null);stage=next;activeKey=key();state=read();
     const host=workspace.querySelector(stage==='position'?'[data-position-leg-charts]':'#workspace-market .workspace-charts')!;
     workspace.querySelectorAll<HTMLElement>('[data-market-leg]').forEach(chart=>{if(stage==='position')host.append(chart);else host.insertBefore(chart,workspace.querySelector('#market-net'));});
+    const start=workspace.querySelector<HTMLButtonElement>('#start-plan');
+    if(start){workspace.querySelector(stage==='archive'?'[data-archive-start]':'.plan-statusbar .plan-start-actions')!.prepend(start);start.textContent=stage==='archive'?'手动开始下一轮':'开始本次交易';}
     render();
   },{signal});
   narrow.addEventListener('change',()=>{endResize();maximize(null);activeKey=key();state=read();render();},{signal});

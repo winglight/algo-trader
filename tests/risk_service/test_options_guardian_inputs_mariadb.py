@@ -542,7 +542,8 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 workspace_query = dict(plan_id=confirmed.json()["plan_id"])
                                 empty_workspace = await local_http.get(path + "/workspace", params=workspace_query)
                                 assert empty_workspace.status_code == 200, empty_workspace.text
-                                assert empty_workspace.json()["source_state"] == "NOT_STARTED" and empty_workspace.json()["position"] is None
+                                assert empty_workspace.json()["source_state"] == "NOT_STARTED"
+                                assert empty_workspace.json()["stage"] == "waiting" and empty_workspace.json()["position"] is None
                                 assert (await local_http.get(path + "/workspace", params=workspace_query,
                                     headers={"Authorization": "Bearer " + foreign})).status_code == 404
                                 chart_query = dict(plan_id=confirmed.json()["plan_id"], time_from="2026-10-06T14:00:00Z",
@@ -906,6 +907,16 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert flat_workspace["protection"]["effective_stop_value"] is None
                             assert all(item["signed_contracts"] == 0 for item in flat_workspace["position"]["positions"])
                             assert flat_workspace["position"]["liquidation_cash"] == "0"
+                            assert flat_workspace["stage"] == "archive"
+                            assert flat_workspace["archive"]["checked_at"] == closed.terminal_receipt.checked_at
+                            assert flat_workspace["archive"]["plan_version"] == spec.plan_version
+                            from src.options_service.workspace_views import load_workspace, workspace_view
+                            next_spec = copy(spec, plan_version=spec.plan_version + 1)
+                            next_source = await load_workspace(local, spec.basket_id, subject, confirmed.json()["plan_id"], next_spec)
+                            next_view = workspace_view(next_source, (), now=datetime.now(timezone.utc), feed="provider_native")
+                            assert next_view["stage"] == "waiting" and next_view["position"] is None
+                            assert next_view["previous_round"]["round_id"] == round_id
+                            assert next_view["previous_round"]["plan_version"] == spec.plan_version
                             execution_app = local_options_app(local, jwt_secret="local-fixture-only", worker_enabled=False)
                             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=execution_app), base_url="http://options",
                                     headers={"Authorization": "Bearer " + authorization}) as execution_http:
@@ -1031,6 +1042,8 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             await guardian.recover_once()
                             recovered = await repository.get(identity, target)
                             assert recovered.session.status == "RECOVERING" and recovered.recovery.phase == "ACTIVE"
+                            recovered_workspace = await workspace_facts()
+                            assert recovered_workspace["stage"] == "position" and recovered_workspace["archive"] is None
                             assert ALLOCATION_CHANGED in recovered.orders_evidence.ownership.quality_reasons
                             restored = await exposure.get(scope, recovered.reservation_id)
                             assert restored["status"] == "COMMITTED" and restored["remaining_bp_cash"] == restored["held_bp_cash"]
@@ -1288,6 +1301,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 await fills.record_fee(target, fee=fee, raw_ref="fixture-research-fee")
                                 after_fee_projection = await local.performance.refresh(round_id, subject)
                                 assert after_fee_projection['financial_sequence'] > before_fee_projection['financial_sequence']
+                                assert (await workspace_facts())["stage"] == "archive"
                                 revised_report = await writer_http.get('/options-api/v1/performance', params={'view':'rounds','basket_id':spec.basket_id})
                                 assert revised_report.status_code == 200, revised_report.text
                                 assert sum(item['round_id']==round_id for item in revised_report.json()['items']) == 1

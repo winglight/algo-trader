@@ -2,6 +2,7 @@ import {request} from './api';
 import {marketMarkup,bindMarket} from './market-workspace';
 import {bindWorkspaceLayout} from './workspace-layout';
 import {positionMarkup,bindWorkspaceFacts} from './workspace-position';
+import {archiveMarkup,bindWorkspaceArchive} from './workspace-archive';
 type Row=Record<string,unknown>;
 const row=(value:unknown):Row=>value && typeof value==='object'?value as Row:{};
 const rows=(value:unknown):Row[]=>Array.isArray(value)?value.map(row):[];
@@ -26,13 +27,14 @@ export function workspaceSummary(item:Row,esc:Escape){
 }
 
 export function workspaceFooter(item:Row,esc:Escape){
-  return `${positionMarkup(panelHead)}<section id="workspace-market" class="card workspace-pane">${panelHead('workspace-market','行情工作区 · 底层 / 组合')}<div class="workspace-pane-body pad">${marketMarkup(item,esc)}</div></section><section id="workspace-events" class="card workspace-pane">${panelHead('workspace-events','事件与审计')}<div class="workspace-pane-body pad"><div id="workspace-timeline" aria-live="polite"><p class="section-note">进入此区域后加载本组合的保存、确认与轮次事件。</p></div><div class="workspace-event-actions"><button type="button" id="workspace-events-refresh">刷新事件</button><a class="button" data-nav href="/options/audit?basket_id=${encodeURIComponent(String(item.basket_id))}">查看本组合操作事件 →</a></div></div></section>`;
+  return `${archiveMarkup(panelHead,item)}${positionMarkup(panelHead)}<section id="workspace-market" class="card workspace-pane">${panelHead('workspace-market','行情工作区 · 底层 / 组合')}<div class="workspace-pane-body pad">${marketMarkup(item,esc)}</div></section><section id="workspace-events" class="card workspace-pane">${panelHead('workspace-events','事件与审计')}<div class="workspace-pane-body pad"><div id="workspace-timeline" aria-live="polite"><p class="section-note">进入此区域后加载本组合的保存、确认与轮次事件。</p></div><div class="workspace-event-actions"><button type="button" id="workspace-events-refresh">刷新事件</button><a class="button" data-nav href="/options/audit?basket_id=${encodeURIComponent(String(item.basket_id))}">查看本组合操作事件 →</a></div></div></section>`;
 }
 
 export function bindWorkspaceFrame(item:Row,signal:AbortSignal,esc:Escape){
   const workspace=document.querySelector<HTMLElement>('.confirmed-workspace');if(!workspace)return;
   bindWorkspaceLayout(workspace,item,signal);
   bindWorkspaceFacts(workspace,item,signal,esc);
+  bindWorkspaceArchive(workspace,item,signal,esc);
   bindTimeline(workspace,item,signal,esc);
   bindMarket(workspace,item,signal,esc);
 }

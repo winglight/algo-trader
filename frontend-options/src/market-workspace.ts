@@ -100,8 +100,17 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
   }
   function start(){
     if(!eligible() || controller)return;const current=controller=new AbortController();status.textContent='连接行情…';
-    if((chartVisible() || legsChartVisible()) && !loaded)historyTask=(async()=>{await historyTask;if(!current.signal.aborted && !loaded)await history(false,current);})();
-    void watchStream(base+'/events?'+new URLSearchParams({plan_id:item.plan.plan_id}),current.signal,frame).then(()=>{if(!current.signal.aborted)invalidate('行情连接已结束，点击刷新重连');}).catch(error=>{if(!current.signal.aborted)invalidate(error instanceof Error?error.message:'行情连接已断开');});
+    // Completed facts do not depend on a still-tradable option quote stream.
+    // Read once for the visible workspace before opening its live connection.
+    void (async()=>{
+      try{const facts=await request<Row>(`/baskets/${encodeURIComponent(item.basket_id)}/workspace?`+new URLSearchParams({plan_id:item.plan.plan_id}),current.signal);
+        if(!current.signal.aborted)workspace.dispatchEvent(new CustomEvent('workspace-observation',{detail:{workspace:facts}}));
+      }catch(error){if(!current.signal.aborted)workspace.dispatchEvent(new CustomEvent('workspace-observation',{detail:{workspace_error:{message:error instanceof Error?error.message:'本轮事实暂时无法读取'}}}));}
+      if(current.signal.aborted)return;
+      if((chartVisible() || legsChartVisible()) && !loaded)historyTask=(async()=>{await historyTask;if(!current.signal.aborted && !loaded)await history(false,current);})();
+      try{await watchStream(base+'/events?'+new URLSearchParams({plan_id:item.plan.plan_id}),current.signal,frame);if(!current.signal.aborted)invalidate('行情连接已结束，点击刷新重连');}
+      catch(error){if(!current.signal.aborted)invalidate(error instanceof Error?error.message:'行情连接已断开');}
+    })();
   }
   const sync=()=>{if(!eligible()){stop();return;}start();
     if((chartVisible() || legsChartVisible()) && !loaded && !busy && controller){const current=controller;historyTask=(async()=>{await historyTask;if(!current.signal.aborted && !loaded)await history(false,current);})();}
