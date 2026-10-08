@@ -1,0 +1,83 @@
+import {ApiError,request,sessionToken,watch} from './api';
+import './style.css';
+
+type Row=Record<string,unknown>;
+type Page={items:Row[],next_cursor:string|null,projection_revision?:number,as_of?:string};
+const root=document.querySelector<HTMLDivElement>('#app')!;
+const object=(value:unknown):Row=>value && typeof value==='object' && !Array.isArray(value)?value as Row:{};
+const array=(value:unknown):unknown[]=>Array.isArray(value)?value:[];
+const text=(value:unknown)=>value===undefined || value===null?'—':String(value);
+const esc=(value:unknown)=>text(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
+const labels:Record<string,string>={inbox:'接收箱',baskets:'交易组合',rounds:'交易轮次'};
+const status:Record<string,string>={RECEIVED:'待复核',REVIEW_PENDING:'复核中',REVIEWED:'已复核',DRAFT:'草案',READY:'就绪',RUNNING:'运行中',
+  PREPARING:'准备中',OPEN_ACCEPTED:'开仓已受理',PROTECTED:'保护中',CLOSED:'已结束',CANCELED:'已取消',BLOCKED:'已阻断',UNKNOWN:'待对账'};
+let controller=new AbortController(), generation=0, selected='', section='inbox', lastCursor=0, dirty=false;
+let lastToken=sessionToken();
+const badge=(value:unknown)=>`<span class="badge">${esc(status[text(value)] || value)}</span>`;
+const fact=(label:string,value:unknown)=>`<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`;
+function target(value:unknown){const context=object(value);return `<div class="context">${esc(context.broker)} · ${esc(context.environment)} · ${esc(context.account_id)}</div>`;}
+function legs(values:unknown){return `<div class="table-wrap"><table><thead><tr><th>标的</th><th>到期日</th><th>类型</th><th>执行价</th><th>比例 / 实际张数</th><th>合约身份</th></tr></thead><tbody>${array(values).map(value=>{const leg=object(value),contract=object(leg.contract);return `<tr><td>${esc(contract.underlying)}</td><td>${esc(contract.expiry)}</td><td>${esc(contract.right)}</td><td>${esc(contract.strike)}</td><td>${esc(leg.ratio ?? leg.signed_contracts ?? leg.contracts)}</td><td class="mono">${esc(contract.contract_id ?? leg.contract_id)}</td></tr>`;}).join('')}</tbody></table></div>`;}
+function reasons(values:unknown){const items=array(values);return items.length?`<ul class="reasons">${items.map(value=>`<li>${esc(value)}</li>`).join('')}</ul>`:'';}
+function notice(message:string,error=false){const node=document.querySelector<HTMLElement>('#notice');if(node){node.textContent=message;node.className=error?'notice error':'notice';}}
+function skeleton(){root.innerHTML=`<header><a class="brand" href="/">ATI <span>LOCAL OPTIONS</span></a><a href="/">返回主界面</a></header><div class="layout"><aside><h2>期权交易</h2><nav>${Object.entries(labels).map(([key,label])=>`<a href="/options/${key}" data-nav class="${key===section?'active':''}">${label}</a>`).join('')}</nav><p>交易状态来自本地服务。关闭页面后，已有保护继续运行。</p></aside><main><div class="heading"><div><small>本地交易工作台</small><h1>${labels[section]}</h1></div><button id="refresh">刷新</button></div><div id="notice" role="status"></div><section id="content" class="panel" aria-busy="true">正在读取…</section><section id="detail" class="panel" hidden></section></main></div>`;}
+function filters(){return section==='inbox'?'':`<form id="filters" class="filters"><label>标的<select name="underlying"><option value="">全部</option><option>SPY</option><option>QQQ</option></select></label><label>账户<input name="account_id" placeholder="账户 ID"></label><label>状态<input name="status" placeholder="例如 READY"></label><button>查询</button></form>`;}
+function list(page:Page){const path=section==='inbox'?'imports':section, idField=section==='inbox'?'import_id':section==='baskets'?'basket_id':'round_id';
+  const upload=section==='inbox'?`<div class="upload"><label class="button">导入 Studio 签名文件<input type="file" id="upload" accept="application/json,.json" hidden></label><span>自动接收的方案也显示在此处</span></div>`:'';
+  document.querySelector('#content')!.innerHTML=upload+filters()+(!page.items.length?`<div class="empty"><h2>暂无${labels[section]}</h2><p>${section==='inbox'?'从 Studio 交付方案后，在这里复核并接受。':'接受方案并创建本地交易计划后，记录会显示在这里。'}</p></div>`:
+    `<div class="table-wrap"><table><thead><tr><th>对象</th><th>账户 / 环境</th><th>状态</th><th>版本 / 轮次</th><th>创建时间</th><th></th></tr></thead><tbody>${page.items.map(item=>`<tr><td><strong>${esc(item.underlying ?? labels[section])}</strong><div class="mono">${esc(item[idField])}</div></td><td>${section==='inbox'?'接受前尚未绑定':target(item.execution_target)}</td><td>${badge(item.status ?? item.state)}</td><td>${esc(item.plan_version ?? item.resource_version)}${item.round_no?' / '+esc(item.round_no):''}</td><td>${esc(item.created_at)}</td><td><button data-detail="${esc(item[idField])}" data-path="${path}">查看</button></td></tr>`).join('')}</tbody></table></div>`)+
+    `<footer><span>更新于 ${esc(page.as_of)}</span>${page.next_cursor?`<button id="next">下一页</button>`:''}</footer>`;
+  document.querySelector('#content')!.setAttribute('aria-busy','false');
+  const search=new URLSearchParams(location.search);
+  for(const name of ['underlying','account_id','status']){const field=document.querySelector<HTMLInputElement|HTMLSelectElement>(`[name="${name}"]`);if(field) field.value=search.get(name) || '';}
+  document.querySelector('#next')?.addEventListener('click',()=>{search.set('cursor',page.next_cursor!);navigate(`/options/${section}?${search}`);});
+}
+async function details(id:string,path:string){const revision=generation;selected=id;dirty=false;
+  const panel=document.querySelector<HTMLElement>('#detail')!;panel.hidden=false;panel.innerHTML='正在读取详情…';
+  try{const item=await request<Row>(`/${path}/${encodeURIComponent(id)}`,controller.signal);if(revision!==generation || selected!==id)return;
+    let body='';
+    if(path==='imports'){const bundle=object(item.bundle),review=object(item.review);
+      body=`<h2>方案来源与复核</h2>${badge(item.status)}<dl>${fact('签发方',bundle.iss)}${fact('环境',bundle.environment)}${fact('来源 hash',bundle.payload_hash)}${fact('有效期',typeof bundle.exp==='number'?new Date(bundle.exp*1000).toISOString():undefined)}${fact('复核版本',review.review_version)}</dl>${reasons(item.reasons)}`+
+        array(bundle.selections).map(value=>{const selection=object(value);return `<h3>${esc(selection.underlying)} · ${esc(selection.structure)}</h3>${legs(selection.legs)}`;}).join('')+
+        array(review.items).map(value=>{const result=object(value);return `<h3>${esc(result.item_id ?? result.selection_id)} ${badge(result.status)}</h3>${reasons(result.reason_codes)}`;}).join('');
+    }else if(path==='baskets'){const plan=object(item.plan),spec=object(plan.spec),origin=object(item.origin),selection=object(origin.selection);
+      body=`<h2>交易组合</h2>${target(item.execution_target)}${badge(item.status)}<dl>${fact('组合 ID',item.basket_id)}${fact('计划版本',plan.version)}${fact('计划 hash',plan.content_hash)}${fact('组数',spec.groups)}</dl>${legs(spec.legs ?? selection.legs)}`;
+      if(plan.spec)body+=`<h3>已确认的交易设置</h3><dl>${fact('入场方式',object(spec.entry_policy).mode)}${fact('交易日',object(spec.entry_policy).trade_date)}${fact('入场截止',object(spec.entry_policy).entry_deadline)}${fact('计划签名净价',object(spec.order_policy).entry_signed_limit)}${fact('确认人',object(spec.confirmation).confirmed_by)}</dl>`;
+    }else{const preparation=object(item.preparation),protection=object(item.protection ?? preparation.protection),session=object(protection.session);
+      body=`<h2>交易轮次</h2>${target(object(item.entry_request).context)}${badge(item.state)}<dl>${fact('轮次 ID',item.round_id)}${fact('轮次',item.round_no)}${fact('保护状态',session.status)}${fact('有效止损',session.effective_stop_value)}${fact('关闭订单组',session.active_close_group_id)}${fact('资源版本',item.resource_version)}</dl>${reasons(item.reasons)}${reasons(protection.health_reasons)}`;
+      const requestSpec=object(object(item.entry_request).spec);
+      if(array(session.actual_legs).length)body+=`<h3>实际持仓</h3>${legs(array(session.actual_legs).map(value=>{const actual=object(value),frozen=array(requestSpec.legs).map(object).find(leg=>leg.leg_id===actual.leg_id);return {...actual,contract:frozen?.contract};}))}`;
+      body+=`<h3>本轮冻结计划</h3><dl>${fact('计划版本',requestSpec.plan_version)}${fact('组数',requestSpec.groups)}${fact('入场截止',object(requestSpec.entry_policy).entry_deadline)}</dl>`;
+    }
+    panel.innerHTML=`<div class="heading"><span class="mono">${esc(id)}</span><button id="close-detail">关闭</button></div>${body}`;
+    document.querySelector('#close-detail')!.addEventListener('click',()=>{selected='';panel.hidden=true;});
+  }catch(error){if(!controller.signal.aborted)notice(error instanceof Error?error.message:'读取失败',true);}
+}
+async function load(){controller.abort();controller=new AbortController();const revision=++generation;
+  const match=location.pathname.match(/^\/options\/(inbox|baskets|rounds)(?:\/([^/]+))?\/?$/);section=match?.[1] || 'inbox';selected='';skeleton();
+  if(!sessionToken()){document.querySelector('#content')!.innerHTML='<div class="empty"><h2>请先登录</h2><p>使用主界面的现有本地账户登录后返回。</p><a class="button" href="/">前往登录</a></div>';return;}
+  try{const path=section==='inbox'?'imports':section,search=new URLSearchParams(location.search);search.set('limit','50');
+    const feed=await request<{projection_revision:number}>('/events?limit=1',controller.signal);
+    const page=await request<Page>(`/${path}?${search}`,controller.signal);if(revision!==generation)return;lastCursor=feed.projection_revision;list(page);
+    if(match?.[2])await details(decodeURIComponent(match[2]),path);
+    if(!document.hidden)void watch(lastCursor,controller.signal,(_event,sequence)=>{lastCursor=sequence;notice(dirty?'交易状态已更新，已保留当前输入。':'交易状态已更新，请刷新查看。');}).catch(()=>{if(revision===generation && !controller.signal.aborted)notice('状态连接已断开，请刷新恢复。',true);});
+  }catch(error){if(revision!==generation || controller.signal.aborted)return;const message=error instanceof Error?error.message:'读取失败';document.querySelector('#content')!.innerHTML=`<div class="empty"><h2>暂时无法读取</h2><p>${esc(message)}</p></div>`;if(error instanceof ApiError)notice(error.code,true);}
+}
+function navigate(path:string){history.pushState(null,'',path);void load();}
+document.addEventListener('click',event=>{const element=(event.target as Element).closest<HTMLElement>('a[data-nav],button');if(!element)return;
+  if(element.matches('a[data-nav]')){event.preventDefault();navigate((element as HTMLAnchorElement).getAttribute('href')!);}
+  if(element.id==='refresh')void load();if(element.dataset.detail)void details(element.dataset.detail,element.dataset.path!);
+});
+document.addEventListener('submit',event=>{if((event.target as HTMLElement).id!=='filters')return;event.preventDefault();const data=new FormData(event.target as HTMLFormElement),search=new URLSearchParams();for(const[key,value]of data)if(value)search.set(key,String(value));navigate(`/options/${section}?${search}`);});
+document.addEventListener('change',async event=>{const input=event.target as HTMLInputElement;if(input.id!=='upload' || !input.files?.[0])return;dirty=true;const file=input.files[0],revision=generation;
+  if(file.size>1024*1024){notice('签名文件不能超过 1 MiB。',true);return;}input.disabled=true;
+  try{const envelope=JSON.parse(await file.text());const result=await request<Row>('/imports',controller.signal,{context:null,envelope});if(revision===generation){
+    const id=result.import_id ?? result.resource_id;
+    if(result.status==='QUARANTINED' || !id)notice('文件未导入：'+array(result.reasons).map(text).join('、'),true);
+    else navigate('/options/inbox/'+encodeURIComponent(String(id)));
+  }}
+  catch(error){if(revision===generation && !controller.signal.aborted)notice(error instanceof Error?error.message:'文件无法导入',true);}finally{input.disabled=false;}
+});
+window.addEventListener('popstate',()=>void load());
+window.addEventListener('storage',()=>{if(lastToken!==sessionToken()){lastToken=sessionToken();void load();}});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){controller.abort();generation++;}else void load();});
+void load();

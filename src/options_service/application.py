@@ -53,7 +53,7 @@ class ReviewFee(EvidenceModel):
     reason: str = Field(min_length=1, max_length=1000)
 
 
-def create_app(service, *, jwt_secret: str, worker_enabled=True, close_callbacks=()):
+def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks=(), close_callbacks=()):
     require(bool(jwt_secret), "AUTH_UNCONFIGURED", "Local user JWT signing configuration is required.")
 
     async def worker():
@@ -78,8 +78,11 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, close_callbacks
 
     @asynccontextmanager
     async def lifespan(app):
-        tasks = [asyncio.create_task(worker()), asyncio.create_task(exchange_worker())] if worker_enabled else []
+        tasks = []
         try:
+            for start in start_callbacks:
+                await start()
+            tasks = [asyncio.create_task(worker()), asyncio.create_task(exchange_worker())] if worker_enabled else []
             yield
         finally:
             for task in tasks:

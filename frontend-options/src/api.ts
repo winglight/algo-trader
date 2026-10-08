@@ -1,0 +1,38 @@
+export class ApiError extends Error {
+  constructor(public code:string, message:string, public status:number) {super(message);}
+}
+export const sessionToken=()=>localStorage.getItem('algoTrader.accessToken');
+export async function request<T>(path:string, signal:AbortSignal, body?:unknown):Promise<T> {
+  const token=sessionToken();
+  if(!token) throw new ApiError('AUTH_REQUIRED','请先在主界面登录。',401);
+  const headers:Record<string,string>={Accept:'application/json',Authorization:`Bearer ${token}`};
+  if(body!==undefined){
+    headers['Content-Type']='application/json';
+    const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token+'\n'+path+'\n'+JSON.stringify(body)))))
+      .map(x=>x.toString(16).padStart(2,'0')).join('');
+    const storageKey='ati.options.command.'+hash;
+    headers['Idempotency-Key']=sessionStorage.getItem(storageKey) || crypto.randomUUID();
+    sessionStorage.setItem(storageKey,headers['Idempotency-Key']);
+  }
+  const response=await fetch('/options-api/v1'+path,{method:body===undefined?'GET':'POST',headers,signal,
+    body:body===undefined?undefined:JSON.stringify(body)});
+  const payload=await response.json();
+  if(!response.ok){const problem=payload.detail || payload.error || payload;
+    throw new ApiError(problem.code || 'REQUEST_FAILED',problem.message || '请求未完成，请刷新当前状态。',response.status);}
+  return payload as T;
+}
+export async function watch(cursor:number,signal:AbortSignal,onEvent:(event:Record<string,unknown>,sequence:number)=>void){
+  const token=sessionToken(); if(!token) return;
+  const response=await fetch('/options-api/v1/events',{signal,headers:{Accept:'text/event-stream',Authorization:`Bearer ${token}`,'Last-Event-ID':String(cursor)}});
+  if(!response.ok || !response.body) throw new ApiError('EVENTS_UNAVAILABLE','状态连接已断开，请刷新。',response.status);
+  const reader=response.body.getReader(), decoder=new TextDecoder(); let buffer='';
+  try {while(!signal.aborted){const next=await reader.read();if(next.done) break;
+    buffer+=decoder.decode(next.value,{stream:true}).replace(/\r\n/g,'\n');
+    let boundary:number;
+    while((boundary=buffer.indexOf('\n\n'))>=0){const frame=buffer.slice(0,boundary);buffer=buffer.slice(boundary+2);
+      const lines=frame.split('\n'), id=lines.find(line=>line.startsWith('id:'))?.slice(3).trim();
+      const data=lines.filter(line=>line.startsWith('data:')).map(line=>line.slice(5).trimStart()).join('\n');
+      if(id && data) onEvent(JSON.parse(data),Number(id));
+    }
+  }} finally {await reader.cancel().catch(()=>{});reader.releaseLock();}
+}
