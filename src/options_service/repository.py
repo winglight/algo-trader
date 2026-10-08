@@ -96,7 +96,8 @@ class LocalOptionsRepository:
         async with self.sessions() as session:
             item = await self.basket(session, basket_id, subject)
             result = dict(basket_id=basket_id, status=item["status"], resource_version=item["resource_version"],
-                          execution_target=checked(item["context"], item["context_hash"]), plan=None, origin=None, draft=None)
+                          execution_target=checked(item["context"], item["context_hash"]), plan=None, origin=None, draft=None,
+                          plan_reference_snapshot=None)
             draft = await row(session, "SELECT * FROM option_local_draft WHERE basket_id=:id", {"id": basket_id})
             if draft is not None:
                 result["draft"] = checked(draft["payload"], draft["payload_hash"])
@@ -106,6 +107,12 @@ class LocalOptionsRepository:
             if item["current_plan_id"]:
                 plan = await row(session, "SELECT * FROM option_local_plan WHERE plan_id=:id", {"id": item["current_plan_id"]})
                 result["plan"] = PlanVersion.model_validate(checked(plan["payload"], plan["payload_hash"])).model_dump(mode="json")
+                require((plan["reference_snapshot"] is None) == (plan["reference_snapshot_hash"] is None),
+                        "PLAN_REFERENCE_CHANGED", "Display reference retention is incomplete.")
+                if plan["reference_snapshot"] is not None:
+                    from .plan_snapshot import PlanReferenceSnapshot
+                    result["plan_reference_snapshot"] = PlanReferenceSnapshot.model_validate(
+                        checked(plan["reference_snapshot"], plan["reference_snapshot_hash"])).check(result["plan"]).model_dump(mode="json")
                 spec = result["plan"]["spec"]
                 result["start_request"] = dict(expected_version=item["resource_version"],
                     plan_hash=content_hash("OptionExecutionSpec", spec), trade_date=spec["entry_policy"]["trade_date"],
@@ -148,7 +155,9 @@ class LocalOptionsRepository:
             require(decision["allowed"] and decision["evidence"] is not None,
                     "PLAN_REVIEW_BLOCKED", "The reviewed plan is not eligible for confirmation.")
             require(now < utc_datetime(decision["evidence"]["expires_at"]), "PLAN_REVIEW_EXPIRED", "Refresh the plan preview.")
-            spec = review["request"]["spec"]
+            from copy import deepcopy
+            reviewed_spec = review["request"]["spec"]
+            spec = deepcopy(reviewed_spec)
             spec["confirmation"] = {**spec["confirmation"], "confirmed_by": subject, "confirmed_at": utc_string(now),
                 "review_snapshot_hash": decision["evidence"]["market"]["snapshot_hash"],
                 "quote_as_of": min(quote["as_of"] for quote in decision["evidence"]["market"]["quotes"])}
@@ -161,9 +170,15 @@ class LocalOptionsRepository:
                         resource_version=basket["resource_version"] + 1, status="CONFIRMED")
             plan["content_hash"] = content_hash("PlanVersion", plan)
             result = PlanVersion.model_validate(plan).model_dump(mode="json")
-            await session.execute("""INSERT INTO option_local_plan (plan_id,basket_id,version,payload,payload_hash)
-                VALUES (:id,:basket,:version,:payload,:hash)""", {"id": result["plan_id"], "basket": basket_id,
-                "version": result["version"], "payload": wire(result), "hash": digest(result)})
+            draft = await row(session, "SELECT * FROM option_local_draft WHERE basket_id=:id", {"id": basket_id})
+            from .plan_snapshot import freeze_references
+            references = freeze_references(result, reviewed_spec,
+                checked(draft["payload"], draft["payload_hash"]) if draft is not None else None)
+            await session.execute("""INSERT INTO option_local_plan
+                (plan_id,basket_id,version,payload,payload_hash,reference_snapshot,reference_snapshot_hash)
+                VALUES (:id,:basket,:version,:payload,:hash,:references,:references_hash)""", {
+                "id": result["plan_id"], "basket": basket_id, "version": result["version"],
+                "payload": wire(result), "hash": digest(result), "references": wire(references), "references_hash": digest(references)})
             await session.execute("""UPDATE option_local_basket SET current_plan_id=:plan,plan_version=:version,
                 resource_version=resource_version+1,status='READY' WHERE basket_id=:id""",
                 {"id": basket_id, "plan": result["plan_id"], "version": result["version"]})

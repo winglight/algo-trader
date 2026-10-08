@@ -319,3 +319,19 @@ native date precision. This is a lifecycle-derived view, not broker stock
 inventory or an exit-consumed remaining quantity. It does not authorize stock
 orders or clear DELIVERY_REVIEW. Exact delivery-lot stock exits and their
 reservations/admission/actual-fill consumption remain required.
+
+Confirmed plans retain a separate hashed reference_snapshot in the same Local
+transaction as PlanVersion. It binds the plan ID/version and final execution
+spec hash; only references from the exact reviewed draft are copied. Adopted
+quote/manual references remain display metadata, never individual fill prices
+or per-leg SL/TP authorizations. PlanVersion and its existing execution hash
+are unchanged. Historical plans without snapshots preserve null; subsequent
+drafts cannot overwrite a confirmed snapshot. Local/Public schema includes
+idempotent nullable-column upgrades.
+
+GET /audit supports owner-checked basket_id filtering over that basket's
+commands, rounds, grants, controls and execution research events. Cursor scope
+includes the basket. Summaries remain bounded and omit full event payloads;
+existing explicit /audit/{sequence} retains details. The workspace reads the
+first 20 only when its event area is visible, with explicit older-page/refresh
+actions and request cancellation on navigation or page hiding.

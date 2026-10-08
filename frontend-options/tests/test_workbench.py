@@ -110,6 +110,14 @@ def test_visible_workbench_import_details_and_navigation():
                     rounds=dict(items=[dict(round_id="round-fixture", basket_id="basket-fixture", underlying="SPY", round_no=1,
                         execution_target=target, state="OPEN_ACCEPTED", plan_version=1, reasons=["ORDERS_READ_REQUIRED"])], next_cursor=None, as_of="2026-10-08T12:00:00Z"))
             elif path in ("/audit", "/audit/21"):
+                query=parse_qs(urlparse(request.url).query)
+                if path == "/audit" and 'basket_id' in query:
+                    assert query['basket_id']==['basket-fixture'] and query['limit']==['20']
+                    payload=dict(items=[dict(sequence=21,event_id='confirm-event',event_type='command.confirm',
+                        event_time='2026-10-08T12:00:00Z',aggregate_type='LocalBasket',aggregate_id='basket-fixture',aggregate_version=4,
+                        execution_target=target)],next_cursor=None,as_of='2026-10-08T12:00:00Z')
+                    request_route.fulfill(content_type='application/json',body=json.dumps(payload))
+                    return
                 event = dict(event_id="audit-fixture", event_type="round.state", event_time="2026-10-08T12:00:00Z", aggregate_type="ExecutionRound",
                     aggregate_id="round-fixture", aggregate_version=2, execution_target=target)
                 payload = dict(items=[dict(sequence=21, **event)], next_cursor=None, as_of="2026-10-08T12:00:00Z") if path=="/audit" else dict(
@@ -137,6 +145,9 @@ def test_visible_workbench_import_details_and_navigation():
             elif path == "/baskets/basket-fixture":
                 payload = dict(basket_id="basket-fixture", status="READY" if confirmed_plan else "DRAFT", execution_target=target,
                     resource_version=basket_version, plan=confirmed_plan, draft=saved_draft, origin=dict(selection=selection),
+                    plan_reference_snapshot=dict(plan_id='plan-fixture',basket_id='basket-fixture',plan_version=1,spec_hash='d'*64,
+                        legs=[dict(leg_id=leg['leg_id'],selected_source='A',entry_reference_price=layer['effective_reference_price'],
+                            quote_as_of=layer['a']['as_of']) for leg,layer in zip(spec['legs'],price_layers)]) if confirmed_plan else None,
                     start_request=dict(expected_version=basket_version, execution_target=target, trade_date=spec["entry_policy"]["trade_date"], plan_hash="d"*64))
             elif path == "/baskets/basket-fixture/preferences":
                 assert "spec" not in request.post_data_json
@@ -333,9 +344,14 @@ def test_visible_workbench_import_details_and_navigation():
         assert page.locator('#workspace-market').bounding_box()['y'] > summary['y'] + summary['height']
         assert page.locator('#workspace-events').bounding_box()['y'] > page.locator('#workspace-market').bounding_box()['y']
         assert page.locator('.workspace-chart').count() == len(spec['legs']) + 2
-        assert '逐腿确认价未提供' in page.locator('.plan-summary').inner_text()
+        assert [text.strip().splitlines()[0] for text in page.locator('.entry-reference').all_inner_texts()] == ['4.23','2.93']
+        assert 'SL / TP 按下方组合净价执行' in page.locator('.plan-summary').inner_text()
         assert not any('/audit' in call[1] for call in calls)
-        assert page.get_by_role('link', name='查看本组合操作事件 →').get_attribute('href') == '/options/audit?aggregate_id=basket-fixture'
+        assert page.get_by_role('link', name='查看本组合操作事件 →').get_attribute('href') == '/options/audit?basket_id=basket-fixture'
+        page.locator('#workspace-events').scroll_into_view_if_needed()
+        page.locator('.workspace-timeline').get_by_text('价格计划已确认').wait_for()
+        assert len([call for call in calls if '/audit?basket_id=' in call[1]]) == 1
+        assert not any('/audit/21' in call[1] for call in calls)
         page.get_by_role('button', name='收起行情工作区 · 底层 / 组合', exact=True).click()
         assert page.locator('#workspace-market .workspace-pane-body').is_hidden()
         page.get_by_role('button', name='展开行情工作区 · 底层 / 组合', exact=True).click()
@@ -510,7 +526,7 @@ def test_visible_workbench_import_details_and_navigation():
         page.get_by_role("link", name="运行健康", exact=True).click()
         page.get_by_role("heading", name="当前进程与依赖状态", exact=True).wait_for()
         assert "连接可用性：未探测" in page.locator("#content").inner_text()
-        assert not any("/audit" in call[1] for call in calls)
+        assert not any("/audit" in call[1] and "basket_id=basket-fixture" not in call[1] for call in calls)
         page.screenshot(path=str(output / "workbench-health.png"), full_page=True)
         page.set_viewport_size({"width": 390, "height": 844})
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
