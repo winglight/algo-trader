@@ -329,6 +329,24 @@ def test_visible_workbench_import_details_and_navigation():
         assert "开始时校验" in page.locator(".entry-checks").inner_text()
         assert "600 Call" in page.locator(".frozen-plan-legs").inner_text()
         assert page.locator(".plan-statusbar").bounding_box()["y"] < entry["y"]
+        assert page.locator('.workspace-overview').bounding_box()['y'] < page.locator('.plan-statusbar').bounding_box()['y']
+        assert page.locator('#workspace-market').bounding_box()['y'] > summary['y'] + summary['height']
+        assert page.locator('#workspace-events').bounding_box()['y'] > page.locator('#workspace-market').bounding_box()['y']
+        assert page.locator('.workspace-chart').count() == len(spec['legs']) + 2
+        assert '逐腿确认价未提供' in page.locator('.plan-summary').inner_text()
+        assert not any('/audit' in call[1] for call in calls)
+        assert page.get_by_role('link', name='查看本组合操作事件 →').get_attribute('href') == '/options/audit?aggregate_id=basket-fixture'
+        page.get_by_role('button', name='收起行情工作区 · 底层 / 组合', exact=True).click()
+        assert page.locator('#workspace-market .workspace-pane-body').is_hidden()
+        page.get_by_role('button', name='展开行情工作区 · 底层 / 组合', exact=True).click()
+        assert page.locator('#workspace-market .workspace-pane-body').is_visible()
+        page.get_by_role('button', name='放大入场监控与订单', exact=True).click()
+        assert page.locator('#workspace-entry').evaluate('el=>getComputedStyle(el).position') == 'fixed'
+        page.keyboard.press('Escape')
+        assert page.locator('.pane-expanded').count() == 0
+        page.get_by_role('button', name='调整双栏比例', exact=True).click()
+        assert abs(page.locator('.plan-entry-panel').bounding_box()['width'] - page.locator('.plan-summary').bounding_box()['width']) < 2
+        page.get_by_role('button', name='恢复布局', exact=True).click()
         page.locator(".plan-editor > summary").click()
         assert page.locator(".plan-legs").get_by_role("columnheader", name="A 报价参考").count() == 1
         assert "4.23" in page.locator(".plan-legs").inner_text()

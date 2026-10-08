@@ -1,6 +1,7 @@
 import {ApiError,request,sessionToken,watch} from './api';
 import {importActions,bindImportActions} from './import-actions';
 import {planActions,bindPlanActions} from './plan-actions';
+import {bindWorkspaceFrame} from './workspace-frame';
 import {roundActions,bindRoundActions} from './round-actions';
 import {executionPanel,bindExecutionPanel} from './execution-panel';
 import {calendarList,calendarDetail} from './calendar-page';
@@ -81,6 +82,7 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
     panel.innerHTML=`<div class="detail-toolbar"><button id="close-detail">← 返回列表</button></div>${body}`;
     panel.dataset.object=id;
     if(path==='imports')bindImportActions(item,controller.signal,esc,()=>details(id,path),error=>notice(error instanceof Error?error.message:'操作未完成',true));
+    if(path==='baskets')bindWorkspaceFrame(detailSignal);
     if(path==='baskets')bindPlanActions(item,controller.signal,esc,()=>details(id,path),error=>notice(error instanceof Error?error.message:'操作未完成',true),()=>{dirty=true;},navigate);
     if(path==='rounds'){
       bindExecutionPanel(item,detailSignal,esc,section==='orders');
