@@ -8,6 +8,7 @@ from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.errors import OptionDomainError
 
 from .stock_control import CashControlRepository, reconcile_admitted
+from .stock_reflection import CashReflectionRepository
 
 LOGGER = logging.getLogger(__name__)
 
@@ -34,7 +35,7 @@ class CashOrderReconciler:
                 previous = await self.service._repository.get_by_id(order_id)
                 await reconcile_admitted(self.admission, order_id, self.runner, target=target)
                 retained = await self.admission.repository.get(target, order_id)
-                if retained.get("settlement") is not None:
+                if retained.get("settlement") is not None or await CashReflectionRepository(self.admission.repository).reflected(target, order_id) is not None:
                     record = await self.service._repository.get_by_id(order_id)
                     await self.service._maybe_publish_status(record, datetime.now(timezone.utc),
                         True, None, previous_record=previous)

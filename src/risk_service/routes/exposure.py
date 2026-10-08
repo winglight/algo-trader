@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import strict_json_loads
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
-from ati_shared_sdk.common.options.exposure import ExposureCommit, ExposureRelease, ExposureReserve
+from ati_shared_sdk.common.options.exposure import ExposureCommit, ExposureRelease, ExposureReserve, ExposureReflect
 from ati_shared_sdk.common.options.models import ExecutionTarget
 from ati_shared_sdk.common.options.guarded_dispatch import StockDispatchCommand
 
@@ -78,6 +78,11 @@ async def claim(request: Request, reservation_id: str = Depends(identity)):
 @router.post("/{reservation_id}/release")
 async def release(request: Request, reservation_id: str = Depends(identity)):
     return await service(request).release(reservation_id, await body(request, ExposureRelease))
+
+
+@router.post("/{reservation_id}/reflect")
+async def reflect(request: Request, reservation_id: str = Depends(identity)):
+    return await service(request).reflect(reservation_id, await body(request, ExposureReflect))
 
 
 @router.get("/{reservation_id}")

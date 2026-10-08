@@ -500,7 +500,7 @@ class ExposureRepository:
             return self._read(row)
 
     async def mark_reflected(self, account: AccountScope, reservation_id: str, *, expected_version: int,
-                             account_checkpoint: str, evidence_ref: str) -> dict:
+                             account_checkpoint: str, evidence_ref: str, reflection_evidence: dict | None = None) -> dict:
         """Reduce duplicate BP/cash only with proof tied to the installed checkpoint.
 
         The held risk remains until terminal reconciliation. Counting it in
@@ -525,7 +525,8 @@ class ExposureRepository:
                 resource_version=resource_version+1 WHERE reservation_id=:id""",
                 {"checkpoint": account_checkpoint, "evidence": evidence_ref, "id": reservation_id})
             await self._event(session, account.key, reservation_id, "RESERVATION_REFLECTED",
-                              {"reservation_id": reservation_id, "account_checkpoint": account_checkpoint, "evidence_ref": evidence_ref})
+                              {"reservation_id": reservation_id, "account_checkpoint": account_checkpoint,
+                               "evidence_ref": evidence_ref, "reflection_evidence": reflection_evidence})
             row = await self._row(session, "SELECT * FROM account_exposure_claims WHERE reservation_id=:id", {"id": reservation_id})
             return self._read(row)
 

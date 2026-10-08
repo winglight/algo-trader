@@ -351,3 +351,18 @@ Orders ownership includes verified `allocated_fee_refs`; after Account refresh,
 its existing fee list reports ALLOCATED for those records. Missing fees or source
 completeness are not inferred from successful allocation. Empty allocation refs
 are omitted from the wire to preserve previous evidence serialization.
+
+## Filled cash-order reconciliation
+
+The cash reconciliation worker now retains terminal orders with positive fills
+in `order_cash_reflection`. Local whole-share executions must have native IDs,
+USD prices and a total quantity exactly matching the native terminal order.
+The original admitted order, native observation and complete execution list are
+bound by the proof hash; Risk reads them independently through the authenticated
+`/internal/exposure/v1/orders/reflection-evidence` endpoint.
+
+After Risk returns REFLECTED, Orders atomically saves the immutable receipt and
+updates the original order's terminal state. Completed records leave the worker
+scan across restarts. REFLECTED removes duplicate cash/BP deduction and retains
+the full original position-risk claim; it is not a flat-position release. Zero-fill
+terminal cancellation continues to use the separate existing RELEASED path.
