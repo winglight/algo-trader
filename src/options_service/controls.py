@@ -115,6 +115,11 @@ class LocalControlRepository:
                 resource_version=resource_version+1,payload=:payload,payload_hash=:hash
                 WHERE control_id=:id AND resource_version=:version""", dict(id=payload["control_id"],
                 phase=payload["phase"], version=version, payload=wire(updated), hash=digest(updated)))
+            if result.rowcount == 1:
+                await self.rounds.events.basket(session, payload["basket_id"], "control.state", payload["backend"]["request"]["command_id"],
+                    {"control_id": payload["control_id"], "phase": payload["phase"], "reasons": payload["reasons"],
+                     "resource_version": updated["resource_version"]}, aggregate_type="LocalControl",
+                    aggregate_id=payload["control_id"], version=updated["resource_version"])
             return result.rowcount == 1
 
     async def pending(self):

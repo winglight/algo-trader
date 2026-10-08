@@ -14,7 +14,7 @@ from .grants import DailyGrantRepository, entry_trigger
 
 
 class LocalOptionsService:
-    def __init__(self, repository, *, risk, orders, guard, protection=None, imports=None, market=None, feed=None):
+    def __init__(self, repository, *, risk, orders, guard, protection=None, imports=None, market=None, feed=None, exchange=None):
         self.repository, self.risk, self.orders, self.guard = repository, risk, orders, guard
         self.worker_lock = asyncio.Lock()
         self.protection = protection
@@ -23,6 +23,8 @@ class LocalOptionsService:
         self.imports = imports
         from .proposals import LocalProposalService
         self.proposals = LocalProposalService(self, market=market, feed=feed) if market is not None else None
+        from .events import LocalReceiptDelivery
+        self.delivery = LocalReceiptDelivery(repository, exchange) if exchange is not None else None
 
     async def create(self, request, subject, command_id):
         await self.guard.guard(request.execution_target)
@@ -380,6 +382,8 @@ class LocalOptionsService:
                     current["reasons"] = [code]
                     await self.repository.transition(identity, current["state"], current)
                 logging.getLogger(__name__).warning("Local round %s remains pending: %s", identity, code)
+        if self.delivery is not None:
+            await self.delivery.run_once()
 
     async def reconcile(self, round_id):
         from ati_shared_sdk.common.options.protection import ProtectionDetails

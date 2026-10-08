@@ -110,12 +110,17 @@ class DailyGrantRepository:
                 await self.rounds.basket(session, saved["basket_id"], subject)
             return checked(saved["payload"], saved["payload_hash"])
 
-    @staticmethod
-    async def save(session, payload):
+    async def save(self, session, payload):
+        saved = await row(session, "SELECT * FROM option_local_grant WHERE grant_id=:id", {"id": payload["grant"]["grant_id"]})
+        previous = checked(saved["payload"], saved["payload_hash"])
         payload = {**payload, "resource_version": payload["resource_version"] + 1}
         await session.execute("""UPDATE option_local_grant SET status=:status,resource_version=:version,
             payload=:payload,payload_hash=:hash WHERE grant_id=:id""", dict(id=payload["grant"]["grant_id"],
             status=payload["grant"]["status"], version=payload["resource_version"], payload=wire(payload), hash=digest(payload)))
+        if (previous["grant"]["status"], previous["reasons"]) != (payload["grant"]["status"], payload["reasons"]):
+            await self.rounds.events.basket(session, payload["grant"]["basket_id"], "grant.state", None,
+                {"grant": payload["grant"], "reasons": payload["reasons"], "resource_version": payload["resource_version"]},
+                aggregate_type="EntryGrant", aggregate_id=payload["grant"]["grant_id"], version=payload["resource_version"])
 
     async def revoke_available(self, session, basket_id, reason):
         values = (await session.execute("SELECT * FROM option_local_grant WHERE basket_id=:basket AND status='AVAILABLE' FOR UPDATE",

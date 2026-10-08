@@ -65,6 +65,9 @@ class LocalImportService:
         await session.execute("""UPDATE option_local_import_operation SET receipt=:receipt,receipt_hash=:hash,import_id=:import_id
             WHERE operation_id=:id AND kind=:kind AND request_hash=:request""",
             dict(id=self.identity(subject, command_id), kind=kind, request=digest(body), receipt=wire(result), hash=digest(result), import_id=import_id))
+        await self.repository.events.append(session, subject=subject, aggregate_type="Import",
+            aggregate_id=import_id, aggregate_version=result.get("resource_version", result.get("revision", 1)),
+            target=body["context"], event_type="import.command." + kind.lower(), command_id=command_id, payload=result)
 
     async def read(self, session, identity, subject=None, lock=False):
         saved = await row(session, "SELECT * FROM option_local_import WHERE import_id=:id" + (" FOR UPDATE" if lock else ""), {"id": identity})
@@ -76,11 +79,38 @@ class LocalImportService:
         async with self.sessions() as session:
             return await self.read(session, identity, subject)
 
+    async def stage_receipt(self, session, payload, status):
+        from ati_shared_sdk.common.options.contract import content_hash
+        from ati_shared_sdk.common.options.models import ImportReceipt
+        revision = payload["receipt_revision"] + 1
+        review = payload.get("review")
+        reviewed = {item["selection_id"]: item for item in review["items"]} if review else {}
+        results = []
+        for selection in payload["bundle"]["selections"]:
+            item = reviewed.get(selection["selection_id"], {})
+            results.append(dict(selection_id=selection["selection_id"], selection_hash=selection["content_hash"],
+                status=item.get("status", status) if status == "REVIEWED" else status, basket_id=None,
+                reason_codes=item.get("reason_codes", payload["reasons"]), review_hash=review["review_hash"] if review else None))
+        receipt = dict(schema="option.import-receipt/v1", receipt_id="receipt_" + digest([payload["import_id"], revision]),
+            bundle_id=payload["bundle"]["bundle_id"], instance_id=payload["bundle"]["instance_id"],
+            environment=payload["bundle"]["environment"], revision=revision, content_hash="0" * 64,
+            created_at=utc_string(await self.repository.now(session)), results=results)
+        receipt["content_hash"] = content_hash("ImportReceipt", receipt)
+        receipt = ImportReceipt.model_validate(receipt).model_dump(mode="json", by_alias=True)
+        payload.update(last_receipt=receipt, receipt_revision=revision)
+        await session.execute("INSERT INTO option_local_outbox (event_id,kind,payload,payload_hash) VALUES (:id,'IMPORT_RECEIPT',:payload,:hash)",
+            dict(id=receipt["receipt_id"], payload=wire(receipt), hash=digest(receipt)))
+
     async def save(self, session, payload):
         payload = {**payload, "resource_version": payload["resource_version"] + 1}
         await session.execute("""UPDATE option_local_import SET status=:status,resource_version=:version,
             payload=:payload,payload_hash=:hash WHERE import_id=:id""", dict(id=payload["import_id"],
             status=payload["status"], version=payload["resource_version"], payload=wire(payload), hash=digest(payload)))
+        saved = await row(session, "SELECT subject FROM option_local_import WHERE import_id=:id", {"id": payload["import_id"]})
+        await self.repository.events.append(session, subject=saved["subject"], aggregate_type="Import",
+            aggregate_id=payload["import_id"], aggregate_version=payload["resource_version"], target=payload["context"],
+            event_type="import.state", command_id=None, payload={"import_id": payload["import_id"],
+                "status": payload["status"], "resource_version": payload["resource_version"], "reasons": payload.get("reasons", [])})
         return payload
 
     async def receive(self, request, subject, command_id):
@@ -123,6 +153,7 @@ class LocalImportService:
                 payload = dict(import_id=identity, subject=subject, context=body["context"], envelope=body["envelope"],
                     bundle=bundle.model_dump(mode="json", by_alias=True), resource_version=0, status="RECEIVED",
                     review=None, last_receipt=None, receipt_revision=0, reasons=[])
+                await self.stage_receipt(session, payload, "RECEIVED")
                 payload = await self.save(session, payload)
             result = dict(import_id=identity, status=payload["status"], resource_version=payload["resource_version"],
                 status_url="/options-api/v1/imports/" + identity)
@@ -200,6 +231,7 @@ class LocalImportService:
             await session.execute("""INSERT INTO option_local_import_review (import_id,review_version,payload,payload_hash)
                 VALUES (:id,:version,:payload,:hash)""", dict(id=identity, version=review["review_version"], payload=wire(review), hash=digest(review)))
             current.update(status="REVIEWED", review=review, reasons=[])
+            await self.stage_receipt(session, current, "REVIEWED")
             await self.save(session, current)
 
     async def accept(self, identity, request, subject, command_id):
@@ -223,4 +255,5 @@ class LocalImportService:
                         current["reasons"] = [code]
                         if code in {"BUNDLE_EXPIRED", "EXCHANGE_KEY_UNTRUSTED", "EXCHANGE_AUDIENCE_MISMATCH"}:
                             current["status"] = "BLOCKED"
+                            await self.stage_receipt(session, current, "BLOCKED")
                         await self.save(session, current)
