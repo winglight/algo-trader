@@ -536,3 +536,18 @@ Unbound import audit events retain empty account/plan fields in full exports.
 No raw audit payload, broker request, trading command, retry or consent write is
 performed. Other detail-list exports and account/template settings remain in
 the original implementation scope.
+
+## Current account capabilities and installed rules
+
+Authenticated GET `/accounts/current` reads the existing current execution context,
+Account capabilities and Market adapter capabilities. It rechecks the context after
+the independent reads, preserves source timestamps and reports UNKNOWN/STALE
+without exposing upstream exception details. Structure readiness is a read-only
+capability observation, never entry authorization. It does not switch accounts,
+activate certification, fetch funds or submit orders.
+
+GET `/templates/installed` lists the actual Local release T01 pin and owner-scoped
+confirmed/current-plan references. GET `/templates/installed/{id}/{version}`
+explicitly reads the matching definition; unsupported versions return 404.
+Confirmed plans remain immutable. These endpoints do not install packages or
+implement account-level limit editing; those original requirements remain open.

@@ -63,3 +63,6 @@
 
 .diagnostic-download{flex-wrap:wrap;margin-bottom:14px}[data-diagnostics]{white-space:nowrap}
 .list-filters .filter-advanced{flex-basis:100%;min-width:0;border-top:1px solid var(--line);padding-top:10px}.filter-advanced>summary{cursor:pointer;color:#637287;font-size:11px}.filter-advanced>.filters{margin-top:12px;margin-bottom:0}.filter-advanced .section-note{margin-bottom:0}
+.account-evidence-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin:18px 0}.capability-list>div{display:flex;justify-content:space-between;gap:16px;font-size:11px;padding:7px 0;border-bottom:1px solid var(--line)}#content:has(.account-evidence-grid),#content:has(#installed-template-detail){padding:0;background:none;border:0;box-shadow:none}#installed-template-detail{margin-top:18px}@media(max-width:760px){.account-evidence-grid{grid-template-columns:minmax(0,1fr)}}
+
+.installed-template-table{min-width:640px}.installed-template-table button{white-space:nowrap}

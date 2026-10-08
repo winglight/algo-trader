@@ -14,9 +14,10 @@ from .grants import DailyGrantRepository, entry_trigger
 
 
 class LocalOptionsService:
-    def __init__(self, repository, *, risk, orders, guard, protection=None, imports=None, market=None, feed=None, exchange=None, exchange_subject=None, market_pubsub=None):
+    def __init__(self, repository, *, risk, orders, guard, protection=None, imports=None, market=None, feed=None, exchange=None, exchange_subject=None, market_pubsub=None, account=None):
         self.repository, self.risk, self.orders, self.guard = repository, risk, orders, guard
         self.market_pubsub = market_pubsub
+        self.account = account
         self.worker_lock = asyncio.Lock()
         self.protection = protection
         from .performance import LocalPerformance
