@@ -315,10 +315,9 @@ latest attributed delivery effects from the private Orders lifecycle port.
 Shared projection replaces revisions per native activity; event and lot IDs stay
 stable across corrections and a zero revision removes the active effect. The
 page is owner-scoped, bounded and checkpointed, with original Decimal cash and
-native date precision. This is a lifecycle-derived view, not broker stock
-inventory or an exit-consumed remaining quantity. It does not authorize stock
-orders or clear DELIVERY_REVIEW. Exact delivery-lot stock exits and their
-reservations/admission/actual-fill consumption remain required.
+native date precision. This remains a lifecycle-derived view, separate from
+independent broker inventory. Its current close balances and explicit manual
+stock exit are described below; merely reading the page never clears review.
 
 Confirmed plans retain a separate hashed reference_snapshot in the same Local
 transaction as PlanVersion. It binds the plan ID/version and final execution
@@ -423,3 +422,29 @@ No request collects remote performance or generates a new round. The original
 start button is moved into the archive actions, retaining its CAS/idempotency
 handler. Revaluation opens the existing editor; confirmation and start remain
 separate actions. Historical results do not change with subsequent market quotes.
+
+### Manual delivery-stock exit (2026-10-09)
+
+The delivery-lot view now includes original, remaining, reserved, closed and
+available shares from Orders. The user selects one exact lot/revision, whole
+shares, a stock limit price and a reason. POST `/rounds/{id}/delivery-close`
+uses the current round CAS, owner JWT and permanent idempotency key. The original
+Local control worker retains the approval and frozen request before calling
+Orders. Restarted workers read the same request/result; a native acknowledgement
+or unknown outcome is never resent as a new order.
+
+Orders reserves the selected delivery quantity under its existing account lock
+and submits a MANUAL stock CLOSE through the existing stock order service,
+shared cash admission and guarded Runner. Long deliveries sell, short deliveries
+buy back. Risk independently verifies the delivery reservation and current native
+stock inventory, including other live reductions; it permits only the attributed
+delivery-review discrepancy, preserving all other Account gates. Short buyback
+reserves full limit notional plus the configured closing fee bound.
+
+The original terminal/reflection worker consumes actual independently matched
+stock fills, releases unused quantity, and advances option ownership/event
+checkpoints in the same transaction. It does not create option fills or an option
+OrderGroup. Account delivery review clears only when no owned delivery balance
+or close reservation remains and the other reconciliation checks pass.
+Native corrections conflicting with reserved/executed stock exits require review;
+they cannot silently erase an exit. Full lifecycle performance remains pending.

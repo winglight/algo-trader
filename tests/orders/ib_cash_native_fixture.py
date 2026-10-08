@@ -17,7 +17,7 @@ from algo_trader_broker_adapter_ibkr_paper.cash_control import validate_close
 
 
 class IBCashNativeFixture:
-    def __init__(self, monkeypatch, account, entry_ref, close_ref, entry_status, close_status, position, activities, deletes):
+    def __init__(self, monkeypatch, account, entry_ref, close_ref, entry_status, close_status, position, activities, deletes, extra_order=None):
         self.ib = ib = IB()
         self.client = client = IBAsyncClient(IBGatewaySettings())
         client._ib, client._connected_since = ib, datetime.now(timezone.utc)
@@ -38,7 +38,10 @@ class IBCashNativeFixture:
 
         statuses = {"new": "Submitted", "pending_cancel": "PendingCancel", "filled": "Filled"}
         def orders(done):
-            for order_id, ref, side, status in ((990, entry_ref, "BUY", entry_status), (991, close_ref, "SELL", close_status)):
+            values = [(990, entry_ref, "BUY", entry_status, 1), (991, close_ref, "SELL", close_status, 1)]
+            if extra_order:
+                values.append((extra_order['order_id'], extra_order['ref'], extra_order['side'], extra_order['status'], extra_order['quantity']))
+            for order_id, ref, side, status, quantity in values:
                 # The close only exists after the flow has acquired its owned allocation.
                 if order_id == 991 and not self.closing:
                     continue
@@ -46,7 +49,7 @@ class IBCashNativeFixture:
                     continue
                 order = Order(orderId=0 if done else order_id, clientId=0 if done else 40,
                     permId=20000 + order_id, orderRef=ref, account=account, action=side, orderType="LMT",
-                    totalQuantity=1, lmtPrice=20, tif="DAY", filledQuantity=1 if done else 0)
+                    totalQuantity=quantity, lmtPrice=20, tif="DAY", filledQuantity=quantity if done else 0)
                 state = OrderState(status=statuses[status[0]])
                 if done:
                     ib.wrapper.completedOrder(contract, order, state)
@@ -66,10 +69,12 @@ class IBCashNativeFixture:
             assert query.acctCode == account
             for activity in activities:
                 closing = activity["side"] == "sell"
+                order_id = int(activity['order_id'])
+                ref = entry_ref if order_id == 990 else close_ref if order_id == 991 else extra_order['ref']
                 ib.wrapper.execDetails(req_id, contract, Execution(execId=activity["id"].rsplit("::", 1)[-1],
                     time=datetime.fromisoformat(activity["transaction_time"].replace("Z", "+00:00")),
-                    acctNumber=account, side="SLD" if closing else "BOT", shares=1., price=20.,
-                    permId=20991 if closing else 20990, orderRef=close_ref if closing else entry_ref))
+                    acctNumber=account, side="SLD" if closing else "BOT", shares=float(activity['qty']), price=20.,
+                    permId=20000 + order_id, orderRef=ref))
             ib.wrapper.execDetailsEnd(req_id)
         monkeypatch.setattr(ib.client, "reqExecutions", executions)
 

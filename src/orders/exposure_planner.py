@@ -56,7 +56,11 @@ class CashExposurePlanner:
         self._policy_current(policy)
         target = policy.context
         require(submission.account in {None, "", target.account_id}, "EXECUTION_TARGET_CHANGED", "Per-order account differs from policy.")
+        from .delivery_close import DeliveryCloseRepository
+        deliveries = DeliveryCloseRepository(self.repository)
+        delivery = await deliveries.command(target, submission.command_id)
         if not policy.enabled:
+            require(delivery is None, 'EXPOSURE_ADMISSION_UNAVAILABLE', 'Delivery exits cannot opt out of shared admission.')
             require(not await self.repository.has_order(order.id), "EXPOSURE_DISPATCH_UNRESOLVED", "Retained admission prevents opting this order out.")
             return None
         require(not modification, "EXPOSURE_MODIFICATION_REQUIRES_RECONCILIATION", "Native replacement requires its own reconciliation.")
@@ -85,21 +89,28 @@ class CashExposurePlanner:
             symbol=submission.symbol, asset_class=asset, side=_value(submission.side), quantity=str(quantity),
             order_type=_value(submission.order_type), limit_price=None if price is None else str(price), currency=submission.currency,
             reduce_only=submission.reduce_only, position_effect=_value(submission.position_effect))
-        estimate = estimate_cash_order(inputs, instrument, policy.fees, now=self.clock())
+        estimate = estimate_cash_order(inputs, instrument, policy.fees, now=self.clock(), delivery_close=delivery is not None)
         value = await self.account.snapshot(target, refresh=False)
         account = AccountEvidenceSnapshot.model_validate(value.model_dump(mode="json"))
         require(account.observation.execution_target == target, "EXECUTION_TARGET_CHANGED", "Account returned another context.")
         account.require_fresh(self.clock())
-        require(account.complete, "ACCOUNT_RECONCILIATION_REQUIRED", "Account cannot support new exposure.")
+        require(delivery is not None or account.complete, "ACCOUNT_RECONCILIATION_REQUIRED", "Account cannot support new exposure.")
         self._policy_current(policy)
         require(payload_hash == submission_hash(submission), "CONTENT_HASH_CONFLICT", "Submission changed while planning.")
         # Recheck expiry after the Account request without generating a new
         # estimate timestamp. Identical inputs always produce the same plan.
-        estimate = estimate_cash_order(inputs, instrument, policy.fees, now=self.clock())
+        estimate = estimate_cash_order(inputs, instrument, policy.fees, now=self.clock(), delivery_close=delivery is not None)
         owner_domain = "MANUAL" if _value(submission.order_source) == "manual" else "LEGACY"
         owner = str(submission.metrics_owner_id or submission.strategy or order.id)
         reduction = None
-        if estimate.estimation_source == "cash-owned-close-v1":
+        if delivery is not None:
+            from ati_shared_sdk.common.options.cash_reduction import CashReductionQuery
+            from ati_shared_sdk.common.options.delivery_close import require_delivery_account
+            reduction = await deliveries.prepare(target, order, submission, instrument, payload_hash)
+            proof = await deliveries.proof(CashReductionQuery(context=target, reduction_ref=reduction.reduction_ref))
+            require_delivery_account(account, proof, now=self.clock())
+            owner_domain, owner = reduction.owner_domain, reduction.owner_id
+        elif estimate.estimation_source == "cash-owned-close-v1":
             from .cash_reduction import CashReductionRepository
             reduction = await CashReductionRepository(self.repository).prepare(target, order, submission,
                 instrument, owner_domain, owner, payload_hash)
@@ -109,7 +120,7 @@ class CashExposurePlanner:
                 required_cash=estimate.required_cash, required_buying_power=estimate.required_buying_power,
                 incremental_max_loss_cash=estimate.incremental_max_loss_cash,
                 contract_deltas=[dict(instrument_id=instrument.instrument_id, asset_class=asset,
-                    signed_quantity=decimal_string(decimal_value(str(quantity)) * (-1 if reduction else 1)))],
+                    signed_quantity=decimal_string(decimal_value(str(quantity)) * (-1 if _value(submission.side) == 'SELL' else 1)))],
                 estimation_source=estimate.estimation_source, estimation_as_of=estimate.estimation_as_of,
                 expires_at=utc_string(min(utc_datetime(estimate.expires_at), utc_datetime(policy.expires_at))),
                 broker_snapshot_id=account.observation.snapshot_id, reduction_ref=reduction.reduction_ref if reduction else None))

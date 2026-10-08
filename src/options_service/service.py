@@ -230,6 +230,16 @@ class LocalOptionsService:
             backend, kind = current["backend"], current["kind"]
             target = ExecutionTarget.model_validate(backend["request"]["context"])
             await self.guard.guard(target)
+            if kind == 'DELIVERY':
+                from ati_shared_sdk.common.options.delivery_close import DeliveryCloseRequest
+                command = DeliveryCloseRequest.model_validate(backend['request'])
+                result = (await self.orders.delivery_close_result(command) if current['phase'] == 'OBSERVING'
+                          else await self.orders.close_delivery(command))
+                await self.guard.guard(target)
+                current.update(phase='SUCCEEDED' if result.phase == 'SETTLED' else 'OBSERVING' if result.phase in
+                    {'SENDING', 'ACKNOWLEDGED', 'UNKNOWN'} else 'PENDING', result=result.model_dump(mode='json'), reasons=[])
+                await self.controls.save(current)
+                return await self.controls.get(control_id)
             if kind == "LIFECYCLE":
                 from ati_shared_sdk.common.options.lifecycle_allocation import LifecycleAllocationRequest
                 result = await self.orders.allocate_lifecycle(LifecycleAllocationRequest.model_validate(backend["request"]))

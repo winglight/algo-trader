@@ -28,6 +28,7 @@ def test_visible_workbench_import_details_and_navigation():
     confirmed_plan = None
     round_version = 1
     control_id = None
+    delivery_result_reads = 0
     fee_allocated = False
     consent_version = 0
     consent_value = None
@@ -54,7 +55,7 @@ def test_visible_workbench_import_details_and_navigation():
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.add_init_script("localStorage.setItem('algoTrader.accessToken','isolated-ui-user');")
         def route(request_route):
-            nonlocal reviewed, accepted, started, basket_version, saved_draft, confirmed_plan, round_version, control_id, fee_allocated, consent_version, consent_value
+            nonlocal reviewed, accepted, started, basket_version, saved_draft, confirmed_plan, round_version, control_id, fee_allocated, consent_version, consent_value, delivery_result_reads
             request = request_route.request
             calls.append((request.method, request.url, request.post_data_json))
             assert request.headers["authorization"] == "Bearer isolated-ui-user"
@@ -264,10 +265,19 @@ def test_visible_workbench_import_details_and_navigation():
                             facts=dict(kind='ASSIGNMENT',revision=1,effective_date='2026-10-08',event_ref='8'*64))])
             elif path == '/rounds/round-fixture/delivery-lots':
                 payload=dict(kind='deliveries',source_state='LIFECYCLE_ALLOCATION',as_of='2026-10-08T12:00:00Z',next_cursor=None,
+                    execution_target=target,resource_version=round_version,
                     items=[dict(lot_id='delivery-active-lot',delivery_event_id='delivery-active-event',event_ref='delivery-active-revision',revision=2,
                         source_option_lot_id='lot-fixture',contract_id=spec['legs'][0]['contract']['contract_id'],underlying='SPY',
+                        closed_shares=0,reserved_close_shares=0,signed_remaining_shares=-200,available_shares=200,
                         signed_delivered_shares=-200,cash_delta='120000.246913578024',effective_at=None,effective_date='2026-10-08',
                         source='IB_ACCOUNT',allocated_at='2026-10-08T12:00:00Z',financial_sequence=11)])
+            elif path == '/rounds/round-fixture/delivery-close':
+                assert request.method=='POST' and request.headers['idempotency-key']
+                assert request.post_data_json==dict(context=target,expected_version=round_version,lot_id='delivery-active-lot',
+                    event_ref='delivery-active-revision',quantity=100,limit_price='20',reason='核对原交割 Lot 后买回股票')
+                round_version+=1
+                control_id='control-delivery'
+                payload=dict(resource_id=control_id,status='ACCEPTED')
             elif path == '/rounds/round-fixture/lifecycle-review':
                 assert parse_qs(urlparse(request.url).query)['event_ref']==['8'*64]
                 payload=dict(round_id='round-fixture',basket_id='basket-fixture',context=target,resource_version=round_version,review_hash='9'*64,
@@ -310,6 +320,11 @@ def test_visible_workbench_import_details_and_navigation():
                 payload = dict(control_id=control_id, phase="SUCCEEDED", reasons=[])
                 if control_id=='control-lifecycle':
                     payload['result']=dict(event=dict(kind='ASSIGNMENT',revision=1),review_required=True,attributions=[dict(lot_id='lot-fixture',delivered_shares=-100)])
+                elif control_id=='control-delivery':
+                    delivery_result_reads+=1
+                    done=delivery_result_reads>1
+                    payload.update(phase='SUCCEEDED' if done else 'OBSERVING',result=dict(order_id=42,
+                        phase='SETTLED' if done else 'ACKNOWLEDGED',closed_shares=100 if done else 0,reserved_shares=0 if done else 100))
             elif path.startswith("/rounds/round-fixture/") and request.method == "POST":
                 body = request.post_data_json
                 assert body["expected_version"] == round_version and body["context"] == target and body["reason"]
@@ -626,7 +641,7 @@ def test_visible_workbench_import_details_and_navigation():
         page.get_by_role('tab',name='交割 Lot',exact=True).click()
         page.get_by_text('120000.246913578024',exact=True).wait_for()
         assert page.get_by_text('-200',exact=True).is_visible()
-        assert '尚未扣除股票退出成交' in page.locator('#execution-content').inner_text()
+        assert '剩余 -200 · 已退出 0 · 预留 0' in page.locator('#execution-content').inner_text()
         assert not page.locator('#execution-content .order-identity').get_attribute('open')
         page.evaluate('() => {window.scrollTo(0,0);return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));}')
         page.screenshot(path=str(output/'workbench-delivery-lots.png'),full_page=True,animations='disabled')
@@ -634,6 +649,22 @@ def test_visible_workbench_import_details_and_navigation():
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         page.evaluate('() => {window.scrollTo(0,0);return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));}')
         page.screenshot(path=str(output/'workbench-delivery-lots-mobile.png'),full_page=True,animations='disabled')
+        page.set_viewport_size({'width':1440,'height':950})
+        before_open=len(calls)
+        page.get_by_role('button',name='买回指定 Lot',exact=True).click()
+        assert len(calls)==before_open
+        form=page.locator('#delivery-close-form')
+        form.locator('[name="quantity"]').fill('100')
+        form.locator('[name="limit"]').fill('20')
+        form.locator('[name="reason"]').fill('核对原交割 Lot 后买回股票')
+        page.get_by_role('button',name='确认买回平仓指定股数',exact=True).click()
+        page.get_by_text('已核对成交 0 股 · 仍预留 100 股',exact=True).wait_for()
+        page.get_by_role('button',name='读取退出结果',exact=True).click()
+        page.get_by_text('已核对成交 100 股 · 仍预留 0 股',exact=True).wait_for()
+        page.screenshot(path=str(output/'workbench-delivery-close.png'),full_page=True,animations='disabled')
+        page.set_viewport_size({'width':390,'height':844})
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.screenshot(path=str(output/'workbench-delivery-close-mobile.png'),full_page=True,animations='disabled')
         page.set_viewport_size({'width':1440,'height':950})
         page.get_by_role("button", name="收起委托与成交").click()
         assert page.locator("#execution-content").is_hidden()
@@ -761,7 +792,7 @@ def test_visible_workbench_import_details_and_navigation():
         page.get_by_role("link", name="接收箱", exact=True).click()
         page.locator("#upload").set_input_files(dict(name="signed-options.json", mimeType="application/json", buffer=b'{"jws":"isolated-fixture"}'))
         page.get_by_role("heading", name="方案来源与复核").wait_for()
-        assert len([call for call in calls if call[0] == "POST"]) == 17
+        assert len([call for call in calls if call[0] == "POST"]) == 18
         assert not errors, errors
         page.screenshot(path=str(output / "workbench-desktop.png"), full_page=True)
         page.set_viewport_size({"width": 390, "height": 844})

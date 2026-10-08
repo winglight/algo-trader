@@ -511,3 +511,29 @@ same review operation: native 0.60 + fee 0.12 - credit 0.02 = 0.70; a later nati
 0.62 revision produces 0.72. Rebuilt handlers and duplicate/old native observations
 retain the same financial result and owned quantities. No new broker order or
 acceptance scenario is introduced.
+
+## Manual attributed delivery-stock exit
+
+`delivery_close` retains a frozen Local-approved lot/revision and reserves whole
+shares in `order_delivery_close`, under the original account lock. It reuses
+`OrderExecutionService.submit_order`, the cash estimator/admission, independent
+Orders/Risk dispatch authorizations, original native stock writer and the stock
+terminal/reflection worker. It never creates an option OrderGroup or allocates an
+ordinary stock-entry lot to the delivery exit. Server-retained intent, rather than
+client metadata, selects `delivery-owned-close-v1`.
+
+Both long SELL/CLOSE and short BUY/CLOSE require exact attributed quantity and
+independent fresh qualified native inventory, with aggregate active stock-close
+capacity checked in Risk. Buyback reserves limit notional plus the configured
+close fee; sell reserves the close fee, with zero incremental position risk.
+Only the attributed-stock review reason may accompany this proof; other Account
+gaps still block admission. Risk dispatch proofs use the same database clock as
+Orders and Runner, retaining the two-second authorization bound.
+
+ACK/UNKNOWN retains the original reservation. Existing terminal/reflection
+evidence determines actual closed quantity and releases the remainder. Settlement
+updates the option ownership checkpoint and emits `DELIVERY_STOCK_EXIT_SETTLED`
+with the original delivery event/lot and stock order identities, atomically.
+Historical balance reads verify the retained terminal/reflection receipt and
+actual local fills. Reversed/reduced native delivery quantities cannot erase
+reserved or executed exits; conflicting revisions require reconciliation.
