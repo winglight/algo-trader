@@ -8,7 +8,7 @@ import pytest
 from algo_trader_broker_sdk import BrokerContractError, dataclass_to_payload as payload
 from ati_shared_sdk.common.broker.options import (
     BrokerOptionBinding, NativeBuyingPower, NativeOrderReference, OptionAccountPermissions, OptionAccountPosition,
-    OptionAccountState, OptionContract, OptionContractKey, OptionLifecycleEvent, option_from_payload,
+    OptionAccountState, NativeStockInventory, NativeStockPosition, OptionContract, OptionContractKey, OptionLifecycleEvent, option_from_payload,
 )
 from ati_shared_sdk.common.options.account_evidence import OrdersOwnershipEvidence, OwnedLotEvidence, reconcile_account
 from ati_shared_sdk.common.options.canonical import digest
@@ -52,6 +52,9 @@ def test_exact_unit_conversion_and_native_buying_power_are_preserved(state):
     assert (position.cost_basis_cash, position.average_premium_per_unit) == ("480", "2.4")
     assert position.raw_cost_ref == "raw-position"
     assert position.contract.contract_id == state.positions[0].contract.canonical_id
+    assert observation.stock_inventory is None and 'stock_inventory' not in payload(state)
+    empty = NativeStockInventory('IB_POSITION_MULTI',(),True,(),TIME,TIME,'e'*64)
+    assert projected(replace(state,stock_inventory=empty)).stock_inventory.positions == []
 
 
 @pytest.mark.parametrize("quantity,raw,unit,total,average", [
@@ -96,12 +99,14 @@ def test_unowned_open_orders_require_explicit_orders_evidence(state):
 def test_lifecycle_correction_lineage_and_delivered_cash_survive_transport(state):
     event = OptionLifecycleEvent("assignment", "ASSIGNMENT", state.positions[0].contract.canonical_id, -1,
         "SPY", 100, "-60000", "USD", TIME, TIME, "ib-activities", 2, 1, "raw-activity")
-    state = replace(state, activities=(event,))
+    stock = NativeStockPosition('IBKR:100','SPY','100.125','USD','e'*64,TIME,TIME)
+    state = replace(state, activities=(event,),stock_inventory=NativeStockInventory('IB_POSITION_MULTI',(stock,),True,(),TIME,TIME,'f'*64))
     assert option_from_payload(OptionAccountState, payload(state)) == state
     converted = projected(state).lifecycle_events[0]
     assert converted.correction_of_revision == 1 and converted.revision == 2
     assert converted.cash_delta == "-60000" and converted.delivered_shares == 100
     assert converted.raw_ref == "raw-activity"
+    assert projected(state).stock_inventory.positions[0].signed_quantity == '100.125'
 
 
 @pytest.mark.parametrize("field,value", [("equity_cash", 100.1), ("option_buying_power", "1.2345678901234"),

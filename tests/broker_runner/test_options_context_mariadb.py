@@ -431,7 +431,7 @@ def test_account_projection_through_runner_http_persists_exact_reconciliation_an
     from unittest.mock import AsyncMock
     from ati_shared_sdk.common.broker.options import (
         BrokerOptionBinding, NativeBuyingPower, NativeOrderReference, OptionAccountPermissions, OptionAccountPosition,
-        OptionAccountState, OptionContract, OptionContractKey,
+        OptionAccountState, NativeStockInventory, NativeStockPosition, OptionContract, OptionContractKey,
     )
     from ati_shared_sdk.common.options.account_evidence import OrdersOwnershipEvidence, OwnedLotEvidence
     from ati_shared_sdk.common.options.canonical import utc_string
@@ -461,7 +461,9 @@ def test_account_projection_through_runner_http_persists_exact_reconciliation_an
                 observed = OptionAccountState(scope, "snapshot-http", stamp, stamp, "USD", "10000.123456789012", "9000", "8000",
                     (NativeBuyingPower("options_buying_power", "8000"),), "OPTIONS_BUYING_POWER", "broker-checkpoint",
                     (position,), (), tuple(NativeOrderReference("ALPACA_ORDER_UUID", ref) for ref in ("owned-parent", "external-parent")),
-                    (), True, True, True, True, ())
+                    (), True, True, True, True, (),stock_inventory=NativeStockInventory('ALPACA_POSITIONS',
+                        (NativeStockPosition('ALPACA:00000000-0000-4000-8000-000000000002','SPY','-100.125','USD','e'*64,stamp,stamp),),
+                        True,(),stamp,stamp,'f'*64))
                 permissions = OptionAccountPermissions(scope, "ALLOWED", "fixture", ("LONG_CALL",), "ALLOWED", "ALLOWED",
                     "SUPPORTED", "OPTIONS_BUYING_POWER", stamp, utc_string(now + timedelta(seconds=5)), "permissions-fixture", ())
                 adapter.option_account_state = AsyncMock(return_value=observed)
@@ -493,6 +495,9 @@ def test_account_projection_through_runner_http_persists_exact_reconciliation_an
                         assert body["observation"]["equity_cash"] == "10000.123456789012"
                         assert body["observation"]["positions"][0]["cost_basis_cash"] == "160.246913578024"
                         assert body["observation"]["positions"][0]["average_premium_per_unit"] is None
+                        stock=body['observation']['stock_inventory']
+                        assert stock['complete'] and stock['positions'][0]['signed_quantity']=='-100.125'
+                        assert stock['positions'][0]['instrument_id']=='ALPACA:00000000-0000-4000-8000-000000000002'
                         assert body["unowned_order_refs"] == [native_order_reference(target, "ALPACA_ORDER_UUID", "external-parent")]
                         assert body["blocking_reasons"] == ["UNOWNED_ORDERS"]
                         recovered = await OptionAccountRepository(sessions, clock=lambda: now).by_checkpoint(target, body["checkpoint"])

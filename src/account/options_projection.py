@@ -6,7 +6,7 @@ from algo_trader_broker_sdk import dataclass_to_payload
 from ati_shared_sdk.common.broker.client import BrokerRunnerClient
 from ati_shared_sdk.common.broker.options import OptionScope
 from ati_shared_sdk.common.options.account_evidence import (
-    AccountFeeEvidence, CashExecutionEvidence, BrokerAccountObservation, BrokerPositionEvidence, LifecycleEvidence, OptionAccountCapabilities,
+    AccountFeeEvidence, CashExecutionEvidence, StockInventoryEvidence, BrokerAccountObservation, BrokerPositionEvidence, LifecycleEvidence, OptionAccountCapabilities,
     UnresolvedPositionEvidence, account_key, normalize_position_cost,
 )
 from ati_shared_sdk.common.options.canonical import digest
@@ -82,4 +82,5 @@ class RunnerAccountEvidence:
             executions_complete=result.executions_complete, lifecycle_complete=result.lifecycle_complete,
             quality_reasons=sorted(reasons), fees=[AccountFeeEvidence.model_validate(dataclass_to_payload(item)) for item in result.fees],
             fees_complete=result.fees_complete, fee_quality_reasons=list(result.fee_quality_reasons),
-            cash_executions=[CashExecutionEvidence.model_validate(dataclass_to_payload(item)) for item in result.cash_executions or ()])
+            cash_executions=[CashExecutionEvidence.model_validate(dataclass_to_payload(item)) for item in result.cash_executions or ()],
+            stock_inventory=None if result.stock_inventory is None else StockInventoryEvidence.model_validate(dataclass_to_payload(result.stock_inventory)))
