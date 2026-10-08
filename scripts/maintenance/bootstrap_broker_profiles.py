@@ -39,6 +39,7 @@ from src.broker_runner.profile_registry import AdapterProfileRegistry
 
 
 SECRET_KEYS = {
+    "ibkr_paper": {"ib_flex_token"},
     "alpaca_paper": {"alpaca_api_key_id", "alpaca_secret_key"},
     "ccxt_crypto": {"api_key", "secret", "passphrase"},
     "projectx_topstep": {"username", "api_key", "account"},
@@ -193,7 +194,9 @@ async def _main() -> None:
             existing = await repository.get_profile(adapter_id)
             if existing is not None:
                 encrypted = await repository.get_encrypted_secrets(existing.id)
-                if encrypted is None:
+                if encrypted is None and not (
+                    adapter_id == "ibkr_paper" and "ib_flex_query_id" in existing.config
+                ):
                     settings = profile_settings(adapter_id, os.environ)
                     missing_secrets = {
                         key: value
@@ -225,6 +228,9 @@ async def _main() -> None:
                 if key not in SECRET_KEYS.get(adapter_id, set())
                 and key not in PROJECTX_DERIVED_PATHS
             }
+            if adapter_id == "ibkr_paper":
+                config = {key: value for key, value in config.items()
+                          if key in {"ib_flex_query_id", "ib_flex_accounts"}}
             if adapter_id == "projectx_topstep" and config.get("execution_mode") == "provider_api":
                 config.update(
                     execution_mode="read_only",

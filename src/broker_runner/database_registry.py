@@ -68,6 +68,10 @@ class DatabaseProfileAdapterFactory:
             **dict(config),
             **dict(secrets),
         }
+        if adapter_type == "ibkr_paper" and "ib_flex_query_id" in config:
+            # Once managed in the credential store, clearing a token must not
+            # silently restore an old deployment environment credential.
+            settings["ib_flex_token"] = secrets.get("ib_flex_token", "")
         # State paths are derived, never accepted from web configuration.  A
         # different profile therefore cannot reuse another account's state.
         if adapter_type == "projectx_topstep":

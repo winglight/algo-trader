@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import date, datetime, timezone
 from typing import Any, Mapping
@@ -49,6 +50,7 @@ class BrokerAccountProfileService:
         self.cipher = cipher
         self.adapter_factory = adapter_factory
         self.allow_controlled = allow_controlled
+        self.flex_configuration_lock = asyncio.Lock()
 
     async def list_adapter_types(self) -> list[dict[str, Any]]:
         return [item.to_view() for item in await self.repository.list_adapter_types(available_only=True)]
@@ -303,7 +305,7 @@ class BrokerAccountProfileService:
         expected_revision: int,
         actor: str,
     ) -> dict[str, Any]:
-        if profile.management_mode is ManagementMode.DEPLOYMENT_SINGLETON and (
+        if profile.management_mode is ManagementMode.DEPLOYMENT_SINGLETON and profile.adapter_type != "ibkr_paper" and (
             "config" in payload or "secrets" in payload
         ):
             raise BrokerAccountManagementError(
@@ -318,6 +320,8 @@ class BrokerAccountProfileService:
             if "config" in payload
             else dict(profile.config)
         )
+        if profile.adapter_type == "ibkr_paper" and "config" in payload:
+            config = self._validate_flex_config(config)
         if profile.adapter_type == "projectx_topstep" and (
             bool(config.get("provider_api_activation_enabled"))
             or str(config.get("execution_mode") or "") == "provider_api"
@@ -338,6 +342,14 @@ class BrokerAccountProfileService:
             if secret_action == "replace"
             else None
         )
+        if profile.adapter_type == "ibkr_paper" and secret_action == "replace":
+            token = (secrets or {}).get("ib_flex_token")
+            if not isinstance(token, str) or not token.strip():
+                raise BrokerAccountManagementError(
+                    "BROKER_PROFILE_SECRET_INVALID", "Flex token must be a nonempty string.",
+                    status_code=422,
+                )
+            secrets = {"ib_flex_token": token.strip()}
         encrypted = await self.repository.get_encrypted_secrets(profile.id)
         secrets_configured = encrypted is not None
         if secret_action == "replace":
@@ -381,6 +393,49 @@ class BrokerAccountProfileService:
         elif secret_action == "clear":
             await self.repository.clear_encrypted_secrets(profile.id)
         return await self.get_profile(profile.profile_id)
+
+    @staticmethod
+    def _validate_flex_config(config: Mapping[str, Any]) -> dict[str, str]:
+        allowed = {"ib_flex_query_id", "ib_flex_accounts"}
+        query = config.get("ib_flex_query_id", "")
+        accounts = config.get("ib_flex_accounts", "")
+        if (set(config) - allowed or not isinstance(query, str)
+                or not isinstance(accounts, str)):
+            raise BrokerAccountManagementError(
+                "BROKER_PROFILE_CONFIG_INVALID", "Only Flex query and account settings are editable.",
+                status_code=422,
+            )
+        query = query.strip()
+        values = [item.strip() for item in accounts.split(",") if item.strip()]
+        if (bool(query) != bool(values) or (query and not re.fullmatch(r"[0-9]{1,32}", query))
+                or len(values) > 100
+                or any(not re.fullmatch(r"[A-Za-z0-9-]{1,64}", value) for value in values)):
+            raise BrokerAccountManagementError(
+                "BROKER_PROFILE_CONFIG_INVALID", "Provide a numeric Flex Query ID and account allowlist together.",
+                status_code=422,
+            )
+        return {"ib_flex_query_id": query, "ib_flex_accounts": ",".join(dict.fromkeys(values))}
+
+    async def configure_flex(self, profile_id: str, payload: Mapping[str, Any], *,
+                             expected_revision: int, actor: str, idempotency_key: str,
+                             correlation_id: str, active_adapter: Any = None) -> dict[str, Any]:
+        # Serialize persistence and read-only reader replacement. No gateway
+        # connection, trading permission, binding or execution mode is changed.
+        async with self.flex_configuration_lock:
+            profile = await self._require_profile(profile_id)
+            if profile.adapter_type != "ibkr_paper":
+                raise BrokerAccountManagementError("IB_FLEX_PROFILE_REQUIRED", "Flex requires an IB profile.")
+            config = self._validate_flex_config(payload.get("config") or {})
+            result = await self.update_profile(
+                profile_id, {**payload, "config": config}, expected_revision=expected_revision,
+                actor=actor, idempotency_key=idempotency_key, correlation_id=correlation_id,
+            )
+            if active_adapter is not None:
+                current = await self._require_profile(profile_id)
+                encrypted = await self.repository.get_encrypted_secrets(current.id)
+                secrets = self.cipher.decrypt(profile_id, encrypted) if encrypted else {}
+                active_adapter.configure_option_flex({**current.config, **secrets})
+            return result
 
     async def validate_profile(
         self,
