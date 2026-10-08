@@ -26,6 +26,7 @@ from .preferences import PlanPreferences, save_preferences
 from .round_views import read_round
 from .execution_views import execution_page
 from .calendar_views import CalendarQuery, calendar_page, calendar_details
+from .operations_views import AuditQuery, audit_page, audit_detail, health_view
 
 
 class CreateBasket(EvidenceModel):
@@ -61,13 +62,23 @@ class ReviewFee(EvidenceModel):
 def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks=(), close_callbacks=()):
     require(bool(jwt_secret), "AUTH_UNCONFIGURED", "Local user JWT signing configuration is required.")
 
+    workers = {name: dict(enabled=worker_enabled, state="NOT_STARTED" if worker_enabled else "DISABLED", started_at=None,
+        last_cycle_at=None, last_error=None) for name in ("trading", "exchange")}
+
+    def observed(name, state, error=None):
+        value = workers[name]
+        value.update(state=state, last_error=error)
+        value["last_cycle_at"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
     async def worker():
         while True:
             try:
                 await service.run_once(include_exchange=False)
+                observed("trading", "CYCLE_COMPLETED")
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
+                observed("trading", "ERROR", getattr(exc, "code", "LOCAL_WORKER_UNAVAILABLE"))
                 logging.getLogger(__name__).exception("Local option opening remains pending; retained IDs will be recovered")
             await asyncio.sleep(1)
 
@@ -75,9 +86,11 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
         while True:
             try:
                 await service.run_exchange_once()
+                observed("exchange", "CYCLE_COMPLETED")
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
+                observed("exchange", "ERROR", getattr(exc, "code", "EXCHANGE_WORKER_UNAVAILABLE"))
                 logging.getLogger(__name__).exception("Local exchange remains pending; retained IDs will be recovered")
             await asyncio.sleep(1)
 
@@ -88,6 +101,9 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
             for start in start_callbacks:
                 await start()
             tasks = [asyncio.create_task(worker()), asyncio.create_task(exchange_worker())] if worker_enabled else []
+            if worker_enabled:
+                for value in workers.values():
+                    value.update(state="STARTED", started_at=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
             yield
         finally:
             for task in tasks:
@@ -97,6 +113,9 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
                     await task
                 except asyncio.CancelledError:
                     pass
+            if worker_enabled:
+                for value in workers.values():
+                    value["state"] = "STOPPED"
             for close in close_callbacks:
                 await close()
 
@@ -227,6 +246,20 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     @app.get("/options-api/v1/baskets/{basket_id}")
     async def read(basket_id: str, user=Depends(get_current_user)):
         return await service.repository.read(basket_id, user.username)
+
+    @app.get("/options-api/v1/operations/health")
+    async def operations_health(cursor: str | None = Query(default=None, max_length=2048),
+        limit: int = Query(default=50, ge=1, le=100), user=Depends(get_current_user)):
+        return await health_view(service, user.username, ListOptions(cursor=cursor, limit=limit), workers)
+
+    @app.get("/options-api/v1/audit")
+    async def list_audit(query: AuditQuery = Depends(), user=Depends(get_current_user)):
+        return await audit_page(service.repository, user.username, query)
+
+    @app.get("/options-api/v1/audit/{sequence}")
+    async def read_audit(sequence: int, user=Depends(get_current_user)):
+        require(0 < sequence <= 2**53 - 1, "QUERY_CURSOR_INVALID", "Audit sequence must be a positive safe integer.")
+        return await audit_detail(service.repository, user.username, sequence)
 
     @app.get("/options-api/v1/calendar")
     async def list_calendar(query: CalendarQuery = Depends(), user=Depends(get_current_user)):

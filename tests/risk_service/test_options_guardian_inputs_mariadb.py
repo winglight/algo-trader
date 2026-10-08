@@ -858,8 +858,28 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert executions.json()["items"] and all(isinstance(fill["price"], str) for fill in executions.json()["items"])
                                 inventory = (await execution_http.get(execution_path, params={"kind": "lots"})).json()
                                 assert all(lot["signed_remaining_contracts"] == 0 for lot in inventory["items"])
+                                health_response = await execution_http.get("/options-api/v1/operations/health")
+                                assert health_response.status_code == 200, health_response.text
+                                health = health_response.json()
+                                assert health["database_status"] == "READABLE" and health["workers"]["trading"]["state"] == "DISABLED"
+                                assert any(item["round_id"] == round_id for item in health["rounds"]["items"])
+                                assert all(item["connection_status"] == "NOT_PROBED" for item in health["dependencies"])
+                                audit_response = await execution_http.get("/options-api/v1/audit", params={"limit": 1})
+                                assert audit_response.status_code == 200, audit_response.text
+                                audit = audit_response.json()
+                                assert len(audit["items"]) == 1 and audit["next_cursor"]
+                                assert "payload" not in audit["items"][0] and "causation_command_id" not in audit["items"][0]
+                                next_audit = (await execution_http.get("/options-api/v1/audit", params={"limit": 1, "cursor": audit["next_cursor"]})).json()
+                                assert next_audit["items"][0]["sequence"] < audit["items"][0]["sequence"]
+                                audit_path = "/options-api/v1/audit/" + str(audit["items"][0]["sequence"])
+                                audit_details = await execution_http.get(audit_path)
+                                assert audit_details.status_code == 200, audit_details.text
+                                assert audit_details.json()["event"]["event_id"] == audit["items"][0]["event_id"]
                                 outsider = create_access_token("execution-outsider-" + str(uuid4()), secret="local-fixture-only", expire_minutes=5)
                                 assert (await execution_http.get(execution_path, headers={"Authorization": "Bearer " + outsider})).status_code == 404
+                                assert (await execution_http.get(audit_path, headers={"Authorization": "Bearer " + outsider})).status_code == 404
+                                outsider_health = (await execution_http.get("/options-api/v1/operations/health", headers={"Authorization": "Bearer " + outsider})).json()
+                                assert outsider_health["round_states"] == {} and outsider_health["rounds"]["items"] == []
                             assert (await local.repository.read(spec.basket_id, subject))["status"] == "READY"
                             assert closed.terminal_receipt is not None and not closed.health_reasons
                             assert len(closed.terminal_receipt.terminal_groups) == 4
