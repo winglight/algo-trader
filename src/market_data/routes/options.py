@@ -4,7 +4,7 @@ from fastapi import APIRouter, Request
 from pydantic import ValidationError
 from algo_trader_broker_sdk import dataclass_to_payload
 from algo_trader_broker_sdk.options import (
-    OptionScope, OptionContractQuery, QualificationRequest, OptionHistoryRequest,
+    OptionScope, OptionContractQuery, QualificationRequest, OptionHistoryRequest, SnapshotRequest,
     QuoteSubscription, OptionQuoteLeaseControl,
 )
 from ati_shared_sdk.common.options.market_reads import OptionMarketRead
@@ -65,6 +65,11 @@ async def contracts(request: Request):
 @router.post("/contracts/resolve")
 async def resolve(request: Request):
     return await _native_read(request, QualificationRequest, "qualify_option_contracts")
+
+
+@router.post("/quotes/raw-snapshot")
+async def raw_snapshot(request: Request):
+    return await _native_read(request, SnapshotRequest, "option_snapshot")
 
 
 @router.post("/history")

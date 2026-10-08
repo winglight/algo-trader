@@ -7,11 +7,21 @@ write their tables, send broker orders or author normal exits.
 
 Run the application factory with
 `uvicorn src.options_service.bootstrap:create_runtime --factory` after installing
-the `ATI_OPTIONS_V9_LOCAL_ORCHESTRATION` block from `data/algo_trader.sql`.
+the `ATI_OPTIONS_V9_LOCAL_ORCHESTRATION` and `ATI_OPTIONS_V9_LOCAL_IMPORTS` blocks from `data/algo_trader.sql`.
 The Public installer SQL contains the identical block. Runtime requires the
 existing `MARIADB_URL`, `REDIS_URL`, `JWT_SECRET` and an `options` credential in
 `ATI_OPTIONS_SERVICE_TOKENS`. Private Risk, Orders and Runner endpoints resolve
-through service discovery. This change does not deploy or enable a live account.
+through service discovery. Import qualification/quotes use Market's existing
+typed Runner reads. This change does not deploy or enable a live account.
+
+Production exchange requires `ATI_OPTIONS_EXCHANGE_TRUST`, a JSON mapping from
+`kid` to `{issuer, public_key_pem, revoked?}`, using only Ed25519 public keys.
+Configure `ATI_OPTIONS_TENANT_ID`, `ATI_OPTIONS_INSTANCE_ID`,
+`ATI_OPTIONS_ENVIRONMENT`, `ATI_OPTIONS_EXCHANGE_AUDIENCE` and an explicit
+`ATI_OPTIONS_IMPORT_FEED`. Missing trust disables import endpoints; partial or
+invalid trust configuration fails assembly. No private signing key is installed
+in Local. Restart with updated key configuration to rotate/revoke trust; original
+inbox evidence remains available for audit.
 
 The API verifies existing Local user JWTs and scopes each basket to its original
 user and explicit execution target. Writes require `Idempotency-Key`; mutation
@@ -20,6 +30,11 @@ conflict. Basket revision conflicts return HTTP 409.
 
 |Endpoint|Input / behavior|
 |---|---|
+|POST `/options-api/v1/imports`|Complete `context`, production `SelectionEnvelope`; verify signature/issuer/audience/claims/rights/hash, retain original and return 202 review job|
+|GET `/options-api/v1/imports/{id}`|User-scoped original envelope/bundle, context, current immutable review and latest ImportReceipt|
+|POST `/options-api/v1/imports/{id}/review`|Complete `context`, `expected_version`; invalidate the old review and queue fresh read-only qualification/quote observations|
+|POST `/options-api/v1/imports/{id}/accept`|Complete `context`, `expected_version`, `review_version`, `review_hash`, unique `item_ids`; explicit user acceptance creates only DRAFT baskets|
+|GET `/options-api/v1/import-conflicts/{id}`|User-scoped retained conflict envelope and replay-conflict evidence|
 |POST `/options-api/v1/baskets`|`basket_id`, complete `execution_target`; create DRAFT|
 |GET `/options-api/v1/baskets/{id}`|Current resource version, status and confirmed plan|
 |POST `/{id}/plans/preview` under the baskets prefix|`expected_version`, strict `OptionExecutionSpec`; retain independent Risk/Account/Market review, no reservation or order|
@@ -36,6 +51,28 @@ conflict. Basket revision conflicts return HTTP 409.
 |POST `/options-api/v1/rounds/{id}/emergency-close`|`context`, round `expected_version`, audit `reason`, `expected_writer_version`, explicit `confirmed: true`; persist user-authorized Orders takeover|
 |GET `/options-api/v1/rounds/{id}/writer`|Current Orders writer lease/version and latest emergency status, scoped to the frozen round and authenticated owner|
 |GET `/options-api/v1/controls/{id}`|User-scoped retained request, authenticated audit, phase, backend evidence/result and error codes|
+
+The inbox permanently binds issuer/bundle and issuer/jti within the installation
+audience. Exact replays return their original receipt. Same identity with changed
+signed content is quarantined without overwriting the original. EdDSA, trusted
+issuer/kid, tenant/instance/environment/audience, bounded UTC claims, sorted
+selections and RFC8785 hashes are independently verified. DEMO and unknown fields
+cannot enter the production DTO. Key revocation stops new accept actions; already
+completed command receipts remain replayable as historical results.
+
+The review worker reads each selection's exact contracts through Market/Runner,
+retains native qualifications and current research quote observations, and blocks
+an entire selection when any leg cannot resolve exactly. Quote gaps are visible
+review reasons; they confer no execution authority. Review snapshots have an
+independent version/hash and expire no later than the bundle. Acceptance verifies
+the bundle again and refreshes exact mapping identities before a CAS transaction.
+Each item returns its own accepted/blocked result. The transaction writes immutable
+origin bindings, DRAFT baskets, a frozen ImportReceipt and outbox event together.
+Issuer/selection origins are unique; changed content or another owner/target cannot
+silently replace them. Import acceptance does not reserve funds, create a plan,
+grant entry permission or call Orders. Imported baskets expose their source
+selection and native mappings; later plan previews must keep those legs/hash and
+mapping identities and pass ordinary independent Risk checks.
 
 Each explicit Start is manual even when a plan requests DAILY_FIRST_APPROVED.
 It claims one new manual grant under the basket lock, superseding any unused
@@ -129,6 +166,6 @@ service, consumes the work queue, then verifies the original open/close and
 reservation release plus Local CLOSED/READY. Broker and account certification
 inputs remain explicit fixtures, not live certification.
 
-Remaining L01 work includes signed imports and review/accept, standalone proposal
-generation and event delivery. Compose/registry publication and
+Remaining L01 work includes standalone proposal generation and event delivery.
+Compose/registry publication and
 UI are handled in their original REL01/F02 work packages.

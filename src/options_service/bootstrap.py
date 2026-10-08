@@ -8,7 +8,9 @@ from ati_shared_sdk.common.broker import BrokerRunnerClient
 from ati_shared_sdk.common.discovery import RedisServiceDiscovery
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.entry_client import OptionEntryClient
+from ati_shared_sdk.common.options.canonical import strict_json_loads
 from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.options.market import OptionMarketClient
 from ati_shared_sdk.common.options.orders_client import OptionOrdersClient
 from ati_shared_sdk.common.options.protection import OptionProtectionClient
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
@@ -19,6 +21,28 @@ from ati_shared_sdk.shared import ServiceConfigResolver
 from .application import create_app
 from .repository import LocalOptionsRepository
 from .service import LocalOptionsService
+from .imports import LocalImportService
+
+
+def exchange_verifier(env):
+    if not env.get("ATI_OPTIONS_EXCHANGE_TRUST"):
+        return None
+    from cryptography.hazmat.primitives.serialization import load_pem_public_key
+    from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Identifier
+    from ati_shared_sdk.common.options.exchange import ExchangeAudience, SelectionExchangeVerifier, TrustedExchangeKey
+    class KeyConfig(EvidenceModel):
+        issuer: Identifier
+        public_key_pem: str
+        revoked: bool = False
+    raw = strict_json_loads(env["ATI_OPTIONS_EXCHANGE_TRUST"])
+    require(isinstance(raw, dict), "EXCHANGE_TRUST_UNCONFIGURED", "Exchange trust must map kid to an issuer/public key.")
+    keys = {}
+    for kid, value in raw.items():
+        config = KeyConfig.model_validate(value)
+        keys[kid] = TrustedExchangeKey(config.issuer, load_pem_public_key(config.public_key_pem.encode()), config.revoked)
+    audience = ExchangeAudience(env.get("ATI_OPTIONS_TENANT_ID"), env.get("ATI_OPTIONS_INSTANCE_ID"),
+        env.get("ATI_OPTIONS_ENVIRONMENT"), env.get("ATI_OPTIONS_EXCHANGE_AUDIENCE"))
+    return SelectionExchangeVerifier(audience, keys)
 
 
 class RunnerGuard:
@@ -49,8 +73,13 @@ def create_runtime(env=None):
     risk = OptionEntryClient("", service_token=token, base_url_resolver=risk_resolver.endpoint.resolve)
     orders = OptionOrdersClient("", service_token=token, base_url_resolver=orders_resolver.endpoint.resolve)
     protection = OptionProtectionClient("", service_token=token, base_url_resolver=risk_resolver.endpoint.resolve)
+    market = OptionMarketClient("", service_token=token, base_url_resolver=resolver("market-data").endpoint.resolve)
     runner = BrokerRunnerClient(resolver("broker-runner"), redis_manager=redis, options_service_token=token)
     engine = create_async_engine(DatabaseSettings.from_env(env=env))
-    service = LocalOptionsService(LocalOptionsRepository(engine.session_factory()), risk=risk, orders=orders, guard=RunnerGuard(runner), protection=protection)
+    repository, guard = LocalOptionsRepository(engine.session_factory()), RunnerGuard(runner)
+    verifier = exchange_verifier(env)
+    imports = LocalImportService(repository, verifier=verifier, market=market, guard=guard,
+        feed=env.get("ATI_OPTIONS_IMPORT_FEED")) if verifier is not None else None
+    service = LocalOptionsService(repository, risk=risk, orders=orders, guard=guard, protection=protection, imports=imports)
     return create_app(service, jwt_secret=env["JWT_SECRET"],
-        close_callbacks=(risk.aclose, orders.aclose, protection.aclose, runner.close, engine.dispose, redis.close))
+        close_callbacks=(risk.aclose, orders.aclose, protection.aclose, market.aclose, runner.close, engine.dispose, redis.close))
