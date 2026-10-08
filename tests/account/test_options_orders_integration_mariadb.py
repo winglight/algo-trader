@@ -408,6 +408,16 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                         orders_application.state.option_lifecycle_service = OptionLifecycleAllocationService(
                             orders_application.state.option_ownership_service, orders_account)
                         assert await options.allocate_lifecycle(reversal) == reversed_receipt
+                        archive=await options.lifecycle_allocations(LifecycleAllocationQuery(context=target,after_sequence=0,limit=100))
+                        assert archive.receipts==[receipt,revised,reversed_receipt]
+                        affected=archive.affected_lots[canceled.revision_ref]
+                        assert len(affected)==1 and affected[0].lot_id==own.lot_id
+                        assert set(affected[0].model_dump())=={'lot_id','basket_id','round_id','leg_id','contract_id'}
+                        zero=owned_lifecycle_receipt(reversed_receipt,own.basket_id,own.round_id,detail=True,affected_lots=affected)
+                        assert zero['reversed'] and zero['signed_option_contracts_delta']==zero['delivered_shares']==0
+                        assert zero['cash_delta']=='0' and zero['attributions']==[]
+                        assert zero['affected_lots']==[item.model_dump(mode='json') for item in affected]
+                        assert owned_lifecycle_receipt(reversed_receipt,'another-basket',own.round_id,detail=True,affected_lots=affected) is None
                         restored_position = await consumer.snapshot(target, refresh=True)
                         assert restored_position.ownership.allocated_lifecycle_refs == [canceled.revision_ref]
                         assert not restored_position.unallocated_lifecycle

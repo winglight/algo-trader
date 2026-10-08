@@ -214,13 +214,18 @@ def test_visible_workbench_import_details_and_navigation():
                 round_version+=1
                 control_id='control-lifecycle'
                 payload=dict(resource_id=control_id,status='ACCEPTED')
-            elif path in ('/rounds/round-fixture/lifecycle','/rounds/round-fixture/lifecycle/9'):
+            elif path in ('/rounds/round-fixture/lifecycle','/rounds/round-fixture/lifecycle/9','/rounds/round-fixture/lifecycle/10'):
                 receipt=dict(sequence=9,event_ref='lifecycle-fixture',kind='ASSIGNMENT',source='IB_ACCOUNT',revision=1,correction_of_revision=None,
                     contract_id=spec['legs'][0]['contract']['contract_id'],effective_at=None,effective_date='2026-10-08',allocated_at='2026-10-08T12:00:00Z',
                     disposition='REVIEW_ONLY',review_required=True,signed_option_contracts_delta=1,delivered_shares=-100,cash_delta='60000.123456789012')
-                payload=dict(kind='lifecycle',items=[receipt],next_cursor=None,source_state='LIFECYCLE_ARCHIVE') if path.endswith('/lifecycle') else dict(
+                reversal={**receipt,'sequence':10,'event_ref':'lifecycle-reversed','revision':2,'correction_of_revision':1,
+                    'review_required':False,'signed_option_contracts_delta':0,'delivered_shares':0,'cash_delta':'0','reversed':True}
+                payload=dict(kind='lifecycle',items=[receipt,reversal],next_cursor=None,source_state='LIFECYCLE_ARCHIVE') if path.endswith('/lifecycle') else dict(
                     receipt={**receipt,'attributions':[dict(lot_id='lot-fixture',round_id='round-fixture',basket_id='basket-fixture',
                         contract_id=receipt['contract_id'],signed_option_contracts_delta=1,delivered_shares=-100,cash_delta=receipt['cash_delta'])]})
+                if path.endswith('/10'):
+                    payload=dict(receipt={**reversal,'attributions':[],'affected_lots':[dict(lot_id='lot-fixture',round_id='round-fixture',
+                        basket_id='basket-fixture',contract_id=receipt['contract_id'])]})
             elif path == "/rounds/round-fixture/control-context":
                 common = dict(context=target, expected_version=round_version)
                 payload = dict(round_id="round-fixture", resource_version=round_version, state="ARMED", control_context=dict(
@@ -420,10 +425,11 @@ def test_visible_workbench_import_details_and_navigation():
         assert not any('/lifecycle?' in call[1] for call in calls)
         page.get_by_role('tab',name='生命周期与交割',exact=True).click()
         page.get_by_text('交割需复核',exact=True).wait_for()
-        page.get_by_text('2026-10-08 · 仅日期',exact=True).wait_for()
+        page.get_by_text('2026-10-08 · 仅日期',exact=True).first.wait_for()
+        page.get_by_text('归属已撤销',exact=True).wait_for()
         assert not any('/lifecycle/9' in call[1] for call in calls)
         page.screenshot(path=str(output / 'workbench-lifecycle.png'),full_page=True)
-        page.get_by_role('button',name='查看归属回执',exact=True).click()
+        page.locator('[data-lifecycle-sequence="9"]').click()
         page.get_by_role('heading',name='生命周期归属回执',exact=True).wait_for()
         page.get_by_text('60000.123456789012',exact=True).wait_for()
         assert not page.locator('#lifecycle-receipt pre').is_visible()
@@ -434,6 +440,14 @@ def test_visible_workbench_import_details_and_navigation():
         page.screenshot(path=str(output / 'workbench-lifecycle-mobile.png'),full_page=True)
         page.get_by_role('button',name='关闭归属回执',exact=True).click()
         page.set_viewport_size({'width':1440,'height':950})
+        assert not any('/lifecycle/10' in call[1] for call in calls)
+        page.locator('[data-lifecycle-sequence="10"]').click()
+        page.get_by_text('本版已撤销前版归属；本版期权、股票和现金效果均为零。',exact=True).wait_for()
+        assert 'lot-fixture' in page.locator('#lifecycle-receipt').inner_text()
+        assert '60000.123456789012' not in page.locator('#lifecycle-receipt').inner_text()
+        page.evaluate('() => {window.scrollTo(0,0);return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));}')
+        page.screenshot(path=str(output/'workbench-lifecycle-reversed.png'),full_page=True,animations='disabled')
+        page.get_by_role('button',name='关闭归属回执',exact=True).click()
         page.get_by_role("button", name="收起委托与成交").click()
         assert page.locator("#execution-content").is_hidden()
         page.get_by_role("link", name="到期与动作日历", exact=True).click()

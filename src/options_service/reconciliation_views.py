@@ -23,10 +23,11 @@ def encode_cursor(value):
     return base64.urlsafe_b64encode(canonical_bytes(value)).decode()
 
 
-def owned_lifecycle_receipt(receipt, basket_id, round_id, *, detail=False):
+def owned_lifecycle_receipt(receipt, basket_id, round_id, *, detail=False, affected_lots=()):
     """Project one historical revision without revealing other baskets' facts."""
     own=[item for item in receipt.attributions if (item.basket_id,item.round_id)==(basket_id,round_id)]
-    if not own:
+    affected=[item for item in affected_lots if (item.basket_id,item.round_id)==(basket_id,round_id)]
+    if not own and not affected:
         return None
     event=receipt.event
     value=dict(sequence=receipt.financial_sequence,event_ref=event.revision_ref,kind=event.kind,source=event.source,
@@ -34,11 +35,12 @@ def owned_lifecycle_receipt(receipt, basket_id, round_id, *, detail=False):
         effective_at=event.effective_at,effective_date=event.effective_date,allocated_at=receipt.allocated_at,
         disposition=receipt.disposition,review_required=any(item.delivered_shares!=0 or decimal_value(item.cash_delta)!=0 for item in own),
         signed_option_contracts_delta=sum(item.signed_option_contracts_delta for item in own),
-        delivered_shares=sum(item.delivered_shares for item in own),cash_delta=decimal_string(exact_sum(decimal_value(item.cash_delta) for item in own)))
+        delivered_shares=sum(item.delivered_shares for item in own),cash_delta=decimal_string(exact_sum(decimal_value(item.cash_delta) for item in own)),
+        reversed=not own and bool(affected))
     if detail:
         # A native event may span several baskets. Never expose another
         # basket's quantities, lot IDs or original allocation choices.
-        value.update(attributions=[item.model_dump(mode='json') for item in own],
+        value.update(attributions=[item.model_dump(mode='json') for item in own],affected_lots=[item.model_dump(mode='json') for item in affected],
             previous_event_ref=receipt.request.previous_event_ref,account_checkpoint=receipt.account_checkpoint,
             request_hash=receipt.request_hash,command_id=receipt.request.command_id)
     return value
@@ -68,11 +70,12 @@ async def lifecycle_page(service, round_id, subject, *, cursor=None, limit=50, s
     require(page.query==query,'LIFECYCLE_SCOPE_CHANGED','Orders returned another lifecycle query.')
     items=[]
     for receipt in page.receipts:
-        own=[item for item in receipt.attributions if (item.basket_id,item.round_id)==(current['basket_id'],round_id)]
-        if not own or (sequence is not None and receipt.financial_sequence!=sequence):
+        if sequence is not None and receipt.financial_sequence!=sequence:
             continue
-        value=owned_lifecycle_receipt(receipt,current['basket_id'],round_id,detail=sequence is not None)
-        items.append(value)
+        value=owned_lifecycle_receipt(receipt,current['basket_id'],round_id,detail=sequence is not None,
+            affected_lots=page.affected_lots.get(receipt.event.revision_ref,()))
+        if value is not None:
+            items.append(value)
     if sequence is not None:
         if not items:
             raise OptionDomainError('LIFECYCLE_RECEIPT_NOT_FOUND','This round has no matching lifecycle receipt.',status=404)
