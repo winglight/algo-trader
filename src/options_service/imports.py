@@ -18,7 +18,7 @@ from .repository import checked, row, wire
 
 
 class ReceiveImport(EvidenceModel):
-    context: ExecutionTarget
+    context: ExecutionTarget | None = None
     envelope: SelectionEnvelope
 
 
@@ -79,6 +79,19 @@ class LocalImportService:
         async with self.sessions() as session:
             return await self.read(session, identity, subject)
 
+    async def list(self, subject, *, cursor=None, limit=50):
+        require(type(limit) is int and 1 <= limit <= 200 and (cursor is None or
+                len(cursor) == 64 and all(char in "0123456789abcdef" for char in cursor)),
+                "IMPORT_CURSOR_INVALID", "Use an inbox cursor and a limit from 1 to 200.")
+        async with self.sessions() as session:
+            rows = (await session.execute("""SELECT import_id,status,resource_version,created_at
+                FROM option_local_import WHERE subject=:subject AND import_id>:cursor
+                ORDER BY import_id LIMIT :limit""", dict(subject=subject, cursor=cursor or "", limit=limit + 1))).mappings().all()
+            return {"items": [dict(import_id=item["import_id"], status=item["status"], resource_version=item["resource_version"],
+                        created_at=utc_string(item["created_at"].replace(tzinfo=timezone.utc))) for item in rows[:limit]],
+                    "next_cursor": rows[limit - 1]["import_id"] if len(rows) > limit else None,
+                    "as_of": utc_string(await self.repository.now(session))}
+
     async def stage_receipt(self, session, payload, status):
         from ati_shared_sdk.common.options.contract import content_hash
         from ati_shared_sdk.common.options.models import ImportReceipt
@@ -120,8 +133,9 @@ class LocalImportService:
         if prior is not None:
             return prior
         bundle = self.verifier.verify(request.envelope)
-        require(bundle.environment == request.context.environment, "EXCHANGE_AUDIENCE_MISMATCH", "Bundle and execution environment differ.")
-        await self.guard.guard(request.context)
+        if request.context is not None:
+            require(bundle.environment == request.context.environment, "EXCHANGE_AUDIENCE_MISMATCH", "Bundle and execution environment differ.")
+            await self.guard.guard(request.context)
         identity = digest([bundle.iss, bundle.tenant_id, bundle.instance_id, bundle.environment, bundle.bundle_id])
         replay = digest([bundle.iss, bundle.tenant_id, bundle.instance_id, bundle.environment, bundle.jti])
         async with self.sessions() as session:
@@ -148,7 +162,7 @@ class LocalImportService:
                 await self.receipt(session, subject, command_id, "RECEIVE", body, result, saved["import_id"])
                 return result
             if payload:
-                require(payload["context"] == body["context"], "IMPORT_SCOPE_CONFLICT", "Import is already bound to another execution target.")
+                require(body["context"] is None or payload["context"] == body["context"], "IMPORT_SCOPE_CONFLICT", "Import is already bound to another execution target.")
             else:
                 payload = dict(import_id=identity, subject=subject, context=body["context"], envelope=body["envelope"],
                     bundle=bundle.model_dump(mode="json", by_alias=True), resource_version=0, status="RECEIVED",
@@ -177,8 +191,9 @@ class LocalImportService:
                 return prior
             current = await self.read(session, identity, subject, lock=True)
             self.repository.version(current, request.expected_version)
-            require(current["context"] == body["context"], "EXECUTION_TARGET_CHANGED", "Review context differs from the import.")
-            current.update(status="REVIEW_PENDING", review=None, reasons=[])
+            require(current["bundle"]["environment"] == request.context.environment, "EXCHANGE_AUDIENCE_MISMATCH", "Bundle and review environment differ.")
+            require(current["context"] is None or current["context"] == body["context"], "EXECUTION_TARGET_CHANGED", "Review context differs from the import.")
+            current.update(status="REVIEW_PENDING", context=body["context"], review=None, reasons=[])
             result = await self.save(session, current)
             await self.receipt(session, subject, command_id, "REVIEW", body, result, identity)
             return result
@@ -193,6 +208,8 @@ class LocalImportService:
         async with self.sessions() as session:
             current = await self.read(session, identity)
         if current["status"] not in {"RECEIVED", "REVIEW_PENDING"}:
+            return
+        if current["context"] is None:
             return
         envelope = SelectionEnvelope.model_validate(current["envelope"])
         bundle = self.verifier.verify(envelope)
@@ -240,7 +257,9 @@ class LocalImportService:
 
     async def run_once(self):
         async with self.sessions() as session:
-            values = await session.execute("SELECT import_id FROM option_local_import WHERE status IN ('RECEIVED','REVIEW_PENDING') ORDER BY created_at LIMIT 100")
+            values = await session.execute("""SELECT import_id FROM option_local_import
+                WHERE status IN ('RECEIVED','REVIEW_PENDING') AND JSON_TYPE(JSON_EXTRACT(payload,'$.context'))='OBJECT'
+                ORDER BY created_at LIMIT 100""")
             identities = [item["import_id"] for item in values.mappings().all()]
         for identity in identities:
             try:

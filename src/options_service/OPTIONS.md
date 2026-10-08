@@ -30,7 +30,8 @@ conflict. Basket revision conflicts return HTTP 409.
 
 |Endpoint|Input / behavior|
 |---|---|
-|POST `/options-api/v1/imports`|Complete `context`, production `SelectionEnvelope`; verify signature/issuer/audience/claims/rights/hash, retain original and return 202 review job|
+|POST `/options-api/v1/imports`|Production `SelectionEnvelope`, optional `context`; verify signature/issuer/audience/claims/rights/hash and retain original; without context wait for explicit review|
+|GET `/options-api/v1/imports`|User-scoped summary page, `cursor` and `limit` 1..200; no signed envelope or selection details|
 |GET `/options-api/v1/imports/{id}`|User-scoped original envelope/bundle, context, current immutable review and latest ImportReceipt|
 |POST `/options-api/v1/imports/{id}/review`|Complete `context`, `expected_version`; invalidate the old review and queue fresh read-only qualification/quote observations|
 |POST `/options-api/v1/imports/{id}/accept`|Complete `context`, `expected_version`, `review_version`, `review_hash`, unique `item_ids`; explicit user acceptance creates only DRAFT baskets|
@@ -204,7 +205,7 @@ and authoritative import/round/control/grant changes. GET `/options-api/v1/event
 uses the authenticated user's permanent integer cursor and limit 1..200; replay
 of the same cursor returns retained events. Per-user cursor locks serialize
 commits, so a reconnect cannot skip an uncommitted lower sequence. Events carry
-aggregate version, full execution target, causation and payload hashes. Round
+aggregate version, execution target (null before inbox account selection), causation and payload hashes. Round
 heartbeat-only updates do not emit business changes. Consumers use events to
 refresh authoritative projections; receipt success never implies a fill.
 
@@ -216,7 +217,25 @@ ATI_OPTIONS_PAIRING_TOKEN together to enable it. HTTP completion is insufficient
 the peer ACK must match receipt_id, revision and content_hash and report
 ACCEPTED/DUPLICATE. Outbox originals remain; ACKs and delivery failures are
 persisted, failed attempts wait 30 seconds, and restart resumes unacknowledged
-receipts. No pairing configuration means no outbound calls. Production Studio
-receipt intake/pairing belongs to S03; execution-sample delivery belongs to X01.
+receipts. No pairing configuration means no outbound calls. Studio's S03 endpoint
+receives these receipts; execution-sample delivery belongs to X01.
 Install the Local/Public LOCAL_IMPORTS event cursor, event and delivery tables
 before using this runtime.
+
+To enable automatic reception, also configure ATI_OPTIONS_EXCHANGE_SUBJECT with
+the intended Local username and install the LOCAL_IMPORTS exchange_pull and
+exchange_pull_item tables. Trust, paired endpoint and credential must already be
+configured. The scope binds endpoint, trusted installation audience and Local
+user; the pairing token is never retained in the polling tables or events.
+The worker runs a bounded page/download after round and control processing.
+Discovery IDs, page cursor, lease, original downloaded envelopes and outcomes are
+durable; restart deduplicates received bundles. Transient failures retry after
+30 seconds; invalid signatures, mismatched scope/hash or expired bundles remain
+quarantined without creating a basket. One failed item does not block other IDs.
+
+Automatic reception verifies the signature without contacting Runner and leaves
+context null, status RECEIVED. GET the inbox summary, open its detail, then POST
+review with the chosen account and current resource_version. Only this explicit
+step binds the target and queues current local qualification/quotes. The existing
+accept step creates DRAFT baskets. No pull operation confirms a plan, grants
+entry, reserves funds or submits an order.

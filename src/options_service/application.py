@@ -126,6 +126,10 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, close_callbacks
     async def receive_import(request: Request, user=Depends(get_current_user), key=Depends(command_id)):
         return await importer().receive(await body(request, ReceiveImport), user.username, key)
 
+    @app.get("/options-api/v1/imports")
+    async def list_imports(cursor: str | None = None, limit: int = 50, user=Depends(get_current_user)):
+        return await importer().list(user.username, cursor=cursor, limit=limit)
+
     @app.get("/options-api/v1/imports/{import_id}")
     async def get_import(import_id: str, user=Depends(get_current_user)):
         return await importer().get(import_id, user.username)
