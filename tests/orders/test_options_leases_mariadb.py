@@ -358,12 +358,16 @@ def test_orders_application_lifecycle_uses_existing_database_and_closes_its_scop
     monkeypatch.setenv("ORDERS_AUTO_CONFIGURE_BROKER_RUNNER", "false")
     monkeypatch.setattr(application, "_auto_configure_redis_manager", lambda *args: None)
     monkeypatch.setattr(application, "build_audit_reporter_from_env", lambda *args, **kwargs: None)
-    broker = SimpleNamespace(guard_option_context=AsyncMock(), close=AsyncMock())
+    broker = SimpleNamespace(guard_option_context=AsyncMock(), close=AsyncMock(),
+        current_option_context=AsyncMock(side_effect=OptionDomainError("OPTION_CONTEXT_REQUIRED", "No test account selected")))
     monkeypatch.setattr(application, "_build_broker_runner_client_factory", lambda *args, **kwargs: lambda: broker)
     old_service = SimpleNamespace(startup=AsyncMock(), shutdown=AsyncMock(), backfill_missing_trade_attributions=AsyncMock(return_value=0))
     assembled = {}
     def execution_service(*args, **kwargs):
         assembled.update(kwargs)
+        old_service._exposure_admission = kwargs["exposure_admission"]
+        old_service._guarded_runner_client = kwargs["guarded_runner_client"]
+        old_service._repository = args[0]
         return old_service
     monkeypatch.setattr(application, "OrderExecutionService", execution_service)
     async def scenario():
@@ -384,6 +388,10 @@ def test_orders_application_lifecycle_uses_existing_database_and_closes_its_scop
             async with app.router.lifespan_context(app):
                 admission = assembled["exposure_admission"]
                 assert admission.repository is app.state.exposure_dispatch_repository
+                assert app.state.cash_order_reconciler.admission is admission
+                assert app.state.cash_order_reconciler.runner is broker
+                cash_task = next(task for task in asyncio.all_tasks() if task.get_name() == "orders.cash-reconciliation")
+                assert not cash_task.done()
                 assert isinstance(admission.planner.policies, ConfiguredCashPolicies)
                 assert isinstance(admission.planner.instruments, RunnerCashInstruments)
                 assert admission.planner.instruments.runner is broker
@@ -405,6 +413,7 @@ def test_orders_application_lifecycle_uses_existing_database_and_closes_its_scop
             assert app.state.option_journal_collector is None
             assert app.state.option_ownership_service is None
             old_service.shutdown.assert_awaited_once()
+            assert cash_task.cancelled() and app.state.cash_order_reconciler is None
     asyncio.run(scenario())
 
 
