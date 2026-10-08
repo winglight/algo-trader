@@ -512,7 +512,43 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert saved_draft.json()["spec"]["legs"] == selection_wire["legs"]
                                 assert saved_draft.json()["spec"]["selection_hash"] == selection.content_hash
                                 assert (await local_http.post(path + "/preferences", headers={"Idempotency-Key": "draft"}, json=preferences_body)).json() == saved_draft.json()
-                                proposal_body = {"expected_version": 2, "groups": spec.groups, "template_pins": [], "target_at": None}
+                                from ati_shared_sdk.common.options.template_exchange import TemplatePackage,sign_template_package
+                                definition=dict(schema='option.pricing-template/v1',algorithm_version='quote-boundary/1',
+                                    economic_hypothesis='Explicit quote defaults',falsification_conditions=['Quotes missing'],underlying_scope=['SPY'],
+                                    required_data=['CONTRACT_MASTER','QUOTE'],editable_parameters=['adverse_buffer'],
+                                    defaults=dict(adverse_buffer='0',order_policy=dict(saved_draft.json()['spec']['order_policy'],max_adverse_slippage='0')))
+                                issued=int(datetime.now(timezone.utc).timestamp())
+                                package=TemplatePackage.model_validate(dict(schema='option.template-package/v1',iss='fixture-studio',aud='fixture-paper',
+                                    tenant_id='fixture-tenant',instance_id='fixture-instance',environment='PAPER',jti='template-'+str(uuid4()),
+                                    iat=issued,nbf=issued,exp=issued+600,template_id='pricing-'+str(uuid4()),version=1,name='Installed quote defaults',
+                                    content_hash=digest(dict(kind='PRICING',definition=definition)),definition=definition,certification='RESEARCH_ONLY',publication=dict(review_note='Fixture review')))
+                                template_body=dict(envelope=sign_template_package(package,private_key=signing_key,kid='fixture-key').model_dump(mode='json'))
+                                install_path='/options-api/v1/templates/install'
+                                assert (await local_http.post(install_path,json=template_body,headers={'Idempotency-Key':'install'})).status_code == 403
+                                admin=create_access_token(subject,roles=['admin'],secret='local-fixture-only',expire_minutes=5)
+                                install_headers={'Authorization':'Bearer '+admin,'Idempotency-Key':'install'}
+                                installed_result=await local_http.post(install_path,json=template_body,headers=install_headers)
+                                assert installed_result.status_code == 202,installed_result.text
+                                assert (await local_http.post(install_path,json=template_body,headers=install_headers)).json()==installed_result.json()
+                                assert installed_result.json()['certification']=='RESEARCH_ONLY' and not market.native.submitted
+                                async with sessions() as session:
+                                    proof=(await session.execute('SELECT source_envelope,source_envelope_hash FROM option_local_template WHERE subject=:subject AND template_id=:id',dict(subject=subject,id=package.template_id))).mappings().one()
+                                    from src.options_service.repository import checked as checked_template_proof
+                                    assert checked_template_proof(proof['source_envelope'],proof['source_envelope_hash'])==template_body['envelope']
+                                apply_body=dict(expected_version=2,pin=package.pin(),parameters={'adverse_buffer':'0'})
+                                applied=await local_http.post(path+'/templates/apply',json=apply_body,headers={'Idempotency-Key':'apply-template'})
+                                assert applied.status_code == 202,applied.text
+                                assert applied.json()['spec']['template_pins']==[package.pin()]
+                                assert (await local_http.post(path+'/templates/apply',json=apply_body,headers={'Idempotency-Key':'apply-template'})).json()==applied.json()
+                                template_quote=await local_http.post(path+'/proposals',json=dict(expected_version=3,groups=spec.groups,template_pins=[package.pin()],target_at=None),headers={'Idempotency-Key':'template-quote'})
+                                assert template_quote.status_code==202,template_quote.text
+                                template_result=(await local_http.get(template_quote.json()['status_url'])).json()['result']
+                                assert template_result['variants'][0]['spec']['template_pins']==[package.pin()]
+                                # Return to the original explicit custom preferences before
+                                # the unchanged open/reprice/close acceptance flow.
+                                restored=await local_http.post(path+'/preferences',json=dict(preferences_body,expected_version=3),headers={'Idempotency-Key':'restore-custom'})
+                                assert restored.status_code==200 and restored.json()['spec']['template_pins']==[],restored.text
+                                proposal_body = {"expected_version": 4, "groups": spec.groups, "template_pins": [], "target_at": None}
                                 proposed = await local_http.post(path + "/proposals", headers={"Idempotency-Key": "proposal"}, json=proposal_body)
                                 assert proposed.status_code == 202 and proposed.json()["status"] == "SUCCEEDED", proposed.text
                                 proposal = (await local_http.get(proposed.json()["status_url"])).json()["result"]
@@ -524,7 +560,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert proposal["model_evidence"]["reason_codes"] == ["MODEL_NOT_CERTIFIED_FOR_ENTRY"]
                                 # Adopting a pricing source updates only the
                                 # durable draft; Risk still independently reviews.
-                                adopt_body = {"expected_version": 2, "proposal_hash": proposal["proposal_hash"], "variant_id": "CUSTOM"}
+                                adopt_body = {"expected_version": 4, "proposal_hash": proposal["proposal_hash"], "variant_id": "CUSTOM"}
                                 adopted = await local_http.post(path + "/proposals/" + proposal["proposal_id"] + "/adopt",
                                     headers={"Idempotency-Key": "adopt"}, json=adopt_body)
                                 assert adopted.status_code == 200, adopted.text
@@ -533,10 +569,10 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert spec.order_policy.entry_signed_limit == "1.5"
                                 assert not market.native.submitted
                                 preview = await local_http.post(path + "/plans/preview", headers={"Idempotency-Key": "preview"},
-                                    json={"expected_version": 3, "spec": spec.model_dump(mode="json")})
+                                    json={"expected_version": 5, "spec": spec.model_dump(mode="json")})
                                 assert preview.status_code == 200 and preview.json()["decision"]["allowed"], preview.text
                                 review = preview.json()
-                                confirmation = {"expected_version": 3, "review_id": review["review_id"], "review_hash": review["review_hash"]}
+                                confirmation = {"expected_version": 5, "review_id": review["review_id"], "review_hash": review["review_hash"]}
                                 confirmed = await local_http.post(path + "/plans/confirm", headers={"Idempotency-Key": "confirm"}, json=confirmation)
                                 assert confirmed.status_code == 200, confirmed.text
                                 assert (await local_http.post(path + "/plans/confirm", headers={"Idempotency-Key": "confirm"}, json=confirmation)).json() == confirmed.json()
@@ -582,7 +618,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert market.manager.active_stream_count == 0
                                 assert market.sockets[-1].closed and not market.native.submitted
                                 start_body = confirmed_details["start_request"]
-                                assert start_body == {"expected_version": 4, "plan_hash": content_hash("OptionExecutionSpec", spec.model_dump(mode="json")),
+                                assert start_body == {"expected_version": 6, "plan_hash": content_hash("OptionExecutionSpec", spec.model_dump(mode="json")),
                                     "trade_date": spec.entry_policy.trade_date, "execution_target": target.model_dump(mode="json")}
                                 # The original accepted-but-unsent cancellation
                                 # now enters through Local's durable user intent.

@@ -70,6 +70,11 @@ class LocalOptionsService:
             require(all((item.provider_contract_id, item.local_symbol, item.exchange) ==
                 (bindings[item.contract_id]["broker_contract_id"], bindings[item.contract_id]["local_symbol"], bindings[item.contract_id]["exchange"])
                 for item in spec.bindings), "CONTRACT_BINDING_CHANGED", "Plan differs from the reviewed local mappings.")
+        from .proposals import T01_PIN
+        from .template_installation import installed_definition
+        for pin in spec.template_pins:
+            wire_pin=pin.model_dump(mode='json')
+            if wire_pin!=T01_PIN:await installed_definition(self.repository,subject,wire_pin)
         return current
 
     async def review(self, request, subject, command_id):

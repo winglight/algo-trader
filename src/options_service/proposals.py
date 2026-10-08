@@ -114,8 +114,15 @@ class LocalProposalService:
             draft = checked(saved["payload"], saved["payload_hash"])
             require(draft["spec"]["plan_version"] == basket["plan_version"] + 1,
                     "PLAN_DRAFT_REQUIRED", "Save preferences for the next plan before generating another proposal.")
-        require(not request.template_pins or [item.model_dump(mode="json") for item in request.template_pins] == [T01_PIN],
-                "TEMPLATE_NOT_INSTALLED", "Only the locally installed immutable T01 pricing version is executable.")
+        selected_pins=[item.model_dump(mode='json') for item in request.template_pins]
+        draft_pins=draft['spec']['template_pins']
+        require(not selected_pins or selected_pins==draft_pins or selected_pins==[T01_PIN] and not draft_pins,
+            'TEMPLATE_NOT_APPLIED','Apply installed templates to the draft before generating proposals.')
+        from .template_installation import installed_definition
+        for pin in draft_pins:
+            if pin!=T01_PIN:await installed_definition(self.repository,subject,pin)
+        pricing_pin=next((pin for pin in draft_pins if pin['kind']=='PRICING'),T01_PIN)
+        retained_pins=[pin for pin in draft_pins if pin['kind']!='PRICING']
         spec = OptionExecutionSpec.model_validate(draft["spec"])
         await self.service.check_plan_source(spec, subject)
         await self.service.guard.guard(spec.execution_target)
@@ -175,8 +182,9 @@ class LocalProposalService:
                     candidate["order_policy"]["entry_signed_limit"] = limit
                     if kind == "T01":
                         candidate["order_policy"]["max_adverse_slippage"] = "0"
-                        candidate["entry_policy"]["trigger"] = "IMMEDIATE_WHEN_ELIGIBLE"
-                    candidate["template_pins"] = [T01_PIN] if kind == "T01" else []
+                        if not any(pin["kind"]=="TIMING" for pin in retained_pins):
+                            candidate["entry_policy"]["trigger"] = "IMMEDIATE_WHEN_ELIGIBLE"
+                    candidate["template_pins"] = retained_pins + [pricing_pin] if kind == "T01" else retained_pins
                     candidate["confirmation"].update(confirmed_by=subject, confirmed_at=utc_string(now),
                         review_snapshot_hash=market.snapshot_hash,
                         quote_as_of=utc_string(value.as_of), manual_override_reason=(
@@ -197,7 +205,7 @@ class LocalProposalService:
             result = {"proposal_id": self.repository.operation_id(basket_id, subject, command_id),
                 "basket_id": basket_id, "resource_version": request.expected_version, "basket_hash": digest(draft),
                 "valuation_at": utc_string(now), "target_at": request.target_at,
-                "pricing_template_pin": T01_PIN, "input_hash": digest([draft, body, market.model_dump(mode="json")]),
+                "pricing_template_pin": pricing_pin, "input_hash": digest([draft, body, market.model_dump(mode="json")]),
                 "price_layers": layers, "market_evidence": market.model_dump(mode="json"), "variants": variants,
                 "model_evidence": {"available": False, "reason_codes": ["MODEL_NOT_CERTIFIED_FOR_ENTRY"]}}
             result["job"] = JobAccepted(job_id=result["proposal_id"], status="SUCCEEDED", resource_id=result["proposal_id"],

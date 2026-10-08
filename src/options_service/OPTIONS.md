@@ -549,5 +549,24 @@ activate certification, fetch funds or submit orders.
 GET `/templates/installed` lists the actual Local release T01 pin and owner-scoped
 confirmed/current-plan references. GET `/templates/installed/{id}/{version}`
 explicitly reads the matching definition; unsupported versions return 404.
-Confirmed plans remain immutable. These endpoints do not install packages or
-implement account-level limit editing; those original requirements remain open.
+Confirmed plans remain immutable. Account-level limit editing remains open. Signed policy installation is described below.
+
+## Signed policy templates
+
+POST `/templates/install` requires the authenticated Local administrator role and
+an Ed25519 template envelope. It reuses the configured exchange trust and exact
+tenant/instance/environment audience, with a separate template content type and
+protected header. Unknown algorithms, bad signatures, wrong audiences, expired
+packages and changed immutable version hashes are rejected. The source envelope,
+package and publication basis are retained. Installation is owner scoped, durable,
+idempotent and audited; it does not change baskets, confirmed plans or trades.
+
+GET `/templates/installed` returns owner-scoped summary pages; details are explicit.
+PRICING, TIMING and EXIT definitions share the same restricted schemas with Studio.
+POST `/baskets/{id}/templates/apply` copies defaults and permitted explicit overrides
+only to the next saved draft, pins the exact version/hash and requires basket CAS.
+Active rounds retain their plan. Generation preserves timing/exit pins and uses
+the installed pricing pin for its quote variant. CUSTOM pricing removes its pricing
+pin; saving edited preferences clears template pins. Valuation, precheck, user
+confirmation and start remain independent. Research publication stays RESEARCH_ONLY;
+installation does not certify models or broker capabilities.
