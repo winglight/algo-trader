@@ -1,0 +1,205 @@
+"""Explicit daily-first approval and durable basket/day opportunity gate."""
+
+from datetime import date
+from zoneinfo import ZoneInfo
+
+from pydantic import Field, field_validator
+
+from ati_shared_sdk.common.options.account_evidence import EvidenceModel
+from ati_shared_sdk.common.options.canonical import decimal_value, digest, utc_datetime, utc_string
+from ati_shared_sdk.common.options.contract import content_hash
+from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
+from ati_shared_sdk.common.options.models import EntryGrant, ExecutionTarget, PlanVersion
+
+from .repository import checked, row, wire
+
+
+def entry_trigger(request, evidence, now):
+    from ati_shared_sdk.common.options.economics import quote_value
+    spec, market = request.spec, evidence.market
+    require(evidence.request == request, "DAILY_REVIEW_CHANGED", "Risk evaluated another daily-first plan.")
+    quoted = quote_value(spec.legs, market.quotes, now=now, purpose="ENTRY",
+        max_age_ms=spec.entry_policy.max_quote_age_ms, max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms,
+        allowed_sources=frozenset({(request.context.broker, market.feed)}))
+    require(quoted.value is not None and not quoted.reasons, "ENTRY_QUOTE_INVALID", "A current executable quote is required.")
+    value, limit, trigger = quoted.value, decimal_value(spec.order_policy.entry_signed_limit), spec.entry_policy.trigger
+    if trigger == "IMMEDIATE_WHEN_ELIGIBLE":
+        return True
+    if trigger == "NET_DEBIT_AT_OR_BELOW":
+        return value >= 0 and limit >= 0 and value <= limit
+    return value <= 0 and limit <= 0 and value.copy_negate() >= limit.copy_negate()
+
+
+class StopEntries(EvidenceModel):
+    execution_target: ExecutionTarget
+    expected_version: int = Field(ge=1)
+    trade_date: str
+    reason: str = Field(min_length=1, max_length=1000)
+
+    @field_validator("trade_date")
+    @classmethod
+    def day(cls, value):
+        require(date.fromisoformat(value).isoformat() == value, "TRADE_DATE_INVALID", "A canonical trading date is required.")
+        return value
+
+
+class DailyGrantRepository:
+    def __init__(self, rounds):
+        self.rounds, self.sessions = rounds, rounds.sessions
+
+    @staticmethod
+    async def day(session, basket_id, trade_date):
+        await session.execute("""INSERT INTO option_local_day (basket_id,trade_date)
+            VALUES (:basket,:day) ON DUPLICATE KEY UPDATE basket_id=basket_id""", dict(basket=basket_id, day=trade_date))
+        return await row(session, "SELECT * FROM option_local_day WHERE basket_id=:basket AND trade_date=:day FOR UPDATE",
+            dict(basket=basket_id, day=trade_date))
+
+    async def approve(self, basket_id, request, subject, command_id):
+        body = request.model_dump(mode="json")
+        async with self.sessions() as session:
+            basket = await self.rounds.basket(session, basket_id, subject, lock=True)
+            prior = await self.rounds.previous(session, basket_id, subject, command_id, "APPROVE_DAILY", body)
+            if prior is not None:
+                return prior
+            self.rounds.version(basket, request.expected_version)
+            require(basket["current_plan_id"] is not None, "PLAN_CONFIRMATION_REQUIRED", "Confirm a plan before approving its daily-first grant.")
+            saved = await row(session, "SELECT * FROM option_local_plan WHERE plan_id=:id", {"id": basket["current_plan_id"]})
+            plan = PlanVersion.model_validate(checked(saved["payload"], saved["payload_hash"]))
+            spec, now = plan.spec, await self.rounds.now(session)
+            require(request.execution_target == spec.execution_target and request.plan_hash == content_hash("OptionExecutionSpec", spec.model_dump(mode="json")),
+                    "PLAN_REVIEW_CHANGED", "Approval requires the exact confirmed plan and execution target.")
+            require(spec.entry_policy.mode == "DAILY_FIRST_APPROVED", "DAILY_MODE_REQUIRED", "The confirmed plan must request daily-first mode.")
+            require(request.trade_date == spec.entry_policy.trade_date
+                    and request.trade_date >= now.astimezone(ZoneInfo("America/New_York")).date().isoformat()
+                    and now < utc_datetime(spec.entry_policy.entry_deadline), "ENTRY_WINDOW_CLOSED", "Approval must name an unexpired trading day.")
+            gate = await self.day(session, basket_id, request.trade_date)
+            require(not gate["auto_claimed"] and not gate["suppressed_by_user"], "DAILY_OPPORTUNITY_FINISHED", "Today's automatic opportunity has been consumed or stopped.")
+            require(gate["active_grant_id"] is None, "DAILY_GRANT_EXISTS", "A daily-first grant is already available.")
+            previous_round = await row(session, "SELECT round_id FROM option_local_round WHERE basket_id=:basket AND trade_date=:day LIMIT 1",
+                dict(basket=basket_id, day=request.trade_date))
+            require(previous_round is None, "DAILY_FIRST_ALREADY_STARTED", "Further rounds require a new manual start.")
+            require(await row(session, "SELECT round_id FROM option_local_round WHERE active_basket_id=:basket", {"basket": basket_id}) is None,
+                    "ROUND_ACTIVE", "Finish the active round before approving another entry.")
+            identity = "grant_" + self.rounds.operation_id(basket_id, subject, command_id)
+            grant = EntryGrant(grant_id=identity, basket_id=basket_id, plan_hash=request.plan_hash,
+                execution_target=spec.execution_target, trade_date=request.trade_date, mode="DAILY_FIRST_APPROVED", max_rounds=1,
+                approved_by=subject, approved_at=utc_string(now), expires_at=spec.entry_policy.entry_deadline, status="AVAILABLE")
+            evaluation = OptionEntryRequest(context=spec.execution_target, spec=spec, command_id="check_" + identity,
+                round_id="check_round_" + identity, order_group_id="check_group_" + identity, intent_id="check_intent_" + identity)
+            payload = dict(grant=grant.model_dump(mode="json"), plan_id=plan.plan_id, resource_version=1,
+                round_id=None, reasons=[], evaluation_request=evaluation.model_dump(mode="json"), last_decision=None)
+            await session.execute("""INSERT INTO option_local_grant
+                (grant_id,basket_id,trade_date,plan_id,payload,payload_hash)
+                VALUES (:id,:basket,:day,:plan,:payload,:hash)""", dict(id=identity, basket=basket_id, day=request.trade_date,
+                plan=plan.plan_id, payload=wire(payload), hash=digest(payload)))
+            await session.execute("UPDATE option_local_day SET active_grant_id=:id WHERE basket_id=:basket AND trade_date=:day",
+                dict(id=identity, basket=basket_id, day=request.trade_date))
+            await session.execute("UPDATE option_local_basket SET resource_version=resource_version+1 WHERE basket_id=:id", {"id": basket_id})
+            result = {**payload, "basket_resource_version": basket["resource_version"] + 1,
+                "status_url": "/options-api/v1/grants/" + identity}
+            await self.rounds.receipt(session, basket_id, subject, command_id, "APPROVE_DAILY", body, result)
+            return result
+
+    async def get(self, identity, subject=None):
+        async with self.sessions() as session:
+            saved = await row(session, "SELECT * FROM option_local_grant WHERE grant_id=:id", {"id": identity})
+            if saved is None:
+                raise OptionDomainError("GRANT_NOT_FOUND", "Grant was not found.", status=404)
+            if subject is not None:
+                await self.rounds.basket(session, saved["basket_id"], subject)
+            return checked(saved["payload"], saved["payload_hash"])
+
+    @staticmethod
+    async def save(session, payload):
+        payload = {**payload, "resource_version": payload["resource_version"] + 1}
+        await session.execute("""UPDATE option_local_grant SET status=:status,resource_version=:version,
+            payload=:payload,payload_hash=:hash WHERE grant_id=:id""", dict(id=payload["grant"]["grant_id"],
+            status=payload["grant"]["status"], version=payload["resource_version"], payload=wire(payload), hash=digest(payload)))
+
+    async def revoke_available(self, session, basket_id, reason):
+        values = (await session.execute("SELECT * FROM option_local_grant WHERE basket_id=:basket AND status='AVAILABLE' FOR UPDATE",
+            {"basket": basket_id})).mappings().all()
+        for saved in values:
+            payload = checked(saved["payload"], saved["payload_hash"])
+            payload["grant"]["status"] = "REVOKED"
+            payload["reasons"] = [reason]
+            await self.save(session, payload)
+            await session.execute("UPDATE option_local_day SET active_grant_id=NULL WHERE active_grant_id=:id", {"id": saved["grant_id"]})
+        return [saved["grant_id"] for saved in values]
+
+    async def stop(self, basket_id, request, subject, command_id):
+        body = request.model_dump(mode="json")
+        async with self.sessions() as session:
+            basket = await self.rounds.basket(session, basket_id, subject, lock=True)
+            prior = await self.rounds.previous(session, basket_id, subject, command_id, "STOP_ENTRIES", body)
+            if prior is not None:
+                return prior
+            self.rounds.version(basket, request.expected_version)
+            require(checked(basket["context"], basket["context_hash"]) == body["execution_target"], "EXECUTION_TARGET_CHANGED", "Stop context differs from the basket.")
+            now = await self.rounds.now(session)
+            require(request.trade_date == now.astimezone(ZoneInfo("America/New_York")).date().isoformat(),
+                    "TRADE_DATE_CHANGED", "Stop names the current New York trading date.")
+            await self.day(session, basket_id, request.trade_date)
+            revoked = await self.revoke_available(session, basket_id, "USER_STOPPED")
+            await session.execute("UPDATE option_local_day SET suppressed_by_user=1 WHERE basket_id=:basket AND trade_date=:day",
+                dict(basket=basket_id, day=request.trade_date))
+            await session.execute("UPDATE option_local_basket SET resource_version=resource_version+1 WHERE basket_id=:id", {"id": basket_id})
+            result = dict(basket_id=basket_id, trade_date=request.trade_date, revoked_grants=revoked,
+                approved_by=subject, stopped_at=utc_string(now), reason=request.reason, resource_version=basket["resource_version"] + 1)
+            await self.rounds.receipt(session, basket_id, subject, command_id, "STOP_ENTRIES", body, result)
+            return result
+
+    async def record_check(self, identity, decision=None, reason=None):
+        async with self.sessions() as session:
+            saved = await row(session, "SELECT basket_id FROM option_local_grant WHERE grant_id=:id", {"id": identity})
+            await row(session, "SELECT basket_id FROM option_local_basket WHERE basket_id=:id FOR UPDATE", {"id": saved["basket_id"]})
+            saved = await row(session, "SELECT * FROM option_local_grant WHERE grant_id=:id FOR UPDATE", {"id": identity})
+            payload = checked(saved["payload"], saved["payload_hash"])
+            if payload["grant"]["status"] != "AVAILABLE":
+                return
+            payload["last_decision"] = decision.model_dump(mode="json") if decision else None
+            payload["reasons"] = decision.reasons if decision else [reason]
+            if reason in {"GRANT_EXPIRED", "PLAN_CHANGED"}:
+                payload["grant"]["status"] = "EXPIRED" if reason == "GRANT_EXPIRED" else "REVOKED"
+                await session.execute("UPDATE option_local_day SET active_grant_id=NULL WHERE active_grant_id=:id", {"id": identity})
+            await self.save(session, payload)
+
+    async def claim(self, session, basket, plan, identity, round_id, decision, now):
+        saved = await row(session, "SELECT * FROM option_local_grant WHERE grant_id=:id AND basket_id=:basket FOR UPDATE",
+            dict(id=identity, basket=basket["basket_id"]))
+        require(saved is not None and saved["status"] == "AVAILABLE", "DAILY_GRANT_UNAVAILABLE", "The exact daily-first approval must still be available.")
+        payload = checked(saved["payload"], saved["payload_hash"])
+        grant = EntryGrant.model_validate(payload["grant"])
+        gate = await self.day(session, basket["basket_id"], grant.trade_date)
+        require(not gate["auto_claimed"] and not gate["suppressed_by_user"] and gate["active_grant_id"] == identity,
+                "DAILY_OPPORTUNITY_FINISHED", "Today's opportunity has been consumed or stopped.")
+        require(payload["plan_id"] == plan.plan_id and grant.plan_hash == content_hash("OptionExecutionSpec", plan.spec.model_dump(mode="json"))
+                and grant.execution_target == plan.spec.execution_target and now < utc_datetime(grant.expires_at),
+                "DAILY_GRANT_CHANGED", "The daily approval is no longer current for this frozen plan.")
+        require(decision is not None and decision.allowed and decision.evidence is not None
+                and decision.request_hash == digest(payload["evaluation_request"]) and now < utc_datetime(decision.evidence.expires_at),
+                "DAILY_REVIEW_REQUIRED", "A fresh independent Risk preflight is required before claiming the opportunity.")
+        require(entry_trigger(OptionEntryRequest.model_validate(payload["evaluation_request"]), decision.evidence, now),
+                "ENTRY_TRIGGER_UNMET", "The confirmed entry trigger must still be satisfied.")
+        payload.update(round_id=round_id, last_decision=decision.model_dump(mode="json"), reasons=[])
+        payload["grant"]["status"] = "CLAIMED"
+        await self.save(session, payload)
+        await session.execute("UPDATE option_local_day SET auto_claimed=1,active_grant_id=NULL WHERE basket_id=:basket AND trade_date=:day",
+            dict(basket=basket["basket_id"], day=grant.trade_date))
+        return EntryGrant.model_validate(payload["grant"])
+
+    async def sync_round(self, session, result):
+        if result["grant"]["mode"] != "DAILY_FIRST_APPROVED":
+            return
+        saved = await row(session, "SELECT * FROM option_local_grant WHERE grant_id=:id FOR UPDATE", {"id": result["grant"]["grant_id"]})
+        payload = checked(saved["payload"], saved["payload_hash"])
+        require(payload["round_id"] == result["round_id"], "DAILY_GRANT_CHANGED", "Daily grant belongs to another round.")
+        if payload["grant"]["status"] != result["grant"]["status"]:
+            payload["grant"] = result["grant"]
+            await self.save(session, payload)
+
+    async def pending(self):
+        async with self.sessions() as session:
+            values = await session.execute("SELECT grant_id FROM option_local_grant WHERE status='AVAILABLE' ORDER BY created_at LIMIT 100")
+            return [item["grant_id"] for item in values.mappings().all()]

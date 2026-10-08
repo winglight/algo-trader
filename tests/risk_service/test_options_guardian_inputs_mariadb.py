@@ -98,7 +98,8 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                 exposure.clock = lambda: datetime.now(timezone.utc)
                 spec = copy(spec, entry_policy=copy(spec.entry_policy,
                     trade_date=(now - timedelta(minutes=1)).astimezone(ZoneInfo("America/New_York")).date().isoformat(),
-                    valid_from=utc_string(now - timedelta(minutes=1)), entry_deadline=utc_string(now + timedelta(minutes=20)), daily_round_limit=2).model_dump(mode="json"),
+                    valid_from=utc_string(now - timedelta(minutes=1)), entry_deadline=utc_string(now + timedelta(minutes=20)),
+                    daily_round_limit=2, mode="DAILY_FIRST_APPROVED").model_dump(mode="json"),
                     order_policy=copy(spec.order_policy, entry_signed_limit="1.5", max_adverse_slippage="0.1", max_attempts=2).model_dump(mode="json"),
                     risk_policy=copy(spec.risk_policy, max_loss_cash="350", max_bp_claim="350").model_dump(mode="json"),
                     exit_policy=copy(spec.exit_policy, due_at=utc_string(now + timedelta(hours=1))).model_dump(mode="json"))
@@ -353,11 +354,28 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     "trade_date": spec.entry_policy.trade_date, "execution_target": target.model_dump(mode="json")}
                                 # The original accepted-but-unsent cancellation
                                 # now enters through Local's durable user intent.
-                                canceled_start = await local_http.post(path + "/start", headers={"Idempotency-Key": "start-unsent"}, json=start_body)
-                                assert canceled_start.status_code == 202, canceled_start.text
-                                canceled_round = canceled_start.json()["round_id"]
+                                approval = await local_http.post(path + "/grants/daily-first", headers={"Idempotency-Key": "approve-daily"}, json=start_body)
+                                assert approval.status_code == 201, approval.text
+                                assert (await local_http.post(path + "/grants/daily-first", headers={"Idempotency-Key": "approve-daily"}, json=start_body)).json() == approval.json()
+                                daily_grant_id = approval.json()["grant"]["grant_id"]
+                                assert (await local_http.get(approval.json()["status_url"])).json()["grant"]["status"] == "AVAILABLE"
+                                assert not market.native.submitted
+                                # Reconstruct before consuming the separate
+                                # daily approval. The API itself creates no order.
+                                local = LocalOptionsService(LocalOptionsRepository(sessions), risk=entry_client, orders=options, guard=guard,
+                                    protection=OptionProtectionClient("http://risk", service_token=tokens["options"], client=risk_http))
                                 await local.run_once()
+                                daily_grant = await local.grants.get(daily_grant_id)
+                                assert daily_grant["grant"]["status"] == "CONSUMED", daily_grant
+                                canceled_round = daily_grant["round_id"]
                                 canceled_state = await local.repository.round(canceled_round)
+                                assert canceled_state["grant"]["mode"] == "DAILY_FIRST_APPROVED"
+                                stop_body = {"execution_target": target.model_dump(mode="json"), "trade_date": spec.entry_policy.trade_date,
+                                    "expected_version": (await local_http.get(path)).json()["resource_version"], "reason": "stop today's automatic entry"}
+                                stopped = await local_http.post(path + "/stop", headers={"Idempotency-Key": "stop-daily"}, json=stop_body)
+                                assert stopped.status_code == 200, stopped.text
+                                assert (await local_http.post(path + "/stop", headers={"Idempotency-Key": "stop-daily"}, json=stop_body)).json() == stopped.json()
+                                assert await local.repository.round(canceled_round) == canceled_state
                                 canceled_preparation = OptionEntryPrepared.model_validate(canceled_state["preparation"])
                                 unsent = canceled_preparation.protection.entry_authorization.command
                                 cancellation = {"context": target.model_dump(mode="json"),
@@ -373,6 +391,8 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 closed_cancellation = await local.repository.round(canceled_round)
                                 assert closed_cancellation["state"] == "CLOSED", closed_cancellation
                                 assert not closed_cancellation["entry_counted"]
+                                assert not await local.grants.pending()
+                                assert (await local.grants.get(daily_grant_id))["grant"]["status"] == "REVOKED"
                                 aborted = await groups.details(target, unsent.order_group.order_group_id)
                                 assert aborted["order_group"]["status"] == "CANCELED" and aborted["admission_phase"] == "ABORTED"
                                 with pytest.raises(OptionDomainError, match="DISPATCH_NOT_PENDING"):
@@ -392,6 +412,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 await local.run_once()
                                 advanced = await local.repository.round(round_id)
                                 assert advanced["state"] == "OPEN_ACCEPTED", advanced
+                                assert advanced["grant"]["mode"] == "MANUAL_SINGLE_ROUND"
                                 assert await local.advance(round_id) == advanced
                                 entry_request = OptionEntryRequest.model_validate(advanced["entry_request"])
                                 preparation = OptionEntryPrepared.model_validate(advanced["preparation"]).check(entry_request)
@@ -837,7 +858,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert not any(actual.values()) and len(market.native.submitted) == 11
                 finally:
                     async with sessions() as session:
-                        for table in ("option_local_control", "option_local_operation", "option_local_round", "option_local_plan"):
+                        for table in ("option_local_day", "option_local_grant", "option_local_control", "option_local_operation", "option_local_round", "option_local_plan"):
                             await session.execute(f"DELETE FROM {table} WHERE basket_id IN (SELECT basket_id FROM option_local_basket WHERE account_key=:key)", {"key": scope.key})
                         await session.execute("DELETE FROM option_local_basket WHERE account_key=:key", {"key": scope.key})
                         for table in ("option_entry_resolution", "option_entry_policy_definition", "broker_option_cancel", "broker_option_lifecycle_evidence", "broker_option_dispatch", "option_entry_replacement", "option_protection_command", "option_protection_session", "option_account_outbox", "option_account_fee", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):

@@ -16,6 +16,7 @@ from ati_shared_sdk.common.options.http_errors import option_error_response
 from ati_shared_sdk.common.options.models import ExecutionTarget, OptionExecutionSpec, StartBasket
 
 from .controls import CloseRound, EmergencyRound, RepriceRound, TightenRound
+from .grants import StopEntries
 
 
 class CreateBasket(EvidenceModel):
@@ -124,6 +125,18 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, close_callbacks
     @app.post("/options-api/v1/baskets/{basket_id}/start", status_code=202)
     async def start(basket_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
         return await service.start(basket_id, await body(request, StartBasket), user.username, key)
+
+    @app.post("/options-api/v1/baskets/{basket_id}/grants/daily-first", status_code=201)
+    async def approve_daily(basket_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        return await service.approve_daily(basket_id, await body(request, StartBasket), user.username, key)
+
+    @app.get("/options-api/v1/grants/{grant_id}")
+    async def grant_details(grant_id: str, user=Depends(get_current_user)):
+        return await service.grants.get(grant_id, user.username)
+
+    @app.post("/options-api/v1/baskets/{basket_id}/stop")
+    async def stop_entries(basket_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        return await service.stop_entries(basket_id, await body(request, StopEntries), user.username, key)
 
     @app.get("/options-api/v1/rounds/{round_id}")
     async def round_details(round_id: str, user=Depends(get_current_user)):
