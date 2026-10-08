@@ -385,10 +385,13 @@ def test_visible_workbench_import_details_and_navigation():
         assert '1.24' in page.locator('#market-net svg title').first.text_content()
         assert page.locator('#market-net [data-net-value]').inner_text() == '—'
         assert page.locator('.native-candle').count() == 6 * (len(spec['legs']) + 1)
-        assert '600.10' in page.locator('#market-underlying [data-underlying-candles] svg title').first.text_content()
-        assert page.locator('#market-underlying [data-underlying-live] svg').count() == 1
+        assert '600.10' in page.locator('#market-underlying [data-underlying-chart] svg .native-candle title').first.text_content()
+        assert page.locator('#market-underlying svg').count() == 1
+        assert page.locator('#market-underlying svg .quote-series').count() == 3
         assert page.locator('[data-underlying-summary]').inner_text() == '— / — / —'
-        assert page.locator('[data-market-leg]').first.locator('[data-quotes] svg').count() == 1
+        assert page.locator('[data-market-leg]').first.locator('svg').count() == 1
+        assert page.locator('[data-market-leg]').first.locator('svg .quote-series').count() == 2
+        assert '确认入场参考 4.23' in page.locator('[data-market-leg]').first.locator('svg').text_content()
         assert '部分覆盖' in page.locator('#market-window').inner_text()
         assert '连接已结束' in page.locator('#market-status').inner_text()
         page.locator('#workspace-events').scroll_into_view_if_needed()
@@ -403,9 +406,50 @@ def test_visible_workbench_import_details_and_navigation():
         assert page.locator('#workspace-entry').evaluate('el=>getComputedStyle(el).position') == 'fixed'
         page.keyboard.press('Escape')
         assert page.locator('.pane-expanded').count() == 0
-        page.get_by_role('button', name='调整双栏比例', exact=True).click()
+        # Original prototype layout interactions must preserve the trading flow and inputs.
+        posts_before_layout = len([call for call in calls if call[0] == 'POST'])
+        page.get_by_role('button', name='调整布局', exact=True).click()
+        page.get_by_label('入场监控与订单宽度', exact=True).select_option('6')
+        page.get_by_label('已确认计划 · 只读宽度', exact=True).select_option('6')
         assert abs(page.locator('.plan-entry-panel').bounding_box()['width'] - page.locator('.plan-summary').bounding_box()['width']) < 2
+        page.get_by_role('button', name='已确认计划 · 只读上移', exact=True).click()
+        assert page.locator('.confirmed-workspace > .workspace-grid > .workspace-pane').first.get_attribute('id') == 'workspace-plan'
+        page.get_by_role('button', name='拖动已确认计划 · 只读', exact=True).drag_to(page.get_by_role('button', name='拖动入场监控与订单', exact=True))
+        assert page.locator('.confirmed-workspace > .workspace-grid > .workspace-pane').first.get_attribute('id') == 'workspace-entry'
+        page.get_by_role('button', name='行情工作区 · 底层 / 组合上移', exact=True).click()
+        assert page.locator('.confirmed-workspace > .workspace-grid > .workspace-pane').nth(1).get_attribute('id') == 'workspace-market'
+        resize = page.get_by_role('button', name='调整入场监控与订单宽高', exact=True)
+        resize.scroll_into_view_if_needed()
+        handle = resize.bounding_box()
+        height_before = page.locator('#workspace-entry .workspace-pane-body').bounding_box()['height']
+        page.mouse.move(handle['x'] + handle['width']/2, handle['y'] + handle['height']/2)
+        page.mouse.down()
+        page.mouse.move(handle['x'] + handle['width']/2, handle['y'] + handle['height']/2 - 60, steps=5)
+        page.mouse.up()
+        assert abs(page.locator('#workspace-entry .workspace-pane-body').bounding_box()['height'] - (height_before - 60)) < 3
+        page.reload()
+        page.get_by_role('button', name='查看', exact=True).click()
+        page.get_by_role('button', name='开始本次交易', exact=True).wait_for()
+        assert page.locator('.confirmed-workspace > .workspace-grid > .workspace-pane').nth(1).get_attribute('id') == 'workspace-market'
+        assert abs(page.locator('#workspace-entry .workspace-pane-body').bounding_box()['height'] - (height_before - 60)) < 3
         page.get_by_role('button', name='恢复布局', exact=True).click()
+        assert page.locator('.confirmed-workspace > .workspace-grid > .workspace-pane').first.get_attribute('id') == 'workspace-entry'
+        assert page.locator('#workspace-entry .workspace-pane-body').evaluate('el=>el.style.height') == ''
+        page.get_by_role('button', name='工作区全屏 ⛶', exact=True).click()
+        assert page.locator('.sidebar').is_hidden() and page.locator('.topbar').is_hidden()
+        page.keyboard.press('Escape')
+        assert page.locator('.sidebar').is_visible()
+        page.get_by_role('button', name='放大底层走势图', exact=True).click()
+        assert page.locator('#workspace-market').evaluate('el=>getComputedStyle(el).position') == 'fixed'
+        assert page.locator('#market-underlying').is_visible() and page.locator('#market-net').is_hidden()
+        overview = page.locator('.workspace-overview').bounding_box()
+        chart_panel = page.locator('#workspace-market').bounding_box()
+        assert overview['y'] >= 0 and overview['y'] + overview['height'] < chart_panel['y']
+        page.locator('#market-underlying svg .native-candle').first.wait_for()
+        page.screenshot(path=str(output / 'workbench-chart-expanded.png'), full_page=False, animations='disabled')
+        page.keyboard.press('Escape')
+        assert page.locator('.pane-expanded').count() == 0 and page.locator('#market-net').is_visible()
+        assert len([call for call in calls if call[0] == 'POST']) == posts_before_layout
         page.locator(".plan-editor > summary").click()
         assert page.locator(".plan-legs").get_by_role("columnheader", name="A 报价参考").count() == 1
         assert "4.23" in page.locator(".plan-legs").inner_text()
@@ -414,12 +458,15 @@ def test_visible_workbench_import_details_and_navigation():
         assert page.locator("body").evaluate("element => getComputedStyle(element).color") == "rgb(33, 50, 70)"
         page.evaluate("window.scrollTo(0,0)")
         page.evaluate("() => new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
+        page.wait_for_function('window.scrollY === 0 && document.querySelector(".topbar").getBoundingClientRect().top === 0')
+        page.screenshot(path=str(output / "workbench-plan-confirmed-top.png"), full_page=False, animations="disabled")
         page.screenshot(path=str(output / "workbench-plan-confirmed.png"), full_page=True, animations="disabled")
         page.set_viewport_size({"width": 390, "height": 844})
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert page.locator(".plan-entry-panel").bounding_box()["y"] < page.locator(".plan-summary").bounding_box()["y"]
         page.evaluate("window.scrollTo(0,0)")
         page.evaluate("() => new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
+        page.wait_for_function('window.scrollY === 0')
         page.screenshot(path=str(output / "workbench-plan-confirmed-mobile.png"), full_page=True, animations="disabled")
         page.set_viewport_size({"width": 1440, "height": 950})
         page.get_by_role("button", name="开始本次交易").click()
