@@ -10,7 +10,7 @@ from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.lifecycle_allocation import (
     LifecycleAllocationRequest, LifecycleAllocationReceipt, LifecycleLotAttribution,
-    LifecycleAllocationQuery, LifecycleAllocationPage,
+    LifecycleAllocationQuery, LifecycleAllocationPage, LifecycleLotIdentity,
 )
 from ati_shared_sdk.common.options.models import OptionExecutionSpec
 
@@ -116,9 +116,34 @@ class OptionLifecycleAllocationService:
                 ORDER BY financial_sequence LIMIT :limit""",
                 {"key": account_key(request.context), "after": request.after_sequence, "limit": request.limit + 1})
             receipts = [retained(state) for state in states[:request.limit]]
+            reversals=[item for item in receipts if not item.attributions and item.request.previous_event_ref]
+            affected={}
+            if reversals:
+                activities=sorted({activity_key(item.event) for item in reversals})
+                parameters={"key":account_key(request.context),**{f"activity_{i}":value for i,value in enumerate(activities)}}
+                placeholders=','.join(f":activity_{i}" for i in range(len(activities)))
+                history=await rows(session,f"""SELECT * FROM option_lifecycle_allocation
+                    WHERE account_key=:key AND activity_key IN ({placeholders})
+                    ORDER BY financial_sequence LIMIT 10001""",parameters)
+                require(len(history)<=10000,"OWNERSHIP_EVIDENCE_LIMIT","Lifecycle lineage exceeds its bound.")
+                previous={}
+                for state in history:
+                    item=retained(state)
+                    require(item.event.revision_ref not in previous,"LIFECYCLE_AUTHORITY_CONFLICT","Lifecycle revision has duplicate authority.")
+                    previous[item.event.revision_ref]=item
+                for receipt in reversals:
+                    ancestor=receipt
+                    while not ancestor.attributions and ancestor.request.previous_event_ref:
+                        parent=previous.get(ancestor.request.previous_event_ref)
+                        require(parent is not None and activity_key(parent.event)==activity_key(receipt.event)
+                            and parent.event.revision<ancestor.event.revision,
+                            "LIFECYCLE_AUTHORITY_CONFLICT","Lifecycle reversal requires intact earlier attribution.")
+                        ancestor=parent
+                    affected[receipt.event.revision_ref]=[LifecycleLotIdentity(**{key:getattr(item,key)
+                        for key in ('lot_id','basket_id','round_id','leg_id','contract_id')}) for item in ancestor.attributions]
         await self.ownership.guard.guard(request.context)
         return LifecycleAllocationPage(query=request, receipts=receipts, has_more=len(states) > request.limit,
-            next_sequence=receipts[-1].financial_sequence if receipts else request.after_sequence)
+            next_sequence=receipts[-1].financial_sequence if receipts else request.after_sequence,affected_lots=affected)
 
     async def review(self, query):
         from .options_ownership import ownership_projection
