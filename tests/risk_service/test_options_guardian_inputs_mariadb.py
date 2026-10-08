@@ -48,7 +48,7 @@ from src.orders.options_collector import OptionJournalCollector
 from src.orders.options_leases import OptionWriterLeaseRepository
 from src.orders.options_group_service import OptionGroupService
 from ati_shared_sdk.common.options.cancel import OptionCancelClient, OptionCancelRequest
-from ati_shared_sdk.common.options.reprice import OptionReplaceRequest, OptionEntryReplacementRequest
+from ati_shared_sdk.common.options.reprice import OptionReplaceRequest
 from src.orders.options_terminal import OptionTerminalService
 from src.orders.options_emergency import OptionEmergencyService
 from ati_shared_sdk.common.options.emergency import OptionEmergencyRequest
@@ -397,6 +397,21 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             receipt = preparation.model_dump(mode="json")
                             identity = preparation.protection.session.protection_session_id
                             command = preparation.protection.entry_authorization.command
+                            async def user_control(operation, values, key):
+                                current_round = await local.repository.round(round_id)
+                                body = {"context": target.model_dump(mode="json"),
+                                    "expected_version": current_round["resource_version"], "reason": "user " + operation, **values}
+                                control_app = local_options_app(local, jwt_secret="local-fixture-only", worker_enabled=False)
+                                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=control_app), base_url="http://options",
+                                        headers={"Authorization": "Bearer " + authorization}) as user_http:
+                                    url = "/options-api/v1/rounds/" + round_id + "/" + operation
+                                    response = await user_http.post(url, headers={"Idempotency-Key": key}, json=body)
+                                    assert response.status_code == 202, response.text
+                                    assert (await user_http.post(url, headers={"Idempotency-Key": key}, json=body)).json() == response.json()
+                                    await local.run_once()
+                                    status = await user_http.get(response.json()["status_url"])
+                                    assert status.status_code == 200 and status.json()["approved_by"] == subject, status.text
+                                    return status.json()
                             prepared = await repository.get(identity, target)
                             assert prepared.session.status == "PREPARED" and prepared.account_evidence.complete
                             await options.submit_group(command)
@@ -416,10 +431,10 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             await observe()
                             original_open = command
                             current_open = await groups.details(target, command.order_group.order_group_id)
-                            change = OptionReplaceRequest(context=target, command_id="open-reprice-" + str(uuid4()),
-                                expected_version=current_open["resource_version"], new_signed_limit="1.6",
-                                quote_snapshot_hash=command.quote_snapshot_hash)
-                            await options.replace_group(command.order_group.order_group_id, change)
+                            open_control = await user_control("reprice", {"group_id": command.order_group.order_group_id,
+                                "expected_group_version": current_open["resource_version"], "new_signed_limit": "1.6",
+                                "quote_snapshot_hash": command.quote_snapshot_hash}, "open-reprice")
+                            assert open_control["phase"] == "CANCEL_REQUESTED", open_control
                             cancellation = next(item for item, _ in await orders_app.state.option_group_service.cancels.pending()
                                 if item.original.order_group.order_group_id == command.order_group.order_group_id)
                             await orders_app.state.option_group_service.dispatch_cancel(cancellation)
@@ -429,10 +444,13 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             await market.orders_runner.reconcile_options(ReconcileOptionsRequest(**dataclass_to_payload(native_scope), since=None, cursor=None))
                             await consume_native_orders()
                             await observe()
-                            replacement_request = OptionEntryReplacementRequest(context=target, command_id="open-successor-" + str(uuid4()),
-                                protection_session_id=identity, previous_group_id=command.order_group.order_group_id)
-                            entry_replacement = await entry_client.replace(replacement_request)
-                            assert await entry_client.replace(replacement_request) == entry_replacement
+                            local = LocalOptionsService(LocalOptionsRepository(sessions), risk=entry_client, orders=options, guard=guard,
+                                protection=OptionProtectionClient("http://risk", service_token=tokens["options"], client=risk_http))
+                            await local.run_once()
+                            completed_control = await local.controls.get(open_control["control_id"])
+                            assert completed_control["phase"] == "SUCCEEDED", completed_control
+                            entry_replacement = OptionEntryPrepared.model_validate(completed_control["preparation"])
+                            assert (await local.process_control(open_control["control_id"])) == completed_control
                             command = entry_replacement.protection.entry_authorization.command
                             assert command.order_group.groups == 1 and command.order_group.signed_limit == "1.6"
                             assert command.order_group.round_id == original_open.order_group.round_id
@@ -454,10 +472,21 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             held = await guardian.evaluate(armed)
                             assert held.last_evaluation.action == "HOLD" and held.last_evaluation.liquidation_value == "1.3"
                             assert held.last_evaluation.entry_signed_premium == "0"
+                            from decimal import Decimal
+                            tightened_stop = str((Decimal(held.session.effective_stop_value) + Decimal("1.3")) / 2)
+                            tightened = await user_control("tighten", {"expected_protection_version": held.session.resource_version,
+                                "new_stop_value": tightened_stop}, "tighten")
+                            assert tightened["phase"] == "SUCCEEDED", tightened
+                            assert Decimal(tightened["result"]["session"]["effective_stop_value"]) == Decimal(tightened_stop)
+                            held = await repository.get(identity, target)
                             market.native.long_bid = "1.5"
                             triggered = await guardian.evaluate(held)
                             assert triggered.last_evaluation.reason == "STOP" and triggered.close_reason == "STOP"
                             assert triggered.session.status == "EXIT_REQUESTED" and triggered.active_close_intent_id
+                            requested_close = await user_control("close", {"expected_protection_version": triggered.session.resource_version}, "close")
+                            assert requested_close["phase"] == "SUCCEEDED", requested_close
+                            assert requested_close["result"]["active_close_intent_id"] == triggered.active_close_intent_id
+                            triggered = await repository.get(identity, target)
                             accepted = await guardian.close(triggered)
                             authorized = await repository.get(identity, target)
                             close_command = authorized.close_authorization.command
@@ -484,12 +513,11 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert working.session.active_close_group_id == close_command.order_group.order_group_id
                             group_id = close_command.order_group.order_group_id
                             current = await groups.details(target, group_id)
-                            reprice_request = OptionReplaceRequest(context=target, command_id="reprice-" + str(uuid4()),
-                                expected_version=current["resource_version"], new_signed_limit="-0.25",
-                                quote_snapshot_hash=close_command.quote_snapshot_hash)
-                            controls = OptionProtectionClient("http://risk", service_token=tokens["options"], client=risk_http)
-                            repriced = await controls.replace_close(identity, group_id, reprice_request)
-                            assert repriced == await controls.replace_close(identity, group_id, reprice_request)
+                            close_control = await user_control("reprice", {"group_id": group_id,
+                                "expected_group_version": current["resource_version"], "new_signed_limit": "-0.25",
+                                "quote_snapshot_hash": close_command.quote_snapshot_hash}, "close-reprice")
+                            assert close_control["phase"] == "SUCCEEDED", close_control
+                            reprice_request = OptionReplaceRequest.model_validate(close_control["backend"]["request"])
                             cancel_command = next(command for command, _ in await orders_app.state.option_group_service.cancels.pending()
                                 if command.original.order_group.order_group_id == group_id)
                             cancel_receipt = await orders_app.state.option_group_service.dispatch_cancel(cancel_command)
@@ -643,6 +671,8 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             for leg in recovered_native["legs"]: leg["filled_qty"] = leg["qty"]
                             await market.orders_runner.reconcile_options(reconcile_query)
                             await consume_native_orders()
+                            # The fixture drives both production loops manually.
+                            await guardian.run_once()
                             await guardian.observe_once()
                             recovered = await repository.get(identity, target)
                             assert recovered.session.status == "CLOSED", recovered.health_reasons
@@ -794,7 +824,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert not any(actual.values()) and len(market.native.submitted) == 11
                 finally:
                     async with sessions() as session:
-                        for table in ("option_local_operation", "option_local_round", "option_local_plan"):
+                        for table in ("option_local_control", "option_local_operation", "option_local_round", "option_local_plan"):
                             await session.execute(f"DELETE FROM {table} WHERE basket_id IN (SELECT basket_id FROM option_local_basket WHERE account_key=:key)", {"key": scope.key})
                         await session.execute("DELETE FROM option_local_basket WHERE account_key=:key", {"key": scope.key})
                         for table in ("option_entry_resolution", "option_entry_policy_definition", "broker_option_cancel", "broker_option_lifecycle_evidence", "broker_option_dispatch", "option_entry_replacement", "option_protection_command", "option_protection_session", "option_account_outbox", "option_account_fee", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):
