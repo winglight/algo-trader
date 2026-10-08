@@ -72,7 +72,7 @@ class LocalControlRepository:
             current = checked(saved["payload"], saved["payload_hash"])
             self.rounds.version(saved, request.expected_version)
             require(current["entry_request"]["context"] == body["context"], "EXECUTION_TARGET_CHANGED", "Control context differs from the frozen round.")
-            require(current["state"] not in {"PREPARING", "OPEN_REQUESTED", "CLOSED", "CANCELED", "BLOCKED"},
+            require(kind == "LIFECYCLE" or current["state"] not in {"PREPARING", "OPEN_REQUESTED", "CLOSED", "CANCELED", "BLOCKED"},
                     "ROUND_CONTROL_UNAVAILABLE", "The prepared active round is required.")
             identity = self.rounds.operation_id(item["basket_id"], subject, command_id)
             if kind == "EMERGENCY":

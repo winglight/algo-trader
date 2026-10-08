@@ -199,7 +199,21 @@ def test_visible_workbench_import_details_and_navigation():
                     items=[dict(kind='POSITION_DIFF',source='Account',identity=spec['legs'][0]['contract']['contract_id'],reasons=['POSITION_MISMATCH'],
                         facts=dict(round_signed_contracts=1,broker_signed_contracts=2,account_owned_signed_contracts=1,unallocated_signed_contracts=1)),
                         dict(kind='UNALLOCATED_LIFECYCLE',source='Account',identity=spec['legs'][0]['contract']['contract_id'],reasons=['LIFECYCLE_OWNERSHIP_REQUIRED'],
-                            facts=dict(kind='ASSIGNMENT',revision=1,effective_date='2026-10-08'))])
+                            facts=dict(kind='ASSIGNMENT',revision=1,effective_date='2026-10-08',event_ref='8'*64))])
+            elif path == '/rounds/round-fixture/lifecycle-review':
+                assert parse_qs(urlparse(request.url).query)['event_ref']==['8'*64]
+                payload=dict(round_id='round-fixture',basket_id='basket-fixture',context=target,resource_version=round_version,review_hash='9'*64,
+                    event=dict(event_ref='8'*64,kind='ASSIGNMENT',revision=1,correction_of_revision=None,contract_id=spec['legs'][0]['contract']['contract_id'],
+                        signed_option_contracts_delta=1,delivered_shares=-100,cash_delta='60000.123456789012',currency='USD',effective_at=None,effective_date='2026-10-08'),
+                    previous_event_ref=None,previous_attributions=[],can_allocate=True,reasons=[],account_as_of='2026-10-08T12:00:00Z',observed_at='2026-10-08T12:00:01Z',
+                    lots=[dict(lot_id='lot-fixture',basket_id='basket-fixture',round_id='round-fixture',signed_remaining_contracts=-2,reserved_close_contracts=0,available_contracts=2)])
+            elif path == '/rounds/round-fixture/lifecycle-review/allocate':
+                body=request.post_data_json
+                assert request.headers['idempotency-key'] and body==dict(context=target,expected_version=round_version,event_ref='8'*64,previous_event_ref=None,
+                    review_hash='9'*64,allocations=[dict(lot_id='lot-fixture',contracts=1)],reason='核对指派活动与原成交归属')
+                round_version+=1
+                control_id='control-lifecycle'
+                payload=dict(resource_id=control_id,status='ACCEPTED')
             elif path in ('/rounds/round-fixture/lifecycle','/rounds/round-fixture/lifecycle/9'):
                 receipt=dict(sequence=9,event_ref='lifecycle-fixture',kind='ASSIGNMENT',source='IB_ACCOUNT',revision=1,correction_of_revision=None,
                     contract_id=spec['legs'][0]['contract']['contract_id'],effective_at=None,effective_date='2026-10-08',allocated_at='2026-10-08T12:00:00Z',
@@ -221,6 +235,8 @@ def test_visible_workbench_import_details_and_navigation():
             elif path.startswith("/controls/"):
                 assert path == "/controls/" + control_id
                 payload = dict(control_id=control_id, phase="SUCCEEDED", reasons=[])
+                if control_id=='control-lifecycle':
+                    payload['result']=dict(event=dict(kind='ASSIGNMENT',revision=1),review_required=True,attributions=[dict(lot_id='lot-fixture',delivered_shares=-100)])
             elif path.startswith("/rounds/round-fixture/") and request.method == "POST":
                 body = request.post_data_json
                 assert body["expected_version"] == round_version and body["context"] == target and body["reason"]
@@ -363,6 +379,30 @@ def test_visible_workbench_import_details_and_navigation():
         page.get_by_text('持仓差异',exact=True).wait_for()
         page.get_by_text('账户 broker 张数：2',exact=True).wait_for()
         page.screenshot(path=str(output / 'workbench-reconciliation.png'),full_page=True)
+        assert not any('/lifecycle-review?' in call[1] for call in calls)
+        page.get_by_role('button',name='复核归属',exact=True).click()
+        page.get_by_role('heading',name='复核生命周期归属',exact=True).wait_for()
+        submit_lifecycle=page.get_by_role('button',name='确认归属本版事件',exact=True)
+        assert submit_lifecycle.is_disabled()
+        page.get_by_role('spinbutton',name='归属 lot-fixture 张数',exact=True).fill('1')
+        assert submit_lifecycle.is_disabled()
+        page.locator('[name="lifecycle-reason"]').fill('核对指派活动与原成交归属')
+        page.evaluate('() => {window.scrollTo(0,0);return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));}')
+        assert not submit_lifecycle.is_disabled()
+        page.screenshot(path=str(output/'workbench-lifecycle-review.png'),full_page=True,animations="disabled")
+        page.set_viewport_size({'width':390,'height':844})
+        page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.evaluate('() => {window.scrollTo(0,0);return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));}')
+        page.screenshot(path=str(output/'workbench-lifecycle-review-mobile.png'),full_page=True,animations="disabled")
+        page.set_viewport_size({'width':1440,'height':950})
+        submit_lifecycle.click()
+        page.get_by_text('生命周期归属已保存 · 修订 1 · 交割需复核',exact=True).wait_for()
+        assert submit_lifecycle.is_disabled()
+        assert not page.locator('#lifecycle-review-result pre').is_visible()
+        page.evaluate('() => {window.scrollTo(0,0);return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));}')
+        page.screenshot(path=str(output/'workbench-lifecycle-review-saved.png'),full_page=True,animations="disabled")
+        page.get_by_role('button',name='关闭归属复核',exact=True).click()
         assert not any('/lifecycle?' in call[1] for call in calls)
         page.get_by_role('tab',name='生命周期与交割',exact=True).click()
         page.get_by_text('交割需复核',exact=True).wait_for()
@@ -477,7 +517,7 @@ def test_visible_workbench_import_details_and_navigation():
         page.get_by_role("link", name="接收箱", exact=True).click()
         page.locator("#upload").set_input_files(dict(name="signed-options.json", mimeType="application/json", buffer=b'{"jws":"isolated-fixture"}'))
         page.get_by_role("heading", name="方案来源与复核").wait_for()
-        assert len([call for call in calls if call[0] == "POST"]) == 16
+        assert len([call for call in calls if call[0] == "POST"]) == 17
         assert not errors, errors
         page.screenshot(path=str(output / "workbench-desktop.png"), full_page=True)
         page.set_viewport_size({"width": 390, "height": 844})

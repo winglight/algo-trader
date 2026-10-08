@@ -120,6 +120,42 @@ class OptionLifecycleAllocationService:
         return LifecycleAllocationPage(query=request, receipts=receipts, has_more=len(states) > request.limit,
             next_sequence=receipts[-1].financial_sequence if receipts else request.after_sequence)
 
+    async def review(self, query):
+        from .options_ownership import ownership_projection
+        from ati_shared_sdk.common.options.lifecycle_review import LifecycleReviewQuery, LifecycleReviewEvidence, LifecycleReviewLot
+        query = LifecycleReviewQuery.model_validate(query.model_dump(mode="json"))
+        require(self.ownership is not None and self.ownership.guard is not None and self.account is not None,
+            "LIFECYCLE_ALLOCATION_UNAVAILABLE", "Review requires scoped Orders and independent Account evidence.")
+        await self.ownership.guard.guard(query.context)
+        proof = await self.account.snapshot(query.context, refresh=True)
+        proof.require_fresh()
+        matches = [event for event in proof.observation.lifecycle_events if event.revision_ref == query.event_ref]
+        require(len(matches) == 1, "LIFECYCLE_REVISION_STALE", "Select the current native lifecycle revision.")
+        event = matches[0]
+        require(event.kind in {"EXERCISE","ASSIGNMENT","EXPIRATION"},
+            "LIFECYCLE_ALLOCATION_UNSUPPORTED", "Only explicit option retirement events can be attributed.")
+        await self.ownership.guard.guard(query.context)
+        async with self.ownership.repository.sessions() as session:
+            await lock_account(session, query.context)
+            state = await row(session, """SELECT * FROM option_lifecycle_allocation
+                WHERE account_key=:key AND activity_key=:activity ORDER BY revision DESC LIMIT 1""",
+                dict(key=account_key(query.context),activity=activity_key(event)))
+            previous = retained(state) if state else None
+            _,_,_,projection,_,_ = await ownership_projection(session,query.context,exclude_lifecycle_activity=activity_key(event))
+            candidates=[]
+            for lot in projection.lots.values():
+                if lot.contract_id != event.contract_id:
+                    continue
+                available = max(0,lot.direction*lot.signed_remaining) if not lot.reserved_contracts and event.signed_option_contracts_delta*lot.direction<0 else 0
+                candidates.append(LifecycleReviewLot(lot_id=lot.lot_id,basket_id=lot.basket_id,round_id=lot.round_id,
+                    leg_id=lot.leg_id,contract_id=lot.contract_id,signed_remaining_contracts=lot.signed_remaining,
+                    reserved_close_contracts=lot.reserved_contracts,available_contracts=available))
+            require(len(candidates)<=1000,"OWNERSHIP_EVIDENCE_LIMIT","Lifecycle review exceeds its lot bound.")
+            now=(await row(session,"SELECT UTC_TIMESTAMP(6) AS now",{}))["now"].replace(tzinfo=timezone.utc)
+        await self.ownership.guard.guard(query.context)
+        return LifecycleReviewEvidence(query=query,event=event,previous=previous,lots=sorted(candidates,key=lambda item:item.lot_id),
+            account_checkpoint=proof.checkpoint,account_as_of=proof.observation.as_of,observed_at=utc_string(now))
+
     async def _command(self, session, request):
         state = await row(session, "SELECT * FROM option_lifecycle_allocation WHERE account_key=:key AND command_id=:id",
             {"key": account_key(request.context), "id": request.command_id})

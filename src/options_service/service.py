@@ -229,6 +229,13 @@ class LocalOptionsService:
             backend, kind = current["backend"], current["kind"]
             target = ExecutionTarget.model_validate(backend["request"]["context"])
             await self.guard.guard(target)
+            if kind == "LIFECYCLE":
+                from ati_shared_sdk.common.options.lifecycle_allocation import LifecycleAllocationRequest
+                result = await self.orders.allocate_lifecycle(LifecycleAllocationRequest.model_validate(backend["request"]))
+                await self.guard.guard(target)
+                current.update(phase="SUCCEEDED",result=result.model_dump(mode="json"),reasons=[])
+                await self.controls.save(current)
+                return await self.controls.get(control_id)
             if kind == "EMERGENCY":
                 from ati_shared_sdk.common.options.emergency import OptionEmergencyRequest
                 result = await self.orders.emergency_close(backend["session_id"], OptionEmergencyRequest.model_validate(backend["request"]))
@@ -393,7 +400,9 @@ class LocalOptionsService:
                 if code in {"VERSION_CONFLICT", "PRICE_POLICY_EXCEEDED", "REPRICE_QUOTE_UNKNOWN",
                             "REPLACE_ALREADY_REQUESTED", "ORDER_ALREADY_TERMINAL", "ENTRY_ALREADY_FILLED",
                             "ENTRY_REPLACEMENT_BLOCKED", "PROTECTION_CLOSED", "STOP_LOOSENING_FORBIDDEN", "ROUND_CANCEL_PENDING",
-                            "WRITER_LEASE_BUSY", "WRITER_LEASE_VERSION_CONFLICT"}:
+                            "WRITER_LEASE_BUSY", "WRITER_LEASE_VERSION_CONFLICT",
+                            "LIFECYCLE_REVISION_STALE", "LIFECYCLE_REVISION_CONFLICT", "LIFECYCLE_ALLOCATION_INVALID",
+                            "LIFECYCLE_ALLOCATION_UNSUPPORTED", "LIFECYCLE_LOT_UNAVAILABLE"}:
                     current["phase"] = "FAILED"
                 await self.controls.save(current)
                 logging.getLogger(__name__).warning("Local control %s remains %s: %s", identity, current["phase"], code)

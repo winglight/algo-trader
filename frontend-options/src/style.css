@@ -22,3 +22,5 @@
 .research-scopes{border:1px solid var(--line);border-radius:6px;padding:14px;margin:18px 0}.research-scopes legend{font-size:11px;color:var(--muted)}.research-buttons{display:flex;gap:10px;flex-wrap:wrap}.research-settings .check{margin:12px 0}.research-settings+#research-batches{margin-top:18px}#content:has(.research-settings){background:none;border:0;padding:0;box-shadow:none}#research-batches label{max-width:230px}#consent-result{margin-top:12px;font-size:11px;line-height:1.8}
 
 .reconciliation-table{min-width:620px}.reconciliation-table button{white-space:nowrap}
+
+.lifecycle-review-contract{font-size:11px;margin:8px 0}.lifecycle-review-contract small{display:block;margin-top:4px}
