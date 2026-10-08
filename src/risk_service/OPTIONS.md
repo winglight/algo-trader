@@ -222,6 +222,14 @@ retained native terminal order and matching executions from Orders, refreshes a
 complete Account snapshot after that native observation, then revalidates the
 same Orders facts before entering the account transaction.
 
+The Account snapshot must include independently booked cash executions. Every
+Orders fill must match one native Account FILL by its full activity ID or UUID
+candidate, native order, qualified asset, side, quantity and price. Alpaca retains
+the original activity and order bytes before reading account funds. A newer
+snapshot timestamp alone cannot authorize reflection; absent or ambiguous booked
+executions leave the reservation COMMITTED. This does not certify native source
+completeness or add a broker capability.
+
 Account funds refresh, REFLECTED mutation, complete proof outbox and permanent
 command receipt commit together. Duplicate BP/cash deductions become zero while
 held position risk remains unchanged, including when entry is halted. No caller

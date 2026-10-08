@@ -11,6 +11,7 @@ from contextlib import AsyncExitStack
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from hashlib import sha256
 from pathlib import Path
 from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock
@@ -55,6 +56,7 @@ from src.orders.models import OrderFillRecord
 from src.risk_service.routes.exposure import dispatch_router as risk_router, activation_router
 from src.risk_service.exposure_activation import AccountAdmissionActivation, AccountAdmissionPolicies
 from src.account.options_service import OptionAccountEvidenceService
+from src.account.options_projection import RunnerAccountEvidence
 from tests.account.test_options_api_security import app_for as account_app
 from tests.account.test_options_repository_mariadb import copy, evidence
 from tests.broker_runner.test_options_context_mariadb import runtime
@@ -143,12 +145,16 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 class FreshBroker:
                     values = None
                     spent = Decimal(0)
+                    projection = None
                     async def guard_target(self, target):
                         await guard.guard(target)
                     async def option_account_observation(self, target):
+                        native = await self.projection.option_account_observation(target) if self.spent else None
                         env.now[0] = datetime.now(timezone.utc)
                         self.values = evidence(target, env.now[0])
-                        return copy(self.values[0], snapshot_id="activation-native-" + str(self.spent), source_checkpoint="activation-native-" + str(self.spent),
+                        snapshot = native.snapshot_id if native is not None else "activation-native-" + str(self.spent)
+                        return copy(self.values[0], snapshot_id=snapshot, source_checkpoint=snapshot,
+                            cash_executions=native.cash_executions if native is not None else [],
                             cash_available=str(Decimal(self.values[0].cash_available) - self.spent),
                             option_buying_power=str(Decimal(self.values[0].option_buying_power) - self.spent))
                     async def option_account_capabilities(self, target):
@@ -220,18 +226,27 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 adapter.place_stock_order_guarded.assert_awaited_once()
                 # Continue this admitted order through the real adapter's REST
                 # read and DELETE boundary. Only the external broker is synthetic.
-                native_status, deletes = ["new"], []
+                native_status, deletes, activities = ["new"], [], []
+                execution_id = "00000000-0000-4000-8000-000000000003"
+                archive = {}
                 def transport(request):
                     assert request.url.host == "paper-api.alpaca.markets"
                     if request.url.path == "/v2/account":
-                        return httpx.Response(200, json={"id": adapter.native})
+                        return httpx.Response(200, json=dict(id=adapter.native, currency="USD", equity="100",
+                            cash="80", buying_power="80", options_buying_power="80"))
+                    if request.url.path == "/v2/account/activities":
+                        return httpx.Response(200, json=activities if request.url.params["activity_types"] == "FILL" else [])
+                    if request.url.path in {"/v2/positions", "/v2/orders"}:
+                        return httpx.Response(200, json=[])
                     if request.method == "DELETE":
                         assert request.url.path == "/v2/orders/00000000-0000-4000-8000-000000000001"
                         deletes.append(request)
                         native_status[0] = "pending_cancel"
                         return httpx.Response(204)
-                    assert request.method == "GET" and request.url.path == "/v2/orders:by_client_order_id"
-                    assert request.url.params["client_order_id"] == retained["native_dispatch"].stock.client_order_id
+                    assert request.method == "GET" and request.url.path in {
+                        "/v2/orders:by_client_order_id", "/v2/orders/" + result.adapter_order_id}
+                    if request.url.path == "/v2/orders:by_client_order_id":
+                        assert request.url.params["client_order_id"] == retained["native_dispatch"].stock.client_order_id
                     return httpx.Response(200, json=dict(id=result.adapter_order_id,
                         asset_id="00000000-0000-4000-8000-000000000002", asset_class="us_equity", order_class="simple",
                         client_order_id=retained["native_dispatch"].stock.client_order_id, symbol="SPY", side="buy",
@@ -241,6 +256,13 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 backend = AlpacaClients(AlpacaPaperSettings.from_mapping(settings), option_http_transport=httpx.MockTransport(transport))
                 native_adapter = AlpacaPaperAdapter(settings, backend=backend)
                 native_adapter._connected, native_adapter._account_id = True, adapter.native
+                async def retain(raw):
+                    reference = sha256(raw).hexdigest()
+                    archive[reference] = raw
+                    return reference
+                async def account_state(scope):
+                    return await native_adapter.option_account_state(scope, retain_lifecycle=retain)
+                broker_source.projection = RunnerAccountEvidence(SimpleNamespace(option_account_state=account_state))
                 adapter.cash_order_control_version = 1
                 adapter.bind_option_account = native_adapter.bind_option_account
                 adapter.read_cash_order = native_adapter.read_cash_order
@@ -255,9 +277,20 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 native_status[0] = "filled"
                 broker_source.spent = Decimal(20)
                 await service._repository.insert_fill(OrderFillRecord(order_id=env.order.id,
-                    adapter_id="alpaca_paper", adapter_execution_id=env.target.account_id + "-cash-fill",
+                    adapter_id="alpaca_paper", adapter_execution_id=execution_id,
                     fill_time=datetime.now(timezone.utc), quantity=1, price=20, currency="USD"))
+                assert await worker.tick() == []  # A newer funds snapshot alone proves no booking.
+                assert worker.last_errors[env.order.id] == "ACCOUNT_EXECUTIONS_UNREFLECTED"
+                pending = await env.client.get(retained["reservation_id"], env.target)
+                assert pending.status == "COMMITTED" and pending.remaining_bp_cash == "22"
+                activities.append(dict(id="202610080001::" + execution_id, activity_type="FILL", type="fill",
+                    order_id=result.adapter_order_id, symbol="SPY", side="buy", qty="1", price="20",
+                    transaction_time=utc_string(datetime.now(timezone.utc))))
                 assert await worker.tick() == [env.order.id]
+                booked = (await remote_account.snapshot(env.target, refresh=True)).observation.cash_executions
+                assert len(booked) == 1 and booked[0].execution_id == execution_id
+                assert json.loads(archive[booked[0].activity_ref])["id"] == activities[0]["id"]
+                assert json.loads(archive[booked[0].order_ref])["id"] == result.adapter_order_id
                 completed = await service._repository.get_by_id(env.order.id)
                 assert completed.status == OrderStatus.FILLED and completed.remaining_quantity == 0
                 reflection = CashReflectionRepository(env.dispatch_repo)

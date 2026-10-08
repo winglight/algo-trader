@@ -178,6 +178,7 @@ class ExposureService:
                 "ACCOUNT_RECONCILIATION_REQUIRED", "Reflection requires a complete independent Account checkpoint.")
         require(utc_datetime(evidence.observation.as_of) >= utc_datetime(filled.native_evidence.state.observed_at),
                 "ACCOUNT_CHECKPOINT_CHANGED", "Account must observe funds after the native terminal order.")
+        filled.require_account_executions(evidence.observation)
         # Account refresh may take time. Revalidate Orders' exact same retained
         # executions before the budget transaction, without trusting caller flags.
         current = StockReflectionEvidence.model_validate((await self.terminal_orders.exposure_reflection(query)).model_dump(mode="json"))
