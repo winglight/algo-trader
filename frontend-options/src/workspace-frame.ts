@@ -1,5 +1,6 @@
 import {request} from './api';
 import {marketMarkup,bindMarket} from './market-workspace';
+import {bindWorkspaceLayout} from './workspace-layout';
 type Row=Record<string,unknown>;
 const row=(value:unknown):Row=>value && typeof value==='object'?value as Row:{};
 const rows=(value:unknown):Row[]=>Array.isArray(value)?value.map(row):[];
@@ -7,7 +8,7 @@ type Escape=(value:unknown)=>string;
 const time=(value:unknown)=>typeof value==='string' && !isNaN(Date.parse(value))?new Date(value).toLocaleString('zh-CN',{timeZone:'America/New_York',hour12:false})+' ET':value;
 
 export function panelHead(id:string,title:string,extra=''){
-  return `<header class="workspace-panelhead"><h3>${title}</h3><div class="pane-tools">${extra}<button type="button" data-pane-collapse="${id}" aria-label="收起${title}" aria-expanded="true">−</button><button type="button" data-pane-expand="${id}" aria-label="放大${title}">⛶</button></div></header>`;
+  return `<header class="workspace-panelhead"><div class="pane-heading"><button type="button" class="pane-drag" data-pane-drag="${id}" aria-label="拖动${title}" title="调整布局后可拖动" draggable="false">⠿</button><h3>${title}</h3></div><div class="pane-tools">${extra}<button type="button" data-pane-collapse="${id}" aria-label="收起${title}" aria-expanded="true">−</button><button type="button" data-pane-expand="${id}" aria-label="放大${title}" aria-pressed="false">⛶</button></div></header>`;
 }
 
 export function workspaceSummary(item:Row,esc:Escape){
@@ -29,18 +30,9 @@ export function workspaceFooter(item:Row,esc:Escape){
 
 export function bindWorkspaceFrame(item:Row,signal:AbortSignal,esc:Escape){
   const workspace=document.querySelector<HTMLElement>('.confirmed-workspace');if(!workspace)return;
+  bindWorkspaceLayout(workspace,item,signal);
   bindTimeline(workspace,item,signal,esc);
   bindMarket(workspace,item,signal,esc);
-  workspace.addEventListener('click',event=>{
-    const button=(event.target as Element).closest<HTMLButtonElement>('button');if(!button)return;
-    if(button.dataset.paneCollapse){const pane=document.getElementById(button.dataset.paneCollapse);if(!pane)return;
-      const collapsed=pane.classList.toggle('pane-collapsed');button.setAttribute('aria-expanded',String(!collapsed));button.textContent=collapsed?'+':'−';button.setAttribute('aria-label',(collapsed?'展开':'收起')+pane.querySelector('h3')!.textContent);}
-    if(button.dataset.paneExpand){const pane=document.getElementById(button.dataset.paneExpand);if(!pane)return;
-      const expanded=!pane.classList.contains('pane-expanded');workspace.querySelectorAll('.pane-expanded').forEach(node=>node.classList.remove('pane-expanded'));pane.classList.toggle('pane-expanded',expanded);button.setAttribute('aria-label',(expanded?'还原':'放大')+pane.querySelector('h3')!.textContent);}
-    if(button.id==='workspace-reset'){workspace.querySelectorAll('.pane-collapsed,.pane-expanded').forEach(node=>node.classList.remove('pane-collapsed','pane-expanded'));workspace.querySelectorAll<HTMLButtonElement>('[data-pane-collapse]').forEach(node=>{node.setAttribute('aria-expanded','true');node.textContent='−';node.setAttribute('aria-label','收起'+node.closest('section,aside')!.querySelector('h3')!.textContent);});workspace.querySelectorAll<HTMLButtonElement>('[data-pane-expand]').forEach(node=>node.setAttribute('aria-label','放大'+node.closest('section,aside')!.querySelector('h3')!.textContent));workspace.dataset.equalColumns='false';}
-    if(button.id==='workspace-layout'){workspace.dataset.equalColumns=String(workspace.dataset.equalColumns!=='true');}
-  },{signal});
-  document.addEventListener('keydown',event=>{if(workspace.isConnected && event.key==='Escape')workspace.querySelectorAll('.pane-expanded [data-pane-expand]').forEach(node=>(node as HTMLButtonElement).click());},{signal});
 }
 
 function bindTimeline(workspace:HTMLElement,item:Row,signal:AbortSignal,esc:Escape){
