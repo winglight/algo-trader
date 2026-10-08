@@ -16,6 +16,7 @@ from ati_shared_sdk.common.options.orders_client import OptionOrdersClient
 from ati_shared_sdk.common.options.account_client import OptionAccountClient
 from ati_shared_sdk.common.options.broker_journal import JournalPage
 from ati_shared_sdk.common.options.lifecycle_allocation import LifecycleAllocationRequest, LifecycleAllocationQuery
+from ati_shared_sdk.common.options.delivery_lots import DeliveryLotQuery,project_delivery_lots
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
 from src.options_service.reconciliation_views import owned_lifecycle_receipt
 from src.account.options_repository import OptionAccountRepository
@@ -356,6 +357,14 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                         assert await options.allocate_lifecycle(allocation) == receipt
                         page = await options.lifecycle_allocations(LifecycleAllocationQuery(context=target, after_sequence=0, limit=100))
                         assert page.receipts == [receipt] and not page.has_more
+                        delivery_query=DeliveryLotQuery(context=target,basket_id=own.basket_id,round_id=own.round_id,limit=1)
+                        delivered=await options.delivery_lots(delivery_query)
+                        assert delivered.items==project_delivery_lots([receipt]) and not delivered.has_more
+                        delivery=delivered.items[0]
+                        assert delivery.signed_delivered_shares==-100 and delivery.cash_delta==own.cash_delta
+                        assert delivery.source_option_lot_id==own.lot_id and delivery.effective_at==event.effective_at and delivery.effective_date==event.effective_date
+                        after=await options.delivery_lots(delivery_query.model_copy(update=dict(after_lot_id=delivery.lot_id,expected_checkpoint=delivered.checkpoint)))
+                        assert not after.items and not after.has_more and after.checkpoint==delivered.checkpoint
                         allocated = await consumer.snapshot(target, refresh=True)
                         assert allocated.ownership.allocated_lifecycle_refs == [event.revision_ref]
                         assert next(lot for lot in allocated.ownership.lots if lot.lot_id == owned_short["lot_id"]).signed_remaining_contracts == -1
@@ -378,6 +387,14 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                         assert revised.attributions[0].delivered_shares == -200
                         assert Decimal(revised.attributions[0].cash_delta) == 2 * Decimal(cash)
                         assert await options.allocate_lifecycle(correction) == revised
+                        revised_delivery=await options.delivery_lots(delivery_query)
+                        assert len(revised_delivery.items)==1 and revised_delivery.items[0].lot_id==delivery.lot_id
+                        assert revised_delivery.items[0].delivery_event_id==delivery.delivery_event_id
+                        assert revised_delivery.items[0].signed_delivered_shares==-200
+                        assert revised_delivery.items==project_delivery_lots([receipt,revised])
+                        with pytest.raises(OptionDomainError) as stale_delivery:
+                            await options.delivery_lots(delivery_query.model_copy(update=dict(after_lot_id=delivery.lot_id,expected_checkpoint=delivered.checkpoint)))
+                        assert stale_delivery.value.code=='DELIVERY_PAGE_CHANGED' and stale_delivery.value.status==409
                         latest = await consumer.snapshot(target, refresh=True)
                         assert latest.ownership.allocated_lifecycle_refs == [corrected.revision_ref]
                         assert not latest.unallocated_lifecycle
@@ -418,6 +435,8 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                         assert zero['cash_delta']=='0' and zero['attributions']==[]
                         assert zero['affected_lots']==[item.model_dump(mode='json') for item in affected]
                         assert owned_lifecycle_receipt(reversed_receipt,'another-basket',own.round_id,detail=True,affected_lots=affected) is None
+                        assert not (await options.delivery_lots(delivery_query)).items
+                        assert project_delivery_lots(archive.receipts)==[]
                         restored_position = await consumer.snapshot(target, refresh=True)
                         assert restored_position.ownership.allocated_lifecycle_refs == [canceled.revision_ref]
                         assert not restored_position.unallocated_lifecycle

@@ -304,3 +304,18 @@ observation time/checkpoint churn, preserving current native revision, previous
 attribution, eligible quantities and round version. Native cash and shares stay
 server-owned; this operation never submits a broker order. Delivered stock exit
 and complete lifecycle reporting remain required follow-up work.
+
+Lifecycle history includes zero-effect reversals via bounded affected-lot
+identities from retained earlier allocations. Local exposes only the selected
+round's identities and zero current amounts; original cash/shares are not copied
+into a reversal receipt.
+
+GET /options-api/v1/rounds/{id}/delivery-lots reads the frozen prepared round's
+latest attributed delivery effects from the private Orders lifecycle port.
+Shared projection replaces revisions per native activity; event and lot IDs stay
+stable across corrections and a zero revision removes the active effect. The
+page is owner-scoped, bounded and checkpointed, with original Decimal cash and
+native date precision. This is a lifecycle-derived view, not broker stock
+inventory or an exit-consumed remaining quantity. It does not authorize stock
+orders or clear DELIVERY_REVIEW. Exact delivery-lot stock exits and their
+reservations/admission/actual-fill consumption remain required.

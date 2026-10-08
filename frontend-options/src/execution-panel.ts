@@ -6,7 +6,7 @@ import {bindLifecycleDetails, lifecycleView, reconciliationView} from './reconci
 type Row = Record<string, unknown>;
 const row = (value: unknown): Row => value && typeof value === 'object' ? value as Row : {};
 const rows = (value: unknown): Row[] => Array.isArray(value) ? value.map(row) : [];
-const labels: Record<string, string> = {groups: '委托', fills: '成交与费用', lots: '实际归属持仓', reconciliation: '对账缺口', lifecycle: '生命周期与交割'};
+const labels: Record<string, string> = {groups: '委托', fills: '成交与费用', lots: '实际归属持仓', reconciliation: '对账缺口', lifecycle: '生命周期与交割', deliveries:'交割 Lot'};
 const states: Record<string, string> = {PENDING: '待处理', SENDING: '发送中', SUBMISSION_UNKNOWN: '提交未知，待对账',
   ACKNOWLEDGED: '已受理', PARTIALLY_FILLED: '部分成交', FILLED: '已成交', CANCEL_PENDING: '撤单待确认',
   CANCELED: '已撤单', REJECTED: '已拒绝', EXPIRED: '已失效'};
@@ -50,8 +50,14 @@ export function bindExecutionPanel(round: Row, signal: AbortSignal, esc: (value:
       <td>${esc(item.signed_remaining_contracts)}</td><td>${esc(item.reserved_close_contracts)}</td><td class="mono">${esc(item.lot_id)}</td></tr>`));
     if (current && kind === 'reconciliation') body = reconciliationView(current,esc,contract);
     if (current && kind === 'lifecycle') body = lifecycleView(current,esc,contract);
+    if (current && kind === 'deliveries') body = '<p class="section-note">每个原生活动只保留最新归属修订；更正替换旧值，撤销归零后不在此列出。以下为原生交割归属效果，尚未扣除股票退出成交，不是当前券商股票持仓。</p>'+
+      (facts.length?table(['交割标的 / 来源期权','最新归属交割股数','原生现金变化 USD','日期 / 修订与来源'],facts.map(item=>`<tr>
+        <td><b>${esc(item.underlying)} · ${Number(item.signed_delivered_shares)>0?'交付多仓':'交付空仓'}</b><small>${contract(item.contract_id)}</small></td>
+        <td><span>${esc(item.signed_delivered_shares)}</span><small>交割需复核</small></td><td>${esc(item.cash_delta)}</td>
+        <td>${esc(item.effective_at ?? item.effective_date)}${item.effective_at?'':' · 仅日期'}<small>${esc(item.source)} · 修订 ${esc(item.revision)}</small>
+        <details class="order-identity"><summary>交割归属身份</summary><dl><div><dt>交割 Lot</dt><dd>${esc(item.lot_id)}</dd></div><div><dt>原期权 Lot</dt><dd>${esc(item.source_option_lot_id)}</dd></div><div><dt>交割活动 / 当前修订</dt><dd>${esc(item.delivery_event_id)}<br>${esc(item.event_ref)}</dd></div><div><dt>归属记录时刻 / 财务序列</dt><dd>${esc(item.allocated_at)} / ${esc(item.financial_sequence)}</dd></div></dl></details></td></tr>`)):'<div class="empty"><h3>当前没有有效归属交割 Lot</h3><p>仍须核对未归属事件与实际股票持仓。</p></div>');
     content.innerHTML = `<div class="execution-tabs" role="tablist" aria-label="订单事实">${Object.entries(labels).map(([value, label]) => `<button role="tab" aria-selected="${value === kind}" data-execution-tab="${value}">${label}</button>`).join('')}</div>
-      <div class="execution-status">${current?.source_state === 'NOT_PREPARED' ? '本轮尚未完成准备，尚无 Orders 查询依据。' : current?.kind === 'lifecycle' ? 'Orders 生命周期归属档案 · 按本轮筛选' : current ? `Orders 观察时刻 ${esc(reconciliation.as_of)} · ${reconciliation.complete ? '账户归属证据完整' : '账户归属仍需对账'}` : '选择后读取当前 Orders 事实。'}</div>
+      <div class="execution-status">${current?.source_state === 'NOT_PREPARED' ? '本轮尚未完成准备，尚无 Orders 查询依据。' : current?.kind === 'lifecycle' ? 'Orders 生命周期归属档案 · 按本轮筛选' : current?.kind==='deliveries'?`Orders 最新交割归属 · 查询时刻 ${esc(current.as_of)}` : current ? `Orders 观察时刻 ${esc(reconciliation.as_of)} · ${reconciliation.complete ? '账户归属证据完整' : '账户归属仍需对账'}` : '选择后读取当前 Orders 事实。'}</div>
       ${Array.isArray(reconciliation.quality_reasons) && reconciliation.quality_reasons.length ? `<p class="notice">${reconciliation.quality_reasons.map(esc).join('、')}</p>` : ''}
       ${message ? `<p class="notice error" role="alert">${esc(message)}</p>` : ''}
       ${kind==='fills'?'<section id="fee-review" class="fee-review" hidden></section>':''}
@@ -76,9 +82,9 @@ export function bindExecutionPanel(round: Row, signal: AbortSignal, esc: (value:
     const localRevision = ++revision;
     loading = true; render();
     try {
-      const scoped = kind === 'reconciliation' || kind === 'lifecycle';
+      const scoped = kind === 'reconciliation' || kind === 'lifecycle' || kind === 'deliveries';
       const query = new URLSearchParams({limit: '50'}); if (!scoped) query.set('kind',kind); if (cursor) query.set('cursor', cursor);
-      const result = await request<Row>(base + '/' + (scoped ? kind : 'execution') + '?' + query, queryController.signal);
+      const result = await request<Row>(base + '/' + (kind==='deliveries'?'delivery-lots':scoped ? kind : 'execution') + '?' + query, queryController.signal);
       if (!active() || revision !== localRevision) return;
       current = result; loading = false; render();
     } catch (error) {

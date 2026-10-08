@@ -30,6 +30,7 @@ from .operations_views import AuditQuery, audit_page, audit_detail, health_view
 from .performance import PerformanceQuery, performance_page
 from .research_views import ResearchBatchQuery, batch_page, batch_detail
 from .reconciliation_views import reconciliation_page, lifecycle_page
+from .delivery_views import delivery_page
 from .lifecycle_review import ReviewLifecycle, review_lifecycle, allocate_lifecycle
 
 
@@ -406,6 +407,11 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     async def round_lifecycle(round_id: str, cursor: str | None = Query(default=None,max_length=2048),
         limit: int = Query(default=50,ge=1,le=100), user=Depends(get_current_user)):
         return await lifecycle_page(service,round_id,user.username,cursor=cursor,limit=limit)
+
+    @app.get('/options-api/v1/rounds/{round_id}/delivery-lots')
+    async def round_delivery_lots(round_id: str, cursor: str | None = Query(default=None,max_length=2048),
+        limit: int = Query(default=50,ge=1,le=100),user=Depends(get_current_user)):
+        return await delivery_page(service,round_id,user.username,cursor=cursor,limit=limit)
 
     @app.get("/options-api/v1/rounds/{round_id}/lifecycle/{sequence}")
     async def round_lifecycle_receipt(round_id: str, sequence: int, user=Depends(get_current_user)):
