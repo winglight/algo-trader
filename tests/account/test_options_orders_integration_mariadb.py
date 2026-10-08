@@ -13,6 +13,8 @@ from ati_shared_sdk.common.options.http_errors import option_error_response
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.order_events import native_order_reference
 from ati_shared_sdk.common.options.orders_client import OptionOrdersClient
+from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery
+from ati_shared_sdk.common.options.round_cashflows import project_round_cashflows
 from ati_shared_sdk.common.options.account_client import OptionAccountClient
 from ati_shared_sdk.common.options.broker_journal import JournalPage
 from ati_shared_sdk.common.options.lifecycle_allocation import LifecycleAllocationRequest, LifecycleAllocationQuery
@@ -28,6 +30,7 @@ from src.orders.options_collector import OptionJournalCollector
 from src.orders.options_lifecycle_allocation import OptionLifecycleAllocationService
 from src.orders.routes.options_lifecycle import router as lifecycle_router
 from src.orders.routes.options_fees import router as fees_router
+from src.orders.routes.options_protection import router as protection_router
 from src.orders.options_fee_review import OptionFeeReviewService
 from tests.account.test_options_repository_mariadb import database as account_database, evidence, copy
 from tests.orders.test_options_groups_mariadb import database as orders_database, inputs, prepare, record, execution
@@ -244,6 +247,7 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                 orders_application.state.options_service_auth = OptionServiceAuth({"account": "a" * 32, "options": "s" * 32})
                 orders_application.include_router(lifecycle_router)
                 orders_application.include_router(fees_router)
+                orders_application.include_router(protection_router)
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=orders_application), base_url="http://orders") as orders_http:
                     remote = OptionOrdersClient("http://orders", service_token="a" * 32, client=orders_http)
                     application = FastAPI()
@@ -342,6 +346,12 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                             allocations=[dict(lot_id=owned_short["lot_id"], contracts=1)])
                         receipt = await local_lifecycle_flow(sessions,options,orders_application.state.option_ownership_service.guard,spec,command,allocation)
                         allocation = receipt.request
+                        financial_query = ProtectionOrdersQuery(context=target, basket_id=command.order_group.basket_id,
+                            round_id=command.order_group.round_id, protection_session_id=command.order_group.protection_session_id,
+                            plan_hash=command.order_group.plan_hash)
+                        initial_cash = project_round_cashflows(await options.research_snapshot(financial_query))
+                        assert initial_cash.lifecycle_cashflow == Decimal(cash) and initial_cash.quantities_agree
+                        assert not initial_cash.delivery_flat
                         own = receipt.attributions[0]
                         projected = owned_lifecycle_receipt(receipt,own.basket_id,own.round_id,detail=True)
                         assert projected['delivered_shares'] == -100 and projected['cash_delta'] == own.cash_delta
@@ -387,6 +397,10 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                         assert revised.attributions[0].delivered_shares == -200
                         assert Decimal(revised.attributions[0].cash_delta) == 2 * Decimal(cash)
                         assert await options.allocate_lifecycle(correction) == revised
+                        financial = await options.research_snapshot(financial_query)
+                        assert len(financial.lifecycle_effects) == 1
+                        assert project_round_cashflows(financial).lifecycle_cashflow == 2 * Decimal(cash)
+
                         revised_delivery=await options.delivery_lots(delivery_query)
                         assert len(revised_delivery.items)==1 and revised_delivery.items[0].lot_id==delivery.lot_id
                         assert revised_delivery.items[0].delivery_event_id==delivery.delivery_event_id
@@ -436,6 +450,11 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                         assert zero['affected_lots']==[item.model_dump(mode='json') for item in affected]
                         assert owned_lifecycle_receipt(reversed_receipt,'another-basket',own.round_id,detail=True,affected_lots=affected) is None
                         assert not (await options.delivery_lots(delivery_query)).items
+                        financial = await options.research_snapshot(financial_query)
+                        assert financial.lifecycle_effects == financial.delivery_lots == financial.delivery_exits == []
+                        assert project_round_cashflows(financial).lifecycle_cashflow == 0
+                        assert project_round_cashflows(financial).quantities_agree
+
                         assert project_delivery_lots(archive.receipts)==[]
                         restored_position = await consumer.snapshot(target, refresh=True)
                         assert restored_position.ownership.allocated_lifecycle_refs == [canceled.revision_ref]

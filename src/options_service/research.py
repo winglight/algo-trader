@@ -185,6 +185,9 @@ class LocalResearchService:
         query = ProtectionOrdersQuery(context=entry.context, protection_session_id=prepared.protection.session.protection_session_id,
             basket_id=current["basket_id"], round_id=identity, plan_hash=content_hash("OptionExecutionSpec", entry.spec.model_dump(mode="json")))
         evidence = await self.service.orders.research_snapshot(query)
+        require(not evidence.lifecycle_effects and not evidence.delivery_exits,
+                'RESEARCH_LIFECYCLE_CONTRACT_REQUIRED',
+                'Lifecycle rounds require the lifecycle research contract; do not publish incomplete option-only cash.')
         if not evidence.fills:
             return None, None
         actions = {item.order_group.order_group_id: item.order_group.action for item in evidence.protection.groups}

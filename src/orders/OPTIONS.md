@@ -537,3 +537,15 @@ with the original delivery event/lot and stock order identities, atomically.
 Historical balance reads verify the retained terminal/reflection receipt and
 actual local fills. Reversed/reduced native delivery quantities cannot erase
 reserved or executed exits; conflicting revisions require reconciliation.
+
+
+Round financial evidence (2026-10-09)
+------------------------------------
+The existing private research-snapshot reads latest round-scoped lifecycle
+attributions and delivery balances under the original account snapshot lock.
+Settled stock exit facts retain reflected native execution quantity/price and
+original execution time; current fee values come only from commission_decimal
+with explicit USD currency, never the rounded legacy commission column.
+Proven delivery exits preserve native reported commissions before that legacy
+rounding, including later corrections, using existing fill insert/update paths.
+No new table, stock ledger or synthetic option execution is introduced.

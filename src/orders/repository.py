@@ -991,6 +991,7 @@ class OrderRepository(BaseRepository):
             "quantity",
             "price",
             "commission",
+            "commission_decimal",
             "realized_pnl",
             "currency",
             "commission_currency",
@@ -1005,6 +1006,8 @@ class OrderRepository(BaseRepository):
                 value = self._format_datetime(value)
             elif field_name == "adapter_metadata":
                 value = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+            elif field_name == "commission_decimal":
+                value = self._canonical_legacy_decimal(value)
             elif field_name == "commission":
                 value = self._round_commission(value)
             elif field_name == "realized_pnl":
@@ -1037,6 +1040,7 @@ class OrderRepository(BaseRepository):
                 "quantity",
                 "price",
                 "commission",
+                "commission_decimal",
                 "realized_pnl",
                 "currency",
                 "commission_currency",
@@ -1056,6 +1060,9 @@ class OrderRepository(BaseRepository):
                             merge_updates[field_name] = incoming
                     except (TypeError, ValueError):
                         continue
+                elif field_name == "commission_decimal":
+                    if self._canonical_legacy_decimal(current) != self._canonical_legacy_decimal(incoming):
+                        merge_updates[field_name] = incoming
                 elif field_name in {"currency", "commission_currency", "pnl_currency"}:
                     if str(current).strip().upper() != str(incoming).strip().upper():
                         merge_updates[field_name] = incoming
@@ -1965,6 +1972,7 @@ class OrderRepository(BaseRepository):
                 "quantity",
                 "price",
                 "commission",
+                "commission_decimal",
                 "realized_pnl",
                 "currency",
                 "commission_currency",
@@ -1976,6 +1984,8 @@ class OrderRepository(BaseRepository):
                 continue
             if column == "fill_time" and isinstance(value, datetime):
                 value = self._format_datetime(value)
+            elif column == "commission_decimal":
+                value = self._canonical_legacy_decimal(value)
             elif column == "commission":
                 value = self._round_commission(value)
             elif column == "realized_pnl":

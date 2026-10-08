@@ -960,6 +960,13 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert report.json()['summary']['closed_rounds'] == 1
                                 assert report.json()['items'][0]['entry_cashflow'] == projected['entry_cashflow']
                                 assert report.json()['summary']['net_pnl'] == projected['net_pnl']
+                                daily_report = await execution_http.get(report_path, params={'view':'days'})
+                                assert daily_report.status_code == 200, daily_report.text
+                                day = daily_report.json()['items'][0]
+                                assert day['closed_ny_date'] == projected['closed_ny_date'] and day['closed_rounds'] == 1
+                                assert day['net_pnl'] == projected['net_pnl']
+                                daily_export = await execution_http.get(report_path + '/export', params={'view':'days'})
+                                assert daily_export.status_code == 200 and 'closed_ny_date,closed_rounds' in daily_export.text
                                 template_id = projected['template_pins'][0]['template_id'] if projected['template_pins'] else 'CUSTOM'
                                 template_report = await execution_http.get(report_path, params={'template_id':template_id})
                                 assert template_report.status_code == 200, template_report.text

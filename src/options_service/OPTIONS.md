@@ -448,3 +448,34 @@ OrderGroup. Account delivery review clears only when no owned delivery balance
 or close reservation remains and the other reconciliation checks pass.
 Native corrections conflicting with reserved/executed stock exits require review;
 they cannot silently erase an exit. Full lifecycle performance remains pending.
+
+
+Local lifecycle performance and New York daily view (2026-10-09)
+---------------------------------------------------------------
+The existing Orders snapshot now retains only this round's latest attributed
+native exercise/assignment/expiry effects, current delivery balances and settled
+stock-exit executions. Native corrections replace older effects; zero reversals
+remove them. Stock prices/quantities come from independently verified retained
+reflection evidence. No synthetic option closing fill is created.
+
+Shared round cash combines option entry/exit, native lifecycle cash and actual
+attributed stock exits. Delivery stock fees retain the native reported value in
+the existing commission_decimal field before legacy display rounding; late
+reports revise the same execution and preserve commission currency. Only known
+USD fees are included; absence/unknown currency keeps net cash unknown. Native
+stock commission DTOs retain their existing numeric transport precision; no
+extra precision is claimed. Reported fees remain provisional without source finality.
+
+Realized results still require CLOSED, terminal orders, complete ownership and
+flat option/delivery quantities/reservations. Date-only native events retain the
+New York date and unknown exact close time/holding minutes. Background projection
+remains independent of research consent. The page exposes option/native/stock
+cash components; view=days groups each realized round once by New York close date,
+with scoped pagination, explicit day drilldown and daily CSV. No page request
+collects remote financial evidence or issues a trade.
+
+The current Cloud v1 sample contract has no lifecycle cash fields. The producer
+therefore returns RESEARCH_LIFECYCLE_CONTRACT_REQUIRED for such rounds rather than
+publishing incomplete option-only performance. Extending that original exchange
+contract and Cloud projection remains required; this phase completes local
+cash/statistics, not all lifecycle reporting or the full goal.

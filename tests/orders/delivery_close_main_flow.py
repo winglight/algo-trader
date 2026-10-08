@@ -15,8 +15,11 @@ from ati_shared_sdk.common.options.delivery_lots import DeliveryLotQuery
 from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
 from ati_shared_sdk.common.options.lifecycle_allocation import LifecycleAllocationRequest
 from ati_shared_sdk.common.options.orders_client import OptionOrdersClient
+from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery
+from ati_shared_sdk.common.options.round_cashflows import project_round_cashflows
 from src.orders.options_lifecycle_allocation import OptionLifecycleAllocationService
 from src.orders.routes.options_lifecycle import router as lifecycle_router
+from src.orders.routes.options_protection import router as protection_router
 from src.options_service.application import CreateBasket, create_app
 from src.options_service.repository import LocalOptionsRepository, wire
 from src.options_service.service import LocalOptionsService
@@ -60,7 +63,9 @@ async def delivery_exit_main_flow(fixture):
         fixture.native_position[0] = direction * 100
         lifecycle = OptionLifecycleAllocationService(ownership, fixture.remote_account)
         fixture.orders_app.state.option_lifecycle_service = lifecycle
+        fixture.orders_app.state.option_ownership_service = ownership
         fixture.orders_app.include_router(lifecycle_router)
+        fixture.orders_app.include_router(protection_router)
         original = await ownership.option_ownership(target)
         selected_lot = next(item for item in original.lots if item.contract_id == contract.contract_id)
         allocation = await lifecycle.allocate(LifecycleAllocationRequest(context=target, command_id='attribute-native-delivery',
@@ -94,6 +99,11 @@ async def delivery_exit_main_flow(fixture):
                 VALUES (:id,:basket,:day,1,'ARMED',:payload,:hash)''', dict(id=group.round_id,basket=spec.basket_id,
                 day=spec.entry_policy.trade_date,payload=wire(anchor),hash=digest(anchor)))
         orders = OptionOrdersClient('http://orders', service_token=TOKENS['options'], client=fixture.orders_http)
+        financial_query = ProtectionOrdersQuery(context=target, basket_id=spec.basket_id, round_id=group.round_id,
+            protection_session_id=group.protection_session_id, plan_hash=group.plan_hash)
+        before_cash = project_round_cashflows(await orders.research_snapshot(financial_query))
+        assert before_cash.quantities_agree and not before_cash.delivery_flat
+        assert before_cash.lifecycle_cashflow == Decimal(event.cash_delta) and before_cash.delivery_exit_cashflow == 0
         local_service = LocalOptionsService(local_repository, risk=None, orders=orders, guard=fixture.guard)
         local_app = create_app(local_service, jwt_secret='delivery-fixture', worker_enabled=False)
         command_id = 'close-approved-delivery'
@@ -146,6 +156,27 @@ async def delivery_exit_main_flow(fixture):
                 assert after.signed_remaining_shares==after.reserved_close_shares==after.available_shares==0 and after.closed_shares==100
                 final=await fixture.remote_account.snapshot(target,refresh=True)
                 assert final.complete and [(item.lot_id,item.signed_remaining_contracts) for item in final.ownership.lots]==original_option_quantities
+                financial = await orders.research_snapshot(financial_query)
+                projected = project_round_cashflows(financial)
+                assert projected.delivery_flat and projected.quantities_agree
+                assert projected.lifecycle_cashflow == Decimal(event.cash_delta)
+                assert projected.delivery_exit_cashflow == direction * 2000 and projected.closed_stock_shares == 100
+                assert projected.exit_cashflow == Decimal(event.cash_delta) + direction * 2000
+                assert projected.stock_fill_count == 1 and len(financial.delivery_exits[0].executions) == 1
+                assert projected.fees_cash is None and projected.net_cashflow is None
+                # The existing native commission update is retained before
+                # legacy rounding and revises this same execution, not its qty.
+                from ati_shared_sdk.common.trade_update import TradeUpdate
+                fee_update = TradeUpdate(adapter_id=fixture.adapter_id, adapter_order_id=fixture.delivery_native['native_id'], adapter_execution_id=execution_id,
+                    event_time=datetime.now(timezone.utc), message=dict(commissionReport=dict(
+                        execId=execution_id, commission=0.123456789012, currency='USD')))
+                saved = await fixture.service.repository.get_by_id(close_order)
+                changed, _ = await fixture.service._backfill_existing_fill_metrics_from_update(saved, fee_update)
+                assert changed
+                financial = await orders.research_snapshot(financial_query)
+                execution = financial.delivery_exits[0].executions[0]
+                assert execution.fee_cash == '0.123456789012' and execution.fee_status == 'PROVISIONAL'
+                assert project_round_cashflows(financial).delivery_exit_cashflow == direction * 2000
                 assert (await local.post(path,json=payload,headers={'Idempotency-Key':command_id})).json()==accepted.json()
                 assert fixture.adapter.place_stock_order_guarded.await_count==3
         finally:
