@@ -184,6 +184,8 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                         if broker_name == "IBKR":
                             from tests.account.ib_flex_fixture import assignment
                             event = await assignment(target, short, account_sessions, observed.as_of, account_http=http, broker=broker)
+                            observed = copy(observed, fees=[fee.model_dump(mode="json") for fee in broker.fixture_flex_fees],
+                                fees_complete=False, fee_quality_reasons=["IB_COMMISSION_RECONCILIATION_REQUIRED"])
                         else:
                             from tests.account.alpaca_lifecycle_fixture import assignment as alpaca_assignment
                             event = await alpaca_assignment(target, short, account_sessions)
@@ -197,6 +199,11 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                         assert response.json()["ownership"]["allocated_lifecycle_refs"] == []
                         assert not (await consumer.snapshot(target)).complete
                         orders_account = OptionAccountClient("http://account", service_token="o" * 32, client=http)
+                        if broker_name == "IBKR":
+                            fee_page = await orders_account.fees(target)
+                            assert [entry.fee.fee_cash for entry in fee_page.fees] == ["0.12", "-0.02"]
+                            assert all(entry.allocation_status == "UNALLOCATED" for entry in fee_page.fees)
+                            assert all(entry.fee.broker_execution_id is None for entry in fee_page.fees)
                         orders_application.state.option_lifecycle_service = OptionLifecycleAllocationService(
                             orders_application.state.option_ownership_service, orders_account)
                         options = OptionOrdersClient("http://orders", service_token="s" * 32, client=orders_http)
