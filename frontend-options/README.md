@@ -25,3 +25,5 @@
 交易参数通过 POST `/baskets/{id}/preferences` 提交；服务端从已接受来源固定腿、账户与映射，初始单腿 tick 必须有明确账户能力证据。该接口与原 draft/proposal/review/confirm/start 共用持久幂等和 CAS，不接受浏览器修改合约、伪造认证或金额权威。签名净价、限额与止盈止损均保留 Decimal 字符串，原 Risk 仍独立核对。
 
 运行操作通过显式读取 `/rounds/{id}/control-context` 获取轮次、保护和委托版本。紧急面板展开后才读取 Orders writer；普通保护读取不改变持久计划。请求受理与控制指令处理成功均不代表实际平仓，持仓终态仍以既有保护和对账结果为准。
+
+界面依据 `cloud/docs/ati_options_v9/ATI_Local_Options_V9.html` 的 Local 浅色视觉与 V9.2 双栏确认页：190px 白色侧栏、65px 顶栏、状态摘要与阶段条，固定腿/估价在左、冻结计划/启动操作在右。打开详情后隐藏列表，可返回列表；hash/合约身份默认折叠。使用真实接口与现有门控，不复制原型的播放行情或演示认证控件。
