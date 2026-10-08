@@ -118,4 +118,7 @@ class OptionMarketService:
         shapes = [shape for shape in capabilities.shapes if shape.structure == execution_structure(query.legs, closing=query.purpose == "PROTECTION") and shape.route == "NATIVE"]
         if len(shapes) == 1:
             wire["execution_shape"] = dataclass_to_payload(shapes[0])
+        native_greeks = [dataclass_to_payload(item.native_greeks) for item in native.quotes if item.native_greeks is not None]
+        if native_greeks:
+            wire["native_greeks"] = native_greeks
         return OptionMarketEvidence(snapshot_hash=digest(wire), **wire)

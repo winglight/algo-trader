@@ -488,6 +488,41 @@ class QualificationBatch(OptionDTO):
 
 
 @dataclass(frozen=True, slots=True)
+class NativeGreekObservation(OptionDTO):
+    """Unnormalized provider model facts, separate from risk-ready Greeks."""
+    canonical_id: str
+    provider: str
+    source: Literal["PROVIDER_MODEL"]
+    model_version: str | None
+    inputs_asof: str | None
+    units: Literal["UNKNOWN", "PER_SHARE_PER_VOL_POINT_PER_DAY"]
+    observed_at: str
+    raw_json: str
+    raw_hash: str
+    reason_codes: tuple[str, ...]
+
+    def __post_init__(self):
+        import json
+        from hashlib import sha256
+        OptionDTO.__post_init__(self)
+        check(bool(re.fullmatch(r"opt_[0-9a-f]{64}", self.canonical_id)), "Invalid Greek contract identity")
+        check(bool(self.provider.strip()) and (self.model_version is None or bool(self.model_version.strip())),
+              "Greek provider and any model version must be identified")
+        timestamp(self.observed_at)
+        if self.inputs_asof is not None:
+            check(timestamp(self.inputs_asof) <= timestamp(self.observed_at), "Greek inputs cannot follow receipt")
+        check(len(self.raw_json.encode()) <= 16384 and sha256(self.raw_json.encode()).hexdigest() == self.raw_hash,
+              "Greek raw evidence is missing or changed")
+        try:
+            check(type(json.loads(self.raw_json)) is dict, "Native Greek evidence must be an object")
+        except ValueError as exc:
+            raise BrokerContractError("Invalid native Greek JSON") from exc
+        check(0 < len(self.reason_codes) <= 32 or
+              (self.model_version is not None and self.inputs_asof is not None and self.units != "UNKNOWN"),
+              "Incomplete Greek provenance needs explicit reasons")
+
+
+@dataclass(frozen=True, slots=True)
 class OptionQuote(OptionDTO):
     canonical_id: str
     bid: str | None
@@ -509,6 +544,7 @@ class OptionQuote(OptionDTO):
     greeks_as_of: str | None
     oi: int | None
     oi_date: str | None
+    native_greeks: NativeGreekObservation | None = field(default=None, metadata={"omit_if_none": True})
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)
@@ -524,6 +560,14 @@ class OptionQuote(OptionDTO):
         timestamp(self.received_at)
         if self.greeks_as_of is not None:
             timestamp(self.greeks_as_of)
+        if self.native_greeks is not None:
+            check((self.native_greeks.canonical_id, self.native_greeks.provider) == (self.canonical_id, self.provider)
+                  and timestamp(self.native_greeks.observed_at) <= timestamp(self.received_at),
+                  "Greek evidence differs from the enclosing quote")
+            if self.native_greeks.inputs_asof is None or self.native_greeks.model_version is None or self.native_greeks.units == "UNKNOWN":
+                check(all(getattr(self, name) is None for name in ("delta", "gamma", "vega_per_vol_point",
+                      "theta_per_day", "iv_decimal", "greeks_as_of")),
+                      "Unverified native Greeks cannot become normalized risk inputs")
         if self.oi_date is not None:
             try:
                 date.fromisoformat(self.oi_date)
