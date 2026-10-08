@@ -51,7 +51,7 @@ async def ib_database():
                 yield groups, sessions, target
             finally:
                 async with sessions() as session:
-                    for table in ("broker_option_flex_trade_cancel", "broker_option_flex_day", "broker_option_flex_revision",
+                    for table in ("broker_option_fee_revision", "broker_option_flex_fee", "broker_option_flex_trade_cancel", "broker_option_flex_day", "broker_option_flex_revision",
                                   "broker_option_flex_statement", "broker_option_flex_account", "broker_option_lifecycle_evidence",
                                   "broker_option_normalization_attempt", "broker_option_normalization_cursor", "broker_option_qualification",
                                   "broker_option_event_outbox", "broker_option_watermark", "broker_option_raw_event", "broker_option_journal_account", "broker_option_cancel", "broker_option_dispatch"):
@@ -296,6 +296,38 @@ async def flex_cancellation_flow(journal, normalizer, collector, groups, session
     request = FlexStatementImport(context=target, file_hash=sha256(raw).hexdigest(), xml_base64=base64.b64encode(raw).decode())
     async with runner_http(journal, runtime, role="account") as (client, _, app):
         app.state.option_lifecycle_archive = archive
+        # The original commission is provisional until the closed-day statement
+        # matches the retained native execution. A newer statement may correct
+        # only the fee; it must not add a financial execution or owned lot.
+        fee_tree = deepcopy(root)
+        fee_statement = fee_tree.find("FlexStatements/FlexStatement")
+        fee_statement.set("whenGenerated", "20261008;210001")
+        fee_trades = fee_statement.find("Trades")
+        fee_trades.remove(fee_trades[1])
+        fee_trades[0].attrib.update(ibCommissionCurrency="USD", ibCommission="-0.6", taxes="0",
+            proceeds="-248", netCash="-248.6")
+        async def import_fee(tree):
+            data = ET.tostring(tree)
+            body = FlexStatementImport(context=target, file_hash=sha256(data).hexdigest(), xml_base64=base64.b64encode(data).decode())
+            pending = await client.import_option_flex_statement(body)
+            assert not pending.complete and any(item.startswith("FLEX_FEE_PENDING:") for item in pending.unresolved_refs)
+            await RunnerOptionNormalizer(journal).replay(adapter, target)
+            settled = await client.import_option_flex_statement(body)
+            assert settled.complete and await client.import_option_flex_statement(body) == settled
+            await collector.ingest(await journal.page(query(target)))
+            await collector.replay(target)
+        await import_fee(fee_tree)
+        fee_statement.set("whenGenerated", "20261008;210002")
+        fee_trades[0].attrib.update(ibCommission="-0.62", netCash="-248.62")
+        await import_fee(fee_tree)
+        async with sessions() as session:
+            rows = (await session.execute("SELECT revision,status,fee_cash FROM option_fee_revision WHERE account_key=:key ORDER BY revision",
+                {"key": account_key(target)})).mappings().all()
+            assert [(r["revision"], r["status"], str(r["fee_cash"])) for r in rows][-2:] == [(3, "FINAL", "0.600000000000"), (4, "FINAL", "0.620000000000")]
+            count = (await session.execute("SELECT COUNT(*) AS n FROM option_execution_identity WHERE account_key=:key", {"key": account_key(target)})).mappings().one()
+            assert count["n"] == 2
+        assert sum(abs(item["signed_remaining_contracts"]) for item in await lots(sessions, target)) == 2
+        before = (await journal.page(query(target))).head_sequence
         receipt = await client.import_option_flex_statement(request)
         assert not receipt.complete and receipt.unresolved_refs[0].startswith("FLEX_TRADE_CANCEL_PENDING:")
         await RunnerOptionNormalizer(journal).replay(adapter, target)
@@ -316,7 +348,7 @@ async def flex_cancellation_flow(journal, normalizer, collector, groups, session
     async with sessions() as session:
         fees = (await session.execute("SELECT revision,status FROM option_fee_revision WHERE account_key=:key ORDER BY revision",
             {"key": account_key(target)})).mappings().all()
-        assert [(row["revision"], row["status"]) for row in fees] == [(1, "PROVISIONAL"), (2, "PROVISIONAL")]
+        assert [(row["revision"], row["status"]) for row in fees] == [(1, "PROVISIONAL"), (2, "PROVISIONAL"), (3, "FINAL"), (4, "FINAL")]
     later = deepcopy(native)
     later["execution"]["execId"] = original["execId"].rpartition(".")[0] + ".03"
     from ati_shared_sdk.common.options.canonical import canonical_bytes

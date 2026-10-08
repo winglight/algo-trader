@@ -91,6 +91,9 @@ class RunnerOptionNormalizer:
             from .options_flex_trades import SOURCE, FlexTradeCancellations, check_native_cancellation
             if raw["source"] == SOURCE:
                 return await FlexTradeCancellations(self.sessions).process(target, receipt_id)
+            from .options_flex_fees import SOURCE as FEE_SOURCE, FlexTradeFees
+            if raw["source"] == FEE_SOURCE:
+                return await FlexTradeFees(self.sessions).process(target, receipt_id)
             observed = ExecutionTarget.model_validate(_payload(raw["observed_target"]))
             require(account_key(observed) == account_key(target), "EXECUTION_TARGET_CHANGED", "Raw evidence changed stable account.")
             event = OptionRawEvent(scope_of(observed), raw["source"], raw["raw_payload"], raw["native_event_id"])
@@ -107,6 +110,8 @@ class RunnerOptionNormalizer:
                 account = await self.journal._lock(session, observed)
                 await self.recheck_qualifications(session, observed, adapter.adapter_id, resolutions)
                 await check_native_cancellation(session, observed, facts)
+                from .options_fee_revisions import callback_fees
+                facts = await callback_fees(session, observed, facts)
                 await self.journal.normalize_in_transaction(session, observed, account, receipt_id, facts)
             return True
         except (BrokerContractError, OptionDomainError, ValidationError) as exc:

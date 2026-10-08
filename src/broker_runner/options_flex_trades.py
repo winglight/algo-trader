@@ -108,40 +108,7 @@ class FlexTradeCancellations:
             if saved["published_revision"] is not None:
                 require(raw["normalized_hash"] is not None, "FLEX_TRADE_CANCEL_CONFLICT", "Cancellation publication is missing.")
                 return True
-            observations = (await session.execute("""SELECT raw_payload,raw_hash,normalized,normalized_hash FROM broker_option_raw_event
-                WHERE account_key=:key AND source='IB_OPTION_CALLBACK' AND native_event_id LIKE :prefix ESCAPE '='
-                ORDER BY received_at,receipt_id LIMIT 1001""",
-                {"key": account_key(target), "prefix": family_prefix(proof.execution_family)})).mappings().all()
-            require(len(observations) <= 1000, "FLEX_TRADE_CANCEL_REVIEW", "Execution history needs bounded reconciliation.")
-            candidates = []
-            for record in observations:
-                require(sha256(record["raw_payload"]).hexdigest() == record["raw_hash"],
-                        "RAW_AUTHORITY_CONFLICT", "Original execution bytes changed.")
-                native = _payload(record["raw_payload"])
-                if native.get("kind") != "execDetails":
-                    continue
-                execution_id = native["execution"]["execId"]
-                # Pending native corrections must not be skipped in favor of
-                # an older normalized execution.
-                suffix = execution_id.rpartition(".")[2]
-                require(suffix.isascii() and suffix.isdecimal() and int(suffix) <= proof.native_revision,
-                        "FLEX_TRADE_CANCEL_REVIEW", "A later native revision requires reconciliation.")
-                if record["normalized"] is None:
-                    continue
-                require(digest(_payload(record["normalized"])) == record["normalized_hash"],
-                        "RAW_AUTHORITY_CONFLICT", "Execution interpretation changed.")
-                batch = BROKER_FACT.validate_python(_payload(record["normalized"]))
-                for fact in batch.facts if batch.kind == "BATCH" else [batch]:
-                    if fact.kind == "EXECUTION" and fact.broker_execution_id == proof.execution_family and fact.revision == proof.native_revision:
-                        require(execution_id == proof.original_execution_id and str(native["contract"]["conId"]) == proof.native_contract_id
-                            and fact.side == proof.side and fact.contracts == proof.contracts and fact.price == proof.price
-                            and fact.multiplier == proof.multiplier and not fact.is_bust
-                            and fact.correlation.broker_order_session_key == "IBKR_PERM_ID",
-                            "FLEX_TRADE_CANCEL_CONFLICT", "Cancellation differs from exact retained execution.")
-                        candidates.append(fact)
-            require(candidates and len({digest(item.model_dump(mode="json")) for item in candidates}) == 1,
-                    "FLEX_TRADE_CANCEL_PENDING", "Cancellation needs a unique original TWS execution.")
-            original = candidates[0]
+            original = await matching_execution(session, target, proof)
             # Restate the original execution at its original economic time.
             # The report's local generation date is never relabelled UTC.
             wire = original.model_dump(mode="json")
@@ -152,6 +119,43 @@ class FlexTradeCancellations:
                 WHERE account_key=:key AND cancellation_id=:id""",
                 {"key": account_key(target), "id": saved["cancellation_id"], "revision": bust.revision})
         return True
+
+
+async def matching_execution(session, target, proof, *, allow_later=False):
+    observations = (await session.execute("""SELECT raw_payload,raw_hash,normalized,normalized_hash FROM broker_option_raw_event
+        WHERE account_key=:key AND source='IB_OPTION_CALLBACK' AND native_event_id LIKE :prefix ESCAPE '='
+        ORDER BY received_at,receipt_id LIMIT 1001""",
+        {"key": account_key(target), "prefix": family_prefix(proof.execution_family)})).mappings().all()
+    require(len(observations) <= 1000, "FLEX_TRADE_CANCEL_REVIEW", "Execution history needs bounded reconciliation.")
+    candidates = []
+    for record in observations:
+        require(sha256(record["raw_payload"]).hexdigest() == record["raw_hash"],
+                "RAW_AUTHORITY_CONFLICT", "Original execution bytes changed.")
+        native = _payload(record["raw_payload"])
+        if native.get("kind") != "execDetails":
+            continue
+        execution_id = native["execution"]["execId"]
+        # Pending native corrections must not be skipped in favor of
+        # an older normalized execution.
+        suffix = execution_id.rpartition(".")[2]
+        require(suffix.isascii() and suffix.isdecimal() and (allow_later or int(suffix) <= proof.native_revision),
+                "FLEX_TRADE_CANCEL_REVIEW", "A later native revision requires reconciliation.")
+        if record["normalized"] is None:
+            continue
+        require(digest(_payload(record["normalized"])) == record["normalized_hash"],
+                "RAW_AUTHORITY_CONFLICT", "Execution interpretation changed.")
+        batch = BROKER_FACT.validate_python(_payload(record["normalized"]))
+        for fact in batch.facts if batch.kind == "BATCH" else [batch]:
+            if fact.kind == "EXECUTION" and fact.broker_execution_id == proof.execution_family and fact.revision == proof.native_revision:
+                require(execution_id == proof.original_execution_id and str(native["contract"]["conId"]) == proof.native_contract_id
+                    and fact.side == proof.side and fact.contracts == proof.contracts and fact.price == proof.price
+                    and fact.multiplier == proof.multiplier and not fact.is_bust
+                    and fact.correlation.broker_order_session_key == "IBKR_PERM_ID",
+                    "FLEX_TRADE_CANCEL_CONFLICT", "Cancellation differs from exact retained execution.")
+                candidates.append(fact)
+    require(candidates and len({digest(item.model_dump(mode="json")) for item in candidates}) == 1,
+            "FLEX_TRADE_CANCEL_PENDING", "Cancellation needs a unique original TWS execution.")
+    return candidates[0]
 
 
 async def check_native_cancellation(session, target, facts):

@@ -445,6 +445,24 @@ LIFECYCLE_EVIDENCE installer block now includes broker_option_flex_trade_cancel;
 install it before enabling the updated IB normalizer. This does not certify
 account source completeness or turn provisional commissions into final fees.
 
+Closed-day IB Activity Flex Trades execution details now reconcile native
+commissions to FINAL fees through the same Runner journal and Orders fee ledger.
+Runner matches the retained exact TWS execution, quantity, premium, multiplier
+and currency, checks proceeds/taxes/commission against net cash, and retains
+the original XML. A report must be generated after its coverage day; intraday
+reports remain unresolved. Statement generation is kept as a local ordering
+value, while fees retain the original execution's economic UTC time.
+
+Financial fee revisions are sequenced independently of native execId revisions
+under the existing account lock. A later statement can correct a commission
+without creating another execution or changing owned lots; retries and older
+callbacks cannot downgrade the current statement result. Explicit cancellation
+rows do not prove the net commission/refund, so that fee reconciliation remains
+pending rather than inferring a refund. This uses the IB [Trades field
+definitions](https://www.ibkrguides.com/reportingreference/reportguide/tradesfq.htm).
+Install the synchronized RUNNER_NORMALIZATION broker_option_fee_revision and
+LIFECYCLE_EVIDENCE broker_option_flex_fee tables before enabling this path.
+
 Unreferenced Account fees now have a reviewed attribution port. Local user GET
 `/options-api/v1/baskets/{id}/fees/pending` returns retained fee identities,
 hashes and reasons. POST `/fees/allocate` takes fee_key, fee_hash, fill_id,
