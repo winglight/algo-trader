@@ -60,6 +60,10 @@ from ati_shared_sdk.common.strategy_bundle_signing import (
     verify_release_metadata_signature,
 )
 from ati_shared_sdk.common.stage_graph_runtime import StageGraphExecutionContext, StageGraphRuntime
+from ati_shared_sdk.common.workflow_timeframes import (
+    normalize_workflow_timeframe_token,
+    require_fixed_bar_timeframe_seconds,
+)
 from ati_shared_sdk.common.workflow_runtime import (
     StrategyStudioSubscriptionTarget,
     StrategyStudioWorkflowDefinition,
@@ -217,21 +221,44 @@ _CME_INDEX_FUTURE_ROOTS = {"ES", "MES", "NQ", "MNQ", "YM", "MYM", "RTY", "M2K"}
 
 
 def _normalize_runtime_timeframe(value: Any) -> str | None:
-    token = str(value or "").strip().lower()
-    if not token:
-        return None
-    if token.startswith("bar_"):
-        token = token[4:]
-    aliases = {
-        "1min": "1m",
-        "5min": "5m",
-        "15min": "15m",
-        "60min": "1h",
-        "1hour": "1h",
-        "1day": "1d",
-        "daily": "1d",
+    return normalize_workflow_timeframe_token(value)
+
+
+def _resolve_spec_primary_timeframe(bundle: StrategyPackageBundle) -> str | None:
+    """Keep the exported decision clock; never infer it from subscription order."""
+    spec = bundle.normalized_spec
+    bars = [item for item in spec.data_subscription_spec.subscriptions if item.stream == "bars"]
+    available = set()
+    for item in bars:
+        require_fixed_bar_timeframe_seconds(item.timeframe)
+        available.add(normalize_workflow_timeframe_token(item.timeframe))
+    explicit = getattr(spec, "primary_timeframe", None)
+    manifest = getattr(bundle, "manifest", None)
+    universe = getattr(manifest, "universe_spec", None)
+    if explicit is None and isinstance(universe, Mapping):
+        explicit = universe.get("primaryTimeframe")
+    if explicit is not None:
+        require_fixed_bar_timeframe_seconds(explicit)
+        primary = normalize_workflow_timeframe_token(explicit)
+        if primary not in available:
+            raise ValueError("primaryTimeframe must reference an available bar subscription")
+        return primary
+    markers = {
+        normalize_workflow_timeframe_token(item.timeframe)
+        for item in bars
+        if isinstance(item.metadata, Mapping) and (
+            item.metadata.get("source") == "execution_profile"
+            or item.metadata.get("role") == "decision_clock"
+            or item.metadata.get("sourceRole") == "decision_clock"
+        )
     }
-    return aliases.get(token, token)
+    if len(markers) == 1:
+        return next(iter(markers))
+    if len(available) == 1:
+        return next(iter(available))
+    if available:
+        raise ValueError("Multi-timeframe StrategySpec requires explicit primaryTimeframe or one decision_clock subscription")
+    return None
 
 
 class CloudAuthorizationRequiredError(RuntimeError):
@@ -1773,9 +1800,11 @@ class StrategySpecService:
         for item in bundle.normalized_spec.data_subscription_spec.subscriptions:
             resolved_symbol = symbol or str(item.symbol or "").strip().upper()
             binding_stream = "latest_price" if item.stream == "ticker" else item.stream
+            timeframe = _normalize_runtime_timeframe(item.timeframe) if item.stream == "bars" else item.timeframe
             if item.stream == "bars":
-                topic = wiring.bars_topic_template.format(symbol=resolved_symbol, timeframe=item.timeframe or "unknown")
-                cache_key = wiring.bars_cache_key_template.format(symbol=resolved_symbol, timeframe=item.timeframe or "unknown")
+                require_fixed_bar_timeframe_seconds(item.timeframe)
+                topic = wiring.bars_topic_template.format(symbol=resolved_symbol, timeframe=timeframe or "unknown")
+                cache_key = wiring.bars_cache_key_template.format(symbol=resolved_symbol, timeframe=timeframe or "unknown")
             elif item.stream == "latest_price":
                 topic = wiring.latest_price_topic_template.format(symbol=resolved_symbol)
                 cache_key = wiring.latest_price_cache_key_template.format(symbol=resolved_symbol)
@@ -1793,11 +1822,11 @@ class StrategySpecService:
                     "subscriptionId": build_subscription_item_id(
                         binding_stream,
                         resolved_symbol,
-                        item.timeframe,
+                        timeframe,
                     ),
                     "symbol": resolved_symbol,
                     "stream": binding_stream,
-                    "timeframe": item.timeframe,
+                    "timeframe": timeframe,
                     "historyLookback": item.history_lookback,
                     "realtimeRequired": item.realtime_required,
                     "topic": topic,
@@ -1842,7 +1871,7 @@ class StrategySpecService:
             timeframe = str(item.timeframe or "").strip()
             if not symbol or not timeframe:
                 continue
-            key = (symbol, timeframe.lower())
+            key = (symbol, _normalize_runtime_timeframe(timeframe))
             if key in seen:
                 continue
             seen.add(key)
@@ -4671,23 +4700,9 @@ class StrategySpecService:
 
     @staticmethod
     def _timeframe_interval_delta(timeframe: str | None) -> timedelta | None:
-        token = str(timeframe or "").strip().lower().removeprefix("bar_")
-        if not token:
+        if timeframe is None or not str(timeframe).strip():
             return None
-        match = re.match(r"^(?P<value>\d+)(?P<unit>s|m|h|d|w)$", token)
-        if not match:
-            return None
-        value = int(match.group("value"))
-        factor = {
-            "s": 1,
-            "m": 60,
-            "h": 3600,
-            "d": 86400,
-            "w": 604800,
-        }.get(match.group("unit"))
-        if factor is None:
-            return None
-        return timedelta(seconds=value * factor)
+        return timedelta(seconds=require_fixed_bar_timeframe_seconds(timeframe))
 
     @classmethod
     def _is_cme_index_future_binding(cls, binding: Mapping[str, Any]) -> bool:
@@ -5099,9 +5114,7 @@ class StrategySpecService:
             return subscription_id or None
         if stream != "bars":
             return symbol
-        timeframe = str(binding.get("timeframe") or "").strip().lower()
-        if timeframe.startswith("bar_"):
-            timeframe = timeframe[4:]
+        timeframe = _normalize_runtime_timeframe(binding.get("timeframe"))
         if not timeframe:
             return subscription_id or None
         return f"{symbol}|bar_{timeframe}"
@@ -5124,7 +5137,7 @@ class StrategySpecService:
 
         stream = str(binding.get("stream") or "").strip().lower()
         symbol = str(binding.get("symbol") or "").strip().upper()
-        timeframe = str(binding.get("timeframe") or "").strip().lower().removeprefix("bar_")
+        timeframe = _normalize_runtime_timeframe(binding.get("timeframe"))
         if not symbol:
             return candidates
         if stream == "bars":
@@ -5149,7 +5162,7 @@ class StrategySpecService:
         candidate_ids = set(candidate_id_list)
         symbol = str(binding.get("symbol") or "").strip().upper()
         stream = str(binding.get("stream") or "").strip().lower()
-        timeframe = str(binding.get("timeframe") or "").strip().lower().removeprefix("bar_")
+        timeframe = _normalize_runtime_timeframe(binding.get("timeframe"))
         broad_symbol_fallback = bool(
             symbol and (stream != "bars" or (timeframe and timeframe != "1m"))
         )
@@ -5191,23 +5204,18 @@ class StrategySpecService:
                     return snapshot
                 continue
             snapshot_timeframe = (
-                str(snapshot.get("timeframe") or "").strip().lower().removeprefix("bar_")
+                _normalize_runtime_timeframe(snapshot.get("timeframe"))
             )
             if not snapshot_timeframe:
-                request_id = str(snapshot.get("request_id") or "").strip().lower()
-                if request_id.startswith("bar_"):
-                    snapshot_timeframe = request_id[4:]
+                request_id = str(snapshot.get("request_id") or "").strip()
+                if request_id.lower().startswith("bar_"):
+                    snapshot_timeframe = _normalize_runtime_timeframe(request_id)
             if not snapshot_timeframe:
                 for subscriber in list(snapshot.get("bar_subscribers") or []):
                     if not isinstance(subscriber, Mapping):
                         continue
-                    snapshot_timeframe = (
-                        str(subscriber.get("timeframe") or "")
-                        .strip()
-                        .lower()
-                        .removeprefix("bar_")
-                    )
-                    if snapshot_timeframe:
+                    snapshot_timeframe = _normalize_runtime_timeframe(subscriber.get("timeframe"))
+                    if snapshot_timeframe == timeframe:
                         break
             if timeframe and snapshot_timeframe and snapshot_timeframe != timeframe:
                 continue
@@ -6349,17 +6357,18 @@ class StrategySpecService:
         resolved_symbol = self._resolve_deployment_symbol(bundle, deployment.get("symbol_override"))
         targets = [
             StrategyStudioSubscriptionTarget(
-                subscriptionId=item.subscription_id,
+                subscriptionId=build_subscription_item_id(item.stream, resolved_symbol or item.symbol, item.timeframe),
                 symbol=resolved_symbol or item.symbol,
                 stream=item.stream,
-                timeframe=item.timeframe,
+                timeframe=_normalize_runtime_timeframe(item.timeframe) if item.stream == "bars" else item.timeframe,
                 historyLookback=item.history_lookback,
                 realtimeRequired=item.realtime_required,
                 metadata=dict(item.metadata or {}),
             )
             for item in bundle.normalized_spec.data_subscription_spec.subscriptions
         ]
-        primary_bar = next((item for item in targets if item.stream == "bars"), None)
+        primary_timeframe = _resolve_spec_primary_timeframe(bundle)
+        primary_bar = next((item for item in targets if item.stream == "bars" and item.timeframe == primary_timeframe), None)
         output_type = "trade_signal_batch"
         if bundle.normalized_spec.stage_graph_spec.output_node_id:
             output_node = next(
@@ -6397,8 +6406,13 @@ class StrategySpecService:
                 symbol=resolved_symbol or (primary_bar.symbol if primary_bar is not None else None),
                 timeframe=primary_bar.timeframe if primary_bar is not None else None,
                 duration=primary_bar.history_lookback if primary_bar is not None else None,
-                subscriptionTargets=targets,
+                # Do not pass detail subscriptions through the legacy profile
+                # validator: it mutates an execution_profile-marked target.
+                subscriptionTargets=[],
             ),
+            dataSubscriptionSpec={
+                "subscriptions": [target.model_dump(by_alias=True, mode="json") for target in targets],
+            },
             outputContract=StrategyStudioWorkflowOutputContract(
                 type=output_type,
                 publishable=True,
@@ -15944,3 +15958,4 @@ class StrategySpecService:
         if not isinstance(payload, dict):
             raise RuntimeError(f"{error_prefix}: payload must be a JSON object")
         return payload
+
