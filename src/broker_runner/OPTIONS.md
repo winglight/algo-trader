@@ -40,6 +40,20 @@ historical quotes.
 
 ## Account certification records
 
+IB retail `openOrder` and what-if responses may leave the institutional-only
+`openClose` field empty. Preview, acknowledgement, cancellation and recovery
+accept an empty echo while keeping the exact retained request's OPEN/CLOSE
+intent and all account, reference, quantity, price and contract checks. A
+nonempty contradictory direction is still rejected. Preview reports
+`IB_OPEN_CLOSE_NOT_REPORTED`; this does not authorize a new position or replace
+Risk's owned-lot close allocation. See the [IB Order reference](https://ibkrcampus.com/docs/tws-api/ref/order).
+
+2026-10-11 native Paper what-if checks for SPY 2026-10-16 770 Call and the
+770/775 Call debit combination now return normally. The broker returned unset
+initial margin and no commission currency, so both amounts remain unavailable;
+they are not interpreted as zero funding or fees. These are `whatIf=true`
+observations, with no executable orders or account certification activated.
+
 `BROKER_RUNNER_OPTIONS_CERTIFICATES` is a server-owned JSON array of reviewed
 `option-account-certificate/1` records. It defaults to `[]`; neither HTTP callers
 nor a successful fixture run can issue a certificate. Configuration is consumed
