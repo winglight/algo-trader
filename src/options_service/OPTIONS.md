@@ -34,6 +34,36 @@ inside that network and is reached through the Gateway. The main frontend
 proxies `/options/` to `frontend-options`. The public installer and its image
 publishing list are unchanged; this stage is for local execution only.
 
+The checked local dependency set is `requirements-options.lock` (Python 3.11,
+macOS arm64). It preserves the tested Local versions and adds Shared SDK runtime
+dependencies, the existing Alpaca client and pinned wheel build tools. Cloud
+continues using its own lock. Install into a new environment with hashes, then
+build/install the four local wheels instead of adding SDK/adapter source paths:
+
+```bash
+task_options_env=$(mktemp -d /private/tmp/ati-options-env.XXXXXX)
+task_options_artifacts=$(mktemp -d /private/tmp/ati-options-artifacts.XXXXXX)
+task_options_root=$PWD
+uv venv "$task_options_env" --python 3.11
+uv pip sync --python "$task_options_env/bin/python" --require-hashes requirements-options.lock
+"$task_options_env/bin/python" scripts/adapters/build_options_local_artifacts.py --output "$task_options_artifacts"
+cd "$task_options_artifacts"
+uv pip install --python "$task_options_env/bin/python" --no-deps --require-hashes -r requirements-wheels.lock
+uv pip check --python "$task_options_env/bin/python"
+cd "$task_options_root"
+OPTIONS_SERVICE_ADVERTISE_URL=http://127.0.0.1:8118 "$task_options_env/bin/python" -m uvicorn src.options_service.bootstrap:create_runtime --factory --env-file config/options_service.env --host 127.0.0.1 --port 8118
+```
+
+The artifact builder requires clean repositories and the existing Cloud-pinned
+Orchestrator commit. Its `options-release-manifest.json` retains all seven source
+commits, actual wheel versions/SHA256, SQL/schema markers and Python/UI lock
+hashes. Wheel timestamps use the package's last source change. It rejects mixed
+artifact directories and source changes during construction. `--allow-dirty` is
+only for engineering inspection and preserves dirty flags. These local artifacts
+do not publish new package versions or certify Paper/Live accounts; image digests
+and certified scopes remain empty, and production release readiness stays false.
+Resolve and verify a separate lock before using another platform.
+
 Production exchange requires `ATI_OPTIONS_EXCHANGE_TRUST`, a JSON mapping from
 `kid` to `{issuer, public_key_pem, revoked?}`, using only Ed25519 public keys.
 Configure `ATI_OPTIONS_TENANT_ID`, `ATI_OPTIONS_INSTANCE_ID`,
