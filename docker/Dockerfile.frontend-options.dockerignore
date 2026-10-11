@@ -1,0 +1,9 @@
+**
+!frontend-options/
+!frontend-options/**
+!docker/
+!docker/nginx-options.conf
+frontend-options/node_modules
+frontend-options/dist
+frontend-options/test-results
+frontend-options/.env*

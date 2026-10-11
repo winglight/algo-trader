@@ -1,9 +1,10 @@
 ARG BASE_IMAGE=ghcr.io/winglight/algo-trader/algo-trader-base:latest
 FROM ${BASE_IMAGE}
 WORKDIR /app
-COPY --from=ati_shared_sdk . ./packages/ati-shared-sdk
+COPY --from=ati_shared_sdk /src ./packages/ati-shared-sdk/src
 COPY packages/broker-sdk ./packages/broker-sdk
 COPY src/__init__.py ./src/__init__.py
+COPY src/ib_log_filter.py ./src/ib_log_filter.py
 COPY src/options_service ./src/options_service
 ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app/packages/broker-sdk/src:/app:/app/src
 EXPOSE 8118
