@@ -536,7 +536,9 @@ def create_app(
             entry_policies = OptionEntryPolicies.from_json(os.getenv("RISK_OPTIONS_ENTRY_POLICIES"),
                 os.getenv("RISK_OPTIONS_ENTRY_POLICY_RULES"))
             await entry_policies.initialize(protection_repository.sessions)
-        app.state.option_entry_service = OptionEntryService(guardian, policies=entry_policies)
+        from .options_model_entry import OptionModelCertificates
+        model_certificates=OptionModelCertificates.from_json(env_map.get("RISK_OPTIONS_MODEL_CERTIFICATES"))
+        app.state.option_entry_service = OptionEntryService(guardian, policies=entry_policies,model_certificates=model_certificates)
         admission_policies = AccountAdmissionPolicies(os.getenv("RISK_OPTIONS_ACCOUNT_POLICIES"))
         admission_activation = AccountAdmissionActivation(exposure_service, policies=admission_policies,
             orders=resources.option_guardian_orders, runner=resources.account_admission_runner)

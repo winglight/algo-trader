@@ -59,7 +59,8 @@ async def replace_entry(service, request):
         prior_fee_bound_cash=prior_authority.risk_evidence.metrics.total_fee_bound_cash)
     internal = OptionEntryRequest(context=target, command_id=request.command_id, round_id=state.round_id,
         order_group_id="open-" + digest([account_key(target), request.command_id]),
-        intent_id=proof.previous_group.intent_id, spec=details.spec, replacement=terms)
+        intent_id=proof.previous_group.intent_id, spec=details.spec, replacement=terms,
+        model_policy=prior_authority.risk_evidence.request.model_policy)
     evidence = await service.evidence(internal)
     expires = utc_string(min(utc_datetime(evidence.expires_at), utc_datetime(details.session.lease_expires_at)))
     wire = prior_authority.command.model_dump(mode="json")
