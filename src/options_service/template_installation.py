@@ -5,7 +5,7 @@ from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Hash
 from ati_shared_sdk.common.options.canonical import digest, utc_string
 from ati_shared_sdk.common.options.errors import require, OptionDomainError
 from ati_shared_sdk.common.options.models import TemplatePin, OptionExecutionSpec
-from ati_shared_sdk.common.options.policy_templates import EDITABLE
+from ati_shared_sdk.common.options.policy_templates import EDITABLE, require_execution_template
 from ati_shared_sdk.common.options.template_exchange import TemplateEnvelope, TemplatePackage, verify_template_package
 from .repository import checked, row, wire
 
@@ -81,6 +81,7 @@ async def apply_template(service,basket_id,request,subject,command_id):
         draft=checked(saved['payload'],saved['payload_hash']);spec=deepcopy(draft['spec'])
         require(spec['plan_version']==basket['plan_version']+1,'PLAN_DRAFT_REQUIRED','Save preferences for the next plan first.')
         pin=body['pin'];package=await installed_definition(repository,subject,pin,session)
+        require_execution_template(package.definition)
         require(package.environment==spec['execution_target']['environment'],'EXCHANGE_AUDIENCE_MISMATCH','Template environment differs from the plan.')
         require({leg['contract']['underlying'] for leg in spec['legs']}<=set(package.definition.underlying_scope),
             'TEMPLATE_SCOPE_MISMATCH','Plan underlying is outside the installed template scope.')
