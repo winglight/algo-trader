@@ -839,3 +839,10 @@ certification, limit and emergency-exit requirements.
 Local 的轮次刷新失败现在保留 `local_observation` 的最近尝试、错误码及最近成功读取时刻。已开仓轮次的 Risk 状态、实际持仓和 health reasons 保持原观察事实；失败不会将保护改为 CLOSED、伪造平仓或改变权限。下一次实际保护读取成功后清除本地错误，更新成功读取时刻。
 
 轮次摘要仅附留存保护状态/版本/租约到期、最近保护评估、行情观察/有效期/feed/能力版本及是否已有退出意图。健康页、轮次及订单详情显示读取失败和“退出已触发、尚未确认平仓”，EXIT_BLOCKED_PRICE 明确显示当前价格不可用；读取时刻不当作 Guardian 心跳。脱敏诊断仅加入允许的本地错误码和时刻，不输出服务错误正文、writer身份或完整行情。页面仍按需读取现有 API，不探测券商、不重试交易或改变保护。
+
+
+### 运行健康轮次筛选与导出
+
+`GET /options-api/v1/operations/health` 使用原 `ListOptions`，默认50/上限200；轮次可按账户/环境/券商、标的、组合、冻结计划/模板版本、状态及纽约交易日筛选，复用原 owner/query-bound 游标。响应 `round_filters` 表示已查询条件，`summary_scope=ALL_OWNED_ROUNDS_AND_CURRENT_PROCESS` 表示进程、队列和状态总计仍为整个当前用户范围；这些摘要不随轮次列表缩小。
+
+健康页的 CSV 复用 `/rounds/export`，移除分页参数并导出当前已查询范围；原有 as_of/事件版本/10000行上限和事件变化409保持。轮次 CSV 附本地读取/保护观察摘要，并保证 `resource_version` 为列表的 Local 轮次版本，不被保护 session 版本覆盖。页面点击才请求，隐藏/离开沿原取消逻辑；不触发券商读取、重查保护、交易控制或研究上传。脱敏 JSON 诊断仍是独立既有入口。

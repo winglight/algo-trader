@@ -15,7 +15,7 @@ FIELDS = {
         'status', 'selection_count', 'resource_version', 'created_at'],
     'baskets': COMMON + ['status', 'template_pins', 'resource_version', 'created_at'],
     'rounds': COMMON + ['round_id', 'trade_date', 'round_no', 'state', 'entry_counted', 'template_pins',
-        'resource_version', 'created_at', 'reasons', 'actual_legs', 'effective_stop_value'],
+        'resource_version', 'created_at', 'reasons', 'actual_legs', 'effective_stop_value', 'local_observation', 'protection_observation'],
     'calendar': COMMON + ['event_id', 'round_id', 'kind', 'label', 'at', 'expiry_date', 'trade_date',
         'status', 'source', 'overnight', 'template_pins', 'resource_version'],
     'audit': COMMON + ['sequence', 'event_id', 'event_type', 'event_time', 'aggregate_type',
@@ -68,7 +68,7 @@ async def export_list(repository, subject, query, kind):
     writer.writeheader()
     filters = query.model_dump(mode='json', exclude={'cursor','limit'}, exclude_none=True)
     for item in items:
-        values = {**item, **(item.get('execution_target') or {}), **(item.get('protection') or {})}
+        values = {**(item.get('protection') or {}), **item, **(item.get('execution_target') or {})}
         cells = {name:csv_cell(values.get(name)) for name in FIELDS[kind]}
         writer.writerow(dict(report_as_of=as_of, projection_revision=expected, report_filters=wire(filters), **cells))
     return output.getvalue(), {'Content-Disposition':f'attachment; filename="options-{kind}.csv"',

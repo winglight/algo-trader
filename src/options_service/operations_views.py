@@ -123,4 +123,6 @@ async def health_view(service, subject, query, workers):
         controls=dict(pending_count=controls["pending"], oldest_pending_at=time(controls["oldest"])),
         research_outbox=[dict(state=item["state"], count=item["n"], oldest_at=time(item["oldest"])) for item in research],
         research_consent=consent, dependencies=dependencies, rounds=rounds,
+        summary_scope="ALL_OWNED_ROUNDS_AND_CURRENT_PROCESS",
+        round_filters=query.model_dump(mode="json", exclude={"cursor", "limit"}, exclude_none=True),
         observation_basis="LOCAL_RETAINED_FACTS_AND_CURRENT_PROCESS")
