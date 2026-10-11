@@ -11,11 +11,13 @@ from ati_shared_sdk.common.options.models import CommandAccepted
 
 from .controls import LocalControlRepository
 from .grants import DailyGrantRepository, entry_trigger
+from .repository import require_new_entry
 
 
 class LocalOptionsService:
-    def __init__(self, repository, *, risk, orders, guard, protection=None, imports=None, market=None, feed=None, exchange=None, exchange_subject=None, market_pubsub=None, account=None):
+    def __init__(self, repository, *, risk, orders, guard, protection=None, imports=None, market=None, feed=None, exchange=None, exchange_subject=None, market_pubsub=None, account=None, new_entry_enabled=True):
         self.repository, self.risk, self.orders, self.guard = repository, risk, orders, guard
+        self.new_entry_enabled = new_entry_enabled
         self.market_pubsub = market_pubsub
         self.account = account
         self.worker_lock = asyncio.Lock()
@@ -100,12 +102,12 @@ class LocalOptionsService:
 
     async def start(self, basket_id, request, subject, command_id):
         await self.guard.guard(request.execution_target)
-        return await self.repository.start(basket_id, request, subject, command_id)
+        return await self.repository.start(basket_id, request, subject, command_id, new_entry_enabled=self.new_entry_enabled)
 
     async def approve_daily(self, basket_id, request, subject, command_id):
         await self.repository.read(basket_id, subject)
         await self.guard.guard(request.execution_target)
-        return await self.grants.approve(basket_id, request, subject, command_id)
+        return await self.grants.approve(basket_id, request, subject, command_id, new_entry_enabled=self.new_entry_enabled)
 
     async def stop_entries(self, basket_id, request, subject, command_id):
         await self.repository.read(basket_id, subject)
@@ -129,6 +131,8 @@ class LocalOptionsService:
                 return await self.grants.record_check(grant_id, reason="GRANT_EXPIRED")
             if current["plan"] is None or current["plan"]["plan_id"] != saved["plan_id"]:
                 return await self.grants.record_check(grant_id, reason="PLAN_CHANGED")
+            if not self.new_entry_enabled:
+                return await self.grants.record_check(grant_id, reason="OPTIONS_NEW_ENTRY_DISABLED")
             if now < utc_datetime(entry.spec.entry_policy.valid_from):
                 return await self.grants.record_check(grant_id, reason="ENTRY_WINDOW_NOT_OPEN")
             await self.guard.guard(entry.context)
@@ -146,7 +150,7 @@ class LocalOptionsService:
             request = StartBasket(expected_version=current["resource_version"], plan_hash=grant["plan_hash"],
                 trade_date=grant["trade_date"], execution_target=entry.context)
             return await self.repository.start(grant["basket_id"], request, grant["approved_by"], "auto_" + grant_id,
-                daily_grant_id=grant_id, daily_decision=decision)
+                daily_grant_id=grant_id, daily_decision=decision, new_entry_enabled=self.new_entry_enabled)
 
     async def cancel(self, round_id, request, subject, command_id):
         await self.repository.round(round_id, subject)
@@ -220,6 +224,8 @@ class LocalOptionsService:
             require(group is not None and group.action in {"OPEN", "CLOSE"},
                     "REPRICE_SCOPE_CHANGED", "The specified OPEN/CLOSE group must belong to this round.")
             backend.update(group_id=request.group_id, action=group.action)
+            if group.action == "OPEN":
+                require_new_entry(self.new_entry_enabled)
             command = OptionReplaceRequest(**common, expected_version=request.expected_group_version,
                 new_signed_limit=request.new_signed_limit, quote_snapshot_hash=request.quote_snapshot_hash)
         backend["request"] = command.model_dump(mode="json")
@@ -260,6 +266,7 @@ class LocalOptionsService:
                 await self.controls.save(current)
                 return await self.controls.get(control_id)
             if kind == "REPRICE" and backend["action"] == "OPEN":
+                require_new_entry(self.new_entry_enabled)
                 round_state = await self.repository.round(current["round_id"])
                 require(not round_state.get("cancel_requested"), "ROUND_CANCEL_PENDING", "User cancellation prevents further opening.")
             if kind in {"CLOSE", "TIGHTEN"}:
@@ -314,6 +321,8 @@ class LocalOptionsService:
             entry = OptionEntryRequest.model_validate(current["entry_request"])
             await self.guard.guard(entry.context)
             if current["state"] == "PREPARING":
+                if not current.get("cancel_requested"):
+                    require_new_entry(self.new_entry_enabled)
                 # Prepare recovers its original receipt before reassessing.
                 # Re-evaluating first could reject a reservation whose response
                 # was lost and incorrectly free this basket for another round.
@@ -343,12 +352,13 @@ class LocalOptionsService:
                         await self.repository.transition(round_id, "OPEN_REQUESTED", current)
                         return await self.reconcile(round_id)
                 command = preparation.protection.entry_authorization.command
+                require_new_entry(self.new_entry_enabled)
                 # Intake retries use exactly the retained command. This never
                 # invokes native submit; Orders alone controls that boundary.
                 accepted = CommandAccepted.model_validate((await self.orders.submit_group(command)).model_dump(mode="json"))
                 require(accepted.command_id == command.order_group.command_id and accepted.resource_id == command.order_group.order_group_id,
                         "ORDERS_RESPONSE_INVALID", "Orders accepted another group.")
-                current.update(state="OPEN_ACCEPTED", accepted=accepted.model_dump(mode="json"))
+                current.update(state="OPEN_ACCEPTED", accepted=accepted.model_dump(mode="json"), reasons=[])
                 await self.repository.transition(round_id, "OPEN_REQUESTED", current)
             return await self.repository.round(round_id)
 

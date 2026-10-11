@@ -12,7 +12,7 @@ from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import EntryGrant, ExecutionTarget, PlanVersion
 
-from .repository import checked, row, wire
+from .repository import checked, row, wire, require_new_entry
 
 
 def entry_trigger(request, evidence, now):
@@ -55,13 +55,14 @@ class DailyGrantRepository:
         return await row(session, "SELECT * FROM option_local_day WHERE basket_id=:basket AND trade_date=:day FOR UPDATE",
             dict(basket=basket_id, day=trade_date))
 
-    async def approve(self, basket_id, request, subject, command_id):
+    async def approve(self, basket_id, request, subject, command_id, *, new_entry_enabled=True):
         body = request.model_dump(mode="json")
         async with self.sessions() as session:
             basket = await self.rounds.basket(session, basket_id, subject, lock=True)
             prior = await self.rounds.previous(session, basket_id, subject, command_id, "APPROVE_DAILY", body)
             if prior is not None:
                 return prior
+            require_new_entry(new_entry_enabled)
             self.rounds.version(basket, request.expected_version)
             require(basket["current_plan_id"] is not None, "PLAN_CONFIRMATION_REQUIRED", "Confirm a plan before approving its daily-first grant.")
             saved = await row(session, "SELECT * FROM option_local_plan WHERE plan_id=:id", {"id": basket["current_plan_id"]})

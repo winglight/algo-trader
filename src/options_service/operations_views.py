@@ -117,7 +117,8 @@ async def health_view(service, subject, query, workers):
     from datetime import timezone
     def time(value):
         return utc_string(value.replace(tzinfo=timezone.utc)) if value else None
-    return dict(as_of=now, database_status="READABLE", workers={key: dict(value) for key, value in workers.items()},
+    return dict(as_of=now, database_status="READABLE", new_entry_enabled=service.new_entry_enabled,
+        workers={key: dict(value) for key, value in workers.items()},
         round_states={item["state"]: item["n"] for item in states},
         controls=dict(pending_count=controls["pending"], oldest_pending_at=time(controls["oldest"])),
         research_outbox=[dict(state=item["state"], count=item["n"], oldest_at=time(item["oldest"])) for item in research],

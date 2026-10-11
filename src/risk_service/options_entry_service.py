@@ -32,6 +32,7 @@ class OptionEntryService:
         return self.guardian.repository
 
     async def evidence(self, request):
+        self.guardian.require_new_entry()
         target, spec = request.context, request.spec
         require(self.guardian.account is not None and self.guardian.market is not None,
                 "ENTRY_INPUTS_UNAVAILABLE", "Independent Account and Market services are required.")
@@ -87,6 +88,7 @@ class OptionEntryService:
         previous = await self.previous(request)
         if previous is not None:
             return previous
+        self.guardian.require_new_entry()
         target, spec, guardian = request.context, request.spec, self.guardian
         identity = self.repository.session_id(target, request.round_id)
         lease = await guardian._orders().claim_writer(identity, WriterLeaseClaim(context=target,

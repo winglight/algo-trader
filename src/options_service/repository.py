@@ -27,6 +27,11 @@ def checked(value, expected_hash):
     return result
 
 
+def require_new_entry(enabled):
+    if not enabled:
+        raise OptionDomainError("OPTIONS_NEW_ENTRY_DISABLED", "New option entries are paused; protection and exits remain available.", status=503)
+
+
 class LocalOptionsRepository:
     def __init__(self, sessions):
         self.sessions = sessions
@@ -185,7 +190,7 @@ class LocalOptionsRepository:
             await self.receipt(session, basket_id, subject, command_id, "CONFIRM", body, result)
             return result
 
-    async def start(self, basket_id, request, subject, command_id, *, daily_grant_id=None, daily_decision=None):
+    async def start(self, basket_id, request, subject, command_id, *, daily_grant_id=None, daily_decision=None, new_entry_enabled=True):
         body = request.model_dump(mode="json")
         if daily_grant_id is not None:
             body = {**body, "daily_grant_id": daily_grant_id}
@@ -194,6 +199,7 @@ class LocalOptionsRepository:
             prior = await self.previous(session, basket_id, subject, command_id, "START", body)
             if prior:
                 return prior
+            require_new_entry(new_entry_enabled)
             self.version(basket, request.expected_version)
             require(basket["current_plan_id"] is not None, "PLAN_CONFIRMATION_REQUIRED", "Confirm a plan before starting.")
             saved = await row(session, "SELECT * FROM option_local_plan WHERE plan_id=:id", {"id": basket["current_plan_id"]})

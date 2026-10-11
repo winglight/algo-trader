@@ -63,6 +63,8 @@ class RunnerGuard:
 
 def create_runtime(env=None):
     env = dict(os.environ if env is None else env)
+    entry_flag = env.get("ATI_OPTIONS_NEW_ENTRY_ENABLED", "true").strip().lower()
+    require(entry_flag in {"true", "false"}, "OPTIONS_ENTRY_CONFIG_INVALID", "ATI_OPTIONS_NEW_ENTRY_ENABLED must be true or false.")
     token = OptionServiceAuth.from_json(env.get("ATI_OPTIONS_SERVICE_TOKENS")).outbound_token("options")
     require(token is not None and bool(env.get("JWT_SECRET")), "AUTH_UNCONFIGURED", "Options service and Local user credentials are required.")
     require(bool(env.get("MARIADB_URL")) and bool(env.get("REDIS_URL")), "LOCAL_STORAGE_UNCONFIGURED", "Local database and discovery Redis are required.")
@@ -94,7 +96,8 @@ def create_runtime(env=None):
         "EXCHANGE_PULL_UNCONFIGURED", "Automatic reception requires paired transport and trusted exchange configuration.")
     service = LocalOptionsService(repository, risk=risk, orders=orders, guard=guard, protection=protection, imports=imports,
         market=market if env.get("ATI_OPTIONS_IMPORT_FEED") else None, feed=env.get("ATI_OPTIONS_IMPORT_FEED"), exchange=exchange,
-        exchange_subject=env.get("ATI_OPTIONS_EXCHANGE_SUBJECT"), market_pubsub=PubSubChannel(redis), account=account)
+        exchange_subject=env.get("ATI_OPTIONS_EXCHANGE_SUBJECT"), market_pubsub=PubSubChannel(redis), account=account,
+        new_entry_enabled=entry_flag == "true")
     registrar = ServiceRegistrar(redis, ServiceRegistrationConfig(name="options",
         registry_key=env.get("SERVICE_REGISTRY_KEY", "services:registry"),
         url=env.get("OPTIONS_SERVICE_ADVERTISE_URL", "http://127.0.0.1:8118"),

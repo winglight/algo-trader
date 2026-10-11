@@ -37,6 +37,7 @@ async def replace_entry(service, request):
         prior_result = await previous_result(repository, session, request)
     if prior_result is not None:
         return prior_result
+    guardian.require_new_entry()
     details = await repository.get(request.protection_session_id, target)
     prior_authority = details.entry_authorization
     require(prior_authority is not None and prior_authority.risk_evidence is not None
