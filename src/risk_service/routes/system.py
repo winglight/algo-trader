@@ -29,4 +29,5 @@ async def health(request: Request) -> dict[str, object]:
         "status": status,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "dependencies": dependencies,
+        "options_new_entry_enabled": getattr(getattr(request.app.state, "option_guardian", None), "new_entry_enabled", None),
     }

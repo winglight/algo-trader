@@ -3,6 +3,7 @@
 import asyncio
 import csv
 import io
+import importlib.util
 from datetime import datetime, timedelta, timezone
 from dataclasses import replace
 from pathlib import Path
@@ -87,6 +88,9 @@ from tests.risk_service.test_exposure_repository_mariadb import database
 from tests.market_data.options_quotes_fixture import market_environment
 
 ROOT = Path(__file__).resolve().parents[2]
+upgrade_module = importlib.util.spec_from_file_location("options_upgrade_guard", ROOT.parent / "algo-trader-ib/scripts/options_upgrade_guard.py")
+upgrade_guard = importlib.util.module_from_spec(upgrade_module)
+upgrade_module.loader.exec_module(upgrade_guard)
 pytestmark = pytest.mark.integration
 
 
@@ -727,6 +731,8 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 with pytest.raises(OptionDomainError, match="OPTIONS_NEW_ENTRY_DISABLED"):
                                     await guardian.entry_authority(unsent)
                                 assert (await exposure.get(scope, unsent.order_group.reservation_id))["status"] == "HELD"
+                                downgrade = await upgrade_guard.readiness(sessions, account_key=scope.key)
+                                assert not downgrade["ready"] and downgrade["counts"]["reservations"] > 0 and downgrade["counts"]["groups"] > 0
                                 assert not market.native.submitted
                                 cancellation = {"context": target.model_dump(mode="json"),
                                     "expected_version": canceled_state["resource_version"], "reason": "user canceled before sending"}
@@ -1050,6 +1056,8 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert closed.session.status == "CLOSED" and closed.session.active_close_group_id is None
                             await local.run_once()
                             assert (await local.repository.round(round_id))["state"] == "CLOSED"
+                            downgrade = await upgrade_guard.readiness(sessions, account_key=scope.key)
+                            assert downgrade["ready"], downgrade
                             local.new_entry_enabled = True
                             guardian.new_entry_enabled = True
                             flat_workspace = await workspace_facts()
