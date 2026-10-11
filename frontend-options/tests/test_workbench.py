@@ -290,7 +290,7 @@ def test_visible_workbench_import_details_and_navigation():
                 assert request.post_data_json["plan_hash"] == "d"*64
                 assert request.post_data_json["expected_version"] == basket_version
                 started = True
-                payload = dict(resource_id="round-fixture", status="ACCEPTED")
+                payload = dict(round_id="round-fixture", state="PREPARING", resource_version=basket_version + 1)
             elif path == "/baskets/basket-fixture/fees/pending":
                 payload = dict(fees=[] if fee_allocated else [dict(cursor=1, fee_key="1"*64, fee_hash="2"*64,
                     fee=dict(fee_cash="0.12", source="IB_ACCOUNT", fee_subtype="ORF", currency="USD", effective_date="2026-10-08",
@@ -599,6 +599,7 @@ def test_visible_workbench_import_details_and_navigation():
         page.get_by_role("button", name="开始本次交易").click()
         page.get_by_role("heading", name="交易轮次", exact=True, level=1).wait_for()
         page.get_by_role("heading", name="本轮冻结计划").wait_for()
+        assert urlparse(page.url).path == '/options/rounds/round-fixture'
         assert not any("/control-context" in call[1] or "/writer" in call[1] for call in calls)
         # Inspect the same started round in the prototype's holding workspace.
         page.get_by_role('link', name='交易组合', exact=True).click()

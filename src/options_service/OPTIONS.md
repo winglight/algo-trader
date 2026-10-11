@@ -707,3 +707,17 @@ basket, including cashflow, fee quality and source timestamps; it does not
 collect new broker data or depend on research-upload consent. The download is
 requested only on click and canceled when its pane or page becomes hidden or
 navigation aborts the workspace.
+
+### Workbench start integration
+
+The `/baskets/{basket_id}/start` receipt identifies the created round with
+`round_id`; the workbench navigates to that round and reads its frozen plan.
+To drive this same operation through the formal UI in the existing two-leg
+Local/Guardian MariaDB scenario, start `frontend-options` with Vite, set
+`ATI_OPTIONS_UI_TEST_URL` to its origin and run
+`tests/risk_service/test_options_guardian_inputs_mariadb.py` with the existing
+isolated `ATI_OPTIONS_TEST_DB_URL`. Playwright is a test-only dependency.
+Browser API requests reach the scenario's actual authenticated ASGI app;
+retained SSE frames use `follow=false` to bound reads. This check covers the
+start action and round navigation, not continuous streaming or broker
+certification. It preserves the original financial scenario and order count.

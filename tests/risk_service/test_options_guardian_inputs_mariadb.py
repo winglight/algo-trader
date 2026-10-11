@@ -5,6 +5,7 @@ import csv
 import io
 import json
 import importlib.util
+import os
 from datetime import datetime, timedelta, timezone
 from dataclasses import replace
 from pathlib import Path
@@ -770,11 +771,19 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 api_local.new_entry_enabled = True
                                 await refresh_budget()
                                 start_body["expected_version"] = (await local_http.get(path)).json()["resource_version"]
-                                started = await local_http.post(path + "/start", headers={"Idempotency-Key": "start"}, json=start_body)
+                                start_key = "start"
+                                if os.getenv("ATI_OPTIONS_UI_TEST_URL"):
+                                    from tests.options_workbench_flow import start_confirmed_plan
+                                    started, start_key = await start_confirmed_plan(local_http, spec.basket_id, start_body)
+                                    # The optional browser adds elapsed UI time; collect the
+                                    # original account budget again before Risk prepares.
+                                    await refresh_budget(refresh=True)
+                                else:
+                                    started = await local_http.post(path + "/start", headers={"Idempotency-Key": start_key}, json=start_body)
                                 assert started.status_code == 202, started.text
-                                assert (await local_http.post(path + "/start", headers={"Idempotency-Key": "start"}, json=start_body)).json() == started.json()
+                                assert (await local_http.post(path + "/start", headers={"Idempotency-Key": start_key}, json=start_body)).json() == started.json()
                                 api_local.new_entry_enabled = False
-                                assert (await local_http.post(path + "/start", headers={"Idempotency-Key": "start"}, json=start_body)).json() == started.json()
+                                assert (await local_http.post(path + "/start", headers={"Idempotency-Key": start_key}, json=start_body)).json() == started.json()
                                 api_local.new_entry_enabled = True
                                 round_id = started.json()["round_id"]
                                 rounds_page = (await local_http.get("/options-api/v1/rounds", params={"basket_id": spec.basket_id, "status": "PREPARING"})).json()
@@ -820,7 +829,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 guardian.new_entry_enabled = True
                                 await local.run_once()
                                 advanced = await local.repository.round(round_id)
-                                assert advanced["state"] == "OPEN_ACCEPTED", advanced
+                                assert advanced["state"] == "OPEN_ACCEPTED", advanced.get("reasons", advanced)
                                 assert advanced["grant"]["mode"] == "MANUAL_SINGLE_ROUND"
                                 assert await local.advance(round_id) == advanced
                                 entry_request = OptionEntryRequest.model_validate(advanced["entry_request"])
