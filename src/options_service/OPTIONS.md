@@ -825,3 +825,10 @@ environment change on an existing profile, preserving its accounts and trades.
 The Flex configuration API cannot change connection environment. Completing
 this configuration code does not satisfy the original actual-account Live
 certification, limit and emergency-exit requirements.
+
+
+### 接收箱筛选与导出
+
+`GET /options-api/v1/imports` 使用与其他业务列表相同的 `ListOptions`：日期按接收创建 UTC 日，状态按导入状态，环境来自签名包；账户/券商来自已经保存的本地复核绑定。标的匹配包中方案，组合/计划匹配同一方案已经接受后的当前本地组合，模板匹配其当前计划或草案 pins。尚未绑定/接受的方案不冒充本地账户或模板。游标绑定用户与完整查询范围，列表只返回摘要，打开详情才返回原件。
+
+`GET /options-api/v1/imports/export` 复用相同查询/权限与既有有界 CSV 导出（最多10000行），带读取时刻、投影版本和筛选条件；发生本地事件版本变更则409。导出不含签名包、复核正文、完整方案或凭据。前端按当前已提交查询条件导出，不读取未提交筛选，不触发复核、交易或研究上传。

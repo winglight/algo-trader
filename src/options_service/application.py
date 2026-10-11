@@ -291,8 +291,14 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
         return await importer().receive(await body(request, ReceiveImport), user.username, key)
 
     @app.get("/options-api/v1/imports")
-    async def list_imports(cursor: str | None = None, limit: int = 50, user=Depends(get_current_user)):
-        return await importer().list(user.username, cursor=cursor, limit=limit)
+    async def list_imports(query: ListOptions = Depends(), user=Depends(get_current_user)):
+        return await importer().list(user.username, query=query)
+
+    @app.get('/options-api/v1/imports/export')
+    async def export_imports(query: ListOptions = Depends(), user=Depends(get_current_user)):
+        importer()
+        content, headers = await export_list(service.repository, user.username, query, 'imports')
+        return Response('\ufeff'+content, media_type='text/csv', headers=headers)
 
     @app.get("/options-api/v1/imports/{import_id}")
     async def get_import(import_id: str, user=Depends(get_current_user)):

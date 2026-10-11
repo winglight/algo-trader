@@ -11,6 +11,8 @@ from .repository import row, wire
 
 COMMON = ['basket_id', 'underlying', 'broker', 'environment', 'account_id', 'plan_id', 'plan_version']
 FIELDS = {
+    'imports': ['import_id', 'bundle_id', 'underlying', 'broker', 'environment', 'account_id',
+        'status', 'selection_count', 'resource_version', 'created_at'],
     'baskets': COMMON + ['status', 'template_pins', 'resource_version', 'created_at'],
     'rounds': COMMON + ['round_id', 'trade_date', 'round_no', 'state', 'entry_counted', 'template_pins',
         'resource_version', 'created_at', 'reasons', 'actual_legs', 'effective_stop_value'],
@@ -43,7 +45,10 @@ async def export_list(repository, subject, query, kind):
     cursor, items, as_of = None, [], None
     while True:
         current = query.model_copy(update={'cursor':cursor, 'limit':100})
-        if kind == 'calendar':
+        if kind == 'imports':
+            from .inbox_queries import inbox_page
+            page = await inbox_page(repository, subject, current)
+        elif kind == 'calendar':
             page = await calendar_page(repository, subject, current)
         elif kind == 'audit':
             page = await audit_page(repository, subject, current)

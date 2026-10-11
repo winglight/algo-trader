@@ -502,7 +502,16 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 await local.run_once()
                                 inbox_page = (await local_http.get("/options-api/v1/imports", params={"limit": 1})).json()
                                 assert len(inbox_page["items"]) == 1 and inbox_page["next_cursor"] is None
-                                assert set(inbox_page["items"][0]) == {"import_id", "status", "resource_version", "created_at"}
+                                assert set(inbox_page["items"][0]) == {"import_id", "status", "resource_version", "created_at",
+                                    "environment", "execution_target", "underlying", "bundle_id", "selection_count"}
+                                inbox_filters = {"underlying": "SPY", "environment": "PAPER", "status": "RECEIVED"}
+                                filtered_inbox = await local_http.get("/options-api/v1/imports", params=inbox_filters)
+                                assert filtered_inbox.status_code == 200 and len(filtered_inbox.json()["items"]) == 1
+                                assert not (await local_http.get("/options-api/v1/imports", params={"account_id": target.account_id})).json()["items"]
+                                inbox_export = await local_http.get("/options-api/v1/imports/export", params=inbox_filters)
+                                assert inbox_export.status_code == 200 and inbox_export.headers["x-options-row-count"] == "1"
+                                assert "envelope" not in inbox_export.text and "review" not in inbox_export.text
+                                assert not (await local_http.get("/options-api/v1/imports", params={"underlying": "QQQ"})).json()["items"]
                                 import_path = "/options-api/v1/imports/" + inbox_page["items"][0]["import_id"]
                                 received = (await local_http.get(import_path)).json()
                                 assert received["status"] == "RECEIVED" and received["context"] is None and received["review"] is None
@@ -538,6 +547,9 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert imported_receipt["results"][0]["status"] == "ACCEPTED_AS_DRAFT"
                                 spec = copy(spec, basket_id=imported_receipt["results"][0]["basket_id"], selection_hash=selection.content_hash)
                                 path = "/options-api/v1/baskets/" + spec.basket_id
+                                accepted_inbox = await local_http.get("/options-api/v1/imports", params={
+                                    "basket_id": spec.basket_id, "account_id": target.account_id, "status": "ACCEPTED"})
+                                assert accepted_inbox.status_code == 200 and len(accepted_inbox.json()["items"]) == 1, accepted_inbox.text
                                 draft = (await local_http.get(path)).json()
                                 assert draft["status"] == "DRAFT" and draft["plan"] is None
                                 # The same user can discover the imported basket
@@ -750,6 +762,15 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert confirmed.status_code == 200, confirmed.text
                                 assert (await local_http.post(path + "/plans/confirm", headers={"Idempotency-Key": "confirm"}, json=confirmation)).json() == confirmed.json()
                                 spec = type(spec).model_validate(confirmed.json()["spec"])
+                                inbox_plan_filters = dict(plan_id=confirmed.json()["plan_id"], plan_version=spec.plan_version,
+                                    template_id=spec.template_pins[0].template_id if spec.template_pins else 'CUSTOM',
+                                    from_date=inbox_page['items'][0]['created_at'][:10], to_date=inbox_page['items'][0]['created_at'][:10])
+                                confirmed_inbox = await local_http.get('/options-api/v1/imports', params=inbox_plan_filters)
+                                assert confirmed_inbox.status_code == 200 and len(confirmed_inbox.json()['items']) == 1, confirmed_inbox.text
+                                wrong_plan_inbox = await local_http.get('/options-api/v1/imports', params={**inbox_plan_filters, 'plan_version':spec.plan_version + 1})
+                                assert wrong_plan_inbox.status_code == 200 and not wrong_plan_inbox.json()['items']
+                                confirmed_inbox_export = await local_http.get('/options-api/v1/imports/export', params=inbox_plan_filters)
+                                assert confirmed_inbox_export.status_code == 200 and confirmed_inbox_export.headers['x-options-row-count'] == '1'
                                 assert not market.native.submitted
                                 confirmed_details = (await local_http.get(path)).json()
                                 references = confirmed_details["plan_reference_snapshot"]
