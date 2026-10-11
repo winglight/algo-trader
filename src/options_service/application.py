@@ -34,7 +34,7 @@ from .calendar_views import CalendarQuery, calendar_page, calendar_details
 from .operations_views import AuditQuery, audit_page, audit_detail, health_view
 from .diagnostics import diagnostic_report
 from .performance import PerformanceQuery, performance_page
-from .research_views import ResearchBatchQuery, batch_page, batch_detail
+from .research_views import ResearchBatchQuery, batch_page, batch_detail, batch_export
 from .reconciliation_views import reconciliation_page, lifecycle_page
 from .delivery_views import delivery_page
 from .lifecycle_review import ReviewLifecycle, review_lifecycle, allocate_lifecycle
@@ -226,6 +226,11 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     @app.get("/options-api/v1/research/batches")
     async def research_batches(query: ResearchBatchQuery = Depends(), user=Depends(get_current_user)):
         return await batch_page(research(), user.username, query)
+
+    @app.get("/options-api/v1/research/batches/export")
+    async def export_research_batches(query: ResearchBatchQuery = Depends(), user=Depends(get_current_user)):
+        content, headers = await batch_export(research(), user.username, query)
+        return Response('\ufeff'+content, media_type='text/csv', headers=headers)
 
     @app.get("/options-api/v1/research/batches/{batch_id}")
     async def research_batch(batch_id: Identifier, user=Depends(get_current_user)):

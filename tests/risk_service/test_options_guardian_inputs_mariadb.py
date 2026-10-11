@@ -2017,7 +2017,30 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert batch_list.status_code == 200, batch_list.text
                                 assert len(batch_list.json()['items']) == 1 and batch_list.json()['items'][0]['state'] == 'ACKED'
                                 assert not {'payload','batch','ack'}.intersection(batch_list.json()['items'][0])
-                                batch_id = batch_list.json()['items'][0]['batch_id']
+                                batch_summary = batch_list.json()['items'][0]
+                                batch_id = batch_summary['batch_id']
+                                assert batch_summary['round_id'] == actual_event.sample.round_id
+                                assert batch_summary['plan_version'] == spec.plan_version
+                                batch_filters = dict(state='ACKED', round_id=batch_summary['round_id'], basket_id=batch_summary['basket_id'],
+                                    plan_id=batch_summary['plan_id'], plan_version=batch_summary['plan_version'],
+                                    underlying=batch_summary['underlying'], **{key:batch_summary['execution_target'][key]
+                                        for key in ('broker','environment','account_id')},
+                                    from_date=batch_summary['created_at'][:10], to_date=batch_summary['created_at'][:10],
+                                    template_id=batch_summary['template_pins'][0]['template_id'] if batch_summary['template_pins'] else 'CUSTOM')
+                                if batch_summary['template_pins']:
+                                    batch_filters['template_version'] = batch_summary['template_pins'][0]['version']
+                                filtered_batches = await writer_http.get(batches_path, params=batch_filters)
+                                assert filtered_batches.status_code == 200, filtered_batches.text
+                                assert [item['batch_id'] for item in filtered_batches.json()['items']] == [batch_id]
+                                assert not (await writer_http.get(batches_path, params={**batch_filters,'plan_version':spec.plan_version+10})).json()['items']
+                                csv_batches = await writer_http.get(batches_path+'/export', params=batch_filters)
+                                assert csv_batches.status_code == 200, csv_batches.text
+                                exported_batches = list(csv.DictReader(io.StringIO(csv_batches.text.lstrip('\ufeff'))))
+                                assert len(exported_batches) == 1 and exported_batches[0]['batch_id'] == batch_id
+                                assert exported_batches[0]['report_as_of'] == csv_batches.headers['x-options-as-of']
+                                assert json.loads(exported_batches[0]['report_filters']) == batch_filters
+                                assert not {'payload','batch','ack'}.intersection(exported_batches[0])
+                                assert (await writer_http.get(batches_path+'/export', headers={'Authorization':'Bearer '+foreign})).status_code == 403
                                 batch_details = await writer_http.get(batches_path + '/' + batch_id)
                                 assert batch_details.status_code == 200, batch_details.text
                                 assert batch_details.json()['batch']['batch_id'] == batch_details.json()['ack']['batch_id'] == batch_id
@@ -2055,6 +2078,8 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 sample_projection(corrected, selection)
                                 newest_batch = (await writer_http.get(batches_path, params={'limit':1,'state':'ACKED'})).json()
                                 assert newest_batch['next_cursor'] and newest_batch['items'][0]['revision'] == corrected.sample.revision
+                                wrong_batch_cursor = await writer_http.get(batches_path, params={'state':'ACKED','underlying':'QQQ','cursor':newest_batch['next_cursor']})
+                                assert wrong_batch_cursor.status_code == 422 and 'QUERY_CURSOR_INVALID' in wrong_batch_cursor.text
                                 previous_batch = await writer_http.get(batches_path, params={'limit':1,'state':'ACKED','cursor':newest_batch['next_cursor']})
                                 assert previous_batch.status_code == 200 and previous_batch.json()['items'][0]['batch_id'] != newest_batch['items'][0]['batch_id']
                                 revoked = await writer_http.post(consent_path, headers={"Idempotency-Key": "research-revoke"},
