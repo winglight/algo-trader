@@ -1,7 +1,7 @@
 """Account HTTP -> Orders HTTP -> real financial authority; broker input is synthetic."""
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -99,7 +99,45 @@ async def local_lifecycle_flow(sessions, orders, guard, spec, opening, allocatio
             assert result.status_code==200 and result.json()['phase']=='SUCCEEDED'
             assert (await local.post(path+'/allocate',json=request,headers={'Idempotency-Key':allocation.command_id})).json()==accepted.json()
             assert (await restarted.process_control(identity))['result']==finished['result']
-            return LifecycleAllocationReceipt.model_validate(finished['result'])
+            receipt=LifecycleAllocationReceipt.model_validate(finished['result'])
+            # Exercise the same native assignment/correction/reversal facts,
+            # without creating another financial scenario or approval fixture.
+            import csv
+            import io
+            from src.options_service.round_queries import RoundEvidenceQuery, frozen_round_metadata, round_item_matches
+            from src.options_service.round_exports import round_csv
+            archive=await orders.lifecycle_allocations(LifecycleAllocationQuery(context=entry.context,after_sequence=0,limit=100))
+            metadata=await frozen_round_metadata(repository,anchor,entry)
+            summaries=[owned_lifecycle_receipt(item,spec.basket_id,group.round_id,
+                affected_lots=archive.affected_lots.get(item.event.revision_ref,())) for item in archive.receipts]
+            summaries=[item for item in summaries if item is not None]
+            current=next(item for item in summaries if item['sequence']==receipt.financial_sequence)
+            event_date=current['effective_at'][:10] if current['effective_at'] else current['effective_date']
+            state='REVERSED' if current['reversed'] else 'REVIEW_REQUIRED' if current['review_required'] else 'ATTRIBUTED'
+            filters=RoundEvidenceQuery(environment=entry.context.environment,account_id=entry.context.account_id,
+                underlying=spec.legs[0].contract.underlying,basket_id=spec.basket_id,plan_version=spec.plan_version,
+                template_id=spec.template_pins[0].template_id if spec.template_pins else 'CUSTOM',
+                status=state,from_date=date.fromisoformat(event_date),to_date=date.fromisoformat(event_date))
+            selected=[item for item in summaries if round_item_matches(metadata,filters,item,'lifecycle')]
+            assert current in selected
+            assert not round_item_matches(metadata,filters.model_copy(update={'plan_version':spec.plan_version+1}),current,'lifecycle')
+            content,headers=round_csv(dict(metadata,items=selected,source_state='LIFECYCLE_ARCHIVE'),filters,'lifecycle')
+            rows=list(csv.DictReader(io.StringIO(content)))
+            exported=next(item for item in rows if item['sequence']==str(receipt.financial_sequence))
+            assert exported['cash_delta']==current['cash_delta'] and exported['report_as_of']==headers['X-Options-As-Of']
+            assert 'attributions' not in exported and 'affected_lots' not in exported
+            deliveries=await orders.delivery_lots(DeliveryLotQuery(context=entry.context,basket_id=spec.basket_id,round_id=group.round_id,limit=100))
+            items=[dict(item.model_dump(mode='json'),signed_remaining_shares=item.signed_remaining_shares,
+                available_shares=item.available_shares) for item in deliveries.items]
+            delivery_filters=filters.model_copy(update={'status':'OPEN'})
+            selected=[item for item in items if round_item_matches(metadata,delivery_filters,item,'deliveries')]
+            content,headers=round_csv(dict(metadata,items=selected,source_state='LIFECYCLE_ALLOCATION'),delivery_filters,'deliveries')
+            rows=list(csv.DictReader(io.StringIO(content)))
+            assert len(rows)==len(selected)==int(headers['X-Options-Row-Count'])
+            assert [item['signed_remaining_shares'] for item in rows]==[str(item['signed_remaining_shares']) for item in selected]
+            if current['reversed']:
+                assert not rows
+            return receipt
     finally:
         async with sessions() as session:
             for table in ('option_local_control','option_local_operation','option_local_round'):

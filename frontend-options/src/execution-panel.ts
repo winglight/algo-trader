@@ -26,7 +26,7 @@ export function bindExecutionPanel(round: Row, signal: AbortSignal, esc: (value:
   const legs = rows(row(row(round.entry_request).spec).legs);
   let kind = 'groups', current: Row | null = null, loading = false, visible = false, revision = 0;
   let queryController = new AbortController();
-  const filters:Record<string,URLSearchParams>={groups:new URLSearchParams(),fills:new URLSearchParams(),lots:new URLSearchParams()};
+  const filters:Record<string,URLSearchParams>=Object.fromEntries(Object.keys(labels).map(kind=>[kind,new URLSearchParams()]));
   let closeFeeReview: (()=>void)|undefined;
   const active = () => !signal.aborted && panel.isConnected && !panel.hidden && panel.dataset.object === round.round_id && visible;
   signal.addEventListener('abort', () => queryController.abort(), {once: true});
@@ -84,9 +84,10 @@ export function bindExecutionPanel(round: Row, signal: AbortSignal, esc: (value:
       const exportButton=filterForm.querySelector<HTMLButtonElement>('[data-list-export]')!;
       exportButton.disabled=loading||current===null;
       exportButton.addEventListener('click',async()=>{
-        const search=new URLSearchParams(filters[kind]);search.set('kind',kind);const localSignal=queryController.signal;
+        const scoped=['reconciliation','lifecycle','deliveries'].includes(kind);
+        const search=new URLSearchParams(filters[kind]);if(!scoped)search.set('kind',kind);const localSignal=queryController.signal;
         exportButton.disabled=true;
-        try{await downloadCsv(base+'/execution/export','options-execution-'+kind+'.csv',search,localSignal);}
+        try{await downloadCsv(base+'/'+(kind==='deliveries'?'delivery-lots':scoped?kind:'execution')+'/export','options-'+(scoped?'':'execution-')+kind+'.csv',search,localSignal);}
         catch(error){if(active()&&!localSignal.aborted){const result=content.querySelector<HTMLElement>('#execution-export-result')!;result.hidden=false;result.textContent=error instanceof Error?error.message:'导出未完成。';}}
         finally{if(exportButton.isConnected)exportButton.disabled=false;}
       });
@@ -107,7 +108,7 @@ export function bindExecutionPanel(round: Row, signal: AbortSignal, esc: (value:
     loading = true; render();
     try {
       const scoped = kind === 'reconciliation' || kind === 'lifecycle' || kind === 'deliveries';
-      const query = new URLSearchParams(scoped?undefined:filters[kind]);query.set('limit','50'); if (!scoped) query.set('kind',kind); if (cursor) query.set('cursor', cursor);
+      const query = new URLSearchParams(filters[kind]);query.set('limit','50'); if (!scoped) query.set('kind',kind); if (cursor) query.set('cursor', cursor);
       const result = await request<Row>(base + '/' + (kind==='deliveries'?'delivery-lots':scoped ? kind : 'execution') + '?' + query, queryController.signal);
       if (!active() || revision !== localRevision) return;
       current = result; loading = false; render();

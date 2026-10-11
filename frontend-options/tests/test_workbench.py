@@ -37,6 +37,7 @@ def test_visible_workbench_import_details_and_navigation():
     limits_version=0
     limits_bp='8000'
     installed_pin=dict(template_id='pricing-fixture',version=1,kind='PRICING',content_hash='7'*64)
+    round_pages={}
     price_layers = [dict(leg_id=leg["leg_id"], selected_source="A", effective_reference_price="4.23" if i == 0 else "2.93",
         a=dict(bid="4.20" if i == 0 else "2.93", ask="4.23" if i == 0 else "2.96", as_of="2026-10-08T12:00:00Z"),
         b=dict(model_price=None, reason_codes=["MODEL_NOT_CERTIFIED_FOR_ENTRY"])) for i, leg in enumerate(spec["legs"])]
@@ -327,6 +328,16 @@ def test_visible_workbench_import_details_and_navigation():
                             **{name:json.dumps(value) if isinstance(value,(dict,list)) else value for name,value in item.items()}))
                     request_route.fulfill(content_type='text/csv',body=content.getvalue())
                     return
+            elif path in ('/rounds/round-fixture/reconciliation/export','/rounds/round-fixture/lifecycle/export','/rounds/round-fixture/delivery-lots/export'):
+                original=round_pages[path.removesuffix('/export')]
+                fields=list(dict.fromkeys(name for item in original['items'] for name in item))
+                content=io.StringIO();writer=csv.DictWriter(content,fieldnames=['report_as_of','basket_id']+fields)
+                writer.writeheader()
+                for item in original['items']:
+                    writer.writerow(dict(report_as_of='2026-10-08T12:00:00Z',basket_id='basket-fixture',
+                        **{name:json.dumps(value) if isinstance(value,(dict,list)) else value for name,value in item.items()}))
+                request_route.fulfill(content_type='text/csv',body=content.getvalue())
+                return
             elif path == '/rounds/round-fixture/reconciliation':
                 payload=dict(round_id='round-fixture',basket_id='basket-fixture',kind='reconciliation',source_state='ORDERS',next_cursor=None,
                     reconciliation=dict(as_of='2026-10-08T12:00:00Z',complete=False,quality_reasons=['POSITION_MISMATCH']),
@@ -422,6 +433,8 @@ def test_visible_workbench_import_details_and_navigation():
                     round_no=1, execution_target=target, underlying="SPY", created_at="2026-10-08T12:00:00Z")], next_cursor=None)
             else:
                 raise AssertionError("Unexpected hidden/detail request: " + path)
+            if path in ('/rounds/round-fixture/reconciliation','/rounds/round-fixture/lifecycle','/rounds/round-fixture/delivery-lots'):
+                round_pages[path]=payload
             request_route.fulfill(content_type="application/json", body=json.dumps(payload))
         page.route("**/options-api/v1/**", route)
         page.goto(os.getenv("ATI_OPTIONS_UI_TEST_URL", "http://127.0.0.1:24175") + "/options/inbox")
@@ -696,12 +709,14 @@ def test_visible_workbench_import_details_and_navigation():
             with page.expect_download() as pending:
                 page.locator('#execution-filters [data-list-export]').click()
             result=pending.value
-            assert result.suggested_filename=='options-execution-'+kind+'.csv'
+            scoped=kind in ('reconciliation','lifecycle','deliveries')
+            assert result.suggested_filename=='options-'+('' if scoped else 'execution-')+kind+'.csv'
             records=list(csv.DictReader(io.StringIO(Path(result.path()).read_text())))
             assert records[0]['basket_id']=='basket-fixture'
-            call=next(call for call in reversed(calls) if urlparse(call[1]).path.endswith('/execution/export'))
+            path='delivery-lots' if kind=='deliveries' else kind if scoped else 'execution'
+            call=next(call for call in reversed(calls) if urlparse(call[1]).path.endswith('/'+path+'/export'))
             search=parse_qs(urlparse(call[1]).query)
-            assert search==dict(kind=[kind],**{key:[value] for key,value in (expected or {}).items()})
+            assert search=={**({} if scoped else dict(kind=[kind])),**{key:[value] for key,value in (expected or {}).items()}}
             return records
         assert json.loads(download_execution('groups')[0]['legs'])[0]['remaining_contracts']==1
         page.screenshot(path=str(output / "workbench-orders.png"), full_page=True)
@@ -743,6 +758,7 @@ def test_visible_workbench_import_details_and_navigation():
         page.get_by_role('tab',name='对账缺口',exact=True).click()
         page.get_by_text('持仓差异',exact=True).wait_for()
         page.get_by_text('账户 broker 张数：2',exact=True).wait_for()
+        assert json.loads(download_execution('reconciliation')[0]['facts'])['broker_signed_contracts']==2
         page.screenshot(path=str(output / 'workbench-reconciliation.png'),full_page=True)
         assert not any('/lifecycle-review?' in call[1] for call in calls)
         page.get_by_role('button',name='复核归属',exact=True).click()
@@ -773,6 +789,16 @@ def test_visible_workbench_import_details_and_navigation():
         page.get_by_text('交割需复核',exact=True).wait_for()
         page.get_by_text('2026-10-08 · 仅日期',exact=True).first.wait_for()
         page.get_by_text('归属已撤销',exact=True).wait_for()
+        before_lifecycle_query=len(calls)
+        form=page.locator('#execution-filters')
+        form.locator('summary').click()
+        form.locator('[name="from_date"]').fill('2026-10-08')
+        form.locator('[name="plan_version"]').fill('1')
+        assert len(calls)==before_lifecycle_query
+        form.get_by_role('button',name='查询',exact=True).click()
+        page.locator('[data-lifecycle-sequence="9"]').wait_for()
+        lifecycle_export=download_execution('lifecycle',dict(from_date='2026-10-08',plan_version='1'))
+        assert lifecycle_export[0]['cash_delta']=='60000.123456789012'
         assert not any('/lifecycle/9' in call[1] for call in calls)
         page.screenshot(path=str(output / 'workbench-lifecycle.png'),full_page=True)
         page.locator('[data-lifecycle-sequence="9"]').click()
@@ -797,6 +823,9 @@ def test_visible_workbench_import_details_and_navigation():
         assert not any('/delivery-lots' in call[1] for call in calls)
         page.get_by_role('tab',name='交割 Lot',exact=True).click()
         page.get_by_text('120000.246913578024',exact=True).wait_for()
+        delivery_export=download_execution('deliveries')
+        assert delivery_export[0]['signed_remaining_shares']=='-200'
+        assert delivery_export[0]['cash_delta']=='120000.246913578024' and delivery_export[0]['effective_at']==''
         assert page.get_by_text('-200',exact=True).is_visible()
         assert '剩余 -200 · 已退出 0 · 预留 0' in page.locator('#execution-content').inner_text()
         assert not page.locator('#execution-content .order-identity').get_attribute('open')

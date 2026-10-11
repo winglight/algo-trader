@@ -8,6 +8,7 @@ from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.lifecycle_allocation import LifecycleAllocationQuery
 from .execution_views import round_orders_evidence
+from .round_queries import RoundEvidenceQuery, frozen_round_metadata, round_filters, round_item_matches
 
 
 def decode_cursor(value, scope):
@@ -46,10 +47,14 @@ def owned_lifecycle_receipt(receipt, basket_id, round_id, *, detail=False, affec
     return value
 
 
-async def lifecycle_page(service, round_id, subject, *, cursor=None, limit=50, sequence=None):
+async def lifecycle_page(service, round_id, subject, *, cursor=None, limit=50, sequence=None, query=None):
+    filters = query or RoundEvidenceQuery(cursor=cursor, limit=limit)
+    cursor, limit = filters.cursor, filters.limit
+    filter_values = round_filters(filters)
     current=await service.repository.round(round_id,subject)
     entry=OptionEntryRequest.model_validate(current['entry_request'])
-    scope=digest([subject,round_id,entry.context.model_dump(mode='json'),'lifecycle'])
+    metadata=await frozen_round_metadata(service.repository,current,entry)
+    scope=digest([subject,round_id,entry.context.model_dump(mode='json'),'lifecycle',filter_values])
     after=0
     if cursor:
         position=decode_cursor(cursor,scope)
@@ -61,7 +66,7 @@ async def lifecycle_page(service, round_id, subject, *, cursor=None, limit=50, s
     if not current.get('preparation'):
         if sequence is not None:
             raise OptionDomainError('LIFECYCLE_RECEIPT_NOT_FOUND','This round has no matching lifecycle receipt.',status=404)
-        return dict(items=[],next_cursor=None,round_id=round_id,basket_id=current['basket_id'],kind='lifecycle',source_state='NOT_PREPARED')
+        return dict(**metadata,items=[],next_cursor=None,kind='lifecycle',source_state='NOT_PREPARED',source_count=0)
     OptionEntryPrepared.model_validate(current['preparation']).check(entry)
     query=LifecycleAllocationQuery(context=entry.context,after_sequence=after,limit=limit)
     await service.guard.guard(entry.context)
@@ -74,19 +79,23 @@ async def lifecycle_page(service, round_id, subject, *, cursor=None, limit=50, s
             continue
         value=owned_lifecycle_receipt(receipt,current['basket_id'],round_id,detail=sequence is not None,
             affected_lots=page.affected_lots.get(receipt.event.revision_ref,()))
-        if value is not None:
+        if value is not None and (sequence is not None or round_item_matches(metadata,filters,value,'lifecycle')):
             items.append(value)
     if sequence is not None:
         if not items:
             raise OptionDomainError('LIFECYCLE_RECEIPT_NOT_FOUND','This round has no matching lifecycle receipt.',status=404)
         return dict(round_id=round_id,basket_id=current['basket_id'],execution_target=entry.context.model_dump(mode='json'),receipt=items[0])
-    return dict(round_id=round_id,basket_id=current['basket_id'],execution_target=entry.context.model_dump(mode='json'),
+    return dict(**metadata,
         kind='lifecycle',items=items,next_cursor=encode_cursor(dict(scope=scope,after=page.next_sequence)) if page.has_more else None,
-        source_state='LIFECYCLE_ARCHIVE',account_sequence=page.next_sequence)
+        source_state='LIFECYCLE_ARCHIVE',account_sequence=page.next_sequence,source_count=len(page.receipts))
 
 
-async def reconciliation_page(service, round_id, subject, *, cursor=None, limit=50):
+async def reconciliation_page(service, round_id, subject, *, cursor=None, limit=50, query=None):
+    filters = query or RoundEvidenceQuery(cursor=cursor, limit=limit)
+    cursor, limit = filters.cursor, filters.limit
+    filter_values = round_filters(filters)
     current,entry,evidence=await round_orders_evidence(service,round_id,subject)
+    metadata=await frozen_round_metadata(service.repository,current,entry)
     items=[]
     def issue(kind,source,identity,reasons,**facts):
         items.append(dict(kind=kind,source=source,identity=identity,reasons=list(reasons),facts=facts))
@@ -151,7 +160,8 @@ async def reconciliation_page(service, round_id, subject, *, cursor=None, limit=
                     if event.contract_id in contracts and event.revision_ref in account.unallocated_lifecycle:
                         issue('UNALLOCATED_LIFECYCLE','Account',event.contract_id,['LIFECYCLE_OWNERSHIP_REQUIRED'],
                             event_ref=event.revision_ref,kind=event.kind,revision=event.revision,effective_at=event.effective_at,effective_date=event.effective_date)
-    scope=digest([subject,round_id,'reconciliation'])
+    items=[item for item in items if round_item_matches(metadata,filters,item,'reconciliation')]
+    scope=digest([subject,round_id,'reconciliation',filter_values])
     # Orders checkpoint includes each read's observation time. Financial/raw
     # sequences and displayed facts, rather than read time, bind pagination.
     checkpoint=digest(dict(items=items,orders={key:value for key,value in (sources['orders'] or {}).items() if key not in {'as_of','checkpoint'}},
@@ -165,7 +175,7 @@ async def reconciliation_page(service, round_id, subject, *, cursor=None, limit=
             raise OptionDomainError('RECONCILIATION_PAGE_CHANGED','Evidence changed; refresh the first page.',status=409)
         offset=position['offset']
         require(offset<len(items),'QUERY_CURSOR_INVALID','Cursor exceeds the current reconciliation view.')
-    return dict(round_id=round_id,basket_id=current['basket_id'],execution_target=entry.context.model_dump(mode='json'),
+    return dict(**metadata,
         kind='reconciliation',items=items[offset:offset+limit],next_cursor=encode_cursor(dict(scope=scope,checkpoint=checkpoint,offset=offset+limit)) if offset+limit<len(items) else None,
         checkpoint=checkpoint,reconciliation=reconciliation,evidence_sources=sources,source_state='ORDERS' if evidence else 'NOT_PREPARED',
         checked_at=utc_string(datetime.now(timezone.utc)))

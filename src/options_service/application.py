@@ -37,6 +37,8 @@ from .performance import PerformanceQuery, performance_page
 from .research_views import ResearchBatchQuery, batch_page, batch_detail, batch_export
 from .reconciliation_views import reconciliation_page, lifecycle_page
 from .delivery_views import delivery_page
+from .round_queries import RoundEvidenceQuery
+from .round_exports import round_export
 from .lifecycle_review import ReviewLifecycle, review_lifecycle, allocate_lifecycle
 from .market_views import ChartHistoryQuery, frozen_market, history_page, quote_events
 from .workspace_views import workspace_page
@@ -514,9 +516,13 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
         return Response('\ufeff'+content, media_type='text/csv', headers=headers)
 
     @app.get("/options-api/v1/rounds/{round_id}/reconciliation")
-    async def round_reconciliation(round_id: str, cursor: str | None = Query(default=None,max_length=2048),
-        limit: int = Query(default=50,ge=1,le=100), user=Depends(get_current_user)):
-        return await reconciliation_page(service,round_id,user.username,cursor=cursor,limit=limit)
+    async def round_reconciliation(round_id: Identifier, query: RoundEvidenceQuery = Depends(), user=Depends(get_current_user)):
+        return await reconciliation_page(service,round_id,user.username,query=query)
+
+    @app.get('/options-api/v1/rounds/{round_id}/reconciliation/export')
+    async def export_reconciliation(round_id: Identifier, query: RoundEvidenceQuery = Depends(), user=Depends(get_current_user)):
+        content, headers = await round_export(service,round_id,user.username,query,'reconciliation')
+        return Response('\ufeff'+content,media_type='text/csv',headers=headers)
 
     @app.get("/options-api/v1/rounds/{round_id}/lifecycle-review")
     async def lifecycle_review(round_id: str, event_ref: str = Query(pattern="^[0-9a-f]{64}$"),user=Depends(get_current_user)):
@@ -527,14 +533,22 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
         return await allocate_lifecycle(service,round_id,await body(request,ReviewLifecycle),user.username,key)
 
     @app.get("/options-api/v1/rounds/{round_id}/lifecycle")
-    async def round_lifecycle(round_id: str, cursor: str | None = Query(default=None,max_length=2048),
-        limit: int = Query(default=50,ge=1,le=100), user=Depends(get_current_user)):
-        return await lifecycle_page(service,round_id,user.username,cursor=cursor,limit=limit)
+    async def round_lifecycle(round_id: Identifier, query: RoundEvidenceQuery = Depends(), user=Depends(get_current_user)):
+        return await lifecycle_page(service,round_id,user.username,query=query)
+
+    @app.get('/options-api/v1/rounds/{round_id}/lifecycle/export')
+    async def export_lifecycle(round_id: Identifier, query: RoundEvidenceQuery = Depends(), user=Depends(get_current_user)):
+        content, headers = await round_export(service,round_id,user.username,query,'lifecycle')
+        return Response('\ufeff'+content,media_type='text/csv',headers=headers)
 
     @app.get('/options-api/v1/rounds/{round_id}/delivery-lots')
-    async def round_delivery_lots(round_id: str, cursor: str | None = Query(default=None,max_length=2048),
-        limit: int = Query(default=50,ge=1,le=100),user=Depends(get_current_user)):
-        return await delivery_page(service,round_id,user.username,cursor=cursor,limit=limit)
+    async def round_delivery_lots(round_id: Identifier, query: RoundEvidenceQuery = Depends(), user=Depends(get_current_user)):
+        return await delivery_page(service,round_id,user.username,query=query)
+
+    @app.get('/options-api/v1/rounds/{round_id}/delivery-lots/export')
+    async def export_delivery_lots(round_id: Identifier, query: RoundEvidenceQuery = Depends(), user=Depends(get_current_user)):
+        content, headers = await round_export(service,round_id,user.username,query,'deliveries')
+        return Response('\ufeff'+content,media_type='text/csv',headers=headers)
 
     @app.post('/options-api/v1/rounds/{round_id}/delivery-close', status_code=202)
     async def round_delivery_close(round_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
