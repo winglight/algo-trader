@@ -264,3 +264,41 @@ orders or close positions; verified reductions keep their existing path.
 When a retained exit intent encounters `EXIT_BLOCKED_PRICE`, `PRICE_POLICY_EXCEEDED`, or `ZERO_NET_PRICE_UNSUPPORTED`, the Guardian input-failure handler adds the `EXIT_BLOCKED_PRICE` health flag and retains the existing session status, inventory, intent and active close group. A price failure alone does not move known exposure into RECOVERING. Other input failures retain the existing RECOVERING behavior, and writer fencing still applies to every update.
 
 The original executable-price, tick, slippage, permit expiry, attempt and account checks still reject dispatch. A current successful observation/valuation can clear the price flag through the existing reducer; this does not authorize a close until the original close-permit checks pass. The UI distinguishes missing price, an out-of-policy replacement limit, and a route that rejects a zero net price, and never reports a triggered exit as a completed close.
+
+
+### Model entry assessment
+
+`OptionEntryRequest.model_policy` is an optional frozen companion to the original
+SPEC. Model plans pin `algorithm_versions.entry=option-entry-model-1.0.0`;
+requests missing the companion policy are rejected. It binds the exact SPEC hash and installed pricing pin, T03 threshold or
+T05 profit terms, fixed target, model/pricing versions and one adverse buffer.
+Quote-only request/evidence serialization and hashes remain unchanged.
+
+Risk reads current model evidence directly from Market, never from a Local
+proposal. It rechecks the exact option snapshot, native underlying feed/time
+basis, references, quantities, tick, convergence, target/trigger validity and
+fees. T03's underlying trigger and executable crossing must both hold. T05's
+frozen round-trip costs must cover independently installed fee bounds. Model
+prices remain bounded by the original user cap; funding/risk reserves use the
+whole original cap, independently of a lower computed order limit. Preparation
+uses the assessed limit, and retained authorization checks that exact price.
+Opening replacement retains the same frozen model terms and independently
+recalculates the ceiling and all attempt fees before accepting its user limit.
+
+`RISK_OPTIONS_MODEL_CERTIFICATES` is a server-only JSON list of
+`OptionModelExecutionCertificate`. Empty configuration disables model execution.
+Each installed approval identifies exact context/account/generation, T03/T05,
+contracts, structure, maximum groups, validity, underlying feed/time basis,
+reference file SHA256, licensed source reference and numerical vendor report
+SHA256. `model_implementation_sha256()` hashes the actual installed Shared model,
+pricing, input, decimal/economics and semantics sources; an approval for different
+implementation bytes is rejected at startup. Current approval is rechecked at
+claim/send and must equal the retained approval. Template publication, signatures,
+a research result, or browser data cannot install these approvals. Installing
+server approval metadata does not itself verify the referenced license/report;
+original numerical/vendor/account certification remains a release requirement.
+
+This foundation does not yet enable model proposal adoption in Local. Frozen
+plan persistence, review/confirm/start and waiting-trigger recovery must be
+connected before the complete T03/T05 workflow can be called implemented. The
+existing T01 workflow and protection/exit paths remain available.

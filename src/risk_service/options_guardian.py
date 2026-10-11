@@ -29,6 +29,7 @@ class OptionGuardian:
         self._task = None
         self._input_task = None
         self.entry_policy_provider = None
+        self.entry_model_provider = None
 
     def require_new_entry(self):
         if not self.new_entry_enabled:
@@ -63,6 +64,10 @@ class OptionGuardian:
             require(self.entry_policy_provider is not None, "EXPOSURE_POLICY_UNAVAILABLE", "Current entry policy is unavailable.")
             current = await self.entry_policy_provider.policy(evidence.request)
             require(current == evidence.policy, "EXPOSURE_POLICY_CHANGED", "The prepared policy was changed or withdrawn.")
+        if evidence is not None and evidence.model is not None:
+            require(self.entry_model_provider is not None and
+                self.entry_model_provider.current(evidence.request)==evidence.model.certificate,
+                "MODEL_CERTIFICATE_CHANGED","Prepared model approval was changed or withdrawn.")
         account = await self.account.snapshot(command.order_group.execution_target, refresh=False)
         orders = None
         if evidence is not None and evidence.request.replacement is not None:

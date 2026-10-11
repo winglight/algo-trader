@@ -309,6 +309,9 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                             for raw in observed.native_greeks if raw['canonical_id'] == q.contract_id))
                                         for q in observed.quotes)
                                     return observed
+                                async def model_inputs(self, query):
+                                    return await market.client.model_inputs(query)
+
                                 async def calendar(self, query):
                                     observed = await market.client.calendar(query)
                                     wire = observed.model_dump(mode="json")
@@ -634,6 +637,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     assert checked_template_proof(proof['source_envelope'],proof['source_envelope_hash'])==template_body['envelope']
                                 # Same basket/templates stage: research model packages are
                                 # installable but cannot be applied to executable drafts.
+                                model_packages={}
                                 for kind,terms in [('T03',dict(threshold=dict(level='600',direction='AT_OR_ABOVE',
                                         valid_from=spec.entry_policy.valid_from,valid_until=spec.entry_policy.entry_deadline))),
                                         ('T05',dict(profit_cap=dict(target_prices=['603'],iv_shift_decimal='0',minimum_profit_cash='10',
@@ -644,6 +648,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     model_package=TemplatePackage.model_validate(dict(package.model_dump(mode='json',by_alias=True),
                                         jti='model-'+str(uuid4()),template_id='model-'+kind+'-'+str(uuid4()),name=kind+' research',
                                         definition=model_definition,content_hash=digest(dict(kind='PRICING',definition=model_definition))))
+                                    model_packages[kind]=model_package
                                     model_body=dict(envelope=sign_template_package(model_package,private_key=signing_key,kid='fixture-key').model_dump(mode='json'))
                                     model_installed=await local_http.post(install_path,json=model_body,
                                         headers=dict(install_headers,**{'Idempotency-Key':'install-'+kind}))
@@ -796,6 +801,67 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                         threshold=model_inputs['threshold'],profit_cap=model_inputs['profit_cap']))
                                     assert independent.source['source_pin']['option_snapshot_hash']==independent.market.snapshot_hash
                                     assert not independent.execution_authority
+                                    # Same fixed model terms, now independently
+                                    # assessed by Risk; no new order or grant.
+                                    from decimal import Decimal
+                                    from ati_shared_sdk.common.options.models import OptionExecutionSpec
+                                    from ati_shared_sdk.common.options.model_entry import OptionModelEntryPolicy
+                                    from src.risk_service.options_model_entry import OptionModelCertificates, model_implementation_sha256
+                                    risk_entry=risk_app.state.option_entry_service
+                                    for model_kind in ('T03','T05'):
+                                        model_spec_wire=spec.model_dump(mode='json')
+                                        model_spec_wire['template_pins']=[model_packages[model_kind].pin()]
+                                        model_spec_wire['order_policy']['max_adverse_slippage']='0'
+                                        model_spec_wire['algorithm_versions']['entry']='option-entry-model-1.0.0'
+                                        model_spec=OptionExecutionSpec.model_validate(model_spec_wire)
+                                        fixed_policy=OptionModelEntryPolicy(spec_hash=content_hash('OptionExecutionSpec',model_spec.model_dump(mode='json')),
+                                            template_pin=model_packages[model_kind].pin(),kind=model_kind,target_at=research_body['proposal']['target_at'],
+                                            adverse_buffer='0',**({'threshold':model_inputs['threshold']} if model_kind=='T03' else
+                                                {'profit_cap':model_inputs['profit_cap']}))
+                                        model_entry=OptionEntryRequest(context=target,command_id='original-model-'+model_kind,
+                                            round_id='original-model-'+model_kind,order_group_id='original-model-'+model_kind,
+                                            intent_id='original-model-'+model_kind,spec=model_spec,model_policy=fixed_policy)
+                                        await refresh_budget(refresh=True)
+                                        missing=await entry_client.evaluate(model_entry)
+                                        assert not missing.allowed and missing.reasons==['MODEL_NOT_CERTIFIED_FOR_ENTRY']
+                                        approved_at=datetime.now(timezone.utc)
+                                        # Explicit synthetic approval in this
+                                        # isolated fixture, never production cert.
+                                        approval=dict(certificate_id='synthetic-original-'+model_kind,revision=1,context=target.model_dump(mode='json'),
+                                            certification='PAPER_CERTIFIED',kind=model_kind,implementation_sha256=model_implementation_sha256(),
+                                            vendor_report_sha256='1'*64,source_license_ref='synthetic-original-only',
+                                            reference_file_sha256=sha256(source_body).hexdigest(),underlying_feed=independent.underlying.feed,
+                                            quote_time_basis=independent.underlying.quote_time_basis,structure='CALL_DEBIT_VERTICAL',
+                                            contract_ids=[leg.contract.contract_id for leg in spec.legs],max_groups=spec.groups,
+                                            as_of=utc_string(approved_at),expires_at=utc_string(approved_at+timedelta(minutes=5)))
+                                        approvals=OptionModelCertificates([approval])
+                                        risk_entry.model_certificates=approvals;guardian.entry_model_provider=approvals
+                                        await refresh_budget(refresh=True)
+                                        assessed=await entry_client.evaluate(model_entry)
+                                        if model_kind=='T03':
+                                            # Original threshold is reached, but its
+                                            # recalculated cap is below current entry.
+                                            assert not assessed.allowed and assessed.reasons==['ENTRY_TRIGGER_NOT_MET']
+                                            risk_entry.model_certificates=OptionModelCertificates();guardian.entry_model_provider=risk_entry.model_certificates
+                                            continue
+                                        assert not assessed.allowed and assessed.reasons==['TARGET_FEE_BOUND_TOO_SMALL']
+                                        # Original research declared 4 cash; the
+                                        # unchanged two-group funding policy needs
+                                        # 5.2. User terms must explicitly cover it.
+                                        current_fees=await policies.policy(model_entry)
+                                        fee_cash=str(Decimal(current_fees.opening_fee_cash)+Decimal(current_fees.closing_fee_cash))
+                                        fixed_policy=fixed_policy.model_copy(update={'profit_cap':fixed_policy.profit_cap.model_copy(
+                                            update={'round_trip_fee_bound_cash':fee_cash})})
+                                        model_entry=model_entry.model_copy(update={'model_policy':fixed_policy,'command_id':model_entry.command_id+'-fees'})
+                                        await refresh_budget(refresh=True)
+                                        assessed=await entry_client.evaluate(model_entry)
+                                        assert assessed.allowed,assessed.model_dump(mode='json')
+                                        proof=assessed.evidence
+                                        assert proof.request.model_policy==fixed_policy and proof.model.inputs.market==proof.market
+                                        assert Decimal(proof.metrics.signed_entry_price)<=Decimal(model_spec.order_policy.entry_signed_limit)
+                                        assert proof.model.calculation['entry_signed_limit']==proof.metrics.signed_entry_price
+                                        assert utc_datetime(proof.expires_at)<=utc_datetime(proof.model.inputs.expires_at)
+                                        risk_entry.model_certificates=OptionModelCertificates();guardian.entry_model_provider=risk_entry.model_certificates
                                     # Durable same-key replay does not re-read source
                                     # bytes or acquire another native snapshot.
                                     source_path.write_text('{}')
@@ -806,10 +872,13 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     assert changed.status_code==422 and changed.json()['error']['code']=='MODEL_SOURCE_CHANGED',changed.text
                                 local.proposals.model_source=None
                                 market.service.model_source=None
-                                # Use the latest quote proposal from this same
-                                # calculation, rather than the quote predating
-                                # the user's research input review.
-                                proposal = research
+                                # Read a fresh original quote proposal after
+                                # independent model reviews; do not extend the
+                                # old receipt or its five-second quote validity.
+                                fresh_quote=await local_http.post(path+"/proposals",json=proposal_body,
+                                    headers={"Idempotency-Key":"original-post-model-quote"})
+                                assert fresh_quote.status_code==202,fresh_quote.text
+                                proposal=(await local_http.get(fresh_quote.json()["status_url"])).json()["result"]
                                 # Adopting a pricing source updates only the
                                 # durable draft; Risk still independently reviews.
                                 adopt_body = {"expected_version": 4, "proposal_hash": proposal["proposal_hash"], "variant_id": "CUSTOM"}

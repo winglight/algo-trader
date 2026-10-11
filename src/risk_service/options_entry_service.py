@@ -23,9 +23,12 @@ from .options_entry_policies import OptionEntryPolicies
 
 
 class OptionEntryService:
-    def __init__(self, guardian, *, policies):
+    def __init__(self, guardian, *, policies, model_certificates=None):
         self.guardian, self.policies = guardian, policies
         guardian.entry_policy_provider = policies
+        from .options_model_entry import OptionModelCertificates
+        self.model_certificates=model_certificates or OptionModelCertificates()
+        guardian.entry_model_provider=self.model_certificates
 
     @property
     def repository(self):
@@ -40,15 +43,23 @@ class OptionEntryService:
         account = await self.guardian.account.snapshot(target, refresh=False)
         calendar = await self.guardian.market.calendar(OptionMarketCalendarQuery(context=target, legs=spec.legs,
             bindings=spec.bindings, trade_date=spec.entry_policy.trade_date))
-        market = await self.guardian.market.snapshot(OptionMarketQuery(context=target, legs=spec.legs, bindings=spec.bindings,
-            purpose="ENTRY", max_age_ms=spec.entry_policy.max_quote_age_ms, max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms))
+        model = None
+        if request.model_policy is not None:
+            from .options_model_entry import collect_model_evidence
+            model = await collect_model_evidence(self,request,policy)
+            market = model.inputs.market
+        else:
+            market = await self.guardian.market.snapshot(OptionMarketQuery(context=target, legs=spec.legs, bindings=spec.bindings,
+                purpose="ENTRY", max_age_ms=spec.entry_policy.max_quote_age_ms, max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms))
         self.guardian.require_new_entry()
         now = datetime.now(timezone.utc)
-        metrics = assess_entry(request, account, market, calendar, policy, now=now)
-        expiry = entry_evidence_expiry(request, account, market, calendar, policy)
+        metrics = assess_entry(request, account, market, calendar, policy, now=now,model=model)
+        expiry = entry_evidence_expiry(request, account, market, calendar, policy,model)
         wire = dict(request=request.model_dump(mode="json"), account=account.model_dump(mode="json"), market=market.model_dump(mode="json"),
             calendar=calendar.model_dump(mode="json"), policy=policy.model_dump(mode="json"), metrics=metrics.model_dump(mode="json"),
             evaluated_at=utc_string(now), expires_at=utc_string(expiry))
+        if model is not None:
+            wire["model"]=model.model_dump(mode="json")
         return OptionEntryEvidence.model_validate({**wire, "evidence_hash": digest(wire)})
 
     async def replace(self, request):
@@ -102,7 +113,7 @@ class OptionEntryService:
             execution_target=target.model_dump(mode="json"), action="OPEN", groups=spec.groups,
             legs=[dict(leg_id=leg.leg_id, contract_id=leg.contract.contract_id, ratio_qty=abs(leg.ratio), side="BUY" if leg.ratio > 0 else "SELL",
                 position_intent="BUY_TO_OPEN" if leg.ratio > 0 else "SELL_TO_OPEN") for leg in spec.legs],
-            signed_limit=spec.order_policy.entry_signed_limit, time_in_force=spec.order_policy.time_in_force,
+            signed_limit=metrics.signed_entry_price, time_in_force=spec.order_policy.time_in_force,
             reservation_id=option_reservation_id(target, request.command_id), protection_session_id=identity,
             guardian_epoch=lease.guardian_epoch, close_permit_id=None, status="PENDING")
         wire = dict(order_group=group, bindings=[binding.model_dump(mode="json") for binding in spec.bindings],
