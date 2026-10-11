@@ -284,27 +284,26 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 budget_proof = (await session.execute("SELECT * FROM account_exposure_budget WHERE account_key=:key",
                                     {"key": scope.key})).mappings().one()
                             assert budget_proof["account_evidence_hash"] and budget_proof["snapshot_id"] != budget_proof["broker_snapshot_id"]
-                            # Greeks, session clock and certified capital/fee bounds
-                            # remain explicit source fixtures. Risk computes the
+                            # Session clock and certified capital/fee bounds
+                            # remain explicit fixtures. Greeks pass through the native adapter; Risk computes the
                             # decision and creates the claim through real HTTP.
                             class EntryMarket:
                                 async def snapshot(self, query):
                                     observed = await market.client.snapshot(query)
                                     assert len(observed.native_greeks) == len(observed.quotes)
                                     for raw_greeks in observed.native_greeks:
-                                        assert raw_greeks['provider'] == 'ALPACA' and raw_greeks['units'] == 'UNKNOWN'
+                                        assert raw_greeks['provider'] == 'ALPACA' and raw_greeks['units'] == 'PER_SHARE_PER_VOL_POINT_PER_DAY'
                                         assert raw_greeks['inputs_asof'] is None and raw_greeks['model_version'] is None
                                         retained = json.loads(raw_greeks['raw_json'])
                                         assert retained['greeks']['delta'] == '0.55' and retained['impliedVolatility'] == '0.25'
                                         assert retained['response_hash'] and retained['feed'] == 'OPRA'
-                                    assert all(q.delta is None and q.greeks_as_of is None for q in observed.quotes)
-                                    if query.purpose != "ENTRY": return observed
-                                    wire = observed.model_dump(mode="json")
-                                    for index, quote in enumerate(wire["quotes"]):
-                                        quote.update(delta="0.6" if index == 0 else "0.4", gamma="0.01", vega_per_vol_point="0.2",
-                                            theta_per_day="-0.1", greeks_source="fixture-normalized-greeks", greeks_as_of=quote["as_of"])
-                                    wire["snapshot_hash"] = digest({key: value for key, value in wire.items() if key != "snapshot_hash"})
-                                    return OptionMarketEvidence.model_validate(wire)
+                                    assert all((q.delta, q.gamma, q.vega_per_vol_point, q.theta_per_day, q.iv_decimal)
+                                        == ("0.55", "0.01", "0.2", "-0.1", "0.25")
+                                        and q.greeks_source == "PROVIDER_MODEL"
+                                        and utc_datetime(q.greeks_as_of) == utc_datetime(next(raw['observed_at']
+                                            for raw in observed.native_greeks if raw['canonical_id'] == q.contract_id))
+                                        for q in observed.quotes)
+                                    return observed
                                 async def calendar(self, query):
                                     observed = await market.client.calendar(query)
                                     wire = observed.model_dump(mode="json")
