@@ -29,7 +29,7 @@ from .template_installation import InstallTemplate, ApplyInstalledTemplate, inst
 from .list_exports import export_list
 from .preferences import PlanPreferences, save_preferences
 from .round_views import read_round
-from .execution_views import execution_page
+from .execution_views import ExecutionQuery, execution_page, execution_export
 from .calendar_views import CalendarQuery, calendar_page, calendar_details
 from .operations_views import AuditQuery, audit_page, audit_detail, health_view
 from .diagnostics import diagnostic_report
@@ -505,10 +505,13 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
         return await read_round(service, round_id, user.username, fresh=True)
 
     @app.get("/options-api/v1/rounds/{round_id}/execution")
-    async def round_execution(round_id: str, kind: Literal["groups", "fills", "lots"] = "groups",
-        cursor: str | None = Query(default=None, max_length=2048), limit: int = Query(default=50, ge=1, le=100),
-        user=Depends(get_current_user)):
-        return await execution_page(service, round_id, user.username, kind=kind, cursor=cursor, limit=limit)
+    async def round_execution(round_id: Identifier, query: ExecutionQuery = Depends(), user=Depends(get_current_user)):
+        return await execution_page(service, round_id, user.username, query)
+
+    @app.get('/options-api/v1/rounds/{round_id}/execution/export')
+    async def export_round_execution(round_id: Identifier, query: ExecutionQuery = Depends(), user=Depends(get_current_user)):
+        content, headers = await execution_export(service, round_id, user.username, query)
+        return Response('\ufeff'+content, media_type='text/csv', headers=headers)
 
     @app.get("/options-api/v1/rounds/{round_id}/reconciliation")
     async def round_reconciliation(round_id: str, cursor: str | None = Query(default=None,max_length=2048),

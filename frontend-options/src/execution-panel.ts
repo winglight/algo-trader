@@ -1,4 +1,5 @@
-import {request} from './api';
+import {request,downloadCsv} from './api';
+import {listFilters} from './list-filters';
 import {feeReview} from './fee-review';
 import {bindLifecycleReview} from './lifecycle-review';
 import {bindDeliveryClose} from './delivery-close';
@@ -25,6 +26,7 @@ export function bindExecutionPanel(round: Row, signal: AbortSignal, esc: (value:
   const legs = rows(row(row(round.entry_request).spec).legs);
   let kind = 'groups', current: Row | null = null, loading = false, visible = false, revision = 0;
   let queryController = new AbortController();
+  const filters:Record<string,URLSearchParams>={groups:new URLSearchParams(),fills:new URLSearchParams(),lots:new URLSearchParams()};
   let closeFeeReview: (()=>void)|undefined;
   const active = () => !signal.aborted && panel.isConnected && !panel.hidden && panel.dataset.object === round.round_id && visible;
   signal.addEventListener('abort', () => queryController.abort(), {once: true});
@@ -42,7 +44,7 @@ export function bindExecutionPanel(round: Row, signal: AbortSignal, esc: (value:
       <td><span class="badge">${states[String(item.status)] || esc(item.status)}</span></td><td>${esc(item.groups)}</td><td>${esc(item.signed_limit)}</td>
       <td>${item.active_close ? '持有退出槽位' : ''}${item.reprice_pending ? ' · 改价处理中' : ''}
       ${Array.isArray(item.progress_reasons) ? item.progress_reasons.map(esc).join('、') : ''}
-      <details class="order-identity"><summary>委托身份</summary><dl><div><dt>Intent</dt><dd>${esc(item.intent_id)}</dd></div><div><dt>Command</dt><dd>${esc(item.command_id)}</dd></div><div><dt>版本</dt><dd>${esc(item.resource_version)}</dd></div></dl></details></td></tr>`));
+      <details class="order-identity"><summary>委托身份与逐腿进度</summary><dl><div><dt>Intent</dt><dd>${esc(item.intent_id)}</dd></div><div><dt>Command</dt><dd>${esc(item.command_id)}</dd></div><div><dt>版本</dt><dd>${esc(item.resource_version)}</dd></div></dl>${rows(item.legs).map(leg=>`<p>${contract(leg.contract_id)} · ${leg.side==='BUY'?'买入':'卖出'}<small>计划 ${esc(leg.planned_contracts)} · 已成交 ${esc(leg.filled_contracts)} · 未成交 ${esc(leg.remaining_contracts)} 张</small></p>`).join('')}</details></td></tr>`));
     if (facts.length && kind === 'fills') body = table(['合约 / 委托组', '方向 / 张数', '成交价 / 乘数', '费用 USD', '成交时刻 / 来源'], facts.map(item => `<tr>
       <td>${contract(item.contract_id)}<small class="mono">${esc(item.order_group_id)}</small></td><td>${item.side === 'BUY' ? '买入' : '卖出'} / ${esc(item.contracts)}${item.is_bust ? '<small class="negative">成交已撤销</small>' : ''}</td>
       <td>${esc(item.price)} / ${esc(item.multiplier)}</td><td>${esc(item.fee_cash ?? '未知')}<small>${item.fee_status === 'FINAL' ? '最终费用' : item.fee_status === 'PROVISIONAL' ? '暂计费用' : '尚无费用证据'}${item.fee_revision != null ? ' · 修订 '+esc(item.fee_revision) : ''}</small>${!item.is_bust?`<button class="fee-review-open" data-fee-fill="${esc(item.fill_id)}">归属账户费用</button>`:''}</td>
@@ -62,6 +64,7 @@ export function bindExecutionPanel(round: Row, signal: AbortSignal, esc: (value:
       <div class="execution-status">${current?.source_state === 'NOT_PREPARED' ? '本轮尚未完成准备，尚无 Orders 查询依据。' : current?.kind === 'lifecycle' ? 'Orders 生命周期归属档案 · 按本轮筛选' : current?.kind==='deliveries'?`Orders 最新交割归属 · 查询时刻 ${esc(current.as_of)}` : current ? `Orders 观察时刻 ${esc(reconciliation.as_of)} · ${reconciliation.complete ? '账户归属证据完整' : '账户归属仍需对账'}` : '选择后读取当前 Orders 事实。'}</div>
       ${Array.isArray(reconciliation.quality_reasons) && reconciliation.quality_reasons.length ? `<p class="notice">${reconciliation.quality_reasons.map(esc).join('、')}</p>` : ''}
       ${message ? `<p class="notice error" role="alert">${esc(message)}</p>` : ''}
+      ${kind in filters?listFilters('execution-'+kind,'execution-filters')+'<p id="execution-export-result" class="notice error" role="alert" hidden></p>':''}
       ${kind==='fills'?'<section id="fee-review" class="fee-review" hidden></section>':''}
       ${kind==='deliveries'?'<section id="delivery-close" class="fee-review" hidden></section>':''}
       ${body || (!loading && current ? '<div class="empty"><h3>当前视图没有记录</h3><p>无记录不代表 broker 已平仓或所有事实已对账。</p></div>' : '')}
@@ -71,6 +74,23 @@ export function bindExecutionPanel(round: Row, signal: AbortSignal, esc: (value:
       if (kind === tab.dataset.executionTab) return;
       kind = tab.dataset.executionTab!; current = null; void load();
     }));
+    const filterForm=content.querySelector<HTMLFormElement>('#execution-filters');
+    if(filterForm){
+      for(const field of filterForm.querySelectorAll<HTMLInputElement|HTMLSelectElement>('[name]')){
+        field.value=filters[kind].get(field.name)||'';
+        if(field.value&&field.closest('.filter-advanced'))filterForm.querySelector<HTMLDetailsElement>('.filter-advanced')!.open=true;
+      }
+      filterForm.addEventListener('submit',event=>{event.preventDefault();const search=new URLSearchParams();for(const[key,value]of new FormData(filterForm))if(value)search.set(key,String(value));filters[kind]=search;void load();});
+      const exportButton=filterForm.querySelector<HTMLButtonElement>('[data-list-export]')!;
+      exportButton.disabled=loading||current===null;
+      exportButton.addEventListener('click',async()=>{
+        const search=new URLSearchParams(filters[kind]);search.set('kind',kind);const localSignal=queryController.signal;
+        exportButton.disabled=true;
+        try{await downloadCsv(base+'/execution/export','options-execution-'+kind+'.csv',search,localSignal);}
+        catch(error){if(active()&&!localSignal.aborted){const result=content.querySelector<HTMLElement>('#execution-export-result')!;result.hidden=false;result.textContent=error instanceof Error?error.message:'导出未完成。';}}
+        finally{if(exportButton.isConnected)exportButton.disabled=false;}
+      });
+    }
     content.querySelectorAll<HTMLButtonElement>('[data-fee-fill]').forEach(button=>button.addEventListener('click',()=>{
       const fill=facts.find(item=>item.fill_id===button.dataset.feeFill);if(!fill)return;
       closeFeeReview?.();closeFeeReview=feeReview(content.querySelector<HTMLElement>('#fee-review')!,String(current?.basket_id ?? round.basket_id),fill,queryController.signal,esc,contract(fill.contract_id));
@@ -87,7 +107,7 @@ export function bindExecutionPanel(round: Row, signal: AbortSignal, esc: (value:
     loading = true; render();
     try {
       const scoped = kind === 'reconciliation' || kind === 'lifecycle' || kind === 'deliveries';
-      const query = new URLSearchParams({limit: '50'}); if (!scoped) query.set('kind',kind); if (cursor) query.set('cursor', cursor);
+      const query = new URLSearchParams(scoped?undefined:filters[kind]);query.set('limit','50'); if (!scoped) query.set('kind',kind); if (cursor) query.set('cursor', cursor);
       const result = await request<Row>(base + '/' + (kind==='deliveries'?'delivery-lots':scoped ? kind : 'execution') + '?' + query, queryController.signal);
       if (!active() || revision !== localRevision) return;
       current = result; loading = false; render();

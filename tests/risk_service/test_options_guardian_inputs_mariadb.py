@@ -1587,6 +1587,46 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert executions.json()["items"] and all(isinstance(fill["price"], str) for fill in executions.json()["items"])
                                 inventory = (await execution_http.get(execution_path, params={"kind": "lots"})).json()
                                 assert all(lot["signed_remaining_contracts"] == 0 for lot in inventory["items"])
+                                all_groups = (await execution_http.get(execution_path)).json()
+                                execution_filters = dict(basket_id=spec.basket_id, underlying=spec.legs[0].contract.underlying,
+                                    broker=target.broker, environment=target.environment, account_id=target.account_id,
+                                    plan_id=all_groups['plan_id'], plan_version=spec.plan_version,
+                                    template_id=spec.template_pins[0].template_id if spec.template_pins else 'CUSTOM')
+                                if spec.template_pins:
+                                    execution_filters['template_version'] = spec.template_pins[0].version
+                                assert all_groups['plan_version'] == spec.plan_version
+                                assert next_spec.plan_version != all_groups['plan_version']
+                                for group in all_groups['items']:
+                                    for leg in group['legs']:
+                                        filled = sum(fill['contracts'] for fill in executions.json()['items'] if not fill['is_bust'] and
+                                            (fill['order_group_id'],fill['leg_id']) == (group['group_id'],leg['leg_id']))
+                                        assert leg['filled_contracts'] == filled
+                                        assert leg['planned_contracts'] == group['groups']*leg['ratio_qty']
+                                        assert leg['remaining_contracts'] == leg['planned_contracts']-filled
+                                for kind, original in (('groups',all_groups),('fills',executions.json()),('lots',inventory)):
+                                    filters = {**execution_filters,'kind':kind}
+                                    if kind == 'fills':
+                                        filters.update(from_date=min(fill['effective_at'][:10] for fill in original['items']),
+                                            to_date=max(fill['effective_at'][:10] for fill in original['items']))
+                                    else:
+                                        filters.update(from_date=spec.entry_policy.trade_date,to_date=spec.entry_policy.trade_date)
+                                    scoped_execution = await execution_http.get(execution_path,params=filters)
+                                    assert scoped_execution.status_code == 200,scoped_execution.text
+                                    assert scoped_execution.json()['items'] == original['items']
+                                    csv_execution = await execution_http.get(execution_path+'/export',params=filters)
+                                    assert csv_execution.status_code == 200,csv_execution.text
+                                    rows = list(csv.DictReader(io.StringIO(csv_execution.text.lstrip('\ufeff'))))
+                                    assert len(rows) == len(original['items']) == int(csv_execution.headers['x-options-row-count'])
+                                    assert all(item['plan_version'] == str(spec.plan_version) and item['report_as_of'] == csv_execution.headers['x-options-as-of'] for item in rows)
+                                    assert all(json.loads(item['report_filters']) == filters for item in rows)
+                                    if kind == 'fills':
+                                        assert [item['price'] for item in rows] == [item['price'] for item in original['items']]
+                                    assert (await execution_http.get(execution_path+'/export',params=filters,
+                                        headers={'Authorization':'Bearer '+foreign})).status_code == 404
+                                rejected_cursor = await execution_http.get(execution_path,params={'kind':'groups','status':'FILLED','cursor':page['next_cursor']})
+                                assert rejected_cursor.status_code == 422 and 'EXECUTION_CURSOR_INVALID' in rejected_cursor.text
+                                wrong_plan = await execution_http.get(execution_path,params={**execution_filters,'plan_version':next_spec.plan_version})
+                                assert wrong_plan.status_code == 200 and wrong_plan.json()['items'] == []
                                 round_path = '/options-api/v1/rounds/' + round_id
                                 gaps = await execution_http.get(round_path + '/reconciliation', params={'limit':1})
                                 assert gaps.status_code == 200, gaps.text
