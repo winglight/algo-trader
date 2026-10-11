@@ -14,6 +14,26 @@ existing `MARIADB_URL`, `REDIS_URL`, `JWT_SECRET` and an `options` credential in
 through service discovery. Import qualification/quotes use Market's existing
 typed Runner reads. This change does not deploy or enable a live account.
 
+For local execution, `scripts/env/generate_all_envs.sh` now includes
+`generate_options_env.py`. It copies the shared credentials and storage URLs
+from the root environment into `config/options_service.env`, retains existing
+pairing settings when regenerated, and writes the file with mode 0600. It never
+creates a separate credential map. Missing credentials still prevent startup.
+
+```bash
+python3 scripts/env/generate_options_env.py --overwrite
+OPTIONS_SERVICE_ADVERTISE_URL=http://127.0.0.1:8118 python3 -m uvicorn src.options_service.bootstrap:create_runtime --factory --env-file config/options_service.env --host 127.0.0.1 --port 8118
+# In another terminal, start the independent UI; its dev proxy uses the Gateway.
+cd frontend-options
+npm run dev
+```
+
+The existing Local Compose `options` profile builds the same independent
+service/UI containers. The service is advertised as `options-service:8118`
+inside that network and is reached through the Gateway. The main frontend
+proxies `/options/` to `frontend-options`. The public installer and its image
+publishing list are unchanged; this stage is for local execution only.
+
 Production exchange requires `ATI_OPTIONS_EXCHANGE_TRUST`, a JSON mapping from
 `kid` to `{issuer, public_key_pem, revoked?}`, using only Ed25519 public keys.
 Configure `ATI_OPTIONS_TENANT_ID`, `ATI_OPTIONS_INSTANCE_ID`,

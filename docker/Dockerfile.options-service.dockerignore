@@ -1,0 +1,13 @@
+**
+!src/
+!src/__init__.py
+!src/ib_log_filter.py
+!src/options_service/
+!src/options_service/**
+!packages/
+!packages/broker-sdk/
+!packages/broker-sdk/**
+**/__pycache__
+**/*.pyc
+**/.git
+**/*.egg-info
