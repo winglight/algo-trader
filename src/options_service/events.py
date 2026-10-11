@@ -91,7 +91,17 @@ class LocalReceiptDelivery:
 
 
 def round_summary(payload):
-    protection = (payload.get("protection") or {}).get("session", {})
+    details = payload.get("protection") or {}
+    protection = details.get("session", {})
+    market = details.get("market_evidence") or {}
+    evaluation = details.get("last_evaluation") or {}
     return {"round_id": payload["round_id"], "state": payload["state"], "reasons": payload["reasons"],
+            "local_observation": payload.get("local_observation"),
             "protection": {key: protection.get(key) for key in
-                ("actual_legs", "effective_stop_value", "highwater_value", "active_close_group_id")}}
+                ("status", "actual_legs", "effective_stop_value", "highwater_value", "active_close_group_id",
+                 "lease_expires_at", "resource_version")},
+            "protection_observation": dict(evaluated_at=evaluation.get("evaluated_at"),
+                exit_requested=details.get("active_close_intent_id") is not None,
+                close_reason=details.get("close_reason"), health_reasons=details.get("health_reasons", []),
+                market_observed_at=market.get("observed_at"), market_expires_at=market.get("expires_at"),
+                market_feed=market.get("feed"), capability_revision=market.get("capability_revision"))}

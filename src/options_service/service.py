@@ -2,8 +2,9 @@
 
 import asyncio
 import logging
+from datetime import datetime, timezone
 
-from ati_shared_sdk.common.options.canonical import digest
+from ati_shared_sdk.common.options.canonical import digest, utc_string
 from ati_shared_sdk.common.options.entry_client import OptionEntryOutcome, OptionEntryPrepared
 from ati_shared_sdk.common.options.entry_risk import OptionEntryDecision, OptionEntryRequest
 from ati_shared_sdk.common.options.errors import require
@@ -446,6 +447,11 @@ class LocalOptionsService:
                 current = await self.repository.round(identity)
                 if current["state"] in {"PREPARING", "OPEN_REQUESTED"}:
                     current["reasons"] = [code]
+                if current["state"] not in {"CLOSED", "CANCELED"}:
+                    # Preserve Risk's last state and reasons. A failed read is
+                    # a Local observation failure, not a new protection state.
+                    current["local_observation"] = {**(current.get("local_observation") or {}),
+                        "last_attempt_at": utc_string(datetime.now(timezone.utc)), "last_error": code}
                     await self.repository.transition(identity, current["state"], current)
                 logging.getLogger(__name__).warning("Local round %s remains pending: %s", identity, code)
         if include_exchange:
@@ -483,6 +489,8 @@ class LocalOptionsService:
                 current["entry_counted"] = False
                 current["grant"]["status"] = "REVOKED"
         expected = current["state"]
+        observed_at = utc_string(datetime.now(timezone.utc))
         current.update(state=state, protection=details.model_dump(mode="json"), reasons=details.health_reasons)
+        current["local_observation"] = dict(last_attempt_at=observed_at, last_successful_at=observed_at, last_error=None)
         await self.repository.transition(round_id, expected, current)
         return await self.repository.round(round_id)
