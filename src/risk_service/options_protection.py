@@ -278,8 +278,15 @@ class OptionProtectionRepository:
             await self.exposure._lock(session, account_key(target))
             details = await self._read(session, identity, target)
             await self._writer(session, details, owner, epoch)
-            result = self._change(details, session={"status": "RECOVERING"},
-                health_reasons=sorted(set(details.health_reasons + [reason])))
+            price_blocked = details.active_close_intent_id is not None and reason in {
+                "EXIT_BLOCKED_PRICE", "PRICE_POLICY_EXCEEDED", "ZERO_NET_PRICE_UNSUPPORTED"}
+            reasons = set(details.health_reasons + [reason])
+            if price_blocked:
+                # Price availability is a health flag, not loss of the known
+                # inventory, exit intent or active closing-order state.
+                reasons.add("EXIT_BLOCKED_PRICE")
+            result = self._change(details, session={} if price_blocked else {"status": "RECOVERING"},
+                health_reasons=sorted(reasons))
             return await self._save(session, result, "PROTECTION_INPUTS_UNAVAILABLE")
 
     async def finalize(self, receipt, orders, account, *, owner, epoch):

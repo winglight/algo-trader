@@ -257,3 +257,10 @@ funds or baseline risk, renew certification, clear halt/recovery, or edit frozen
 plans. Evaluation, reservation, replacement and opening claim/dispatch use the
 lower of user and server limits. Lowering a limit does not cancel existing
 orders or close positions; verified reductions keep their existing path.
+
+
+### Exit price failures preserve the known protection state
+
+When a retained exit intent encounters `EXIT_BLOCKED_PRICE`, `PRICE_POLICY_EXCEEDED`, or `ZERO_NET_PRICE_UNSUPPORTED`, the Guardian input-failure handler adds the `EXIT_BLOCKED_PRICE` health flag and retains the existing session status, inventory, intent and active close group. A price failure alone does not move known exposure into RECOVERING. Other input failures retain the existing RECOVERING behavior, and writer fencing still applies to every update.
+
+The original executable-price, tick, slippage, permit expiry, attempt and account checks still reject dispatch. A current successful observation/valuation can clear the price flag through the existing reducer; this does not authorize a close until the original close-permit checks pass. The UI distinguishes missing price, an out-of-policy replacement limit, and a route that rejects a zero net price, and never reports a triggered exit as a completed close.

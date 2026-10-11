@@ -11,7 +11,9 @@ export function protectionObservation(value:Row,esc:(value:unknown)=>string,comp
   });
   const reasons=Array.isArray(observation.health_reasons)?observation.health_reasons:[];
   const blocked=reasons.includes('EXIT_BLOCKED_PRICE');
-  const message=blocked?'退出已触发，当前价格不可用，尚不能合法发单；尚未确认平仓。'
+  const priceReason=reasons.includes('PRICE_POLICY_EXCEEDED')?'当前价格不符合已确认退出边界或最小价格变动'
+    :reasons.includes('ZERO_NET_PRICE_UNSUPPORTED')?'当前路由不支持零净限价':'当前价格不可用';
+  const message=blocked?`退出已触发，${priceReason}，尚不能合法发单；尚未确认平仓。`
     :observation.exit_requested && session.status!=='CLOSED'?'退出已触发，尚未确认全平；按实际委托和对账结果处理。':'';
   const error=local.last_error?`最近本地轮次观察失败：${esc(local.last_error)}。下方保留上次保护状态，请进入轮次核对。`:'';
   const fact=(label:string,item:unknown)=>`<small>${label}：${esc(item ?? '尚无观察')}</small>`;
