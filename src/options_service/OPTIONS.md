@@ -1,5 +1,12 @@
 # Local options orchestration
 
+The optional POST `/options-api/v1/baskets/{basket_id}/research-proposals`
+accepts `CreateResearchProposal` (`proposal` and `model_inputs`) and returns
+the existing durable proposal job. It retains normalized declared inputs and
+uses Shared SDK model pricing for B, T03 and T05 research results. These results
+carry `execution_authority=false`; T03/T05 have no executable spec and cannot
+be adopted. Provider input qualification and their UI entry remain unfinished.
+
 The independent service owns local baskets, immutable confirmed plans, manual
 single-round and explicit daily-first grants, and durable opening work. It uses Shared SDK contracts and
 HTTP clients. It does not import Account, Market, Risk or Orders implementations,

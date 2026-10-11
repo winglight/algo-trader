@@ -30,6 +30,7 @@ from ati_shared_sdk.common.options.entry_client import OptionEntryClient
 from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
 from ati_shared_sdk.common.options.entry_authorization import option_reservation_id
 from ati_shared_sdk.common.options.market import OptionMarketEvidence
+from ati_shared_sdk.common.options.model_pricing import ModelResearchInputs
 from ati_shared_sdk.common.options.market_calendar import OptionMarketCalendarEvidence, calendar_deadlines
 from algo_trader_broker_sdk.options_calendar import OptionCalendar
 from algo_trader_broker_sdk.options import option_from_payload
@@ -607,6 +608,47 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert (await local_http.get("/options-api/v1/proposals/" + proposal["proposal_id"])).json() == proposal
                                 assert "MODEL_NOT_CERTIFIED_FOR_ENTRY" in proposal["model_evidence"]["reason_codes"]
                                 assert "IV_INPUT_UNAVAILABLE" in proposal["price_layers"][0]["b"]["reason_codes"]
+                                # Research the same retained basket; no adoption,
+                                # confirmation, grant or extra native order occurs.
+                                model_at = datetime.now(timezone.utc)
+                                model_time = utc_string(model_at)
+                                model_target = utc_string(model_at + timedelta(minutes=30))
+                                model_expiry = spec.legs[0].contract.expiry + "T20:00:00Z"
+                                model_spot = spec.legs[0].contract.strike
+                                model_inputs = dict(underlying_quote=dict(underlying=spec.legs[0].contract.underlying,
+                                    bid=model_spot,ask=model_spot,as_of=model_time,source="SYNTHETIC_DECLARED_RESEARCH"),
+                                    valuations=[dict(contract=leg.contract.model_dump(mode="json"), underlying_price=model_spot,
+                                        valuation_at=model_time,target_at=model_time,last_trade_at=model_expiry,sigma="0.2",
+                                        iv_source="SYNTHETIC_DECLARED_IV",iv_as_of=model_time,
+                                        rate_curve=[dict(tenor_seconds=31536000,zero_rate="0.03")],curve_as_of=model_time,
+                                        curve_version="synthetic-rate-1",dividends=[],dividend_coverage_complete=True,
+                                        dividend_coverage_from=model_time,dividend_coverage_to=model_expiry,
+                                        dividend_version="synthetic-dividend-1",calendar_version="synthetic-calendar-1",
+                                        tolerance=dict(net_tick="0.01",risk_budget_cash="1000",contract_quantity=spec.groups),
+                                        compute_greeks=False) for leg in spec.legs],
+                                    threshold=dict(level=model_spot,direction="AT_OR_ABOVE",valid_from=model_time,
+                                        valid_until=utc_string(model_at+timedelta(minutes=15))),
+                                    profit_cap=dict(target_prices=[str(int(model_spot)+3)],iv_shift_decimal="0",
+                                        minimum_profit_cash="10",round_trip_fee_bound_cash="4",exit_spread_bound_cash="2"))
+                                research_body = dict(proposal={**proposal_body,"target_at":model_target},model_inputs=model_inputs)
+                                model_job = await local_http.post(path+"/research-proposals",json=research_body,
+                                    headers={"Idempotency-Key":"research-proposal"})
+                                assert model_job.status_code == 202, model_job.text
+                                research = (await local_http.get(model_job.json()["status_url"])).json()["result"]
+                                assert research["model_inputs"] == ModelResearchInputs.model_validate(model_inputs).model_dump(mode="json")
+                                assert research["model_evidence"]["input_basis"] == "DECLARED_RESEARCH_INPUTS"
+                                assert not research["model_evidence"]["execution_authority"]
+                                assert all(item["b"]["model_price"] is not None for item in research["price_layers"])
+                                research_variants = {item["variant_id"]:item for item in research["variants"]}
+                                for kind in ("T03","T05"):
+                                    assert research_variants[kind]["calculation_available"], research_variants[kind]
+                                    assert not research_variants[kind]["available"] and research_variants[kind]["spec"] is None
+                                    assert research_variants[kind]["reason_codes"] == ["MODEL_NOT_CERTIFIED_FOR_ENTRY"]
+                                assert research_variants["T03"]["trigger_met"]
+                                assert research_variants["T05"]["calculation"]["groups"] == spec.groups
+                                assert (await local_http.post(path+"/research-proposals",json=research_body,
+                                    headers={"Idempotency-Key":"research-proposal"})).json() == model_job.json()
+                                assert (await local_http.get("/options-api/v1/proposals/"+research["proposal_id"])).json() == research
                                 # Adopting a pricing source updates only the
                                 # durable draft; Risk still independently reviews.
                                 adopt_body = {"expected_version": 4, "proposal_hash": proposal["proposal_hash"], "variant_id": "CUSTOM"}

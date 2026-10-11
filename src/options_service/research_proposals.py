@@ -2,6 +2,14 @@
 
 from ati_shared_sdk.common.options.canonical import utc_datetime
 from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.options.account_evidence import EvidenceModel
+from ati_shared_sdk.common.options.model_pricing import ModelResearchInputs
+from ati_shared_sdk.common.options.models import CreateProposal
+
+
+class CreateResearchProposal(EvidenceModel):
+    proposal: CreateProposal
+    model_inputs: ModelResearchInputs
 
 
 def pricing_clock(origin, requested_target, valuation_at):

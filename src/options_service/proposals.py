@@ -1,5 +1,6 @@
 """Durable Local drafts and quote proposals; none grants trading authority."""
 
+import asyncio
 from typing import Literal
 
 from pydantic import Field, model_validator
@@ -102,8 +103,10 @@ class LocalProposalService:
             {"id": basket_id, "payload": wire(result), "hash": digest(result)})
         await session.execute("UPDATE option_local_basket SET resource_version=resource_version+1 WHERE basket_id=:id", {"id": basket_id})
 
-    async def generate(self, basket_id, request, subject, command_id):
+    async def generate(self, basket_id, request, subject, command_id, *, research_inputs=None):
         body = request.model_dump(mode="json")
+        if research_inputs is not None:
+            body = {"proposal": body, "model_inputs": research_inputs.model_dump(mode="json")}
         async with self.repository.sessions() as session:
             basket = await self.repository.basket(session, basket_id, subject)
             prior = await self.repository.previous(session, basket_id, subject, command_id, "PROPOSAL", body)
@@ -208,13 +211,37 @@ class LocalProposalService:
                         "override_reason": None} for item in layers] if kind == "T01" else layers),
                     "expiry_risk_cash": risk, "available": not missing, "reason_codes": sorted(set(missing))})
             model_evidence, research_variants = model_proposals(current["origin"], clock, layers)
+            model_inputs = None
+            if research_inputs is not None:
+                model_inputs = research_inputs.model_dump(mode="json")
+                if tick is None or any(quote.bid is None or quote.ask is None for quote in quotes.values()) or len(quotes) != len(spec.legs):
+                    for variant in research_variants:
+                        variant["reason_codes"] = sorted(set(variant["reason_codes"] + ["PRICE_TICK_UNKNOWN" if tick is None else "QUOTE_MISSING"]))
+                else:
+                    from ati_shared_sdk.common.options.model_pricing import calculate_research_proposals
+                    calculated = await asyncio.to_thread(calculate_research_proposals, spec.legs, research_inputs,
+                        valuation_at=clock["valuation_at"], target_at=clock["target_at"], groups=request.groups,
+                        net_tick=tick, maximum_signed_debit=spec.order_policy.entry_signed_limit,
+                        adverse_buffer=draft["adverse_buffer"], total_fee_bound_cash=draft["total_fee_bound_cash"],
+                        spreads={key:decimal_string(decimal_value(quote.ask)-decimal_value(quote.bid)) for key,quote in quotes.items()},
+                        max_age_ms=query.max_age_ms, max_leg_skew_ms=query.max_leg_skew_ms)
+                    current_model = {item["leg_id"]: item for item in calculated["price_layers"]}
+                    for layer in layers:
+                        modeled = current_model[layer["leg_id"]]
+                        layer["b"] = {"model_price": modeled["model_price"], "research_only": True,
+                                      "valuation": modeled["valuation"], "input_basis": calculated["input_basis"],
+                                      "reason_codes": sorted(set(modeled["valuation"]["reason_codes"] + ["MODEL_NOT_CERTIFIED_FOR_ENTRY"]))}
+                    model_evidence = {key:value for key,value in calculated.items() if key not in {"price_layers", "variants"}}
+                    model_evidence.update(available=False, reason_codes=["MODEL_NOT_CERTIFIED_FOR_ENTRY"], **clock)
+                    research_variants = [{**variant, "price_layers": layers, "model_evidence": model_evidence} for variant in calculated["variants"]]
             variants.extend(research_variants)
             result = {"proposal_id": self.repository.operation_id(basket_id, subject, command_id),
                 "basket_id": basket_id, "resource_version": request.expected_version, "basket_hash": digest(draft),
                 **clock,
                 "pricing_template_pin": pricing_pin, "input_hash": digest([draft, body, clock, market.model_dump(mode="json")]),
                 "price_layers": layers, "market_evidence": market.model_dump(mode="json"), "variants": variants,
-                "model_evidence": model_evidence}
+                "model_evidence": model_evidence,
+                **({"model_inputs": model_inputs} if model_inputs is not None else {})}
             result["job"] = JobAccepted(job_id=result["proposal_id"], status="SUCCEEDED", resource_id=result["proposal_id"],
                 resource_version=request.expected_version, status_url="/options-api/v1/proposal-jobs/" + result["proposal_id"],
                 correlation_id=command_id).model_dump(mode="json")

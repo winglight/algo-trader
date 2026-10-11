@@ -21,6 +21,7 @@ from .controls import CloseRound, EmergencyRound, RepriceRound, TightenRound
 from .grants import StopEntries
 from .imports import AcceptImport, ReceiveImport, ReviewImport
 from .proposals import AdoptProposal, SaveDraft, T01, T01_PIN
+from .research_proposals import CreateResearchProposal
 from .queries import ListOptions, LocalQueries
 from .account_views import account_capabilities
 from .installed_templates import installed_templates, template_detail
@@ -434,6 +435,12 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     @app.post("/options-api/v1/baskets/{basket_id}/proposals", status_code=202)
     async def proposals(basket_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
         result = await proposer().generate(basket_id, await body(request, CreateProposal), user.username, key)
+        return result["job"]
+
+    @app.post("/options-api/v1/baskets/{basket_id}/research-proposals", status_code=202)
+    async def research_proposals(basket_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        payload = await body(request, CreateResearchProposal)
+        result = await proposer().generate(basket_id, payload.proposal, user.username, key, research_inputs=payload.model_inputs)
         return result["job"]
 
     @app.get("/options-api/v1/proposal-jobs/{proposal_id}")
