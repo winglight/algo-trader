@@ -15,12 +15,14 @@ from ati_shared_sdk.common.options.canonical import utc_datetime
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.http_errors import option_error_response
 from ati_shared_sdk.common.options.order_events import native_order_reference
+from ati_shared_sdk.common.options.order_identity import OrderIdentityQuery
 from ati_shared_sdk.common.options.orders_client import OptionOrdersClient
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
 from src.orders.options_inbox import OptionEventInbox
 from src.orders.options_ownership_evidence import OptionOwnershipRepository, OptionOwnershipService
 from src.orders.options_store import lock_account, row
 from src.orders.routes.options_ownership import router
+from src.orders.routes.options_protection import router as protection_router
 from tests.orders.test_options_groups_mariadb import close, closing, database, inputs, lots, prepare, record
 from tests.orders.test_options_inbox_mariadb import apply, correlation, execution, staged
 
@@ -41,9 +43,10 @@ def make_service(sessions, target):
 def app(service):
     result = FastAPI()
     result.add_exception_handler(OptionDomainError, option_error_response)
-    result.state.options_service_auth = OptionServiceAuth({"account": "a" * 32})
+    result.state.options_service_auth = OptionServiceAuth({"account": "a" * 32, "options": "o" * 32})
     result.state.option_ownership_service = service
     result.include_router(router)
+    result.include_router(protection_router)
     return result
 
 
@@ -151,6 +154,28 @@ def test_reused_native_order_ids_keep_exact_session_parent_and_leg_evidence():
             assert set(result.owned_order_refs) == {native_order_reference(target, scope, native) for scope, native in
                 [("sessionA", "17"), ("sessionB", "17"), ("sessionA", "18")]}
             assert not any(ref in {"17", "18"} for ref in result.owned_order_refs)
+            group = command.order_group
+            query = OrderIdentityQuery(context=target, order_group_id=group.order_group_id,
+                protection_session_id=group.protection_session_id, basket_id=group.basket_id,
+                round_id=group.round_id, plan_hash=group.plan_hash)
+            service = make_service(sessions, target)
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app(service)), base_url="http://orders") as http:
+                client = OptionOrdersClient("http://orders", service_token="o" * 32, client=http)
+                identity = await client.order_identity(query)
+                assert identity.query == query and len(identity.links) == 3
+                assert {link.broker_order_ref for link in identity.links} == set(result.owned_order_refs)
+                assert [(link.broker_order_id, link.leg_id) for link in identity.links].count(("17", None)) == 2
+                assert any(link.broker_order_id == "18" and link.leg_id == leg.leg_id for link in identity.links)
+                assert len({link.broker_session_ref for link in identity.links}) == 2
+                assert "sessionA" not in identity.model_dump_json() and "sessionB" not in identity.model_dump_json()
+                denied = await http.post("/internal/options/v1/order-groups/identity", json=query.model_dump(mode="json"),
+                    headers={"Authorization": "Bearer " + "a" * 32})
+                assert denied.status_code == 403
+            async with sessions() as session:
+                await session.execute("UPDATE option_order_raw_inbox SET raw_payload='tampered' WHERE account_key=:key",
+                    {"key": account_key(target)})
+            with pytest.raises(OptionDomainError, match="RAW_AUTHORITY_CONFLICT"):
+                await OptionOwnershipRepository(sessions).order_identity(query)
             other = target.model_copy(update={"account_id": "another"})
             # A different account has no lot/order ownership despite reused native IDs.
             try:

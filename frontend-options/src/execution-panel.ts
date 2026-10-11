@@ -1,4 +1,4 @@
-import {request,downloadCsv} from './api';
+import {ApiError,request,downloadCsv} from './api';
 import {listFilters} from './list-filters';
 import {feeReview} from './fee-review';
 import {bindLifecycleReview} from './lifecycle-review';
@@ -44,7 +44,7 @@ export function bindExecutionPanel(round: Row, signal: AbortSignal, esc: (value:
       <td><span class="badge">${states[String(item.status)] || esc(item.status)}</span></td><td>${esc(item.groups)}</td><td>${esc(item.signed_limit)}</td>
       <td>${item.active_close ? '持有退出槽位' : ''}${item.reprice_pending ? ' · 改价处理中' : ''}
       ${Array.isArray(item.progress_reasons) ? item.progress_reasons.map(esc).join('、') : ''}
-      <details class="order-identity"><summary>委托身份与逐腿进度</summary><dl><div><dt>Intent</dt><dd>${esc(item.intent_id)}</dd></div><div><dt>Command</dt><dd>${esc(item.command_id)}</dd></div><div><dt>版本</dt><dd>${esc(item.resource_version)}</dd></div></dl>${rows(item.legs).map(leg=>`<p>${contract(leg.contract_id)} · ${leg.side==='BUY'?'买入':'卖出'}<small>计划 ${esc(leg.planned_contracts)} · 已成交 ${esc(leg.filled_contracts)} · 未成交 ${esc(leg.remaining_contracts)} 张</small></p>`).join('')}</details></td></tr>`));
+      <details class="order-identity"><summary>委托身份与逐腿进度</summary><dl><div><dt>Intent</dt><dd>${esc(item.intent_id)}</dd></div><div><dt>Command</dt><dd>${esc(item.command_id)}</dd></div><div><dt>版本</dt><dd>${esc(item.resource_version)}</dd></div></dl>${rows(item.legs).map(leg=>`<p>${contract(leg.contract_id)} · ${leg.side==='BUY'?'买入':'卖出'}<small>计划 ${esc(leg.planned_contracts)} · 已成交 ${esc(leg.filled_contracts)} · 未成交 ${esc(leg.remaining_contracts)} 张</small></p>`).join('')}<button data-native-group="${esc(item.group_id)}">查看券商订单标识</button><div data-native-identity hidden></div></details></td></tr>`));
     if (facts.length && kind === 'fills') body = table(['合约 / 委托组', '方向 / 张数', '成交价 / 乘数', '费用 USD', '成交时刻 / 来源'], facts.map(item => `<tr>
       <td>${contract(item.contract_id)}<small class="mono">${esc(item.order_group_id)}</small></td><td>${item.side === 'BUY' ? '买入' : '卖出'} / ${esc(item.contracts)}${item.is_bust ? '<small class="negative">成交已撤销</small>' : ''}</td>
       <td>${esc(item.price)} / ${esc(item.multiplier)}</td><td>${esc(item.fee_cash ?? '未知')}<small>${item.fee_status === 'FINAL' ? '最终费用' : item.fee_status === 'PROVISIONAL' ? '暂计费用' : '尚无费用证据'}${item.fee_revision != null ? ' · 修订 '+esc(item.fee_revision) : ''}</small>${!item.is_bust?`<button class="fee-review-open" data-fee-fill="${esc(item.fill_id)}">归属账户费用</button>`:''}</td>
@@ -96,6 +96,23 @@ export function bindExecutionPanel(round: Row, signal: AbortSignal, esc: (value:
       const fill=facts.find(item=>item.fill_id===button.dataset.feeFill);if(!fill)return;
       closeFeeReview?.();closeFeeReview=feeReview(content.querySelector<HTMLElement>('#fee-review')!,String(current?.basket_id ?? round.basket_id),fill,queryController.signal,esc,contract(fill.contract_id));
     }));
+    content.querySelectorAll<HTMLButtonElement>('[data-native-group]').forEach(button=>{
+      const detail=button.closest('details')!;
+      const area=detail.querySelector<HTMLElement>('[data-native-identity]')!;
+      let controller=new AbortController();
+      queryController.signal.addEventListener('abort',()=>controller.abort(),{once:true});
+      detail.addEventListener('toggle',()=>{if(!detail.open){controller.abort();area.hidden=true;button.textContent='查看券商订单标识';}});
+      button.addEventListener('click',async()=>{
+        if(!area.hidden){controller.abort();area.hidden=true;button.textContent='查看券商订单标识';return;}
+        controller.abort();controller=new AbortController();const localSignal=controller.signal;
+        area.hidden=false;area.textContent='正在读取已校验的券商订单标识…';button.textContent='收起券商订单标识';
+        try{
+          const identity=await request<Row>(base+'/execution/groups/'+encodeURIComponent(button.dataset.nativeGroup!)+'/identity',localSignal);
+          if(!active()||localSignal.aborted||!area.isConnected)return;
+          area.innerHTML=`<p>Client Order Ref：${esc(identity.client_order_ref??'尚未生成')}</p>${rows(identity.links).length?table(['父单 / 腿','券商订单 ID','会话标识','核对来源'],rows(identity.links).map(link=>`<tr><td>${link.leg_id?esc(link.leg_id):'父单'}</td><td class="mono">${esc(link.broker_order_id)}</td><td class="mono" title="${esc(link.broker_session_ref)}">${esc(String(link.broker_session_ref??'').slice(0,12))}</td><td class="mono">${esc(link.receipt_id)}</td></tr>`)):'<p>尚无已校验的券商订单标识。</p>'}<p class="section-note">读取于 ${esc(identity.as_of)}</p>`;
+        }catch(error){if(active()&&!localSignal.aborted&&area.isConnected)area.textContent=error instanceof ApiError?error.code+' · '+error.message:error instanceof Error?error.message:'券商订单标识暂时无法读取。';}
+      });
+    });
     if (kind === 'reconciliation' && current) bindLifecycleReview(content,base,queryController.signal,esc,contract);
     if (kind === 'lifecycle' && current) bindLifecycleDetails(content,base+'/lifecycle',queryController.signal,esc,contract);
     if (kind === 'deliveries' && current) bindDeliveryClose(content,base,current,facts,queryController.signal,esc);

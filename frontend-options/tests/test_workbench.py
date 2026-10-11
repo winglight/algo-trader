@@ -308,6 +308,10 @@ def test_visible_workbench_import_details_and_navigation():
                     reason="核对原生账单与本笔成交")
                 fee_allocated = True
                 payload = dict(revision=dict(fill_id="fill-fixture", revision=1, fee_cash="0.12", status="PROVISIONAL"))
+            elif path == '/rounds/round-fixture/execution/groups/open-fixture/identity':
+                payload = dict(group_id='open-fixture', client_order_ref='atiopt_fixture',
+                    as_of='2026-10-08T12:00:00Z', links=[dict(broker_order_id='native-parent-17',leg_id=None,receipt_id='receipt-parent'),
+                        dict(broker_order_id='native-leg-18',leg_id='leg-fixture',receipt_id='receipt-leg')])
             elif path in ("/rounds/round-fixture/execution","/rounds/round-fixture/execution/export"):
                 query = parse_qs(urlparse(request.url).query)
                 kind = query["kind"][0]
@@ -704,7 +708,13 @@ def test_visible_workbench_import_details_and_navigation():
         assert not page.get_by_role("button", name="重发", exact=True).count()
         page.get_by_text('委托身份与逐腿进度',exact=True).click()
         page.get_by_text('计划 2 · 已成交 1 · 未成交 1 张',exact=True).wait_for()
+        assert not any('/identity' in call[1] for call in calls)
+        page.get_by_role('button',name='查看券商订单标识',exact=True).click()
+        page.get_by_text('native-parent-17',exact=True).wait_for()
+        page.get_by_text('native-leg-18',exact=True).wait_for()
+        assert len([call for call in calls if '/identity' in call[1]]) == 1
         page.get_by_text('委托身份与逐腿进度',exact=True).click()
+        assert len([call for call in calls if '/identity' in call[1]]) == 1
         def download_execution(kind,expected=None):
             with page.expect_download() as pending:
                 page.locator('#execution-filters [data-list-export]').click()
