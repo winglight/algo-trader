@@ -44,7 +44,10 @@ async def diagnostic_report(service, subject, workers, round_id=None):
         round_states=health['round_states'],
         rounds=[dict(round_ref=alias(item['round_id']), basket_ref=alias(item['basket_id']),
             state=code(item['state']), resource_version=item['resource_version'], round_no=item['round_no'],
-            plan_version=item['plan_version'], reasons=[code(reason) or 'UNCLASSIFIED_ERROR' for reason in item.get('reasons',[])])
+            plan_version=item['plan_version'],
+            local_observation=dict(last_successful_at=timestamp((item.get('local_observation') or {}).get('last_successful_at')),
+                last_attempt_at=timestamp((item.get('local_observation') or {}).get('last_attempt_at')),
+                last_error=code((item.get('local_observation') or {}).get('last_error'))), reasons=[code(reason) or 'UNCLASSIFIED_ERROR' for reason in item.get('reasons',[])])
             for item in round_page['items']],
         audit=[dict(sequence=item['sequence'], event_ref=alias(item['event_id']), event_type=item['event_type'],
             event_time=item['event_time'], object_type=item['aggregate_type'], object_ref=alias(item['aggregate_id']),
@@ -71,6 +74,10 @@ async def diagnostic_report(service, subject, workers, round_id=None):
             close_intent_ref=alias(protection.get('active_close_intent_id')),
             close_authorization_hash=digest(protection['close_authorization']) if protection.get('close_authorization') else None,
             session_ref=alias(session.get('protection_session_id')), reservation_ref=alias(protection.get('reservation_id')),
+            local_observation=dict(last_successful_at=timestamp((selected.get('local_observation') or {}).get('last_successful_at')),
+                last_attempt_at=timestamp((selected.get('local_observation') or {}).get('last_attempt_at')),
+                last_error=code((selected.get('local_observation') or {}).get('last_error'))),
+            protection_evaluated_at=timestamp((protection.get('last_evaluation') or {}).get('evaluated_at')),
             protection_state=code(session.get('status')), protection_version=session.get('resource_version'),
             protection_lease_expires_at=timestamp(session.get('lease_expires_at')),
             market_observed_at=observed, market_age_at_export_ms=int(age*1000) if age is not None and age >= 0 else None,

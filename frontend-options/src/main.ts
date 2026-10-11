@@ -1,3 +1,4 @@
+import {protectionObservation} from './protection-observation';
 import {accountLimitsPanel,bindAccountLimits} from './account-limits';
 import {ApiError,request,sessionToken,watch} from './api';
 import {importActions,bindImportActions} from './import-actions';
@@ -95,7 +96,7 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
           <div class="summary-grid"><div><dt>轮次</dt><strong>${esc(item.round_no)}</strong><small>按冻结计划 v${esc(requestSpec.plan_version)} 查询</small></div><div><dt>最近保护观察张数</dt><strong>${quantities.length?quantities.join(' / '):'待观察'}</strong><small>当前精确数量见实际归属持仓标签</small></div><div><dt>有效止损值</dt><strong>${esc(session.effective_stop_value)}</strong><small>保护状态 ${esc(session.status)}</small></div></div>
           <details class="technical-details"><summary>轮次与计划信息</summary><dl>${fact('轮次 ID',item.round_id)}${fact('资源版本',item.resource_version)}${fact('冻结计划组数',requestSpec.groups)}${fact('入场截止',object(requestSpec.entry_policy).entry_deadline)}</dl></details>`;
       }
-      body+=executionPanel();
+      body+=protectionObservation(item,esc)+executionPanel();
       if(section!=='orders')body+=roundActions();
     }
     panel.className=path==='imports'?'panel':'detail-workspace';

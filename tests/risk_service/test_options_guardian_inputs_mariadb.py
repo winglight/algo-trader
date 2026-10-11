@@ -1055,6 +1055,39 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             held = await guardian.evaluate(armed)
                             assert held.last_evaluation.action == "HOLD" and held.last_evaluation.liquidation_value == "1.3"
                             assert held.last_evaluation.entry_signed_premium == "0"
+                            # The original active round retains Risk's facts when
+                            # the Local observation fails; no extra trade is sent.
+                            await local.reconcile(round_id)
+                            observed_round = await local.repository.round(round_id)
+                            assert observed_round['state'] == 'ARMED'
+                            protection_client = local.protection
+                            class UnavailableProtectionRead:
+                                async def get(self, *args, **kwargs):
+                                    raise OptionDomainError('PROTECTION_UNAVAILABLE', 'Fixture read unavailable.', status=503)
+                            before_observation_submissions = len(market.native.submitted)
+                            local.protection = UnavailableProtectionRead()
+                            try:
+                                await local.run_once(include_exchange=False)
+                            finally:
+                                local.protection = protection_client
+                            unavailable_round = await LocalOptionsRepository(sessions).round(round_id)
+                            assert unavailable_round['state'] == 'ARMED' and unavailable_round['protection'] == observed_round['protection']
+                            assert unavailable_round['reasons'] == observed_round['reasons']
+                            assert unavailable_round['local_observation']['last_error'] == 'PROTECTION_UNAVAILABLE'
+                            assert unavailable_round['local_observation']['last_successful_at'] == observed_round['local_observation']['last_successful_at']
+                            observation_app = local_options_app(local, jwt_secret='local-fixture-only', worker_enabled=False)
+                            async with options_http_client(observation_app, 'http://options',
+                                    headers={'Authorization':'Bearer ' + authorization}) as observation_http:
+                                observation_health = (await observation_http.get('/options-api/v1/operations/health')).json()
+                                observation_item = next(item for item in observation_health['rounds']['items'] if item['round_id'] == round_id)
+                                assert observation_item['local_observation']['last_error'] == 'PROTECTION_UNAVAILABLE'
+                                assert observation_item['protection']['lease_expires_at'] == held.session.lease_expires_at
+                                assert observation_item['protection_observation']['evaluated_at'] == held.last_evaluation.evaluated_at
+                                assert observation_item['protection_observation']['capability_revision'] == held.market_evidence.capability_revision
+                            await local.reconcile(round_id)
+                            restored_round = await local.repository.round(round_id)
+                            assert restored_round['state'] == 'ARMED' and restored_round['local_observation']['last_error'] is None
+                            assert len(market.native.submitted) == before_observation_submissions
                             from decimal import Decimal
                             async def workspace_facts():
                                 app = local_options_app(local, jwt_secret="local-fixture-only", worker_enabled=False)
