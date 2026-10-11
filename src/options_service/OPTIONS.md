@@ -72,6 +72,17 @@ The desktop workspace displays the frozen terms and waiting state; template
 lists are still loaded only on request. Numerical/license/account certification
 and market-dependent broker verification remain required before release.
 
+The existing isolated six-service main-flow fixture supports
+`ATI_OPTIONS_MODEL_ENTRY_FLOW_TEST=true`: the original primary basket adopts T05
+instead of CUSTOM and runs its existing 11 synthetic submissions, opening
+replacement, protection/closing, recovery, reports and real Cloud research peer.
+Its frozen 1.5 cap permits replacement at 1.5, and its explicitly declared 7.8
+round-trip costs cover the existing two-attempt fee bound. The fixture refreshes
+the original Account source before the separate rollback-readiness check; it does
+not extend old timestamps. Installed model approvals remain synthetic fixtures.
+This supplements the spare basket's T03 wait/recover/cancel proof and does not
+certify actual accounts or authorize real broker orders.
+
 The independent service owns local baskets, immutable confirmed plans, manual
 single-round and explicit daily-first grants, and durable opening work. It uses Shared SDK contracts and
 HTTP clients. It does not import Account, Market, Risk or Orders implementations,
