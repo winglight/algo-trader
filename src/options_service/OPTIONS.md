@@ -615,3 +615,28 @@ To resume, set Risk to `true` and restart it, then set Options to `true` and
 restart it. Existing pending requests resume with their retained identities
 and normal current-policy/data/deadline checks. Do not create substitute
 commands for unknown submissions or extend expired daily approvals.
+
+## Legacy-schema downgrade gate
+
+The public updater runs `scripts/options_upgrade_guard.sh` before stopping
+the current applications or replacing files. Both authoritative Local/public
+SQL files declare `ATI_OPTIONS_SCHEMA_VERSION: 1`. A target without a supported
+version or without the required option tables must pass a read-only check in
+the current Orders container. The updater prefers the installed guard over a
+downloaded one; missing tooling, partial schema, unavailable services or stale
+evidence reject the downgrade and leave current protection running.
+
+The check reads all accounts' current round/protection/order/reservation/lot,
+unknown dispatch, inbox, recovery and daily-grant facts. It validates the latest
+Account snapshots using the existing checkpoint and five-second freshness
+rules, including unowned native options. Delivery balances reuse Orders'
+existing attribution and independently proven stock-settlement reader.
+Nonzero quantities and unresolved facts block the old schema. For a flat
+installation, running Risk `/healthz` and Options `/health` must explicitly
+report disabled option entry; the database is checked again after this proof.
+An edited env file alone is insufficient.
+
+This gate neither submits orders nor cancels/rewrites stored facts. Compatible
+schema upgrades keep the original backup/upgrade path. Reproducible artifacts,
+image compatibility, deployed container/network checks and the complete
+new-install/upgrade acceptance remain in the original release work.
