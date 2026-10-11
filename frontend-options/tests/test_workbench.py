@@ -307,17 +307,26 @@ def test_visible_workbench_import_details_and_navigation():
                     reason="核对原生账单与本笔成交")
                 fee_allocated = True
                 payload = dict(revision=dict(fill_id="fill-fixture", revision=1, fee_cash="0.12", status="PROVISIONAL"))
-            elif path == "/rounds/round-fixture/execution":
+            elif path in ("/rounds/round-fixture/execution","/rounds/round-fixture/execution/export"):
                 query = parse_qs(urlparse(request.url).query)
                 kind = query["kind"][0]
                 fixtures = dict(groups=[dict(group_id="open-fixture", intent_id="intent-fixture", command_id="command-fixture", action="OPEN",
-                    status="SUBMISSION_UNKNOWN", groups=2, signed_limit="1.3", resource_version=3, progress_reasons=["BROKER_QUERY_REQUIRED"])],
+                    status="SUBMISSION_UNKNOWN", groups=2, signed_limit="1.3", resource_version=3, progress_reasons=["BROKER_QUERY_REQUIRED"],
+                    legs=[dict(contract_id=spec['legs'][0]['contract']['contract_id'],side='BUY',planned_contracts=2,filled_contracts=1,remaining_contracts=1)])],
                     fills=[dict(fill_id="fill-fixture", broker_execution_id="native-execution-fixture", order_group_id="open-fixture",
                         contract_id=spec["legs"][0]["contract"]["contract_id"], side="BUY", contracts=1, price="4.123456789012", multiplier=100,
                         effective_at="2026-10-08T12:00:00Z", source="IBKR", revision=1, is_bust=False, fee_cash=None, fee_status=None)],
                     lots=[dict(lot_id="lot-fixture", contract_id=spec["legs"][0]["contract"]["contract_id"], signed_remaining_contracts=1, reserved_close_contracts=0)])
                 payload = dict(round_id="round-fixture", basket_id="basket-fixture", kind=kind, items=fixtures[kind], next_cursor=None, source_state="ORDERS",
                     reconciliation=dict(complete=False, as_of="2026-10-08T12:00:00Z", quality_reasons=["ORDER_STATE_UNRESOLVED"]))
+                if path.endswith('/export'):
+                    content=io.StringIO();writer=csv.DictWriter(content,fieldnames=['report_as_of','basket_id']+list(fixtures[kind][0]))
+                    writer.writeheader()
+                    for item in fixtures[kind]:
+                        writer.writerow(dict(report_as_of='2026-10-08T12:00:00Z',basket_id='basket-fixture',
+                            **{name:json.dumps(value) if isinstance(value,(dict,list)) else value for name,value in item.items()}))
+                    request_route.fulfill(content_type='text/csv',body=content.getvalue())
+                    return
             elif path == '/rounds/round-fixture/reconciliation':
                 payload=dict(round_id='round-fixture',basket_id='basket-fixture',kind='reconciliation',source_state='ORDERS',next_cursor=None,
                     reconciliation=dict(as_of='2026-10-08T12:00:00Z',complete=False,quality_reasons=['POSITION_MISMATCH']),
@@ -680,11 +689,37 @@ def test_visible_workbench_import_details_and_navigation():
         page.get_by_text("提交未知，待对账", exact=True).wait_for()
         assert not any("kind=fills" in call[1] or "kind=lots" in call[1] for call in calls)
         assert not page.get_by_role("button", name="重发", exact=True).count()
+        page.get_by_text('委托身份与逐腿进度',exact=True).click()
+        page.get_by_text('计划 2 · 已成交 1 · 未成交 1 张',exact=True).wait_for()
+        page.get_by_text('委托身份与逐腿进度',exact=True).click()
+        def download_execution(kind,expected=None):
+            with page.expect_download() as pending:
+                page.locator('#execution-filters [data-list-export]').click()
+            result=pending.value
+            assert result.suggested_filename=='options-execution-'+kind+'.csv'
+            records=list(csv.DictReader(io.StringIO(Path(result.path()).read_text())))
+            assert records[0]['basket_id']=='basket-fixture'
+            call=next(call for call in reversed(calls) if urlparse(call[1]).path.endswith('/execution/export'))
+            search=parse_qs(urlparse(call[1]).query)
+            assert search==dict(kind=[kind],**{key:[value] for key,value in (expected or {}).items()})
+            return records
+        assert json.loads(download_execution('groups')[0]['legs'])[0]['remaining_contracts']==1
         page.screenshot(path=str(output / "workbench-orders.png"), full_page=True)
         page.get_by_role("tab", name="成交与费用", exact=True).click()
         page.get_by_text("4.123456789012 / 100", exact=True).wait_for()
         page.get_by_text("尚无费用证据", exact=True).wait_for()
         assert not any("kind=lots" in call[1] for call in calls)
+        before_execution_query=len(calls)
+        execution_form=page.locator('#execution-filters')
+        execution_form.locator('[name="status"]').select_option('FILLED')
+        execution_form.locator('summary').click()
+        execution_form.locator('[name="from_date"]').fill('2026-10-08')
+        execution_form.locator('[name="plan_version"]').fill('1')
+        assert len(calls)==before_execution_query
+        execution_form.get_by_role('button',name='查询',exact=True).click()
+        page.get_by_text('4.123456789012 / 100',exact=True).wait_for()
+        assert download_execution('fills',dict(status='FILLED',from_date='2026-10-08',plan_version='1'))[0]['price']=='4.123456789012'
+        assert not any('kind=lots' in call[1] for call in calls)
         page.screenshot(path=str(output / "workbench-executions.png"), full_page=True)
         assert not any("/fees/pending" in call[1] for call in calls)
         page.get_by_role("button", name="归属账户费用", exact=True).click()
@@ -703,6 +738,7 @@ def test_visible_workbench_import_details_and_navigation():
         page.set_viewport_size({"width": 1440, "height": 950})
         page.get_by_role("tab", name="实际归属持仓", exact=True).click()
         page.get_by_text("lot-fixture", exact=True).wait_for()
+        assert download_execution('lots')[0]['signed_remaining_contracts']=='1'
         assert not any('/reconciliation?' in call[1] or '/lifecycle?' in call[1] for call in calls)
         page.get_by_role('tab',name='对账缺口',exact=True).click()
         page.get_by_text('持仓差异',exact=True).wait_for()
