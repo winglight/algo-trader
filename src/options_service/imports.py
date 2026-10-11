@@ -79,18 +79,10 @@ class LocalImportService:
         async with self.sessions() as session:
             return await self.read(session, identity, subject)
 
-    async def list(self, subject, *, cursor=None, limit=50):
-        require(type(limit) is int and 1 <= limit <= 200 and (cursor is None or
-                len(cursor) == 64 and all(char in "0123456789abcdef" for char in cursor)),
-                "IMPORT_CURSOR_INVALID", "Use an inbox cursor and a limit from 1 to 200.")
-        async with self.sessions() as session:
-            rows = (await session.execute("""SELECT import_id,status,resource_version,created_at
-                FROM option_local_import WHERE subject=:subject AND import_id>:cursor
-                ORDER BY import_id LIMIT :limit""", dict(subject=subject, cursor=cursor or "", limit=limit + 1))).mappings().all()
-            return {"items": [dict(import_id=item["import_id"], status=item["status"], resource_version=item["resource_version"],
-                        created_at=utc_string(item["created_at"].replace(tzinfo=timezone.utc))) for item in rows[:limit]],
-                    "next_cursor": rows[limit - 1]["import_id"] if len(rows) > limit else None,
-                    "as_of": utc_string(await self.repository.now(session))}
+    async def list(self, subject, *, cursor=None, limit=50, query=None):
+        from .inbox_queries import inbox_page
+        from .queries import ListOptions
+        return await inbox_page(self.repository, subject, query or ListOptions(cursor=cursor, limit=limit))
 
     async def stage_receipt(self, session, payload, status):
         from ati_shared_sdk.common.options.contract import content_hash
