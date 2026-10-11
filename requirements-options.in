@@ -1,0 +1,6 @@
+# Local base constraints plus the existing Paper adapter and wheel build tools.
+# Shared SDK runtime dependencies are also an input to uv pip compile.
+-r requirements.txt
+alpaca-py==0.43.5
+setuptools==79.0.1
+wheel==0.45.1
