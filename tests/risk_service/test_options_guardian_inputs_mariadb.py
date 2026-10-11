@@ -632,6 +632,33 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     proof=(await session.execute('SELECT source_envelope,source_envelope_hash FROM option_local_template WHERE subject=:subject AND template_id=:id',dict(subject=subject,id=package.template_id))).mappings().one()
                                     from src.options_service.repository import checked as checked_template_proof
                                     assert checked_template_proof(proof['source_envelope'],proof['source_envelope_hash'])==template_body['envelope']
+                                # Same basket/templates stage: research model packages are
+                                # installable but cannot be applied to executable drafts.
+                                for kind,terms in [('T03',dict(threshold=dict(level='600',direction='AT_OR_ABOVE',
+                                        valid_from=spec.entry_policy.valid_from,valid_until=spec.entry_policy.entry_deadline))),
+                                        ('T05',dict(profit_cap=dict(target_prices=['603'],iv_shift_decimal='0',minimum_profit_cash='10',
+                                            round_trip_fee_bound_cash='4',exit_spread_bound_cash='2',cash_basis='TOTAL_GROUPS')))]:
+                                    model_definition=dict(definition,algorithm_version='model-pricing/1',editable_parameters=[],
+                                        required_data=['CONTRACT_MASTER','QUOTE','RATES','DIVIDENDS','CALENDAR'],
+                                        defaults=dict(definition['defaults'],proposal_kind=kind,model_version='american_escrowed_crr.v1',**terms))
+                                    model_package=TemplatePackage.model_validate(dict(package.model_dump(mode='json',by_alias=True),
+                                        jti='model-'+str(uuid4()),template_id='model-'+kind+'-'+str(uuid4()),name=kind+' research',
+                                        definition=model_definition,content_hash=digest(dict(kind='PRICING',definition=model_definition))))
+                                    model_body=dict(envelope=sign_template_package(model_package,private_key=signing_key,kid='fixture-key').model_dump(mode='json'))
+                                    model_installed=await local_http.post(install_path,json=model_body,
+                                        headers=dict(install_headers,**{'Idempotency-Key':'install-'+kind}))
+                                    assert model_installed.status_code==202,model_installed.text
+                                    model_detail=(await local_http.get('/options-api/v1/templates/installed/'+model_package.template_id+'/1')).json()
+                                    assert model_detail['execution_available'] is False
+                                    assert model_detail['reason_codes']==['MODEL_NOT_CERTIFIED_FOR_ENTRY']
+                                    denied_model=await local_http.post(path+'/templates/apply',json=dict(expected_version=2,pin=model_package.pin(),parameters={}),
+                                        headers={'Idempotency-Key':'apply-'+kind})
+                                    assert denied_model.json()['error']['code']=='MODEL_NOT_CERTIFIED_FOR_ENTRY',denied_model.text
+                                    denied_draft=await local_http.post(path+'/draft',json=dict(draft_body,expected_version=2,
+                                        spec=dict(saved_draft.json()['spec'],template_pins=[model_package.pin()])),
+                                        headers={'Idempotency-Key':'draft-'+kind})
+                                    assert denied_draft.json()['error']['code']=='MODEL_NOT_CERTIFIED_FOR_ENTRY',denied_draft.text
+                                    assert not market.native.submitted
                                 apply_body=dict(expected_version=2,pin=package.pin(),parameters={'adverse_buffer':'0'})
                                 applied=await local_http.post(path+'/templates/apply',json=apply_body,headers={'Idempotency-Key':'apply-template'})
                                 assert applied.status_code == 202,applied.text

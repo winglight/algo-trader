@@ -75,9 +75,12 @@ class LocalOptionsService:
                 for item in spec.bindings), "CONTRACT_BINDING_CHANGED", "Plan differs from the reviewed local mappings.")
         from .proposals import T01_PIN
         from .template_installation import installed_definition
+        from ati_shared_sdk.common.options.policy_templates import require_execution_template
         for pin in spec.template_pins:
             wire_pin=pin.model_dump(mode='json')
-            if wire_pin!=T01_PIN:await installed_definition(self.repository,subject,wire_pin)
+            if wire_pin!=T01_PIN:
+                package=await installed_definition(self.repository,subject,wire_pin)
+                require_execution_template(package.definition)
         return current
 
     async def review(self, request, subject, command_id):

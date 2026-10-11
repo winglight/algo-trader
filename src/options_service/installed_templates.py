@@ -32,6 +32,8 @@ async def installed_templates(repository,subject,*,cursor=None,limit=50):
         for saved in packages[:limit]:
             package=TemplatePackage.model_validate(checked(saved['payload'],saved['payload_hash']));pin=package.pin()
             items.append(dict(**pin,name=package.name,algorithm=package.definition.algorithm_version,source='SIGNED_PACKAGE',
+                execution_available=package.definition.algorithm_version!='model-pricing/1',
+                reason_codes=['MODEL_NOT_CERTIFIED_FOR_ENTRY'] if package.definition.algorithm_version=='model-pricing/1' else [],
                 status='INSTALLED',certification=package.certification,references=await references(session,subject,pin)))
         now=utc_string(await repository.now(session))
     next_cursor=base64.urlsafe_b64encode(canonical_bytes(dict(scope=scope,id=packages[limit-1]['template_id'],version=packages[limit-1]['version']))).decode() if len(packages)>limit else None
@@ -46,4 +48,6 @@ async def template_detail(repository,subject,template_id,version):
     if saved is None:raise OptionDomainError('TEMPLATE_NOT_INSTALLED','The exact template version is not installed.',status=404)
     package=TemplatePackage.model_validate(checked(saved['payload'],saved['payload_hash']))
     return dict(**package.pin(),name=package.name,definition=package.definition.model_dump(mode='json',by_alias=True),source='SIGNED_PACKAGE',
+        execution_available=package.definition.algorithm_version!='model-pricing/1',
+        reason_codes=['MODEL_NOT_CERTIFIED_FOR_ENTRY'] if package.definition.algorithm_version=='model-pricing/1' else [],
         status='INSTALLED',certification=package.certification,required_inputs=package.definition.required_data,changes_confirmed_plans=False)
