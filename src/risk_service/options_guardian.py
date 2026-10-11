@@ -18,9 +18,13 @@ LOGGER = logging.getLogger(__name__)
 
 
 class OptionGuardian:
-    def __init__(self, repository, *, orders=None, account=None, market=None, instance_id=None, new_entry_enabled=True):
+    def __init__(self, repository, *, orders=None, account=None, market=None, instance_id=None, new_entry_enabled=True,
+                 require_worker_readiness=False):
         self.repository, self.orders, self.account, self.market = repository, orders, account, market
         self.new_entry_enabled = new_entry_enabled
+        # The production application requires both independent workers. Pure
+        # domain fixtures can still drive the same operations explicitly.
+        self.require_worker_readiness = require_worker_readiness
         self.instance_id = instance_id or "guardian-" + str(uuid4())
         self._task = None
         self._input_task = None
@@ -29,6 +33,13 @@ class OptionGuardian:
     def require_new_entry(self):
         if not self.new_entry_enabled:
             raise OptionDomainError("OPTIONS_NEW_ENTRY_DISABLED", "New option entries are paused; protection and exits remain available.", status=503)
+        if self.require_worker_readiness and not self.workers_ready:
+            raise OptionDomainError("GUARDIAN_NOT_RUNNING", "New option entries require running Guardian heartbeat and input workers.", status=503)
+
+    @property
+    def workers_ready(self):
+        return all(task is not None and not task.done() and not task.cancelling()
+                   for task in (self._task, self._input_task))
 
     def _orders(self):
         require(self.orders is not None, "GUARDIAN_ORDERS_UNAVAILABLE", "Guardian needs the authenticated Orders client.")
@@ -56,7 +67,9 @@ class OptionGuardian:
         orders = None
         if evidence is not None and evidence.request.replacement is not None:
             orders = await self._orders().protection_snapshot(details.replacement_receipt.request.query)
-        return await entry_authority(self.repository, command, account, expected_version=expected_version, orders=orders)
+        result = await entry_authority(self.repository, command, account, expected_version=expected_version, orders=orders)
+        self.require_new_entry()
+        return result
 
     async def heartbeat(self, details):
         state, orders = details.session, self._orders()

@@ -81,6 +81,8 @@ from src.risk_service.routes.options_protection import router as risk_router
 from src.risk_service.routes.options_close_permits import router as permits_router
 from src.risk_service.routes.options_entry import router as entry_router, preparation_router
 from src.risk_service.routes.exposure import activation_router
+from src.risk_service.routes.system import router as risk_health_router
+from src.orders.routes.system import router as orders_health_router
 from src.risk_service.options_entry_service import OptionEntryPolicies, OptionEntryService
 from src.risk_service.exposure_account_collector import ExposureAccountCollector
 from src.risk_service.exposure_service import ExposureService
@@ -162,6 +164,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                         next_sequence=query.after_sequence, has_more=False, events=[])
                 runner = SimpleNamespace(option_journal_events=journal)
                 orders_app = FastAPI()
+                orders_app.include_router(orders_health_router)
                 orders_app.add_exception_handler(OptionDomainError, option_error_response)
                 orders_app.state.options_service_auth = OptionServiceAuth(tokens)
                 orders_app.state.option_writer_service = OptionWriterLeaseService(OptionWriterLeaseRepository(order_sessions), guard)
@@ -171,6 +174,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                     orders_app.include_router(router)
                 repository = OptionProtectionRepository(exposure)
                 risk_app = FastAPI()
+                risk_app.include_router(risk_health_router)
                 risk_app.state.options_service_auth = OptionServiceAuth(tokens)
                 risk_app.add_exception_handler(OptionDomainError, option_error_response)
                 risk_app.state.option_protection_repository = repository
@@ -347,7 +351,40 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             entry_request = OptionEntryRequest(context=target, command_id="entry-" + str(uuid4()), round_id=command.order_group.round_id,
                                 order_group_id=command.order_group.order_group_id, intent_id=command.order_group.intent_id, spec=spec)
                             entry_client = OptionEntryClient("http://risk", service_token=tokens["options"], client=risk_http)
-                            decision = await entry_client.evaluate(entry_request)
+                            # Check original startup readiness on this same
+                            # opening, before any claim/native order exists.
+                            guardian.require_worker_readiness = True
+                            disabled = await entry_client.evaluate(entry_request)
+                            assert not disabled.allowed and disabled.reasons == ["GUARDIAN_NOT_RUNNING"]
+                            with pytest.raises(OptionDomainError, match="running Guardian"):
+                                await entry_client.prepare(entry_request)
+                            assert await exposure.get(scope, option_reservation_id(target, entry_request.command_id)) is None
+                            assert not (await risk_http.get('/healthz')).json()['options_guardian_workers_ready']
+                            heartbeat_pass, input_pass = asyncio.Event(), asyncio.Event()
+                            original_heartbeat, original_inputs = guardian.run_once, guardian.observe_once
+                            async def heartbeat_cycle():
+                                await original_heartbeat()
+                                heartbeat_pass.set()
+                            async def input_cycle():
+                                await original_inputs()
+                                input_pass.set()
+                            guardian.run_once, guardian.observe_once = heartbeat_cycle, input_cycle
+                            guardian.start()
+                            try:
+                                await asyncio.wait_for(asyncio.gather(heartbeat_pass.wait(), input_pass.wait()), 5)
+                                assert (await risk_http.get('/healthz')).json()['options_guardian_workers_ready']
+                                decision = await entry_client.evaluate(entry_request)
+                            finally:
+                                await guardian.stop()
+                                guardian.run_once, guardian.observe_once = original_heartbeat, original_inputs
+                            assert not (await risk_http.get('/healthz')).json()['options_guardian_workers_ready']
+                            disabled = await entry_client.evaluate(entry_request)
+                            assert not disabled.allowed and disabled.reasons == ["GUARDIAN_NOT_RUNNING"]
+                            # Retain the fixture's explicit scheduling for its
+                            # existing recovery/unknown-send checkpoints. The
+                            # production Risk factory always requires workers.
+                            guardian.require_worker_readiness = False
+                            assert not (await orders_http.get('/healthz')).json()['options_dispatch_workers_ready']
                             assert decision.allowed, decision.reasons
                             async with sessions() as session:
                                 definition = (await session.execute("SELECT definition_hash,definition FROM option_entry_policy_definition WHERE account_key=:key",
