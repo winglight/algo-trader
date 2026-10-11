@@ -119,3 +119,60 @@ def test_alpaca_native_advanced_metadata_does_not_issue_a_certificate():
         assert shape.native_combo and shape.capability.status == 'IMPLEMENTED'
         with pytest.raises(BrokerCapabilityError, match='CAPABILITY_NOT_CERTIFIED'):
             caps.require_entry(scope=scope, structure=family, route='NATIVE', feed='OPRA', now=datetime.now(timezone.utc))
+
+
+def test_original_butterfly_native_wire_keeps_group_ratio_and_open_close():
+    """V9.2 section 2 mandatory 1:-2:1 wire, never a native submission."""
+    from dataclasses import asdict
+    from importlib.metadata import version
+    from ib_async import Option
+    from algo_trader_broker_sdk.options import BrokerOptionBinding, OptionExecutionRequest, OptionLegIntent
+    from algo_trader_broker_sdk.options_capabilities import OptionCapability, OptionShapeCapability
+    from algo_trader_broker_adapter_alpaca_paper.options_orders import order_payload
+    from algo_trader_broker_adapter_ibkr_paper.options_orders import build_order
+
+    spec, _ = inputs('CALL_BUTTERFLY')
+    now = datetime.now(timezone.utc)
+    scope = OptionScope('options/1.0', 'a' * 64, 'ratio-wire-fixture', 1, 'ratio-wire-fixture', 'paper')
+    for broker in ('alpaca', 'ibkr'):
+        adapter_version = version('algo-trader-broker-adapter-' + broker + '-paper')
+        bindings, contracts = [], []
+        for index, leg in enumerate(spec.legs):
+            native = f'00000000-0000-4000-8000-{index+1:012d}' if broker == 'alpaca' else str(800001 + index)
+            symbol = f'SPY261016C00{leg.contract.strike}000'
+            bindings.append(BrokerOptionBinding(broker + '_paper', adapter_version, 'paper', scope.account,
+                leg.contract.contract_id, native, symbol, None if broker == 'alpaca' else 'SMART',
+                utc_string(now), 'synthetic-only'))
+            if broker == 'ibkr':
+                contracts.append(Option(symbol='SPY', lastTradeDateOrContractMonth='20261016',
+                    strike=float(leg.contract.strike), right='C', exchange='SMART', currency='USD',
+                    multiplier='100', conId=int(native), localSymbol=symbol))
+        for action, price in (('OPEN', '1.3'), ('CLOSE', '-1.7')):
+            request = OptionExecutionRequest(**asdict(scope), command_id='synthetic-ratio-' + action,
+                client_order_id='atiopt_ratio_fixture_' + action,
+                plan_hash=content_hash('OptionExecutionSpec', spec.model_dump(mode='json')),
+                authorization_ref='SYNTHETIC_WIRE_ONLY', quote_snapshot_ref='b' * 64,
+                valid_until=utc_string(now + timedelta(seconds=30)), capability_revision='SYNTHETIC_WIRE_ONLY',
+                groups=spec.groups, order_type='LMT', signed_limit=price, tif='DAY', max_slippage='0',
+                legs=tuple(OptionLegIntent(leg.leg_id, binding,
+                    'BUY' if (leg.ratio > 0) == (action == 'OPEN') else 'SELL', action, abs(leg.ratio))
+                    for leg, binding in zip(spec.legs, bindings)))
+            sides = ['BUY', 'SELL', 'BUY'] if action == 'OPEN' else ['SELL', 'BUY', 'SELL']
+            if broker == 'alpaca':
+                payload = order_payload(request)
+                assert (payload['order_class'], payload['qty'], payload['limit_price']) == ('mleg', '2', price)
+                assert [int(leg['ratio_qty']) for leg in payload['legs']] == [1, 2, 1]
+                assert [leg['side'].upper() for leg in payload['legs']] == sides
+                assert [leg['position_intent'] for leg in payload['legs']] == [side.lower() + '_to_' + action.lower() for side in sides]
+            else:
+                # Explicit synthetic DTO to inspect mapping; no certificate is installed or issued.
+                shape = OptionShapeCapability('CALL_BUTTERFLY', 'NATIVE',
+                    OptionCapability('PAPER_CERTIFIED', ('SYNTHETIC_WIRE_ONLY',), ('synthetic-only',)),
+                    3, 2, '0.01', False, True, False, False)
+                contract, order = build_order(request, contracts, 'DU1234567', 40, 801, shape)
+                assert contract.secType == 'BAG' and order.action == 'BUY' and order.totalQuantity == 2
+                assert str(order.lmtPrice) == price
+                assert [leg.ratio for leg in contract.comboLegs] == [1, 2, 1]
+                assert [leg.action for leg in contract.comboLegs] == sides
+                assert [leg.openClose for leg in contract.comboLegs] == [0, 0, 0]
+                assert order.openClose == ('O' if action == 'OPEN' else 'C')
