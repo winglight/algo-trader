@@ -568,3 +568,18 @@ delayed data indicated as available. No delayed feed fallback was selected.
 Greek input time/model/units and account lifecycle/fee completeness remain
 unverified; a Gateway connection does not supply Activity Flex history.
 No broker orders or account certification were enabled by this probe.
+
+### Configure Activity Flex from the local account settings
+
+An administrator can open Broker Accounts, select the deployment-managed IB
+profile, and expand IB Activity Flex settings under Basic settings. Enter the
+numeric Query ID, comma-separated native account allowlist, and the Token.
+Leaving Token blank preserves it; Clear Flex Token removes it. The password
+input is cleared after a successful save and never populated from server data.
+
+The main Gateway forwards PATCH `/runtime/broker-accounts/{profile_id}/flex`
+to the existing Runner Flex configuration endpoint with the profile revision
+and idempotency key. The existing encrypted credential store and read-only
+reader update remain authoritative. Saving only configures the report source;
+it does not activate an account, replace the Gateway connection, download a
+report, submit an order, or grant lifecycle/account certification.
