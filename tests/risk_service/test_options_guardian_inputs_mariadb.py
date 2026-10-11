@@ -101,6 +101,7 @@ pytestmark = pytest.mark.integration
 
 
 def test_guardian_tracks_owned_open_and_close_quantities_through_independent_account_http():
+    model_flow = os.getenv('ATI_OPTIONS_MODEL_ENTRY_FLOW_TEST') == 'true'
     async def scenario():
         async with database() as (exposure, scope, _, sessions):
             target = ExecutionTarget(**scope.model_dump(), profile_id="profile", expected_generation=7)
@@ -949,21 +950,39 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     assert changed.status_code==422 and changed.json()['error']['code']=='MODEL_SOURCE_CHANGED',changed.text
                                 local.proposals.model_source=None
                                 market.service.model_source=None
+                                if model_flow:
+                                    # The same original order/close/recovery flow,
+                                    # with T05 entry instead of CUSTOM; no extra
+                                    # contracts, accounts or broker submissions.
+                                    retained_source=Path(source_directory)/'references.json'
+                                    retained_source.write_bytes(source_body)
+                                    market.service.model_source=ModelReferenceSource(retained_source,sha256(source_body).hexdigest())
+                                    local.proposals.model_source=LocalModelSource(retained_source,sha256(source_body).hexdigest())
+                                    approvals=OptionModelCertificates([model_approvals['T05']])
+                                    risk_entry.model_certificates=approvals;guardian.entry_model_provider=approvals
                                 # Read a fresh original quote proposal after
                                 # independent model reviews; do not extend the
                                 # old receipt or its five-second quote validity.
-                                fresh_quote=await local_http.post(path+"/proposals",json=proposal_body,
+                                fresh_body=proposal_body
+                                if model_flow:
+                                    fresh_body={**server_body,'profit_cap':{**server_body['profit_cap'],
+                                        'round_trip_fee_bound_cash':'7.8'}}
+                                fresh_quote=await local_http.post(path+("/server-research-proposals" if model_flow else "/proposals"),json=fresh_body,
                                     headers={"Idempotency-Key":"original-post-model-quote"})
                                 assert fresh_quote.status_code==202,fresh_quote.text
                                 proposal=(await local_http.get(fresh_quote.json()["status_url"])).json()["result"]
                                 # Adopting a pricing source updates only the
                                 # durable draft; Risk still independently reviews.
                                 adopt_body = {"expected_version": 4, "proposal_hash": proposal["proposal_hash"], "variant_id": "CUSTOM"}
+                                if model_flow:
+                                    await refresh_budget(refresh=True)
+                                    adopt_body.update(variant_id='T05',model_template_pin=model_packages['T05'].pin())
                                 adopted = await local_http.post(path + "/proposals/" + proposal["proposal_id"] + "/adopt",
                                     headers={"Idempotency-Key": "adopt"}, json=adopt_body)
                                 assert adopted.status_code == 200, adopted.text
                                 assert adopted.json()["price_inputs"] == draft_body["price_inputs"]
                                 spec = type(spec).model_validate(adopted.json()["spec"])
+                                model_preview={'model_policy':adopted.json()['model_policy']} if model_flow else {}
                                 assert spec.order_policy.entry_signed_limit == "1.5"
                                 assert not market.native.submitted
                                 # Exercise the actual account settings on the same original
@@ -986,7 +1005,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 await refresh_budget(refresh=True)
                                 assert (await local_http.get(limits_path)).json()['bp_limit_cash']=='0'
                                 blocked_preview=await local_http.post(path+'/plans/preview',headers={'Idempotency-Key':'limits-preview'},
-                                    json={'expected_version':5,'spec':spec.model_dump(mode='json')})
+                                    json={'expected_version':5,'spec':spec.model_dump(mode='json'),**model_preview})
                                 assert blocked_preview.status_code==200 and not blocked_preview.json()['decision']['allowed'],blocked_preview.text
                                 assert 'ACCOUNT_BP_EXCEEDED' in str(blocked_preview.json()),blocked_preview.text
                                 restored_limits=await local_http.post(limits_path,json=dict(limits_body,expected_version=1,
@@ -994,7 +1013,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert restored_limits.status_code==200 and restored_limits.json()['resource_version']==2,restored_limits.text
                                 assert not market.native.submitted
                                 preview = await local_http.post(path + "/plans/preview", headers={"Idempotency-Key": "preview"},
-                                    json={"expected_version": 5, "spec": spec.model_dump(mode="json")})
+                                    json={"expected_version": 5, "spec": spec.model_dump(mode="json"),**model_preview})
                                 assert preview.status_code == 200 and preview.json()["decision"]["allowed"], preview.text
                                 review = preview.json()
                                 confirmation = {"expected_version": 5, "review_id": review["review_id"], "review_hash": review["review_hash"]}
@@ -1106,6 +1125,8 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 with pytest.raises(OptionDomainError, match="OPTIONS_NEW_ENTRY_DISABLED"):
                                     await guardian.entry_authority(unsent)
                                 assert (await exposure.get(scope, unsent.order_group.reservation_id))["status"] == "HELD"
+                                if model_flow:
+                                    await refresh_budget(refresh=True)
                                 downgrade = await upgrade_guard.readiness(sessions, account_key=scope.key)
                                 assert not downgrade["ready"] and downgrade["counts"]["reservations"] > 0 and downgrade["counts"]["groups"] > 0
                                 assert not market.native.submitted
@@ -1200,6 +1221,9 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert await local.advance(round_id) == advanced
                                 entry_request = OptionEntryRequest.model_validate(advanced["entry_request"])
                                 preparation = OptionEntryPrepared.model_validate(advanced["preparation"]).check(entry_request)
+                                if model_flow:
+                                    assert preparation.protection.entry_authorization.risk_evidence.model is not None
+                                    assert entry_request.model_policy.kind=='T05'
                             receipt = preparation.model_dump(mode="json")
                             identity = preparation.protection.session.protection_session_id
                             command = preparation.protection.entry_authorization.command
@@ -1254,8 +1278,9 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             await observe()
                             original_open = command
                             current_open = await groups.details(target, command.order_group.order_group_id)
+                            replacement_price='1.5' if model_flow else '1.6'
                             open_control = await user_control("reprice", {"group_id": command.order_group.order_group_id,
-                                "expected_group_version": current_open["resource_version"], "new_signed_limit": "1.6",
+                                "expected_group_version": current_open["resource_version"], "new_signed_limit": replacement_price,
                                 "quote_snapshot_hash": command.quote_snapshot_hash}, "open-reprice")
                             assert open_control["phase"] == "CANCEL_REQUESTED", open_control
                             cancellation = next(item for item, _ in await orders_app.state.option_group_service.cancels.pending()
@@ -1275,10 +1300,18 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             entry_replacement = OptionEntryPrepared.model_validate(completed_control["preparation"])
                             assert (await local.process_control(open_control["control_id"])) == completed_control
                             command = entry_replacement.protection.entry_authorization.command
-                            assert command.order_group.groups == 1 and command.order_group.signed_limit == "1.6"
+                            assert command.order_group.groups == 1 and command.order_group.signed_limit == replacement_price
+                            if model_flow:
+                                replacement_evidence=entry_replacement.protection.entry_authorization.risk_evidence
+                                assert replacement_evidence.request.model_policy==entry_request.model_policy
+                                assert replacement_evidence.model.inputs.market==replacement_evidence.market
+                                assert replacement_evidence.request.replacement.opening_attempts==2
                             assert command.order_group.round_id == original_open.order_group.round_id
                             assert command.order_group.reservation_id == original_open.order_group.reservation_id
-                            assert entry_replacement.reservation.held_bp_cash == "327.8"
+                            # T05 cannot raise the frozen 1.5 cap; its 307.8
+                            # price/fee bound stays below the installed 320 BP
+                            # floor. Original quote repricing at 1.6 needs 327.8.
+                            assert entry_replacement.reservation.held_bp_cash == ("320" if model_flow else "327.8")
                             assert entry_replacement.reservation.bound_order_group_id == command.order_group.order_group_id
                             await options.submit_group(command)
                             opening = await orders_app.state.option_group_service.dispatch(command)
@@ -2066,4 +2099,6 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                         await session.execute("DELETE FROM option_local_event_cursor WHERE subject=:subject", {"subject": spec.confirmation.confirmed_by})
                         for table in ("option_entry_resolution", "option_entry_policy_definition", "broker_option_cancel", "broker_option_lifecycle_evidence", "broker_option_dispatch", "option_entry_replacement", "option_protection_command", "option_protection_session", "option_account_outbox", "option_account_fee", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):
                             await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": scope.key})
-    asyncio.run(scenario())
+    from tempfile import TemporaryDirectory
+    with TemporaryDirectory(prefix='ati-original-model-flow-') as source_directory:
+        asyncio.run(scenario())
