@@ -955,3 +955,30 @@ Their existing interfaces remain implemented; install actual authorized inputs
 before validating those paths. Do not substitute fixture signing keys or reference
 papers for a real installation. Market-hour Paper, lifecycle/Live and original
 vendor/PIT qualifications remain pending.
+
+
+### Actual Local Options service startup (2026-10-12)
+
+The `LOCAL_ORCHESTRATION` and `LOCAL_IMPORTS` blocks of authoritative
+`data/algo_trader.sql` have now been installed in the actual Local database.
+Only 27 previously absent `option_local_*` tables were created; all were empty,
+no fixture rows were inserted, and existing business tables were unchanged.
+
+`ati-options-local-rc10` is running on the existing `stack` network using
+`ati-options-local-service:engineering-7cc25c36-rc10` and the original Options
+Dockerfile. The image uses the already verified dependency base and SDK named
+context. Its 40 Options / 376 Shared / 16 Broker SDK Python files match the current
+source. Health at `http://127.0.0.1:8118/health` is 200 and reports new entry disabled;
+actual service registration is present, with no process restart after successful
+startup. This is only the Options component; the remaining participating processes
+and Gateway have not been started or restarted by this step.
+
+Compose parses dotenv quotes. A direct `docker run --env-file` treats them
+literally, so the direct startup rendered `dotenv_values` into a temporary 0600
+Docker env file and removed it after injection. Do not pass the shell-quoted JSON
+map directly to Docker CLI or print it. The failed first container was stopped
+and removed before the corrected instance was created.
+
+The service stays running with new entries disabled. Studio pairing and model
+references remain unconfigured; whole-stack and native Paper certification remain
+pending. No broker call, order or model-reference substitution was made.
