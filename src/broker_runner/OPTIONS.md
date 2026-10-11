@@ -553,3 +553,18 @@ path for advancing dates after normalization.
 or unresolved work. `basis=RETAINED_FLEX_REPORT_DAYS` does not certify broker
 history completeness, real-time lifecycle delivery, model data or account
 execution capabilities. Certification remains a separate existing gate.
+
+### Local IB Gateway verification (2026-10-11)
+
+The actual local Paper Gateway returned API version 178. An independent read-only
+client using the installed adapter wheel discovered and exactly qualified the
+original SPY 2026-10-16 600/605 Call legs and read account funds/positions.
+The adapter now compares secdef underlyingConId wire text to the qualified
+integer identity; standard SMART/SPY economics and exact qualification stay intact.
+The original IB Runner/Orders/lifecycle/fee walkthrough passed after the fix.
+
+Live quote requests returned IB error 354 (market data not subscribed), with
+delayed data indicated as available. No delayed feed fallback was selected.
+Greek input time/model/units and account lifecycle/fee completeness remain
+unverified; a Gateway connection does not supply Activity Flex history.
+No broker orders or account certification were enabled by this probe.
