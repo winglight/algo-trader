@@ -530,3 +530,26 @@ restoration in the existing flow. No schema or public wire change is required.
 This locked synthetic layout is not a real-account capability certificate.
 IB documents origTradeID/original date/original price in its Trades reference:
 https://www.ibkrguides.com/reportingreference/reportguide/tradesfq.htm
+
+### Retained IB Flex report coverage
+
+Account service may call the read-only POST
+`/broker/options/v1/lifecycle/flex/coverage` using `FlexCoverageQuery`
+(`context`, `from_date`, `to_date`). `BrokerRunnerClient.option_flex_coverage`
+returns the strict `FlexCoverage` envelope. The verified account/profile/generation
+must match the active IB adapter. The native report-date range is inclusive and
+limited to 366 calendar dates; it is not a trading-session calendar.
+
+The result lists processed report dates, each original file hash and its native
+generation time, every missing date, and pending statement/cancellation/fee
+references. Earlier completed coverage remains visible while newer financial
+work is pending. An older incomplete statement does not invalidate dates covered
+by a newer complete statement. The coverage hash pins the projection independently
+of its read timestamp. Reads do not advance dates, replay financial work, download
+statements or submit orders. Ordinary lifecycle reads retain the existing recovery
+path for advancing dates after normalization.
+
+`complete` means the requested retained report-date range has no missing dates
+or unresolved work. `basis=RETAINED_FLEX_REPORT_DAYS` does not certify broker
+history completeness, real-time lifecycle delivery, model data or account
+execution capabilities. Certification remains a separate existing gate.

@@ -1,14 +1,14 @@
 """Durable Flex statements, economic revisions and completed report days."""
 
 from dataclasses import replace
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 
 from algo_trader_broker_sdk import dataclass_to_payload
 from algo_trader_broker_sdk.options import OptionActivityPage, OptionLifecycleEvent, option_from_payload
-from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads
+from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads, utc_string
 from ati_shared_sdk.common.options.errors import require
-from ati_shared_sdk.common.options.flex import FlexStatementReceipt
+from ati_shared_sdk.common.options.flex import FlexCoverage, FlexStatementReceipt
 from ati_shared_sdk.common.options.models import ExecutionTarget
 
 
@@ -33,6 +33,58 @@ async def row(session, sql, params):
 class FlexStatements:
     def __init__(self, sessions, scope):
         self.sessions, self.scope = sessions, scope
+
+    async def coverage(self, query):
+        require(query.context == ExecutionTarget(broker="IBKR", environment=self.scope.environment.upper(),
+            account_id=self.scope.account, profile_id=self.scope.profile_id, expected_generation=self.scope.expected_generation),
+            "EXECUTION_TARGET_CHANGED", "Coverage belongs to another verified account.")
+        params = dict(key=self.scope.execution_target, first=date.fromisoformat(query.from_date), last=date.fromisoformat(query.to_date))
+        async with self.sessions() as session:
+            # Serialize with statement/day publication, without creating or
+            # advancing coverage merely because someone reads this report.
+            await row(session, "SELECT account_key FROM broker_option_flex_account WHERE account_key=:key FOR UPDATE", params)
+            days = (await session.execute("""SELECT d.trade_date,d.file_hash,d.generated_local,
+                s.from_date,s.to_date,s.generated_local AS statement_generated,s.complete,s.page_payload,s.page_hash
+                FROM broker_option_flex_day d JOIN broker_option_flex_statement s
+                  ON s.account_key=d.account_key AND s.file_hash=d.file_hash
+                WHERE d.account_key=:key AND d.trade_date BETWEEN :first AND :last ORDER BY d.trade_date""", params)).mappings().all()
+            statements = (await session.execute("""SELECT file_hash,from_date,to_date,generated_local,complete,page_payload,page_hash
+                FROM broker_option_flex_statement WHERE account_key=:key AND from_date<=:last AND to_date>=:first
+                ORDER BY file_hash LIMIT 10001""", params)).mappings().all()
+            pending = (await session.execute("""SELECT CONCAT('FLEX_TRADE_CANCEL_PENDING:',cancellation_id) AS ref
+                FROM broker_option_flex_trade_cancel WHERE account_key=:key AND published_revision IS NULL
+                UNION ALL SELECT CONCAT('FLEX_FEE_PENDING:',observation_id) AS ref
+                FROM broker_option_flex_fee WHERE account_key=:key AND published_revision IS NULL LIMIT 20001""", params)).mappings().all()
+            observed = utc_string(datetime.now(timezone.utc))
+        require(len(statements) <= 10000 and len(pending) <= 20000, "FLEX_COVERAGE_LIMIT", "Narrow the report range or resolve pending financial work.")
+        covered, by_date = [], {}
+        for saved in days:
+            payload = strict_json_loads(saved["page_payload"])
+            require(saved["complete"] and payload["complete"] and digest(payload) == saved["page_hash"] and
+                saved["from_date"] <= saved["trade_date"] <= saved["to_date"] and saved["statement_generated"] == saved["generated_local"],
+                "FLEX_STATEMENT_CONFLICT", "Published coverage must match its complete retained statement.")
+            day = saved["trade_date"].isoformat()
+            by_date[day] = saved["generated_local"]
+            covered.append(dict(report_date=day, file_hash=saved["file_hash"],
+                generated_at_local=saved["generated_local"].isoformat(timespec="seconds")))
+        unresolved = {saved["ref"] for saved in pending}
+        for saved in statements:
+            payload = strict_json_loads(saved["page_payload"])
+            require(digest(payload) == saved["page_hash"] and bool(saved["complete"]) == payload["complete"],
+                "FLEX_STATEMENT_CONFLICT", "Stored statement changed.")
+            if saved["complete"]:
+                continue
+            first, last = max(params["first"], saved["from_date"]), min(params["last"], saved["to_date"])
+            # An older incomplete report does not undo a newer completed one.
+            if any(by_date.get((first + timedelta(days=i)).isoformat(), datetime.min) <= saved["generated_local"]
+                    for i in range((last - first).days + 1)):
+                unresolved.add("FLEX_STATEMENT_PENDING:" + saved["file_hash"])
+        require(len(unresolved) <= 20000, "FLEX_COVERAGE_LIMIT", "Resolve pending statements before reading this range.")
+        missing = [(params["first"] + timedelta(days=i)).isoformat() for i in range((params["last"] - params["first"]).days + 1)
+            if (params["first"] + timedelta(days=i)).isoformat() not in by_date]
+        body = dict(query.model_dump(mode="json"), basis="RETAINED_FLEX_REPORT_DAYS", days=covered,
+            missing_dates=missing, unresolved_refs=sorted(unresolved), complete=not missing and not unresolved)
+        return FlexCoverage(**body, observed_at=observed, coverage_hash=digest(body))
 
     async def source_statement(self):
         async with self.sessions() as session:

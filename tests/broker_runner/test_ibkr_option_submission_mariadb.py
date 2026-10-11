@@ -303,7 +303,7 @@ async def flex_cancellation_flow(journal, normalizer, collector, groups, session
     import base64
     from hashlib import sha256
     from xml.etree import ElementTree as ET
-    from ati_shared_sdk.common.options.flex import FlexStatementImport
+    from ati_shared_sdk.common.options.flex import FlexCoverageQuery, FlexStatementImport
     from src.broker_runner.options_lifecycle import OptionLifecycleArchive
     from tests.orders.test_options_groups_mariadb import lots
     from algo_trader_broker_adapter_ibkr_paper import IBKRPaperAdapter
@@ -355,6 +355,9 @@ async def flex_cancellation_flow(journal, normalizer, collector, groups, session
     request = FlexStatementImport(context=target, file_hash=sha256(raw).hexdigest(), xml_base64=base64.b64encode(raw).decode())
     async with runner_http(journal, runtime, role="account") as (client, _, app):
         app.state.option_lifecycle_archive = archive
+        coverage_query = FlexCoverageQuery(context=target, from_date="2026-10-07", to_date="2026-10-07")
+        empty_coverage = await client.option_flex_coverage(coverage_query)
+        assert not empty_coverage.complete and empty_coverage.missing_dates == ["2026-10-07"] and not empty_coverage.days
         async def coverage_file():
             async with sessions() as session:
                 saved = (await session.execute("""SELECT file_hash FROM broker_option_flex_day
@@ -367,6 +370,13 @@ async def flex_cancellation_flow(journal, normalizer, collector, groups, session
             app.state.option_lifecycle_archive = OptionLifecycleArchive(sessions)
             page = await client.option_lifecycle_events(ActivityQuery(**dataclass_to_payload(scope), since=None, cursor=None, limit=100))
             assert page.complete and await coverage_file() == file_hash
+            coverage = await client.option_flex_coverage(coverage_query)
+            assert coverage.complete and not coverage.missing_dates and not coverage.unresolved_refs
+            assert [(day.report_date, day.file_hash) for day in coverage.days] == [("2026-10-07", file_hash)]
+            assert (await client.option_flex_coverage(coverage_query)).coverage_hash == coverage.coverage_hash
+            wider = await client.option_flex_coverage(coverage_query.model_copy(update={"from_date":"2026-10-06", "to_date":"2026-10-08"}))
+            assert not wider.complete and wider.missing_dates == ["2026-10-06", "2026-10-08"]
+            assert wider.days == coverage.days
         # The original commission is provisional until the closed-day statement
         # matches the retained native execution. A newer statement may correct
         # only the fee; it must not add a financial execution or owned lot.
@@ -383,6 +393,9 @@ async def flex_cancellation_flow(journal, normalizer, collector, groups, session
             pending = await client.import_option_flex_statement(body)
             assert not pending.complete and any(item.startswith("FLEX_FEE_PENDING:") for item in pending.unresolved_refs)
             assert await coverage_file() != body.file_hash
+            retained_coverage = await client.option_flex_coverage(coverage_query)
+            assert not retained_coverage.complete and any(item.startswith("FLEX_FEE_PENDING:") for item in retained_coverage.unresolved_refs)
+            assert retained_coverage.days == empty_coverage.days or retained_coverage.days[0].file_hash != body.file_hash
             await RunnerOptionNormalizer(journal).replay(adapter, target)
             await resume_coverage(body.file_hash)
             settled = await client.import_option_flex_statement(body)
