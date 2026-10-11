@@ -96,7 +96,7 @@ export function bindPlanActions(item:Row,signal:AbortSignal,esc:(value:unknown)=
   }));
   for(const[action,endpoint]of [['start-plan','/start'],['daily-plan','/grants/daily-first']])document.querySelector('#'+action)?.addEventListener('click',()=>void run(async()=>{
     const accepted=await request<Row>(path+endpoint,signal,item.start_request);if(!active())return;
-    if(endpoint==='/start')navigate('/options/rounds/'+encodeURIComponent(String(accepted.resource_id)));
+    if(endpoint==='/start')navigate('/options/rounds/'+encodeURIComponent(String(accepted.round_id)));
     else await after('每日首轮许可已受理，当前持仓保护继续运行。');
   }));
   document.querySelector('#stop-plan')?.addEventListener('click',()=>void run(async()=>{const start=row(item.start_request);await request(path+'/stop',signal,{execution_target:item.execution_target,expected_version:item.resource_version,trade_date:start.trade_date,reason:'用户停止计划交易日新开仓'});await after('计划交易日的新开仓已停止，已有持仓保护继续运行。');}));
