@@ -17,7 +17,7 @@ from src.broker_runner.options_certification import AccountCertificate, OptionCe
 def native(scope, *, broker="ALPACA"):
     now = datetime.now(timezone.utc)
     implemented = OptionCapability("IMPLEMENTED", ("ACCOUNT_CERTIFICATION_REQUIRED",), ())
-    missing = OptionCapability("IMPLEMENTED", ("GREEKS_INPUT_TIME_UNAVAILABLE",), ())
+    missing = OptionCapability("IMPLEMENTED", ("GREEKS_UNITS_UNVERIFIED",), ())
     unsupported = OptionCapability("UNSUPPORTED", ("NOT_IMPLEMENTED",), ())
     return OptionCapabilities(scope, "alpaca_paper" if broker == "ALPACA" else "ibkr_paper", "fixture-version",
         "fixture-native-revision", utc_string(now), utc_string(now + timedelta(seconds=30)),

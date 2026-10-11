@@ -489,7 +489,7 @@ class QualificationBatch(OptionDTO):
 
 @dataclass(frozen=True, slots=True)
 class NativeGreekObservation(OptionDTO):
-    """Unnormalized provider model facts, separate from risk-ready Greeks."""
+    """Provider facts; optional model metadata is independent of observation freshness."""
     canonical_id: str
     provider: str
     source: Literal["PROVIDER_MODEL"]
@@ -517,8 +517,7 @@ class NativeGreekObservation(OptionDTO):
             check(type(json.loads(self.raw_json)) is dict, "Native Greek evidence must be an object")
         except ValueError as exc:
             raise BrokerContractError("Invalid native Greek JSON") from exc
-        check(0 < len(self.reason_codes) <= 32 or
-              (self.model_version is not None and self.inputs_asof is not None and self.units != "UNKNOWN"),
+        check(len(self.reason_codes) <= 32 and (bool(self.reason_codes) or self.units != "UNKNOWN"),
               "Incomplete Greek provenance needs explicit reasons")
 
 
@@ -564,10 +563,14 @@ class OptionQuote(OptionDTO):
             check((self.native_greeks.canonical_id, self.native_greeks.provider) == (self.canonical_id, self.provider)
                   and timestamp(self.native_greeks.observed_at) <= timestamp(self.received_at),
                   "Greek evidence differs from the enclosing quote")
-            if self.native_greeks.inputs_asof is None or self.native_greeks.model_version is None or self.native_greeks.units == "UNKNOWN":
+            if self.native_greeks.units == "UNKNOWN":
                 check(all(getattr(self, name) is None for name in ("delta", "gamma", "vega_per_vol_point",
                       "theta_per_day", "iv_decimal", "greeks_as_of")),
                       "Unverified native Greeks cannot become normalized risk inputs")
+            elif self.greeks_as_of is not None:
+                check(self.greeks_source == "PROVIDER_MODEL"
+                      and timestamp(self.greeks_as_of) == timestamp(self.native_greeks.observed_at),
+                      "Provider Greek freshness must use the actual observation time")
         if self.oi_date is not None:
             try:
                 date.fromisoformat(self.oi_date)

@@ -103,8 +103,11 @@ class OptionMarketService:
         feeds = [feed for feed in capabilities.feeds if feed.upper() not in {"INDICATIVE", "DELAYED", "FROZEN", "PROVIDER_NATIVE"}]
         feed = query.feed
         if feed is None:
-            require(len(feeds) == 1, "OPTION_FEED_REQUIRED", "Choose one explicit available realtime feed.")
-            feed = feeds[0]
+            if query.purpose == "RESEARCH" and "INDICATIVE" in capabilities.feeds:
+                feed = "INDICATIVE"
+            else:
+                require(len(feeds) == 1, "OPTION_FEED_REQUIRED", "Choose one explicit available realtime feed.")
+                feed = feeds[0]
         require(feed in capabilities.feeds, "DATA_ENTITLEMENT_DENIED", "The connection does not advertise this feed.")
         native = await self.runner.option_snapshot(SnapshotRequest(**scope, bindings=tuple(bindings), feed=feed,
             purpose=query.purpose, max_age_ms=query.max_age_ms, max_leg_skew_ms=query.max_leg_skew_ms))

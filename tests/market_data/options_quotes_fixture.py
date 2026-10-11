@@ -255,8 +255,7 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
             actual = await super().option_capabilities(scope)
             assert actual.quotes.status == "IMPLEMENTED"
             assert actual.greeks.status == "IMPLEMENTED"
-            assert set(actual.greeks.reason_codes) == {"GREEKS_INPUT_TIME_UNAVAILABLE",
-                "GREEKS_MODEL_VERSION_UNAVAILABLE", "GREEKS_UNITS_UNVERIFIED"}
+            assert actual.greeks.reason_codes == ("ACCOUNT_CERTIFICATION_REQUIRED",)
             certified = capability(scope, "PAPER_CERTIFIED")
             single = replace(certified.shapes[0], structure="LONG_CALL", max_legs=1, native_combo=False)
             return replace(certified, adapter_version=actual.adapter_version, shapes=certified.shapes + (single,),
