@@ -42,6 +42,40 @@ def checksum(path):
     return sha256(path.read_bytes()).hexdigest()
 
 
+def feature_manifest():
+    """Retain checked-in defaults, never installed credentials or activation."""
+    sources = {
+        "options": (ROOT / "config/options_service.env.example", ("ATI_OPTIONS_NEW_ENTRY_ENABLED",)),
+        "risk": (ROOT / "config/risk_service.env.example", ("ATI_OPTIONS_NEW_ENTRY_ENABLED", "RISK_OPTIONS_GUARDIAN_ENABLED")),
+        "runner": (ROOT / "config/broker_runner_service.env.example", ("BROKER_RUNNER_OPTIONS_CERTIFICATES", "BROKER_RUNNER_OPTIONS_CALENDAR_RULES")),
+        "studio": (WORKSPACE / "cloud/config/strategy_studio_service.env.example", ("STRATEGY_STUDIO_OPTION_EXPERIMENT_BACKEND", "STRATEGY_STUDIO_OPTION_EXPERIMENT_DISPATCH_ENABLED")),
+    }
+    defaults, hashes = {}, {}
+    for name, (path, keys) in sources.items():
+        values = dict(re.findall(r"^([A-Z][A-Z0-9_]*)=(.*)$", path.read_text(), re.M))
+        defaults[name] = {}
+        hashes[name] = checksum(path)
+        for key in keys:
+            if key not in values:
+                raise ValueError(f"Missing reviewed feature default: {name}/{key}")
+            value = values[key].strip().strip("\"'")
+            if key.endswith("_ENABLED"):
+                if value not in {"true", "false"}:
+                    raise ValueError(f"Feature default must be true or false: {key}")
+                defaults[name][key] = value == "true"
+            elif key.endswith(("_CERTIFICATES", "_RULES")):
+                parsed = json.loads(value)
+                if parsed != []:
+                    raise ValueError(f"Example must not enable reviewed account scopes: {key}")
+                defaults[name][key] = parsed
+            else:
+                if value not in {"disabled", "orchestrator"}:
+                    raise ValueError(f"Unsupported experiment backend default: {value}")
+                defaults[name][key] = value
+    return dict(scope="CHECKED_IN_CONFIGURATION_DEFAULTS", defaults=defaults,
+                configuration_example_sha256=hashes, runtime_activation_proven=False)
+
+
 def source_set(allow_dirty):
     result = {}
     for name, path in REPOSITORIES.items():
@@ -117,6 +151,7 @@ def build(output, allow_dirty=False):
         repositories=sources, wheels=wheels, locks={name: checksum(path) for name, path in paths.items()},
         wheel_lock_sha256=checksum(wheel_lock), schemas=schemas,
         runtime=dict(python=platform.python_version(), platform=sys.platform, machine=platform.machine()),
+        feature_manifest=feature_manifest(),
         options_protocol="options/1.0", image_digests=[], public_options_images=False,
         certified_broker_account_scopes=[], execution_authority=False, production_release_ready=False)
     (output / "options-release-manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")

@@ -86,9 +86,23 @@ commits, actual wheel versions/SHA256, SQL/schema markers and Python/UI lock
 hashes. Wheel timestamps use the package's last source change. It rejects mixed
 artifact directories and source changes during construction. `--allow-dirty` is
 only for engineering inspection and preserves dirty flags. These local artifacts
+also retain a `feature_manifest` with the checked-in Options/Risk entry flags,
+Guardian opt-in, empty Runner certificates/cutoff rules and Studio experiment
+backend/dispatch defaults, plus each example's SHA256. The builder reads only
+these example keys, never installed `.env` files or credentials. Defaults are
+labelled `CHECKED_IN_CONFIGURATION_DEFAULTS` and `runtime_activation_proven=false`;
+they do not describe a user's active settings or enable trading.
+These local artifacts
 do not publish new package versions or certify Paper/Live accounts; image digests
 and certified scopes remain empty, and production release readiness stays false.
 Resolve and verify a separate lock before using another platform.
+
+The original full Local/public SQL new-install, legacy-main upgrade and repeated
+execution have been checked on isolated MariaDB. Their 22 Options initialization
+blocks match, and the retained frozen PlanVersion reads identically through the
+actual Local repository after upgrading. This is schema/data retention evidence;
+it does not claim the full operator installation, live market network or actual
+Paper account certification is complete.
 
 Production exchange requires `ATI_OPTIONS_EXCHANGE_TRUST`, a JSON mapping from
 `kid` to `{issuer, public_key_pem, revoked?}`, using only Ed25519 public keys.
