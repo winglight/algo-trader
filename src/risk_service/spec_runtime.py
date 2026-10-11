@@ -9,7 +9,7 @@ from typing import Any, Mapping, Sequence
 from ati_shared_sdk.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, EEStateMetrics, ee_signal_context_from_action, evaluate_ee
 from ati_shared_sdk.common.orders import OrderSide
 from ati_shared_sdk.common.risk_ee_spec import resolve_ee_rule_semantic
-from ati_shared_sdk.common.risk_runtime import evaluate_runtime_risk_rule
+from ati_shared_sdk.common.risk_runtime import evaluate_runtime_risk_rule, no_overnight_positions_state
 from ati_shared_sdk.common.schemas.strategy_spec import ExitEngineSpec, RiskManagementSpec
 from ati_shared_sdk.common.risk.engine import RiskDecision
 from ati_shared_sdk.common.risk.models import RiskAction, RiskActionType, RiskEvent, RiskEventLevel
@@ -87,7 +87,7 @@ class SpecRiskRuntimeRegistry:
         return tuple(
             record
             for record in self._records.values()
-            if _record_has_strategy_ee(record)
+            if (_record_has_strategy_ee(record) or no_overnight_rules(record))
             and normalized in _record_symbols(record)
         )
 
@@ -199,6 +199,67 @@ def _record_has_strategy_ee(record: SpecRuntimeRecord) -> bool:
     if ee_spec is None or not ee_spec.enabled:
         return False
     return ee_spec.strategy_ee_spec is not None
+
+
+def no_overnight_rules(record: SpecRuntimeRecord) -> tuple[Mapping[str, Any], ...]:
+    """Only explicitly enabled Strategy Risk policies opt into session handling."""
+    spec = record.risk_management_spec
+    if spec is None or not spec.enabled:
+        return ()
+    return tuple(
+        rule for rule in spec.rules.get("position", [])
+        if isinstance(rule, Mapping) and rule.get("enabled") is not False
+        and str(rule.get("type") or rule.get("ruleType") or "") == "no_overnight_positions"
+    )
+
+
+def no_overnight_state(
+    record: SpecRuntimeRecord, *, symbol: str, timestamp: str | datetime,
+    position_entry: str | datetime | None = None,
+) -> tuple[Mapping[str, Any], Mapping[str, Any]] | None:
+    """Consume the selected calendar from the authoritative runtime registration.
+
+    Never infer a calendar from a ticker or trust entry-order metadata as the
+    source of trading hours.  Missing/expired evidence is deliberately unsafe.
+    """
+    metadata = record.metadata
+    windows = metadata.get("sessionWindows")
+    results = [
+        (rule, no_overnight_positions_state(
+            timestamp, rule.get("params") or {}, session_windows=windows,
+            position_entry=position_entry, symbol=symbol,
+        )) for rule in no_overnight_rules(record)
+    ]
+    return next((item for item in results if item[1].get("forceCloseDue")),
+                next((item for item in results if item[1].get("entryBlocked")),
+                     results[0] if results else None))
+
+
+def no_overnight_exit_decision(
+    record: SpecRuntimeRecord, *, symbol: str, quantity: float,
+    timestamp: str | datetime, position_entry: str | datetime | None,
+) -> dict[str, Any] | None:
+    state = no_overnight_state(record, symbol=symbol, timestamp=timestamp,
+                               position_entry=position_entry)
+    if state is None or abs(quantity) <= 1e-9:
+        return None
+    rule, result = state
+    if position_entry is None:
+        result = {**result, "forceCloseDue": True,
+                  "reason": "position entry timestamp is required for session risk",
+                  "metrics": {**dict(result.get("metrics") or {}), "reasonCode": "POSITION_SESSION_MISSING"}}
+    if not result.get("forceCloseDue"):
+        return None
+    return {
+        "permitted": False, "reason": result.get("reason"),
+        "action": {"type": "EXIT_POSITION", "quantity": abs(quantity),
+                   "reason": result.get("reason")},
+        "source": {"ruleId": rule.get("ruleId") or "no_overnight_positions",
+                   "ruleType": "no_overnight_positions", "layer": "risk"},
+        "metrics": dict(result.get("metrics") or {}),
+        "workflowId": record.workflow_id, "strategyId": record.strategy_id,
+        "specHash": record.spec_hash,
+    }
 
 
 class SpecEEStateStore:
@@ -552,6 +613,7 @@ def evaluate_order_v2(
     legacy_events: Sequence[RiskEvent] = (),
     timestamp: str | datetime | None = None,
     last_realized_loss_at: str | datetime | None = None,
+    no_overnight_timestamp: str | datetime | None = None,
 ) -> RiskDecision:
     spec = record.risk_management_spec
     legacy_blocking_events = tuple(
@@ -572,6 +634,17 @@ def evaluate_order_v2(
             message="strategy risk spec is missing or disabled",
             decision_trace_id=decision_trace_id,
             metrics=_runtime_metrics(record, shadowed_asset_rules=len(legacy_events)),
+        )
+    session_state = no_overnight_state(
+        record, symbol=symbol, timestamp=no_overnight_timestamp or timestamp or datetime.now(timezone.utc)
+    )
+    if session_state is not None and session_state[1].get("entryBlocked"):
+        rule, state = session_state
+        return _blocked(
+            rule_id=str(rule.get("ruleId") or "no_overnight_positions"),
+            symbol=symbol, message=str(state.get("reason") or "session entry blocked"),
+            decision_trace_id=decision_trace_id,
+            metrics={**_runtime_metrics(record, shadowed_asset_rules=len(legacy_events)), **dict(state.get("metrics") or {})},
         )
     reverse_block = _block_opposite_position_entry(
         record=record,
@@ -598,7 +671,10 @@ def evaluate_order_v2(
         atr=atr,
         timestamp=timestamp,
     )
-    runtime_context: dict[str, Any] = {}
+    runtime_context: dict[str, Any] = {
+        "sessionWindows": record.metadata.get("sessionWindows"),
+        "hasOpenPosition": False,
+    }
     point_value = _default_point_value(symbol)
     if point_value is not None:
         runtime_context["instrument"] = {"pointValue": point_value}
@@ -613,7 +689,7 @@ def evaluate_order_v2(
             rule_type = str(rule.get("type") or rule.get("ruleType") or "").strip()
             params = dict(rule.get("params") or rule.get("config") or {}) if isinstance(rule.get("params") or rule.get("config"), Mapping) else {}
             rule_id = str(rule.get("ruleId") or rule.get("rule_id") or "").strip()
-            if rule_type in {"max_position_age", "max_unrealized_loss"}:
+            if rule_type in {"max_position_age", "max_unrealized_loss", "no_overnight_positions"}:
                 continue
             runtime_rule = dict(rule)
             if scope == "order" and rule_type == "max_risk_per_trade" and _float_param(params, "atrMultiple", "atr_multiple") is None:
@@ -685,12 +761,19 @@ def evaluate_position_risk_v2(
     holding_seconds: int | None,
     position_opened_at: str | datetime | None,
     timestamp: str | datetime | None = None,
+    include_session_risk: bool = True,
 ) -> dict[str, Any] | None:
     """Evaluate continuous Strategy Risk rules against an actual open position."""
 
     spec = record.risk_management_spec
     if spec is None or not spec.enabled:
         return None
+    session_exit = no_overnight_exit_decision(
+        record, symbol=symbol, quantity=quantity,
+        timestamp=timestamp or datetime.now(timezone.utc), position_entry=position_opened_at,
+    ) if include_session_risk else None
+    if session_exit is not None:
+        return session_exit
     point_value = _default_point_value(symbol) or 1.0
     signed_quantity = float(quantity)
     unrealized_pnl = (float(market_price) - float(avg_cost)) * signed_quantity * point_value
@@ -1035,3 +1118,4 @@ def _runtime_metrics(record: SpecRuntimeRecord, *, shadowed_asset_rules: int) ->
         "shadowedAssetRules": shadowed_asset_rules,
         "sourcePackageKey": record.source_package_key,
     }
+

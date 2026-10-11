@@ -11115,12 +11115,69 @@ class StrategySpecService:
                 "symbolOverride": deployment.get("symbol_override"),
                 "symbol": symbol,
                 "symbols": list(symbols),
+                **self._risk_runtime_session_metadata(spec, deployment=deployment),
             },
         }
 
     @staticmethod
+    def _risk_runtime_session_metadata(
+        spec: StrategySpecDocument, *, deployment: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Select broker calendar sources from effective qualified bindings.
+
+        Authored/subscription windows are not proof of exchange hours. Live
+        Risk resolves these identities against the active broker before entry.
+        Persisted deployment bindings carry qualification and symbol overrides;
+        immutable imported spec metadata alone is not the effective contract.
+        """
+        from ati_shared_sdk.common.session_risk import no_overnight_rule_params
+
+        if no_overnight_rule_params(spec.risk_management_spec) is None:
+            return {}
+        deployment = deployment or {}
+        bindings = [row for row in deployment.get("subscription_bindings") or [] if isinstance(row, Mapping)]
+        sources: list[dict[str, Any]] = []
+        for subscription in spec.data_subscription_spec.subscriptions:
+            if subscription.stream not in {"bars", "ticker", "latest_price"}:
+                continue
+            symbol = str(deployment.get("symbol_override") or subscription.symbol).strip().upper()
+            stream = "latest_price" if subscription.stream == "ticker" else subscription.stream
+            matching = [row for row in bindings
+                        if str(row.get("symbol") or "").strip().upper() == symbol
+                        and row.get("stream") == stream
+                        and (stream != "bars" or row.get("timeframe") == subscription.timeframe)]
+            # Multiple matched bindings are preserved; the provider rejects
+            # conflicting selected sessions/qualified contracts instead of
+            # choosing the first one.
+            if not matching and symbol != subscription.symbol.strip().upper():
+                # Imported identities belong to the original symbol; wait for
+                # qualification of the overridden runtime binding.
+                continue
+            for binding in matching or [{}]:
+                binding_metadata = binding.get("metadata")
+                metadata = {**subscription.metadata,
+                            **(dict(binding_metadata) if isinstance(binding_metadata, Mapping) else {})}
+                selected_session = metadata.get("session")
+                use_rth = binding.get("barUseRth", metadata.get("barUseRth"))
+                if selected_session not in {"RTH", "ETH"} and isinstance(use_rth, bool):
+                    selected_session = "RTH" if use_rth else "ETH"
+                identity = binding.get("contractIdentity") or metadata.get("contractIdentity")
+                if selected_session not in {"RTH", "ETH"} or not isinstance(identity, Mapping):
+                    continue
+                identity_symbols = {str(identity.get(key) or "").strip().upper() for key in ("symbol", "localSymbol")}
+                identity_symbols.discard("")
+                if identity_symbols and symbol not in identity_symbols:
+                    continue
+                sources.append({"subscriptionId": binding.get("subscriptionId") or subscription.subscription_id,
+                                "symbol": symbol, "session": selected_session,
+                                **({"sessionProfile": metadata["sessionProfile"]} if metadata.get("sessionProfile") else {}),
+                                "contractIdentity": dict(identity)})
+        return {"sessionCalendarStatus": "broker_required" if sources else "missing",
+                "sessionCalendarSources": sources}
+
+    @staticmethod
     def _risk_runtime_target_symbols(spec: StrategySpecDocument) -> tuple[str, ...]:
-        """Return the effective Strategy EE target symbols from the SPEC itself.
+        """Return effective EE, Risk or subscription target symbols from the SPEC.
 
         Deployment-level symbol overrides are already applied by
         ``_effective_spec_for_deployment``.  Keeping this extraction here makes
@@ -11132,20 +11189,21 @@ class StrategySpecService:
             exit_engine_spec.strategy_ee_spec if exit_engine_spec is not None else None
         )
         target = strategy_ee_spec.target if strategy_ee_spec is not None else {}
-        if not isinstance(target, Mapping):
-            return tuple()
-        raw_symbols = target.get("symbols")
+        raw_symbols = target.get("symbols") if isinstance(target, Mapping) else None
+        if not raw_symbols:
+            risk_target = spec.risk_management_spec.target
+            raw_symbols = risk_target.get("symbols") if isinstance(risk_target, Mapping) else None
+        if not raw_symbols:
+            raw_symbols = [item.symbol for item in spec.data_subscription_spec.subscriptions
+                           if item.stream in {"bars", "ticker", "latest_price"}]
         if isinstance(raw_symbols, str):
             raw_symbols = [raw_symbols]
         if not isinstance(raw_symbols, Sequence):
             return tuple()
-        return tuple(
-            dict.fromkeys(
-                symbol
-                for value in raw_symbols
-                if (symbol := str(value or "").strip().upper())
-            )
-        )
+        return tuple(dict.fromkeys(
+            symbol for value in raw_symbols
+            if (symbol := str(value or "").strip().upper())
+        ))
 
     async def active_risk_runtime_records_for_symbol(self, symbol: str) -> list[dict[str, Any]]:
         """Build the authoritative active Risk/EE runtime snapshot for ``symbol``.
@@ -15958,4 +16016,5 @@ class StrategySpecService:
         if not isinstance(payload, dict):
             raise RuntimeError(f"{error_prefix}: payload must be a JSON object")
         return payload
+
 
