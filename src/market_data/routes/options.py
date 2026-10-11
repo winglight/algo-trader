@@ -28,10 +28,10 @@ async def calendar(request: Request):
     return await _read(request, OptionMarketCalendarQuery, "calendar")
 
 
-async def _query(request, query_type):
+async def _query(request, query_type, *, allowed=frozenset({"options", "risk", "orders"})):
     auth = getattr(request.app.state, "options_service_auth", None)
     require(auth is not None, "SERVICE_AUTH_UNCONFIGURED", "Option Market needs explicit service credentials.")
-    auth.authenticate(request.headers.get("authorization"), allowed=frozenset({"options", "risk", "orders"}))
+    auth.authenticate(request.headers.get("authorization"), allowed=allowed)
     require(not request.query_params, "MARKET_REQUEST_INVALID", "Option market requests do not accept query overrides.")
     try:
         query = query_type.model_validate(strict_json_loads(await request.body()))
@@ -132,3 +132,10 @@ async def heartbeat(request: Request, subscription_id: str):
 @router.post("/quotes/subscriptions/{subscription_id}/stop")
 async def stop(request: Request, subscription_id: str):
     return await _quote_control(request, subscription_id, "stop")
+
+
+@router.post("/model-inputs")
+async def model_inputs(request: Request):
+    from ati_shared_sdk.common.options.model_market import OptionModelInputQuery
+    service, query = await _query(request, OptionModelInputQuery, allowed=frozenset({"options", "risk"}))
+    return await service.model_inputs(query)

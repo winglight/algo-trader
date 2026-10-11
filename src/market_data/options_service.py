@@ -17,8 +17,13 @@ from ati_shared_sdk.common.options.residual import execution_structure
 
 
 class OptionMarketService:
-    def __init__(self, runner):
+    def __init__(self, runner, *, model_source=None):
         self.runner = runner
+        self.model_source = model_source
+
+    async def model_inputs(self, query):
+        require(self.model_source is not None, "MODEL_SOURCE_UNCONFIGURED", "Market model references are not configured.")
+        return await self.model_source.read(self, query)
 
     async def underlying_snapshot(self, query):
         from ati_shared_sdk.common.options.market_reads import market_scope

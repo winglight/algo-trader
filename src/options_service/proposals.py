@@ -136,12 +136,13 @@ class LocalProposalService:
         query = OptionMarketQuery(context=spec.execution_target, legs=spec.legs, bindings=spec.bindings,
             purpose="ENTRY", feed=self.feed, max_age_ms=spec.entry_policy.max_quote_age_ms,
             max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms)
-        market = await self.market.snapshot(query)
         server_evidence = None
         if server_request is not None:
             require(self.model_source is not None, "MODEL_SOURCE_UNCONFIGURED", "Server model reference inputs are not configured.")
-            research_inputs, server_evidence = await self.model_source.inputs(self.market,spec,
-                {quote.contract_id:quote for quote in market.quotes},request.groups,server_request)
+            research_inputs, server_evidence, market = await self.model_source.inputs(self.market,spec,
+                request.groups,server_request,feed=self.feed)
+        else:
+            market = await self.market.snapshot(query)
         await self.service.guard.guard(spec.execution_target)
         async with self.repository.sessions() as session:
             basket = await self.repository.basket(session, basket_id, subject, lock=True)
