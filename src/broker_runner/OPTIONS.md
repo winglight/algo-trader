@@ -40,6 +40,14 @@ historical quotes.
 
 ## Account certification records
 
+Finite IB snapshots keep their request-owned subscriptions alive after an
+initial unavailable bid/ask callback, until both prices arrive or the existing
+qualification timeout expires. Missing prices still remain missing on timeout;
+zero bids remain valid observations. Streams continue to emit missing/current
+updates independently. Native Paper verification through Runner HTTP and Local
+Market now returns SPY 2026-10-16 770/775 Call frozen quotes and both raw model
+observations, while keeping these research reads non-executable.
+
 IB retail `openOrder` and what-if responses may leave the institutional-only
 `openClose` field empty. Preview, acknowledgement, cancellation and recovery
 accept an empty echo while keeping the exact retained request's OPEN/CLOSE
