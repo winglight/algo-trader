@@ -40,7 +40,7 @@ dependencies, the existing Alpaca client and pinned wheel build tools. Cloud
 continues using its own lock. Install into a new environment with hashes, then
 build/install the four local wheels instead of adding SDK/adapter source paths.
 The Options candidate versions are Broker SDK `1.1.0rc1`, Shared SDK `0.2.0rc1`,
-Alpaca adapter `0.2.0rc1` and IBKR adapter `0.3.0rc1`. Adapter manifests and native
+Alpaca adapter `0.3.0rc1` and IBKR adapter `0.3.0rc1`. Adapter manifests and native
 bindings use the same package version; these versions do not grant account
 certification or execution authority.
 

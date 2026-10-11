@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -576,3 +577,35 @@ def test_schema_contains_all_broker_account_tables() -> None:
     ):
         assert f"CREATE TABLE IF NOT EXISTS {table}" in schema
     assert "singleton_adapter_type" in schema
+
+
+def test_alpaca_environment_profiles_keep_separate_credentials_and_fixed_scope():
+    async def scenario():
+        catalog = reviewed_adapter_types()['alpaca_paper']
+        repository = _Repository(catalog)
+        cipher = BrokerCredentialCipher(b'k' * 32)
+        service = BrokerAccountProfileService(repository, cipher)
+        for environment in ('paper', 'live'):
+            config = {'alpaca_environment': environment, 'alpaca_data_feed': 'iex'}
+            secrets = {'alpaca_api_key_id': environment + '-key', 'alpaca_secret_key': environment + '-secret'}
+            created = await service.create_profile(dict(profile_id='alpaca_' + environment,
+                adapter_type='alpaca_paper', environment=environment.upper(), config=config, secrets=secrets),
+                actor='admin', validate=False)
+            assert created['environment'] == environment.upper()
+            assert created['credentials'] == {'configured': True} and 'secrets' not in created
+            profile = repository.profiles['alpaca_' + environment]
+            assert cipher.decrypt(profile.profile_id, repository.secrets[profile.id]) == secrets
+            with pytest.raises(BrokerAccountManagementError) as error:
+                await service.update_profile(profile.profile_id,
+                    {'config': {**config, 'alpaca_environment': 'live' if environment == 'paper' else 'paper'}},
+                    expected_revision=profile.revision, actor='admin')
+            assert error.value.code == 'BROKER_PROFILE_ENVIRONMENT_INVALID'
+            assert repository.profiles[profile.profile_id].config == config
+        with pytest.raises(BrokerAccountManagementError) as error:
+            await service.create_profile(dict(profile_id='alpaca_mismatch', adapter_type='alpaca_paper', environment='LIVE',
+                config={'alpaca_data_feed': 'iex'}, secrets={'alpaca_api_key_id': 'key', 'alpaca_secret_key': 'secret'}),
+                actor='admin', validate=False)
+        assert error.value.code == 'BROKER_PROFILE_ENVIRONMENT_INVALID'
+        assert set(repository.profiles) == {'alpaca_paper', 'alpaca_live'}
+        assert len(repository.secrets) == 2
+    asyncio.run(scenario())

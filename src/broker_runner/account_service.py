@@ -157,6 +157,8 @@ class BrokerAccountProfileService:
             "sim": "SIMULATED",
             "projectx_topstep": "PROP_FIRM",
         }.get(adapter_type.adapter_type, "PAPER")
+        if adapter_type.adapter_type == "alpaca_paper":
+            expected_environment = str(config.get("alpaca_environment", "paper")).upper()
         requested_environment = str(
             payload.get("environment") or expected_environment
         ).strip().upper()
@@ -320,6 +322,12 @@ class BrokerAccountProfileService:
             if "config" in payload
             else dict(profile.config)
         )
+        if profile.adapter_type == "alpaca_paper" and str(config.get("alpaca_environment", "paper")).upper() != profile.environment:
+            raise BrokerAccountManagementError(
+                "BROKER_PROFILE_ENVIRONMENT_INVALID",
+                "Trading environment is fixed to this account profile; create a separate profile for another environment.",
+                status_code=422,
+            )
         if profile.adapter_type == "ibkr_paper" and "config" in payload:
             config = self._validate_flex_config(config)
         if profile.adapter_type == "projectx_topstep" and (
