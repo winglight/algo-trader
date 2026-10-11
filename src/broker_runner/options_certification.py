@@ -13,7 +13,7 @@ from algo_trader_broker_sdk.options_capabilities import OptionCapability, Option
 from ati_shared_sdk.common.options.account_evidence import EvidenceModel
 from ati_shared_sdk.common.options.canonical import digest, strict_json_loads, utc_datetime, utc_string
 from ati_shared_sdk.common.options.errors import require
-from ati_shared_sdk.common.options.semantics import P0_STRUCTURES
+from ati_shared_sdk.common.options.semantics import SUPPORTED_STRUCTURES, execution_structure_limits
 
 Feature = Literal["discovery", "quotes", "greeks", "history_bars", "history_quotes", "history_trades",
                   "lifecycle_activities", "account_permissions", "calendar"]
@@ -28,14 +28,14 @@ class CertifiedShape(EvidenceModel):
 
     @model_validator(mode="after")
     def supported(self):
-        require(self.structure in P0_STRUCTURES, "CERTIFICATE_INVALID", "Only original P0 execution structures are supported.")
+        require(self.structure in SUPPORTED_STRUCTURES, "CERTIFICATE_INVALID", "Unknown execution structure.")
         self.dto("FIXTURE_VERIFIED")
         return self
 
     def dto(self, status):
-        single = self.structure.startswith("LONG_")
+        max_legs, max_ratio = execution_structure_limits(self.structure)
         return OptionShapeCapability(self.structure, "NATIVE", OptionCapability(status, (), tuple(self.evidence_refs)),
-            1 if single else 2, 1, self.net_tick, self.zero_net_price, not single, False, False)
+            max_legs, max_ratio, self.net_tick, self.zero_net_price, max_legs > 1, False, False)
 
 
 class AccountCertificate(EvidenceModel):
@@ -53,9 +53,9 @@ class AccountCertificate(EvidenceModel):
     expires_at: str
     features: dict[Feature, list[Reference]]
     feeds: list[str] = Field(min_length=1, max_length=16)
-    shapes: list[CertifiedShape] = Field(max_length=6)
+    shapes: list[CertifiedShape] = Field(max_length=len(SUPPORTED_STRUCTURES))
     approval_level: str | None = Field(default=None, min_length=1, max_length=128)
-    permitted_structures: list[str] = Field(default_factory=list, max_length=6)
+    permitted_structures: list[str] = Field(default_factory=list, max_length=len(SUPPORTED_STRUCTURES))
     trading_entitlement: Literal["ALLOWED", "DENIED", "UNKNOWN"] = "UNKNOWN"
     certificate_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
 
@@ -76,7 +76,7 @@ class AccountCertificate(EvidenceModel):
         require(len(set(self.feeds)) == len(self.feeds) and all(self.feeds)
             and len({shape.structure for shape in self.shapes}) == len(self.shapes)
             and len(set(self.permitted_structures)) == len(self.permitted_structures)
-            and set(self.permitted_structures) <= P0_STRUCTURES,
+            and set(self.permitted_structures) <= SUPPORTED_STRUCTURES,
             "CERTIFICATE_INVALID", "Certificate has invalid feeds or structures.")
         references = [ref for values in self.features.values() for ref in values]
         references += [ref for shape in self.shapes for ref in shape.evidence_refs]
