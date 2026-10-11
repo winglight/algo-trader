@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException, Request, status
@@ -24,6 +25,7 @@ from src.risk_service.spec_runtime import (
     build_spec_runtime_record,
     evaluate_exit_v2,
     evaluate_order_v2,
+    no_overnight_rules,
 )
 from src.risk_service.state import compute_unrealized_pnl
 
@@ -395,6 +397,28 @@ async def evaluate_order(payload: OrderEvaluationPayload, request: Request) -> O
         return OrderEvaluationResponse.from_decision(global_halt_decision)
     runtime_record = _runtime_record_from_payload(payload)
     registry = _get_spec_registry(request)
+    registered = registry.resolve(
+        workflow_id=payload.workflow_id, strategy_id=payload.strategy_id,
+        spec_hash=payload.spec_hash,
+    ) if registry is not None else None
+    if registered is not None and no_overnight_rules(registered):
+        runtime_record = registered
+    if runtime_record is not None and no_overnight_rules(runtime_record):
+        # Caller signal metadata cannot replace the deployment's session calendar.
+        loader = getattr(service, "_spec_runtime_loader", None)
+        if loader is not None:
+            try:
+                await service.reload_spec_runtime_for_symbols([payload.symbol])
+                registered = registry.resolve(
+                    workflow_id=payload.workflow_id, strategy_id=payload.strategy_id,
+                    spec_hash=payload.spec_hash,
+                ) if registry is not None else None
+            except Exception:
+                registered = None
+        if registered is not None:
+            runtime_record = replace(runtime_record, metadata=dict(registered.metadata))
+        else:
+            runtime_record = replace(runtime_record, metadata={})
     if runtime_record is not None and registry is not None:
         registry.register(runtime_record)
     elif registry is not None:
@@ -408,6 +432,8 @@ async def evaluate_order(payload: OrderEvaluationPayload, request: Request) -> O
         legacy_events = await service.preview_order_events(context)
         positions_by_symbol = await service.resolve_open_positions_by_symbol()
         account_equity = await _resolve_order_account_equity(payload, request)
+        if no_overnight_rules(runtime_record):
+            await service.refresh_session_calendar(runtime_record, payload.symbol, datetime.now(timezone.utc))
         decision = evaluate_order_v2(
             record=runtime_record,
             symbol=payload.symbol,
@@ -425,6 +451,7 @@ async def evaluate_order(payload: OrderEvaluationPayload, request: Request) -> O
             legacy_events=legacy_events,
             timestamp=payload.timestamp,
             last_realized_loss_at=payload.last_realized_loss_at,
+            no_overnight_timestamp=datetime.now(timezone.utc),
         )
     else:
         decision = await service.evaluate_order(
@@ -612,3 +639,4 @@ async def evaluate_position(
         )
     )
     return PositionEvaluationResponse.from_events(events)
+
