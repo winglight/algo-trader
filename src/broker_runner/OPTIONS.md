@@ -1,5 +1,15 @@
 # Options Runner read boundary
 
+2026-10-12 local installation: the Runner Dockerfile now installs the Broker SDK
+and Alpaca/IB adapter wheels emitted from the current checkout. Previously its
+runtime still requested 1.0.0/0.1.0/0.2.0 although the builder emitted
+1.1.0rc1/0.3.0rc3/0.4.0rc1, so installation could not resolve those old wheels.
+The local `ati-options-local-runner:engineering-rc10` image built successfully;
+an offline application factory check found all four current package versions
+(including Shared SDK 0.2.0rc10) and 109 routes. Original deployment/import
+checks passed (46 tests plus the service import checker). This is installation
+evidence; it does not establish a native account connection or certify trading.
+
 ## Normal option opening and close dispatch
 
 Orders now uses `/broker/options/v1/orders/submit` with the exact accepted group
