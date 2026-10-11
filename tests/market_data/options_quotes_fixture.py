@@ -141,7 +141,8 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
                 long_id = next(leg.contract.contract_id for leg in spec.legs if leg.ratio > 0)
                 return httpx.Response(200, json=dict(snapshots={symbol: dict(latestQuote=dict(t=now,
                     bp=native.long_bid if bindings[symbol].contract_id == long_id else "1.1",
-                    ap="2.6" if bindings[symbol].contract_id == long_id else "1.2", bs=10, **{"as": 10}))
+                    ap="2.6" if bindings[symbol].contract_id == long_id else "1.2", bs=10, **{"as": 10}),
+                    greeks=dict(delta=0.55, gamma=0.01, theta=-0.1, vega=0.2, rho=0.01), impliedVolatility=0.25)
                     for symbol in params["symbols"].split(",")}, next_page_token=None))
             if path in {"/v1beta1/options/bars", "/v1beta1/options/trades"}:
                 assert "feed" not in params and "adjustment" not in params
@@ -251,6 +252,9 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
             # account reads below this boundary use the actual native adapter.
             actual = await super().option_capabilities(scope)
             assert actual.quotes.status == "IMPLEMENTED"
+            assert actual.greeks.status == "IMPLEMENTED"
+            assert set(actual.greeks.reason_codes) == {"GREEKS_INPUT_TIME_UNAVAILABLE",
+                "GREEKS_MODEL_VERSION_UNAVAILABLE", "GREEKS_UNITS_UNVERIFIED"}
             certified = capability(scope, "PAPER_CERTIFIED")
             single = replace(certified.shapes[0], structure="LONG_CALL", max_legs=1, native_combo=False)
             return replace(certified, adapter_version=actual.adapter_version, shapes=certified.shapes + (single,),
