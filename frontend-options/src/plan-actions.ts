@@ -1,4 +1,5 @@
 import {request} from './api';
+import {proposalResults} from './proposal-results';
 import {panelHead,workspaceSummary,workspaceFooter} from './workspace-frame';
 type Row=Record<string,unknown>;
 const row=(value:unknown):Row=>value && typeof value==='object'?value as Row:{};
@@ -85,7 +86,7 @@ export function bindPlanActions(item:Row,signal:AbortSignal,esc:(value:unknown)=
   document.querySelector('#generate-plan')?.addEventListener('click',()=>void run(async()=>{
     const draft=row(item.draft),spec=row(draft.spec),job=await request<Row>(path+'/proposals',signal,{expected_version:item.resource_version,groups:spec.groups,template_pins:spec.template_pins || [],target_at:null},true);
     const proposal=await request<Row>('/proposals/'+encodeURIComponent(String(job.resource_id)),signal);if(!active())return;
-    document.querySelector('#proposal-results')!.innerHTML=`<h3>当前方案</h3><p>估价时刻 ${esc(proposal.valuation_at)}</p><div class="table-wrap"><table><thead><tr><th>腿 / 数量</th><th>Bid / Ask</th><th>时刻 / Feed</th><th>参考来源 / 价格</th></tr></thead><tbody>${rows(proposal.price_layers).map(value=>`<tr><td>${esc(value.leg_id)} / ${esc(value.quantity)}</td><td>${esc(row(value.a).bid)} / ${esc(row(value.a).ask)}</td><td>${esc(row(value.a).as_of)} / ${esc(row(value.a).feed)}</td><td>${esc(value.selected_source)} / ${esc(value.effective_reference_price)}</td></tr>`).join('')}</tbody></table></div>${rows(proposal.variants).map(value=>`<div class="variant"><h4>${esc(value.variant_id)}</h4><p>有符号净价：${esc(value.entry_signed_limit)} · 最大到期损失（含研究假设费用）：${esc(row(value.expiry_risk_cash).max_loss_cash)}</p>${Array.isArray(value.reason_codes)?`<p>${esc(value.reason_codes.join('、'))}</p>`:''}<button data-adopt="${esc(value.variant_id)}" ${value.available?'':'disabled'}>采用此方案</button></div>`).join('')}`;
+    document.querySelector('#proposal-results')!.innerHTML=proposalResults(proposal,esc);
     document.querySelectorAll<HTMLButtonElement>('[data-adopt]').forEach(button=>button.addEventListener('click',()=>void run(async()=>{await request(path+'/proposals/'+encodeURIComponent(String(proposal.proposal_id))+'/adopt',signal,{expected_version:item.resource_version,proposal_hash:proposal.proposal_hash,variant_id:button.dataset.adopt});await after('已采用方案。预检会重新核对行情、账户、截止和风险。');})));
   }));
   document.querySelector('#preview-plan')?.addEventListener('click',()=>void run(async()=>{

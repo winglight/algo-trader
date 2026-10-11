@@ -244,7 +244,7 @@ one A/MANUAL price input per leg, nonnegative adverse_buffer and an explicit
 assumed total_fee_bound_cash. This is a draft snapshot, not confirmation.
 GET `/proposal-templates` exposes the installed T01 version and hash. POST
 `/baskets/{id}/proposals` freezes current local Market evidence and returns T01
-and CUSTOM variants with quote/model/manual sources, certified net tick,
+and CUSTOM variants plus unavailable T03/T05 research variants, with quote/model/manual sources, certified net tick,
 valuation time and estimated expiry risk. Fee assumptions are labeled; Risk
 independently obtains its authoritative funding/fee policy at preview/start.
 
@@ -256,7 +256,15 @@ through the existing server-held Risk review. Neither generation nor adoption
 creates a plan, grant, reservation or order. T01 includes its buffer once and
 sets max_adverse_slippage=0; CUSTOM preserves explicit execution preferences.
 B/T03/T05 model entry remains blocked with MODEL_NOT_CERTIFIED_FOR_ENTRY per
-the original M6 boundary. Template lifecycle/policy-template installation is
+the original M6 boundary. Research variants and per-leg B show the specific
+missing qualified IV, underlying quote, rate curve, dividend coverage and model
+calendar inputs; no model premium or executable spec is fabricated. T03 also
+reports missing underlying trigger/validity; T05 reports missing target view,
+profit and round-trip fee/exit-spread bounds. The saved imported view's absolute
+target is retained when the client omits target_at and cannot be moved by a
+proposal request. Refresh changes valuation_at only. An expired model target
+blocks research variants, while T01/CUSTOM still use current quote expiry and
+the unchanged execution gates. Template lifecycle/policy-template installation is
 handled by the original T01 work package, not inferred from arbitrary pins.
 
 ## Workbench summaries and event recovery

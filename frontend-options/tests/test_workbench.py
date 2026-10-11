@@ -269,8 +269,11 @@ def test_visible_workbench_import_details_and_navigation():
                 assert request.post_data_json["expected_version"] == basket_version
                 payload = dict(resource_id="proposal-fixture", status="SUCCEEDED")
             elif path == "/proposals/proposal-fixture":
-                payload = dict(proposal_id="proposal-fixture", proposal_hash="c"*64, valuation_at="2026-10-08T12:00:00Z",
-                    price_layers=price_layers, variants=[dict(variant_id="T01", available=True, entry_signed_limit="1.5", expiry_risk_cash=dict(max_loss_cash="305.2"), reason_codes=[])])
+                payload = dict(proposal_id="proposal-fixture", proposal_hash="c"*64, valuation_at="2026-10-08T12:00:00Z", target_at=selection["target_at"],
+                    price_layers=price_layers, variants=[dict(variant_id="T01", available=True, entry_signed_limit="1.5", expiry_risk_cash=dict(max_loss_cash="305.2"), reason_codes=[])]
+                    + [dict(variant_id=kind, available=False, research_only=True, entry_signed_limit=None,
+                            expiry_risk_cash=None, reason_codes=["MODEL_NOT_CERTIFIED_FOR_ENTRY", "IV_INPUT_UNAVAILABLE"])
+                       for kind in ("T03", "T05")])
             elif path == "/baskets/basket-fixture/proposals/proposal-fixture/adopt":
                 assert request.post_data_json["variant_id"] == "T01"
                 saved_draft["price_layers"] = price_layers
@@ -454,7 +457,10 @@ def test_visible_workbench_import_details_and_navigation():
         page.get_by_role('button',name='应用到草案',exact=True).click()
         page.get_by_text('模板已应用到草案。请重新生成方案并预检确认。',exact=True).wait_for()
         page.get_by_role("button", name="获取当前报价并生成方案").click()
-        page.get_by_role("button", name="采用此方案").click()
+        page.get_by_role('heading', name='T03 标的阈值 · 研究方案').wait_for()
+        assert page.locator('[data-adopt="T03"]').is_disabled() and page.locator('[data-adopt="T05"]').is_disabled()
+        assert page.locator('#proposal-results').get_by_text('模型尚未通过交易准入、缺少有完整来源的逐腿 IV',exact=True).count()==2
+        page.locator('[data-adopt="T01"]').click()
         page.get_by_role("button", name="预检当前草案").click()
         page.get_by_role("button", name="确认此交易计划").wait_for()
         page.screenshot(path=str(output / "workbench-plan-review.png"), full_page=True)
