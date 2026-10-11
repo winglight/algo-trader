@@ -108,6 +108,31 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                 spec = copy(spec, confirmation=copy(spec.confirmation,
                     confirmed_by="guardian-test-" + scope.account_id).model_dump(mode="json"))
                 now = datetime.now(timezone.utc)
+                # Keep this same synthetic two-leg flow usable after the
+                # original fixture expiry; production expiry checks stay intact.
+                today = now.astimezone(ZoneInfo("America/New_York")).date()
+                if spec.legs[0].contract.expiry < today.isoformat():
+                    expiry = (today + timedelta(days=(4 - today.weekday()) % 7 or 7)).isoformat()
+                    contracts = {}
+                    legs, bindings = [], []
+                    for leg in spec.legs:
+                        contract = leg.contract.model_dump(mode="json")
+                        contract["expiry"] = expiry
+                        contract["contract_id"] = "opt_" + content_hash("CanonicalContract", contract)
+                        contracts[leg.contract.contract_id] = contract["contract_id"]
+                        legs.append({**leg.model_dump(mode="json"), "contract": contract})
+                    for binding in spec.bindings:
+                        local_symbol = binding.local_symbol.replace(spec.legs[0].contract.expiry.replace("-", "")[2:], expiry.replace("-", "")[2:], 1)
+                        contract = next(leg["contract"] for leg in legs if leg["leg_id"] == binding.leg_id)
+                        bindings.append({**binding.model_dump(mode="json"), "contract_id": contracts[binding.contract_id],
+                            "local_symbol": local_symbol, "metadata_hash": digest(contract)})
+                    spec = copy(spec, legs=legs, bindings=bindings)
+                    command_wire = command.model_dump(mode="json")
+                    for leg in command_wire["order_group"]["legs"]:
+                        leg["contract_id"] = contracts[leg["contract_id"]]
+                    command_wire["bindings"] = bindings
+                    command_wire["order_group"]["plan_hash"] = content_hash("OptionExecutionSpec", spec.model_dump(mode="json"))
+                    command = rehash(command_wire)
                 exposure.clock = lambda: datetime.now(timezone.utc)
                 spec = copy(spec, entry_policy=copy(spec.entry_policy,
                     trade_date=(now - timedelta(minutes=1)).astimezone(ZoneInfo("America/New_York")).date().isoformat(),
@@ -357,6 +382,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 market=imports.market, feed="OPRA", market_pubsub=market.bus,
                                 account=OptionAccountClient('http://account',service_token=tokens['options'],client=account_http))
                             subject = spec.confirmation.confirmed_by
+                            api_local = local
                             app = local_options_app(local, jwt_secret="local-fixture-only", worker_enabled=False)
                             authorization = create_access_token(subject, secret="local-fixture-only", expire_minutes=5)
                             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://options",
@@ -651,16 +677,32 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     "trade_date": spec.entry_policy.trade_date, "execution_target": target.model_dump(mode="json")}
                                 # The original accepted-but-unsent cancellation
                                 # now enters through Local's durable user intent.
+                                local.new_entry_enabled = False
+                                paused_health = await local_http.get("/options-api/v1/operations/health")
+                                assert paused_health.status_code == 200 and paused_health.json()["new_entry_enabled"] is False
+                                assert (await local_http.get("/health")).json()["new_entry_enabled"] is False
+                                for endpoint in ("/start", "/grants/daily-first"):
+                                    blocked = await local_http.post(path + endpoint, headers={"Idempotency-Key": "paused-new-entry"}, json=start_body)
+                                    assert blocked.status_code == 503 and blocked.json()["error"]["code"] == "OPTIONS_NEW_ENTRY_DISABLED", blocked.text
+                                assert (await local_http.get(path)).json()["resource_version"] == start_body["expected_version"]
+                                local.new_entry_enabled = True
                                 approval = await local_http.post(path + "/grants/daily-first", headers={"Idempotency-Key": "approve-daily"}, json=start_body)
                                 assert approval.status_code == 201, approval.text
                                 assert (await local_http.post(path + "/grants/daily-first", headers={"Idempotency-Key": "approve-daily"}, json=start_body)).json() == approval.json()
                                 daily_grant_id = approval.json()["grant"]["grant_id"]
                                 assert (await local_http.get(approval.json()["status_url"])).json()["grant"]["status"] == "AVAILABLE"
                                 assert not market.native.submitted
+                                local.new_entry_enabled = False
+                                assert (await local_http.post(path + "/grants/daily-first", headers={"Idempotency-Key": "approve-daily"}, json=start_body)).json() == approval.json()
                                 # Reconstruct before consuming the separate
                                 # daily approval. The API itself creates no order.
                                 local = LocalOptionsService(LocalOptionsRepository(sessions), risk=entry_client, orders=options, guard=guard,
-                                    protection=OptionProtectionClient("http://risk", service_token=tokens["options"], client=risk_http))
+                                    protection=OptionProtectionClient("http://risk", service_token=tokens["options"], client=risk_http), new_entry_enabled=False)
+                                await local.run_once()
+                                paused_grant = await local.grants.get(daily_grant_id)
+                                assert paused_grant["grant"]["status"] == "AVAILABLE" and paused_grant["round_id"] is None
+                                assert paused_grant["reasons"] == ["OPTIONS_NEW_ENTRY_DISABLED"] and not market.native.submitted
+                                local.new_entry_enabled = True
                                 await local.run_once()
                                 daily_grant = await local.grants.get(daily_grant_id)
                                 assert daily_grant["grant"]["status"] == "CONSUMED", daily_grant
@@ -675,6 +717,17 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert await local.repository.round(canceled_round) == canceled_state
                                 canceled_preparation = OptionEntryPrepared.model_validate(canceled_state["preparation"])
                                 unsent = canceled_preparation.protection.entry_authorization.command
+                                paused_entry = OptionEntryRequest.model_validate(canceled_state["entry_request"])
+                                guardian.new_entry_enabled = False
+                                local.new_entry_enabled = False
+                                assert (await entry_client.prepare_outcome(paused_entry)).preparation == canceled_preparation
+                                assert (await entry_client.evaluate(paused_entry)).reasons == ["OPTIONS_NEW_ENTRY_DISABLED"]
+                                with pytest.raises(OptionDomainError, match="OPTIONS_NEW_ENTRY_DISABLED"):
+                                    await orders_app.state.option_group_service.dispatch(unsent)
+                                with pytest.raises(OptionDomainError, match="OPTIONS_NEW_ENTRY_DISABLED"):
+                                    await guardian.entry_authority(unsent)
+                                assert (await exposure.get(scope, unsent.order_group.reservation_id))["status"] == "HELD"
+                                assert not market.native.submitted
                                 cancellation = {"context": target.model_dump(mode="json"),
                                     "expected_version": canceled_state["resource_version"], "reason": "user canceled before sending"}
                                 cancel_path = "/options-api/v1/rounds/" + canceled_round + "/cancel"
@@ -698,11 +751,17 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     await orders_app.state.option_group_service.dispatch(unsent)
                                 assert not market.native.submitted and not market.native.cancellations
                                 assert (await exposure.get(scope, unsent.order_group.reservation_id))["status"] == "RELEASED"
+                                guardian.new_entry_enabled = True
+                                local.new_entry_enabled = True
+                                api_local.new_entry_enabled = True
                                 await refresh_budget()
                                 start_body["expected_version"] = (await local_http.get(path)).json()["resource_version"]
                                 started = await local_http.post(path + "/start", headers={"Idempotency-Key": "start"}, json=start_body)
                                 assert started.status_code == 202, started.text
                                 assert (await local_http.post(path + "/start", headers={"Idempotency-Key": "start"}, json=start_body)).json() == started.json()
+                                api_local.new_entry_enabled = False
+                                assert (await local_http.post(path + "/start", headers={"Idempotency-Key": "start"}, json=start_body)).json() == started.json()
+                                api_local.new_entry_enabled = True
                                 round_id = started.json()["round_id"]
                                 rounds_page = (await local_http.get("/options-api/v1/rounds", params={"basket_id": spec.basket_id, "status": "PREPARING"})).json()
                                 assert [item["round_id"] for item in rounds_page["items"]] == [round_id]
@@ -734,6 +793,17 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 # durable worker consumes the opening request.
                                 local = LocalOptionsService(LocalOptionsRepository(sessions), risk=entry_client, orders=options, guard=guard,
                                     protection=OptionProtectionClient("http://risk", service_token=tokens["options"], client=risk_http))
+                                local.new_entry_enabled = False
+                                await local.run_once()
+                                pending_entry = await local.repository.round(round_id)
+                                assert pending_entry["state"] == "PREPARING" and pending_entry["preparation"] is None
+                                assert pending_entry["reasons"] == ["OPTIONS_NEW_ENTRY_DISABLED"] and not market.native.submitted
+                                local.new_entry_enabled = True
+                                guardian.new_entry_enabled = False
+                                await local.run_once()
+                                assert (await local.repository.round(round_id))["state"] == "PREPARING"
+                                assert await risk_app.state.option_entry_service.previous(OptionEntryRequest.model_validate(pending_entry["entry_request"])) is None
+                                guardian.new_entry_enabled = True
                                 await local.run_once()
                                 advanced = await local.repository.round(round_id)
                                 assert advanced["state"] == "OPEN_ACCEPTED", advanced
@@ -854,6 +924,8 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert owned_workspace["position"]["round_net_cash"] is None and owned_workspace["position"]["missing_fee_count"] == 4
                             assert owned_workspace["protection"]["active"]
                             assert owned_workspace["protection"]["effective_stop_value"] == held.session.effective_stop_value
+                            local.new_entry_enabled = False
+                            guardian.new_entry_enabled = False
                             tightened_stop = str((Decimal(held.session.effective_stop_value) + Decimal("1.3")) / 2)
                             tightened = await user_control("tighten", {"expected_protection_version": held.session.resource_version,
                                 "new_stop_value": tightened_stop}, "tighten")
@@ -978,6 +1050,8 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert closed.session.status == "CLOSED" and closed.session.active_close_group_id is None
                             await local.run_once()
                             assert (await local.repository.round(round_id))["state"] == "CLOSED"
+                            local.new_entry_enabled = True
+                            guardian.new_entry_enabled = True
                             flat_workspace = await workspace_facts()
                             assert flat_workspace["round_state"] == "CLOSED" and not flat_workspace["protection"]["active"]
                             assert flat_workspace["protection"]["effective_stop_value"] is None
@@ -1201,6 +1275,9 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 budget = (await session.execute("SELECT option_recovery_required FROM account_exposure_budget WHERE account_key=:key",
                                     {"key": scope.key})).mappings().first()
                                 assert budget["option_recovery_required"]
+                            # Production renews in its independent heartbeat
+                            # loop while these explicit integration steps run.
+                            await guardian.heartbeat(recovered)
                             await guardian.observe_once()
                             recovered = await repository.get(identity, target)
                             assert recovered.close_authorization is not None, recovered.health_reasons

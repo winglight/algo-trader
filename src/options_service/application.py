@@ -176,7 +176,7 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
 
     @app.get("/health")
     async def health():
-        return {"service": "options", "status": "ok"}
+        return {"service": "options", "status": "ok", "new_entry_enabled": service.new_entry_enabled}
 
     @app.get("/options-api/v1/events")
     async def events(cursor: int = Query(default=0, ge=0), limit: int = Query(default=100, ge=1, le=200),

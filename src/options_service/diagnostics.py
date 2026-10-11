@@ -36,6 +36,7 @@ async def diagnostic_report(service, subject, workers, round_id=None):
         owner_ref=alias(subject), scope='ROUND' if selected else 'USER',
         observation_basis='LOCAL_RETAINED_FACTS_AND_CURRENT_PROCESS',
         database_status=health['database_status'],
+        new_entry_enabled=health['new_entry_enabled'],
         workers={name:dict(state=code(item.get('state')), last_cycle_at=timestamp(item.get('last_cycle_at')),
             last_error=(code(item.get('last_error')) or 'UNCLASSIFIED_ERROR') if item.get('last_error') else None)
             for name,item in health['workers'].items()},

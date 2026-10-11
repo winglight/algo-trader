@@ -579,3 +579,39 @@ claim limit, with the authenticated actor, to Risk's durable command boundary.
 No caller-supplied balances, certification or account activation flags are
 accepted. The account and research settings pages expose this panel only after
 a user click, including when Studio pairing is unavailable.
+
+## Pause new option entries while retaining protection
+
+`ATI_OPTIONS_NEW_ENTRY_ENABLED` is a startup setting in both
+`config/options_service.env` and `config/risk_service.env`. It accepts only
+`true` or `false` (case insensitive); an invalid value rejects startup. Omitted
+means `true` for existing installations. It never grants broker/account
+certification, activation or entry-policy permission.
+
+To pause, set Risk's value to `false` and restart Risk normally, keeping its
+Guardian loop enabled. Then set Options to `false` and restart Options. Keep
+Orders, Runner, Account and Market running. Risk rejects new preparation,
+opening replacements, reservation claims and final opening dispatch authority
+with `OPTIONS_NEW_ENTRY_DISABLED` / HTTP 503. Existing opening orders already
+sent to the broker still reconcile; pausing does not cancel them or assume
+they were unfilled.
+
+Options rejects new manual starts, new daily-first approvals and opening
+reprices. Existing daily approval is not consumed during pause; its original
+expiry and user stop rules remain effective. Pending preparation/intake and
+opening-reprice controls retain their original IDs and retryable state.
+Unknown effects and existing exposure are not released because of the flag.
+Previously committed start/approval/preparation/replacement receipts remain
+available through their original idempotency keys.
+
+Queries, reconciliation, imports, audit, research exchange, cancellation,
+Guardian lease recovery, close requests, tightened stops, closing reprices and
+emergency exits continue. The flag does not liquidate existing positions.
+Options `/health`, authenticated operations health and the redacted diagnostic
+package expose `new_entry_enabled`; the health page shows the local process
+setting, not a claim about Risk or broker connectivity.
+
+To resume, set Risk to `true` and restart it, then set Options to `true` and
+restart it. Existing pending requests resume with their retained identities
+and normal current-policy/data/deadline checks. Do not create substitute
+commands for unknown submissions or extend expired daily approvals.

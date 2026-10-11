@@ -18,18 +18,24 @@ LOGGER = logging.getLogger(__name__)
 
 
 class OptionGuardian:
-    def __init__(self, repository, *, orders=None, account=None, market=None, instance_id=None):
+    def __init__(self, repository, *, orders=None, account=None, market=None, instance_id=None, new_entry_enabled=True):
         self.repository, self.orders, self.account, self.market = repository, orders, account, market
+        self.new_entry_enabled = new_entry_enabled
         self.instance_id = instance_id or "guardian-" + str(uuid4())
         self._task = None
         self._input_task = None
         self.entry_policy_provider = None
+
+    def require_new_entry(self):
+        if not self.new_entry_enabled:
+            raise OptionDomainError("OPTIONS_NEW_ENTRY_DISABLED", "New option entries are paused; protection and exits remain available.", status=503)
 
     def _orders(self):
         require(self.orders is not None, "GUARDIAN_ORDERS_UNAVAILABLE", "Guardian needs the authenticated Orders client.")
         return self.orders
 
     async def prepare(self, estimate, spec, *, orders_checkpoint, entry_authorization=None, account_evidence=None):
+        self.require_new_entry()
         identity = self.repository.session_id(spec.execution_target, estimate.owner_id)
         lease = await self._orders().claim_writer(identity, WriterLeaseClaim(context=spec.execution_target,
             guardian_instance_id=self.instance_id, command_id="prepare-" + str(uuid4())))
@@ -38,6 +44,7 @@ class OptionGuardian:
 
     async def entry_authority(self, command, *, expected_version=None):
         from .options_entry import entry_authority
+        self.require_new_entry()
         require(self.account is not None, "ACCOUNT_EVIDENCE_UNAVAILABLE", "Opening needs independent Account evidence.")
         details = await self.repository.get(command.order_group.protection_session_id, command.order_group.execution_target)
         evidence = details.entry_authorization.risk_evidence if details.entry_authorization else None
