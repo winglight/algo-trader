@@ -569,6 +569,14 @@ Greek input time/model/units and account lifecycle/fee completeness remain
 unverified; a Gateway connection does not supply Activity Flex history.
 No broker orders or account certification were enabled by this probe.
 
+IB historical error 162 is not always a failed request. The explicit
+`HMDS query returned no data` response produces an empty, completed history
+page with `coverage=UNAVAILABLE`; it does not invent candles or prices. Other
+162 responses, including session conflicts and data permissions, remain errors.
+The local leg chart displays “该时段暂无交易数据” after the window is fully read.
+Actual Friday verification of SPY 2026-10-16 Call returned zero bars at strike
+600 and 81 five-minute bars at strike 770 after the other login session exited.
+
 Paper main-flow verification reads current orders, executions and commission
 updates through the existing IB API and subscriptions. Activity Flex is a
 separate retrospective source for final statement fees and explicit lifecycle

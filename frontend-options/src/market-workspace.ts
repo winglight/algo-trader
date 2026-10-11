@@ -51,6 +51,7 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
     const reference=item.plan_reference_snapshot?.legs?.find((value:Row)=>value.leg_id===leg.leg_id);
     const chart=host.querySelector<HTMLElement>('[data-leg-chart]')!;
     chart.innerHTML=svg(ticks.get(host.dataset.marketLeg!) || [],['#16816c','#c18a35'],esc,[{value:reference?.entry_reference_price,label:'确认入场参考'}],values,spec.entry_policy.max_quote_age_ms,chart.clientWidth);
+    if(loaded && !cursor && !values.length)chart.insertAdjacentHTML('beforeend','<p class="section-note" role="status">该时段暂无交易数据</p>');
   });
   const paintUnderlying=()=>{const chart=underlyingHost.querySelector<HTMLElement>('[data-underlying-chart]')!;chart.innerHTML=svg(underlyingTicks,['#16816c','#c18a35','#4d6cd8'],esc,[],underlyingBars,spec.entry_policy.max_quote_age_ms,chart.clientWidth);};
   const paintNet=()=>{const chart=pane.querySelector<HTMLElement>('[data-net-chart]')!;
