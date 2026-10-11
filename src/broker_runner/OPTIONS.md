@@ -569,6 +569,21 @@ Greek input time/model/units and account lifecycle/fee completeness remain
 unverified; a Gateway connection does not supply Activity Flex history.
 No broker orders or account certification were enabled by this probe.
 
+Paper main-flow verification reads current orders, executions and commission
+updates through the existing IB API and subscriptions. Activity Flex is a
+separate retrospective source for final statement fees and explicit lifecycle
+corrections; it is not a prerequisite for immediate order verification. The
+configured Live Flex report is not used as Paper evidence. Unavailable final
+fees remain provisional or unknown.
+
+The installed Alpaca adapter also connected to the actual Paper account and
+exactly qualified the same two contracts with identical canonical IDs. Its
+lifecycle request now uses only the documented OPEXC/OPASN/OPEXP activity types;
+the unsupported OPXRC filter caused the real endpoint to reject the entire
+account read. After correction, current account/orders and activity reads
+returned successfully. OPRA snapshot access remained denied. These read-only
+checks do not certify order execution or a complete lifecycle history.
+
 ### Configure Activity Flex from the local account settings
 
 An administrator can open Broker Accounts, select the deployment-managed IB

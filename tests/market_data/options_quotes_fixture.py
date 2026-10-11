@@ -116,6 +116,7 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
             path, params = request.url.path, request.url.params
             if path == "/v2/account/activities":
                 assert params["direction"] == "desc"
+                assert set(params["activity_types"].split(",")) <= {"OPEXC", "OPASN", "OPEXP", "OPTRD", "FEE", "CFEE", "FILL"}
                 rows = [row for row in native.lifecycle_records + native.fee_records if row["activity_type"] in params["activity_types"].split(",")]
                 if "page_token" in params:
                     rows = rows[next(index for index, row in enumerate(rows) if row["id"] == params["page_token"]) + 1:]
