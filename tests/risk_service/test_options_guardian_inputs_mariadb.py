@@ -199,6 +199,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                         # Existing synthetic journal facts supply completeness
                         # for this flow only; native readers never certify it.
                         return copy(observation, executions_complete=True, lifecycle_complete=True, quality_reasons=[])
+                cloud_peer = None
                 try:
                     async with options_http_client(orders_app, "http://orders") as orders_http, options_http_client(risk_app, "http://risk") as risk_http:
                         orders = OptionOrdersClient("http://orders", service_token=tokens["risk"], client=orders_http)
@@ -459,6 +460,11 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 from src.options_service.exchange_pull import LocalInboxPuller
                                 from src.options_service.events import LocalReceiptDelivery
                                 delivered_receipts, downloads, research_consents, research_batches = [], [], [], []
+                                if os.environ.get('ATI_OPTIONS_CLOUD_LOCAL_PEER_TEST', '').lower() == 'true':
+                                    from tests.options_cloud_peer_fixture import CloudFlowPeer
+                                    from ati_shared_sdk.common.options.exchange import SelectionEnvelope
+                                    cloud_peer = await CloudFlowPeer.start(bundle_wire, signing_key, subject)
+                                    signed = SelectionEnvelope.model_validate(cloud_peer.envelope)
                                 async def paired_exchange(request):
                                     assert request.headers["authorization"] == "Bearer fixture-pairing-only"
                                     from ati_shared_sdk.common.options.research_exchange import ResearchConsent, ResearchBatch
@@ -490,7 +496,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     delivered_receipts.append(received)
                                     return httpx.Response(200, json={"receipt_id": received["receipt_id"],
                                         "revision": received["revision"], "content_hash": received["content_hash"], "status": "ACCEPTED"})
-                                peer_http = httpx.AsyncClient(transport=httpx.MockTransport(paired_exchange))
+                                peer_http = httpx.AsyncClient(transport=cloud_peer.transport(paired_exchange) if cloud_peer else httpx.MockTransport(paired_exchange))
                                 exchange = OptionExchangeClient("http://paired-studio", pairing_token="fixture-pairing-only", client=peer_http)
                                 local.inbox_pull = LocalInboxPuller(local_repository, imports, exchange, subject)
                                 await local.run_once()
@@ -1587,7 +1593,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             from src.options_service.research import LocalResearchService
                             from ati_shared_sdk.common.options.models import FeeRevision
                             from ati_shared_sdk.common.options.research_exchange import sample_projection
-                            peer_http = httpx.AsyncClient(transport=httpx.MockTransport(paired_exchange))
+                            peer_http = httpx.AsyncClient(transport=cloud_peer.transport(paired_exchange) if cloud_peer else httpx.MockTransport(paired_exchange))
                             exchange = OptionExchangeClient("http://paired-studio", pairing_token="fixture-pairing-only", client=peer_http)
                             local.research = LocalResearchService(local, exchange, verifier.audience, subject)
                             writer_app = local_options_app(local, jwt_secret="local-fixture-only", worker_enabled=False)
@@ -1676,10 +1682,20 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert (await writer_http.get(consent_path)).json()["resource_version"] == 2
                             await peer_http.aclose()
                             assert not any(actual.values()) and len(market.native.submitted) == 11
+                            if cloud_peer:
+                                projection = await cloud_peer.projection()
+                                assert projection['receipt_statuses'] == ['RECEIVED', 'REVIEWED', 'ACCEPTED_AS_DRAFT']
+                                assert projection['rounds'] == 1 and len(projection['facts']) == 2
+                                assert all(item['state'] == 'ACCEPTED' for item in projection['facts'])
+                                assert projection['facts'][-1]['revision'] == corrected.sample.revision
+                                assert projection['consent_enabled'] is False
+                                print('CLOUD_LOCAL_HTTP original flow: three receipts, one round, fee revision and consent revocation')
                             event_feed = await LocalOptionsRepository(sessions).events.feed(subject, limit=200)
                             assert any(item["event"]["event_type"] == "round.state" and
                                 item["event"]["payload"]["state"] == "CLOSED" for item in event_feed["items"])
                 finally:
+                    if cloud_peer:
+                        await cloud_peer.close()
                     async with sessions() as session:
                         await session.execute("DELETE FROM option_local_event WHERE JSON_UNQUOTE(JSON_EXTRACT(payload,'$.execution_target.account_id'))=:account", {"account": target.account_id})
                         await session.execute("DELETE FROM option_local_event_cursor WHERE subject=:subject AND NOT EXISTS (SELECT 1 FROM option_local_event WHERE subject=:subject)", {"subject": spec.confirmation.confirmed_by})

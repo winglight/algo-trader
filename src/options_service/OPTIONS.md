@@ -113,6 +113,18 @@ do not publish new package versions or certify Paper/Live accounts; image digest
 and certified scopes remain empty, and production release readiness stays false.
 Resolve and verify a separate lock before using another platform.
 
+The original six-service Local integration flow can use an actual Cloud
+Gateway/Studio subprocess with `ATI_OPTIONS_CLOUD_LOCAL_PEER_TEST=true`, alongside
+its existing `ATI_OPTIONS_NETWORK_TEST=true` and isolated test database settings.
+Set `ATI_OPTIONS_CLOUD_RUNTIME_SITE_PACKAGES` to the installed Shared SDK runtime
+site-packages directory. The Cloud peer fixture remains in the Cloud repository;
+Local interacts with it through HTTP and an owned process control channel.
+It seeds only the original frozen selection/bundle, then uses real signing,
+three-stage receipt persistence and research intake. Strategy generation and
+final user confirmation retain their separate Studio flow. The original native
+broker fixtures, eleven synthetic submissions and financial assertions remain;
+this does not certify Paper/Live trading or activate accounts.
+
 The original full Local/public SQL new-install, legacy-main upgrade and repeated
 execution have been checked on isolated MariaDB. Their 22 Options initialization
 blocks match, and the retained frozen PlanVersion reads identically through the
