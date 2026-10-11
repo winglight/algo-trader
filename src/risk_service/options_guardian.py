@@ -225,6 +225,12 @@ class OptionGuardian:
                             continue
                         lease = await self._orders().claim_writer(notice.protection_session_id, WriterLeaseClaim(context=target,
                             guardian_instance_id=self.instance_id, command_id="recover-exposure-" + str(uuid4())))
+                        # Claiming an unexpired lease for the same owner does
+                        # not extend it. Renew before the independent HTTP/DB
+                        # recovery work, using exactly the returned fence.
+                        lease = await self._orders().renew_writer(notice.protection_session_id, WriterLeaseRenew(context=target,
+                            guardian_instance_id=self.instance_id, guardian_epoch=lease.guardian_epoch,
+                            command_id="renew-recovery-" + str(uuid4())))
                         query = ProtectionOrdersQuery(context=target, protection_session_id=notice.protection_session_id,
                             basket_id=notice.basket_id, round_id=notice.round_id, plan_hash=notice.plan_hash)
                         orders = await self._orders().protection_snapshot(query)

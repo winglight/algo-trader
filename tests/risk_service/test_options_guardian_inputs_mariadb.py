@@ -88,6 +88,7 @@ from tests.account.test_options_repository_mariadb import evidence, copy
 from tests.orders.test_options_groups_mariadb import database as orders_database, inputs, rehash, record, execution
 from tests.risk_service.test_exposure_repository_mariadb import database
 from tests.market_data.options_quotes_fixture import market_environment
+from tests.options_http_fixture import options_http_client
 
 ROOT = Path(__file__).resolve().parents[2]
 upgrade_module = importlib.util.spec_from_file_location("options_upgrade_guard", ROOT.parent / "algo-trader-ib/scripts/options_upgrade_guard.py")
@@ -194,14 +195,14 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                         # for this flow only; native readers never certify it.
                         return copy(observation, executions_complete=True, lifecycle_complete=True, quality_reasons=[])
                 try:
-                    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=orders_app), base_url="http://orders") as orders_http, httpx.AsyncClient(transport=httpx.ASGITransport(app=risk_app), base_url="http://risk") as risk_http:
+                    async with options_http_client(orders_app, "http://orders") as orders_http, options_http_client(risk_app, "http://risk") as risk_http:
                         orders = OptionOrdersClient("http://orders", service_token=tokens["risk"], client=orders_http)
                         orders_app.state.option_group_service = OptionGroupService(groups, guard=guard,
                             risk=OptionProtectionClient("http://risk", service_token=tokens["orders"], client=risk_http))
                         account_orders = OptionOrdersClient("http://orders", service_token=tokens["account"], client=orders_http)
                         account_source = OptionAccountEvidenceService(OptionAccountRepository(sessions), broker=Broker(), orders=account_orders)
                         authority = OptionDispatchAuthorityClient("http://orders", service_token=tokens["broker-runner"], client=orders_http)
-                        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=account_app(account_source, tokens)), base_url="http://account") as account_http, market_environment(spec, tokens, dispatch_sessions=sessions, dispatch_authority=authority) as market:
+                        async with options_http_client(account_app(account_source, tokens), "http://account") as account_http, market_environment(spec, tokens, dispatch_sessions=sessions, dispatch_authority=authority) as market:
                             market.native.actual = actual
                             native_scope = RunnerAccountEvidence.scope(target)
                             capabilities = await market.client.capabilities(target)
@@ -398,7 +399,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             api_local = local
                             app = local_options_app(local, jwt_secret="local-fixture-only", worker_enabled=False)
                             authorization = create_access_token(subject, secret="local-fixture-only", expire_minutes=5)
-                            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://options",
+                            async with options_http_client(app, "http://options",
                                     headers={"Authorization": "Bearer " + authorization}) as local_http:
                                 selection_wire = json.loads((ROOT.parent / "ati-shared-sdk/tests/options/fixtures/golden-lifecycle.json").read_text())["selection"]
                                 # Existing synthetic fills use a fixed historical effective_at;
@@ -842,7 +843,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 body = {"context": target.model_dump(mode="json"),
                                     "expected_version": current_round["resource_version"], "reason": "user " + operation, **values}
                                 control_app = local_options_app(local, jwt_secret="local-fixture-only", worker_enabled=False)
-                                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=control_app), base_url="http://options",
+                                async with options_http_client(control_app, "http://options",
                                         headers={"Authorization": "Bearer " + authorization}) as user_http:
                                     base_path = "/options-api/v1/rounds/" + round_id
                                     if operation == "emergency-close":
@@ -932,7 +933,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             from decimal import Decimal
                             async def workspace_facts():
                                 app = local_options_app(local, jwt_secret="local-fixture-only", worker_enabled=False)
-                                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://options",
+                                async with options_http_client(app, "http://options",
                                         headers={"Authorization": "Bearer " + authorization}) as workspace_http:
                                     response = await workspace_http.get(path + "/workspace", params=workspace_query)
                                     assert response.status_code == 200, response.text
@@ -1093,7 +1094,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert next_view["previous_round"]["round_id"] == round_id
                             assert next_view["previous_round"]["plan_version"] == spec.plan_version
                             execution_app = local_options_app(local, jwt_secret="local-fixture-only", worker_enabled=False)
-                            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=execution_app), base_url="http://options",
+                            async with options_http_client(execution_app, "http://options",
                                     headers={"Authorization": "Bearer " + authorization}) as execution_http:
                                 execution_path = "/options-api/v1/rounds/" + round_id + "/execution"
                                 first = await execution_http.get(execution_path, params={"kind": "groups", "limit": 1})
@@ -1492,7 +1493,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             exchange = OptionExchangeClient("http://paired-studio", pairing_token="fixture-pairing-only", client=peer_http)
                             local.research = LocalResearchService(local, exchange, verifier.audience, subject)
                             writer_app = local_options_app(local, jwt_secret="local-fixture-only", worker_enabled=False)
-                            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=writer_app), base_url="http://options",
+                            async with options_http_client(writer_app, "http://options",
                                     headers={"Authorization": "Bearer " + authorization}) as writer_http:
                                 status = await writer_http.get("/options-api/v1/rounds/" + round_id + "/writer")
                                 assert status.status_code == 200 and status.json()["emergency"]["phase"] == "CLOSED", status.text
