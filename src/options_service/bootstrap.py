@@ -94,10 +94,13 @@ def create_runtime(env=None):
         exchange = OptionExchangeClient(env.get("ATI_OPTIONS_EXCHANGE_URL"), pairing_token=env.get("ATI_OPTIONS_PAIRING_TOKEN"))
     require(not env.get("ATI_OPTIONS_EXCHANGE_SUBJECT") or (exchange is not None and imports is not None),
         "EXCHANGE_PULL_UNCONFIGURED", "Automatic reception requires paired transport and trusted exchange configuration.")
+    from .model_inputs import LocalModelSource
+    model_path, model_sha = env.get("ATI_OPTIONS_MODEL_REFERENCE_FILE"), env.get("ATI_OPTIONS_MODEL_REFERENCE_SHA256")
+    model_source = LocalModelSource(model_path,model_sha) if model_path or model_sha else None
     service = LocalOptionsService(repository, risk=risk, orders=orders, guard=guard, protection=protection, imports=imports,
         market=market if env.get("ATI_OPTIONS_IMPORT_FEED") else None, feed=env.get("ATI_OPTIONS_IMPORT_FEED"), exchange=exchange,
         exchange_subject=env.get("ATI_OPTIONS_EXCHANGE_SUBJECT"), market_pubsub=PubSubChannel(redis), account=account,
-        new_entry_enabled=entry_flag == "true")
+        new_entry_enabled=entry_flag == "true",model_source=model_source)
     registrar = ServiceRegistrar(redis, ServiceRegistrationConfig(name="options",
         registry_key=env.get("SERVICE_REGISTRY_KEY", "services:registry"),
         url=env.get("OPTIONS_SERVICE_ADVERTISE_URL", "http://127.0.0.1:8118"),

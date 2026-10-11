@@ -65,9 +65,10 @@ class AdoptProposal(EvidenceModel):
 
 
 class LocalProposalService:
-    def __init__(self, service, *, market, feed):
+    def __init__(self, service, *, market, feed, model_source=None):
         require(bool(feed), "PROPOSAL_FEED_UNCONFIGURED", "Proposal quotes require an explicit local feed.")
         self.service, self.repository, self.market, self.feed = service, service.repository, market, feed
+        self.model_source = model_source
 
     async def get(self, proposal_id, subject):
         async with self.repository.sessions() as session:
@@ -103,9 +104,11 @@ class LocalProposalService:
             {"id": basket_id, "payload": wire(result), "hash": digest(result)})
         await session.execute("UPDATE option_local_basket SET resource_version=resource_version+1 WHERE basket_id=:id", {"id": basket_id})
 
-    async def generate(self, basket_id, request, subject, command_id, *, research_inputs=None):
+    async def generate(self, basket_id, request, subject, command_id, *, research_inputs=None, server_request=None):
         body = request.model_dump(mode="json")
-        if research_inputs is not None:
+        if server_request is not None:
+            body = server_request.model_dump(mode="json")
+        elif research_inputs is not None:
             body = {"proposal": body, "model_inputs": research_inputs.model_dump(mode="json")}
         async with self.repository.sessions() as session:
             basket = await self.repository.basket(session, basket_id, subject)
@@ -134,6 +137,11 @@ class LocalProposalService:
             purpose="ENTRY", feed=self.feed, max_age_ms=spec.entry_policy.max_quote_age_ms,
             max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms)
         market = await self.market.snapshot(query)
+        server_evidence = None
+        if server_request is not None:
+            require(self.model_source is not None, "MODEL_SOURCE_UNCONFIGURED", "Server model reference inputs are not configured.")
+            research_inputs, server_evidence = await self.model_source.inputs(self.market,spec,
+                {quote.contract_id:quote for quote in market.quotes},request.groups,server_request)
         await self.service.guard.guard(spec.execution_target)
         async with self.repository.sessions() as session:
             basket = await self.repository.basket(session, basket_id, subject, lock=True)
@@ -229,16 +237,19 @@ class LocalProposalService:
                     for layer in layers:
                         modeled = current_model[layer["leg_id"]]
                         layer["b"] = {"model_price": modeled["model_price"], "research_only": True,
-                                      "valuation": modeled["valuation"], "input_basis": calculated["input_basis"],
+                                      "valuation": modeled["valuation"], "input_basis": server_evidence["input_basis"] if server_evidence is not None else calculated["input_basis"],
                                       "reason_codes": sorted(set(modeled["valuation"]["reason_codes"] + ["MODEL_NOT_CERTIFIED_FOR_ENTRY"]))}
                     model_evidence = {key:value for key,value in calculated.items() if key not in {"price_layers", "variants"}}
                     model_evidence.update(available=False, reason_codes=["MODEL_NOT_CERTIFIED_FOR_ENTRY"], **clock)
                     research_variants = [{**variant, "price_layers": layers, "model_evidence": model_evidence} for variant in calculated["variants"]]
+            if server_evidence is not None:
+                model_evidence.update(server_evidence)
             variants.extend(research_variants)
             result = {"proposal_id": self.repository.operation_id(basket_id, subject, command_id),
                 "basket_id": basket_id, "resource_version": request.expected_version, "basket_hash": digest(draft),
                 **clock,
-                "pricing_template_pin": pricing_pin, "input_hash": digest([draft, body, clock, market.model_dump(mode="json")]),
+                "pricing_template_pin": pricing_pin, "input_hash": digest([draft, body, clock, market.model_dump(mode="json")] +
+                    ([server_evidence,model_inputs] if server_evidence is not None else [])),
                 "price_layers": layers, "market_evidence": market.model_dump(mode="json"), "variants": variants,
                 "model_evidence": model_evidence,
                 **({"model_inputs": model_inputs} if model_inputs is not None else {})}

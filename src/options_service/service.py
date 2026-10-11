@@ -16,7 +16,7 @@ from .repository import require_new_entry
 
 
 class LocalOptionsService:
-    def __init__(self, repository, *, risk, orders, guard, protection=None, imports=None, market=None, feed=None, exchange=None, exchange_subject=None, market_pubsub=None, account=None, new_entry_enabled=True):
+    def __init__(self, repository, *, risk, orders, guard, protection=None, imports=None, market=None, feed=None, exchange=None, exchange_subject=None, market_pubsub=None, account=None, new_entry_enabled=True, model_source=None):
         self.repository, self.risk, self.orders, self.guard = repository, risk, orders, guard
         self.new_entry_enabled = new_entry_enabled
         self.market_pubsub = market_pubsub
@@ -29,7 +29,7 @@ class LocalOptionsService:
         self.grants = DailyGrantRepository(repository)
         self.imports = imports
         from .proposals import LocalProposalService
-        self.proposals = LocalProposalService(self, market=market, feed=feed) if market is not None else None
+        self.proposals = LocalProposalService(self, market=market, feed=feed, model_source=model_source) if market is not None else None
         from .events import LocalReceiptDelivery
         self.delivery = LocalReceiptDelivery(repository, exchange) if exchange is not None else None
         from .exchange_pull import LocalInboxPuller

@@ -1,3 +1,37 @@
+## Server model research inputs
+
+POST `/options-api/v1/baskets/{basket_id}/server-research-proposals` accepts
+`{proposal, threshold, profit_cap}` with the original proposal/CAS/idempotency
+fields. The server loads a configured immutable reference file, reads a scoped
+native underlying snapshot through Market/Runner and inverts the current exact
+leg bid/ask mid to IV. Normalized inputs, file hash, source pins and model results
+are retained in the existing proposal receipt. Same-key replay does not read
+changed sources or refresh timestamps. No executable model spec is produced.
+
+Set `ATI_OPTIONS_MODEL_REFERENCE_FILE` and `ATI_OPTIONS_MODEL_REFERENCE_SHA256`
+together in the existing Options service environment. The file is at most 1 MiB:
+`{"schema":"ati.option.local-model-references.v1","documents":[...]}`. Supply
+one `option.reference-input/v1` RATES, DIVIDENDS and TRADING_CALENDAR document per
+SPY/QQQ. Validation is shared with Studio's existing reference input contract.
+Each document must use the current `profile_id` as `provider_connection_id` and
+Shared `account_key(context)` as `entitlement_scope`. Preserve actual source URL,
+revision/check time, complete validity/coverage, continuous ACT/365F rate points,
+announced dividends and explicit sessions including closed dates. Rate/dividend
+and calendar coverage must extend through each contract's last trade time.
+Reference receipt time is sampled by the server when read; publication/check time
+is never rewritten or used as receipt time. Do not populate missing data with
+zeros or inferred expiration cutoffs. Prepare the file from verified licensed
+source records; the file and its hash are local administrator configuration,
+not user-submitted request fields.
+
+Compute exact byte SHA256, update both configuration values and restart Options
+when installing a new reference version. A changed file with an old hash is
+rejected. The original declared research input endpoint remains available;
+neither mode certifies data rights, numerical behavior or broker execution.
+Native snapshot feed/time basis are recorded and model proposals stay research
+only, unavailable for adoption. Missing bid/ask, sizes, stale/skewed inputs,
+incomplete coverage and failed IV inversion reject the current calculation.
+
 # Local options orchestration
 
 The optional POST `/options-api/v1/baskets/{basket_id}/research-proposals`
@@ -6,7 +40,7 @@ the existing durable proposal job. It retains normalized declared inputs and
 uses Shared SDK model pricing for B, T03 and T05 research results. These results
 carry `execution_authority=false`; T03/T05 have no executable spec and cannot
 be adopted. The draft workspace can load declared model inputs and edit the
-T03/T05 terms; provider input qualification and model execution remain unfinished.
+T03/T05 terms; server reference inputs can also be read via the endpoint below. Model execution remains gated.
 
 The independent service owns local baskets, immutable confirmed plans, manual
 single-round and explicit daily-first grants, and durable opening work. It uses Shared SDK contracts and

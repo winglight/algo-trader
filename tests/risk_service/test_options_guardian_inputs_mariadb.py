@@ -739,6 +739,59 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert (await local_http.post(path+"/research-proposals",json=research_body,
                                     headers={"Idempotency-Key": model_job.request.headers["Idempotency-Key"]})).json() == model_job.json()
                                 assert (await local_http.get("/options-api/v1/proposals/"+research["proposal_id"])).json() == research
+                                # Same model research terms and fixed basket, now
+                                # built server-side from scoped native quotes.
+                                from tempfile import TemporaryDirectory
+                                from hashlib import sha256
+                                from src.options_service.model_inputs import LocalModelSource
+                                from ati_shared_sdk.common.options.account_evidence import account_key
+                                from ati_shared_sdk.common.options.canonical import canonical_bytes
+                                from datetime import date
+                                model_now=datetime.now(timezone.utc)
+                                reference_time=utc_string(model_now)
+                                expiry_time=model_inputs['valuations'][0]['last_trade_at']
+                                shared_document=dict(schema='option.reference-input/v1',provider_connection_id=target.profile_id,
+                                    entitlement_scope=account_key(target),underlying='SPY',source_url='https://fixture.invalid/original-reference',
+                                    source_revision='original-server-reference-1',checked_at=reference_time,valid_from=reference_time,
+                                    valid_to=expiry_time,coverage_complete=True)
+                                sessions_calendar=[]
+                                day=model_now.astimezone(ZoneInfo('America/New_York')).date()
+                                last_day=date.fromisoformat(spec.legs[0].contract.expiry)
+                                while day<=last_day:
+                                    closed=day.weekday()>=5
+                                    sessions_calendar.append(dict(trade_date=day.isoformat(),closed=closed,**({} if closed else
+                                        dict(open_at=day.isoformat()+'T13:30:00Z',option_last_trade_at=day.isoformat()+'T20:00:00Z'))))
+                                    day+=timedelta(days=1)
+                                source_documents=[dict(shared_document,dataset_kind='RATES',rate_as_of=reference_time,
+                                    compounding='CONTINUOUS',day_count='ACT_365F',rate_points=[dict(tenor_seconds=31536000,zero_rate='0.03')]),
+                                    dict(shared_document,dataset_kind='DIVIDENDS',dividends=[]),
+                                    dict(shared_document,dataset_kind='TRADING_CALENDAR',sessions=sessions_calendar)]
+                                source_body=canonical_bytes(dict(schema='ati.option.local-model-references.v1',documents=source_documents))
+                                with TemporaryDirectory(prefix='ati-original-model-source-') as directory:
+                                    source_path=Path(directory)/'references.json';source_path.write_bytes(source_body)
+                                    local.proposals.model_source=LocalModelSource(source_path,sha256(source_body).hexdigest())
+                                    server_body=dict(proposal=research_body['proposal'],threshold=model_inputs['threshold'],profit_cap=model_inputs['profit_cap'])
+                                    server_job=await local_http.post(path+'/server-research-proposals',json=server_body,
+                                        headers={'Idempotency-Key':'original-server-research'})
+                                    assert server_job.status_code==202,server_job.text
+                                    server_result=(await local_http.get(server_job.json()['status_url'])).json()['result']
+                                    assert server_result['model_evidence']['input_basis']=='SERVER_REFERENCES_AND_NATIVE_QUOTES'
+                                    assert server_result['model_evidence']['reference_file_sha256']==sha256(source_body).hexdigest()
+                                    assert not server_result['model_evidence']['execution_authority']
+                                    assert {item['contract']['contract_id'] for item in server_result['model_inputs']['valuations']}=={leg.contract.contract_id for leg in spec.legs}
+                                    assert all(item['iv_source'].startswith('BOUNDED_QUOTE_INVERSION:ALPACA:') for item in server_result['model_inputs']['valuations'])
+                                    assert server_result['model_inputs']['underlying_quote']['source']=='ALPACA:native_stock_market'
+                                    assert all(item['b']['model_price'] is not None for item in server_result['price_layers'])
+                                    assert all(not v['available'] and v['spec'] is None for v in server_result['variants'] if v.get('requires_model'))
+                                    # Durable same-key replay does not re-read source
+                                    # bytes or acquire another native snapshot.
+                                    source_path.write_text('{}')
+                                    assert (await local_http.post(path+'/server-research-proposals',json=server_body,
+                                        headers={'Idempotency-Key':'original-server-research'})).json()==server_job.json()
+                                    changed=await local_http.post(path+'/server-research-proposals',json=server_body,
+                                        headers={'Idempotency-Key':'changed-server-source'})
+                                    assert changed.status_code==422 and changed.json()['error']['code']=='MODEL_SOURCE_CHANGED',changed.text
+                                local.proposals.model_source=None
                                 # Use the latest quote proposal from this same
                                 # calculation, rather than the quote predating
                                 # the user's research input review.

@@ -13,7 +13,7 @@ from ati_shared_sdk.common.options.canonical import strict_json_loads
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.market import OptionMarketQuery
 from ati_shared_sdk.common.options.market_calendar import OptionMarketCalendarQuery
-from ati_shared_sdk.common.options.underlying_market import UnderlyingHistoryQuery, UnderlyingSubscription, UnderlyingControl
+from ati_shared_sdk.common.options.underlying_market import UnderlyingHistoryQuery, UnderlyingSubscription, UnderlyingControl, UnderlyingScope
 
 router = APIRouter(prefix="/internal/options/v1", tags=["option-market"])
 
@@ -76,6 +76,11 @@ async def raw_snapshot(request: Request):
 @router.post("/history")
 async def history(request: Request):
     return await _native_read(request, OptionHistoryRequest, "option_history")
+
+
+@router.post("/underlying/snapshot")
+async def underlying_snapshot(request: Request):
+    return await _read(request, UnderlyingScope, "underlying_snapshot")
 
 
 @router.post("/underlying/history")

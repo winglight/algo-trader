@@ -1,3 +1,5 @@
+import {researchInputSummary} from './research-plan';
+
 type Row=Record<string,unknown>;
 const row=(value:unknown):Row=>value && typeof value==='object'?value as Row:{};
 const rows=(value:unknown):Row[]=>Array.isArray(value)?value.map(row):[];
@@ -40,6 +42,7 @@ function researchDetails(value:Row,esc:(value:unknown)=>string){
 }
 export function proposalResults(proposal:Row, esc:(value:unknown)=>string):string {
   return `<h3>当前方案</h3><p>估价时刻 ${esc(proposal.valuation_at)}${proposal.target_at?` · 固定目标时刻 ${esc(proposal.target_at)}`:''}</p>
+    ${proposal.model_inputs?`<details><summary>本次模型输入来源</summary>${researchInputSummary(proposal.model_inputs,esc)}</details>`:''}
     <div class="table-wrap"><table><thead><tr><th>腿 / 数量</th><th>Bid / Ask</th><th>时刻 / Feed</th><th>参考来源 / 价格</th><th>模型 B</th></tr></thead><tbody>${rows(proposal.price_layers).map(value=>`<tr><td>${esc(value.leg_id)} / ${esc(value.quantity)}</td><td>${esc(row(value.a).bid)} / ${esc(row(value.a).ask)}</td><td>${esc(row(value.a).as_of)} / ${esc(row(value.a).feed)}</td><td>${esc(value.selected_source)} / ${esc(value.effective_reference_price)}</td><td>${esc(row(value.b).model_price ?? '—')}<br>${esc(reasons(row(value.b).reason_codes))}</td></tr>`).join('')}</tbody></table></div>
     ${rows(proposal.variants).map(value=>`<div class="variant" data-variant="${esc(value.variant_id)}"><h4>${esc(variantLabels[String(value.variant_id)] || value.variant_id)}${value.research_only?' · 研究方案':''}</h4><p>有符号净价：${esc(value.entry_signed_limit ?? '—')} · 最大到期损失（含研究假设费用）：${esc(row(value.expiry_risk_cash).max_loss_cash ?? '—')}</p>${researchDetails(value,esc)}${reasons(value.reason_codes)?`<p>${esc(reasons(value.reason_codes))}</p>`:''}<button data-adopt="${esc(value.variant_id)}" ${value.available && !value.research_only?'':'disabled'}>采用此方案</button></div>`).join('')}`;
 }

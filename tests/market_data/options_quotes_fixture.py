@@ -229,6 +229,9 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
             stream = StockStream(kind)
             stock_streams.append(stream)
             return stream
+        async def get_snapshot(self, symbol):
+            assert symbol == 'SPY'
+            return dict(latest_quote=dict(timestamp=datetime.now(timezone.utc),bid_price=600.10,ask_price=600.12,bid_size=10,ask_size=12))
         async def get_account(self):
             return {"id": "fixture-native-account"}
     class Native(AlpacaPaperAdapter):
