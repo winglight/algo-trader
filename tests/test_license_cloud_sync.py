@@ -253,7 +253,7 @@ def test_local_license_syncs_environment_and_runtime_lease_from_cloud(
         json_payload: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         calls.append((method, path, json_payload))
-        assert base_url == "https://ati-gateway.broyustudio.com"
+        assert base_url == license_state.default_cloud_gateway_url()
         assert session_token == "session-token"
         if path == "/cloud/me/local-environments":
             return {
@@ -303,7 +303,7 @@ def test_local_license_syncs_environment_and_runtime_lease_from_cloud(
     assert "api" in state["allowed_services"]
     assert "agents" in state["allowed_services"]
     assert "screeners" in state["allowed_services"]
-    assert state["cloud_authorization"]["gateway_url"] == "https://ati-gateway.broyustudio.com"
+    assert state["cloud_authorization"]["gateway_url"] == license_state.default_cloud_gateway_url()
     assert state["cloud_authorization"]["session_token"] is None
     assert state["cloud_authorization"]["session_token_present"] is True
     assert state["cloud_authorization"]["runtime_access_token"] is None
@@ -337,7 +337,7 @@ def test_cloud_sync_enforces_local_license_without_enable_env_flag(
         json_payload: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         calls.append(path)
-        assert base_url == "https://ati-gateway.broyustudio.com"
+        assert base_url == license_state.default_cloud_gateway_url()
         assert session_token == "session-token"
         if path == "/cloud/me/local-environments":
             return {
@@ -623,7 +623,7 @@ def test_local_install_anchor_comes_from_cloud_and_is_not_persisted_to_file(
     ) -> dict[str, Any]:
         assert method == "POST"
         assert path == "/cloud/local-installations/bootstrap"
-        assert base_url == "https://ati-gateway.broyustudio.com"
+        assert base_url == license_state.default_cloud_gateway_url()
         assert session_token is None
         assert require_session_token is False
         assert json_payload is not None
@@ -721,7 +721,7 @@ def test_license_cloud_sync_route_binds_environment_and_fetches_lease(
         runtime_access_token: str | None = None,
         json_payload: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        assert base_url == "https://ati-gateway.broyustudio.com"
+        assert base_url == license_state.default_cloud_gateway_url()
         assert session_token == "session-token"
         if path == "/cloud/me/local-environments":
             return {
@@ -1170,7 +1170,7 @@ def test_local_license_fetches_bound_cloud_account_summary(
         runtime_access_token: str | None = None,
         json_payload: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        assert base_url == "https://ati-gateway.broyustudio.com"
+        assert base_url == license_state.default_cloud_gateway_url()
         assert runtime_access_token == "stored-runtime-token"
         assert json_payload is None
         if path == "/cloud/auth/me":
