@@ -327,11 +327,13 @@ async def flex_cancellation_flow(journal, normalizer, collector, groups, session
     fields = dict(accountId=native["native_account_ref"], assetCategory="OPT", currency="USD", levelOfDetail="EXECUTION",
         conid=str(native["contract"]["conId"]), symbol=native["contract"]["localSymbol"], multiplier="100",
         buySell="BUY", quantity="2", tradePrice="1.24", tradeDate="20261007", tradeID="native-trade-1",
-        transactionID="native-transaction-1", ibExecID=original["execId"])
+        transactionID="native-transaction-1", ibExecID=original["execId"], ibCommissionCurrency="USD",
+        ibCommission="-0.62", taxes="0", proceeds="-248", netCash="-248.62")
     ET.SubElement(trades, "Trade", **fields)
     ET.SubElement(trades, "Trade", **{**fields, "tradeID": "native-cancel-2", "transactionID": "native-transaction-2",
         "quantity": "-2", "origTradeID": "native-trade-1", "origTransactionID": "native-transaction-1",
-        "origTradeDate": "20261007", "origTradePrice": "1.24"})
+        "origTradeDate": "20261007", "origTradePrice": "1.24", "ibCommission": "0.62",
+        "proceeds": "248", "netCash": "248.62"})
     raw = ET.tostring(root)
     archive = OptionLifecycleArchive(sessions)
     scope = RunnerOptionContext.scope(target)
@@ -386,15 +388,18 @@ async def flex_cancellation_flow(journal, normalizer, collector, groups, session
         assert sum(abs(item["signed_remaining_contracts"]) for item in await lots(sessions, target)) == 2
         before = (await journal.page(query(target))).head_sequence
         receipt = await client.import_option_flex_statement(request)
-        assert not receipt.complete and receipt.unresolved_refs[0].startswith("FLEX_TRADE_CANCEL_PENDING:")
+        assert not receipt.complete and any(item.startswith("FLEX_TRADE_CANCEL_PENDING:") for item in receipt.unresolved_refs)
+        assert any(item.startswith("FLEX_FEE_PENDING:") for item in receipt.unresolved_refs)
         await RunnerOptionNormalizer(journal).replay(adapter, target)
         receipt = await client.import_option_flex_statement(request)
         assert receipt.complete
-        assert (await journal.page(query(target))).head_sequence == before + 2
+        # Both independent receipts retain their raw source and normalized fact.
+        assert (await journal.page(query(target))).head_sequence == before + 4
         await RunnerOptionNormalizer(journal).replay(adapter, target)
         assert await client.import_option_flex_statement(request) == receipt
     page = await journal.page(query(target, after=before))
-    bust = page.events[-1].fact
+    bust = next(event.fact for event in page.events if event.kind == "NORMALIZED"
+        and event.fact.kind == "EXECUTION" and event.fact.is_bust)
     assert bust.kind == "EXECUTION" and bust.is_bust and bust.revision == 3
     assert bust.contracts is None and bust.price is None
     await collector.ingest(page)
@@ -403,9 +408,10 @@ async def flex_cancellation_flow(journal, normalizer, collector, groups, session
     state = await groups.details(target, group_id)
     assert "ALLOCATION_PENDING" in state["progress_reasons"]
     async with sessions() as session:
-        fees = (await session.execute("SELECT revision,status FROM option_fee_revision WHERE account_key=:key ORDER BY revision",
+        fees = (await session.execute("SELECT revision,status,fee_cash FROM option_fee_revision WHERE account_key=:key ORDER BY revision",
             {"key": account_key(target)})).mappings().all()
-        assert [(row["revision"], row["status"]) for row in fees] == [(1, "PROVISIONAL"), (2, "PROVISIONAL"), (3, "FINAL"), (4, "FINAL")]
+        assert [(row["revision"], row["status"]) for row in fees] == [(1, "PROVISIONAL"), (2, "PROVISIONAL"), (3, "FINAL"), (4, "FINAL"), (5, "FINAL")]
+        assert str(fees[-1]["fee_cash"]) == "0E-12"
     later = deepcopy(native)
     later["execution"]["execId"] = original["execId"].rpartition(".")[0] + ".03"
     from ati_shared_sdk.common.options.canonical import canonical_bytes
