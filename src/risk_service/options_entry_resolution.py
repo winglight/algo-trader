@@ -25,7 +25,7 @@ async def terminal(repository, session, request):
     if item is None:
         return None
     outcome = OptionEntryOutcome.model_validate(strict_json_loads(item["payload"]))
-    require(outcome.request == request and outcome.state != "PREPARED"
+    require(outcome.request == request and outcome.state in {"REJECTED","CANCELED"}
             and item["request_hash"] == digest(request.model_dump(mode="json"))
             and item["round_id"] == request.round_id
             and item["payload_hash"] == digest(outcome.model_dump(mode="json")),
@@ -72,6 +72,11 @@ async def outcome(service, request, *, cancel=False):
     except OptionDomainError as exc:
         if exc.status >= 500:
             raise
+        if request.model_policy is not None and exc.code in {"ENTRY_TRIGGER_NOT_MET","ENTRY_UNDERLYING_TRIGGER_NOT_MET"}:
+            # Recover concurrent preparation/cancellation first; waiting is
+            # not a permanent fence and never consumes the command identity.
+            previous = await resolve(service,request)
+            return previous or OptionEntryOutcome.create(request,"WAITING",reasons=[exc.code])
         # Under the same account lock, a concurrent successful prepare wins;
         # otherwise this fence prevents its delayed transaction from committing.
         return await resolve(service, request, state="REJECTED", reasons=[exc.code])

@@ -3,17 +3,18 @@
 import asyncio
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, model_validator, model_serializer
 
 from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Hash, Identifier
 from ati_shared_sdk.common.options.canonical import decimal_string, decimal_value, digest, utc_datetime, utc_string
 from ati_shared_sdk.common.options.economics import expiry_risk, quote_boundary_limit, quote_value, signed_net
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.market import OptionMarketQuery
-from ati_shared_sdk.common.options.models import ExecutionTarget, JobAccepted, OptionExecutionSpec
+from ati_shared_sdk.common.options.models import ExecutionTarget, JobAccepted, OptionExecutionSpec, TemplatePin
 
 from .repository import checked, row, wire
 from .research_proposals import model_proposals, pricing_clock
+from .model_plan import ModelPlanInput
 
 
 T01 = {"algorithm": "quote-boundary/1", "pricing": "CROSS_BID_ASK_PLUS_BUFFER",
@@ -39,7 +40,7 @@ class LegPriceInput(EvidenceModel):
         return self
 
 
-class SaveDraft(EvidenceModel):
+class SaveDraft(ModelPlanInput):
     expected_version: int = Field(ge=1)
     spec: OptionExecutionSpec
     price_inputs: list[LegPriceInput] = Field(min_length=1, max_length=4)
@@ -61,7 +62,15 @@ class SaveDraft(EvidenceModel):
 class AdoptProposal(EvidenceModel):
     expected_version: int = Field(ge=1)
     proposal_hash: Hash
-    variant_id: Literal["T01", "CUSTOM"]
+    variant_id: Literal["T01", "CUSTOM","T03","T05"]
+    model_template_pin: TemplatePin | None = None
+
+    @model_serializer(mode="wrap")
+    def quote_adoption(self, handler):
+        wire=handler(self)
+        if self.model_template_pin is None:
+            wire.pop("model_template_pin",None)
+        return wire
 
 
 class LocalProposalService:
@@ -79,7 +88,7 @@ class LocalProposalService:
             return checked(saved["payload"], saved["payload_hash"])
 
     async def save_draft(self, request, subject, command_id, *, receipt_kind="DRAFT", receipt_request=None):
-        await self.service.check_plan_source(request.spec, subject)
+        await self.service.check_plan_source(request.spec, subject,model_policy=request.model_policy)
         await self.service.guard.guard(request.spec.execution_target)
         body, basket_id = request.model_dump(mode="json"), request.spec.basket_id
         receipt_request = body if receipt_request is None else receipt_request
@@ -131,7 +140,9 @@ class LocalProposalService:
         pricing_pin=next((pin for pin in draft_pins if pin['kind']=='PRICING'),T01_PIN)
         retained_pins=[pin for pin in draft_pins if pin['kind']!='PRICING']
         spec = OptionExecutionSpec.model_validate(draft["spec"])
-        current = await self.service.check_plan_source(spec, subject)
+        from ati_shared_sdk.common.options.model_entry import OptionModelEntryPolicy
+        draft_model = OptionModelEntryPolicy.model_validate(draft["model_policy"]) if draft.get("model_policy") else None
+        current = await self.service.check_plan_source(spec, subject,model_policy=draft_model)
         await self.service.guard.guard(spec.execution_target)
         query = OptionMarketQuery(context=spec.execution_target, legs=spec.legs, bindings=spec.bindings,
             purpose="ENTRY", feed=self.feed, max_age_ms=spec.entry_policy.max_quote_age_ms,
@@ -247,7 +258,7 @@ class LocalProposalService:
                 model_evidence.update(server_evidence)
             variants.extend(research_variants)
             result = {"proposal_id": self.repository.operation_id(basket_id, subject, command_id),
-                "basket_id": basket_id, "resource_version": request.expected_version, "basket_hash": digest(draft),
+                "basket_id": basket_id, "resource_version": request.expected_version, "basket_hash": digest(draft), "groups":request.groups,
                 **clock,
                 "pricing_template_pin": pricing_pin, "input_hash": digest([draft, body, clock, market.model_dump(mode="json")] +
                     ([server_evidence,model_inputs] if server_evidence is not None else [])),
@@ -265,6 +276,17 @@ class LocalProposalService:
 
     async def adopt(self, basket_id, proposal_id, request, subject, command_id):
         body = {"proposal_id": proposal_id, **request.model_dump(mode="json")}
+        # Same-key replay precedes source refresh or Risk re-evaluation.
+        async with self.repository.sessions() as session:
+            await self.repository.basket(session,basket_id,subject)
+            prior=await self.repository.previous(session,basket_id,subject,command_id,"ADOPT",body)
+            if prior:return prior
+        model_candidate=None
+        if request.variant_id in {"T03","T05"}:
+            from .model_adoption import candidate
+            model_candidate=await candidate(self.service,basket_id,proposal_id,request,subject,command_id)
+        else:
+            require(request.model_template_pin is None,"MODEL_POLICY_CHANGED","Quote adoption does not accept a model pin.")
         current = await self.repository.read(basket_id, subject)
         await self.service.guard.guard(ExecutionTarget.model_validate(current["execution_target"]))
         async with self.repository.sessions() as session:
@@ -283,18 +305,26 @@ class LocalProposalService:
             require(proposal["proposal_hash"] == request.proposal_hash and proposal["resource_version"] == request.expected_version,
                     "PROPOSAL_CHANGED", "Proposal belongs to another draft version.")
             now = await self.repository.now(session)
-            require(now < utc_datetime(proposal["market_evidence"]["expires_at"]), "PROPOSAL_STALE", "Refresh quotes and generate another proposal.")
+            if model_candidate is None:
+                require(now < utc_datetime(proposal["market_evidence"]["expires_at"]), "PROPOSAL_STALE", "Refresh quotes and generate another proposal.")
+            else:
+                require(now<utc_datetime(model_candidate["model_adoption_review"]["evidence"]["expires_at"]),
+                    "PLAN_REVIEW_EXPIRED","Model adoption needs its fresh independent review.")
             variant = next(item for item in proposal["variants"] if item["variant_id"] == request.variant_id)
-            require(variant["available"], "PROPOSAL_BLOCKED", "This variant lacks executable inputs.")
+            require(model_candidate is not None or variant["available"], "PROPOSAL_BLOCKED", "This variant lacks executable inputs.")
             if variant.get("requires_model"):
                 require(proposal["target_at"] is None or now < utc_datetime(proposal["target_at"]),
                         "TARGET_EXPIRED", "Target has expired.")
             draft_row = await row(session, "SELECT * FROM option_local_draft WHERE basket_id=:id", {"id": basket_id})
             draft = checked(draft_row["payload"], draft_row["payload_hash"])
             require(digest(draft) == proposal["basket_hash"], "PROPOSAL_CHANGED", "Draft inputs have changed.")
-            result = {**draft, "spec": variant["spec"], "resource_version": request.expected_version + 1,
+            require(model_candidate is not None or not draft.get("model_policy"),"MODEL_POLICY_CHANGED",
+                "Apply quote pricing before adopting a quote-only alternative.")
+            result = {**draft, "spec": model_candidate["spec"] if model_candidate else variant["spec"], "resource_version": request.expected_version + 1,
                 "adopted_proposal_id": proposal_id, "adopted_variant_id": request.variant_id,
                 "price_layers": variant["price_layers"]}
+            if model_candidate is not None:
+                result.update(model_candidate)
             await self._draft(session, basket_id, result)
             await self.repository.receipt(session, basket_id, subject, command_id, "ADOPT", body, result)
             return result
