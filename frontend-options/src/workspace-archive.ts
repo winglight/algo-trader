@@ -1,4 +1,4 @@
-import {request} from './api';
+import {downloadCsv,request} from './api';
 type Row=Record<string,any>;
 type Escape=(value:unknown)=>string;
 const value=(input:unknown)=>input===null || input===undefined?'—':String(input);
@@ -6,7 +6,7 @@ const time=(input:unknown)=>input?new Date(String(input)).toLocaleString('zh-CN'
 
 export function archiveMarkup(head:(id:string,title:string)=>string,item:Row){
   const basket=encodeURIComponent(item.basket_id);
-  return `<section id="workspace-results" class="card workspace-pane" hidden>${head('workspace-results','轮次绩效与归档')}<div class="workspace-pane-body pad"><div data-archive-results>进入此区域后读取本组合实际轮次绩效。</div><div class="workspace-event-actions"><button type="button" id="workspace-results-refresh">刷新归档结果</button><button type="button" id="workspace-results-more" hidden>更多轮次</button><a class="button" data-nav href="/options/performance?basket_id=${basket}&environment=${encodeURIComponent(item.execution_target.environment)}&view=rounds">查看本组合绩效报表 →</a></div></div></section><section id="workspace-archive" class="card workspace-pane" hidden>${head('workspace-archive','复盘与复用')}<div class="workspace-pane-body pad"><p data-archive-status>本轮已完成。</p><p class="section-note">历史成交与费用按原轮次保留。费用更正更新原结果；新行情不改变归档收益。下一轮需重新人工开始，并再次通过入场条件。</p><div class="archive-actions" data-archive-start></div><div class="archive-actions"><button type="button" id="archive-revalue">原合约重新评估</button><button type="button" id="archive-snapshot">查看原分析与确认快照</button><a class="button" data-nav href="/options/inbox">导入重新选约方案 →</a></div><p class="section-note">修改执行价或到期日须生成新组合；编辑当前计划需重新保存、预检和确认。</p></div></section>`;
+  return `<section id="workspace-results" class="card workspace-pane" hidden>${head('workspace-results','轮次绩效与归档')}<div class="workspace-pane-body pad"><div data-archive-results>进入此区域后读取本组合实际轮次绩效。</div><div class="workspace-event-actions"><button type="button" id="workspace-results-refresh">刷新归档结果</button><button type="button" id="workspace-results-more" hidden>更多轮次</button><button type="button" id="workspace-results-export" disabled>导出本组合轮次报告 CSV</button><a class="button" data-nav href="/options/performance?basket_id=${basket}&environment=${encodeURIComponent(item.execution_target.environment)}&view=rounds">查看本组合绩效报表 →</a></div></div></section><section id="workspace-archive" class="card workspace-pane" hidden>${head('workspace-archive','复盘与复用')}<div class="workspace-pane-body pad"><p data-archive-status>本轮已完成。</p><p class="section-note">历史成交与费用按原轮次保留。费用更正更新原结果；新行情不改变归档收益。下一轮需重新人工开始，并再次通过入场条件。</p><div class="archive-actions" data-archive-start></div><div class="archive-actions"><button type="button" id="archive-revalue">原合约重新评估</button><button type="button" id="archive-snapshot">查看原分析与确认快照</button><a class="button" data-nav href="/options/inbox">导入重新选约方案 →</a></div><p class="section-note">修改执行价或到期日须生成新组合；编辑当前计划需重新保存、预检和确认。</p></div></section>`;
 }
 
 /** Existing retained performance projection only; no remote collection or trade. */
@@ -14,6 +14,8 @@ export function bindWorkspaceArchive(workspace:HTMLElement,item:Row,signal:Abort
   const pane=workspace.querySelector<HTMLElement>('#workspace-results')!,body=pane.querySelector<HTMLElement>('.workspace-pane-body')!;
   const host=pane.querySelector<HTMLElement>('[data-archive-results]')!;
   const refresh=pane.querySelector<HTMLButtonElement>('#workspace-results-refresh')!,more=pane.querySelector<HTMLButtonElement>('#workspace-results-more')!;
+  const exportButton=pane.querySelector<HTMLButtonElement>('#workspace-results-export')!;
+  let exportController:AbortController|undefined;
   let visible=false,loaded=false,controller:AbortController|undefined,cursor:string|null=null,items:Row[]=[];
   const eligible=()=>visible && !pane.hidden && !pane.classList.contains('pane-collapsed') && !document.hidden && !signal.aborted;
   async function load(next=false){
@@ -28,9 +30,18 @@ export function bindWorkspaceArchive(workspace:HTMLElement,item:Row,signal:Abort
       host.innerHTML=`<div class="workspace-position-metrics">${metric('已实现净收益 / USD',summary.net_pnl)}${metric('已完成轮次',summary.closed_rounds)}${metric('盈利 / 已知净收益轮次',summary.winning_rounds+' / '+summary.known_net_rounds)}${metric('已发生费用 / USD',summary.fees_cash)}</div>${page.pending_projection_rounds?'<p class="notice">部分轮次等待实际绩效更新，尚未计入已完成结果。</p>':''}${page.source_error_rounds?'<p class="notice">部分数据源未成功更新；以下为保留的实际结果，请核对来源时刻。</p>':''}${items.length?`<div class="table-wrap"><table class="archive-rounds"><thead><tr><th>轮次 / 计划</th><th>开仓 / 平仓（纽约）</th><th>模板版本</th><th>净收益 / USD</th><th>费用 / USD</th><th>隔夜</th><th></th></tr></thead><tbody>${items.map(entry=>`<tr><td>第 ${esc(entry.round_no)} 轮<small>计划 v${esc(entry.plan_version)} · ${esc(entry.state)}</small>${entry.projection_current===false?'<small>等待更新</small>':''}</td><td>${esc(time(entry.opened_at))}<small>${esc(time(entry.closed_at))}</small></td><td>${entry.template_pins?.length?entry.template_pins.map((pin:Row)=>esc(pin.template_id)+' v'+esc(pin.version)).join('<br>'):'自定义'}</td><td>${esc(entry.realized?value(entry.net_pnl):'尚未完成')}</td><td>${esc(value(entry.fees_cash))}<small>${esc(({FINAL:'已确认',PROVISIONAL:'暂计',UNKNOWN:'费用未齐'} as Record<string,string>)[entry.fees_status] || entry.fees_status)}</small></td><td>${entry.overnight===true?'是':entry.overnight===false?'否':'未知'}</td><td><a data-nav href="/options/rounds/${encodeURIComponent(entry.round_id)}">成交与费用 →</a></td></tr>`).join('')}</tbody></table></div>`:'<p class="section-note">尚无已采集的实际轮次，等待后台投影；不以计划收益填充。</p>'}<p class="section-note">读取 ${esc(time(page.as_of))} · ${esc(page.environment)} · 实际成交与费用。无样本或费用未齐时，净收益保持未知。</p>`;
       more.hidden=!cursor;
     }catch(error){if(!current.signal.aborted){const notice=document.createElement('p');notice.className='notice error';notice.textContent=error instanceof Error?error.message:'归档读取失败，请刷新。';host.querySelector('.notice.error')?.remove();host.append(notice);}}
-    finally{if(controller===current){controller=undefined;refresh.disabled=more.disabled=false;host.setAttribute('aria-busy','false');}}
+    finally{if(controller===current){controller=undefined;refresh.disabled=more.disabled=false;exportButton.disabled=!loaded || !eligible() || !!exportController;host.setAttribute('aria-busy','false');}}
   }
-  const sync=()=>{if(!eligible()){controller?.abort();controller=undefined;refresh.disabled=more.disabled=false;host.setAttribute('aria-busy','false');}else if(!loaded)void load();};
+  const sync=()=>{if(!eligible()){controller?.abort();controller=undefined;exportController?.abort();exportButton.disabled=true;refresh.disabled=more.disabled=false;host.setAttribute('aria-busy','false');}else {exportButton.disabled=!loaded || !!exportController;if(!loaded)void load();}};
+  exportButton.addEventListener('click',async()=>{
+    if(!eligible() || !loaded || exportController)return;
+    const current=exportController=new AbortController();exportButton.disabled=true;
+    try{
+      const query=new URLSearchParams({basket_id:item.basket_id,environment:item.execution_target.environment,view:'rounds'});
+      await downloadCsv('/performance/export','options-basket-rounds.csv',query,current.signal);
+    }catch(error){if(!current.signal.aborted){const notice=document.createElement('p');notice.className='notice error';notice.textContent=error instanceof Error?error.message:'报告导出失败，请重试。';host.querySelector('.notice.error')?.remove();host.append(notice);}}
+    finally{if(exportController===current){exportController=undefined;exportButton.disabled=!loaded || !eligible();}}
+  },{signal});
   refresh.addEventListener('click',()=>void load(),{signal});more.addEventListener('click',()=>void load(true),{signal});
   const observer=new IntersectionObserver(entries=>{visible=entries.some(entry=>entry.isIntersecting);sync();});observer.observe(body);
   const mutation=new MutationObserver(sync);mutation.observe(pane,{attributes:true,attributeFilter:['class','hidden']});
@@ -38,5 +49,5 @@ export function bindWorkspaceArchive(workspace:HTMLElement,item:Row,signal:Abort
   for(const [id,edit] of [['archive-revalue',true],['archive-snapshot',false]] as const){
     workspace.querySelector('#'+id)!.addEventListener('click',()=>{const editor=workspace.querySelector<HTMLDetailsElement>('.plan-editor')!;editor.open=true;if(edit)workspace.querySelector<HTMLButtonElement>('#edit-plan')!.click();editor.scrollIntoView({behavior:'smooth',block:'start'});},{signal});
   }
-  signal.addEventListener('abort',()=>{controller?.abort();observer.disconnect();mutation.disconnect();},{once:true});
+  signal.addEventListener('abort',()=>{controller?.abort();exportController?.abort();observer.disconnect();mutation.disconnect();},{once:true});
 }
