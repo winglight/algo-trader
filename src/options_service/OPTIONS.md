@@ -5,7 +5,8 @@ accepts `CreateResearchProposal` (`proposal` and `model_inputs`) and returns
 the existing durable proposal job. It retains normalized declared inputs and
 uses Shared SDK model pricing for B, T03 and T05 research results. These results
 carry `execution_authority=false`; T03/T05 have no executable spec and cannot
-be adopted. Provider input qualification and their UI entry remain unfinished.
+be adopted. The draft workspace can load declared model inputs and edit the
+T03/T05 terms; provider input qualification and model execution remain unfinished.
 
 The independent service owns local baskets, immutable confirmed plans, manual
 single-round and explicit daily-first grants, and durable opening work. It uses Shared SDK contracts and
@@ -26,6 +27,21 @@ For local execution, `scripts/env/generate_all_envs.sh` now includes
 from the root environment into `config/options_service.env`, retains existing
 pairing settings when regenerated, and writes the file with mode 0600. It never
 creates a separate credential map. Missing credentials still prevent startup.
+
+Enable the existing Orders/Risk background work explicitly for the reviewed
+local Options runtime: `ORDERS_OPTIONS_DISPATCH_ENABLED=true` in
+`config/orders_service.env` and `RISK_OPTIONS_GUARDIAN_ENABLED=true` in
+`config/risk_service.env`, then restart those services. The root environment can
+carry these same flags before generating service files. Keep these workers on
+while options positions, unknown orders or retained recovery work exist;
+pause new entries with `ATI_OPTIONS_NEW_ENTRY_ENABLED=false` in Options and Risk.
+The flags start journal/recovery/emergency and independent Guardian tasks; they
+do not provide account certificates, admission policies or trading permission.
+Risk's production assembly refuses new entry preparation and send authority
+with `GUARDIAN_NOT_RUNNING` unless both Guardian tasks are running. `/healthz`
+reports `options_guardian_workers_ready` (Risk) and
+`options_dispatch_enabled/options_dispatch_workers_ready` (Orders). Readiness
+does not replace current Account/Market/policy/lease checks.
 
 ```bash
 python3 scripts/env/generate_options_env.py --overwrite

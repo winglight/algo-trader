@@ -47,6 +47,8 @@ def feature_manifest():
     sources = {
         "options": (ROOT / "config/options_service.env.example", ("ATI_OPTIONS_NEW_ENTRY_ENABLED",)),
         "risk": (ROOT / "config/risk_service.env.example", ("ATI_OPTIONS_NEW_ENTRY_ENABLED", "RISK_OPTIONS_GUARDIAN_ENABLED")),
+        "orders": (ROOT / "config/orders_service.env.example", ("ORDERS_OPTIONS_DISPATCH_ENABLED",)),
+        "ui": (ROOT / ".env.example", ("VITE_OPTIONS_UI_ENABLED",)),
         "runner": (ROOT / "config/broker_runner_service.env.example", ("BROKER_RUNNER_OPTIONS_CERTIFICATES", "BROKER_RUNNER_OPTIONS_CALENDAR_RULES")),
         "studio": (WORKSPACE / "cloud/config/strategy_studio_service.env.example", ("STRATEGY_STUDIO_OPTION_EXPERIMENT_BACKEND", "STRATEGY_STUDIO_OPTION_EXPERIMENT_DISPATCH_ENABLED")),
     }

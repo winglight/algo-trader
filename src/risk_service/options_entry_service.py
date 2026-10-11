@@ -42,6 +42,7 @@ class OptionEntryService:
             bindings=spec.bindings, trade_date=spec.entry_policy.trade_date))
         market = await self.guardian.market.snapshot(OptionMarketQuery(context=target, legs=spec.legs, bindings=spec.bindings,
             purpose="ENTRY", max_age_ms=spec.entry_policy.max_quote_age_ms, max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms))
+        self.guardian.require_new_entry()
         now = datetime.now(timezone.utc)
         metrics = assess_entry(request, account, market, calendar, policy, now=now)
         expiry = entry_evidence_expiry(request, account, market, calendar, policy)

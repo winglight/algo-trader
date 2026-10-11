@@ -529,9 +529,12 @@ def create_app(
             collector=app.state.option_journal_collector, market=option_market)
         app.state.option_group_service.emergency = app.state.option_emergency_service
         if env_map.get("ORDERS_OPTIONS_DISPATCH_ENABLED", "").lower() in _TRUTHY:
-            background_tasks.append(asyncio.create_task(app.state.option_journal_collector.run(), name="orders.option-events"))
-            background_tasks.append(asyncio.create_task(app.state.option_emergency_service.run(), name="orders.option-emergency"))
-            background_tasks.append(asyncio.create_task(app.state.option_group_service.run(), name="orders.option-dispatch"))
+            app.state.option_dispatch_tasks = [
+                asyncio.create_task(app.state.option_journal_collector.run(), name="orders.option-events"),
+                asyncio.create_task(app.state.option_emergency_service.run(), name="orders.option-emergency"),
+                asyncio.create_task(app.state.option_group_service.run(), name="orders.option-dispatch"),
+            ]
+            background_tasks.extend(app.state.option_dispatch_tasks)
         from .exposure_dispatch import ExposureDispatchRepository
         app.state.exposure_dispatch_repository = (resources.exposure_admission.repository if resources.exposure_admission is not None
                                                   else ExposureDispatchRepository(repository_obj.session_factory))
@@ -619,6 +622,7 @@ def create_app(
         finally:
             for task in background_tasks:
                 task.cancel()
+            app.state.option_dispatch_tasks = []
             if background_tasks:
                 await asyncio.gather(*background_tasks, return_exceptions=True)
             await service.shutdown()
@@ -670,6 +674,8 @@ def create_app(
     app.state.settings = settings
     app.state.resources = resources
     app.state.options_service_auth = option_auth
+    app.state.option_dispatch_enabled = env_map.get("ORDERS_OPTIONS_DISPATCH_ENABLED", "").lower() in _TRUTHY
+    app.state.option_dispatch_tasks = []
     app.state.cash_order_reconciler = None
     app.state.exposure_dispatch_repository = getattr(resources.exposure_admission, "repository", None)
     app.state.exposure_dispatch_guard = resources.option_context_guard

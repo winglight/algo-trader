@@ -32,9 +32,13 @@ async def health(request: Request) -> dict[str, object]:
     }
 
     status = "ok" if all(dependencies.values()) else "degraded"
+    option_tasks = getattr(request.app.state, "option_dispatch_tasks", ())
 
     return {
         "status": status,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "dependencies": dependencies,
+        "options_dispatch_enabled": bool(getattr(request.app.state, "option_dispatch_enabled", False)),
+        "options_dispatch_workers_ready": len(option_tasks) == 3 and all(
+            not task.done() and not task.cancelling() for task in option_tasks),
     }
