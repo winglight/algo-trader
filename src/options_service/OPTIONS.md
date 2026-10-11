@@ -735,6 +735,26 @@ retained SSE frames use `follow=false` to bound reads. This check covers the
 start action and round navigation, not continuous streaming or broker
 certification. It preserves the original financial scenario and order count.
 
+The same existing main flow can use real loopback HTTP for Local, Risk, Orders,
+Account, Market and Runner by setting `ATI_OPTIONS_NETWORK_TEST=true`. Run from
+the Local repository with the original isolated `ATI_OPTIONS_TEST_DB_URL`:
+
+```bash
+ATI_OPTIONS_NETWORK_TEST=true python -m pytest -q -s tests/risk_service/test_options_guardian_inputs_mariadb.py
+```
+
+The fixture allocates temporary loopback listeners and prints per-service request
+counts, preserves the original bodies, credentials and assertions, and closes
+the servers on exit. Fixture jobs remain manually driven; provider responses,
+quote pubsub and paired exchange still use their original synthetic boundaries.
+This verifies HTTP transport of the existing business flow, not complete process
+deployment, continuous streaming or actual broker-account certification.
+
+Guardian late-exposure recovery explicitly renews the claimed writer lease
+before reading Orders and restoring protection. A same-owner claim alone retains
+the old deadline; renewal uses the returned owner/epoch and the ordinary Orders
+lease rules. Expired or fenced renewals remain pending for the next recovery pass.
+
 ### IB deployment environment
 
 The IB candidate 0.4.0rc1 supports explicit `BROKER_RUNNER_IB_ENVIRONMENT`

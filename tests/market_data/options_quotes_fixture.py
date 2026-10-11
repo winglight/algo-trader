@@ -40,6 +40,7 @@ from src.broker_runner.options_lifecycle import OptionLifecycleArchive
 from src.market_data.options_service import OptionMarketService
 from src.market_data.routes.options import router as market_router
 from tests.broker_sdk.test_options_contract import capability
+from tests.options_http_fixture import options_http_client
 
 
 class QuoteBus:
@@ -298,7 +299,7 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
     if dispatch_sessions is not None:
         runner_app.state.option_dispatch_service = GuardedOptionDispatch(OptionDispatchRepository(dispatch_sessions), runtime, orders=dispatch_authority)
         runner_app.include_router(dispatch_router)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=runner_app), base_url="http://runner") as runner_http:
+    async with options_http_client(runner_app, "http://runner") as runner_http:
         resolver = SimpleNamespace(resolve=AsyncMock(return_value=SimpleNamespace(base_url="http://runner")))
         runner = BrokerRunnerClient(resolver, options_service_token=credentials["market"])
         runner._client, runner._base_url = runner_http, "http://runner"
@@ -309,7 +310,7 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
         account_runner._client, account_runner._base_url = runner_http, "http://runner"
         market_app.state.option_market_service = OptionMarketService(runner)
         market_app.include_router(market_router)
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=market_app), base_url="http://market") as market_http:
+        async with options_http_client(market_app, "http://market") as market_http:
             with patch("alpaca.data.live.websocket.websockets_legacy.connect", connect):
                 try:
                     yield SimpleNamespace(client=OptionMarketClient("http://market", service_token=tokens["risk"], client=market_http), native=native,
