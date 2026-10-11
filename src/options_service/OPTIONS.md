@@ -40,7 +40,7 @@ dependencies, the existing Alpaca client and pinned wheel build tools. Cloud
 continues using its own lock. Install into a new environment with hashes, then
 build/install the four local wheels instead of adding SDK/adapter source paths.
 The Options candidate versions are Broker SDK `1.1.0rc1`, Shared SDK `0.2.0rc1`,
-Alpaca adapter `0.3.0rc1` and IBKR adapter `0.3.0rc1`. Adapter manifests and native
+Alpaca adapter `0.3.0rc1` and IBKR adapter `0.4.0rc1`. Adapter manifests and native
 bindings use the same package version; these versions do not grant account
 certification or execution authority.
 
@@ -721,3 +721,17 @@ Browser API requests reach the scenario's actual authenticated ASGI app;
 retained SSE frames use `follow=false` to bound reads. This check covers the
 start action and round navigation, not continuous streaming or broker
 certification. It preserves the original financial scenario and order count.
+
+### IB deployment environment
+
+The IB candidate 0.4.0rc1 supports explicit `BROKER_RUNNER_IB_ENVIRONMENT`
+(`paper` by default, or `live`) with the existing Gateway host/port and
+`BROKER_RUNNER_IB_ACCOUNT`. Live requires the exact configured native account;
+the adapter checks the current managed account on every read. Orders require a
+certified shape matching that environment and raw callbacks retain their scope.
+Gateway login credentials remain deployment-owned. A fresh deployment profile
+records the selected environment; the initialization command rejects an
+environment change on an existing profile, preserving its accounts and trades.
+The Flex configuration API cannot change connection environment. Completing
+this configuration code does not satisfy the original actual-account Live
+certification, limit and emergency-exit requirements.

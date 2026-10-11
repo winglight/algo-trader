@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from importlib import metadata
+from dataclasses import replace
 from typing import Any, Iterable, Mapping
 
 from src.broker_runner.plugin_loader import load_adapter
@@ -82,6 +83,9 @@ class AdapterProfileRegistry:
         enabled_profile_ids = tuple(enabled_profile_ids)
         discovered = dict(discovered if discovered is not None else discover_entrypoints())
         definitions = dict(BUILTIN_PROFILES)
+        if "ibkr_paper" in enabled_profile_ids:
+            environment = str(env.get("BROKER_RUNNER_IB_ENVIRONMENT", "paper")).strip().lower()
+            definitions["ibkr_paper"] = replace(definitions["ibkr_paper"], environment=environment.upper())
         package_ibkr_entrypoint = discovered.pop("ibkr_paper", None)
         package_alpaca_entrypoint = discovered.pop("alpaca_paper", None)
         package_ccxt_crypto_entrypoint = discovered.pop("ccxt_crypto", None)
@@ -99,7 +103,7 @@ class AdapterProfileRegistry:
                         "broker_profile_plugin_unavailable",
                         "IBKR Paper package provider was selected but is not installed",
                     )
-                builtin = BUILTIN_PROFILES["ibkr_paper"]
+                builtin = definitions["ibkr_paper"]
                 definitions["ibkr_paper"] = AdapterProfileDefinition(
                     profile_id=builtin.profile_id,
                     display_name=builtin.display_name,

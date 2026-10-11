@@ -193,6 +193,8 @@ async def _main() -> None:
         for adapter_id in enabled:
             existing = await repository.get_profile(adapter_id)
             if existing is not None:
+                if adapter_id == "ibkr_paper" and existing.environment != str(profile_settings(adapter_id, os.environ)["ib_environment"]).upper():
+                    raise ValueError("Existing IB profile environment differs from deployment; do not relabel its retained account or trades")
                 encrypted = await repository.get_encrypted_secrets(existing.id)
                 if encrypted is None and not (
                     adapter_id == "ibkr_paper" and "ib_flex_query_id" in existing.config
@@ -252,6 +254,7 @@ async def _main() -> None:
                 adapter_type=adapter_id,
                 display_name=catalog.display_name,
                 environment=(
+                    str(settings["ib_environment"]).upper() if adapter_id == "ibkr_paper" else
                     "SIMULATED" if adapter_id == "sim" else "PROP_FIRM"
                     if adapter_id == "projectx_topstep" else "PAPER"
                 ),
