@@ -609,29 +609,38 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert "IV_INPUT_UNAVAILABLE" in proposal["price_layers"][0]["b"]["reason_codes"]
                                 # Research the same retained basket; no adoption,
                                 # confirmation, grant or extra native order occurs.
-                                model_at = datetime.now(timezone.utc)
-                                model_time = utc_string(model_at)
-                                model_target = utc_string(model_at + timedelta(minutes=30))
-                                model_expiry = spec.legs[0].contract.expiry + "T20:00:00Z"
-                                model_spot = spec.legs[0].contract.strike
-                                model_inputs = dict(underlying_quote=dict(underlying=spec.legs[0].contract.underlying,
-                                    bid=model_spot,ask=model_spot,as_of=model_time,source="SYNTHETIC_DECLARED_RESEARCH"),
-                                    valuations=[dict(contract=leg.contract.model_dump(mode="json"), underlying_price=model_spot,
-                                        valuation_at=model_time,target_at=model_time,last_trade_at=model_expiry,sigma="0.2",
-                                        iv_source="SYNTHETIC_DECLARED_IV",iv_as_of=model_time,
-                                        rate_curve=[dict(tenor_seconds=31536000,zero_rate="0.03")],curve_as_of=model_time,
-                                        curve_version="synthetic-rate-1",dividends=[],dividend_coverage_complete=True,
-                                        dividend_coverage_from=model_time,dividend_coverage_to=model_expiry,
-                                        dividend_version="synthetic-dividend-1",calendar_version="synthetic-calendar-1",
-                                        tolerance=dict(net_tick="0.01",risk_budget_cash="1000",contract_quantity=spec.groups),
-                                        compute_greeks=False) for leg in spec.legs],
-                                    threshold=dict(level=model_spot,direction="AT_OR_ABOVE",valid_from=model_time,
-                                        valid_until=utc_string(model_at+timedelta(minutes=15))),
-                                    profit_cap=dict(target_prices=[str(int(model_spot)+3)],iv_shift_decimal="0",
-                                        minimum_profit_cash="10",round_trip_fee_bound_cash="4",exit_spread_bound_cash="2"))
-                                research_body = dict(proposal={**proposal_body,"target_at":model_target},model_inputs=model_inputs)
-                                model_job = await local_http.post(path+"/research-proposals",json=research_body,
-                                    headers={"Idempotency-Key":"research-proposal"})
+                                def research_request():
+                                    model_at = datetime.now(timezone.utc)
+                                    model_time = utc_string(model_at)
+                                    model_target = utc_string(model_at + timedelta(minutes=30))
+                                    model_expiry = spec.legs[0].contract.expiry + "T20:00:00Z"
+                                    model_spot = spec.legs[0].contract.strike
+                                    model_inputs = dict(underlying_quote=dict(underlying=spec.legs[0].contract.underlying,
+                                        bid=model_spot,ask=model_spot,as_of=model_time,source="SYNTHETIC_DECLARED_RESEARCH"),
+                                        valuations=[dict(contract=leg.contract.model_dump(mode="json"), underlying_price=model_spot,
+                                            valuation_at=model_time,target_at=model_time,last_trade_at=model_expiry,sigma="0.2",
+                                            iv_source="SYNTHETIC_DECLARED_IV",iv_as_of=model_time,
+                                            rate_curve=[dict(tenor_seconds=31536000,zero_rate="0.03")],curve_as_of=model_time,
+                                            curve_version="synthetic-rate-1",dividends=[],dividend_coverage_complete=True,
+                                            dividend_coverage_from=model_time,dividend_coverage_to=model_expiry,
+                                            dividend_version="synthetic-dividend-1",calendar_version="synthetic-calendar-1",
+                                            tolerance=dict(net_tick="0.01",risk_budget_cash="1000",contract_quantity=spec.groups),
+                                            compute_greeks=False) for leg in spec.legs],
+                                        threshold=dict(level=model_spot,direction="AT_OR_ABOVE",valid_from=model_time,
+                                            valid_until=utc_string(model_at+timedelta(minutes=15))),
+                                        profit_cap=dict(target_prices=[str(int(model_spot)+3)],iv_shift_decimal="0",
+                                            minimum_profit_cash="10",round_trip_fee_bound_cash="4",exit_spread_bound_cash="2"))
+                                    research_body = dict(proposal={**proposal_body,"target_at":model_target},model_inputs=model_inputs)
+                                    return research_body
+                                if os.getenv("ATI_OPTIONS_UI_TEST_URL"):
+                                    from tests.options_workbench_flow import research_proposal_page
+                                    async with research_proposal_page(local_http, spec.basket_id) as submit_research:
+                                        model_job, research_body = await submit_research(research_request())
+                                else:
+                                    research_body = research_request()
+                                    model_job = await local_http.post(path+"/research-proposals",json=research_body,
+                                        headers={"Idempotency-Key":"research-proposal"})
+                                model_inputs = research_body["model_inputs"]
                                 assert model_job.status_code == 202, model_job.text
                                 research = (await local_http.get(model_job.json()["status_url"])).json()["result"]
                                 assert research["model_inputs"] == ModelResearchInputs.model_validate(model_inputs).model_dump(mode="json")
@@ -646,8 +655,12 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert research_variants["T03"]["trigger_met"]
                                 assert research_variants["T05"]["calculation"]["groups"] == spec.groups
                                 assert (await local_http.post(path+"/research-proposals",json=research_body,
-                                    headers={"Idempotency-Key":"research-proposal"})).json() == model_job.json()
+                                    headers={"Idempotency-Key": model_job.request.headers["Idempotency-Key"]})).json() == model_job.json()
                                 assert (await local_http.get("/options-api/v1/proposals/"+research["proposal_id"])).json() == research
+                                # Use the latest quote proposal from this same
+                                # calculation, rather than the quote predating
+                                # the user's research input review.
+                                proposal = research
                                 # Adopting a pricing source updates only the
                                 # durable draft; Risk still independently reviews.
                                 adopt_body = {"expected_version": 4, "proposal_hash": proposal["proposal_hash"], "variant_id": "CUSTOM"}
