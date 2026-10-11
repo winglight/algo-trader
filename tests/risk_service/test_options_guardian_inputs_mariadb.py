@@ -1119,6 +1119,43 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             triggered = await guardian.evaluate(held)
                             assert triggered.last_evaluation.reason == "STOP" and triggered.close_reason == "STOP"
                             assert triggered.session.status == "EXIT_REQUESTED" and triggered.active_close_intent_id
+                            # The original exit remains requested when its
+                            # executable price is unavailable; facts are not lost.
+                            exit_market = guardian.market
+                            before_blocked_submissions = len(market.native.submitted)
+                            guardian.market = None
+                            try:
+                                unavailable_exit = await guardian.evaluate(triggered)
+                                assert 'EXIT_BLOCKED_PRICE' in unavailable_exit.health_reasons
+                                try:
+                                    await guardian.close(unavailable_exit)
+                                    assert False, 'An unavailable exit price must not issue a permit.'
+                                except OptionDomainError as error:
+                                    assert error.code == 'EXIT_BLOCKED_PRICE'
+                                    blocked_exit = await repository.input_failure(identity, target, owner=guardian.instance_id,
+                                        epoch=unavailable_exit.session.guardian_epoch, reason=error.code)
+                            finally:
+                                guardian.market = exit_market
+                            assert blocked_exit.session.status == 'EXIT_REQUESTED'
+                            assert blocked_exit.active_close_intent_id == triggered.active_close_intent_id
+                            assert blocked_exit.session.actual_legs == triggered.session.actual_legs
+                            assert blocked_exit.close_authorization is None
+                            await local.reconcile(round_id)
+                            blocked_app = local_options_app(local, jwt_secret='local-fixture-only', worker_enabled=False)
+                            async with options_http_client(blocked_app, 'http://options',
+                                    headers={'Authorization':'Bearer ' + authorization}) as blocked_http:
+                                blocked_health = (await blocked_http.get('/options-api/v1/operations/health')).json()
+                                blocked_summary = next(item for item in blocked_health['rounds']['items'] if item['round_id'] == round_id)
+                                assert blocked_summary['state'] == 'EXIT_REQUESTED'
+                                assert blocked_summary['protection_observation']['exit_requested'] is True
+                                assert 'EXIT_BLOCKED_PRICE' in blocked_summary['protection_observation']['health_reasons']
+                            # This fixture drives Guardian manually. Renew the
+                            # same writer and refresh ownership before returning
+                            # to its original authorize/dispatch sequence.
+                            await guardian.heartbeat(blocked_exit)
+                            triggered = await guardian.evaluate(await observe())
+                            assert triggered.session.status == 'EXIT_REQUESTED' and 'EXIT_BLOCKED_PRICE' not in triggered.health_reasons
+                            assert len(market.native.submitted) == before_blocked_submissions
                             requested_close = await user_control("close", {"expected_protection_version": triggered.session.resource_version}, "close")
                             assert requested_close["phase"] == "SUCCEEDED", requested_close
                             assert requested_close["result"]["active_close_intent_id"] == triggered.active_close_intent_id

@@ -85,6 +85,13 @@ def test_prepared_session_renews_independently_and_recovers_original_controls():
                     requested = await client.request_close(identity, close)
                     assert requested.session.status == "EXIT_REQUESTED" and requested.active_close_intent_id
                     assert await client.request_close(identity, close) == requested
+                    blocked = await protection.input_failure(identity, target, owner=guardian.instance_id,
+                        epoch=requested.session.guardian_epoch, reason='PRICE_POLICY_EXCEEDED')
+                    assert blocked.session.status == 'EXIT_REQUESTED'
+                    assert {'PRICE_POLICY_EXCEEDED','EXIT_BLOCKED_PRICE'} <= set(blocked.health_reasons)
+                    assert blocked.active_close_intent_id == requested.active_close_intent_id
+                    assert blocked.session.actual_legs == requested.session.actual_legs
+                    assert blocked.close_authorization is None
                     new_repository = OptionProtectionRepository(exposure)
                     restarted = OptionGuardian(new_repository, orders=orders, instance_id="guardian-b")
                     with pytest.raises(OptionDomainError, match="WRITER_LEASE_BUSY"):
