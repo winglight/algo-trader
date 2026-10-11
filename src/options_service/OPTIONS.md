@@ -150,8 +150,8 @@ macOS arm64). It preserves the tested Local versions and adds Shared SDK runtime
 dependencies, the existing Alpaca client and pinned wheel build tools. Cloud
 continues using its own lock. Install into a new environment with hashes, then
 build/install the four local wheels instead of adding SDK/adapter source paths.
-The Options candidate versions are Broker SDK `1.1.0rc1`, Shared SDK `0.2.0rc1`,
-Alpaca adapter `0.3.0rc1` and IBKR adapter `0.4.0rc1`. Adapter manifests and native
+The Options candidate versions are Broker SDK `1.1.0rc1`, Shared SDK `0.2.0rc10`,
+Alpaca adapter `0.3.0rc3` and IBKR adapter `0.4.0rc1`. Adapter manifests and native
 bindings use the same package version; these versions do not grant account
 certification or execution authority.
 
@@ -921,3 +921,37 @@ Local 的轮次刷新失败现在保留 `local_observation` 的最近尝试、�
 `GET /options-api/v1/operations/health` 使用原 `ListOptions`，默认50/上限200；轮次可按账户/环境/券商、标的、组合、冻结计划/模板版本、状态及纽约交易日筛选，复用原 owner/query-bound 游标。响应 `round_filters` 表示已查询条件，`summary_scope=ALL_OWNED_ROUNDS_AND_CURRENT_PROCESS` 表示进程、队列和状态总计仍为整个当前用户范围；这些摘要不随轮次列表缩小。
 
 健康页的 CSV 复用 `/rounds/export`，移除分页参数并导出当前已查询范围；原有 as_of/事件版本/10000行上限和事件变化409保持。轮次 CSV 附本地读取/保护观察摘要，并保证 `resource_version` 为列表的 Local 轮次版本，不被保护 session 版本覆盖。页面点击才请求，隐藏/离开沿原取消逻辑；不触发券商读取、重查保护、交易控制或研究上传。脱敏 JSON 诊断仍是独立既有入口。
+
+
+### Current local RC10 runtime preparation (2026-10-12)
+
+The existing `.venv` uses Python 3.9.6 and is kept unchanged. The independent
+Python 3.11.14 environment is
+`dist/options-local-20261012-sdk-rc10/.venv-options-v9`. Its 72 packages pass
+`uv pip check`; the four wheels were installed from the existing hash lock.
+
+The Options environment has been generated with existing Local JWT/database/
+Redis values. One new six-identity Options private HTTP credential map is stored
+consistently in the root and six service environments; other values are unchanged.
+Credentials remain untracked, are not included in the release manifest, and must
+not be printed. Options new entries remain disabled. Existing service processes
+have not been restarted, so this preparation does not prove that they have loaded
+the new map or SDK.
+
+Use the dedicated interpreter for subsequent Local runs:
+
+```bash
+export BACKEND_PYTHON="$PWD/dist/options-local-20261012-sdk-rc10/.venv-options-v9/bin/python"
+```
+
+Before starting the real stack, apply the original documented SQL install/upgrade
+procedure and coordinate loading this same map in all participating services.
+This preparation validated `create_runtime` with actual Options configuration
+without starting its lifespan or accessing the database, Redis or broker.
+It did not perform an actual stack startup or certify any account.
+
+Studio trust/pairing and licensed model reference file/hash are not configured.
+Their existing interfaces remain implemented; install actual authorized inputs
+before validating those paths. Do not substitute fixture signing keys or reference
+papers for a real installation. Market-hour Paper, lifecycle/Live and original
+vendor/PIT qualifications remain pending.
