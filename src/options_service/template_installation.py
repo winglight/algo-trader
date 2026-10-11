@@ -102,10 +102,20 @@ async def apply_template(service,basket_id,request,subject,command_id):
         draft={key:value for key,value in draft.items() if key not in {'adopted_proposal_id','adopted_variant_id','price_layers'}}
         result={**draft,'spec':spec,'resource_version':request.expected_version+1}
         if 'adverse_buffer' in defaults:result['adverse_buffer']=defaults['adverse_buffer']
+        if result.get('model_policy'):
+            from ati_shared_sdk.common.options.model_entry import MODEL_ENTRY_VERSION
+            from ati_shared_sdk.common.options.contract import content_hash
+            if pin['kind']=='PRICING' and package.definition.algorithm_version=='quote-boundary/1':
+                result.pop('model_policy',None);result.pop('model_adoption_review',None)
+                if result['spec']['algorithm_versions']['entry']==MODEL_ENTRY_VERSION:
+                    result['spec']['algorithm_versions']['entry']='option-entry-1.0.0'
+            else:
+                result['model_policy']={**result['model_policy'],'spec_hash':content_hash('OptionExecutionSpec',result['spec'])}
+                result.pop('model_adoption_review',None)
         # Validate the full draft and retain immutable origin/policies. It must
         # subsequently be valued, reviewed, confirmed and started explicitly.
         from .proposals import SaveDraft
-        SaveDraft.model_validate({key:result[key] for key in SaveDraft.model_fields})
+        SaveDraft.model_validate({key:result[key] for key in SaveDraft.model_fields if key in result})
         await service.proposals._draft(session,basket_id,result)
         await repository.receipt(session,basket_id,subject,command_id,'APPLY_TEMPLATE',body,result)
         return result

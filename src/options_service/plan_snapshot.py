@@ -1,12 +1,14 @@
-"""Immutable display references, separate from executable combo prices."""
+"""Immutable plan metadata, including separately pinned model terms."""
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_serializer
 
 from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Hash, Identifier
 from ati_shared_sdk.common.options.canonical import decimal_string, decimal_value, utc_datetime
 from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.options.model_entry import OptionModelEntryPolicy
+from ati_shared_sdk.common.options.models import OptionExecutionSpec
 
 
 class LegReference(EvidenceModel):
@@ -37,6 +39,14 @@ class PlanReferenceSnapshot(EvidenceModel):
     plan_version: int = Field(ge=1)
     spec_hash: Hash
     legs: list[LegReference] = Field(min_length=1, max_length=4)
+    model_policy: OptionModelEntryPolicy | None = None
+
+    @model_serializer(mode="wrap")
+    def quote_metadata(self, handler):
+        wire=handler(self)
+        if self.model_policy is None:
+            wire.pop("model_policy",None)
+        return wire
 
     def check(self, plan):
         spec = plan["spec"]
@@ -45,10 +55,12 @@ class PlanReferenceSnapshot(EvidenceModel):
                 and self.spec_hash == content_hash("OptionExecutionSpec", spec)
                 and [leg.leg_id for leg in self.legs] == [leg["leg_id"] for leg in spec["legs"]],
                 "PLAN_REFERENCE_CHANGED", "Display references must belong to the exact frozen plan.")
+        from .model_plan import check_policy
+        check_policy(OptionExecutionSpec.model_validate(spec),self.model_policy)
         return self
 
 
-def freeze_references(plan, reviewed_spec, draft):
+def freeze_references(plan, reviewed_spec, draft, model_policy=None):
     # A direct API preview can differ from the current draft. Its confirmed
     # execution spec is valid, but draft references must never be relabelled.
     matched = draft is not None and draft["spec"] == reviewed_spec
@@ -69,5 +81,10 @@ def freeze_references(plan, reviewed_spec, draft):
             selected, price, as_of = None, None, None
         legs.append(LegReference(leg_id=leg["leg_id"], selected_source=selected,
             entry_reference_price=price, quote_as_of=as_of))
-    return PlanReferenceSnapshot(plan_id=plan["plan_id"], basket_id=plan["basket_id"], plan_version=plan["version"],
+    frozen=None
+    if model_policy is not None:
+        policy=OptionModelEntryPolicy.model_validate(model_policy)
+        policy.check_spec(OptionExecutionSpec.model_validate(reviewed_spec))
+        frozen=OptionModelEntryPolicy.model_validate({**policy.model_dump(mode="json"),"spec_hash":content_hash("OptionExecutionSpec",plan["spec"])})
+    return PlanReferenceSnapshot(model_policy=frozen,plan_id=plan["plan_id"], basket_id=plan["basket_id"], plan_version=plan["version"],
         spec_hash=content_hash("OptionExecutionSpec", plan["spec"]), legs=legs).check(plan).model_dump(mode="json")

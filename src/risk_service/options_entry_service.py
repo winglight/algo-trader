@@ -96,6 +96,7 @@ class OptionEntryService:
 
     async def prepare(self, request):
         request = OptionEntryRequest.model_validate(request.model_dump(mode="json"))
+        require(request.assessment_phase=="ENTRY","PLAN_REVIEW_READ_ONLY","Plan review cannot prepare an opening.")
         require(request.replacement is None, "ENTRY_REPLACEMENT_PROOF_REQUIRED", "Replacement terms are derived by Risk from Orders reconciliation.")
         previous = await self.previous(request)
         if previous is not None:
@@ -103,9 +104,11 @@ class OptionEntryService:
         self.guardian.require_new_entry()
         target, spec, guardian = request.context, request.spec, self.guardian
         identity = self.repository.session_id(target, request.round_id)
+        evidence = await self.evidence(request) if request.model_policy is not None else None
         lease = await guardian._orders().claim_writer(identity, WriterLeaseClaim(context=target,
             guardian_instance_id=guardian.instance_id, command_id="prepare-" + str(uuid4())))
-        evidence = await self.evidence(request)
+        if evidence is None:
+            evidence = await self.evidence(request)
         metrics, account, market = evidence.metrics, evidence.account, evidence.market
         expires = utc_string(min(utc_datetime(evidence.expires_at), utc_datetime(lease.expires_at)))
         group = dict(order_group_id=request.order_group_id, intent_id=request.intent_id, command_id=request.command_id,
@@ -139,4 +142,5 @@ class OptionEntryService:
         from .options_entry_resolution import outcome
         request = OptionEntryRequest.model_validate(request.model_dump(mode="json"))
         require(request.replacement is None, "ENTRY_REPLACEMENT_PROOF_REQUIRED", "Only original entries use preparation resolution.")
+        require(request.assessment_phase=="ENTRY","PLAN_REVIEW_READ_ONLY","Only an entry request can resolve preparation.")
         return (await outcome(self, request, cancel=cancel)).model_dump(mode="json")

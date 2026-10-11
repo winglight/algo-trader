@@ -86,7 +86,9 @@ class DailyGrantRepository:
             grant = EntryGrant(grant_id=identity, basket_id=basket_id, plan_hash=request.plan_hash,
                 execution_target=spec.execution_target, trade_date=request.trade_date, mode="DAILY_FIRST_APPROVED", max_rounds=1,
                 approved_by=subject, approved_at=utc_string(now), expires_at=spec.entry_policy.entry_deadline, status="AVAILABLE")
-            evaluation = OptionEntryRequest(context=spec.execution_target, spec=spec, command_id="check_" + identity,
+            from .model_plan import policy_from_plan
+            model_policy=policy_from_plan(saved,plan)
+            evaluation = OptionEntryRequest(context=spec.execution_target, spec=spec, model_policy=model_policy,command_id="check_" + identity,
                 round_id="check_round_" + identity, order_group_id="check_group_" + identity, intent_id="check_intent_" + identity)
             payload = dict(grant=grant.model_dump(mode="json"), plan_id=plan.plan_id, resource_version=1,
                 round_id=None, reasons=[], evaluation_request=evaluation.model_dump(mode="json"), last_decision=None)

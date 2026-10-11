@@ -47,7 +47,10 @@ class CreateBasket(EvidenceModel):
     execution_target: ExecutionTarget
 
 
-class ReviewPlan(EvidenceModel):
+from .model_plan import ModelPlanInput
+
+
+class ReviewPlan(ModelPlanInput):
     expected_version: int = Field(ge=1)
     spec: OptionExecutionSpec
 

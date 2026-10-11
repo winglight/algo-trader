@@ -662,7 +662,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     denied_draft=await local_http.post(path+'/draft',json=dict(draft_body,expected_version=2,
                                         spec=dict(saved_draft.json()['spec'],template_pins=[model_package.pin()])),
                                         headers={'Idempotency-Key':'draft-'+kind})
-                                    assert denied_draft.json()['error']['code']=='MODEL_NOT_CERTIFIED_FOR_ENTRY',denied_draft.text
+                                    assert denied_draft.json()['error']['code']=='MODEL_POLICY_REQUIRED',denied_draft.text
                                     assert not market.native.submitted
                                 apply_body=dict(expected_version=2,pin=package.pin(),parameters={'adverse_buffer':'0'})
                                 applied=await local_http.post(path+'/templates/apply',json=apply_body,headers={'Idempotency-Key':'apply-template'})
@@ -808,6 +808,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     from ati_shared_sdk.common.options.model_entry import OptionModelEntryPolicy
                                     from src.risk_service.options_model_entry import OptionModelCertificates, model_implementation_sha256
                                     risk_entry=risk_app.state.option_entry_service
+                                    model_approvals={}
                                     for model_kind in ('T03','T05'):
                                         model_spec_wire=spec.model_dump(mode='json')
                                         model_spec_wire['template_pins']=[model_packages[model_kind].pin()]
@@ -834,6 +835,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                             quote_time_basis=independent.underlying.quote_time_basis,structure='CALL_DEBIT_VERTICAL',
                                             contract_ids=[leg.contract.contract_id for leg in spec.legs],max_groups=spec.groups,
                                             as_of=utc_string(approved_at),expires_at=utc_string(approved_at+timedelta(minutes=5)))
+                                        model_approvals[model_kind]=approval
                                         approvals=OptionModelCertificates([approval])
                                         risk_entry.model_certificates=approvals;guardian.entry_model_provider=approvals
                                         await refresh_budget(refresh=True)
@@ -862,6 +864,72 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                         assert proof.model.calculation['entry_signed_limit']==proof.metrics.signed_entry_price
                                         assert utc_datetime(proof.expires_at)<=utc_datetime(proof.model.inputs.expires_at)
                                         risk_entry.model_certificates=OptionModelCertificates();guardian.entry_model_provider=risk_entry.model_certificates
+                                    # Reuse the original spare manual basket and
+                                    # same two-leg financial inputs. Confirm T03,
+                                    # wait/recover/cancel without another order.
+                                    approvals=OptionModelCertificates([model_approvals['T03']])
+                                    risk_entry.model_certificates=approvals;guardian.entry_model_provider=approvals
+                                    spare_path='/options-api/v1/baskets/'+spare_id
+                                    spare_current=(await local_http.get(spare_path)).json()
+                                    spare_spec=copy(spec,basket_id=spare_id)
+                                    spare_draft=await local_http.post(spare_path+'/draft',json={**draft_body,
+                                        'expected_version':spare_current['resource_version'],'spec':spare_spec.model_dump(mode='json')},
+                                        headers={'Idempotency-Key':'original-model-draft'})
+                                    assert spare_draft.status_code==200,spare_draft.text
+                                    spare_proposal=await local_http.post(spare_path+'/server-research-proposals',json={**server_body,
+                                        'proposal':{**server_body['proposal'],'expected_version':spare_draft.json()['resource_version']}},
+                                        headers={'Idempotency-Key':'original-model-proposal'})
+                                    assert spare_proposal.status_code==202,spare_proposal.text
+                                    spare_result=(await local_http.get(spare_proposal.json()['status_url'])).json()['result']
+                                    await refresh_budget(refresh=True)
+                                    spare_adopt_body=dict(expected_version=spare_draft.json()['resource_version'],
+                                        proposal_hash=spare_result['proposal_hash'],variant_id='T03',model_template_pin=model_packages['T03'].pin())
+                                    spare_adopt_url=spare_path+'/proposals/'+spare_result['proposal_id']+'/adopt'
+                                    spare_adopt=await local_http.post(spare_adopt_url,json=spare_adopt_body,
+                                        headers={'Idempotency-Key':'original-model-adopt'})
+                                    assert spare_adopt.status_code==200,spare_adopt.text
+                                    assert (await local_http.post(spare_adopt_url,json=spare_adopt_body,
+                                        headers={'Idempotency-Key':'original-model-adopt'})).json()==spare_adopt.json()
+                                    await refresh_budget(refresh=True)
+                                    spare_preview=await local_http.post(spare_path+'/plans/preview',json={
+                                        'expected_version':spare_adopt.json()['resource_version'],'spec':spare_adopt.json()['spec'],
+                                        'model_policy':spare_adopt.json()['model_policy']},headers={'Idempotency-Key':'original-model-preview'})
+                                    assert spare_preview.status_code==200 and spare_preview.json()['decision']['allowed'],spare_preview.text
+                                    assert spare_preview.json()['decision']['evidence']['request']['assessment_phase']=='PLAN_REVIEW'
+                                    spare_confirm=await local_http.post(spare_path+'/plans/confirm',json={
+                                        'expected_version':spare_adopt.json()['resource_version'],'review_id':spare_preview.json()['review_id'],
+                                        'review_hash':spare_preview.json()['review_hash']},headers={'Idempotency-Key':'original-model-confirm'})
+                                    assert spare_confirm.status_code==200,spare_confirm.text
+                                    frozen_spare=(await local_http.get(spare_path)).json()
+                                    frozen_policy=frozen_spare['plan_reference_snapshot']['model_policy']
+                                    assert frozen_policy['threshold']==model_inputs['threshold'] and frozen_policy['target_at']==research_body['proposal']['target_at']
+                                    assert frozen_policy['spec_hash']==content_hash('OptionExecutionSpec',frozen_spare['plan']['spec'])
+                                    assert frozen_policy['spec_hash']!=spare_adopt.json()['model_policy']['spec_hash']
+                                    # Review evidence cannot be used for preparation.
+                                    reviewed_entry=OptionEntryRequest.model_validate(spare_preview.json()['decision']['evidence']['request'])
+                                    with pytest.raises(OptionDomainError) as read_only:
+                                        await risk_entry.prepare(reviewed_entry)
+                                    assert read_only.value.code=='PLAN_REVIEW_READ_ONLY'
+                                    spare_start=await local_http.post(spare_path+'/start',json=frozen_spare['start_request'],
+                                        headers={'Idempotency-Key':'original-model-start'})
+                                    assert spare_start.status_code==202,spare_start.text
+                                    spare_round=spare_start.json()['round_id']
+                                    await refresh_budget(refresh=True)
+                                    waiting=await local.advance(spare_round)
+                                    assert waiting['state']=='PREPARING' and waiting['resolution']['state']=='WAITING'
+                                    assert not waiting['entry_counted'] and waiting['grant']['status']=='CLAIMED'
+                                    assert waiting['entry_request']['model_policy']==frozen_policy and not market.native.submitted
+                                    recovered_local=type(local)(local.repository,risk=local.risk,orders=local.orders,guard=local.guard,protection=local.protection)
+                                    await refresh_budget(refresh=True)
+                                    recovered_wait=await recovered_local.advance(spare_round)
+                                    assert recovered_wait['entry_request']==waiting['entry_request'] and recovered_wait['resolution']['state']=='WAITING'
+                                    spare_cancel=await local_http.post('/options-api/v1/rounds/'+spare_round+'/cancel',json={
+                                        'context':target.model_dump(mode='json'),'expected_version':recovered_wait['resource_version'],'reason':'original-model-wait-cancel'},
+                                        headers={'Idempotency-Key':'original-model-cancel'})
+                                    assert spare_cancel.status_code==202,spare_cancel.text
+                                    ended=await recovered_local.advance(spare_round)
+                                    assert ended['state']=='CANCELED' and not ended['entry_counted'] and not market.native.submitted
+                                    risk_entry.model_certificates=OptionModelCertificates();guardian.entry_model_provider=risk_entry.model_certificates
                                     # Durable same-key replay does not re-read source
                                     # bytes or acquire another native snapshot.
                                     source_path.write_text('{}')

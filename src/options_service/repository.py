@@ -178,7 +178,7 @@ class LocalOptionsRepository:
             draft = await row(session, "SELECT * FROM option_local_draft WHERE basket_id=:id", {"id": basket_id})
             from .plan_snapshot import freeze_references
             references = freeze_references(result, reviewed_spec,
-                checked(draft["payload"], draft["payload_hash"]) if draft is not None else None)
+                checked(draft["payload"], draft["payload_hash"]) if draft is not None else None,review["request"].get("model_policy"))
             await session.execute("""INSERT INTO option_local_plan
                 (plan_id,basket_id,version,payload,payload_hash,reference_snapshot,reference_snapshot_hash)
                 VALUES (:id,:basket,:version,:payload,:hash,:references,:references_hash)""", {
@@ -221,7 +221,9 @@ class LocalOptionsRepository:
             require(count["daily"] < spec.entry_policy.daily_round_limit and count["total"] < spec.entry_policy.total_round_limit,
                     "ROUND_LIMIT_REACHED", "The confirmed round limits have been reached.")
             identity = "round_" + str(uuid4())
-            entry = OptionEntryRequest(context=spec.execution_target, spec=spec, round_id=identity,
+            from .model_plan import policy_from_plan
+            model_policy=policy_from_plan(saved,plan)
+            entry = OptionEntryRequest(context=spec.execution_target, spec=spec, round_id=identity,model_policy=model_policy,
                 command_id="open_" + str(uuid4()), order_group_id="group_" + str(uuid4()), intent_id="intent_" + str(uuid4()))
             from .grants import DailyGrantRepository
             grants = DailyGrantRepository(self)
@@ -236,7 +238,7 @@ class LocalOptionsRepository:
                     approved_by=subject, approved_at=utc_string(now), expires_at=spec.entry_policy.entry_deadline, status="CLAIMED")
             payload = {"round_id": identity, "basket_id": basket_id, "round_no": count["attempts"] + 1,
                        "state": "PREPARING", "entry_request": entry.model_dump(mode="json"), "grant": grant.model_dump(mode="json"),
-                       "preparation": None, "accepted": None, "reasons": [], "resource_version": 1, "entry_counted": True,
+                       "preparation": None, "accepted": None, "reasons": [], "resource_version": 1, "entry_counted": model_policy is None,
                        "cancel_requested": None, "cancel_close_request": None}
             await session.execute("""INSERT INTO option_local_round
                 (round_id,basket_id,trade_date,round_no,active_basket_id,payload,payload_hash)

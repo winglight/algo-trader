@@ -58,7 +58,9 @@ class LocalOptionsService:
         await self.guard.guard(command.context)
         return await self.orders.allocate_fee(command)
 
-    async def check_plan_source(self, spec, subject):
+    async def check_plan_source(self, spec, subject, *, model_policy=None):
+        from .model_plan import check_policy
+        check_policy(spec,model_policy)
         require(spec.confirmation.confirmed_by == subject,
                 "CONFIRMATION_SUBJECT_CHANGED", "The plan must identify the authenticated user.")
         current = await self.repository.read(spec.basket_id, subject)
@@ -80,19 +82,31 @@ class LocalOptionsService:
             wire_pin=pin.model_dump(mode='json')
             if wire_pin!=T01_PIN:
                 package=await installed_definition(self.repository,subject,wire_pin)
-                require_execution_template(package.definition)
+                if pin.kind=="PRICING" and package.definition.algorithm_version=="model-pricing/1":
+                    require(package.environment==spec.execution_target.environment and
+                        {leg.contract.underlying for leg in spec.legs}<=set(package.definition.underlying_scope),
+                        "TEMPLATE_SCOPE_MISMATCH","Model template does not cover this environment and underlying.")
+                    require(model_policy is not None,"MODEL_POLICY_REQUIRED","Model templates need explicit frozen entry terms.")
+                    require(model_policy.template_pin==pin and
+                        model_policy.kind==package.definition.defaults.proposal_kind,
+                        "MODEL_POLICY_CHANGED","Model policy differs from the installed pricing template.")
+                else:
+                    require_execution_template(package.definition)
         return current
 
     async def review(self, request, subject, command_id):
-        current = await self.check_plan_source(request.spec, subject)
+        current = await self.check_plan_source(request.spec, subject,model_policy=request.model_policy)
         if current["draft"] is not None:
             require(current["draft"]["spec"] == request.spec.model_dump(mode="json"),
                     "PLAN_DRAFT_CHANGED", "Save edited preferences before requesting a new review.")
+            require(current["draft"].get("model_policy")== (request.model_policy.model_dump(mode="json") if request.model_policy else None),
+                "MODEL_POLICY_CHANGED","Save the exact model terms before plan review.")
         await self.guard.guard(request.spec.execution_target)
         identity = self.repository.operation_id(request.spec.basket_id, subject, command_id)
         entry = OptionEntryRequest(context=request.spec.execution_target, spec=request.spec,
             command_id="review_" + identity, round_id="preview_" + identity,
-            order_group_id="preview_group_" + identity, intent_id="preview_intent_" + identity)
+            order_group_id="preview_group_" + identity, intent_id="preview_intent_" + identity,
+            model_policy=request.model_policy,assessment_phase="PLAN_REVIEW" if request.model_policy else "ENTRY")
         decision = OptionEntryDecision.model_validate((await self.risk.evaluate(entry)).model_dump(mode="json"))
         require(decision.request_hash == digest(entry.model_dump(mode="json")), "ENTRY_RESPONSE_INVALID", "Risk reviewed another plan.")
         await self.guard.guard(request.spec.execution_target)
@@ -334,6 +348,10 @@ class LocalOptionsService:
                               else await self.risk.prepare_outcome(entry))
                 resolution = OptionEntryOutcome.model_validate(resolution.model_dump(mode="json"))
                 require(resolution.request == entry, "ENTRY_OUTCOME_INVALID", "Risk resolved another round.")
+                if resolution.state == "WAITING":
+                    current.update(resolution=resolution.model_dump(mode="json"),reasons=resolution.reasons,entry_counted=False)
+                    await self.repository.transition(round_id,"PREPARING",current)
+                    return await self.repository.round(round_id)
                 if resolution.state != "PREPARED":
                     current.update(state="BLOCKED" if resolution.state == "REJECTED" else "CANCELED",
                         resolution=resolution.model_dump(mode="json"), reasons=resolution.reasons, entry_counted=False)
@@ -341,7 +359,7 @@ class LocalOptionsService:
                     await self.repository.transition(round_id, "PREPARING", current)
                     return await self.repository.round(round_id)
                 preparation = resolution.preparation.check(entry)
-                current.update(state="OPEN_REQUESTED", preparation=preparation.model_dump(mode="json"))
+                current.update(state="OPEN_REQUESTED", preparation=preparation.model_dump(mode="json"),entry_counted=True)
                 current["grant"]["status"] = "CONSUMED"
                 await self.repository.transition(round_id, "PREPARING", current)
                 current = await self.repository.round(round_id)
