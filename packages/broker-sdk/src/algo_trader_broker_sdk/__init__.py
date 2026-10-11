@@ -32,6 +32,6 @@ from .serialization import (
 from .contract_testing import assert_manifest_compatible
 from .submission_gate import BrokerGuardedStockExtension, SubmissionGate
 
-__version__ = "1.1.0"
+__version__ = "1.1.0rc1"
 
 __all__ = [name for name in globals() if not name.startswith("_")]
