@@ -544,7 +544,10 @@ def create_app(
     app.state.settings = settings
     app.state.resources = resources
     app.state.options_service_auth = option_auth
-    app.state.option_market_service = OptionMarketService(option_runner)
+    from .model_inputs import ModelReferenceSource
+    model_path, model_sha = env_map.get("ATI_OPTIONS_MODEL_REFERENCE_FILE"), env_map.get("ATI_OPTIONS_MODEL_REFERENCE_SHA256")
+    model_source = ModelReferenceSource(model_path,model_sha) if model_path or model_sha else None
+    app.state.option_market_service = OptionMarketService(option_runner,model_source=model_source)
     app.add_exception_handler(OptionDomainError, option_error_response)
 
     app.add_middleware(RequestIdMiddleware, header_name=settings.request_id_header)

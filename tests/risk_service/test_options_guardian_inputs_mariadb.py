@@ -744,6 +744,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 from tempfile import TemporaryDirectory
                                 from hashlib import sha256
                                 from src.options_service.model_inputs import LocalModelSource
+                                from src.market_data.model_inputs import ModelReferenceSource
                                 from ati_shared_sdk.common.options.account_evidence import account_key
                                 from ati_shared_sdk.common.options.canonical import canonical_bytes
                                 from datetime import date
@@ -769,6 +770,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 source_body=canonical_bytes(dict(schema='ati.option.local-model-references.v1',documents=source_documents))
                                 with TemporaryDirectory(prefix='ati-original-model-source-') as directory:
                                     source_path=Path(directory)/'references.json';source_path.write_bytes(source_body)
+                                    market.service.model_source=ModelReferenceSource(source_path,sha256(source_body).hexdigest())
                                     local.proposals.model_source=LocalModelSource(source_path,sha256(source_body).hexdigest())
                                     server_body=dict(proposal=research_body['proposal'],threshold=model_inputs['threshold'],profit_cap=model_inputs['profit_cap'])
                                     server_job=await local_http.post(path+'/server-research-proposals',json=server_body,
@@ -783,6 +785,17 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     assert server_result['model_inputs']['underlying_quote']['source']=='ALPACA:native_stock_market'
                                     assert all(item['b']['model_price'] is not None for item in server_result['price_layers'])
                                     assert all(not v['available'] and v['spec'] is None for v in server_result['variants'] if v.get('requires_model'))
+                                    # Risk's credential reads the same scoped model
+                                    # contract independently, without a proposal ID.
+                                    from ati_shared_sdk.common.options.model_market import OptionModelInputQuery
+                                    independent = await market.client.model_inputs(OptionModelInputQuery(
+                                        context=target,legs=spec.legs,bindings=spec.bindings,purpose='ENTRY',feed=local.proposals.feed,
+                                        max_age_ms=spec.entry_policy.max_quote_age_ms,max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms,
+                                        groups=research_body['proposal']['groups'],risk_budget_cash=spec.risk_policy.max_loss_cash,
+                                        expected_reference_sha256=sha256(source_body).hexdigest(),
+                                        threshold=model_inputs['threshold'],profit_cap=model_inputs['profit_cap']))
+                                    assert independent.source['source_pin']['option_snapshot_hash']==independent.market.snapshot_hash
+                                    assert not independent.execution_authority
                                     # Durable same-key replay does not re-read source
                                     # bytes or acquire another native snapshot.
                                     source_path.write_text('{}')
@@ -792,6 +805,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                         headers={'Idempotency-Key':'changed-server-source'})
                                     assert changed.status_code==422 and changed.json()['error']['code']=='MODEL_SOURCE_CHANGED',changed.text
                                 local.proposals.model_source=None
+                                market.service.model_source=None
                                 # Use the latest quote proposal from this same
                                 # calculation, rather than the quote predating
                                 # the user's research input review.

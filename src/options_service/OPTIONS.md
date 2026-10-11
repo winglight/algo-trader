@@ -2,14 +2,15 @@
 
 POST `/options-api/v1/baskets/{basket_id}/server-research-proposals` accepts
 `{proposal, threshold, profit_cap}` with the original proposal/CAS/idempotency
-fields. The server loads a configured immutable reference file, reads a scoped
-native underlying snapshot through Market/Runner and inverts the current exact
-leg bid/ask mid to IV. Normalized inputs, file hash, source pins and model results
+fields. Market loads a configured immutable reference file, reads the scoped native
+option/underlying snapshots through Runner and inverts the current exact leg
+bid/ask mid to IV. Options requests the resulting scoped evidence over HTTP. Normalized inputs, file hash, source pins and model results
 are retained in the existing proposal receipt. Same-key replay does not read
 changed sources or refresh timestamps. No executable model spec is produced.
 
 Set `ATI_OPTIONS_MODEL_REFERENCE_FILE` and `ATI_OPTIONS_MODEL_REFERENCE_SHA256`
-together in the existing Options service environment. The file is at most 1 MiB:
+together in the Market service environment; Options retains the same expected
+hash configuration to pin the response. Options does not open the file. The file is at most 1 MiB:
 `{"schema":"ati.option.local-model-references.v1","documents":[...]}`. Supply
 one `option.reference-input/v1` RATES, DIVIDENDS and TRADING_CALENDAR document per
 SPY/QQQ. Validation is shared with Studio's existing reference input contract.
@@ -24,13 +25,22 @@ zeros or inferred expiration cutoffs. Prepare the file from verified licensed
 source records; the file and its hash are local administrator configuration,
 not user-submitted request fields.
 
-Compute exact byte SHA256, update both configuration values and restart Options
+Compute exact byte SHA256, update both configuration values and restart Market and Options
 when installing a new reference version. A changed file with an old hash is
 rejected. The original declared research input endpoint remains available;
 neither mode certifies data rights, numerical behavior or broker execution.
 Native snapshot feed/time basis are recorded and model proposals stay research
 only, unavailable for adoption. Missing bid/ask, sizes, stale/skewed inputs,
 incomplete coverage and failed IV inversion reject the current calculation.
+
+Market exposes POST `/internal/options/v1/model-inputs` only to authenticated
+Options and Risk service callers. `OptionModelInputQuery` includes the full
+context, fixed legs/bindings, feed, freshness limits, groups, cash tolerance and
+fixed T03/T05 terms. The response binds current option evidence, the native
+underlying snapshot, complete model inputs and source pins with a content hash
+and expiry bounded by the original quotes. Risk can read this independently
+without a proposal ID or importing Options implementation. The response remains
+research-only and grants no execution authority.
 
 # Local options orchestration
 
