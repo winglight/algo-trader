@@ -353,9 +353,8 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
         return Response(content="\ufeff" + result, media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="options-performance.csv"'})
 
     @app.get("/options-api/v1/operations/health")
-    async def operations_health(cursor: str | None = Query(default=None, max_length=2048),
-        limit: int = Query(default=50, ge=1, le=100), user=Depends(get_current_user)):
-        return await health_view(service, user.username, ListOptions(cursor=cursor, limit=limit), workers)
+    async def operations_health(query: ListOptions = Depends(), user=Depends(get_current_user)):
+        return await health_view(service, user.username, query, workers)
 
     @app.get("/options-api/v1/audit")
     async def list_audit(query: AuditQuery = Depends(), user=Depends(get_current_user)):

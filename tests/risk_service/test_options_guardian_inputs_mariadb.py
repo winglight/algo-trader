@@ -1400,13 +1400,18 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     plan_version=projected['plan_version'], template_id=template_id)
                                 if projected['template_pins']:
                                     scoped_filters['template_version'] = projected['template_pins'][0]['version']
-                                for view in ('baskets','rounds','calendar','audit'):
+                                for view in ('baskets','rounds','calendar','audit','operations/health'):
                                     endpoint = '/options-api/v1/' + view
                                     response = await execution_http.get(endpoint,params=scoped_filters)
                                     assert response.status_code == 200, response.text
-                                    listed = response.json()
+                                    result = response.json()
+                                    listed = result['rounds'] if view == 'operations/health' else result
+                                    if view == 'operations/health':
+                                        assert result['summary_scope'] == 'ALL_OWNED_ROUNDS_AND_CURRENT_PROCESS'
+                                        assert result['round_filters'] == scoped_filters
                                     assert listed['items'], (view, listed)
-                                    exported = await execution_http.get(endpoint+'/export',params={**scoped_filters,'limit':1})
+                                    export_endpoint = '/options-api/v1/rounds' if view == 'operations/health' else endpoint
+                                    exported = await execution_http.get(export_endpoint+'/export',params={**scoped_filters,'limit':1})
                                     assert exported.status_code == 200, exported.text
                                     exported_rows = list(csv.DictReader(io.StringIO(exported.text.lstrip('\ufeff'))))
                                     assert len(exported_rows) == len(listed['items'])
@@ -1414,8 +1419,14 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     assert all(item['projection_revision'] == str(listed['projection_revision']) for item in exported_rows)
                                     assert exported.headers['x-options-row-count'] == str(len(exported_rows))
                                     assert exported.headers['x-options-as-of'] and exported.headers['cache-control'] == 'no-store'
-                                    assert (await execution_http.get(endpoint,params={**scoped_filters,'template_version':999})).json()['items'] == []
-                                    assert (await execution_http.get(endpoint,params={**scoped_filters,'environment':'LIVE'})).json()['items'] == []
+                                    wrong_template = (await execution_http.get(endpoint,params={**scoped_filters,'template_version':999})).json()
+                                    wrong_environment = (await execution_http.get(endpoint,params={**scoped_filters,'environment':'LIVE'})).json()
+                                    if view == 'operations/health':
+                                        assert 'local_observation' in exported_rows[0] and 'protection_observation' in exported_rows[0]
+                                        assert exported_rows[0]['resource_version'] == str(listed['items'][0]['resource_version'])
+                                        assert wrong_template['round_states'] == result['round_states']
+                                        wrong_template, wrong_environment = wrong_template['rounds'], wrong_environment['rounds']
+                                    assert wrong_template['items'] == [] and wrong_environment['items'] == []
                                 all_baskets = await execution_http.get('/options-api/v1/baskets/export',params={'limit':1})
                                 assert len(list(csv.DictReader(io.StringIO(all_baskets.text.lstrip('\ufeff'))))) == 2
                                 all_audit = await execution_http.get('/options-api/v1/audit/export')
