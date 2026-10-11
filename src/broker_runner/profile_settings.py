@@ -78,6 +78,13 @@ def profile_settings(profile_id: str, source: Mapping[str, str]) -> dict[str, ob
         }
     if profile_id == "ibkr_paper":
         prefix = "BROKER_RUNNER_IB_"
+        environment = str(source.get(f"{prefix}ENVIRONMENT", "paper")).strip().lower()
+        account = str(source.get(f"{prefix}ACCOUNT") or "").strip()
+        if environment not in {"paper", "live"} or (environment == "live" and not account.startswith("U")):
+            raise AdapterProfileError(
+                "broker_profile_configuration_invalid",
+                "IB trading environment must be paper or live; Live requires an explicit native account",
+            )
         host = str(source.get(f"{prefix}GATEWAY_HOST", "127.0.0.1")).strip()
         if not host:
             raise AdapterProfileError(
@@ -85,6 +92,7 @@ def profile_settings(profile_id: str, source: Mapping[str, str]) -> dict[str, ob
                 f"{prefix}GATEWAY_HOST cannot be empty",
             )
         settings: dict[str, object] = {
+            "ib_environment": environment,
             "ib_gateway_host": host,
             "ib_gateway_port": _strict_int(
                 source.get(f"{prefix}GATEWAY_PORT"),

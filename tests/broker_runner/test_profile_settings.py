@@ -60,6 +60,23 @@ def test_profile_settings_are_namespace_isolated() -> None:
     assert "account" not in ib
 
 
+def test_ib_environment_is_explicit_and_requires_live_native_account():
+    from src.broker_runner.profile_registry import AdapterProfileRegistry
+    env = {'BROKER_RUNNER_IB_ENVIRONMENT': 'LIVE', 'BROKER_RUNNER_IB_ACCOUNT': 'U-FIXTURE',
+        'BROKER_RUNNER_IB_GATEWAY_HOST': 'fixture-gateway', 'BROKER_RUNNER_IB_GATEWAY_PORT': '14004'}
+    settings = profile_settings('ibkr_paper', env)
+    assert settings['ib_environment'] == 'live' and settings['ib_account'] == 'U-FIXTURE'
+    assert settings['ib_gateway_port'] == 14004
+    registry = AdapterProfileRegistry(('ibkr_paper',), env, discovered={})
+    assert registry.state('ibkr_paper').definition.environment == 'LIVE'
+    assert profile_settings('ibkr_paper', {})['ib_environment'] == 'paper'
+    with pytest.raises(AdapterProfileError):
+        profile_settings('ibkr_paper', {'BROKER_RUNNER_IB_ENVIRONMENT': 'live'})
+    inactive = AdapterProfileRegistry(('sim', 'ibkr_paper'), {'BROKER_RUNNER_IB_ENVIRONMENT': 'auto'}, discovered={})
+    assert inactive.state('ibkr_paper').configuration_status == 'invalid'
+    assert inactive.state('sim').configuration_status == 'valid'
+
+
 def test_registry_mode_rejects_invalid_ib_numeric_configuration() -> None:
     with pytest.raises(AdapterProfileError) as exc_info:
         profile_settings(
