@@ -3,6 +3,7 @@
 import asyncio
 import csv
 import io
+import json
 import importlib.util
 from datetime import datetime, timedelta, timezone
 from dataclasses import replace
@@ -286,6 +287,14 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             class EntryMarket:
                                 async def snapshot(self, query):
                                     observed = await market.client.snapshot(query)
+                                    assert len(observed.native_greeks) == len(observed.quotes)
+                                    for raw_greeks in observed.native_greeks:
+                                        assert raw_greeks['provider'] == 'ALPACA' and raw_greeks['units'] == 'UNKNOWN'
+                                        assert raw_greeks['inputs_asof'] is None and raw_greeks['model_version'] is None
+                                        retained = json.loads(raw_greeks['raw_json'])
+                                        assert retained['greeks']['delta'] == '0.55' and retained['impliedVolatility'] == '0.25'
+                                        assert retained['response_hash'] and retained['feed'] == 'OPRA'
+                                    assert all(q.delta is None and q.greeks_as_of is None for q in observed.quotes)
                                     if query.purpose != "ENTRY": return observed
                                     wire = observed.model_dump(mode="json")
                                     for index, quote in enumerate(wire["quotes"]):
@@ -375,7 +384,6 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             # actual Local create/preview/confirm/start HTTP.
                             local_repository = LocalOptionsRepository(sessions)
                             from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-                            import json
                             signing_key = Ed25519PrivateKey.generate()
                             verifier = SelectionExchangeVerifier(ExchangeAudience("fixture-tenant", "fixture-instance", "PAPER", "fixture-paper"),
                                 {"fixture-key": TrustedExchangeKey("fixture-studio", signing_key.public_key())})
