@@ -1588,6 +1588,15 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 inventory = (await execution_http.get(execution_path, params={"kind": "lots"})).json()
                                 assert all(lot["signed_remaining_contracts"] == 0 for lot in inventory["items"])
                                 all_groups = (await execution_http.get(execution_path)).json()
+                                identity_path = execution_path + '/groups/' + close_command.order_group.order_group_id + '/identity'
+                                native_identity = await execution_http.get(identity_path)
+                                assert native_identity.status_code == 200, native_identity.text
+                                native_links = native_identity.json()['links']
+                                assert native_links and all(link['broker_order_id'] and link['receipt_id'] for link in native_links)
+                                assert {link['broker_order_ref'] for link in native_links} <= set(flat.orders_evidence.ownership.owned_order_refs)
+                                assert 'broker_order_session_key' not in native_identity.text
+                                assert (await execution_http.get(identity_path,headers={'Authorization':'Bearer '+foreign})).status_code == 404
+                                assert (await execution_http.get(execution_path+'/groups/unknown/identity')).status_code == 404
                                 execution_filters = dict(basket_id=spec.basket_id, underlying=spec.legs[0].contract.underlying,
                                     broker=target.broker, environment=target.environment, account_id=target.account_id,
                                     plan_id=all_groups['plan_id'], plan_version=spec.plan_version,

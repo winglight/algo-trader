@@ -154,3 +154,19 @@ async def execution_export(service, round_id, subject, query):
     return output.getvalue(), {'Content-Disposition':f'attachment; filename="options-execution-{query.kind}.csv"',
         'Cache-Control':'no-store', 'X-Options-As-Of':page['as_of'], 'X-Options-Row-Count':str(len(page['items'])),
         'X-Options-Checkpoint':page['checkpoint']}
+
+
+async def execution_identity(service, round_id, subject, group_id):
+    from ati_shared_sdk.common.options.order_identity import OrderIdentityQuery
+    current, entry, evidence = await round_orders_evidence(service,round_id,subject)
+    observed = next((item for item in evidence.protection.groups if item.order_group.order_group_id == group_id),None) if evidence else None
+    if observed is None:
+        raise OptionDomainError('ORDER_GROUP_NOT_FOUND','This round has no matching order group.',status=404)
+    query=OrderIdentityQuery(**evidence.protection.query.model_dump(mode='json'),order_group_id=group_id)
+    await service.guard.guard(entry.context)
+    identity=await service.orders.order_identity(query)
+    await service.guard.guard(entry.context)
+    require(identity.query == query and all(link.leg_id is None or any(leg.leg_id == link.leg_id for leg in observed.order_group.legs)
+        for link in identity.links),'ORDER_IDENTITY_SCOPE_CHANGED','Orders returned another original group or leg.')
+    return dict(round_id=round_id,basket_id=current['basket_id'],group_id=group_id,client_order_ref=identity.client_order_ref,
+        links=[link.model_dump(mode='json') for link in identity.links],as_of=identity.as_of,checkpoint=identity.checkpoint)

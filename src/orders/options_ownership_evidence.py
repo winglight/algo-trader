@@ -9,7 +9,7 @@ from ati_shared_sdk.common.options.broker_journal import JournalPage, JournalQue
 from ati_shared_sdk.common.options.canonical import digest, utc_string
 from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
-from ati_shared_sdk.common.options.models import ExecutionTarget, OptionExecutionSpec
+from ati_shared_sdk.common.options.models import ExecutionTarget, OptionExecutionSpec, OrderGroup
 from ati_shared_sdk.common.options.order_events import BROKER_FACT, client_order_reference, native_order_reference
 from ati_shared_sdk.common.options.protection import ProtectionOrdersEvidence, ProtectionOrdersQuery
 
@@ -44,11 +44,14 @@ class OptionOwnershipRepository:
             require(count["n"] <= MAX_EVIDENCE_ROWS, "OWNERSHIP_EVIDENCE_LIMIT", "Account ownership requires a larger snapshot workflow.")
 
     @staticmethod
-    async def _native_refs(session, key, groups):
+    async def _verified_native_links(session, key, groups, group_id=None):
+        where = ' AND l.group_id=:group_id' if group_id is not None else ''
+        limit = 1001 if group_id is not None else MAX_EVIDENCE_ROWS+1
         links = await rows(session, """SELECT l.*,r.account_key AS raw_account,r.raw_payload,r.raw_hash,
             r.normalized,r.normalized_hash,r.processing_state FROM option_broker_order_link l
             JOIN option_order_raw_inbox r ON r.receipt_id=l.evidence_receipt_id
-            WHERE l.account_key=:key ORDER BY l.link_key""", {"key": key})
+            WHERE l.account_key=:key"""+where+' ORDER BY l.link_key LIMIT :limit', {"key": key,'group_id':group_id,'limit':limit})
+        require(len(links)<limit,'ORDER_IDENTITY_LIMIT','Native linkage exceeds its bounded view.')
         result = []
         for link in links:
             group = groups.get(link["group_id"])
@@ -72,8 +75,42 @@ class OptionOwnershipRepository:
                         link["client_order_ref"], link["broker_order_id"], link["broker_order_session_key"], link["leg_id"]):
                     proven = True
             require(proven, "BROKER_CORRELATION_CONFLICT", "Native order link has no exact retained linkage fact.")
-            result.append(native_order_reference(group.execution_target, link["broker_order_session_key"], link["broker_order_id"]))
-        return sorted(result)
+            require(link['leg_id'] is None or any(leg.leg_id == link['leg_id'] for leg in group.legs),
+                'BROKER_CORRELATION_CONFLICT','Native leg differs from the original group.')
+            result.append(dict(broker_order_id=link['broker_order_id'],
+                broker_session_ref=digest(['broker-order-session',key,link['broker_order_session_key']]),
+                broker_order_ref=native_order_reference(group.execution_target,link['broker_order_session_key'],link['broker_order_id']),
+                leg_id=link['leg_id'],receipt_id=link['evidence_receipt_id']))
+        return result
+
+    @classmethod
+    async def _native_refs(cls, session, key, groups):
+        return sorted(item['broker_order_ref'] for item in await cls._verified_native_links(session,key,groups))
+
+    async def order_identity(self, query):
+        from ati_shared_sdk.common.options.order_identity import OrderIdentityEvidence
+        key=account_key(query.context)
+        async with self.sessions() as session:
+            account=await row(session,'SELECT account_key FROM option_order_account WHERE account_key=:key FOR UPDATE',dict(key=key))
+            state=await row(session,'SELECT * FROM option_order_group WHERE account_key=:key AND group_id=:id',
+                dict(key=key,id=query.order_group_id)) if account else None
+            if state is None:
+                raise OptionDomainError('ORDER_GROUP_NOT_FOUND','The original group was not found in this account.',status=404)
+            request,frozen=payload(state['request']),payload(state['frozen_spec'])
+            group=OrderGroup.model_validate(dict(request['order_group'],status=state['status']))
+            OptionExecutionSpec.model_validate(frozen)
+            require(content_hash('OptionOrderGroupCommand',request) == state['payload_hash'] == request['payload_hash'] and
+                content_hash('OptionExecutionSpec',frozen) == state['plan_hash'] == group.plan_hash and
+                (group.order_group_id,group.basket_id,group.round_id,group.plan_hash,group.protection_session_id,group.execution_target) ==
+                (query.order_group_id,query.basket_id,query.round_id,query.plan_hash,query.protection_session_id,query.context),
+                'ORDER_IDENTITY_SCOPE_CHANGED','Group differs from its original immutable command or query.')
+            reference=await row(session,'SELECT client_order_ref FROM option_order_client_ref WHERE account_key=:key AND group_id=:id',
+                dict(key=key,id=query.order_group_id))
+            links=await self._verified_native_links(session,key,{group.order_group_id:group},group.order_group_id)
+            now=(await row(session,'SELECT UTC_TIMESTAMP(6) AS now',{}))['now'].replace(tzinfo=timezone.utc)
+            body=dict(query=query.model_dump(mode='json'),client_order_ref=reference['client_order_ref'] if reference else None,
+                links=links,as_of=utc_string(now))
+            return OrderIdentityEvidence(**body,checkpoint=digest(body))
 
     async def snapshot(self, target, *, observed_runner_head, protection_query=None, research=False):
         try:
@@ -215,6 +252,15 @@ class OptionOwnershipService:
     async def research_snapshot(self, query):
         query = ProtectionOrdersQuery.model_validate(query.model_dump(mode="json"))
         return await self.option_ownership(query.context, protection_query=query, research=True)
+
+    async def order_identity(self, query):
+        from ati_shared_sdk.common.options.order_identity import OrderIdentityQuery
+        checked=OrderIdentityQuery.model_validate(query.model_dump(mode='json'))
+        require(self.guard is not None,'ORDERS_CONTEXT_UNAVAILABLE','Order identity requires an established scoped guard.')
+        await self.guard.guard(checked.context)
+        result=await self.repository.order_identity(checked)
+        await self.guard.guard(checked.context)
+        return result
 
     async def option_ownership(self, target, *, protection_query=None, research=False):
         if self.guard is None or self.runner is None:
