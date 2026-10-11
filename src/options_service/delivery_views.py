@@ -7,6 +7,7 @@ from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
 from ati_shared_sdk.common.options.errors import OptionDomainError,require
 
 from .reconciliation_views import decode_cursor,encode_cursor
+from .round_queries import RoundEvidenceQuery, frozen_round_metadata, round_filters, round_item_matches
 from .controls import RoundControl
 from pydantic import Field, field_validator
 from ati_shared_sdk.common.options.account_evidence import Hash
@@ -47,10 +48,14 @@ async def close_delivery(service, round_id, request, subject, command_id):
     return await service.controls.enqueue(round_id, request, subject, command_id, 'DELIVERY', dict(request=command.model_dump(mode='json')))
 
 
-async def delivery_page(service,round_id,subject,*,cursor=None,limit=50):
+async def delivery_page(service,round_id,subject,*,cursor=None,limit=50,query=None):
+    filters=query or RoundEvidenceQuery(cursor=cursor,limit=limit)
+    cursor,limit=filters.cursor,filters.limit
+    filter_values=round_filters(filters)
     current=await service.repository.round(round_id,subject)
     entry=OptionEntryRequest.model_validate(current['entry_request'])
-    scope=digest([subject,round_id,entry.context.model_dump(mode='json'),'delivery-lots'])
+    metadata=await frozen_round_metadata(service.repository,current,entry)
+    scope=digest([subject,round_id,entry.context.model_dump(mode='json'),'delivery-lots',filter_values])
     position={}
     if cursor:
         position=decode_cursor(cursor,scope)
@@ -60,7 +65,7 @@ async def delivery_page(service,round_id,subject,*,cursor=None,limit=50):
     if not current.get('preparation'):
         if cursor:
             raise OptionDomainError('DELIVERY_PAGE_CHANGED','Round preparation changed; refresh the first page.',status=409)
-        return dict(items=[],next_cursor=None,round_id=round_id,basket_id=current['basket_id'],kind='deliveries',source_state='NOT_PREPARED')
+        return dict(**metadata,items=[],next_cursor=None,kind='deliveries',source_state='NOT_PREPARED',source_count=0)
     OptionEntryPrepared.model_validate(current['preparation']).check(entry)
     query=DeliveryLotQuery(context=entry.context,basket_id=current['basket_id'],round_id=round_id,limit=limit,
         after_lot_id=position.get('after'),expected_checkpoint=position.get('checkpoint'))
@@ -71,8 +76,9 @@ async def delivery_page(service,round_id,subject,*,cursor=None,limit=50):
     contracts={(leg.leg_id,leg.contract.contract_id) for leg in entry.spec.legs}
     require(all((item.leg_id,item.contract_id) in contracts for item in page.items),
         'DELIVERY_SCOPE_CHANGED','Delivery lots differ from the frozen option legs.')
-    return dict(round_id=round_id,basket_id=current['basket_id'],resource_version=current['resource_version'],execution_target=entry.context.model_dump(mode='json'),
-        kind='deliveries',source_state='LIFECYCLE_ALLOCATION',items=[dict(**item.model_dump(mode='json'),
-            signed_remaining_shares=item.signed_remaining_shares,available_shares=item.available_shares) for item in page.items],
-        checkpoint=page.checkpoint,as_of=page.observed_at,
+    items=[dict(**item.model_dump(mode='json'),signed_remaining_shares=item.signed_remaining_shares,available_shares=item.available_shares) for item in page.items]
+    metadata['as_of']=page.observed_at
+    return dict(**metadata,resource_version=current['resource_version'],
+        kind='deliveries',source_state='LIFECYCLE_ALLOCATION',items=[item for item in items if round_item_matches(metadata,filters,item,'deliveries')],
+        checkpoint=page.checkpoint,source_count=len(page.items),
         next_cursor=encode_cursor(dict(scope=scope,checkpoint=page.checkpoint,after=page.next_lot_id)) if page.has_more else None)

@@ -1643,6 +1643,22 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert deliveries.status_code==200,deliveries.text
                                 assert deliveries.json()['items']==[] and deliveries.json()['next_cursor'] is None
                                 assert deliveries.json()['source_state']=='LIFECYCLE_ALLOCATION'
+                                evidence_filters={**execution_filters,'from_date':spec.entry_policy.trade_date,'to_date':spec.entry_policy.trade_date}
+                                for view,page in (('reconciliation',gaps.json()),('lifecycle',lifecycle.json()),('delivery-lots',deliveries.json())):
+                                    response=await execution_http.get(round_path+'/'+view+'/export',params=evidence_filters)
+                                    assert response.status_code==200,response.text
+                                    exported=list(csv.DictReader(io.StringIO(response.text.lstrip('\ufeff'))))
+                                    assert all(item['report_as_of']==response.headers['x-options-as-of'] and item['plan_version']==str(spec.plan_version) for item in exported)
+                                    assert len(exported)==int(response.headers['x-options-row-count'])
+                                    assert (await execution_http.get(round_path+'/'+view+'/export',params=evidence_filters,
+                                        headers={'Authorization':'Bearer '+foreign})).status_code==404
+                                    mismatch=await execution_http.get(round_path+'/'+view,params={**evidence_filters,'plan_version':next_spec.plan_version})
+                                    assert mismatch.status_code==200 and mismatch.json()['items']==[]
+                                if gaps.json()['items']:
+                                    kind=gaps.json()['items'][0]['kind']
+                                    selected=await execution_http.get(round_path+'/reconciliation',params={**evidence_filters,'status':kind})
+                                    assert selected.status_code==200,selected.text
+                                    assert all(item['kind']==kind for item in selected.json()['items'])
                                 assert (await execution_http.get(round_path + '/lifecycle/1')).status_code == 404
                                 # Local reports remain available without research consent.
                                 projected = await local.performance.refresh(round_id, subject)
