@@ -102,6 +102,8 @@ pytestmark = pytest.mark.integration
 
 def test_guardian_tracks_owned_open_and_close_quantities_through_independent_account_http():
     model_flow = os.getenv('ATI_OPTIONS_MODEL_ENTRY_FLOW_TEST') == 'true'
+    model_flow_kind = os.getenv('ATI_OPTIONS_MODEL_ENTRY_FLOW_KIND', 'T05')
+    assert model_flow_kind in {'T03', 'T05'}
     async def scenario():
         async with database() as (exposure, scope, _, sessions):
             target = ExecutionTarget(**scope.model_dump(), profile_id="profile", expected_generation=7)
@@ -952,13 +954,13 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 market.service.model_source=None
                                 if model_flow:
                                     # The same original order/close/recovery flow,
-                                    # with T05 entry instead of CUSTOM; no extra
+                                    # with the selected model instead of CUSTOM; no extra
                                     # contracts, accounts or broker submissions.
                                     retained_source=Path(source_directory)/'references.json'
                                     retained_source.write_bytes(source_body)
                                     market.service.model_source=ModelReferenceSource(retained_source,sha256(source_body).hexdigest())
                                     local.proposals.model_source=LocalModelSource(retained_source,sha256(source_body).hexdigest())
-                                    approvals=OptionModelCertificates([model_approvals['T05']])
+                                    approvals=OptionModelCertificates([model_approvals[model_flow_kind]])
                                     risk_entry.model_certificates=approvals;guardian.entry_model_provider=approvals
                                 # Read a fresh original quote proposal after
                                 # independent model reviews; do not extend the
@@ -967,6 +969,13 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 if model_flow:
                                     fresh_body={**server_body,'profit_cap':{**server_body['profit_cap'],
                                         'round_trip_fee_bound_cash':'7.8'}}
+                                    if model_flow_kind == 'T03':
+                                        # Reuse the original 603 target and current
+                                        # 600 underlying: the at-or-below condition
+                                        # is met and its cap permits the same entry.
+                                        fresh_body['threshold']={**server_body['threshold'],
+                                            'level':server_body['profit_cap']['target_prices'][0],
+                                            'direction':'AT_OR_BELOW'}
                                 fresh_quote=await local_http.post(path+("/server-research-proposals" if model_flow else "/proposals"),json=fresh_body,
                                     headers={"Idempotency-Key":"original-post-model-quote"})
                                 assert fresh_quote.status_code==202,fresh_quote.text
@@ -976,7 +985,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 adopt_body = {"expected_version": 4, "proposal_hash": proposal["proposal_hash"], "variant_id": "CUSTOM"}
                                 if model_flow:
                                     await refresh_budget(refresh=True)
-                                    adopt_body.update(variant_id='T05',model_template_pin=model_packages['T05'].pin())
+                                    adopt_body.update(variant_id=model_flow_kind,model_template_pin=model_packages[model_flow_kind].pin())
                                 adopted = await local_http.post(path + "/proposals/" + proposal["proposal_id"] + "/adopt",
                                     headers={"Idempotency-Key": "adopt"}, json=adopt_body)
                                 assert adopted.status_code == 200, adopted.text
@@ -1223,7 +1232,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 preparation = OptionEntryPrepared.model_validate(advanced["preparation"]).check(entry_request)
                                 if model_flow:
                                     assert preparation.protection.entry_authorization.risk_evidence.model is not None
-                                    assert entry_request.model_policy.kind=='T05'
+                                    assert entry_request.model_policy.kind==model_flow_kind
                             receipt = preparation.model_dump(mode="json")
                             identity = preparation.protection.session.protection_session_id
                             command = preparation.protection.entry_authorization.command
@@ -1308,7 +1317,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert replacement_evidence.request.replacement.opening_attempts==2
                             assert command.order_group.round_id == original_open.order_group.round_id
                             assert command.order_group.reservation_id == original_open.order_group.reservation_id
-                            # T05 cannot raise the frozen 1.5 cap; its 307.8
+                            # Model entry cannot raise the frozen 1.5 cap; its 307.8
                             # price/fee bound stays below the installed 320 BP
                             # floor. Original quote repricing at 1.6 needs 327.8.
                             assert entry_replacement.reservation.held_bp_cash == ("320" if model_flow else "327.8")
