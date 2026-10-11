@@ -30,6 +30,11 @@ export function planActions(item:Row,esc:(value:unknown)=>string){
   const time=(value:unknown)=>typeof value==='string' && !isNaN(Date.parse(value))?new Date(value).toLocaleString('zh-CN',{timeZone:'America/New_York',hour12:false})+' ET':value;
   const facts=(values:[string,unknown][])=>`<dl class="plan-facts">${values.map(([label,value])=>`<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>`;
   const waiting=!!plan.spec && !unconfirmed;
+  const model=row(unconfirmed?draft.model_policy:row(item.plan_reference_snapshot).model_policy),threshold=row(model.threshold),profit=row(model.profit_cap);
+  const modelFacts:[string,unknown][]=[['方案',model.kind],['模板版本',row(model.template_pin).version],['固定目标时刻',model.target_at]];
+  if(model.kind==='T03')modelFacts.push(['标的阈值',threshold.level],['方向',threshold.direction==='AT_OR_ABOVE'?'达到或高于':'达到或低于'],['触发开始',threshold.valid_from],['触发截止',threshold.valid_until]);
+  if(model.kind==='T05')modelFacts.push(['目标价格',Array.isArray(profit.target_prices)?profit.target_prices.join(' / '):'—'],['IV 移位',profit.iv_shift_decimal],['最低净利润（全部组数）',profit.minimum_profit_cash],['往返费用上界（全部组数）',profit.round_trip_fee_bound_cash],['退出价差上界（全部组数）',profit.exit_spread_bound_cash]);
+  const modelTerms=model.kind?'<section><h4>冻结的模型入场条款</h4>'+facts(modelFacts)+'</section>':'';
   const references=rows(row(item.plan_reference_snapshot).legs);
   const startActions=`<div class="plan-start-actions">${item.plan && item.status==='READY' && !unconfirmed?'<button class="primary" id="start-plan">开始本次交易</button><button id="daily-plan">批准每日首轮</button>':''}${item.plan?'<button id="stop-plan">停止计划交易日新开仓</button>':''}</div>`;
   const policy=row(confirmed.entry_policy),exit=row(confirmed.exit_policy);
@@ -40,7 +45,7 @@ export function planActions(item:Row,esc:(value:unknown)=>string){
   return `<section id="plan-actions" class="${waiting?'confirmed-workspace':''}">${waiting?`<section class="workspace-stage-notice"><div><small>阶段二 / 价格已确认</small><strong>${item.status==='RUNNING'?'本次已开始，等待执行结果':'价格已冻结，等待开始'}</strong><p>检查版本和交易设置；开始操作仅授权本次一轮。</p></div><a href="#workspace-entry">定位入场监控 ↓</a></section>`+workspaceSummary(item,esc)+waitingHeader+'<div class="workspace-toolbar"><small>确认计划 · 等待条件 · 当前检查在开始时进行</small><div><button id="workspace-layout" type="button" aria-pressed="false">调整布局</button><button id="workspace-reset" type="button">恢复布局</button><button id="workspace-fullscreen" type="button" aria-pressed="false">工作区全屏 ⛶</button></div></div>':''}<div class="workspace-grid">${waiting?entryPanel:''}<${waiting?'details':'section'} class="card pad plan-editor">${waiting?'<summary>原估价与交易参数 · 查看或编辑下一版</summary>':''}<div class="card-title"><h3>固定腿与逐腿 A / B / 手填来源</h3><span class="badge">${economic.length} 腿</span></div><p class="section-note">已接受方案的合约与比例固定。以下显示已保存的估价快照，刷新页面不改变确认值。</p>
   <div class="table-wrap"><table class="plan-legs"><thead><tr><th>合约 / 比例</th><th>A 报价参考</th><th>B 模型重估</th><th>采用来源 / 手填</th></tr></thead><tbody>${economic.map(leg=>{const contract=row(leg.contract),layer=priceLayers.find(value=>value.leg_id===leg.leg_id),price=layer ?? priceInputs.find(value=>value.leg_id===leg.leg_id),quote=row(layer?.a),reference=Number(leg.ratio)>0?quote.ask:quote.bid;return `<tr><td><b>${esc(contract.underlying)} ${esc(contract.strike)} ${contract.right==='C'?'Call':'Put'}</b><small>${Number(leg.ratio)>0?'+':''}${esc(leg.ratio)} · 乘数 ${esc(contract.multiplier)}<br>${esc(contract.expiry)}</small></td><td>${esc(reference ?? '—')}<small>${quote.as_of?esc(time(quote.as_of)):'尚无已保存报价'}</small></td><td>—<small>模型尚未认证</small></td><td><span class="price-source">${price?esc(price.selected_source==='MANUAL'?'手填':'A 报价'):'待设定'}</span><span class="saved-price">${esc(price?.selected_source==='MANUAL'?price.manual_price:layer?.effective_reference_price ?? '—')}</span></td></tr>`;}).join('')}</tbody></table></div>
   <div class="plan-context-fields"><label>本地组数（正整数）<input aria-label="已保存本地组数" value="${esc(spec.groups ?? '')}" disabled></label><label>账户引用<input aria-label="已绑定账户" value="${esc(row(item.execution_target).account_id)}" disabled></label></div>
-  <p class="section-note">有符号净限价 ${esc(at(spec,'order_policy.entry_signed_limit'))} USD / 单位。逐腿参考不保证分别成交；B 为模型值，未认证时不可采用。</p>
+  ${modelTerms}<p class="section-note">有符号净限价 ${esc(at(spec,'order_policy.entry_signed_limit'))} USD / 单位。逐腿参考不保证分别成交；B 为模型值，未认证时不可采用。</p>
   <div class="editor-toolbar"><button id="edit-plan" ${item.status==='RUNNING'?'disabled':''}>编辑下一版交易计划</button><span class="section-note">修改参数后需重新保存、预检和确认。</span></div>
   <form id="preferences" hidden><p>合约和账户由已接受方案固定。以下时间使用浏览器本地时区，交易日按纽约日期填写。资金/风险限额由用户设置，最终准入由服务端预检判断。</p>${Object.entries(groups).map(([label,fields])=>`<fieldset><legend>${label}</legend><div class="form-grid">${fields.map(input).join('')}</div></fieldset>`).join('')}
   <fieldset><legend>逐腿参考价</legend><p>当前报价 A 与手填层分别保存。美式模型 B 尚未认证，不可选择。</p>${economic.map(leg=>{const source=priceInputs.find(value=>value.leg_id===leg.leg_id) || {};return `<div class="leg-price" data-leg="${esc(leg.leg_id)}"><strong>${esc(row(leg.contract).underlying)} ${esc(row(leg.contract).right)} ${esc(row(leg.contract).strike)} · 比例 ${esc(leg.ratio)}</strong><label>来源<select name="price-source"><option value="A">当前报价 A</option><option value="MANUAL" ${source.selected_source==='MANUAL'?'selected':''}>手填参考价</option></select></label><label>手填价<input name="manual-price" inputmode="decimal" value="${esc(source.manual_price ?? '')}"></label><label>手填依据<input name="override-reason" value="${esc(source.override_reason ?? '')}"></label></div>`;}).join('')}</fieldset><button class="primary">保存交易参数</button></form>
@@ -68,13 +73,20 @@ export function bindPlanActions(item:Row,signal:AbortSignal,esc:(value:unknown)=
   const run=async(action:()=>Promise<void>)=>{if(busy)return;busy=true;const buttons=Array.from(panel.querySelectorAll<HTMLInputElement|HTMLButtonElement>('#plan-actions button,#plan-actions input,#plan-actions select')).map(button=>[button,button.disabled] as const);buttons.forEach(([button])=>button.disabled=true);
     try{await action();}catch(error){if(active())onError(error);}finally{busy=false;if(active())buttons.forEach(([button,disabled])=>button.disabled=disabled);}};
   const after=async(message:string)=>{if(active()){await refresh();result(message);}};
+  const savedModel=row(row(item.draft).model_policy);
+  let selectedModelPin:Row|null=savedModel.template_pin?row(savedModel.template_pin):null,selectedModelKind=typeof savedModel.kind==='string'?savedModel.kind:undefined,latestProposal:Row|null=null;
   const loadTemplates=async(cursor?:string)=>{
     const page=await request<Row>('/templates/installed'+(cursor?'?cursor='+encodeURIComponent(cursor):''),signal);if(!active())return;
     const choices=rows(page.items).filter(value=>value.source==='SIGNED_PACKAGE');
-    document.querySelector('#draft-template-list')!.innerHTML=choices.length?`<p class="section-note">应用默认参数到当前草案，再生成报价方案、预检和确认。修改参数并保存后按自定义方案处理。</p>${choices.map((value,index)=>`<div class="variant"><b>${esc(value.name)} · v${esc(value.version)} · ${esc(value.kind)}</b><button type="button" data-apply-installed="${index}" ${value.execution_available===false?'disabled':''}>${value.execution_available===false?'仅供研究 · 模型未认证':'应用到草案'}</button></div>`).join('')}`:'<p class="section-note">尚未安装签名模板。可在“本地已安装规则”中安装。</p>';
+    document.querySelector('#draft-template-list')!.innerHTML=choices.length?`<p class="section-note">应用默认参数到当前草案，再生成报价方案、预检和确认。修改参数并保存后按自定义方案处理。</p>${choices.map((value,index)=>`<div class="variant"><b>${esc(value.name)} · v${esc(value.version)} · ${esc(value.kind)}</b><button type="button" data-apply-installed="${index}" ${value.execution_available===false && !value.model_kind?'disabled':''}>${value.model_kind?'选择 '+esc(value.model_kind)+' 模型模板':value.execution_available===false?'仅供研究':'应用到草案'}</button></div>`).join('')}`:'<p class="section-note">尚未安装签名模板。可在“本地已安装规则”中安装。</p>';
     if(page.next_cursor){const more=document.createElement('button');more.type='button';more.textContent='下一页模板';more.addEventListener('click',()=>void run(()=>loadTemplates(String(page.next_cursor))),{signal});document.querySelector('#draft-template-list')!.append(more);}
     document.querySelectorAll<HTMLButtonElement>('[data-apply-installed]').forEach(button=>button.addEventListener('click',()=>void run(async()=>{
       const value=choices[Number(button.dataset.applyInstalled)],pin={template_id:value.template_id,version:value.version,kind:value.kind,content_hash:value.content_hash};
+      if(value.model_kind==='T03' || value.model_kind==='T05'){
+        selectedModelPin=pin;selectedModelKind=String(value.model_kind);
+        result('已选择 '+selectedModelKind+' 模型模板。请计算并采用对应方案，服务端将独立预检。');
+        if(latestProposal)showProposal(latestProposal);return;
+      }
       await request(path+'/templates/apply',signal,{expected_version:item.resource_version,pin,parameters:{}});
       await after('模板已应用到草案。请重新生成方案并预检确认。');
     }),{signal}));
@@ -85,8 +97,15 @@ export function bindPlanActions(item:Row,signal:AbortSignal,esc:(value:unknown)=
   document.querySelector('#preferences')?.addEventListener('input',()=>{preferencesDirty=true;review=null;document.querySelector('#plan-review')!.innerHTML='';document.querySelector('#proposal-results')!.innerHTML='';for(const id of ['generate-plan','generate-research','preview-plan','start-plan','daily-plan']){const button=document.querySelector<HTMLButtonElement>('#'+id);if(button)button.disabled=true;}onDirty();});
   document.querySelector('#preferences')?.addEventListener('submit',event=>{event.preventDefault();if(busy)return;let values:Row;try{values=preferences(event.target as HTMLFormElement,item);}catch(error){onError(error);return;}void run(async()=>{await request(path+'/preferences',signal,values);await after('交易参数已保存。可生成报价方案并采用，再进行预检。');});});
   const showProposal=(proposal:Row)=>{
-    document.querySelector('#proposal-results')!.innerHTML=proposalResults(proposal,esc);
-    document.querySelectorAll<HTMLButtonElement>('[data-adopt]').forEach(button=>button.addEventListener('click',()=>void run(async()=>{await request(path+'/proposals/'+encodeURIComponent(String(proposal.proposal_id))+'/adopt',signal,{expected_version:item.resource_version,proposal_hash:proposal.proposal_hash,variant_id:button.dataset.adopt});await after('已采用方案。预检会重新核对行情、账户、截止和风险。');})));
+    latestProposal=proposal;
+    document.querySelector('#proposal-results')!.innerHTML=proposalResults(proposal,esc,selectedModelKind);
+    document.querySelectorAll<HTMLButtonElement>('[data-adopt]').forEach(button=>button.addEventListener('click',()=>void run(async()=>{
+      const kind=button.dataset.adopt,model=kind==='T03' || kind==='T05';
+      if(model && (!selectedModelPin || selectedModelKind!==kind))throw new Error('请先选择对应的已安装模型模板。');
+      await request(path+'/proposals/'+encodeURIComponent(String(proposal.proposal_id))+'/adopt',signal,
+        {expected_version:item.resource_version,proposal_hash:proposal.proposal_hash,variant_id:kind,...(model?{model_template_pin:selectedModelPin}:{})});
+      await after('已采用方案。预检会重新核对行情、账户、截止和风险。');
+    }),{signal}));
   };
   bindResearchPlan(item,signal,esc,run,active,()=>!preferencesDirty,showProposal,onError);
   document.querySelector('#generate-plan')?.addEventListener('click',()=>void run(async()=>{
@@ -94,7 +113,7 @@ export function bindPlanActions(item:Row,signal:AbortSignal,esc:(value:unknown)=
     const proposal=await request<Row>('/proposals/'+encodeURIComponent(String(job.resource_id)),signal);if(active())showProposal(proposal);
   }));
   document.querySelector('#preview-plan')?.addEventListener('click',()=>void run(async()=>{
-    review=await request<Row>(path+'/plans/preview',signal,{expected_version:item.resource_version,spec:row(item.draft).spec},true);if(!active())return;
+    review=await request<Row>(path+'/plans/preview',signal,{expected_version:item.resource_version,spec:row(item.draft).spec,...(row(item.draft).model_policy?{model_policy:row(item.draft).model_policy}:{})},true);if(!active())return;
     const decision=row(review.decision),evidence=row(decision.evidence),metrics=row(evidence.metrics);
     document.querySelector('#plan-review')!.innerHTML=`<h3>服务端预检结果</h3><p>${decision.allowed?'可确认':'暂不可确认'} · ${esc(Array.isArray(decision.reasons)?decision.reasons.join('、'):'')}</p><dl>${[['入场现金流',metrics.entry_cashflow],['含费用最大损失',metrics.max_loss_cash],['所需现金',metrics.required_cash],['所需购买力',metrics.required_buying_power],['总费用上界',metrics.total_fee_bound_cash],['有效期',evidence.expires_at]].map(([label,value])=>`<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>${decision.allowed?'<button class="primary" id="confirm-plan">确认此交易计划</button>':''}`;
     document.querySelector('#confirm-plan')?.addEventListener('click',()=>void run(async()=>{if(!review)throw new Error('参数已改变，请重新预检。');await request(path+'/plans/confirm',signal,{expected_version:item.resource_version,review_id:review.review_id,review_hash:review.review_hash});await after('计划已确认。点击开始本次交易或批准每日首轮后，系统才会按许可处理入场。');}));

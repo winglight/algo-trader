@@ -890,6 +890,15 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     assert spare_adopt.status_code==200,spare_adopt.text
                                     assert (await local_http.post(spare_adopt_url,json=spare_adopt_body,
                                         headers={'Idempotency-Key':'original-model-adopt'})).json()==spare_adopt.json()
+                                    # Refresh does not advance an adopted manual
+                                    # model target or turn this read into an order.
+                                    retained_quote=await local_http.post(spare_path+'/proposals',json=dict(
+                                        expected_version=spare_adopt.json()['resource_version'],groups=spare_spec.groups,
+                                        template_pins=spare_adopt.json()['spec']['template_pins'],target_at=None),
+                                        headers={'Idempotency-Key':'original-model-target-refresh'})
+                                    assert retained_quote.status_code==202,retained_quote.text
+                                    retained_result=(await local_http.get(retained_quote.json()['status_url'])).json()['result']
+                                    assert retained_result['target_at']==research_body['proposal']['target_at']
                                     await refresh_budget(refresh=True)
                                     spare_preview=await local_http.post(spare_path+'/plans/preview',json={
                                         'expected_version':spare_adopt.json()['resource_version'],'spec':spare_adopt.json()['spec'],

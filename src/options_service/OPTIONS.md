@@ -6,7 +6,7 @@ fields. Market loads a configured immutable reference file, reads the scoped nat
 option/underlying snapshots through Runner and inverts the current exact leg
 bid/ask mid to IV. Options requests the resulting scoped evidence over HTTP. Normalized inputs, file hash, source pins and model results
 are retained in the existing proposal receipt. Same-key replay does not read
-changed sources or refresh timestamps. No executable model spec is produced.
+changed sources or refresh timestamps. Calculation itself produces no executable model spec.
 
 Set `ATI_OPTIONS_MODEL_REFERENCE_FILE` and `ATI_OPTIONS_MODEL_REFERENCE_SHA256`
 together in the Market service environment; Options retains the same expected
@@ -30,7 +30,7 @@ when installing a new reference version. A changed file with an old hash is
 rejected. The original declared research input endpoint remains available;
 neither mode certifies data rights, numerical behavior or broker execution.
 Native snapshot feed/time basis are recorded and model proposals stay research
-only, unavailable for adoption. Missing bid/ask, sizes, stale/skewed inputs,
+only until independently reviewed adoption. Missing bid/ask, sizes, stale/skewed inputs,
 incomplete coverage and failed IV inversion reject the current calculation.
 
 Market exposes POST `/internal/options/v1/model-inputs` only to authenticated
@@ -48,9 +48,29 @@ The optional POST `/options-api/v1/baskets/{basket_id}/research-proposals`
 accepts `CreateResearchProposal` (`proposal` and `model_inputs`) and returns
 the existing durable proposal job. It retains normalized declared inputs and
 uses Shared SDK model pricing for B, T03 and T05 research results. These results
-carry `execution_authority=false`; T03/T05 have no executable spec and cannot
-be adopted. The draft workspace can load declared model inputs and edit the
+carry `execution_authority=false`; T03/T05 have no executable spec. The draft workspace can load declared model inputs and edit the
 T03/T05 terms; server reference inputs can also be read via the endpoint below. Model execution remains gated.
+
+### Reviewed model adoption
+
+Select a matching installed T03/T05 PRICING template in the existing template list,
+then adopt the calculated variant using `model_template_pin`. Local binds the
+retained calculation's fixed target, terms and selected groups to the candidate
+SPEC and asks Risk for a fresh `PLAN_REVIEW`. Risk independently reads Market and
+requires current server model approval; research inputs alone cannot authorize
+adoption. This phase checks model limits, sources, account and funding, without
+requiring the current T03 trigger or price crossing. It cannot prepare an order.
+
+The saved draft retains `model_policy`; preview must submit the same policy.
+Confirmation retains it in the existing `PlanReferenceSnapshot` JSON, rebinding
+only its SPEC hash to the confirmed version. Start and daily grants load those
+frozen terms and request fresh `ENTRY` evaluation. Unmet underlying/price triggers
+retain a PREPARING round with WAITING resolution, an unconsumed grant and no order
+or reservation. Recovery reuses that round; cancellation and expiry keep the
+existing terminal fences. Quote refresh cannot move an adopted model's target.
+The desktop workspace displays the frozen terms and waiting state; template
+lists are still loaded only on request. Numerical/license/account certification
+and market-dependent broker verification remain required before release.
 
 The independent service owns local baskets, immutable confirmed plans, manual
 single-round and explicit daily-first grants, and durable opening work. It uses Shared SDK contracts and

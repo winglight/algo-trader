@@ -33,6 +33,7 @@ async def installed_templates(repository,subject,*,cursor=None,limit=50):
             package=TemplatePackage.model_validate(checked(saved['payload'],saved['payload_hash']));pin=package.pin()
             items.append(dict(**pin,name=package.name,algorithm=package.definition.algorithm_version,source='SIGNED_PACKAGE',
                 execution_available=package.definition.algorithm_version!='model-pricing/1',
+                model_kind=package.definition.defaults.proposal_kind if package.definition.algorithm_version=='model-pricing/1' else None,
                 reason_codes=['MODEL_NOT_CERTIFIED_FOR_ENTRY'] if package.definition.algorithm_version=='model-pricing/1' else [],
                 status='INSTALLED',certification=package.certification,references=await references(session,subject,pin)))
         now=utc_string(await repository.now(session))
@@ -49,5 +50,6 @@ async def template_detail(repository,subject,template_id,version):
     package=TemplatePackage.model_validate(checked(saved['payload'],saved['payload_hash']))
     return dict(**package.pin(),name=package.name,definition=package.definition.model_dump(mode='json',by_alias=True),source='SIGNED_PACKAGE',
         execution_available=package.definition.algorithm_version!='model-pricing/1',
+                model_kind=package.definition.defaults.proposal_kind if package.definition.algorithm_version=='model-pricing/1' else None,
         reason_codes=['MODEL_NOT_CERTIFIED_FOR_ENTRY'] if package.definition.algorithm_version=='model-pricing/1' else [],
         status='INSTALLED',certification=package.certification,required_inputs=package.definition.required_data,changes_confirmed_plans=False)

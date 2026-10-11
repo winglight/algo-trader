@@ -8,7 +8,7 @@ function localTime(value:unknown){
   const date=new Date(value);
   return new Date(date.valueOf()-date.getTimezoneOffset()*60000).toISOString().slice(0,23);
 }
-function fixedTarget(item:Row){const selection=row(row(item.origin).selection);return selection.target_at ?? row(selection.view).target_at;}
+function fixedTarget(item:Row){const selection=row(row(item.origin).selection);return selection.target_at ?? row(selection.view).target_at ?? row(row(item.draft).model_policy).target_at;}
 
 export function researchInputSummary(inputs:unknown,esc:(value:unknown)=>string){
   const parsed=row(inputs),quote=row(parsed.underlying_quote),valuations=rows(parsed.valuations);
@@ -50,6 +50,16 @@ export function bindResearchPlan(item:Row,signal:AbortSignal,esc:(value:unknown)
   const input=(name:string)=>form.elements.namedItem(name) as HTMLInputElement;
   const value=(name:string)=>input(name).value.trim();
   const enabled=(name:string)=>input('use_'+name).checked;
+  const saved=row(row(item.draft).model_policy);
+  for(const name of ['threshold','profit_cap']){
+    const terms=row(saved[name]);if(!Object.keys(terms).length)continue;
+    input('use_'+name).checked=true;
+    for(const [key,current] of Object.entries(terms)){
+      const control=form.elements.namedItem(key) as HTMLInputElement|HTMLSelectElement|null;if(!control)continue;
+      control.value=key==='valid_from' || key==='valid_until'?localTime(current):Array.isArray(current)?current.join(','):String(current);
+    }
+  }
+
   form.addEventListener('input',()=>{document.querySelector('#proposal-results')!.innerHTML='';},{signal});
   const updateTerms=(name:string)=>{
     const host=form.querySelector<HTMLElement>(`[data-research-terms="${name}"]`)!;
@@ -83,7 +93,7 @@ export function bindResearchPlan(item:Row,signal:AbortSignal,esc:(value:unknown)
     })();
   },{signal});
   const time=(name:string)=>{
-    const original=row(inputs?.threshold)[name];
+    const original=row(inputs?.threshold ?? saved.threshold)[name];
     if(typeof original==='string' && value(name)===localTime(original))return original;
     const at=new Date(value(name));if(isNaN(at.valueOf()))throw new Error('请填写有效的目标与触发时刻。');return at.toISOString();
   };

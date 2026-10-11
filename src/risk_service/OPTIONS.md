@@ -298,7 +298,12 @@ a research result, or browser data cannot install these approvals. Installing
 server approval metadata does not itself verify the referenced license/report;
 original numerical/vendor/account certification remains a release requirement.
 
-This foundation does not yet enable model proposal adoption in Local. Frozen
-plan persistence, review/confirm/start and waiting-trigger recovery must be
-connected before the complete T03/T05 workflow can be called implemented. The
-existing T01 workflow and protection/exit paths remain available.
+Local adoption and preview use `assessment_phase=PLAN_REVIEW`, requiring fresh
+independent evidence and current installed approval. This phase does not require
+the current underlying trigger or quote crossing; it cannot prepare, resolve or
+authorize an order. Start and recovery use the default `ENTRY` phase. Unmet model
+triggers return WAITING without a terminal fence, writer reservation or order;
+existing prepared/canceled receipts win concurrent recovery. Frozen model terms
+are retained through draft, confirmation and round requests. Numerical/license
+and actual account certification remain release requirements; the existing T01
+workflow and protection/exit paths remain available.
