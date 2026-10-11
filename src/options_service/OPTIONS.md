@@ -22,11 +22,24 @@ creates a separate credential map. Missing credentials still prevent startup.
 
 ```bash
 python3 scripts/env/generate_options_env.py --overwrite
-OPTIONS_SERVICE_ADVERTISE_URL=http://127.0.0.1:8118 python3 -m uvicorn src.options_service.bootstrap:create_runtime --factory --env-file config/options_service.env --host 127.0.0.1 --port 8118
+./scripts/run/backend.sh options
+# Or start it under the existing background process monitor:
+./scripts/run/backend.sh start options
+# Check or restart only Options:
+./scripts/run/backend.sh options status
+./scripts/run/backend.sh restart options
 # In another terminal, start the independent UI; its dev proxy uses the Gateway.
 cd frontend-options
 npm run dev
 ```
+
+The launcher recognizes `options` and `options-service`, uses the independent
+`config/options_service.env`, and supports the existing `BACKEND_OPTIONS_ENV`,
+`BACKEND_OPTIONS_HOST`, `BACKEND_OPTIONS_PORT` and `BACKEND_PYTHON` overrides.
+Unqualified `start` and `main` keep their existing service set. On the host,
+the template's Compose advertise URL is replaced with the selected host/port;
+an explicitly customized advertise URL is preserved. Options remains a local,
+opt-in process; starting it grants no account certification or trading permission.
 
 The existing Local Compose `options` profile builds the same independent
 service/UI containers. The service is advertised as `options-service:8118`

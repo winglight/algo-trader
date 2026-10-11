@@ -7,7 +7,7 @@ usage() {
 Usage: scripts/run/backend.sh [--reload|--no-reload] <command> [service...] [uvicorn-args...]
 
 Commands:
-  start [service...]    Start selected services: broker_runner, market_data, account, orders, risk, audit, strategy_spec, screeners, api
+  start [service...]    Start selected services: broker_runner, market_data, account, orders, risk, audit, strategy_spec, screeners, options, api
   main                  Start only core services: broker_runner, market_data, account, audit, strategy_spec, screeners, orders, risk, api
   stop                  Stop all backend microservices started via this script
   restart [service]     Stop then start selected services (or a single service)
@@ -19,6 +19,7 @@ Commands:
   audit                 Run only the Audit service (alias: audit_service)
   strategy_spec         Run only the Strategy Spec service (alias: strategy-spec-service)
   screeners             Run only the local Screeners service
+  options               Run only the local Options service (explicit selection required)
   -h, --help            Show this help message
 
 Options:
@@ -66,7 +67,9 @@ Environment overrides:
 
 <SERVICE> placeholders correspond to: API, BROKER_RUNNER, ACCOUNT, ORDERS,
 MARKET_DATA, RISK, AUDIT,
-STRATEGY_SPEC, SCREENERS. Example: BACKEND_ACCOUNT_PORT=8200.
+STRATEGY_SPEC, SCREENERS, OPTIONS. Example: BACKEND_OPTIONS_PORT=8118.
+Options is not included in unqualified "start" or "main". Use "start options"
+or "options" after generating config/options_service.env.
 USAGE
 }
 
@@ -103,6 +106,7 @@ SERVICE_ORDER=(
   audit
   strategy_spec
   screeners
+  options
   api
 )
 
@@ -130,6 +134,7 @@ display_name_to_service_key() {
     "Audit Service") echo "audit" ;;
     "Strategy Spec Service") echo "strategy_spec" ;;
     "Screeners Service") echo "screeners" ;;
+    "Options Service") echo "options" ;;
     "Service Watchdog") echo "service_watchdog" ;;
     *) echo "" ;;
   esac
@@ -183,7 +188,7 @@ next_service_restart_backoff_seconds() {
 
 is_service_key() {
   case "$1" in
-    api|broker_runner|account|orders|market_data|risk|audit|strategy_spec|screeners) return 0 ;;
+    api|broker_runner|account|orders|market_data|risk|audit|strategy_spec|screeners|options) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -203,6 +208,9 @@ canonical_service_key() {
       ;;
     broker_runner_service)
       candidate="broker_runner"
+      ;;
+    options_service)
+      candidate="options"
       ;;
   esac
   if is_service_key "$candidate"; then
@@ -342,6 +350,7 @@ get_service_module() {
     audit) echo "src.audit_service.main:create_app" ;;
     strategy_spec) echo "src.strategy_spec_service.application:create_app" ;;
     screeners) echo "src.screeners.application:create_app" ;;
+    options) echo "src.options_service.bootstrap:create_runtime" ;;
     *) return 1 ;;
   esac
 }
@@ -357,6 +366,7 @@ get_service_default_port() {
     audit) echo 8109 ;;
     strategy_spec) echo 8114 ;;
     screeners) echo 8116 ;;
+    options) echo 8118 ;;
     *) return 1 ;;
   esac
 }
@@ -372,6 +382,7 @@ get_service_display_name() {
     audit) echo "Audit Service" ;;
     strategy_spec) echo "Strategy Spec Service" ;;
     screeners) echo "Screeners Service" ;;
+    options) echo "Options Service" ;;
     service_watchdog) echo "Service Watchdog" ;;
     *) echo "$1" ;;
   esac
@@ -388,6 +399,7 @@ get_service_default_env() {
     audit) echo "${project_root}/config/audit_service.env" ;;
     strategy_spec) echo "${project_root}/config/strategy_spec_service.env" ;;
     screeners) echo "${project_root}/config/screeners_service.env" ;;
+    options) echo "${project_root}/config/options_service.env" ;;
     service_watchdog) echo "${project_root}/config/service_watchdog.env" ;;
     *) return 1 ;;
   esac
@@ -404,6 +416,7 @@ get_service_fallback_env() {
     audit) echo "${project_root}/config/audit_service.env.example" ;;
     strategy_spec) echo "${project_root}/config/strategy_spec_service.env.example" ;;
     screeners) echo "${project_root}/config/screeners_service.env.example" ;;
+    options) echo "${project_root}/config/options_service.env.example" ;;
     service_watchdog) echo "${project_root}/config/service_watchdog.env.example" ;;
     *) return 1 ;;
   esac
@@ -430,6 +443,7 @@ get_service_default_log() {
     audit) log_path="${project_root}/logs/audit_service/audit_service.log" ;;
     strategy_spec) log_path="${project_root}/logs/strategy_spec_service/strategy_spec_service.log" ;;
     screeners) log_path="${project_root}/logs/screeners_service/screeners_service.log" ;;
+    options) log_path="${project_root}/logs/options_service/options_service.log" ;;
     *) return 1 ;;
   esac
   if is_truthy "${BACKEND_LOG_DATE_SUFFIX:-}"; then
@@ -637,6 +651,18 @@ apply_service_runtime_defaults() {
     esac
   fi
   case "$key" in
+    options)
+      if [ ! -f "/.dockerenv" ]; then
+        case "${OPTIONS_SERVICE_ADVERTISE_URL:-}" in
+          ""|http://options-service:8118|http://127.0.0.1:8118|http://localhost:8118)
+            local advertise_host
+            advertise_host="$(get_service_host options)"
+            case "$advertise_host" in 0.0.0.0|::) advertise_host="127.0.0.1" ;; esac
+            export OPTIONS_SERVICE_ADVERTISE_URL="http://${advertise_host}:$(get_service_port options)"
+            ;;
+        esac
+      fi
+      ;;
     broker_runner)
       # A source-mounted local runner must not silently load stale adapter
       # wheels after a host env file overwrites PYTHONPATH.
@@ -1324,6 +1350,9 @@ run_service() {
       screeners)
         "$PYTHON_BIN" ./scripts/env/generate_screeners_env.py --overwrite >/dev/null 2>&1 || true
         ;;
+      options)
+        "$PYTHON_BIN" ./scripts/env/generate_options_env.py --overwrite >/dev/null 2>&1 || true
+        ;;
       service_watchdog)
         "$PYTHON_BIN" ./scripts/env/generate_service_watchdog_env.py --overwrite >/dev/null 2>&1 || true
         ;;
@@ -1485,6 +1514,7 @@ run_service() {
 
 start_services_in_background() {
   for key in "${SERVICE_ORDER[@]}"; do
+    [ "$key" = "options" ] && continue
     if [ "$#" -gt 0 ]; then
       if ! run_service "$key" background "$@"; then
         warn "Failed to start $(get_service_display_name "$key"); continuing startup"
@@ -1507,8 +1537,9 @@ start_selected_services_in_background() {
   for key in "${SERVICE_ORDER[@]}"; do
     local should_start=0
     case "$key" in
-      api|broker_runner|account|orders|market_data|risk|audit|strategy_spec|screeners)
+      api|broker_runner|account|orders|market_data|risk|audit|strategy_spec|screeners|options)
         if [ "${#requested_services[@]}" -eq 0 ]; then
+          [ "$key" = "options" ] && continue
           should_start=1
         else
           local requested_key
@@ -1949,6 +1980,9 @@ case "$command" in
   strategy_spec_service|strategy-spec-service)
     command="strategy_spec"
     ;;
+  options_service)
+    command="options"
+    ;;
 esac
 
 if [ "$command" = "start" ]; then
@@ -1996,7 +2030,7 @@ fi
 
 need_runtime_tools=1
 case "$command" in
-  api|broker_runner|account|orders|market_data|risk|audit|strategy_spec|screeners)
+  api|broker_runner|account|orders|market_data|risk|audit|strategy_spec|screeners|options)
     if [ "${1:-}" = "status" ]; then
       need_runtime_tools=0
     fi
@@ -2057,7 +2091,7 @@ case "$command" in
     monitor_services
     exit $?
     ;;
-  api|broker_runner|account|orders|market_data|risk|audit|strategy_spec|screeners)
+  api|broker_runner|account|orders|market_data|risk|audit|strategy_spec|screeners|options)
     if [ "${1:-}" = "status" ]; then
       service_status "$command"
       exit $?
