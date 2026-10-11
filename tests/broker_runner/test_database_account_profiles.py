@@ -350,10 +350,25 @@ async def test_ib_flex_configuration_http_to_encrypted_reader(monkeypatch) -> No
     headers = {"X-Broker-Admin-Token": "admin-fixture", "If-Match": '"1"',
                "Idempotency-Key": "configure-flex"}
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://runner") as client:
-        response = await client.patch("/broker/admin/profiles/ibkr_paper/flex", headers=headers, json={
-            "config": {"ib_flex_query_id": "123", "ib_flex_accounts": "DU1, DU1"},
-            "secret_action": "replace", "secrets": {"ib_flex_token": "fixture-only-flex-token"},
-        })
+        from src.server.routes import broker_accounts as facade
+        from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
+        main = FastAPI()
+        main.include_router(facade.router)
+        main.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
+            "fixture-admin", ("admin",), now, now)
+        main.state.broker_switch_orchestrator = SimpleNamespace(control=SimpleNamespace(broker_runner_url="http://runner"))
+        monkeypatch.setenv("BROKER_ADAPTER_SWITCH_ENABLED", "true")
+        monkeypatch.setenv("BROKER_RUNNER_ADMIN_TOKEN", "admin-fixture")
+        # Exercise the same Flex mutation through the public Gateway facade.
+        # Its upstream transport still calls the real Runner route/secret store.
+        monkeypatch.setattr(facade.httpx, "AsyncClient", lambda **kwargs: AsyncClient(
+            transport=ASGITransport(app=app), **kwargs))
+        async with AsyncClient(transport=ASGITransport(app=main), base_url="http://main") as browser:
+            response = await browser.patch("/runtime/broker-accounts/ibkr_paper/flex", headers={
+                "If-Match": headers["If-Match"], "Idempotency-Key": headers["Idempotency-Key"]}, json={
+                "config": {"ib_flex_query_id": "123", "ib_flex_accounts": "DU1, DU1"},
+                "secret_action": "replace", "secrets": {"ib_flex_token": "fixture-only-flex-token"},
+            })
         assert response.status_code == 200, response.text
         assert "fixture-only-flex-token" not in response.text
         assert response.json()["config"] == {"ib_flex_query_id": "123", "ib_flex_accounts": "DU1"}

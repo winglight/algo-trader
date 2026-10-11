@@ -213,6 +213,28 @@ async def update_broker_account(
     return result
 
 
+@router.patch("/broker-accounts/{profile_id}/flex")
+async def configure_broker_account_flex(
+    profile_id: str,
+    payload: dict[str, Any],
+    request: Request,
+    response: Response,
+    if_match: str | None = Header(default=None, alias="If-Match"),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    _require_admin(user)
+    _, result, headers = await _proxy(
+        request, "PATCH", f"/broker/admin/profiles/{quote(profile_id, safe='')}/flex",
+        body=payload, headers={"If-Match": str(if_match or ""),
+                               "Idempotency-Key": str(idempotency_key or "")},
+    )
+    if headers.get("etag"):
+        response.headers["ETag"] = headers["etag"]
+    await _publish_profile_operation(request, action="configure-flex", profile_id=profile_id, result=result)
+    return result
+
+
 @router.delete("/broker-accounts/{profile_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_broker_account(
     profile_id: str,
