@@ -11,7 +11,7 @@ from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_str
 from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.entry_risk import OptionEntryPolicyEvidence
 from ati_shared_sdk.common.options.errors import require
-from ati_shared_sdk.common.options.semantics import P0_STRUCTURES, structure_family
+from ati_shared_sdk.common.options.semantics import SUPPORTED_STRUCTURES, execution_structure_limits, structure_family
 
 from .exposure_repository import AccountScope
 
@@ -52,7 +52,7 @@ class OptionEntryPolicyRule(EvidenceModel):
 
     @model_validator(mode="after")
     def coverage(self):
-        require(self.structure in P0_STRUCTURES, "EXPOSURE_POLICY_INVALID", "Policy needs a supported structure.")
+        require(self.structure in SUPPORTED_STRUCTURES, "EXPOSURE_POLICY_INVALID", "Policy needs a supported structure.")
         require(date.fromisoformat(self.expiry_from).isoformat() == self.expiry_from
                 and date.fromisoformat(self.expiry_through).isoformat() == self.expiry_through
                 and self.expiry_from <= self.expiry_through,
@@ -67,8 +67,9 @@ class OptionEntryPolicyRule(EvidenceModel):
 
     def covers(self, request, family):
         spec, target = request.spec, request.context
+        max_legs, max_ratio = execution_structure_limits(self.structure)
         price = decimal_value(request.replacement.conservative_price if request.replacement else spec.order_policy.entry_signed_limit)
-        return (self.account.key == account_key(target) and self.structure == family
+        return (self.account.key == account_key(target) and self.structure == family and len(spec.legs) == max_legs
             and spec.groups <= self.max_groups and spec.order_policy.max_attempts <= self.max_attempts
             and abs(price) <= decimal_value(self.max_abs_entry_price)
             and all(leg.contract.underlying == self.underlying and leg.contract.currency == "USD"
@@ -76,7 +77,7 @@ class OptionEntryPolicyRule(EvidenceModel):
                 and leg.contract.exercise_style == "AMERICAN" and leg.contract.settlement == "PHYSICAL"
                 and self.expiry_from <= leg.contract.expiry <= self.expiry_through
                 and decimal_value(self.strike_min) <= decimal_value(leg.contract.strike) <= decimal_value(self.strike_max)
-                and abs(leg.ratio) == 1 for leg in spec.legs))
+                and 0 < abs(leg.ratio) <= max_ratio for leg in spec.legs))
 
     def estimate(self, request):
         # Funding covers the entire round, including a remaining-group reprice.

@@ -15,7 +15,7 @@ from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_value, digest, utc_datetime
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import ClosePermit, CommandAccepted, OptionExecutionSpec, OptionOrderGroupCommand
-from ati_shared_sdk.common.options.semantics import P0_STRUCTURES, structure_family, validate_command_for_spec
+from ati_shared_sdk.common.options.semantics import SUPPORTED_STRUCTURES, structure_family, validate_command_for_spec
 
 from .options_fills import ADAPTERS
 from .options_leases import OptionWriterLeaseRepository
@@ -49,7 +49,7 @@ class OptionOrderGroupRepository:
         spec = OptionExecutionSpec.model_validate(spec)
         wire, plan = command.model_dump(mode="json"), spec.model_dump(mode="json")
         validate_command_for_spec(wire, plan)
-        require(structure_family(plan["legs"]) in P0_STRUCTURES, "UNSUPPORTED_STRUCTURE", "Order intake currently supports the P0 structures.")
+        require(structure_family(plan["legs"]) in SUPPORTED_STRUCTURES, "UNSUPPORTED_STRUCTURE", "Unknown execution structure.")
         group = command.order_group
         require(issuer in ({"options"} if group.action == "OPEN" else {"risk", "EMERGENCY"}), "SERVICE_SCOPE_DENIED", "Only the action's service may author this group.")
         require(all(value == value.strip() for value in (group.order_group_id, group.command_id, group.intent_id,

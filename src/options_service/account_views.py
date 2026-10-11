@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from algo_trader_broker_sdk import dataclass_to_payload
 from ati_shared_sdk.common.options.canonical import utc_datetime, utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
-from ati_shared_sdk.common.options.semantics import P0_STRUCTURES
+from ati_shared_sdk.common.options.semantics import SUPPORTED_STRUCTURES
 
 
 async def account_capabilities(service):
@@ -53,7 +53,7 @@ async def account_capabilities(service):
                 reasons.append(field.upper()+'_DENIED')
         if shape['capability']['status'] != certified or any(capabilities.get(field,{}).get('status') != certified for field in ('discovery','quotes','account_permissions','calendar')):
             reasons.append('CAPABILITY_NOT_CERTIFIED')
-        if shape['structure'] not in P0_STRUCTURES or shape['route'] != 'NATIVE' or not shape['net_tick'] or (shape['max_legs'] > 1 and not shape['native_combo']):
+        if shape['structure'] not in SUPPORTED_STRUCTURES or shape['route'] != 'NATIVE' or not shape['net_tick'] or (shape['max_legs'] > 1 and not shape['native_combo']):
             reasons.append('STRUCTURE_NOT_RELEASED')
         if service.proposals is None or service.proposals.feed not in capabilities.get('feeds', []):
             reasons.append('DATA_FEED_UNAVAILABLE')

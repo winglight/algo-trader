@@ -1,0 +1,121 @@
+"""Original M6 fixed topologies; synthetic inputs do not certify broker trading."""
+from copy import deepcopy
+import asyncio
+from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from algo_trader_broker_sdk.errors import BrokerCapabilityError
+from algo_trader_broker_sdk.options import OptionScope
+from ati_shared_sdk.common.options.canonical import digest, utc_string
+from ati_shared_sdk.common.options.contract import content_hash
+from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
+from ati_shared_sdk.common.options.models import OptionExecutionSpec, OptionOrderGroupCommand
+from ati_shared_sdk.common.options.semantics import structure_family
+from src.broker_runner.options_certification import CertifiedShape, OptionCertificates
+from src.orders.options_groups import OptionOrderGroupRepository
+from src.risk_service.options_entry_policies import OptionEntryPolicyRule
+from tests.broker_runner.test_options_certification import certificate, native
+
+TOPOLOGIES = {
+    'CALL_BUTTERFLY': [('C', '600', 1), ('C', '605', -2), ('C', '610', 1)],
+    'IRON_CONDOR': [('P', '590', 1), ('P', '595', -1), ('C', '605', -1), ('C', '610', 1)],
+    'IRON_BUTTERFLY': [('P', '595', 1), ('C', '600', -1), ('P', '600', -1), ('C', '605', 1)],
+    'LONG_STRADDLE': [('C', '600', 1), ('P', '600', 1)],
+    'LONG_STRANGLE': [('P', '595', 1), ('C', '605', 1)],
+}
+
+
+def inputs(family):
+    fixture = json.loads((Path(__file__).parents[1] / 'orders/fixtures/options-journal.json').read_text())
+    spec, command = fixture['spec'], fixture['commands'][0]
+    base_leg, base_binding = deepcopy(spec['legs'][0]), deepcopy(spec['bindings'][0])
+    spec['legs'], spec['bindings'], command['order_group']['legs'] = [], [], []
+    for index, (right, strike, ratio) in enumerate(TOPOLOGIES[family]):
+        leg, binding = deepcopy(base_leg), deepcopy(base_binding)
+        leg['leg_id'] = 'advanced-' + str(index)
+        leg['contract'].update(right=right, strike=strike)
+        leg['contract']['contract_id'] = 'opt_' + content_hash('CanonicalContract', leg['contract'])
+        leg['ratio'] = ratio
+        binding.update(leg_id=leg['leg_id'], contract_id=leg['contract']['contract_id'],
+            provider_contract_id='synthetic-advanced-' + str(index))
+        binding['metadata_hash'] = digest(leg['contract'])
+        spec['legs'].append(leg); spec['bindings'].append(binding)
+        command['order_group']['legs'].append(dict(leg_id=leg['leg_id'], contract_id=leg['contract']['contract_id'],
+            ratio_qty=abs(ratio), side='BUY' if ratio > 0 else 'SELL',
+            position_intent='BUY_TO_OPEN' if ratio > 0 else 'SELL_TO_OPEN'))
+    spec['risk_policy']['max_contracts'] = spec['groups'] * sum(abs(leg['ratio']) for leg in spec['legs'])
+    spec = OptionExecutionSpec.model_validate(spec)
+    command['bindings'] = spec.model_dump(mode='json')['bindings']
+    command['order_group']['plan_hash'] = content_hash('OptionExecutionSpec', spec.model_dump(mode='json'))
+    command['payload_hash'] = content_hash('OptionOrderGroupCommand', command)
+    return spec, OptionOrderGroupCommand.model_validate(command)
+
+
+@pytest.mark.parametrize('family', TOPOLOGIES)
+def test_declared_advanced_topology_intake_and_exact_quantity_funding(family):
+    spec, command = inputs(family)
+    assert structure_family(spec.model_dump(mode='json')['legs']) == family
+    accepted, frozen, permit = OptionOrderGroupRepository._validate(command, spec, 'options', None)
+    assert accepted == command and frozen == spec and permit is None
+    now = datetime.now(timezone.utc)
+    rule = OptionEntryPolicyRule(account={k: spec.execution_target.model_dump()[k] for k in ('broker', 'environment', 'account_id')},
+        policy_id='advanced-fixture', revision=1, source_ref='synthetic-only', certification='PAPER_CERTIFIED',
+        underlying='SPY', structure=family, expiry_from=spec.legs[0].contract.expiry,
+        expiry_through=spec.legs[0].contract.expiry, strike_min='590', strike_max='610', max_groups=spec.groups,
+        max_attempts=spec.order_policy.max_attempts, max_abs_entry_price='5', required_cash_per_group='500',
+        required_buying_power_per_group='500', incremental_risk_cash_per_group='500', assignment_cash_per_group='500',
+        opening_fee_fixed_cash='1', opening_fee_per_contract='0.5', closing_fee_fixed_cash='1', closing_fee_per_contract='0.5',
+        as_of=utc_string(now), expires_at=utc_string(now + timedelta(minutes=1)))
+    request = OptionEntryRequest(context=spec.execution_target, spec=spec, command_id='synthetic-entry',
+        round_id='synthetic-round', order_group_id='synthetic-group', intent_id='synthetic-intent')
+    assert rule.covers(request, family)
+    funding = rule.estimate(request)
+    contracts = spec.groups * sum(abs(leg.ratio) for leg in spec.legs)
+    assert funding.opening_fee_cash == funding.closing_fee_cash == str(1 + contracts // 2)
+    assert not rule.covers(request, 'LONG_CALL')
+
+
+@pytest.mark.parametrize('family', TOPOLOGIES)
+def test_advanced_certificate_preserves_topology_limits_and_fixture_gate(family):
+    from ati_shared_sdk.common.options.account_evidence import account_key
+    spec, _ = inputs(family)
+    target = spec.execution_target
+    scope = OptionScope('options/1.0', account_key(target), target.profile_id,
+        target.expected_generation, target.account_id, target.environment.lower())
+    caps = native(scope, broker='IBKR')
+    shape = CertifiedShape(structure=family, net_tick='0.01', zero_net_price=False, evidence_refs=['a' * 64])
+    records = OptionCertificates([certificate(caps, broker='IBKR', shapes=[shape.model_dump()], permitted_structures=[family])])
+    observed = records.capabilities(caps, records.select(scope, 'IBKR', caps, ib_server_version=180))
+    actual = observed.shapes[0]
+    assert actual.max_legs == len(spec.legs) and actual.max_ratio == max(abs(leg.ratio) for leg in spec.legs)
+    assert actual.native_combo and actual.capability.status == 'FIXTURE_VERIFIED'
+    with pytest.raises(BrokerCapabilityError, match='CAPABILITY_NOT_CERTIFIED'):
+        observed.require_entry(scope=scope, structure=family, route='NATIVE', feed='OPRA', now=datetime.now(timezone.utc))
+
+
+def test_alpaca_native_advanced_metadata_does_not_issue_a_certificate():
+    from algo_trader_broker_adapter_alpaca_paper.options_reads import AlpacaOptionReads
+    from ati_shared_sdk.common.options.account_evidence import account_key
+    spec, _ = inputs('CALL_BUTTERFLY')
+    target = spec.execution_target
+    scope = OptionScope('options/1.0', account_key(target), target.profile_id,
+        target.expected_generation, target.account_id, target.environment.lower())
+
+    class Reader(AlpacaOptionReads):
+        adapter_id = 'alpaca_paper'
+
+        async def _option_bound(self, request):
+            assert request == scope
+            return SimpleNamespace(scope=scope), None, None
+
+    caps = asyncio.run(Reader().option_capabilities(scope))
+    for family, legs in TOPOLOGIES.items():
+        shape = next(item for item in caps.shapes if item.structure == family)
+        assert shape.max_legs == len(legs) and shape.max_ratio == max(abs(leg[2]) for leg in legs)
+        assert shape.native_combo and shape.capability.status == 'IMPLEMENTED'
+        with pytest.raises(BrokerCapabilityError, match='CAPABILITY_NOT_CERTIFIED'):
+            caps.require_entry(scope=scope, structure=family, route='NATIVE', feed='OPRA', now=datetime.now(timezone.utc))
