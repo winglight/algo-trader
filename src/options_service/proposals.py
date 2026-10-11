@@ -143,6 +143,12 @@ class LocalProposalService:
         from ati_shared_sdk.common.options.model_entry import OptionModelEntryPolicy
         draft_model = OptionModelEntryPolicy.model_validate(draft["model_policy"]) if draft.get("model_policy") else None
         current = await self.service.check_plan_source(spec, subject,model_policy=draft_model)
+        fixed_target=request.target_at
+        if draft_model is not None:
+            require(request.target_at is None or utc_datetime(request.target_at)==utc_datetime(draft_model.target_at),
+                "TARGET_CHANGED","Quote refresh cannot move the adopted model target.")
+            fixed_target=draft_model.target_at
+
         await self.service.guard.guard(spec.execution_target)
         query = OptionMarketQuery(context=spec.execution_target, legs=spec.legs, bindings=spec.bindings,
             purpose="ENTRY", feed=self.feed, max_age_ms=spec.entry_policy.max_quote_age_ms,
@@ -162,7 +168,7 @@ class LocalProposalService:
                 return prior
             self.repository.version(basket, request.expected_version)
             now = await self.repository.now(session)
-            clock = pricing_clock(current["origin"], request.target_at, utc_string(now))
+            clock = pricing_clock(current["origin"], fixed_target, utc_string(now))
             quotes = {quote.contract_id: quote for quote in market.quotes}
             value = quote_value(spec.legs, market.quotes, now=now, purpose="ENTRY",
                 max_age_ms=query.max_age_ms, max_leg_skew_ms=query.max_leg_skew_ms,
