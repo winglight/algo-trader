@@ -20,6 +20,13 @@ class OptionMarketService:
     def __init__(self, runner):
         self.runner = runner
 
+    async def underlying_snapshot(self, query):
+        from ati_shared_sdk.common.options.market_reads import market_scope
+        await self.runner.guard_option_context(market_scope(query.context))
+        result = await self.runner.underlying_snapshot(query)
+        await self.runner.guard_option_context(market_scope(query.context))
+        return result.model_dump(mode="json")
+
     async def underlying_history(self, query):
         from ati_shared_sdk.common.options.market_reads import market_scope
         await self.runner.guard_option_context(market_scope(query.context))

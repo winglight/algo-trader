@@ -11,7 +11,7 @@ from ati_shared_sdk.common.options.canonical import strict_json_loads, utc_datet
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.market_reads import market_scope
 from ati_shared_sdk.common.options.underlying_market import (UnderlyingHistoryQuery, UnderlyingHistoryPage,
-    UnderlyingSubscription, UnderlyingLease, UnderlyingControl, UnderlyingQuote)
+    UnderlyingSubscription, UnderlyingLease, UnderlyingControl, UnderlyingQuote, UnderlyingScope, UnderlyingSnapshot)
 
 from .options_routes import _authorize
 from .options_stream_routes import _manager
@@ -45,6 +45,41 @@ def contract(symbol):
 async def checked(runtime, query, active, nonce):
     current, _ = await runtime.guard(market_scope(query.context))
     require(current is active and runtime._nonce == nonce, 'EXECUTION_TARGET_CHANGED', 'Underlying chart connection changed.')
+
+
+@router.post('/snapshot')
+async def snapshot(request: Request):
+    runtime = _authorize(request, MARKET)
+    query = await parse(request, UnderlyingScope)
+    active, _ = await runtime.guard(market_scope(query.context))
+    nonce = runtime._nonce
+    try:
+        native = await asyncio.wait_for(active.request_market_snapshot(contract(query.underlying)), timeout=10)
+    except TimeoutError as exc:
+        raise OptionDomainError('UNDERLYING_QUOTE_MISSING', 'Native underlying snapshot timed out.', status=502) from exc
+    await checked(runtime, query, active, nonce)
+    require(isinstance(native,dict), 'UNDERLYING_QUOTE_MISSING', 'Native underlying snapshot is empty.')
+    require(native.get('symbol') == query.underlying, 'UNDERLYING_DATA_INVALID', 'Native snapshot has another underlying.')
+    quote_at = native.get('quoteTimestamp') or native.get('timestamp')
+    require(quote_at is not None, 'UNDERLYING_QUOTE_MISSING', 'Native snapshot has no source timestamp.')
+    if isinstance(quote_at, str):
+        try: quote_at = datetime.fromisoformat(quote_at.replace('Z','+00:00'))
+        except ValueError as exc:
+            raise OptionDomainError('UNDERLYING_DATA_INVALID', 'Native quote timestamp is invalid.') from exc
+    require(isinstance(quote_at,datetime) and quote_at.tzinfo is not None,
+        'UNDERLYING_DATA_INVALID', 'Native quote timestamp must have a timezone.')
+    quote_at = utc_string(quote_at)
+    try:
+        return UnderlyingSnapshot(context=query.context, underlying=query.underlying,
+            bid=price(native.get('bid')), ask=price(native.get('ask')), last=price(native.get('last')),
+            bid_size=price(native.get('bidSize')), ask_size=price(native.get('askSize')),
+            as_of=quote_at, observed_at=utc_string(datetime.now(timezone.utc)),
+            feed=str(native.get('dataFeed') or 'UNKNOWN'),
+            quote_time_basis='PROVIDER_QUOTE' if native.get('quoteTimestamp') else 'PROVIDER_SNAPSHOT',
+            source=query.context.broker+':native_stock_market').model_dump(mode='json')
+    except ValidationError as exc:
+        raise OptionDomainError('UNDERLYING_DATA_INVALID', 'Native underlying snapshot violates its time or price contract.', status=502) from exc
+
 
 
 @router.post('/history')

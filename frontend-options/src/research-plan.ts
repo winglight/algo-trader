@@ -10,12 +10,17 @@ function localTime(value:unknown){
 }
 function fixedTarget(item:Row){const selection=row(row(item.origin).selection);return selection.target_at ?? row(selection.view).target_at;}
 
+export function researchInputSummary(inputs:unknown,esc:(value:unknown)=>string){
+  const parsed=row(inputs),quote=row(parsed.underlying_quote),valuations=rows(parsed.valuations);
+  return `<p>标的 ${esc(quote.underlying)} · Bid / Ask ${esc(quote.bid)} / ${esc(quote.ask)} · ${esc(quote.as_of)} · ${esc(quote.source)}</p><div class="table-wrap"><table><thead><tr><th>合约</th><th>IV / 来源 / 时刻</th><th>利率 / 分红 / 日历版本</th><th>分红覆盖 / 最后交易时刻</th></tr></thead><tbody>${valuations.map(value=>{const contract=row(value.contract);return `<tr><td>${esc(contract.underlying)} ${esc(contract.strike)} ${esc(contract.right)}<br>${esc(contract.expiry)}</td><td>${esc(value.sigma ?? '—')}<br>${esc(value.iv_source)}<br>${esc(value.iv_as_of)}</td><td>${esc(value.curve_version)} / ${esc(value.dividend_version)} / ${esc(value.calendar_version)}</td><td>${value.dividend_coverage_complete?'完整':'未知'}<br>${esc(value.dividend_coverage_from)} — ${esc(value.dividend_coverage_to)}<br>${esc(value.last_trade_at)}</td></tr>`;}).join('')}</tbody></table></div>`;
+}
+
 export function researchPlan(item:Row,esc:(value:unknown)=>string){
   const target=fixedTarget(item),view=row(row(row(item.origin).selection).view);
   const field=(name:string,label:string,value:unknown='',type='text',extra='')=>`<label>${label}<input name="${name}" type="${type}" value="${esc(value)}" ${extra}></label>`;
   return `<details id="research-plan" class="card pad"><summary>B 模型与 T03 / T05 研究估价</summary>
-    <p class="section-note">读取有来源的模型输入文件，保留报价、IV、利率、分红和日历的原时间与版本。研究估价不改变已保存交易参数。</p>
-    <form id="research-inputs"><label>模型输入文件<input id="research-source" type="file" accept=".json,application/json" required></label>
+    <p class="section-note">可使用服务器参考来源和当前本地报价，或导入已有模型输入。保留各输入的时间与版本。研究估价不改变已保存交易参数。</p>
+    <form id="research-inputs"><label>模型输入来源<select id="research-input-mode"><option value="file">导入研究输入文件</option><option value="server">服务器参考来源与本地报价</option></select></label><label>模型输入文件<input id="research-source" type="file" accept=".json,application/json" required></label>
     <div id="research-source-summary" role="status">尚未读取模型输入</div>
     <div class="form-grid">${field('target_at',target?'导入方案的固定目标时刻':'目标时刻',localTime(target),'datetime-local',`step="0.001" required ${target?'readonly':''}`)}</div>
     <fieldset><legend><label><input name="use_threshold" type="checkbox">计算 T03 标的阈值方案</label></legend><div class="form-grid" data-research-terms="threshold" hidden>
@@ -35,6 +40,13 @@ export function bindResearchPlan(item:Row,signal:AbortSignal,esc:(value:unknown)
   const fileInput=form.querySelector<HTMLInputElement>('#research-source')!;
   const button=form.querySelector<HTMLButtonElement>('#generate-research')!;
   let inputs:Row|null=null,loadVersion=0;
+  const mode=form.querySelector<HTMLSelectElement>('#research-input-mode')!;
+  const serverMode=()=>mode.value==='server';
+  mode.addEventListener('change',()=>{
+    loadVersion++;fileInput.disabled=serverMode();fileInput.required=!serverMode();
+    summary.textContent=serverMode()?'计算时由服务器读取固定参考来源及当前本地报价。':'请选择研究输入文件。';
+    button.disabled=!(serverMode() || inputs) || !canGenerate();
+  },{signal});
   const input=(name:string)=>form.elements.namedItem(name) as HTMLInputElement;
   const value=(name:string)=>input(name).value.trim();
   const enabled=(name:string)=>input('use_'+name).checked;
@@ -57,7 +69,7 @@ export function bindResearchPlan(item:Row,signal:AbortSignal,esc:(value:unknown)
         if(!active() || version!==loadVersion)return;
         if(!quote.underlying || !quote.as_of || !quote.source || !valuations.length)throw new Error('文件需要包含标的报价与逐腿模型输入。');
         inputs=parsed;
-        summary.innerHTML=`<p>标的 ${esc(quote.underlying)} · Bid / Ask ${esc(quote.bid)} / ${esc(quote.ask)} · ${esc(quote.as_of)} · ${esc(quote.source)}</p><div class="table-wrap"><table><thead><tr><th>合约</th><th>IV / 来源 / 时刻</th><th>利率 / 分红 / 日历版本</th><th>分红覆盖 / 最后交易时刻</th></tr></thead><tbody>${valuations.map(value=>{const contract=row(value.contract);return `<tr><td>${esc(contract.underlying)} ${esc(contract.strike)} ${esc(contract.right)}<br>${esc(contract.expiry)}</td><td>${esc(value.sigma ?? '—')}<br>${esc(value.iv_source)}<br>${esc(value.iv_as_of)}</td><td>${esc(value.curve_version)} / ${esc(value.dividend_version)} / ${esc(value.calendar_version)}</td><td>${value.dividend_coverage_complete?'完整':'未知'}<br>${esc(value.dividend_coverage_from)} — ${esc(value.dividend_coverage_to)}<br>${esc(value.last_trade_at)}</td></tr>`;}).join('')}</tbody></table></div>`;
+        summary.innerHTML=researchInputSummary(parsed,esc);
         for(const name of ['threshold','profit_cap']){
           const terms=row(parsed[name]);input('use_'+name).checked=Object.keys(terms).length>0;
           for(const [key,value] of Object.entries(terms)){
@@ -76,17 +88,18 @@ export function bindResearchPlan(item:Row,signal:AbortSignal,esc:(value:unknown)
     const at=new Date(value(name));if(isNaN(at.valueOf()))throw new Error('请填写有效的目标与触发时刻。');return at.toISOString();
   };
   form.addEventListener('submit',event=>{
-    event.preventDefault();if(!inputs || !canGenerate() || !form.reportValidity())return;
+    event.preventDefault();if((!inputs && !serverMode()) || !canGenerate() || !form.reportValidity())return;
     let modelInputs:Row,target:unknown;
     try{
       if(!enabled('threshold') && !enabled('profit_cap'))throw new Error('请至少选择 T03 或 T05。');
       target=fixedTarget(item) ?? time('target_at');
-      modelInputs={...inputs,threshold:enabled('threshold')?{level:value('level'),direction:value('direction'),valid_from:time('valid_from'),valid_until:time('valid_until')}:null,
+      modelInputs={...(inputs || {}),threshold:enabled('threshold')?{level:value('level'),direction:value('direction'),valid_from:time('valid_from'),valid_until:time('valid_until')}:null,
         profit_cap:enabled('profit_cap')?{target_prices:value('target_prices').split(/[,，]/).map(value=>value.trim()).filter(Boolean),iv_shift_decimal:value('iv_shift_decimal'),minimum_profit_cash:value('minimum_profit_cash'),round_trip_fee_bound_cash:value('round_trip_fee_bound_cash'),exit_spread_bound_cash:value('exit_spread_bound_cash'),cash_basis:'TOTAL_GROUPS'}:null};
     }catch(error){onError(error);return;}
     void run(async()=>{
-      const spec=row(row(item.draft).spec),job=await request<Row>('/baskets/'+encodeURIComponent(String(item.basket_id))+'/research-proposals',signal,
-        {proposal:{expected_version:item.resource_version,groups:spec.groups,template_pins:spec.template_pins || [],target_at:target},model_inputs:modelInputs},true);
+      const spec=row(row(item.draft).spec),proposalRequest={expected_version:item.resource_version,groups:spec.groups,template_pins:spec.template_pins || [],target_at:target};
+      const body=serverMode()?{proposal:proposalRequest,threshold:modelInputs.threshold,profit_cap:modelInputs.profit_cap}:{proposal:proposalRequest,model_inputs:modelInputs};
+      const job=await request<Row>('/baskets/'+encodeURIComponent(String(item.basket_id))+(serverMode()?'/server-research-proposals':'/research-proposals'),signal,body,true);
       const proposal=await request<Row>('/proposals/'+encodeURIComponent(String(job.resource_id)),signal);if(active())show(proposal);
     });
   },{signal});

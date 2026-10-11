@@ -448,6 +448,13 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
         result = await proposer().generate(basket_id, payload.proposal, user.username, key, research_inputs=payload.model_inputs)
         return result["job"]
 
+    @app.post("/options-api/v1/baskets/{basket_id}/server-research-proposals", status_code=202)
+    async def server_research_proposals(basket_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        from .model_inputs import CreateServerResearchProposal
+        payload = await body(request, CreateServerResearchProposal)
+        result = await proposer().generate(basket_id,payload.proposal,user.username,key,server_request=payload)
+        return result["job"]
+
     @app.get("/options-api/v1/proposal-jobs/{proposal_id}")
     async def proposal_job(proposal_id: str, user=Depends(get_current_user)):
         result = await proposer().get(proposal_id, user.username)
