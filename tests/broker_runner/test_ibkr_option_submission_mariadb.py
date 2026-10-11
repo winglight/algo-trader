@@ -307,7 +307,7 @@ async def flex_cancellation_flow(journal, normalizer, collector, groups, session
     from src.broker_runner.options_lifecycle import OptionLifecycleArchive
     from tests.orders.test_options_groups_mariadb import lots
     from algo_trader_broker_adapter_ibkr_paper import IBKRPaperAdapter
-    from algo_trader_broker_sdk.options import OptionVerifiedAccount
+    from algo_trader_broker_sdk.options import ActivityQuery, OptionVerifiedAccount
 
     async with sessions() as session:
         records = (await session.execute("""SELECT raw_payload FROM broker_option_raw_event
@@ -355,6 +355,18 @@ async def flex_cancellation_flow(journal, normalizer, collector, groups, session
     request = FlexStatementImport(context=target, file_hash=sha256(raw).hexdigest(), xml_base64=base64.b64encode(raw).decode())
     async with runner_http(journal, runtime, role="account") as (client, _, app):
         app.state.option_lifecycle_archive = archive
+        async def coverage_file():
+            async with sessions() as session:
+                saved = (await session.execute("""SELECT file_hash FROM broker_option_flex_day
+                    WHERE account_key=:key AND trade_date='2026-10-07'""", {"key": account_key(target)})).mappings().first()
+            return saved["file_hash"] if saved else None
+
+        async def resume_coverage(file_hash):
+            # A new archive instance and the ordinary no-token read recover
+            # coverage after publication; no re-upload or new broker fetch.
+            app.state.option_lifecycle_archive = OptionLifecycleArchive(sessions)
+            page = await client.option_lifecycle_events(ActivityQuery(**dataclass_to_payload(scope), since=None, cursor=None, limit=100))
+            assert page.complete and await coverage_file() == file_hash
         # The original commission is provisional until the closed-day statement
         # matches the retained native execution. A newer statement may correct
         # only the fee; it must not add a financial execution or owned lot.
@@ -370,7 +382,9 @@ async def flex_cancellation_flow(journal, normalizer, collector, groups, session
             body = FlexStatementImport(context=target, file_hash=sha256(data).hexdigest(), xml_base64=base64.b64encode(data).decode())
             pending = await client.import_option_flex_statement(body)
             assert not pending.complete and any(item.startswith("FLEX_FEE_PENDING:") for item in pending.unresolved_refs)
+            assert await coverage_file() != body.file_hash
             await RunnerOptionNormalizer(journal).replay(adapter, target)
+            await resume_coverage(body.file_hash)
             settled = await client.import_option_flex_statement(body)
             assert settled.complete and await client.import_option_flex_statement(body) == settled
             await collector.ingest(await journal.page(query(target)))
@@ -390,7 +404,9 @@ async def flex_cancellation_flow(journal, normalizer, collector, groups, session
         receipt = await client.import_option_flex_statement(request)
         assert not receipt.complete and any(item.startswith("FLEX_TRADE_CANCEL_PENDING:") for item in receipt.unresolved_refs)
         assert any(item.startswith("FLEX_FEE_PENDING:") for item in receipt.unresolved_refs)
+        assert await coverage_file() != request.file_hash
         await RunnerOptionNormalizer(journal).replay(adapter, target)
+        await resume_coverage(request.file_hash)
         receipt = await client.import_option_flex_statement(request)
         assert receipt.complete
         # Both independent receipts retain their raw source and normalized fact.

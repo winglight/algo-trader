@@ -64,6 +64,34 @@ class FlexStatements:
         from .options_flex_fees import FlexTradeFees
         return await FlexTradeFees(self.sessions).pending(self.scope)
 
+    async def _advance_days(self, session, saved):
+        """Only published financial work can complete parsed report coverage."""
+        page = strict_json_loads(saved["page_payload"])
+        require(digest(page) == saved["page_hash"] and bool(saved["complete"]) == page["complete"],
+                "FLEX_STATEMENT_CONFLICT", "Stored statement changed.")
+        if not saved["complete"]:
+            return
+        params = {"key": self.scope.execution_target, "file": saved["file_hash"]}
+        pending = await row(session, """SELECT receipt_id FROM broker_option_flex_trade_cancel
+            WHERE account_key=:key AND published_revision IS NULL
+            UNION ALL SELECT receipt_id FROM broker_option_flex_fee
+            WHERE account_key=:key AND published_revision IS NULL LIMIT 1""", params)
+        if pending is not None:
+            return
+        original = await row(session, """SELECT raw_payload FROM broker_option_lifecycle_evidence
+            WHERE account_key=:key AND raw_hash=:file""", params)
+        require(original is not None and sha256(bytes(original["raw_payload"])).hexdigest() == saved["file_hash"],
+                "FLEX_FILE_INVALID", "Completed report needs its retained original bytes.")
+        start, end = saved["from_date"], saved["to_date"]
+        require(0 <= (end - start).days <= 365, "FLEX_STATEMENT_CONFLICT", "Stored coverage changed.")
+        for offset in range((end - start).days + 1):
+            await session.execute("""INSERT INTO broker_option_flex_day
+                (account_key,trade_date,file_hash,generated_local) VALUES (:key,:day,:file,:generated)
+                ON DUPLICATE KEY UPDATE
+                  file_hash=IF(VALUES(generated_local)>generated_local,VALUES(file_hash),file_hash),
+                  generated_local=GREATEST(generated_local,VALUES(generated_local))""",
+                {**params, "day": start + timedelta(days=offset), "generated": saved["generated_local"]})
+
     async def record(self, raw, metadata, page):
         require(type(page) is OptionActivityPage and page.next_cursor is None, "FLEX_STATEMENT_INVALID", "Persist a whole parsed statement.")
         key, file_hash = self.scope.execution_target, sha256(raw).hexdigest()
@@ -79,11 +107,12 @@ class FlexStatements:
             await row(session, "SELECT account_key FROM broker_option_flex_account WHERE account_key=:key FOR UPDATE", params)
             original = await row(session, "SELECT raw_payload FROM broker_option_lifecycle_evidence WHERE account_key=:key AND raw_hash=:file", params)
             require(original is not None and bytes(original["raw_payload"]) == raw, "FLEX_FILE_INVALID", "Statement must be retained before projection.")
-            previous = await row(session, "SELECT page_payload,page_hash FROM broker_option_flex_statement WHERE account_key=:key AND file_hash=:file", params)
+            previous = await row(session, "SELECT * FROM broker_option_flex_statement WHERE account_key=:key AND file_hash=:file", params)
             if previous:
                 payload = strict_json_loads(previous["page_payload"])
                 require(digest(payload) == previous["page_hash"], "FLEX_STATEMENT_CONFLICT", "Stored statement changed.")
                 if payload["complete"]:
+                    await self._advance_days(session, previous)
                     return option_from_payload(OptionActivityPage, payload)
             events, unresolved = [], list(page.unresolved_refs)
             for item in page.events:
@@ -160,21 +189,18 @@ class FlexStatements:
                 ON DUPLICATE KEY UPDATE complete=VALUES(complete),page_hash=VALUES(page_hash),page_payload=VALUES(page_payload)""",
                 {**params, "query": query, "start": start, "end": end, "generated": generated,
                  "complete": result.complete, "hash": digest(wire), "payload": canonical_bytes(wire).decode()})
-            if result.complete:
-                for offset in range((end - start).days + 1):
-                    day = start + timedelta(days=offset)
-                    await session.execute("""INSERT INTO broker_option_flex_day
-                        (account_key,trade_date,file_hash,generated_local) VALUES (:key,:day,:file,:generated)
-                        ON DUPLICATE KEY UPDATE
-                          file_hash=IF(VALUES(generated_local)>generated_local,VALUES(file_hash),file_hash),
-                          generated_local=GREATEST(generated_local,VALUES(generated_local))""",
-                        {**params, "day": day, "generated": generated})
+            saved = await row(session, "SELECT * FROM broker_option_flex_statement WHERE account_key=:key AND file_hash=:file", params)
+            await self._advance_days(session, saved)
             return result
 
     async def receipt(self, file_hash):
         async with self.sessions() as session:
+            await row(session, "SELECT account_key FROM broker_option_flex_account WHERE account_key=:key FOR UPDATE",
+                {"key": self.scope.execution_target})
             saved = await row(session, "SELECT * FROM broker_option_flex_statement WHERE account_key=:key AND file_hash=:file",
                 {"key": self.scope.execution_target, "file": file_hash})
+            require(saved is not None, "FLEX_STATEMENT_NOT_FOUND", "No parsed statement exists for this account and file.")
+            await self._advance_days(session, saved)
         require(saved is not None, "FLEX_STATEMENT_NOT_FOUND", "No parsed statement exists for this account and file.")
         page = strict_json_loads(saved["page_payload"])
         require(digest(page) == saved["page_hash"], "FLEX_STATEMENT_CONFLICT", "Stored statement changed.")
@@ -189,10 +215,12 @@ class FlexStatements:
     async def page(self, cursor, limit):
         async with self.sessions() as session:
             params = {"key": self.scope.execution_target}
-            latest = await row(session, """SELECT page_payload,page_hash FROM broker_option_flex_statement
+            await row(session, "SELECT account_key FROM broker_option_flex_account WHERE account_key=:key FOR UPDATE", params)
+            latest = await row(session, """SELECT * FROM broker_option_flex_statement
                 WHERE account_key=:key ORDER BY generated_local DESC,received_at DESC,file_hash DESC LIMIT 1""", params)
             if latest is None:
                 return None
+            await self._advance_days(session, latest)
             rows = (await session.execute("""SELECT r.payload,r.payload_hash FROM broker_option_flex_revision r
                 WHERE r.account_key=:key AND NOT EXISTS (SELECT 1 FROM broker_option_flex_revision n
                     WHERE n.account_key=r.account_key AND n.activity_key=r.activity_key AND n.revision>r.revision)
