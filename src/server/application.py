@@ -1085,12 +1085,9 @@ def create_app(
                         and cloud_license_sync_enabled()
                     ):
                         try:
-                            state = license_manager.revalidate_cloud_binding()
-                            if (
-                                not state.get("activation_required")
-                                and isinstance(state.get("runtime_lease"), Mapping)
-                            ):
-                                state = license_manager.renew_runtime_lease()
+                            from .license import refresh_cloud_license
+
+                            state = refresh_cloud_license(license_manager)
                             await _broadcast_license_snapshot()
                         except ConnectionError:
                             LOGGER.warning("Cloud license monitor could not reach cloud gateway", exc_info=True)
@@ -2003,7 +2000,7 @@ def create_app(
             LOGGER.exception("Failed to refresh managed service cache: %s", exc)
             error_message = str(exc)
         else:
-            services_payload = [status.to_dict() for status in results]
+            services_payload = [status.to_dict(watchdog_available=bool(settings.service_watchdog_url)) for status in results]
             success = True
 
         now = datetime.now(timezone.utc)

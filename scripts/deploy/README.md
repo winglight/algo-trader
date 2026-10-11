@@ -38,3 +38,27 @@ checks pass, under `~/.local/state/ati-cloud-deploy/product-sites-revisions`.
 Failures leave that record unchanged so the next run retries. Deployment logs
 are written under `~/deploy-logs/`; both full and scoped updates use deployment
 locks. Cloud's initial product release lock remains unchanged.
+
+## Accepted IB development source and Studio only
+
+After local tests/review and Git submission, use the documented fetch,
+fast-forward and `install` steps above to refresh the original VPS entrypoint.
+Run its narrow mode with exact reviewed revisions and an absolute public JSON
+Compose override:
+
+```bash
+~/deploy_update.sh --market-data-studio-only \
+  --cloud-revision <reviewed-cloud-main-sha> \
+  --sdk-revision <reviewed-sdk-main-sha> \
+  --compose-override <absolute-public-json-path> --dry-run
+```
+
+Remove `--dry-run` only after active query/job/lease and frozen-source checks.
+The override registers only accepted SPY/QQQ RTH1m2021Aug..2025Jul with two
+readonly mounts. All default sources remain unchanged. The mode checks clean
+main checkouts and exact remote revisions, builds only Studio's code image,
+retains the data service dependency image after verifying its Cloud/SDK source
+mounts, and recreates only data and Studio with `--no-deps --no-build --pull never`.
+It does not run cron/prune, regenerate env files, push images, update unrelated
+repositories, touch broker/IB Gateway, or recreate frontend/product services.
+Both health gates must pass before recording the successful revisions.

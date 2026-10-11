@@ -72,7 +72,9 @@ from .spec_runtime import (
     SpecRiskRuntimeRegistry,
     evaluate_exit_v2,
     evaluate_position_risk_v2,
+    _record_has_strategy_ee,
 )
+from .session_risk import NoOvernightPositionSupervisor
 from .state import PositionState, PriceState, RiskStateStore, compute_unrealized_pnl
 
 LOGGER = logging.getLogger(__name__)
@@ -551,6 +553,47 @@ class RiskService:
         self._position_recovery_lock = asyncio.Lock()
         self._position_recovery_attempted_at: dict[str, datetime] = {}
         self._position_restart_requested_at: dict[str, datetime] = {}
+        self._session_risk_supervisor = NoOvernightPositionSupervisor(self)
+        self._session_calendar_loader: Callable[..., Awaitable[Any]] | None = None
+
+    def set_session_calendar_loader(self, loader: Callable[..., Awaitable[Any]] | None) -> None:
+        self._session_calendar_loader = loader
+
+    async def refresh_session_calendar(self, record: Any, symbol: str, timestamp: datetime) -> None:
+        """Resolve broker calendar evidence before a live session Risk decision."""
+        try:
+            if self._session_calendar_loader is None:
+                raise RuntimeError("BROKER_SESSION_PROVIDER_UNAVAILABLE")
+            if not record.metadata.get("sessionCalendarSources"):
+                raise RuntimeError("BROKER_SESSION_SOURCE_MISSING")
+            rows = await self._session_calendar_loader(record, symbol, timestamp)
+            other_rows = [row for row in record.metadata.get("sessionWindows") or []
+                if isinstance(row, Mapping) and row.get("symbol")
+                and str(row["symbol"]).upper() != symbol.upper()]
+            record.metadata["sessionWindows"] = [*other_rows, *rows]
+            record.metadata["sessionCalendarStatus"] = "broker_confirmed"
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            record.metadata["sessionWindows"] = [row for row in record.metadata.get("sessionWindows") or []
+                if isinstance(row, Mapping) and row.get("symbol")
+                and str(row["symbol"]).upper() != symbol.upper()]
+            record.metadata["sessionCalendarStatus"] = "unavailable"
+            self._append_exit_log(symbol=symbol, event="risk.no_overnight.calendar_unavailable",
+                level="ERROR", details={"reason": str(exc)})
+
+    async def _session_risk_position(self, event: RiskEvent) -> PositionState | None:
+        metrics = event.metrics or {}
+        matches = [position for position in await self._state_store.list_positions()
+            if self._normalize_symbol(position.symbol) == self._normalize_symbol(event.symbol)
+            and self._normalize_account(position.account) == self._normalize_account(metrics.get("account"))
+            and (metrics.get("contract_id") is None or position.contract_id == metrics.get("contract_id"))
+            and (not metrics.get("local_symbol") or position.local_symbol == metrics.get("local_symbol"))]
+        return matches[0] if len(matches) == 1 else None
+
+    async def enforce_no_overnight_positions(self, timestamp: datetime | None = None) -> None:
+        """Evaluate session boundaries even when the quote feed is silent."""
+        await self._session_risk_supervisor.tick(timestamp)
 
     def set_publisher(self, publisher: Publisher | None) -> None:
         self._publisher = publisher
@@ -3640,10 +3683,72 @@ class RiskService:
         )
         return True, None
 
+    def _pending_close_guard_key(self, pending: "_PendingOrder", account: str | None) -> str:
+        metrics = pending.event.metrics or {}
+        symbol = pending.submission.symbol
+        if metrics.get("risk_rule_type") == "no_overnight_positions":
+            contract = metrics.get("contract_id") or metrics.get("local_symbol")
+            symbol = f"{symbol}:contract:{contract}"
+        return self._close_order_guard_key(symbol, account)
+
+    async def _prepare_session_close_order(self, pending: "_PendingOrder") -> tuple[bool, str | None, str | None]:
+        """Use exact contract/account guards for a clock-driven liquidation."""
+        position = await self._session_risk_position(pending.event)
+        if position is not None and self.is_position_snapshot_stale(position):
+            refreshed = await self.refresh_positions_from_account(reason="no_overnight_close_guard")
+            position = await self._session_risk_position(pending.event) if refreshed is not None else None
+        if position is None or self.is_position_snapshot_stale(position):
+            self._append_exit_log(symbol=pending.event.symbol, event="risk.no_overnight.position_unavailable",
+                level="ERROR", details={"reason": "fresh_account_contract_snapshot_required"})
+            return False, "position_unavailable", None
+        epsilon = max(self.engine.settings.position_epsilon, self._exit_position_epsilon)
+        if abs(position.quantity) <= epsilon:
+            return False, "position_flat", position.account
+        side = OrderSide.SELL if position.quantity > 0 else OrderSide.BUY
+        try:
+            active = await self._list_active_risk_exit_orders(
+                symbol=position.symbol, account=position.account, side=side,
+                contract_id=position.contract_id, local_symbol=position.local_symbol,
+                strict=True,
+            )
+        except Exception as exc:
+            self._append_exit_log(symbol=position.symbol, event="risk.no_overnight.exit_state_unavailable",
+                level="ERROR", details={"reason": str(exc)})
+            return False, "active_exit_snapshot_unavailable", position.account
+        if active:
+            self._append_exit_log(symbol=position.symbol, event="risk.no_overnight.exit_pending",
+                level="WARN", details={"reason": "active_exit_order_exists", "order_id": active[0].get("id")})
+            return False, "active_exit_order_exists", position.account
+        key = self._pending_close_guard_key(pending, position.account)
+        guard = self._close_order_guards.get(key)
+        if guard is None:
+            guard = await self._load_close_order_guard_from_redis(key)
+        now = datetime.now(timezone.utc)
+        if guard is not None and (now - guard.submitted_at).total_seconds() <= self._exit_order_guard_seconds:
+            return False, "close_guard_waiting_position_sync", position.account
+        if guard is not None:
+            self._close_order_guards.pop(key, None)
+            await self._delete_close_order_guard_from_redis(key)
+        pending.submission.side = side
+        pending.submission.quantity = abs(position.quantity)
+        pending.submission.account = position.account
+        if position.currency:
+            pending.submission.currency = position.currency
+        if position.sec_type:
+            pending.submission.sec_type = position.sec_type
+        self._apply_position_contract_to_submission(pending.submission, position)
+        self._apply_risk_exit_route(pending.submission, sec_type=position.sec_type, exchange=position.exchange)
+        pending.action = replace(pending.action, side=side, quantity=abs(position.quantity))
+        pending.close_guard = _CloseOrderGuard(observed_position=position.quantity, side=side,
+            submitted_at=now, submitted_quantity=abs(position.quantity), account=position.account)
+        return True, None, position.account
+
     async def _prepare_close_order(
         self,
         pending: "_PendingOrder",
     ) -> tuple[bool, str | None, str | None]:
+        if (pending.event.metrics or {}).get("risk_rule_type") == "no_overnight_positions":
+            return await self._prepare_session_close_order(pending)
         store = self._state_store
         symbol = pending.submission.symbol
         if store is None:
@@ -6485,9 +6590,14 @@ class RiskService:
             holding_seconds=holding_seconds,
             position_opened_at=opened_at,
             timestamp=context.market_timestamp,
+            # Session Risk uses the independent wall-clock supervisor, which
+            # cancels pending entries and refreshes Account before flattening.
+            include_session_risk=False,
         )
         if position_risk_decision is not None:
             return record, position_risk_decision, decision_trace_id
+        if not _record_has_strategy_ee(record):
+            return record, None, decision_trace_id
         try:
             decision = evaluate_exit_v2(
                 record=record,
@@ -6622,13 +6732,21 @@ class RiskService:
             "position": context.quantity,
             "atr_value": context.atr_value,
             **detail_metrics,
+            **(dict(decision.get("metrics") or {}) if source.get("ruleType") == "no_overnight_positions" else {}),
         }
+        if source.get("ruleType") == "no_overnight_positions":
+            metrics["runtime_exit_trigger_type"] = "risk"
+            metrics["runtime_exit_trigger_id"] = ee_rule_id
+            metrics["risk_rule_type"] = "no_overnight_positions"
+            metrics["account"] = context.account
+            metrics["local_symbol"] = context.local_symbol
+            metrics["contract_id"] = context.contract_id
         deployment_id = self._to_int(record.metadata.get("deploymentId") or record.metadata.get("deployment_id"))
         if deployment_id is not None:
             metrics["deployment_id"] = deployment_id
         event_level = (
             RiskEventLevel.CRITICAL
-            if rule_semantic == "stale_data.freeze_or_exit"
+            if rule_semantic == "stale_data.freeze_or_exit" or source.get("ruleType") == "no_overnight_positions"
             else RiskEventLevel.INFO
         )
         return RiskEvent(
@@ -7444,11 +7562,17 @@ class RiskService:
             if registry is not None
             else tuple()
         )
+        risk_only_records = bool(records) and not any(_record_has_strategy_ee(record) for record in records)
+        records = tuple(record for record in records if _record_has_strategy_ee(record))
         matched_record = (
             self._resolve_spec_exit_record_for_position(context)
             if records
             else None
         )
+        if matched_record is not None and not _record_has_strategy_ee(matched_record):
+            matched_record = None
+        if risk_only_records:
+            return tuple()
         shadow_all_strategy_exit = (
             matched_record is not None
             or self._context_has_spec_position_identity(context)
@@ -8129,6 +8253,10 @@ class RiskService:
             self._alert_dedup_cache.pop(key, None)
 
     async def _should_suppress_event(self, event: RiskEvent) -> bool:
+        if (event.metrics or {}).get("risk_rule_type") == "no_overnight_positions":
+            # Execution guards own deduplication.  Alert throttling must never
+            # suppress a retry after a rejected/unfilled session liquidation.
+            return await self._session_risk_position(event) is None
         if self._has_close_action(event) and await self._position_is_flat(event.symbol):
             return True
         if self._alert_dedup_seconds <= 0:
@@ -8299,7 +8427,13 @@ class RiskService:
             store = self._state_store
             if store is not None and action.symbol:
                 try:
-                    position = await store.get_position(action.symbol)
+                    position = (await self._session_risk_position(event)
+                                if (event.metrics or {}).get("risk_rule_type") == "no_overnight_positions"
+                                else await store.get_position(action.symbol))
+                    if (event.metrics or {}).get("risk_rule_type") == "no_overnight_positions" and position is None:
+                        self._append_exit_log(symbol=action.symbol, event="risk.no_overnight.position_ambiguous",
+                            level="ERROR", details={"reason": "account_contract_snapshot_missing"})
+                        continue
                 except Exception:  # pragma: no cover - defensive guard
                     LOGGER.exception(
                         "Failed to resolve position metadata for risk action | rule_id=%s symbol=%s",
@@ -8312,6 +8446,17 @@ class RiskService:
                 position=position,
             )
             if submission is None:
+                continue
+            if (event.metrics or {}).get("risk_rule_type") == "no_overnight_positions" and any(
+                pending.event.rule_id == event.rule_id
+                and pending.submission.symbol == submission.symbol
+                and pending.submission.account == submission.account
+                and (pending.event.metrics or {}).get("contract_id") == (event.metrics or {}).get("contract_id")
+                and (pending.event.metrics or {}).get("local_symbol") == (event.metrics or {}).get("local_symbol")
+                for pending in self._order_queue
+            ):
+                # Reuse the same command/idempotency key after an uncertain
+                # transport result rather than appending a new close request.
                 continue
             self._order_queue.append(
                 _PendingOrder(event=event, action=action, submission=submission)
@@ -8401,12 +8546,19 @@ class RiskService:
         account: str | None,
         side: OrderSide,
         exclude_command_id: str | None = None,
+        contract_id: int | None = None,
+        local_symbol: str | None = None,
+        strict: bool = False,
     ) -> list[Mapping[str, Any]]:
         client = self._orders_client
         if client is None:
+            if strict:
+                raise RuntimeError("Orders client unavailable")
             return []
         list_orders = getattr(client, "list_orders", None)
         if not callable(list_orders):
+            if strict:
+                raise RuntimeError("Orders snapshot unavailable")
             return []
         params: dict[str, Any] = {
             "symbol": symbol,
@@ -8423,6 +8575,8 @@ class RiskService:
         try:
             payload = await list_orders(params)
         except Exception:
+            if strict:
+                raise
             LOGGER.warning(
                 "Failed to inspect active risk exit orders for %s",
                 symbol,
@@ -8431,6 +8585,8 @@ class RiskService:
             return []
         items = payload.get("items") if isinstance(payload, Mapping) else None
         if not isinstance(items, list):
+            if strict:
+                raise RuntimeError("Invalid Orders snapshot")
             return []
         active: list[Mapping[str, Any]] = []
         excluded_command_id = str(exclude_command_id or "").strip()
@@ -8439,6 +8595,13 @@ class RiskService:
         for item in items:
             if not isinstance(item, Mapping):
                 continue
+            if strict:
+                if self._normalize_account(self._to_text(self._order_mapping_value(item, "account"))) != self._normalize_account(account):
+                    continue
+                if contract_id is not None and self._to_int(self._order_mapping_value(item, "contract_id", "contractId", "con_id", "conId")) != contract_id:
+                    continue
+                if contract_id is None and local_symbol and self._to_text(self._order_mapping_value(item, "local_symbol", "localSymbol")) != local_symbol:
+                    continue
             command_id = str(item.get("command_id") or "").strip()
             if excluded_command_id and command_id == excluded_command_id:
                 continue
@@ -8631,8 +8794,8 @@ class RiskService:
             ee_rule_id = self._to_text(metrics.get("ee_rule_id"))
             ee_action_type = self._to_text(metrics.get("ee_action_type"))
             if ee_rule_id and ee_action_type:
-                metadata["runtime_exit_trigger_type"] = "exit_engine"
-                metadata["runtime_exit_trigger_id"] = f"{ee_rule_id}:{ee_action_type}"
+                metadata["runtime_exit_trigger_type"] = metrics.get("runtime_exit_trigger_type") or "exit_engine"
+                metadata["runtime_exit_trigger_id"] = metrics.get("runtime_exit_trigger_id") or f"{ee_rule_id}:{ee_action_type}"
             entry_price_hint = None
             if position is not None:
                 entry_price_hint = self._to_float(position.avg_cost)
@@ -9319,6 +9482,18 @@ class RiskService:
             next_open = next_open.astimezone(timezone.utc)
         return False, next_open
 
+    def _session_exit_market_open(self, pending: "_PendingOrder") -> tuple[bool, datetime | None]:
+        metrics = pending.event.metrics or {}
+        if metrics.get("risk_rule_type") == "no_overnight_positions":
+            opened = self._parse_datetime_value(metrics.get("executionSessionOpen") or metrics.get("sessionOpen"))
+            closed = self._parse_datetime_value(metrics.get("executionSessionClose") or metrics.get("sessionClose"))
+            now = datetime.now(timezone.utc)
+            if opened is not None and closed is not None and opened <= now < closed:
+                # These bounds come from the selected, qualified broker session.
+                # A generic stock-hours check must not turn ETH back into RTH.
+                return True, None
+        return self._is_submission_market_open(pending.submission)
+
     async def _process_order_queue(self, client: OrdersClient) -> None:
         async with self._order_queue_lock:
             while True:
@@ -9412,7 +9587,7 @@ class RiskService:
                     RiskActionType.CLOSE_POSITION,
                     RiskActionType.REDUCE_POSITION,
                 }:
-                    market_open, next_open = self._is_submission_market_open(pending.submission)
+                    market_open, next_open = self._session_exit_market_open(pending)
                     if not market_open:
                         symbol_key = (pending.submission.symbol or "").strip().upper()
                         now = datetime.now(timezone.utc)
@@ -9558,9 +9733,8 @@ class RiskService:
                         and pending.close_guard is not None
                         and not response_is_unfilled_terminal
                     ):
-                        close_guard_key = self._close_order_guard_key(
-                            pending.submission.symbol,
-                            pending.close_guard.account,
+                        close_guard_key = self._pending_close_guard_key(
+                            pending, pending.close_guard.account,
                         )
                         self._close_order_guards[close_guard_key] = pending.close_guard
                         await self._store_close_order_guard_to_redis(
@@ -9743,3 +9917,4 @@ class _CloseOrderGuard:
     submitted_at: datetime
     submitted_quantity: float = 0.0
     account: str | None = None
+

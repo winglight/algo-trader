@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Mapping, Tuple
 from urllib.parse import urljoin
 
@@ -679,7 +680,7 @@ def load_app_settings(
     if service_restart_timeout <= 0:
         service_restart_timeout = defaults.service_restart_timeout
     service_watchdog_url = (
-        env.get("SERVICE_WATCHDOG_URL", defaults.service_watchdog_url or "")
+        env.get("SERVICE_WATCHDOG_URL", defaults.service_watchdog_url if Path("/.dockerenv").exists() else "http://127.0.0.1:8110")
         or None
     )
     service_discovery_enabled = env.get(

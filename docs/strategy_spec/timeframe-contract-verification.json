@@ -1,0 +1,81 @@
+{
+  "sdkBaselineCommit": "03c96fcb415eb76302d4e2300df7db64018f4245",
+  "tradingBaselineCommit": "4a9bf9017afaf346d5cb2fc0cb13ffe89974cb3e",
+  "sdkFinal": {
+    "passed": 1082,
+    "failed": 36
+  },
+  "sdkBaseline": {
+    "passed": 1060,
+    "failed": 36
+  },
+  "sdkFailureSetsEqual": true,
+  "sdkKnownFailures": [
+    "test_conditional_routing_workflow.py::test_compact_internal_replay_requires_trusted_caller",
+    "test_conditional_routing_workflow.py::test_compact_internal_replay_retains_only_final_output",
+    "test_conditional_routing_workflow.py::test_conditional_branch_rejects_multiple_controlling_routers",
+    "test_conditional_routing_workflow.py::test_conditional_edge_requires_explicit_workflow_capability",
+    "test_conditional_routing_workflow.py::test_conditional_router_allows_generic_multi_symbol_universe",
+    "test_conditional_routing_workflow.py::test_conditional_router_executes_only_selected_route",
+    "test_conditional_routing_workflow.py::test_conditional_router_pins_open_position_to_owner_route",
+    "test_conditional_routing_workflow.py::test_conditional_router_supports_four_configured_routes_without_fixed_branch_count",
+    "test_conditional_routing_workflow.py::test_conditional_router_topology_validation_is_fail_closed[missing_merge-conditional_router_merge_invalid]",
+    "test_conditional_routing_workflow.py::test_conditional_router_topology_validation_is_fail_closed[missing_route_edge-conditional_router_route_edge_missing]",
+    "test_conditional_routing_workflow.py::test_conditional_router_topology_validation_is_fail_closed[unknown_path-conditional_edge_path_invalid]",
+    "test_conditional_routing_workflow.py::test_conditional_router_topology_validation_is_fail_closed[unknown_route-conditional_router_edge_route_unknown]",
+    "test_conditional_routing_workflow.py::test_entry_fill_route_requires_matching_ownership_gate",
+    "test_conditional_routing_workflow.py::test_entry_fill_route_requires_position_context_edge",
+    "test_conditional_routing_workflow.py::test_generic_routing_golden_sequence_has_unique_router_and_branch_outcomes",
+    "test_conditional_routing_workflow.py::test_internal_replay_uses_precomputed_prefix_without_events_or_revalidation",
+    "test_conditional_routing_workflow.py::test_open_position_with_unresolved_owner_fails_closed_without_running_a_route",
+    "test_effective_runtime_plan.py::test_effective_plan_rejects_blocked_spec_ownership_preview",
+    "test_feature_composition_and_history.py::test_complete_row_merge_feature_frame_is_accepted_before_state_machine",
+    "test_feature_composition_and_history.py::test_composition_chain_is_identical_across_runtime_modes[backtest]",
+    "test_feature_composition_and_history.py::test_composition_chain_is_identical_across_runtime_modes[live]",
+    "test_feature_composition_and_history.py::test_composition_chain_is_identical_across_runtime_modes[paper]",
+    "test_feature_composition_and_history.py::test_composition_chain_is_identical_across_runtime_modes[replay]",
+    "test_feature_composition_and_history.py::test_composition_chain_is_identical_across_runtime_modes[research]",
+    "test_feature_composition_and_history.py::test_composition_chain_is_identical_across_runtime_modes[simulation]",
+    "test_feature_composition_and_history.py::test_rvp_far_golden_executes_complete_feature_state_decision_chain_in_every_runtime_mode",
+    "test_feature_composition_and_history.py::test_transform_validation_checks_exact_upstream_projection_and_output_collisions",
+    "test_feature_composition_and_history.py::test_validation_rejects_incomplete_row_merge_feature_frame_before_state_machine",
+    "test_fixed_take_profit.py::test_invalid_distance_is_rejected[inf]",
+    "test_fixed_take_profit.py::test_invalid_distance_is_rejected[nan]",
+    "test_spec_layering.py::test_legacy_and_strategy_v3_projection_parity_is_exact_and_policy_bound",
+    "test_spec_layering.py::test_legacy_preview_assigns_every_field_family_to_one_owner",
+    "test_spec_layering.py::test_persisted_local_v2_field_families_have_deterministic_v3_owners",
+    "test_spec_layering.py::test_spec_layering_parity_blocks_when_moved_policy_is_not_bound",
+    "test_spec_layering.py::test_strategy_v3_native_fields_have_explicit_authoritative_owners",
+    "test_spec_layering.py::test_unknown_legacy_field_blocks_promotion_without_guessing_owner"
+  ],
+  "tradingFocusedFinal": {
+    "passed": 46,
+    "failed": 1,
+    "deselected": 95
+  },
+  "tradingFocusedBaseline": {
+    "passed": 46,
+    "failed": 1,
+    "deselected": 95
+  },
+  "tradingFailureSetsEqual": true,
+  "tradingKnownFailures": [
+    "strategy_spec_service/test_runtime_risk_gate.py::test_build_workflow_runtime_inputs_rejects_compiler_history_above_runtime_limit"
+  ],
+  "newContractTests": {
+    "sdk": 22,
+    "trading": 12,
+    "combinedPassed": 34,
+    "realTradingModuleImported": true
+  },
+  "independentReview": "No remaining blocker; rechecked primary and detail subscription preservation, canonical snapshot fallback, missing interval failure, uppercase month semantics, cross-version legacy hashes, 300 bars duration preservation.",
+  "notPerformed": [
+    "full trading repository test suite",
+    "live market data or broker execution",
+    "trades",
+    "paid research generation",
+    "push",
+    "merge",
+    "deploy"
+  ]
+}

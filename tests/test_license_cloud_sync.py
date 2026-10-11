@@ -552,6 +552,58 @@ def test_local_license_renews_and_heartbeats_cloud_runtime_lease(
     ]
 
 
+def test_cloud_monitor_recovers_locally_expired_lease(monkeypatch) -> None:
+    from src.server.license import refresh_cloud_license
+
+    monkeypatch.setenv("ATI_CLOUD_LICENSE_SYNC_ENABLED", "1")
+    now = datetime.now(timezone.utc)
+    manager = LocalLicenseManager.default()
+    manager.save_state({
+        **license_state._default_state(install_secret="test-install-secret"),
+        "license_state": "active",
+        "environment_id": "env_cloud",
+        "runtime_lease": {
+            "cloud_lease_id": "lease_cloud",
+            "license_status": "active",
+            "expires_at": (now + timedelta(hours=5)).isoformat(),
+            "offline_hard_deadline_at": (now - timedelta(minutes=1)).isoformat(),
+        },
+        "cloud_authorization": {"enabled": True, "session_token": "test-session"},
+    })
+    assert manager.snapshot()["activation_required"] is True
+    calls = []
+
+    def cloud_request(self, method, path, **kwargs):
+        calls.append(path)
+        if method == "GET":
+            return {"items": [{"id": "env_cloud", "status": "active"}]}
+        return {"lease": {
+            "id": "lease_cloud", "environmentId": "env_cloud", "isAdmin": True,
+            "status": "active", "allowedServices": ["core", "orders"],
+            "expiresAt": (now + timedelta(hours=6)).isoformat(),
+            "offlineHardDeadlineAt": (now + timedelta(days=7)).isoformat(),
+        }}
+
+    monkeypatch.setattr(LocalLicenseManager, "_cloud_request", cloud_request)
+    refreshed = refresh_cloud_license(manager)
+    assert refreshed["activation_required"] is False
+    assert refreshed["license_state"] == "active"
+    assert manager.is_service_allowed("orders")
+    assert calls == ["/cloud/me/local-environments", "/cloud/license/runtime-lease/lease_cloud/renew"]
+
+
+def test_cloud_monitor_does_not_renew_unbound_environment(monkeypatch) -> None:
+    from src.server.license import refresh_cloud_license
+
+    monkeypatch.setenv("ATI_CLOUD_LICENSE_SYNC_ENABLED", "1")
+    manager = LocalLicenseManager.default()
+    state = manager.load_state()
+    state["cloud_unbound_at"] = datetime.now(timezone.utc).isoformat()
+    manager.save_state(state)
+    monkeypatch.setattr(LocalLicenseManager, "renew_runtime_lease", lambda self: pytest.fail("unbound lease must not renew"))
+    assert refresh_cloud_license(manager)["activation_required"] is True
+
+
 def test_local_install_anchor_comes_from_cloud_and_is_not_persisted_to_file(
     tmp_path: Path,
     monkeypatch,

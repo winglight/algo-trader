@@ -26,6 +26,10 @@ DRY_RUN=0
 FORCE_DEPLOY=0
 SKIP_GIT=0
 KNOWN_PUBLIC_RELEASE_DRIFT=0
+MARKET_DATA_STUDIO_ONLY=0
+NARROW_CLOUD_REVISION=""
+NARROW_SDK_REVISION=""
+NARROW_COMPOSE_OVERRIDE=""
 
 export COMPOSE_IGNORE_ORPHANS=true
 
@@ -50,6 +54,10 @@ Options:
   --force-deploy  Redeploy cloud services even if no repository changed.
   --skip-git      Skip repository updates and only evaluate deployment.
   --product-sites Update only BroYu/Edge/Setup and their Cloud adapters; no core restarts.
+  --market-data-studio-only  Update only data and Studio; no cron/prune/env regeneration.
+  --cloud-revision SHA       Exact reviewed Cloud main revision for the narrow mode.
+  --sdk-revision SHA         Exact reviewed SDK main revision for the narrow mode.
+  --compose-override PATH    Public JSON override with accepted IB source readonly mounts.
 USAGE
 }
 
@@ -59,6 +67,10 @@ while (($# > 0)); do
     --force-deploy) FORCE_DEPLOY=1 ;;
     --skip-git) SKIP_GIT=1 ;;
     --product-sites) PRODUCT_SITES_ONLY=1 ;;
+    --market-data-studio-only) MARKET_DATA_STUDIO_ONLY=1 ;;
+    --cloud-revision) [[ $# -gt 1 ]] || die "--cloud-revision needs a SHA"; NARROW_CLOUD_REVISION="$2"; shift ;;
+    --sdk-revision) [[ $# -gt 1 ]] || die "--sdk-revision needs a SHA"; NARROW_SDK_REVISION="$2"; shift ;;
+    --compose-override) [[ $# -gt 1 ]] || die "--compose-override needs a path"; NARROW_COMPOSE_OVERRIDE="$2"; shift ;;
     --help|-h) usage; exit 0 ;;
     *) die "Unknown argument: $1" ;;
   esac
@@ -719,7 +731,152 @@ prune_docker_system() {
   run docker system prune -f
 }
 
+# This function is inserted into the existing deployment entrypoint. The
+# default full deployment path remains unchanged.
+narrow_preflight_repo() {
+  local name="$1" path="$2" expected="$3" observed
+  [[ "$expected" =~ ^[0-9a-f]{40}$ ]] || die "$name requires an exact 40-character revision"
+  [[ "$(git -C "$path" branch --show-current)" == main ]] || die "$name must be on main"
+  [[ -z "$(git -C "$path" status --porcelain --ignore-submodules=all --untracked-files=all)" ]] \
+    || die "$name has uncommitted work; refusing narrow update"
+  if [[ "$SKIP_GIT" -eq 1 ]]; then
+    observed="$(repo_head "$path")"
+    [[ "$observed" == "$expected" ]] || die "$name checkout does not match the approved revision"
+  else
+    observed="$(git -C "$path" ls-remote origin refs/heads/main | awk 'NR == 1 {print $1}')"
+    [[ "$observed" == "$expected" ]] || die "$name main moved from the approved revision"
+  fi
+}
+
+narrow_update_repo() {
+  local name="$1" path="$2" expected="$3" current remote
+  [[ "$expected" =~ ^[0-9a-f]{40}$ ]] || die "$name requires an exact 40-character revision"
+  [[ "$(git -C "$path" branch --show-current)" == main ]] || die "$name must be on main"
+  [[ -z "$(git -C "$path" status --porcelain --ignore-submodules=all --untracked-files=all)" ]] \
+    || die "$name has uncommitted work; refusing narrow update"
+  current="$(repo_head "$path")"
+  if [[ "$SKIP_GIT" -eq 1 ]]; then
+    [[ "$current" == "$expected" ]] || die "$name checkout does not match the approved revision"
+    return
+  fi
+  remote="$(git -C "$path" ls-remote origin refs/heads/main | awk 'NR == 1 {print $1}')"
+  [[ "$remote" == "$expected" ]] || die "$name main moved from the approved revision"
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    log "$name would fast-forward ${current:0:12} -> ${expected:0:12}"
+    return
+  fi
+  run git -C "$path" fetch --no-recurse-submodules origin main
+  [[ "$(git -C "$path" rev-parse origin/main)" == "$expected" ]] || die "$name main moved during fetch"
+  git -C "$path" merge-base --is-ancestor "$current" "$expected" || die "$name cannot fast-forward"
+  run git -C "$path" merge --ff-only "$expected"
+}
+
+verify_narrow_data_image() {
+  local running_image compose_image intended_image
+  running_image="$(docker inspect --format '{{.Image}}' cloud-studio-market-data)"
+  compose_image="$(docker compose -f "$CLOUD_DIR/docker/docker-compose.cloud-platform.yml" \
+    -f "$NARROW_COMPOSE_OVERRIDE" config --images cloud-studio-market-data)"
+  [[ -n "$compose_image" && "$compose_image" != *$'\n'* ]] || die "data image selection is ambiguous"
+  intended_image="$(docker image inspect --format '{{.Id}}' "$compose_image")"
+  [[ "$running_image" == "$intended_image" ]] || die "data dependency image changed; refusing narrow recreate"
+}
+
+verify_narrow_backend() {
+  local service="$1" port="$2" attempt
+  [[ "$DRY_RUN" -eq 0 ]] || { log "$service health would be verified"; return; }
+  for attempt in {1..30}; do
+    if docker exec "$service" python -c '
+import json, sys
+from urllib.request import urlopen
+try:
+    with urlopen("http://127.0.0.1:"+sys.argv[1]+"/healthz", timeout=5) as response:
+        payload=json.load(response)
+        raise SystemExit(0 if response.status==200 and payload.get("status")=="ok" else 1)
+except Exception:
+    raise SystemExit(1)
+' "$port"; then
+      log "$service health verified"
+      return
+    fi
+    sleep 2
+  done
+  die "$service failed the narrow health gate; no unrelated service or cleanup action was taken"
+}
+
+deploy_market_data_studio_only() {
+  local compose_file="$CLOUD_DIR/docker/docker-compose.cloud-platform.yml"
+  local state_file="${NARROW_DEPLOY_STATE_FILE:-$HOME/.local/state/ati-cloud-deploy/market-data-studio-revisions}"
+  local -a compose_args=(-f "$compose_file" -f "$NARROW_COMPOSE_OVERRIDE")
+  [[ "$PRODUCT_SITES_ONLY" -eq 0 ]] || die "Narrow data/Studio deployment cannot include product sites"
+  [[ -f "$NARROW_COMPOSE_OVERRIDE" && "$NARROW_COMPOSE_OVERRIDE" == /* ]] \
+    || die "Narrow deployment requires an existing absolute public JSON Compose override"
+  # Validate public configuration without rendering Compose's service secrets.
+  python3 - "$NARROW_COMPOSE_OVERRIDE" <<'PY'
+import json,sys
+from pathlib import Path
+p=json.loads(Path(sys.argv[1]).read_text())
+assert set(p)=={"services"}, "narrow override cannot change global Compose settings"
+assert set(p["services"])=={"cloud-studio-market-data"}, "only the data registry mount may be overridden"
+s=p["services"]["cloud-studio-market-data"]
+assert set(s)=={"environment","volumes"}, "narrow override contains unsupported service settings"
+assert s["environment"]=={"CLOUD_STUDIO_MARKET_DATA_SOURCE_REGISTRY_FILE":"/app/source-registry.json"}
+assert len(s["volumes"])==2
+files={}
+for v in s["volumes"]:
+    assert set(v)<= {"type","source","target","read_only","bind"}
+    assert v["type"]=="bind" and v["read_only"] is True
+    assert v.get("bind")=={"create_host_path":False}
+    source=Path(v["source"]); assert source.is_absolute() and source.exists()
+    assert v["target"] not in files; files[v["target"]]=source
+registry=json.loads(files["/app/source-registry.json"].read_text())
+assert registry["schemaVersion"]=="studio-source-registry.v1" and len(registry["versions"])==1
+version=registry["versions"][0]
+import re
+assert re.fullmatch(r"[A-Za-z0-9_-]+",version["sourceVersionId"]), "invalid source version path segment"
+assert version["instruments"]==["etf.SPY","etf.QQQ"] and version["timeframes"]==["1m"]
+assert version["startTime"]=="2021-08-01T00:00:00Z" and version["endTime"]=="2025-08-01T00:00:00Z"
+target="/app/data/source-versions/"+version["sourceVersionId"]
+assert version["root"]==target and set(files)=={"/app/source-registry.json",target}
+assert files[target].is_dir()
+assert version["attributes"]=={"provider":"ibkr","whatToShow":"TRADES","useRTH":True,
+    "priceAdjustment":"splits_adjusted_dividends_unadjusted"}
+PY
+  # Check both repositories before mutating either one.
+  narrow_preflight_repo cloud "$CLOUD_DIR" "$NARROW_CLOUD_REVISION"
+  narrow_preflight_repo shared-sdk "$SDK_DIR" "$NARROW_SDK_REVISION"
+  narrow_update_repo cloud "$CLOUD_DIR" "$NARROW_CLOUD_REVISION"
+  narrow_update_repo shared-sdk "$SDK_DIR" "$NARROW_SDK_REVISION"
+  # Data's existing image runs the verified bind-mounted Cloud and SDK source.
+  # Its base dependency image is deliberately retained. Only Studio's code-only
+  # image needs a build; no platform/frontend/base-image build or push occurs.
+  if [[ "$DRY_RUN" -eq 0 ]]; then
+    docker inspect --format '{{json .Mounts}}' cloud-studio-market-data \
+      | python3 -c 'import json,sys;from pathlib import Path
+mounts=json.load(sys.stdin)
+expected={"/app":sys.argv[1],"/app/packages/ati-shared-sdk":sys.argv[2]}
+for target,source in expected.items():
+    assert any(m.get("Destination")==target and Path(m.get("Source","")).resolve()==Path(source).resolve() for m in mounts), "data source bind mount mismatch"
+' "$CLOUD_DIR" "$SDK_DIR"
+  fi
+  [[ "$DRY_RUN" -eq 1 ]] || verify_narrow_data_image
+  run docker compose "${compose_args[@]}" build cloud-strategy-studio-service
+  [[ "$DRY_RUN" -eq 1 ]] || verify_narrow_data_image
+  run docker compose "${compose_args[@]}" up -d --no-deps --no-build --pull never --force-recreate \
+    cloud-studio-market-data cloud-strategy-studio-service
+  verify_narrow_backend cloud-studio-market-data 8116
+  verify_narrow_backend cloud-strategy-studio-service 8112
+  if [[ "$DRY_RUN" -eq 0 ]]; then
+    mkdir -p "$(dirname "$state_file")"
+    printf 'cloud %s\nshared-sdk %s\n' "$NARROW_CLOUD_REVISION" "$NARROW_SDK_REVISION" >"$state_file"
+  fi
+  log "Narrow data/Studio deployment finished; cron, prune, env generation, image push and other services were not invoked."
+}
+
 main() {
+  if [[ "$MARKET_DATA_STUDIO_ONLY" -eq 1 ]]; then
+    deploy_market_data_studio_only
+    return
+  fi
   if [[ "$PRODUCT_SITES_ONLY" -eq 1 ]]; then
     update_product_sites_only
     return
