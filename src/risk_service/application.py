@@ -17,6 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from ati_shared_sdk.app_logging.environment import build_logging_config
 from ati_shared_sdk.app_logging.setup import setup_logging
+from ati_shared_sdk.common.broker.client import BrokerRunnerClient
 from ati_shared_sdk.common.audit import build_audit_reporter_from_env
 from ati_shared_sdk.common.audit_middleware import install_audit_http_middleware
 from ati_shared_sdk.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
@@ -77,6 +78,7 @@ from .options_guardian import OptionGuardian
 from .options_entry_service import OptionEntryPolicies, OptionEntryService
 from .routes import include_routes
 from .service import RiskService
+from .session_calendar import BrokerSessionCalendar
 from .spec_runtime import SpecEEStateStore, SpecRiskRuntimeRegistry, build_spec_runtime_record
 from .state import RiskStateStore
 from .global_state import GlobalRiskRuntime
@@ -628,6 +630,11 @@ def create_app(
                 admission_activation.runner = clients.get("account_admission_runner")
             if resources.option_guardian_market is None:
                 guardian.market = clients.get("option_guardian_market")
+            broker_candidate = clients.get("broker_calendar_client")
+            if isinstance(broker_candidate, BrokerRunnerClient):
+                existing_calendar = risk_service._session_calendar_loader
+                if getattr(existing_calendar, "broker_client", None) is not broker_candidate:
+                    risk_service.set_session_calendar_loader(BrokerSessionCalendar(broker_candidate))
             orders_candidate = clients.get("orders_client")
             if isinstance(orders_candidate, AsyncOrdersClient):
                 orders_client = orders_candidate
@@ -697,6 +704,12 @@ def create_app(
             enabled=settings.service_discovery_enabled,
             discovery=resources.service_discovery,
             specs=(
+                DiscoveredServiceClientSpec(
+                    service_name="broker-runner",
+                    state_attr="broker_calendar_client",
+                    factory=lambda resolver: BrokerRunnerClient(resolver, timeout=5.0),
+                    metadata_keys=("broker_runner_base_url", "rest_base_url", "api_url", "url"),
+                ),
                 DiscoveredServiceClientSpec(
                     service_name=settings.orders_service_name,
                     state_attr="orders_client",
@@ -1175,6 +1188,24 @@ def create_app(
             except asyncio.CancelledError:  # pragma: no cover - cooperative cancellation
                 raise
 
+        async def _monitor_session_risk() -> None:
+            # Price/Redis silence must not suspend a selected session cutoff.
+            while True:
+                try:
+                    await risk_service.enforce_no_overnight_positions()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    risk_service._append_exit_log(
+                        symbol="*", event="risk.no_overnight.monitor_failed", level="ERROR",
+                        details={"reason": str(exc)},
+                    )
+                    LOGGER.exception("Strategy session Risk monitor failed; protection remains pending")
+                await asyncio.sleep(5.0)
+
+        background_tasks.append(asyncio.create_task(
+            _monitor_session_risk(), name="risk-no-overnight-session-monitor"
+        ))
         if settings.market_data_rest_instruments:
             task = asyncio.create_task(
                 _ensure_configured_market_data_instruments(),

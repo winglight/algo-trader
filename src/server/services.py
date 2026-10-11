@@ -327,7 +327,7 @@ class ServiceStatus:
     error: str | None = None
     status_code: int | None = None
 
-    def to_dict(self) -> dict[str, object]:
+    def to_dict(self, *, watchdog_available: bool = False) -> dict[str, object]:
         payload: dict[str, object] = {
             "name": self.service.name,
             "status": self.status,
@@ -343,6 +343,10 @@ class ServiceStatus:
         if self.service.metadata:
             payload["metadata"] = dict(self.service.metadata)
         restart_context = self.service.get_restart_context()
+        # The browser restart route delegates to watchdog, whose target profile
+        # owns restart commands/container ids. Discovery need not publish them.
+        if watchdog_available and normalize_restart_mode(self.service.restart_mode) != "disabled":
+            restart_context = ServiceRestartContext(mode="watchdog", available=True, reason=None, command=None, docker_container=None, docker_host=None)
         payload["restart"] = restart_context.to_dict()
         return payload
 

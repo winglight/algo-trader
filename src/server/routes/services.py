@@ -152,6 +152,10 @@ async def _post_watchdog_action(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(detail or f"Service watchdog returned {response.status_code}"),
         )
+    if "succeeded" in body and body["succeeded"] is not True and "results" not in body:
+        raise HTTPException(status_code=503, detail=str(body.get("detail") or "Watchdog restart failed"))
+    if "succeeded" not in body and "results" not in body:
+        raise HTTPException(status_code=503, detail="Watchdog did not confirm the restart")
     return dict(body)
 
 
@@ -176,7 +180,7 @@ async def list_service_statuses(request: Request) -> dict[str, object]:
 
     if cache is None or cache_lock is None:
         statuses = await checker.check_all()
-        services_payload = [status.to_dict() for status in statuses]
+        services_payload = [status.to_dict(watchdog_available=bool(getattr(getattr(request.app.state, "settings", None), "service_watchdog_url", None))) for status in statuses]
         now = datetime.now(timezone.utc)
         updated_at = now
         interval_value = float(refresh_interval) if refresh_interval is not None else None
@@ -201,7 +205,7 @@ async def list_service_statuses(request: Request) -> dict[str, object]:
 
         if not services_payload and cache_status in {"cold", "error"}:
             statuses = await checker.check_all()
-            services_payload = [status.to_dict() for status in statuses]
+            services_payload = [status.to_dict(watchdog_available=bool(getattr(getattr(request.app.state, "settings", None), "service_watchdog_url", None))) for status in statuses]
             now = datetime.now(timezone.utc)
             updated_at = now
             interval_value = interval_value or (
