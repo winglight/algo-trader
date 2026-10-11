@@ -901,6 +901,7 @@ def test_visible_workbench_import_details_and_navigation():
         # explicit next start; no additional trading scenario or POST.
         closed = True
         archive_posts=len([call for call in calls if call[0]=='POST'])
+        archive_exports=len([call for call in calls if urlparse(call[1]).path.endswith('/performance/export')])
         page.get_by_role('link',name='交易组合',exact=True).click()
         page.get_by_role('button',name='查看',exact=True).click()
         page.locator('.archive-workspace #workspace-results:not([hidden])').wait_for()
@@ -911,6 +912,15 @@ def test_visible_workbench_import_details_and_navigation():
         assert page.locator('[data-workspace-net]').inner_text()=='74.8'
         assert '已完成轮次' in page.locator('#workspace-results').inner_text()
         assert '74.8' in page.locator('#workspace-results').inner_text()
+        assert len([call for call in calls if urlparse(call[1]).path.endswith('/performance/export')])==archive_exports
+        with page.expect_download() as archive_download:
+            page.get_by_role('button',name='导出本组合轮次报告 CSV',exact=True).click()
+        assert archive_download.value.suggested_filename=='options-basket-rounds.csv'
+        exported=list(csv.DictReader(io.StringIO(Path(archive_download.value.path()).read_text())))
+        assert exported[0]['round_id']=='round-fixture' and exported[0]['environment']=='PAPER'
+        export_request=next(call for call in reversed(calls) if urlparse(call[1]).path.endswith('/performance/export'))
+        assert export_request[0]=='GET'
+        assert parse_qs(urlparse(export_request[1]).query)==dict(basket_id=['basket-fixture'],environment=['PAPER'],view=['rounds'])
         assert page.get_by_role('button',name='手动开始下一轮',exact=True).is_visible()
         assert 'basket_id=basket-fixture' in page.get_by_role('link',name='查看本组合绩效报表 →',exact=True).get_attribute('href')
         page.evaluate('window.scrollTo(0,0)')

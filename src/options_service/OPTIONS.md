@@ -696,3 +696,14 @@ This gate neither submits orders nor cancels/rewrites stored facts. Compatible
 schema upgrades keep the original backup/upgrade path. Reproducible artifacts,
 image compatibility, deployed container/network checks and the complete
 new-install/upgrade acceptance remain in the original release work.
+
+### Archived workspace report
+
+The retained performance pane provides an explicit “导出本组合轮次报告 CSV”
+action. It uses the existing authenticated `/performance/export` endpoint with
+the current basket ID, its execution environment and `view=rounds`, without a
+page cursor or limit. The file contains all retained round summaries for that
+basket, including cashflow, fee quality and source timestamps; it does not
+collect new broker data or depend on research-upload consent. The download is
+requested only on click and canceled when its pane or page becomes hidden or
+navigation aborts the workspace.
