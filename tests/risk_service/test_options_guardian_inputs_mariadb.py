@@ -594,12 +594,19 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 proposed = await local_http.post(path + "/proposals", headers={"Idempotency-Key": "proposal"}, json=proposal_body)
                                 assert proposed.status_code == 202 and proposed.json()["status"] == "SUCCEEDED", proposed.text
                                 proposal = (await local_http.get(proposed.json()["status_url"])).json()["result"]
-                                assert all(item["available"] for item in proposal["variants"]), proposal
+                                variants = {item["variant_id"]: item for item in proposal["variants"]}
+                                assert variants["T01"]["available"] and variants["CUSTOM"]["available"], proposal
+                                for kind in ("T03", "T05"):
+                                    assert not variants[kind]["available"] and variants[kind]["research_only"]
+                                    assert variants[kind]["spec"] is None and variants[kind]["entry_signed_limit"] is None
+                                    assert "MODEL_NOT_CERTIFIED_FOR_ENTRY" in variants[kind]["reason_codes"]
+                                    assert "TARGET_AT_MISSING" in variants[kind]["reason_codes"]
                                 assert proposal["variants"][0]["entry_signed_limit"] == "1.5"
                                 assert proposal["variants"][0]["spec"]["order_policy"]["max_adverse_slippage"] == "0"
                                 assert (await local_http.post(path + "/proposals", headers={"Idempotency-Key": "proposal"}, json=proposal_body)).json() == proposed.json()
                                 assert (await local_http.get("/options-api/v1/proposals/" + proposal["proposal_id"])).json() == proposal
-                                assert proposal["model_evidence"]["reason_codes"] == ["MODEL_NOT_CERTIFIED_FOR_ENTRY"]
+                                assert "MODEL_NOT_CERTIFIED_FOR_ENTRY" in proposal["model_evidence"]["reason_codes"]
+                                assert "IV_INPUT_UNAVAILABLE" in proposal["price_layers"][0]["b"]["reason_codes"]
                                 # Adopting a pricing source updates only the
                                 # durable draft; Risk still independently reviews.
                                 adopt_body = {"expected_version": 4, "proposal_hash": proposal["proposal_hash"], "variant_id": "CUSTOM"}

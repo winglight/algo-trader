@@ -12,6 +12,7 @@ from ati_shared_sdk.common.options.market import OptionMarketQuery
 from ati_shared_sdk.common.options.models import ExecutionTarget, JobAccepted, OptionExecutionSpec
 
 from .repository import checked, row, wire
+from .research_proposals import model_proposals, pricing_clock
 
 
 T01 = {"algorithm": "quote-boundary/1", "pricing": "CROSS_BID_ASK_PLUS_BUFFER",
@@ -124,7 +125,7 @@ class LocalProposalService:
         pricing_pin=next((pin for pin in draft_pins if pin['kind']=='PRICING'),T01_PIN)
         retained_pins=[pin for pin in draft_pins if pin['kind']!='PRICING']
         spec = OptionExecutionSpec.model_validate(draft["spec"])
-        await self.service.check_plan_source(spec, subject)
+        current = await self.service.check_plan_source(spec, subject)
         await self.service.guard.guard(spec.execution_target)
         query = OptionMarketQuery(context=spec.execution_target, legs=spec.legs, bindings=spec.bindings,
             purpose="ENTRY", feed=self.feed, max_age_ms=spec.entry_policy.max_quote_age_ms,
@@ -138,7 +139,7 @@ class LocalProposalService:
                 return prior
             self.repository.version(basket, request.expected_version)
             now = await self.repository.now(session)
-            require(request.target_at is None or now < utc_datetime(request.target_at), "TARGET_EXPIRED", "Target has expired.")
+            clock = pricing_clock(current["origin"], request.target_at, utc_string(now))
             quotes = {quote.contract_id: quote for quote in market.quotes}
             value = quote_value(spec.legs, market.quotes, now=now, purpose="ENTRY",
                 max_age_ms=query.max_age_ms, max_leg_skew_ms=query.max_leg_skew_ms,
@@ -162,7 +163,10 @@ class LocalProposalService:
                 layers.append({"leg_id": leg.leg_id, "signed_ratio": leg.ratio,
                     "quantity": abs(leg.ratio) * request.groups, "multiplier": leg.contract.multiplier,
                     "a": quote.model_dump(mode="json") if quote else None,
-                    "b": {"model_price": None, "reason_codes": ["MODEL_NOT_CERTIFIED_FOR_ENTRY"]},
+                    "b": {"model_price": None, "research_only": True,
+                          "reason_codes": ["MODEL_NOT_CERTIFIED_FOR_ENTRY", "IV_INPUT_UNAVAILABLE",
+                                           "UNDERLYING_QUOTE_MISSING", "RATE_CURVE_MISSING",
+                                           "DIVIDEND_COVERAGE_UNKNOWN", "MODEL_CALENDAR_MISSING"]},
                     **source, "effective_reference_price": reference})
             variants = []
             for kind in ("T01", "CUSTOM"):
@@ -198,16 +202,19 @@ class LocalProposalService:
                     if payoff.unbounded:
                         missing.append("UNBOUNDED_RISK")
                 variants.append({"variant_id": kind, "entry_signed_limit": limit, "spec": candidate,
+                    "requires_model": False, "research_only": False,
                     "price_layers": ([{**item, "selected_source": "A", "effective_reference_price":
                         (item["a"]["ask"] if item["signed_ratio"] > 0 else item["a"]["bid"]) if item["a"] else None,
                         "override_reason": None} for item in layers] if kind == "T01" else layers),
                     "expiry_risk_cash": risk, "available": not missing, "reason_codes": sorted(set(missing))})
+            model_evidence, research_variants = model_proposals(current["origin"], clock, layers)
+            variants.extend(research_variants)
             result = {"proposal_id": self.repository.operation_id(basket_id, subject, command_id),
                 "basket_id": basket_id, "resource_version": request.expected_version, "basket_hash": digest(draft),
-                "valuation_at": utc_string(now), "target_at": request.target_at,
-                "pricing_template_pin": pricing_pin, "input_hash": digest([draft, body, market.model_dump(mode="json")]),
+                **clock,
+                "pricing_template_pin": pricing_pin, "input_hash": digest([draft, body, clock, market.model_dump(mode="json")]),
                 "price_layers": layers, "market_evidence": market.model_dump(mode="json"), "variants": variants,
-                "model_evidence": {"available": False, "reason_codes": ["MODEL_NOT_CERTIFIED_FOR_ENTRY"]}}
+                "model_evidence": model_evidence}
             result["job"] = JobAccepted(job_id=result["proposal_id"], status="SUCCEEDED", resource_id=result["proposal_id"],
                 resource_version=request.expected_version, status_url="/options-api/v1/proposal-jobs/" + result["proposal_id"],
                 correlation_id=command_id).model_dump(mode="json")
@@ -238,9 +245,11 @@ class LocalProposalService:
                     "PROPOSAL_CHANGED", "Proposal belongs to another draft version.")
             now = await self.repository.now(session)
             require(now < utc_datetime(proposal["market_evidence"]["expires_at"]), "PROPOSAL_STALE", "Refresh quotes and generate another proposal.")
-            require(proposal["target_at"] is None or now < utc_datetime(proposal["target_at"]), "TARGET_EXPIRED", "Target has expired.")
             variant = next(item for item in proposal["variants"] if item["variant_id"] == request.variant_id)
             require(variant["available"], "PROPOSAL_BLOCKED", "This variant lacks executable inputs.")
+            if variant.get("requires_model"):
+                require(proposal["target_at"] is None or now < utc_datetime(proposal["target_at"]),
+                        "TARGET_EXPIRED", "Target has expired.")
             draft_row = await row(session, "SELECT * FROM option_local_draft WHERE basket_id=:id", {"id": basket_id})
             draft = checked(draft_row["payload"], draft_row["payload_hash"])
             require(digest(draft) == proposal["basket_hash"], "PROPOSAL_CHANGED", "Draft inputs have changed.")
