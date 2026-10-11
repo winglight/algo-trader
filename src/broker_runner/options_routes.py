@@ -282,6 +282,32 @@ async def import_flex_statement(request: Request):
         raise OptionDomainError("BROKER_CONNECTION_UNAVAILABLE", "Verified IB connection is unavailable.", status=503) from exc
 
 
+@router.post("/lifecycle/flex/coverage")
+async def flex_coverage(request: Request):
+    from ati_shared_sdk.common.options.flex import FlexCoverageQuery
+    runtime = _authorize(request, frozenset({"account"}))
+    require(not request.query_params, "FLEX_COVERAGE_INVALID", "Coverage has no query overrides.")
+    try:
+        query = FlexCoverageQuery.model_validate(strict_json_loads(await request.body()))
+    except ValidationError as exc:
+        raise OptionDomainError("FLEX_COVERAGE_INVALID", "Use a scoped IB account and bounded native dates.") from exc
+    scope = RunnerOptionContext.scope(query.context)
+    try:
+        active, verified = await runtime.verified_account(scope)
+        require(active.adapter_id == "ibkr_paper" and verified.broker == "IBKR", "FLEX_BROKER_INVALID", "Coverage requires the verified IB adapter.")
+        archive = getattr(request.app.state, "option_lifecycle_archive", None)
+        require(archive is not None, "FLEX_STORAGE_UNAVAILABLE", "Durable statement storage is unavailable.")
+        active.bind_option_account(verified)
+        result = await archive.flex_state(scope).coverage(query)
+        checked, _ = await runtime.guard(scope)
+        require(checked is active, "EXECUTION_TARGET_CHANGED", "Adapter changed while reading coverage.")
+        return result.model_dump(mode="json")
+    except BrokerContractError as exc:
+        raise OptionDomainError("FLEX_COVERAGE_INVALID", str(exc)) from exc
+    except BrokerConnectionError as exc:
+        raise OptionDomainError("BROKER_CONNECTION_UNAVAILABLE", "Verified IB connection is unavailable.", status=503) from exc
+
+
 @router.post("/events/query")
 async def journal_events(request: Request):
     runtime = _authorize(request, frozenset({"orders", "account"}))
