@@ -59,14 +59,14 @@ def test_visible_workbench_import_details_and_navigation():
         page = browser.new_page(viewport={"width": 1440, "height": 950})
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.add_init_script("localStorage.setItem('algoTrader.accessToken','isolated-ui-user');")
-        def download_list(kind, expected=None):
+        def download_list(kind, expected=None, path=None):
             with page.expect_download() as pending:
                 page.get_by_role('button',name='导出 CSV',exact=True).click()
             result = pending.value
             assert result.suggested_filename == 'options-'+kind+'.csv'
             exported = list(csv.DictReader(io.StringIO(Path(result.path()).read_text())))
             assert exported[0]['basket_id'] == 'basket-fixture'
-            request = next(call for call in reversed(calls) if urlparse(call[1]).path.endswith('/'+kind+'/export'))
+            request = next(call for call in reversed(calls) if urlparse(call[1]).path.endswith((path or '/'+kind)+'/export'))
             search = parse_qs(urlparse(request[1]).query)
             assert request[0] == 'GET' and 'cursor' not in search and 'limit' not in search
             for key,value in (expected or {}).items():
@@ -150,6 +150,9 @@ def test_visible_workbench_import_details_and_navigation():
                 else:
                     payload=dict(resource_version=consent_version,consent=consent_value,delivery_ack=None,last_error=None,pending_count=0,
                         pairing=dict(instance_id='fixture-local-instance',environment='PAPER',connection_status='NOT_PROBED'),as_of='2026-10-08T12:00:00Z')
+            elif path == '/research/batches/export':
+                request_route.fulfill(content_type='text/csv',body='report_as_of,basket_id\n2026-10-08T12:00:00Z,basket-fixture\n')
+                return
             elif path in ('/research/batches','/research/batches/research-fixture'):
                 metadata=dict(batch_id='research-fixture',round_id='round-fixture',revision=1,consent_revision=1,state='ACKED',last_error=None,created_at='2026-10-08T12:00:00Z')
                 payload=dict(items=[metadata],next_cursor=None,as_of='2026-10-08T12:00:00Z',environment='PAPER') if path=='/research/batches' else dict(
@@ -893,6 +896,19 @@ def test_visible_workbench_import_details_and_navigation():
         page.set_viewport_size({'width':1440,'height':950})
         page.get_by_role('button',name='查看研究批次',exact=True).click()
         page.get_by_role('button',name='查看批次',exact=True).wait_for()
+        assert not any('/research/batches/research-fixture' in call[1] for call in calls)
+        before_batch_query=len(calls)
+        batch_form=page.locator('#research-batch-filters')
+        batch_form.locator('[name="state"]').select_option('ACKED')
+        batch_form.locator('summary').click()
+        batch_form.locator('[name="from_date"]').fill('2026-10-08')
+        batch_form.locator('[name="plan_version"]').fill('1')
+        assert len(calls)==before_batch_query
+        batch_form.get_by_role('button',name='查询',exact=True).click()
+        page.get_by_role('button',name='查看批次',exact=True).wait_for()
+        batch_request=next(call for call in reversed(calls) if urlparse(call[1]).path.endswith('/research/batches'))
+        assert parse_qs(urlparse(batch_request[1]).query)==dict(limit=['50'],state=['ACKED'],from_date=['2026-10-08'],plan_version=['1'])
+        download_list('research-batches',dict(state='ACKED',from_date='2026-10-08',plan_version='1'),'/research/batches')
         assert not any('/research/batches/research-fixture' in call[1] for call in calls)
         page.screenshot(path=str(output / 'workbench-research-batches.png'),full_page=True)
         page.get_by_role('button',name='查看批次',exact=True).click()

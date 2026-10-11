@@ -1,4 +1,5 @@
-import {ApiError,request} from './api';
+import {ApiError,request,downloadCsv} from './api';
+import {listFilters} from './list-filters';
 type Row=Record<string,unknown>;
 const row=(value:unknown):Row=>value&&typeof value==='object'?value as Row:{};
 const rows=(value:unknown):Row[]=>Array.isArray(value)?value.map(row):[];
@@ -30,14 +31,25 @@ export function bindSettings(value:Row,signal:AbortSignal,esc:(value:unknown)=>s
   form.addEventListener('submit',event=>{event.preventDefault();void save(false);});withdraw.addEventListener('click',()=>void save(true));
   const panel=document.querySelector<HTMLElement>('#research-batches')!;
   const bindClose=()=>panel.querySelector('#research-batches-close')?.addEventListener('click',()=>{batchesController.abort();panel.hidden=true;});
-  let state='',cursor:string|undefined;
+  let filters=new URLSearchParams(),cursor:string|undefined;
   const loadBatches=async()=>{batchesController.abort();batchesController=new AbortController();const localSignal=batchesController.signal;
     panel.hidden=false;panel.innerHTML='<div class="card-title"><h3>研究批次</h3><button id="research-batches-close">收起</button></div><p>正在读取研究批次…</p>';bindClose();
-    const search=new URLSearchParams({limit:'50'});if(state)search.set('state',state);if(cursor)search.set('cursor',cursor);
+    const search=new URLSearchParams(filters);search.set('limit','50');if(cursor)search.set('cursor',cursor);
     try{const page=await request<Row>('/research/batches?'+search,localSignal);if(localSignal.aborted||signal.aborted)return;
-      panel.innerHTML=`<div class="card-title"><h3>当前配对的研究批次 · ${esc(page.environment)}</h3><button id="research-batches-close">收起</button></div><label>批次状态<select id="research-batch-state"><option value="">全部</option>${Object.entries(states).map(([key,label])=>`<option value="${key}" ${state===key?'selected':''}>${label}</option>`).join('')}</select></label>${rows(page.items).length?`<div class="table-wrap"><table><thead><tr><th>轮次 / 修订</th><th>同意版本</th><th>状态</th><th>创建 UTC</th><th>错误 / 查看</th></tr></thead><tbody>${rows(page.items).map(item=>`<tr><td><a data-nav href="/options/rounds/${encodeURIComponent(String(item.round_id))}">${esc(item.round_id)}</a><small>研究修订 ${esc(item.revision)}</small></td><td>${esc(item.consent_revision)}</td><td>${states[String(item.state)]||esc(item.state)}</td><td>${esc(item.created_at)}</td><td>${esc(item.last_error??'—')}<small><button data-detail="${esc(item.batch_id)}" data-path="research/batches">查看批次</button></small></td></tr>`).join('')}</tbody></table></div>`:'<p class="section-note">没有匹配的研究批次。未同意或尚无实际成交时，不生成上传样本。</p>'}<footer><span>读取于 ${esc(page.as_of)}</span>${page.next_cursor?'<button id="research-batches-next">下一页</button>':''}</footer>`;
+      panel.innerHTML=`<div class="card-title"><h3>当前配对的研究批次 · ${esc(page.environment)}</h3><button id="research-batches-close">收起</button></div>${listFilters('research-batches','research-batch-filters')}${rows(page.items).length?`<div class="table-wrap"><table><thead><tr><th>轮次 / 修订</th><th>同意版本</th><th>状态</th><th>创建 UTC</th><th>错误 / 查看</th></tr></thead><tbody>${rows(page.items).map(item=>`<tr><td><a data-nav href="/options/rounds/${encodeURIComponent(String(item.round_id))}">${esc(item.round_id)}</a><small>研究修订 ${esc(item.revision)}</small></td><td>${esc(item.consent_revision)}</td><td>${states[String(item.state)]||esc(item.state)}</td><td>${esc(item.created_at)}</td><td>${esc(item.last_error??'—')}<small><button data-detail="${esc(item.batch_id)}" data-path="research/batches">查看批次</button></small></td></tr>`).join('')}</tbody></table></div>`:'<p class="section-note">没有匹配的研究批次。未同意或尚无实际成交时，不生成上传样本。</p>'}<footer><span>读取于 ${esc(page.as_of)}</span>${page.next_cursor?'<button id="research-batches-next">下一页</button>':''}</footer>`;
       bindClose();
-      panel.querySelector<HTMLSelectElement>('#research-batch-state')?.addEventListener('change',event=>{state=(event.target as HTMLSelectElement).value;cursor=undefined;void loadBatches();});
+      const filterForm=panel.querySelector<HTMLFormElement>('#research-batch-filters')!;
+      for(const field of filterForm.querySelectorAll<HTMLInputElement|HTMLSelectElement>('[name]')){
+        field.value=filters.get(field.name)||'';
+        if(field.value&&field.closest('.filter-advanced'))filterForm.querySelector<HTMLDetailsElement>('.filter-advanced')!.open=true;
+      }
+      filterForm.addEventListener('submit',event=>{event.preventDefault();filters=new URLSearchParams();for(const[key,value]of new FormData(filterForm))if(value)filters.set(key,String(value));cursor=undefined;void loadBatches();});
+      filterForm.querySelector<HTMLButtonElement>('[data-list-export]')!.addEventListener('click',async event=>{
+        const button=event.currentTarget as HTMLButtonElement;button.disabled=true;
+        try{await downloadCsv('/research/batches/export','options-research-batches.csv',new URLSearchParams(filters),localSignal);}
+        catch(error){if(!localSignal.aborted&&!signal.aborted)onError(error);}
+        finally{if(button.isConnected)button.disabled=false;}
+      });
       panel.querySelector('#research-batches-next')?.addEventListener('click',()=>{cursor=String(page.next_cursor);void loadBatches();});
     }catch(error){if(!localSignal.aborted&&!signal.aborted){panel.innerHTML='<div class="card-title"><h3>研究批次</h3><button id="research-batches-close">收起</button></div><p>暂时无法读取研究批次，请重新打开。</p>';bindClose();onError(error);}}
   };
