@@ -130,9 +130,9 @@ class GuardedOptionDispatch:
         family = execution_structure(economic_legs, closing=group.action != "OPEN")
         shapes = [shape for shape in caps.shapes if shape.structure == family and shape.route == "NATIVE"]
         require(caps.scope == scope and utc_datetime(caps.observed_at) <= now < utc_datetime(caps.expires_at)
-            and caps.quotes.status == certified and caps.account_permissions.status == certified and approval.market.feed in caps.feeds
+            and caps.quotes.status == certified and approval.market.feed in caps.feeds
             and len(shapes) == 1 and shapes[0].capability.status == certified and shapes[0].net_tick is not None,
-            "CAPABILITY_NOT_CERTIFIED", "Current quote, account and native execution shape capabilities are required.")
+            "CAPABILITY_NOT_CERTIFIED", "Current quote and native execution shape capabilities are required.")
         shape = shapes[0]
         require(caps.revision == approval.market.capability_revision and (len(group.legs) == 1 or shape.native_combo),
                 "CAPABILITY_CHANGED", "Native execution capabilities changed since the authorized quote.")

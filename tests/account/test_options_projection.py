@@ -139,6 +139,8 @@ def test_permissions_distinguish_unknown_and_denied_and_do_not_invent_support():
     result = asyncio.run(scenario())
     assert result.approval_status == "UNKNOWN" and result.trading_entitlement == "DENIED"
     assert result.lifecycle_support == "UNSUPPORTED" and result.permitted_structures == []
+    assert result.broker_decides_approval and result.permits_structure('LONG_CALL')
+    assert not result.trading_permission_available
     with pytest.raises(BrokerContractError):
         replace(permissions, permitted_structures=("LONG_CALL",))
 

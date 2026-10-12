@@ -40,18 +40,23 @@ async def account_capabilities(service):
 
     account_state, adapter_state = observation(account, account=True), observation(adapter)
     permissions, capabilities = account_state['evidence'] or {}, adapter_state['evidence'] or {}
+    account_permissions = account if account_state['evidence'] is not None else None
     certified = 'LIVE_CERTIFIED' if target.environment == 'LIVE' else 'PAPER_CERTIFIED'
     rows = []
     for shape in capabilities.get('shapes', []):
         reasons = list(permissions.get('readiness_reasons', []))
+        if account_permissions is not None and account_permissions.broker_decides_approval:
+            reasons = [reason for reason in reasons if reason != 'IB_OPTION_APPROVAL_UNOBSERVED']
         if account_state['state'] != 'CURRENT' or adapter_state['state'] != 'CURRENT':
             reasons.append('CAPABILITY_EVIDENCE_UNAVAILABLE')
-        if permissions.get('approval_status') != 'ALLOWED' or shape['structure'] not in permissions.get('permitted_structures', []):
+        if account_permissions is None or not account_permissions.permits_structure(shape['structure']):
             reasons.append('ACCOUNT_PERMISSION_DENIED')
         for field in ('trading_entitlement','data_entitlement'):
+            if field == 'trading_entitlement' and account_permissions is not None and account_permissions.trading_permission_available:
+                continue
             if permissions.get(field) != 'ALLOWED':
                 reasons.append(field.upper()+'_DENIED')
-        if shape['capability']['status'] != certified or any(capabilities.get(field,{}).get('status') != certified for field in ('discovery','quotes','account_permissions','calendar')):
+        if shape['capability']['status'] != certified or any(capabilities.get(field,{}).get('status') != certified for field in ('discovery','quotes','calendar')):
             reasons.append('CAPABILITY_NOT_CERTIFIED')
         if shape['structure'] not in SUPPORTED_STRUCTURES or shape['route'] != 'NATIVE' or not shape['net_tick'] or (shape['max_legs'] > 1 and not shape['native_combo']):
             reasons.append('STRUCTURE_NOT_RELEASED')

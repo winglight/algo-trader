@@ -196,6 +196,13 @@ class RunnerOptionContext:
         from ati_shared_sdk.common.options.canonical import canonical_bytes
         active, verified = await self.verified_account(scope)
         active.bind_option_account(verified)
+        if permissions:
+            result = option_from_payload(OptionAccountPermissions,
+                dataclass_to_payload(await active.option_account_permissions(scope)))
+            validate_read_response(scope, result, adapter_id=active.adapter_id)
+            checked, _ = await self.guard(scope)
+            require(checked is active, "EXECUTION_TARGET_CHANGED", "Adapter changed while reading account state.")
+            return result
         caps = option_from_payload(OptionCapabilities, dataclass_to_payload(await active.option_capabilities(scope)))
         validate_read_response(scope, caps, adapter_id=active.adapter_id)
         server_version = None
@@ -210,12 +217,7 @@ class RunnerOptionContext:
             reference = await OptionLifecycleArchive(self.journal.sessions).retain(scope,
                 canonical_bytes(record.model_dump(mode="json", exclude={"certificate_hash"})))
             require(reference == record.certificate_hash, "CERTIFICATE_INVALID", "Certificate archive changed its contents.")
-        if permissions:
-            result = option_from_payload(OptionAccountPermissions,
-                dataclass_to_payload(await active.option_account_permissions(scope)))
-            result = self.certificates.permissions(result, record)
-        else:
-            result = self.certificates.capabilities(caps, record)
+        result = self.certificates.capabilities(caps, record)
         checked, _ = await self.guard(scope)
         require(checked is active, "EXECUTION_TARGET_CHANGED", "Adapter changed while reading certification.")
         validate_read_response(scope, result, adapter_id=active.adapter_id)

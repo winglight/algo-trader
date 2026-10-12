@@ -18,8 +18,8 @@ from .exposure_service import ExposureService
 def check_permissions(spec, account):
     family = structure_family([leg.model_dump(mode="json") for leg in spec.legs])
     require(account is not None and account.capabilities.execution_target == spec.execution_target
-            and family in account.capabilities.permitted_structures,
-            "ACCOUNT_PERMISSION_DENIED", "The broker account has not approved this option structure.")
+            and account.capabilities.permits_structure(family),
+            "ACCOUNT_PERMISSION_DENIED", "The broker reports that this option structure is not permitted.")
 
 
 def validate_preparation(estimate, spec, lease, authority, account, now):
