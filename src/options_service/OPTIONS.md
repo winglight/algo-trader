@@ -172,6 +172,9 @@ before any submission. Use `--only local --full-local` in the Runner image to
 continue through the full original daily-grant, order, protection and research
 return regression with the same synthetic broker facts. Its execution acceptance
 is separate from the pre-order checkpoint and from actual Paper certification.
+Use `--only m4` in the same Runner image for the original two-broker lifecycle/
+fee attribution flow and existing fill correction/bust regression. These retain
+the original controlled sources and do not query real Flex reports or place orders.
 
 The checked local dependency set is `requirements-options.lock` (Python 3.11,
 macOS arm64). It preserves the tested Local versions and adds Shared SDK runtime

@@ -11,6 +11,7 @@ from fastapi import FastAPI
 
 from ati_shared_sdk.common.options.http_errors import option_error_response
 from ati_shared_sdk.common.options.errors import OptionDomainError
+from ati_shared_sdk.common.options.canonical import utc_string
 from ati_shared_sdk.common.options.order_events import native_order_reference
 from ati_shared_sdk.common.options.orders_client import OptionOrdersClient
 from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery
@@ -309,6 +310,17 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                         assert refreshed.json()["complete"] and refreshed.json()["account_sequence"] == 2
                         assert refreshed.json()["observation"] == first["observation"]
                         assert refreshed.json()["checkpoint"] != first["checkpoint"]
+                        # Subsequent original lifecycle/fee steps request a new
+                        # broker observation, rather than replaying the initial
+                        # five-second snapshot after a long review operation.
+                        async def current_observation(_target):
+                            value = broker.option_account_observation.return_value
+                            observed_at = utc_string(datetime.now(timezone.utc))
+                            return copy(value, snapshot_id=value.snapshot_id + '-' + observed_at,
+                                as_of=observed_at, received_at=observed_at,
+                                positions=[copy(position, broker_as_of=observed_at, received_at=observed_at)
+                                    for position in value.positions])
+                        broker.option_account_observation.side_effect = current_observation
                         if broker_name == "ALPACA":
                             # Existing background journal pass also attributes exact Account fees.
                             orders_account = OptionAccountClient("http://account", service_token="o" * 32, client=http)

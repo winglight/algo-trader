@@ -1,4 +1,4 @@
-"""Run the two original M3 engineering flows entirely inside a test container.
+"""Run the original M3/M4 engineering flows entirely inside a test container.
 
 Mount the sibling workspace at /workspace. The private loopback relay preserves
 the original tests' strict test-DB URL and targets only the owned MariaDB test
@@ -98,7 +98,11 @@ async def main(only='all', full_local=False):
     cases = [
         ('cloud', 'tests/test_option_market_data_flow.py::test_option_catalog_snapshot_query_ack_and_worker_main'),
         ('algo-trader', 'tests/risk_service/test_options_guardian_inputs_mariadb.py::test_guardian_tracks_owned_open_and_close_quantities_through_independent_account_http')]
-    if only != 'all':
+    if only == 'm4':
+        cases = [
+            ('algo-trader', 'tests/account/test_options_orders_integration_mariadb.py::test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_block_external_changes'),
+            ('algo-trader', 'tests/orders/test_options_fills_mariadb.py::test_out_of_order_corrections_and_bust_restate_same_fill_without_losing_actual_fees')]
+    elif only != 'all':
         cases = [case for case in cases if case[0] == ('cloud' if only == 'cloud' else 'algo-trader')]
     results = []
     async with await asyncio.start_server(relay, '127.0.0.1', 13316):
@@ -127,7 +131,7 @@ async def main(only='all', full_local=False):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--only', choices=['all', 'cloud', 'local'], default='all')
+    parser.add_argument('--only', choices=['all', 'cloud', 'local', 'm4'], default='all')
     parser.add_argument('--full-local', action='store_true', help='Continue the original Local regression beyond plan confirmation.')
     args = parser.parse_args()
     raise SystemExit(asyncio.run(main(args.only, args.full_local)))
