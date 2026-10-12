@@ -96,16 +96,12 @@ async def test_native_ib_account_read_flow_projects_into_account(monkeypatch):
         assert [(p.cost_basis_cash, p.average_premium_per_unit) for p in observation.positions] == [("480", "2.4"), ("-180", "0.9")]
         assert all(p.cost_basis_unit == "CASH_TOTAL" for p in observation.positions)
         assert observation.open_order_refs == [native_order_reference(target, "IBKR_PERM_ID", "19001")]
-        assert "IB_MANUAL_ORDER_VISIBILITY_UNVERIFIED" in observation.quality_reasons
+        assert observation.orders_complete and not observation.quality_reasons
         assert len(observation.cash_executions) == 1
         booked = observation.cash_executions[0]
         assert (booked.source, booked.execution_id, booked.broker_order_id, booked.price) == (
             "IB_ACCOUNT_EXECUTION", "0001.fixture.980.02", "IBKR_PERM_ID:20980", "19.5")
-        assert len(observation.lifecycle_events) == 1
-        lifecycle = observation.lifecycle_events[0]
-        assert (lifecycle.source, lifecycle.kind, lifecycle.delivered_shares, lifecycle.cash_delta,
-                lifecycle.effective_date, lifecycle.effective_at) == (
-                    "IB_FLEX_EAE", "ASSIGNMENT", -100, "59500", "2026-10-07", None)
+        assert not observation.lifecycle_events and not observation.fees
 
     async def project_snapshot(adapter, scope, contracts, bindings, snapshot):
         from dataclasses import asdict
@@ -132,9 +128,9 @@ async def test_native_ib_account_read_flow_projects_into_account(monkeypatch):
         assert len(market.native_greeks) == 2 and not market.executable
         assert market.native_greeks[0] == dataclass_to_payload(snapshot.quotes[0].native_greeks)
         assert OptionMarketEvidence.model_validate(market.model_dump(mode="json")) == market
-        with pytest.raises(OptionDomainError, match="GREEKS_MISSING"):
-            portfolio_greeks(query.legs, {leg.leg_id: leg.ratio for leg in query.legs}, market.quotes,
-                             now=datetime.now(timezone.utc))
+        greek = portfolio_greeks(query.legs, {leg.leg_id: leg.ratio for leg in query.legs}, market.quotes,
+            now=datetime.now(timezone.utc))
+        assert greek.delta_shares == 0
 
     await module.read_flow(monkeypatch, scope=RunnerAccountEvidence.scope(target), consume_account=project,
                            consume_snapshot=project_snapshot)

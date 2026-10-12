@@ -27,7 +27,7 @@ def pricing_clock(origin, requested_target, valuation_at):
 def model_proposals(origin, clock, layers):
     # Market's quote-only contract carries no qualified valuation input set.
     # Native Greek observations are not substituted for IV/rate/dividend/calendar provenance.
-    common = ["MODEL_NOT_CERTIFIED_FOR_ENTRY", "UNDERLYING_QUOTE_MISSING", "IV_INPUT_UNAVAILABLE",
+    common = ["MODEL_INPUT_MISSING", "UNDERLYING_QUOTE_MISSING", "IV_INPUT_UNAVAILABLE",
               "RATE_CURVE_MISSING", "DIVIDEND_COVERAGE_UNKNOWN", "MODEL_CALENDAR_MISSING"]
     if clock["target_at"] is None:
         common.append("TARGET_AT_MISSING")

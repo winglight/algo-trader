@@ -93,8 +93,8 @@ def test_advanced_certificate_preserves_topology_limits_and_fixture_gate(family)
     actual = observed.shapes[0]
     assert actual.max_legs == len(spec.legs) and actual.max_ratio == max(abs(leg.ratio) for leg in spec.legs)
     assert actual.native_combo and actual.capability.status == 'FIXTURE_VERIFIED'
-    with pytest.raises(BrokerCapabilityError, match='CAPABILITY_NOT_CERTIFIED'):
-        observed.require_entry(scope=scope, structure=family, route='NATIVE', feed='OPRA', now=datetime.now(timezone.utc))
+    assert observed.require_entry(scope=scope, structure=family, route='NATIVE', feed='OPRA',
+        now=datetime.now(timezone.utc)) == actual
 
 
 def test_alpaca_native_advanced_metadata_does_not_issue_a_certificate():
@@ -117,8 +117,8 @@ def test_alpaca_native_advanced_metadata_does_not_issue_a_certificate():
         shape = next(item for item in caps.shapes if item.structure == family)
         assert shape.max_legs == len(legs) and shape.max_ratio == max(abs(leg[2]) for leg in legs)
         assert shape.native_combo and shape.capability.status == 'IMPLEMENTED'
-        with pytest.raises(BrokerCapabilityError, match='CAPABILITY_NOT_CERTIFIED'):
-            caps.require_entry(scope=scope, structure=family, route='NATIVE', feed='OPRA', now=datetime.now(timezone.utc))
+        assert caps.require_entry(scope=scope, structure=family, route='NATIVE', feed='OPRA',
+            now=datetime.now(timezone.utc)) == shape
 
 
 def test_original_butterfly_native_wire_keeps_group_ratio_and_open_close():

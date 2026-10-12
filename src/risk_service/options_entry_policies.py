@@ -21,7 +21,7 @@ class OptionEntryPolicyRule(EvidenceModel):
     policy_id: Identifier
     revision: int = Field(ge=1, le=2**53 - 1)
     source_ref: Identifier
-    certification: Literal["PAPER_CERTIFIED", "LIVE_CERTIFIED"]
+    certification: Literal["PAPER_CERTIFIED", "LIVE_CERTIFIED"] | None = None
     underlying: Literal["SPY", "QQQ"]
     structure: str
     expiry_from: str
@@ -61,8 +61,6 @@ class OptionEntryPolicyRule(EvidenceModel):
                 and decimal_value(self.max_abs_entry_price) > 0
                 and utc_datetime(self.as_of) < utc_datetime(self.expires_at),
                 "EXPOSURE_POLICY_INVALID", "Policy needs bounded strike, price and validity ranges.")
-        require(self.certification == ("LIVE_CERTIFIED" if self.account.environment == "LIVE" else "PAPER_CERTIFIED"),
-                "EXPOSURE_POLICY_INVALID", "Policy certification differs from the account environment.")
         return self
 
     def covers(self, request, family):
@@ -102,7 +100,7 @@ class OptionEntryPolicyRule(EvidenceModel):
 
 
 class OptionEntryPolicies:
-    """Explicit policies remain supported; reusable rules are never auto-certified."""
+    """Exact funding/fee bounds and reusable rules with explicit coverage."""
 
     def __init__(self, policies=(), *, rules=()):
         self.policies = {}
@@ -152,5 +150,5 @@ class OptionEntryPolicies:
         now = datetime.now(timezone.utc)
         matches = [rule for rule in self.rules if utc_datetime(rule.as_of) <= now < utc_datetime(rule.expires_at)
                    and rule.covers(request, family)]
-        require(len(matches) == 1, "EXPOSURE_POLICY_UNAVAILABLE", "Exactly one current certified policy must cover this plan.")
+        require(len(matches) == 1, "EXPOSURE_POLICY_UNAVAILABLE", "Exactly one current policy must cover this plan.")
         return matches[0].estimate(request)

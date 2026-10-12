@@ -13,6 +13,7 @@ from ati_shared_sdk.common.options.models import OptionOrderGroupCommand
 from ati_shared_sdk.common.options.option_dispatch import OptionDispatchReceipt
 from ati_shared_sdk.common.options.order_events import client_order_reference
 from ati_shared_sdk.common.options.residual import execution_structure
+from ati_shared_sdk.common.options.semantics import execution_status_available
 from .options_context import RunnerOptionContext
 from .options_journal import _row
 
@@ -122,27 +123,40 @@ class GuardedOptionDispatch:
         approval = await self.orders.authorize_option(command)
         active, verified = await self.context.verified_account(scope)
         active.bind_option_account(verified)
-        caps = await self.context.certified_read(scope) if isinstance(self.context, RunnerOptionContext) else await active.option_capabilities(scope)
-        certified = "LIVE_CERTIFIED" if scope.environment == "live" else "PAPER_CERTIFIED"
+        caps = await self.context.capability_read(scope) if isinstance(self.context, RunnerOptionContext) else await active.option_capabilities(scope)
         now = datetime.now(timezone.utc)
         selected = {leg.leg_id for leg in group.legs}
         economic_legs = [leg for leg in approval.spec.legs if leg.leg_id in selected]
         family = execution_structure(economic_legs, closing=group.action != "OPEN")
         shapes = [shape for shape in caps.shapes if shape.structure == family and shape.route == "NATIVE"]
         require(caps.scope == scope and utc_datetime(caps.observed_at) <= now < utc_datetime(caps.expires_at)
-            and caps.quotes.status == certified and approval.market.feed in caps.feeds
-            and len(shapes) == 1 and shapes[0].capability.status == certified and shapes[0].net_tick is not None,
-            "CAPABILITY_NOT_CERTIFIED", "Current quote and native execution shape capabilities are required.")
+            and execution_status_available(caps.quotes.status, group.execution_target) and approval.market.feed in caps.feeds
+            and len(shapes) == 1 and execution_status_available(shapes[0].capability.status, group.execution_target) and shapes[0].net_tick is not None,
+            "NATIVE_OPERATION_UNAVAILABLE", "Current quote and native execution shape capabilities are required.")
         shape = shapes[0]
         require(caps.revision == approval.market.capability_revision and (len(group.legs) == 1 or shape.native_combo),
                 "CAPABILITY_CHANGED", "Native execution capabilities changed since the authorized quote.")
-        qualified = await active.qualify_option_contracts(QualificationRequest(**dataclass_to_payload(scope), contracts=tuple(
-            OptionContract(leg.contract.contract_id, OptionContractKey(**leg.contract.model_dump(exclude={"contract_id"})), None, None, None, "UNKNOWN")
-            for leg in economic_legs)))
+        normalizer = getattr(self.context, "normalizer", None)
+        if normalizer is not None:
+            # Market already qualified these exact contracts before obtaining
+            # the approved quote. Use those retained bindings; another broker
+            # lookup between authorization and placeOrder adds no authority.
+            results = []
+            for leg in economic_legs:
+                frozen = next(binding for binding in command.bindings if binding.contract_id == leg.contract.contract_id)
+                results.append(await normalizer._resolve(group.execution_target, active.adapter_id,
+                    frozen.provider_contract_id, frozen.local_symbol))
+        else:
+            qualified = await active.qualify_option_contracts(QualificationRequest(**dataclass_to_payload(scope), contracts=tuple(
+                OptionContract(leg.contract.contract_id, OptionContractKey(**leg.contract.model_dump(exclude={"contract_id"})), None, None, None, "UNKNOWN")
+                for leg in economic_legs)))
+            results = qualified.results
         bindings = {}
-        for item in qualified.results:
+        for item in results:
             frozen = next((binding for binding in command.bindings if binding.contract_id == item.canonical_id), None)
+            economic = next((leg.contract for leg in economic_legs if leg.contract.contract_id == item.canonical_id), None)
             require(item.status == "EXACT" and item.binding is not None and frozen is not None and
+                economic is not None and item.contract is not None and dataclass_to_payload(item.contract.key) == economic.model_dump(exclude={"contract_id"}) and
                 (item.binding.broker_contract_id, item.binding.local_symbol, item.binding.exchange) ==
                 (frozen.provider_contract_id, frozen.local_symbol, frozen.exchange), "CONTRACT_BINDING_CHANGED", "The frozen native contract binding changed.")
             bindings[item.canonical_id] = item.binding

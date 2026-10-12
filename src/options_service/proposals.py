@@ -11,6 +11,7 @@ from ati_shared_sdk.common.options.economics import expiry_risk, quote_boundary_
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.market import OptionMarketQuery
 from ati_shared_sdk.common.options.models import ExecutionTarget, JobAccepted, OptionExecutionSpec, TemplatePin
+from ati_shared_sdk.common.options.semantics import execution_status_available
 
 from .repository import checked, row, wire
 from .research_proposals import model_proposals, pricing_clock
@@ -177,8 +178,7 @@ class LocalProposalService:
             if not market.executable or now >= utc_datetime(market.expires_at):
                 reasons.append("QUOTE_NOT_EXECUTABLE")
             shape = market.execution_shape
-            certified = "PAPER_CERTIFIED" if spec.execution_target.environment == "PAPER" else "LIVE_CERTIFIED"
-            tick = shape.get("net_tick") if shape and shape["capability"]["status"] == certified else None
+            tick = shape.get("net_tick") if shape and execution_status_available(shape["capability"]["status"], spec.execution_target) else None
             if tick is None:
                 reasons.append("PRICE_TICK_UNKNOWN")
             inputs = {item["leg_id"]: item for item in draft["price_inputs"]}
@@ -193,7 +193,7 @@ class LocalProposalService:
                     "quantity": abs(leg.ratio) * request.groups, "multiplier": leg.contract.multiplier,
                     "a": quote.model_dump(mode="json") if quote else None,
                     "b": {"model_price": None, "research_only": True,
-                          "reason_codes": ["MODEL_NOT_CERTIFIED_FOR_ENTRY", "IV_INPUT_UNAVAILABLE",
+                          "reason_codes": ["IV_INPUT_UNAVAILABLE",
                                            "UNDERLYING_QUOTE_MISSING", "RATE_CURVE_MISSING",
                                            "DIVIDEND_COVERAGE_UNKNOWN", "MODEL_CALENDAR_MISSING"]},
                     **source, "effective_reference_price": reference})
@@ -256,9 +256,9 @@ class LocalProposalService:
                         modeled = current_model[layer["leg_id"]]
                         layer["b"] = {"model_price": modeled["model_price"], "research_only": True,
                                       "valuation": modeled["valuation"], "input_basis": server_evidence["input_basis"] if server_evidence is not None else calculated["input_basis"],
-                                      "reason_codes": sorted(set(modeled["valuation"]["reason_codes"] + ["MODEL_NOT_CERTIFIED_FOR_ENTRY"]))}
+                                      "reason_codes": modeled["valuation"]["reason_codes"]}
                     model_evidence = {key:value for key,value in calculated.items() if key not in {"price_layers", "variants"}}
-                    model_evidence.update(available=False, reason_codes=["MODEL_NOT_CERTIFIED_FOR_ENTRY"], **clock)
+                    model_evidence.update(available=True, reason_codes=[], **clock)
                     research_variants = [{**variant, "price_layers": layers, "model_evidence": model_evidence} for variant in calculated["variants"]]
             if server_evidence is not None:
                 model_evidence.update(server_evidence)

@@ -89,9 +89,9 @@ async def template_records(repository, subject, query, *, export=False):
         for saved in packages[:page_size]:
             package=TemplatePackage.model_validate(checked(saved['payload'],saved['payload_hash']));pin=package.pin()
             items.append(dict(**pin,name=package.name,algorithm=package.definition.algorithm_version,source='SIGNED_PACKAGE',
-                execution_available=package.definition.algorithm_version!='model-pricing/1',
+                execution_available=True,
                 model_kind=package.definition.defaults.proposal_kind if package.definition.algorithm_version=='model-pricing/1' else None,
-                reason_codes=['MODEL_NOT_CERTIFIED_FOR_ENTRY'] if package.definition.algorithm_version=='model-pricing/1' else [],
+                reason_codes=[],
                 status='INSTALLED',created_at=utc_string(saved['created_at'].replace(tzinfo=timezone.utc)),
                 certification=package.certification,references=await references(session,subject,pin)))
         now=utc_string(await repository.now(session))
@@ -133,7 +133,7 @@ async def template_detail(repository,subject,template_id,version):
     if saved is None:raise OptionDomainError('TEMPLATE_NOT_INSTALLED','The exact template version is not installed.',status=404)
     package=TemplatePackage.model_validate(checked(saved['payload'],saved['payload_hash']))
     return dict(**package.pin(),name=package.name,definition=package.definition.model_dump(mode='json',by_alias=True),source='SIGNED_PACKAGE',
-        execution_available=package.definition.algorithm_version!='model-pricing/1',
+        execution_available=True,
                 model_kind=package.definition.defaults.proposal_kind if package.definition.algorithm_version=='model-pricing/1' else None,
-        reason_codes=['MODEL_NOT_CERTIFIED_FOR_ENTRY'] if package.definition.algorithm_version=='model-pricing/1' else [],
+        reason_codes=[],
         status='INSTALLED',certification=package.certification,required_inputs=package.definition.required_data,changes_confirmed_plans=False)

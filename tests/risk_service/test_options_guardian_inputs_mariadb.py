@@ -688,11 +688,11 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                         headers=dict(install_headers,**{'Idempotency-Key':'install-'+kind}))
                                     assert model_installed.status_code==202,model_installed.text
                                     model_detail=(await local_http.get('/options-api/v1/templates/installed/'+model_package.template_id+'/1')).json()
-                                    assert model_detail['execution_available'] is False
-                                    assert model_detail['reason_codes']==['MODEL_NOT_CERTIFIED_FOR_ENTRY']
+                                    assert model_detail['execution_available'] is True
+                                    assert model_detail['reason_codes']==[]
                                     denied_model=await local_http.post(path+'/templates/apply',json=dict(expected_version=2,pin=model_package.pin(),parameters={}),
                                         headers={'Idempotency-Key':'apply-'+kind})
-                                    assert denied_model.json()['error']['code']=='MODEL_NOT_CERTIFIED_FOR_ENTRY',denied_model.text
+                                    assert denied_model.json()['error']['code']=='MODEL_POLICY_REQUIRED',denied_model.text
                                     denied_draft=await local_http.post(path+'/draft',json=dict(draft_body,expected_version=2,
                                         spec=dict(saved_draft.json()['spec'],template_pins=[model_package.pin()])),
                                         headers={'Idempotency-Key':'draft-'+kind})
@@ -720,13 +720,13 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 for kind in ("T03", "T05"):
                                     assert not variants[kind]["available"] and variants[kind]["research_only"]
                                     assert variants[kind]["spec"] is None and variants[kind]["entry_signed_limit"] is None
-                                    assert "MODEL_NOT_CERTIFIED_FOR_ENTRY" in variants[kind]["reason_codes"]
+                                    assert "MODEL_INPUT_MISSING" in variants[kind]["reason_codes"]
                                     assert "TARGET_AT_MISSING" in variants[kind]["reason_codes"]
                                 assert proposal["variants"][0]["entry_signed_limit"] == "1.5"
                                 assert proposal["variants"][0]["spec"]["order_policy"]["max_adverse_slippage"] == "0"
                                 assert (await local_http.post(path + "/proposals", headers={"Idempotency-Key": "proposal"}, json=proposal_body)).json() == proposed.json()
                                 assert (await local_http.get("/options-api/v1/proposals/" + proposal["proposal_id"])).json() == proposal
-                                assert "MODEL_NOT_CERTIFIED_FOR_ENTRY" in proposal["model_evidence"]["reason_codes"]
+                                assert "MODEL_INPUT_MISSING" in proposal["model_evidence"]["reason_codes"]
                                 assert "IV_INPUT_UNAVAILABLE" in proposal["price_layers"][0]["b"]["reason_codes"]
                                 # Research the same retained basket; no adoption,
                                 # confirmation, grant or extra native order occurs.
@@ -772,7 +772,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 for kind in ("T03","T05"):
                                     assert research_variants[kind]["calculation_available"], research_variants[kind]
                                     assert not research_variants[kind]["available"] and research_variants[kind]["spec"] is None
-                                    assert research_variants[kind]["reason_codes"] == ["MODEL_NOT_CERTIFIED_FOR_ENTRY"]
+                                    assert research_variants[kind]["reason_codes"] == []
                                 assert research_variants["T03"]["trigger_met"]
                                 assert research_variants["T05"]["calculation"]["groups"] == spec.groups
                                 assert (await local_http.post(path+"/research-proposals",json=research_body,
@@ -840,9 +840,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     from decimal import Decimal
                                     from ati_shared_sdk.common.options.models import OptionExecutionSpec
                                     from ati_shared_sdk.common.options.model_entry import OptionModelEntryPolicy
-                                    from src.risk_service.options_model_entry import OptionModelCertificates, model_implementation_sha256
                                     risk_entry=risk_app.state.option_entry_service
-                                    model_approvals={}
                                     for model_kind in ('T03','T05'):
                                         model_spec_wire=spec.model_dump(mode='json')
                                         model_spec_wire['template_pins']=[model_packages[model_kind].pin()]
@@ -856,29 +854,14 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                         model_entry=OptionEntryRequest(context=target,command_id='original-model-'+model_kind,
                                             round_id='original-model-'+model_kind,order_group_id='original-model-'+model_kind,
                                             intent_id='original-model-'+model_kind,spec=model_spec,model_policy=fixed_policy)
-                                        await refresh_budget(refresh=True)
-                                        missing=await entry_client.evaluate(model_entry)
-                                        assert not missing.allowed and missing.reasons==['MODEL_NOT_CERTIFIED_FOR_ENTRY']
-                                        approved_at=datetime.now(timezone.utc)
-                                        # Explicit synthetic approval in this
-                                        # isolated fixture, never production cert.
-                                        approval=dict(certificate_id='synthetic-original-'+model_kind,revision=1,context=target.model_dump(mode='json'),
-                                            certification='PAPER_CERTIFIED',kind=model_kind,implementation_sha256=model_implementation_sha256(),
-                                            vendor_report_sha256='1'*64,source_license_ref='synthetic-original-only',
-                                            reference_file_sha256=sha256(source_body).hexdigest(),underlying_feed=independent.underlying.feed,
-                                            quote_time_basis=independent.underlying.quote_time_basis,structure='CALL_DEBIT_VERTICAL',
-                                            contract_ids=[leg.contract.contract_id for leg in spec.legs],max_groups=spec.groups,
-                                            as_of=utc_string(approved_at),expires_at=utc_string(approved_at+timedelta(minutes=5)))
-                                        model_approvals[model_kind]=approval
-                                        approvals=OptionModelCertificates([approval])
-                                        risk_entry.model_certificates=approvals;guardian.entry_model_provider=approvals
+                                        # Evaluate the same original fixed terms directly;
+                                        # there is no installed approval or vendor certificate.
                                         await refresh_budget(refresh=True)
                                         assessed=await entry_client.evaluate(model_entry)
                                         if model_kind=='T03':
                                             # Original threshold is reached, but its
                                             # recalculated cap is below current entry.
                                             assert not assessed.allowed and assessed.reasons==['ENTRY_TRIGGER_NOT_MET']
-                                            risk_entry.model_certificates=OptionModelCertificates();guardian.entry_model_provider=risk_entry.model_certificates
                                             continue
                                         assert not assessed.allowed and assessed.reasons==['TARGET_FEE_BOUND_TOO_SMALL']
                                         # Original research declared 4 cash; the
@@ -897,12 +880,9 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                         assert Decimal(proof.metrics.signed_entry_price)<=Decimal(model_spec.order_policy.entry_signed_limit)
                                         assert proof.model.calculation['entry_signed_limit']==proof.metrics.signed_entry_price
                                         assert utc_datetime(proof.expires_at)<=utc_datetime(proof.model.inputs.expires_at)
-                                        risk_entry.model_certificates=OptionModelCertificates();guardian.entry_model_provider=risk_entry.model_certificates
                                     # Reuse the original spare manual basket and
                                     # same two-leg financial inputs. Confirm T03,
                                     # wait/recover/cancel without another order.
-                                    approvals=OptionModelCertificates([model_approvals['T03']])
-                                    risk_entry.model_certificates=approvals;guardian.entry_model_provider=approvals
                                     spare_path='/options-api/v1/baskets/'+spare_id
                                     spare_current=(await local_http.get(spare_path)).json()
                                     spare_spec=copy(spec,basket_id=spare_id)
@@ -972,7 +952,6 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     assert spare_cancel.status_code==202,spare_cancel.text
                                     ended=await recovered_local.advance(spare_round)
                                     assert ended['state']=='CANCELED' and not ended['entry_counted'] and not market.native.submitted
-                                    risk_entry.model_certificates=OptionModelCertificates();guardian.entry_model_provider=risk_entry.model_certificates
                                     # Durable same-key replay does not re-read source
                                     # bytes or acquire another native snapshot.
                                     source_path.write_text('{}')
@@ -991,8 +970,6 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     retained_source.write_bytes(source_body)
                                     market.service.model_source=ModelReferenceSource(retained_source,sha256(source_body).hexdigest())
                                     local.proposals.model_source=LocalModelSource(retained_source,sha256(source_body).hexdigest())
-                                    approvals=OptionModelCertificates([model_approvals[model_flow_kind]])
-                                    risk_entry.model_certificates=approvals;guardian.entry_model_provider=approvals
                                 # Read a fresh original quote proposal after
                                 # independent model reviews; do not extend the
                                 # old receipt or its five-second quote validity.
@@ -1430,7 +1407,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert owned_workspace["round_id"] == round_id and owned_workspace["position"]["matched_groups"] == 2
                             assert [item["signed_contracts"] for item in owned_workspace["position"]["positions"]] == [2,-2]
                             assert [item["entry_average"] for item in owned_workspace["position"]["positions"]] == ["1.123456789012"] * 2
-                            assert owned_workspace["position"]["unrealized_gross_cash"] == "260"
+                            assert owned_workspace["position"]["unrealized_gross_cash"] == "260", owned_workspace["position"]
                             assert owned_workspace["position"]["realized_gross_cash"] == "0"
                             assert owned_workspace["position"]["round_gross_cash"] == "260"
                             assert owned_workspace["position"]["round_net_cash"] is None and owned_workspace["position"]["missing_fee_count"] == 4

@@ -5,7 +5,7 @@ const row=(value:unknown):Row=>value && typeof value==='object'?value as Row:{};
 const rows=(value:unknown):Row[]=>Array.isArray(value)?value.map(row):[];
 
 const reasonLabels:Record<string,string> = {
-  MODEL_NOT_CERTIFIED_FOR_ENTRY:'模型尚未通过交易准入',
+  MODEL_INPUT_MISSING:'模型输入尚未提供',
   UNDERLYING_QUOTE_MISSING:'缺少有效标的报价',
   IV_INPUT_UNAVAILABLE:'缺少有完整来源的逐腿 IV',
   RATE_CURVE_MISSING:'缺少利率曲线',

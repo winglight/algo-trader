@@ -437,7 +437,7 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     @app.get("/options-api/v1/proposal-templates")
     async def proposal_templates(user=Depends(get_current_user)):
         return {"items": [{"pin": T01_PIN, "content": T01}],
-                "model_reason_codes": ["MODEL_NOT_CERTIFIED_FOR_ENTRY"]}
+                "model_reason_codes": ["MODEL_INPUT_MISSING"]}
 
     @app.post("/options-api/v1/baskets/{basket_id}/draft")
     async def save_draft(basket_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):

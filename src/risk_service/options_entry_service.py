@@ -23,12 +23,9 @@ from .options_entry_policies import OptionEntryPolicies
 
 
 class OptionEntryService:
-    def __init__(self, guardian, *, policies, model_certificates=None):
+    def __init__(self, guardian, *, policies):
         self.guardian, self.policies = guardian, policies
         guardian.entry_policy_provider = policies
-        from .options_model_entry import OptionModelCertificates
-        self.model_certificates=model_certificates or OptionModelCertificates()
-        guardian.entry_model_provider=self.model_certificates
 
     @property
     def repository(self):

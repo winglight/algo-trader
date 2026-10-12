@@ -18,7 +18,7 @@ class AccountAdmissionPolicy(EvidenceModel):
     policy_id: Identifier
     revision: int = Field(ge=1)
     source_ref: Identifier
-    cash_estimator_certification: Literal["PAPER_CERTIFIED", "LIVE_CERTIFIED"]
+    cash_estimator_certification: Literal["PAPER_CERTIFIED", "LIVE_CERTIFIED"] | None = None
     baseline_open_risk_cash: str
     max_open_risk_cash: str
     bp_limit_cash: str
@@ -35,9 +35,8 @@ class AccountAdmissionPolicy(EvidenceModel):
     def bounded(self):
         require(decimal_value(self.max_open_risk_cash) >= decimal_value(self.baseline_open_risk_cash)
                 and decimal_value(self.max_open_risk_cash) > 0 and decimal_value(self.bp_limit_cash) > 0
-                and utc_datetime(self.as_of) < utc_datetime(self.expires_at)
-                and self.cash_estimator_certification == self.account.environment + "_CERTIFIED",
-                "ADMISSION_POLICY_INVALID", "Account policy needs valid limits, lifetime and matching certification.")
+                and utc_datetime(self.as_of) < utc_datetime(self.expires_at),
+                "ADMISSION_POLICY_INVALID", "Account policy needs valid limits and lifetime.")
         return self
 
 

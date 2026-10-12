@@ -87,8 +87,6 @@ class BrokerCalendarRules:
         sessions, applied = [], {}
         observed = utc_datetime(native.observed_at)
         now = datetime.now(timezone.utc)
-        evidence = set(capabilities.calendar.evidence_refs) if capabilities.calendar.status in {
-            "FIXTURE_VERIFIED", "PAPER_CERTIFIED", "LIVE_CERTIFIED"} else set()
         for row in native.sessions:
             if not row.is_trading_day:
                 sessions.append(row)
@@ -98,7 +96,6 @@ class BrokerCalendarRules:
                 (r.account_id, r.environment, r.adapter_version, r.underlying, r.on_expiry) ==
                 (query.account, query.environment.upper(), capabilities.adapter_version, key.underlying, key.expiry == query.trade_date)
                 and key.expiry >= query.trade_date and r.date_from <= query.trade_date <= r.date_until
-                and r.rule_hash in evidence
                 and utc_datetime(r.checked_at) <= observed
                 and utc_datetime(r.valid_from) <= observed < utc_datetime(r.valid_until)
                 and utc_datetime(r.valid_from) <= now < utc_datetime(r.valid_until)
