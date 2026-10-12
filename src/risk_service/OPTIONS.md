@@ -216,6 +216,13 @@ The original cash order flow now starts from disabled admission and uses these r
 
 ## Cash fills reflected in Account funds
 
+Account opening-policy expiry or removal from the current allowlist does not
+block independently proved owned cash/delivery reductions. Retained activation
+hash, current account/context, writer coverage, quantity allocation, fee bounds
+and close capacity remain required; this exception cannot authorize an opening
+or an unowned exit. Existing option protection/close permits remain independent
+of the opening policy.
+
 Orders may POST `{context, command_id, expected_version, orders_evidence_ref}` to
 `/internal/exposure/v1/reservations/{id}/reflect`. Risk independently reads the
 retained native terminal order and matching executions from Orders, refreshes a

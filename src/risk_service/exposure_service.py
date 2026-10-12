@@ -42,7 +42,10 @@ class ExposureService:
         source = "cash-limit-v1" if claim.estimation_source in {"cash-owned-close-v1", "delivery-owned-close-v1"} else claim.estimation_source
         allowed = self.certified_sources.get(source, frozenset())
         if source == "cash-limit-v1" and "US_EQUITY" not in allowed and self.admission_policies is not None:
-            self.admission_policies.resolve(claim.execution_target, self.repository.clock())
+            # Owned exits are independently proved below and add no risk.
+            # Revoking an opening policy must not prevent that reduction.
+            if claim.opening_or_reducing == "OPENING":
+                self.admission_policies.resolve(claim.execution_target, self.repository.clock())
             allowed = allowed | {"US_EQUITY"}
         require(all(delta.asset_class in allowed for delta in claim.contract_deltas),
                 "EXPOSURE_ESTIMATE_UNAVAILABLE", "No certified estimator covers these assets.")

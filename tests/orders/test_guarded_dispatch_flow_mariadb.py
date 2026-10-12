@@ -30,7 +30,7 @@ from ati_shared_sdk.common.options.admission_activation import AccountAdmissionA
 from ati_shared_sdk.common.options.exposure_client import ExposureClient
 from ati_shared_sdk.common.options.orders_client import OptionOrdersClient
 from ati_shared_sdk.common.options.protection import OptionProtectionClient
-from ati_shared_sdk.common.options.canonical import digest, utc_string
+from ati_shared_sdk.common.options.canonical import digest, utc_datetime, utc_string
 from ati_shared_sdk.common.options.dispatch_client import OrdersDispatchClient, RiskDispatchClient
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.http_errors import option_error_response
@@ -395,7 +395,17 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 current_account = await remote_account.snapshot(env.target, refresh=True)
                 await env.repo.refresh_account(current_account)
                 async with env.sessions() as session:
+                    # At the original activation expiry, only a proved exit
+                    # remains admissible. Refresh the copied gate input's funds
+                    # timestamp without changing any persisted broker facts.
+                    gate_budget = await env.repo._lock(session, env.scope.key)
+                    expiry = utc_datetime(installed_rules[0].expires_at).replace(tzinfo=None)
+                    gate_budget['as_of'] = expiry
+                    with pytest.raises(OptionDomainError, match="ADMISSION_POLICY_UNAVAILABLE"):
+                        env.repo._ready(gate_budget, expiry)
+                    env.repo._ready(gate_budget, expiry, reducing=True)
                     await session.execute("UPDATE account_exposure_budget SET global_halt=TRUE WHERE account_key=:key", {"key": env.scope.key})
+                account_policies.rules = ()
                 async def close_send(intent):
                     return await service._submit_to_ib(submission=close_submission, sec_type="STK", exchange="SMART",
                         currency="USD", tif="DAY", admission_intent=intent)
