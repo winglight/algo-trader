@@ -2,6 +2,12 @@
 
 本仓库是本地交易系统，不是直接承载在线生产环境的 Cloud 项目。
 
+## 本地运行与调试
+
+- 交易系统与 Cloud 的服务和前端均在容器中运行，由各自 Compose 管理；调试时也不在宿主机直接启动运行服务。
+- Local 使用 `docker/docker-compose.yml`，期权功能使用 `options` profile；Cloud 使用其仓库的 `docker/docker-compose.cloud-local.yml`。
+- `restart` 不会更新镜像依赖或容器配置。依赖、网络、健康检查等变化后，先构建镜像并通过 `up` 重新创建受影响容器，再检查原主流程。
+
 ## Git 工作流
 
 - 普通修改直接在当前默认分支完成，不要求新建功能分支。
