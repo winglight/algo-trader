@@ -74,7 +74,7 @@ async def relay(reader, writer):
     await asyncio.gather(copy(reader, remote_writer), copy(remote_reader, writer), return_exceptions=True)
 
 
-async def main(only='all', full_local=False):
+async def main(only='all', full_local=False, worker_image=None):
     root = Path('/workspace')
     shared = str(root / 'ati-shared-sdk/src')
     broker = str(root / 'algo-trader/packages/broker-sdk/src')
@@ -98,6 +98,11 @@ async def main(only='all', full_local=False):
     for key in ('ATI_OPTIONS_CONTAINER_WORKER_IMAGE', 'ATI_OPTIONS_LOCAL_RECEIVER_TEST',
                 'ATI_OPTIONS_STUDIO_UI_TEST', 'ATI_OPTIONS_ORCHESTRATOR_NETWORK_TEST', 'ATI_OPTIONS_CLOUD_SCHEMA_TEST'):
         base.pop(key, None)
+    if worker_image:
+        assert only == 'cloud', 'Original four worker tasks belong to the Cloud main flow'
+        assert base.get('ATI_OPTIONS_CONTAINER_PARENT_NAME'), 'Name the isolated parent container explicitly'
+        base.update(ATI_OPTIONS_CONTAINER_WORKER_IMAGE=worker_image,
+            ATI_OPTIONS_CONTAINER_MODEL_WORKERS='true', ATI_OPTIONS_ORCHESTRATOR_NETWORK_TEST='true')
     cases = [
         ('cloud', 'tests/test_option_market_data_flow.py::test_option_catalog_snapshot_query_ack_and_worker_main'),
         ('algo-trader', 'tests/risk_service/test_options_guardian_inputs_mariadb.py::test_guardian_tracks_owned_open_and_close_quantities_through_independent_account_http')]
@@ -140,5 +145,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--only', choices=['all', 'cloud', 'local', 'm4', 'm5', 'm6', 'templates'], default='all')
     parser.add_argument('--full-local', action='store_true', help='Continue the original Local regression beyond plan confirmation.')
+    parser.add_argument('--worker-image', help='Run the original four Cloud tasks through container scheduler and worker agents.')
     args = parser.parse_args()
-    raise SystemExit(asyncio.run(main(args.only, args.full_local)))
+    raise SystemExit(asyncio.run(main(args.only, args.full_local, args.worker_image)))
