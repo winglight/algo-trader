@@ -175,6 +175,8 @@ is separate from the pre-order checkpoint and from actual Paper certification.
 Use `--only m4` in the same Runner image for the original two-broker lifecycle/
 fee attribution flow and existing fill correction/bust regression. These retain
 the original controlled sources and do not query real Flex reports or place orders.
+Use `--only templates` for the same signed reception/acceptance/template installation
+flow through installed-version pagination, ending before model plan research.
 
 The checked local dependency set is `requirements-options.lock` (Python 3.11,
 macOS arm64). It preserves the tested Local versions and adds Shared SDK runtime

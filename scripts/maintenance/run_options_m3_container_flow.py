@@ -90,6 +90,9 @@ async def main(only='all', full_local=False):
         PYTHONUNBUFFERED='1', NO_PROXY='127.0.0.1,localhost', no_proxy='127.0.0.1,localhost')
     if full_local:
         base.pop('ATI_OPTIONS_M3_MAIN_FLOW_ONLY', None)
+    base.pop('ATI_OPTIONS_TEMPLATE_INSTALL_FLOW_ONLY', None)
+    if only == 'templates':
+        base['ATI_OPTIONS_TEMPLATE_INSTALL_FLOW_ONLY'] = 'true'
     # The original controlled provider/broker fixtures stay unchanged. Do not
     # enable optional browser/model/worker scenarios for this M3 main-flow check.
     for key in ('ATI_OPTIONS_CONTAINER_WORKER_IMAGE', 'ATI_OPTIONS_LOCAL_RECEIVER_TEST',
@@ -131,7 +134,7 @@ async def main(only='all', full_local=False):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--only', choices=['all', 'cloud', 'local', 'm4'], default='all')
+    parser.add_argument('--only', choices=['all', 'cloud', 'local', 'm4', 'templates'], default='all')
     parser.add_argument('--full-local', action='store_true', help='Continue the original Local regression beyond plan confirmation.')
     args = parser.parse_args()
     raise SystemExit(asyncio.run(main(args.only, args.full_local)))

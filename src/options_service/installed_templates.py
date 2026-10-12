@@ -18,18 +18,20 @@ async def installed_templates(repository,subject,*,cursor=None,limit=50):
         try:
             position=strict_json_loads(base64.b64decode(cursor,altchars=b'-_',validate=True))
             require(isinstance(position,dict) and set(position)=={'scope','id','version'} and position['scope']==scope
-                and isinstance(position['id'],str) and type(position['version']) is int and position['version']>=1,
+                and isinstance(position['id'],str) and type(position['version']) is int
+                and (position['version']>=1 if position['id'] else position['version']==0),
                 'TEMPLATE_CURSOR_INVALID','Use the current owner template cursor.')
         except (ValueError,TypeError,KeyError) as exc:
             raise OptionDomainError('TEMPLATE_CURSOR_INVALID','Use the current owner template cursor.') from exc
+    page_size = limit - int(not cursor)
     async with repository.sessions() as session:
         packages=(await session.execute('''SELECT template_id,version,payload,payload_hash FROM option_local_template
             WHERE subject=:subject AND (template_id>:id OR template_id=:id AND version>:version)
-            ORDER BY template_id,version LIMIT :limit''',dict(subject=subject,id=position['id'],version=position['version'],limit=limit+1))).mappings().all()
+            ORDER BY template_id,version LIMIT :limit''',dict(subject=subject,id=position['id'],version=position['version'],limit=page_size+1))).mappings().all()
         items=[]
         if not cursor:items.append(dict(**T01_PIN,name='报价边界定价',algorithm=T01['algorithm'],source='LOCAL_RELEASE',
             status='INSTALLED',references=await references(session,subject,T01_PIN)))
-        for saved in packages[:limit]:
+        for saved in packages[:page_size]:
             package=TemplatePackage.model_validate(checked(saved['payload'],saved['payload_hash']));pin=package.pin()
             items.append(dict(**pin,name=package.name,algorithm=package.definition.algorithm_version,source='SIGNED_PACKAGE',
                 execution_available=package.definition.algorithm_version!='model-pricing/1',
@@ -37,7 +39,8 @@ async def installed_templates(repository,subject,*,cursor=None,limit=50):
                 reason_codes=['MODEL_NOT_CERTIFIED_FOR_ENTRY'] if package.definition.algorithm_version=='model-pricing/1' else [],
                 status='INSTALLED',certification=package.certification,references=await references(session,subject,pin)))
         now=utc_string(await repository.now(session))
-    next_cursor=base64.urlsafe_b64encode(canonical_bytes(dict(scope=scope,id=packages[limit-1]['template_id'],version=packages[limit-1]['version']))).decode() if len(packages)>limit else None
+    anchor = dict(id=packages[page_size-1]['template_id'],version=packages[page_size-1]['version']) if len(packages)>page_size and page_size else position
+    next_cursor=base64.urlsafe_b64encode(canonical_bytes(dict(**anchor,scope=scope))).decode() if len(packages)>page_size else None
     return dict(items=items,as_of=now,next_cursor=next_cursor)
 
 async def template_detail(repository,subject,template_id,version):

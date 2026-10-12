@@ -636,10 +636,20 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert installed_result.status_code == 202,installed_result.text
                                 assert (await local_http.post(install_path,json=template_body,headers=install_headers)).json()==installed_result.json()
                                 assert installed_result.json()['certification']=='RESEARCH_ONLY' and not market.native.submitted
+                                first_rules=await local_http.get('/options-api/v1/templates/installed',params={'limit':1})
+                                assert first_rules.status_code==200 and [item['template_id'] for item in first_rules.json()['items']]==['T01']
+                                next_rules=await local_http.get('/options-api/v1/templates/installed',params={'limit':1,'cursor':first_rules.json()['next_cursor']})
+                                assert next_rules.status_code==200,next_rules.text
+                                assert [item['template_id'] for item in next_rules.json()['items']]==[package.template_id]
+                                assert next_rules.json()['next_cursor'] is None and not market.native.submitted
                                 async with sessions() as session:
                                     proof=(await session.execute('SELECT source_envelope,source_envelope_hash FROM option_local_template WHERE subject=:subject AND template_id=:id',dict(subject=subject,id=package.template_id))).mappings().one()
                                     from src.options_service.repository import checked as checked_template_proof
                                     assert checked_template_proof(proof['source_envelope'],proof['source_envelope_hash'])==template_body['envelope']
+                                if os.getenv('ATI_OPTIONS_TEMPLATE_INSTALL_FLOW_ONLY') == 'true':
+                                    assert not market.native.submitted
+                                    print('M4_TEMPLATE original signed install: bounded first page, remaining version, zero native submissions')
+                                    return
                                 # Same basket/templates stage: research model packages are
                                 # installable but cannot be applied to executable drafts.
                                 model_packages={}
