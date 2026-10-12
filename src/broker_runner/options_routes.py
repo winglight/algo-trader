@@ -63,7 +63,7 @@ async def _invoke(request, request_type, response_type, method, *, allowed=READE
         flex_options = {}
         if active.adapter_id == "alpaca_paper" and lifecycle is not None:
             flex_options["lifecycle_state"] = lifecycle.revision_state(scope)
-        if active.adapter_id == "ibkr_paper" and lifecycle is not None:
+        if active.adapter_id == "ibkr_paper" and lifecycle is not None and method == "option_lifecycle_events":
             flex_options["flex_state"] = lifecycle.flex_state(scope)
             if normalizer is not None:
                 target = ExecutionTarget(broker=verified.broker, environment=scope.environment.upper(), account_id=scope.account,
