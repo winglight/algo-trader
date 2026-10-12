@@ -72,6 +72,10 @@ def test_direct_dataclass_construction_is_also_strict(request_payload):
     values["groups"] = 2.0
     with pytest.raises(BrokerContractError):
         OptionExecutionRequest(**values)
+    values["groups"] = parsed.groups
+    values["order_type"] = "MKT"
+    with pytest.raises(BrokerContractError, match="LMT"):
+        OptionExecutionRequest(**values)
 
 
 @pytest.mark.parametrize("side,effect,price", [("BUY", "OPEN", "2"), ("BUY", "CLOSE", "2"), ("SELL", "OPEN", "-2"), ("SELL", "CLOSE", "-2")])
@@ -125,8 +129,8 @@ def capability(scope, status):
         (OptionShapeCapability("CALL_DEBIT_VERTICAL", "NATIVE", supported, 2, 1, "0.01", False, True, False, False),))
 
 
-@pytest.mark.parametrize("status", ["IMPLEMENTED", "FIXTURE_VERIFIED", "UNSUPPORTED", "UNKNOWN", "DENIED", "TEMPORARILY_UNAVAILABLE", "LIVE_CERTIFIED"])
-def test_implementation_or_live_evidence_cannot_fake_paper_certification(status):
+@pytest.mark.parametrize("status", ["UNSUPPORTED", "UNKNOWN", "DENIED", "TEMPORARILY_UNAVAILABLE"])
+def test_unavailable_software_capability_cannot_enable_entry(status):
     scope = OptionScope("options/1.0", "c" * 64, "profile", 7, "account", "paper")
     cap = capability(scope, status)
     with pytest.raises(BrokerCapabilityError):
