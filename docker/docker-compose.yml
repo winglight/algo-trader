@@ -300,6 +300,8 @@ services:
     env_file:
       - path: ../config/options_service.env
     expose: ["8118"]
+    ports:
+      - "127.0.0.1:8118:8118"
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8118/health', timeout=3).read()"]
       interval: 10s
@@ -313,6 +315,8 @@ services:
       context: ..
       dockerfile: docker/Dockerfile.frontend-options
     expose: ["80"]
+    ports:
+      - "127.0.0.1:5175:80"
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1/healthz"]
       interval: 10s
