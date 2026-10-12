@@ -1,11 +1,19 @@
 ARG BASE_IMAGE=ghcr.io/winglight/algo-trader/algo-trader-base:latest
 FROM ${BASE_IMAGE}
 WORKDIR /app
-COPY --from=ati_shared_sdk /src ./packages/ati-shared-sdk/src
+COPY --from=ati_shared_sdk . ./packages/ati-shared-sdk
 COPY packages/broker-sdk ./packages/broker-sdk
+COPY requirements-options.lock /tmp/requirements-options.lock
+# Install the SDK's declared runtime dependencies using the existing release
+# versions; the public base layer may predate the Options SDK.
+RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
+    python -c "from pathlib import Path; import re; Path('/tmp/options-runtime-constraints.txt').write_text('\\n'.join(re.findall(r'^[A-Za-z0-9_.-]+==[^ \\n\\\\]+', Path('/tmp/requirements-options.lock').read_text(), re.M)))" \
+    && python -m pip install --no-build-isolation --index-url https://pypi.org/simple \
+        --constraint /tmp/options-runtime-constraints.txt ./packages/broker-sdk ./packages/ati-shared-sdk
 COPY src/__init__.py ./src/__init__.py
 COPY src/ib_log_filter.py ./src/ib_log_filter.py
 COPY src/options_service ./src/options_service
 ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app/packages/broker-sdk/src:/app:/app/src
+RUN python -c "from src.options_service.bootstrap import create_runtime"
 EXPOSE 8118
 CMD ["python3","-m","uvicorn","src.options_service.bootstrap:create_runtime","--factory","--host","0.0.0.0","--port","8118"]

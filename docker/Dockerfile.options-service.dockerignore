@@ -1,4 +1,5 @@
 **
+!requirements-options.lock
 !src/
 !src/__init__.py
 !src/ib_log_filter.py
