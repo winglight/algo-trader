@@ -168,8 +168,10 @@ The original M3 engineering flow can run with the sibling workspace mounted at
 uses fresh owned UUID databases in the existing test MariaDB and removes them
 afterwards; all HTTP peers run inside the test container. Local verification stops
 after signed reception, review, draft acceptance, proposal and confirmed plan,
-before any submission. The full original trading test remains available without
-`ATI_OPTIONS_M3_MAIN_FLOW_ONLY=true`; its execution acceptance is a separate check.
+before any submission. Use `--only local --full-local` in the Runner image to
+continue through the full original daily-grant, order, protection and research
+return regression with the same synthetic broker facts. Its execution acceptance
+is separate from the pre-order checkpoint and from actual Paper certification.
 
 The checked local dependency set is `requirements-options.lock` (Python 3.11,
 macOS arm64). It preserves the tested Local versions and adds Shared SDK runtime

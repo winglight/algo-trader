@@ -1121,10 +1121,16 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 paused_grant = await local.grants.get(daily_grant_id)
                                 assert paused_grant["grant"]["status"] == "AVAILABLE" and paused_grant["round_id"] is None
                                 assert paused_grant["reasons"] == ["OPTIONS_NEW_ENTRY_DISABLED"] and not market.native.submitted
+                                # The preceding Cloud/plan flow can exceed Account's
+                                # five-second admission window. Use its real collector
+                                # before resuming entry, as the running service does.
+                                await refresh_budget(refresh=True)
                                 local.new_entry_enabled = True
                                 await local.run_once()
                                 daily_grant = await local.grants.get(daily_grant_id)
-                                assert daily_grant["grant"]["status"] == "CONSUMED", daily_grant
+                                assert daily_grant["grant"]["status"] == "CONSUMED", {
+                                    "status": daily_grant["grant"]["status"], "reasons": daily_grant["reasons"],
+                                    "last_decision": daily_grant["last_decision"]}
                                 canceled_round = daily_grant["round_id"]
                                 canceled_state = await local.repository.round(canceled_round)
                                 assert canceled_state["grant"]["mode"] == "DAILY_FIRST_APPROVED"
@@ -1410,8 +1416,13 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert Decimal((await workspace_facts())["protection"]["effective_stop_value"]) == Decimal(tightened_stop)
                             held = await repository.get(identity, target)
                             market.native.long_bid = "1.5"
+                            # Read-only workspace/control checks do not run the
+                            # Guardian input worker. Observe fresh Account/Orders
+                            # inputs before the next original protection cycle.
+                            held = await guardian.observe(held)
                             triggered = await guardian.evaluate(held)
-                            assert triggered.last_evaluation.reason == "STOP" and triggered.close_reason == "STOP"
+                            assert triggered.last_evaluation.reason == "STOP" and triggered.close_reason == "STOP", (
+                                triggered.last_evaluation.reason, triggered.last_evaluation.quality_reasons)
                             assert triggered.session.status == "EXIT_REQUESTED" and triggered.active_close_intent_id
                             # The original exit remains requested when its
                             # executable price is unavailable; facts are not lost.

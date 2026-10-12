@@ -74,7 +74,7 @@ async def relay(reader, writer):
     await asyncio.gather(copy(reader, remote_writer), copy(remote_reader, writer), return_exceptions=True)
 
 
-async def main(only='all'):
+async def main(only='all', full_local=False):
     root = Path('/workspace')
     shared = str(root / 'ati-shared-sdk/src')
     broker = str(root / 'algo-trader/packages/broker-sdk/src')
@@ -88,6 +88,8 @@ async def main(only='all'):
         ATI_OPTIONS_M3_MAIN_FLOW_ONLY='true',
         CLOUD_SERVICE_ENV_FILE=str(fixture_env),
         PYTHONUNBUFFERED='1', NO_PROXY='127.0.0.1,localhost', no_proxy='127.0.0.1,localhost')
+    if full_local:
+        base.pop('ATI_OPTIONS_M3_MAIN_FLOW_ONLY', None)
     # The original controlled provider/broker fixtures stay unchanged. Do not
     # enable optional browser/model/worker scenarios for this M3 main-flow check.
     for key in ('ATI_OPTIONS_CONTAINER_WORKER_IMAGE', 'ATI_OPTIONS_LOCAL_RECEIVER_TEST',
@@ -126,4 +128,6 @@ async def main(only='all'):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--only', choices=['all', 'cloud', 'local'], default='all')
-    raise SystemExit(asyncio.run(main(parser.parse_args().only)))
+    parser.add_argument('--full-local', action='store_true', help='Continue the original Local regression beyond plan confirmation.')
+    args = parser.parse_args()
+    raise SystemExit(asyncio.run(main(args.only, args.full_local)))
