@@ -637,11 +637,30 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert (await local_http.post(install_path,json=template_body,headers=install_headers)).json()==installed_result.json()
                                 assert installed_result.json()['certification']=='RESEARCH_ONLY' and not market.native.submitted
                                 first_rules=await local_http.get('/options-api/v1/templates/installed',params={'limit':1})
-                                assert first_rules.status_code==200 and [item['template_id'] for item in first_rules.json()['items']]==['T01']
+                                assert first_rules.status_code==200,first_rules.text
+                                assert [item['template_id'] for item in first_rules.json()['items']]==['T01']
                                 next_rules=await local_http.get('/options-api/v1/templates/installed',params={'limit':1,'cursor':first_rules.json()['next_cursor']})
                                 assert next_rules.status_code==200,next_rules.text
                                 assert [item['template_id'] for item in next_rules.json()['items']]==[package.template_id]
                                 assert next_rules.json()['next_cursor'] is None and not market.native.submitted
+                                template_filters={'template_id':package.template_id,'template_version':1,'kind':'PRICING','underlying':'SPY','status':'INSTALLED'}
+                                filtered_rules=await local_http.get('/options-api/v1/templates/installed',params=template_filters)
+                                assert filtered_rules.status_code==200,filtered_rules.text
+                                assert [item['template_id'] for item in filtered_rules.json()['items']]==[package.template_id]
+                                changed_rules=await local_http.get('/options-api/v1/templates/installed',params={**template_filters,'cursor':first_rules.json()['next_cursor']})
+                                assert changed_rules.status_code==422 and 'TEMPLATE_CURSOR_INVALID' in changed_rules.text
+                                installed_today=await local_http.get('/options-api/v1/templates/installed',params={'from_date':datetime.now(timezone.utc).date().isoformat()})
+                                assert [item['template_id'] for item in installed_today.json()['items']]==[package.template_id]
+                                unused_rules=await local_http.get('/options-api/v1/templates/installed',params={'account_id':target.account_id})
+                                assert unused_rules.json()['items']==[]
+                                rules_csv=await local_http.get('/options-api/v1/templates/installed/export',params=template_filters)
+                                assert rules_csv.status_code==200,rules_csv.text
+                                assert rules_csv.headers['x-options-row-count']=='1' and rules_csv.headers['cache-control']=='no-store'
+                                import csv
+                                import io
+                                exported_rules=list(csv.DictReader(io.StringIO(rules_csv.text.lstrip('\ufeff'))))
+                                assert len(exported_rules)==1 and exported_rules[0]['template_id']==package.template_id
+                                assert json.loads(exported_rules[0]['report_filters'])==filtered_rules.json()['filters']
                                 async with sessions() as session:
                                     proof=(await session.execute('SELECT source_envelope,source_envelope_hash FROM option_local_template WHERE subject=:subject AND template_id=:id',dict(subject=subject,id=package.template_id))).mappings().one()
                                     from src.options_service.repository import checked as checked_template_proof
