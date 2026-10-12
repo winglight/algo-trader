@@ -24,6 +24,7 @@ from .options_context import RunnerOptionContext
 
 router = APIRouter(prefix="/broker/options/v1", tags=["broker-options"])
 READERS = frozenset({"account", "orders", "market"})
+CONTEXT_READERS = READERS | frozenset({"options"})
 
 
 def _authorize(request, allowed):
@@ -115,7 +116,7 @@ async def _invoke(request, request_type, response_type, method, *, allowed=READE
 
 @router.post("/context")
 async def context(request: Request):
-    runtime = _authorize(request, READERS)
+    runtime = _authorize(request, CONTEXT_READERS)
     parsed = await _parse(request, OptionContextRequest)
     try:
         return dataclass_to_payload(await runtime.establish(parsed))
@@ -129,7 +130,7 @@ async def context(request: Request):
 
 @router.post("/guard")
 async def guard(request: Request):
-    runtime = _authorize(request, READERS)
+    runtime = _authorize(request, CONTEXT_READERS)
     scope = await _parse(request, OptionScope)
     try:
         await runtime.guard(scope)
@@ -144,7 +145,7 @@ async def guard(request: Request):
 
 @router.post("/context/current")
 async def current_context(request: Request):
-    runtime = _authorize(request, frozenset({"orders"}))
+    runtime = _authorize(request, frozenset({"orders", "options"}))
     require(not request.query_params and strict_json_loads(await request.body()) == {},
             "OPTIONS_CONTRACT_INVALID", "Current context does not accept selection overrides.")
     target = await runtime.current_target()
