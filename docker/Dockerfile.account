@@ -10,6 +10,12 @@ ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app/packages/broker-sdk/src:/ap
 
 COPY --from=ati_shared_sdk . ./packages/ati-shared-sdk
 COPY packages/broker-sdk ./packages/broker-sdk
+COPY requirements-options.lock /tmp/requirements-options.lock
+# Install declared SDK dependencies under the existing Options release lock.
+RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
+    python -c "from pathlib import Path; import re; Path('/tmp/options-runtime-constraints.txt').write_text('\\n'.join(re.findall(r'^[A-Za-z0-9_.-]+==[^ \\n\\\\]+', Path('/tmp/requirements-options.lock').read_text(), re.M)))" \
+    && python -m pip install --no-build-isolation --index-url https://pypi.org/simple \
+        --constraint /tmp/options-runtime-constraints.txt ./packages/broker-sdk ./packages/ati-shared-sdk
 
 # Copy only required source code
 COPY src/__init__.py ./src/__init__.py
@@ -43,6 +49,7 @@ RUN ./replace_localhost.sh /app
 RUN chmod +x ./scripts/run/backend.sh
 
 EXPOSE 8100
+RUN python -c "from src.account.application import create_app"
 
 # Command to run the application
 CMD ["./scripts/run/backend.sh", "account"]
