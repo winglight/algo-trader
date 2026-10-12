@@ -93,7 +93,7 @@ class OptionGroupDispatchRepository:
             market = details.close_authorization.market or details.market_evidence
             require(market is not None and market.executable,
                     "EXIT_BLOCKED_PRICE", "Executable market evidence is required.")
-            expiry = min(now + timedelta(seconds=2), utc_datetime(command.expires_at), utc_datetime(permit.expires_at),
+            expiry = min(utc_datetime(command.expires_at), utc_datetime(permit.expires_at),
                 utc_datetime(details.session.lease_expires_at), utc_datetime(market.expires_at))
             result = OptionDispatchApproval(command_hash=command.payload_hash,
                 guardian_instance_id=details.close_authorization.guardian_instance_id, spec=details.spec, market=market,
