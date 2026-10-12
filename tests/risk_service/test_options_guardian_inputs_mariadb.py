@@ -1294,7 +1294,8 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert (await exposure.get(scope, receipt["reservation"]["reservation_id"]))["status"] == "COMMITTED"
                             await consume_native_orders()
                             async def observe():
-                                return await guardian.observe(await repository.get(identity, target))
+                                current = await guardian.heartbeat(await repository.get(identity, target))
+                                return await guardian.observe(current)
                             await record(groups, fills, target, command, leg_index=0, quantity=1)
                             actual[spec.legs[0].leg_id] = spec.legs[0].ratio
                             partial = await observe()
@@ -1464,15 +1465,17 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             requested_close = await user_control("close", {"expected_protection_version": triggered.session.resource_version}, "close")
                             assert requested_close["phase"] == "SUCCEEDED", requested_close
                             assert requested_close["result"]["active_close_intent_id"] == triggered.active_close_intent_id
-                            triggered = await repository.get(identity, target)
+                            # Continue the original Guardian cycle after the UI
+                            # control assertions, with fresh executable inputs.
+                            triggered = await guardian.evaluate(await observe())
                             accepted = await guardian.close(triggered)
                             authorized = await repository.get(identity, target)
                             close_command = authorized.close_authorization.command
                             assert accepted.resource_id == close_command.order_group.order_group_id
                             assert close_command.order_group.signed_limit == "-0.2"
-                            assert await guardian.close(authorized) == accepted
                             dispatched = await orders_app.state.option_group_service.dispatch(close_command)
                             assert dispatched.native["status"] == "ACKNOWLEDGED" and len(market.native.submitted) == 3
+                            assert await guardian.close(authorized) == accepted
                             assert len(market.native.raw_events) == 5
                             raw_ack = market.native.raw_events[-1]
                             decoded = await market.native.decode_option_event(raw_ack, market.native.resolve)
@@ -1570,6 +1573,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert entry.fee.activity_id == fee_id and entry.fee.effective_date == fee_date
                             assert entry.fee.effective_at is None and entry.fee.broker_execution_id is None
                             assert fees.quality_reasons == ["FEE_SOURCE_RECONCILIATION_REQUIRED"]
+                            flat = await guardian.heartbeat(flat)
                             closed = await guardian.finalize(flat)
                             assert closed.session.status == "CLOSED" and closed.session.active_close_group_id is None
                             await local.run_once()
