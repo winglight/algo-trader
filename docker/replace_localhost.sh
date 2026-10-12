@@ -120,8 +120,8 @@ for file in $files_to_process; do
     sedi 's|^AUDIT_SERVICE_REGISTRY_HOST=.*|AUDIT_SERVICE_REGISTRY_HOST=audit-service|g' "$file"
     sedi 's|^STRATEGY_SPEC_SERVICE_REGISTRY_HOST=.*|STRATEGY_SPEC_SERVICE_REGISTRY_HOST=strategy-spec-service|g' "$file"
 
-    # Cloud endpoints are code-owned and cannot be overridden by environment.
-    sedi '/^ATI_CLOUD_GATEWAY_URL=/d' "$file"
+    # Preserve the SDK's explicit Gateway origin for local Cloud integration.
+    # Remove only the retired service-specific override names.
     sedi '/^CLOUD_GATEWAY_URL=/d' "$file"
     sedi '/^ATI_CLOUD_GATEWAY_INTERNAL_URL=/d' "$file"
     sedi '/^CLOUD_GATEWAY_INTERNAL_URL=/d' "$file"
