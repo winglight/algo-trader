@@ -74,6 +74,13 @@ RUN python -m pip install \
     && python -c 'import aiohttp, ccxt.pro; from importlib.metadata import version; assert version("ccxt") == "4.5.56"' \
     && rm -rf /tmp/ccxt-crypto-wheelhouse
 
+COPY requirements-options.lock /tmp/requirements-options.lock
+# Broker SDK and adapters are installed above; retain their exact wheel versions.
+RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
+    python -c "from pathlib import Path; import re; Path('/tmp/options-runtime-constraints.txt').write_text('\\n'.join(re.findall(r'^[A-Za-z0-9_.-]+==[^ \\n\\\\]+', Path('/tmp/requirements-options.lock').read_text(), re.M)))" \
+    && python -m pip install --no-build-isolation --index-url https://pypi.org/simple \
+        --constraint /tmp/options-runtime-constraints.txt ./packages/ati-shared-sdk
+
 RUN mkdir -p ./config
 COPY .env.example ./.env.example
 COPY config/*.env.example ./config/
@@ -92,6 +99,7 @@ ENV PYTHONPATH=/app:/app/packages/ati-shared-sdk/src:/app/src \
     DATA_DIR=/app/data
 
 EXPOSE 8115
+RUN python -c "from src.broker_runner.application import create_app"
 
 CMD ["./scripts/run/backend.sh", "broker_runner"]
 

@@ -8,6 +8,12 @@ WORKDIR /app
 
 COPY --from=ati_shared_sdk . ./packages/ati-shared-sdk
 COPY packages/broker-sdk ./packages/broker-sdk
+COPY requirements-options.lock /tmp/requirements-options.lock
+# Install declared SDK dependencies under the existing Options release lock.
+RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
+    python -c "from pathlib import Path; import re; Path('/tmp/options-runtime-constraints.txt').write_text('\\n'.join(re.findall(r'^[A-Za-z0-9_.-]+==[^ \\n\\\\]+', Path('/tmp/requirements-options.lock').read_text(), re.M)))" \
+    && python -m pip install --no-build-isolation --index-url https://pypi.org/simple \
+        --constraint /tmp/options-runtime-constraints.txt ./packages/broker-sdk ./packages/ati-shared-sdk
 
 # Copy only required source code
 COPY src/__init__.py ./src/__init__.py
@@ -54,6 +60,7 @@ ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app/packages/broker-sdk/src:/ap
     APP_VERSION=${APP_VERSION}
 
 EXPOSE 8000
+RUN python -c "from src.server.application import create_app"
 
 ENTRYPOINT ["/entrypoint.sh"]
 CMD ["uvicorn", "src.server.application:create_app", "--host", "0.0.0.0", "--port", "8000", "--factory"]
