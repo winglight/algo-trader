@@ -125,6 +125,12 @@ services:
       - path: ../config/market_data_service.env
         required: false
     command: ["./scripts/run/backend.sh", "--no-reload", "market-data"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8102/healthz', timeout=3).read()"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
     depends_on:
       broker-runner-service:
         condition: service_healthy
@@ -188,6 +194,12 @@ services:
       # A stale host-local env file must not advertise loopback to containers.
       STRATEGY_SPEC_SERVICE_REGISTRY_HOST: strategy-spec-service
     command: ["/bin/sh", "./docker/start_strategy_spec_service.sh"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8114/healthz', timeout=3).read()"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
     restart: unless-stopped
 
   # Local-only inference sidecar. Application source and shared contracts are
