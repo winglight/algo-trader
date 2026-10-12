@@ -2,6 +2,7 @@ from fastapi.testclient import TestClient
 
 from src.broker_runner.application import create_app
 from src.broker_runner.settings import BrokerRunnerSettings
+from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
 
 
 def test_runner_registers_options_routes_but_cannot_bypass_unconfigured_registry(monkeypatch):
@@ -13,3 +14,28 @@ def test_runner_registers_options_routes_but_cannot_bypass_unconfigured_registry
     response = client.post("/broker/options/v1/context", json={})
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "SERVICE_AUTH_UNCONFIGURED"
+
+
+def test_options_service_can_read_current_context_without_broker_data_or_dispatch_access(monkeypatch):
+    from types import SimpleNamespace
+    from ati_shared_sdk.common.options.models import ExecutionTarget
+
+    monkeypatch.delenv("ATI_OPTIONS_SERVICE_TOKENS", raising=False)
+    app = create_app(BrokerRunnerSettings(profile_registry_enabled=False, service_registry_enabled=False))
+    app.state.options_service_auth = OptionServiceAuth({"options": "o" * 48, "risk": "r" * 48})
+    target = ExecutionTarget(broker="IBKR", environment="PAPER", account_id="paper-account",
+        profile_id="ibkr_paper", expected_generation=1)
+
+    async def current_target():
+        return target
+
+    app.state.option_context = SimpleNamespace(current_target=current_target)
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer " + "o" * 48}
+    response = client.post("/broker/options/v1/context/current", json={}, headers=headers)
+    assert response.status_code == 200
+    assert response.json() == target.model_dump(mode="json")
+    denied = client.post("/broker/options/v1/context/current", json={}, headers={"Authorization": "Bearer " + "r" * 48})
+    assert denied.status_code == 403
+    assert denied.json()["error"]["code"] == "SERVICE_SCOPE_DENIED"
+    assert client.post("/broker/options/v1/contracts/query", json={}, headers=headers).status_code == 403
