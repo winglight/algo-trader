@@ -4,7 +4,6 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
-from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, Query, Request
 from fastapi.responses import StreamingResponse, Response
@@ -24,7 +23,8 @@ from .proposals import AdoptProposal, SaveDraft, T01, T01_PIN
 from .research_proposals import CreateResearchProposal
 from .queries import ListOptions, LocalQueries
 from .account_views import account_capabilities
-from .installed_templates import installed_templates, template_detail
+from .installed_templates import TemplateQuery, installed_templates, template_detail, template_export
+from .model_plan import ModelPlanInput
 from .template_installation import InstallTemplate, ApplyInstalledTemplate, install_template, apply_template
 from .list_exports import export_list
 from .preferences import PlanPreferences, save_preferences
@@ -47,9 +47,6 @@ from .workspace_views import workspace_page
 class CreateBasket(EvidenceModel):
     basket_id: Identifier
     execution_target: ExecutionTarget
-
-
-from .model_plan import ModelPlanInput
 
 
 class ReviewPlan(ModelPlanInput):
@@ -279,8 +276,13 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
         return result.model_dump(mode='json')
 
     @app.get('/options-api/v1/templates/installed')
-    async def list_installed_templates(cursor:str|None=Query(None,max_length=2048),limit:int=Query(50,ge=1,le=200),user=Depends(get_current_user)):
-        return await installed_templates(service.repository,user.username,cursor=cursor,limit=limit)
+    async def list_installed_templates(query:TemplateQuery=Depends(),user=Depends(get_current_user)):
+        return await installed_templates(service.repository,user.username,query)
+
+    @app.get('/options-api/v1/templates/installed/export')
+    async def export_installed_templates(query:TemplateQuery=Depends(),user=Depends(get_current_user)):
+        content,headers=await template_export(service.repository,user.username,query)
+        return Response(content='\ufeff'+content,media_type='text/csv; charset=utf-8',headers=headers)
 
     @app.get('/options-api/v1/templates/installed/{template_id}/{version}')
     async def installed_template_detail(template_id: Identifier,version: int,user=Depends(get_current_user)):

@@ -796,6 +796,14 @@ package and publication basis are retained. Installation is owner scoped, durabl
 idempotent and audited; it does not change baskets, confirmed plans or trades.
 
 GET `/templates/installed` returns owner-scoped summary pages; details are explicit.
+The list accepts the original `ListOptions` filters and policy kind. Account,
+environment, basket and plan filters match immutable confirmed-plan references;
+date filters use the stored installation UTC date. The built-in release has no
+installation date and does not match a date filter. Cursors bind owner and filters.
+GET `/templates/installed/export` returns up to 10000 matching summary rows from
+the same read transaction, with as-of/revision/filters and CSV formula protection.
+It rejects page cursors, contains no definitions or signatures, and does not
+install/apply templates or change confirmed plans.
 PRICING, TIMING and EXIT definitions share the same restricted schemas with Studio.
 POST `/baskets/{id}/templates/apply` copies defaults and permitted explicit overrides
 only to the next saved draft, pins the exact version/hash and requires basket CAS.
