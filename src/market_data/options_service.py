@@ -14,6 +14,7 @@ from ati_shared_sdk.common.options.market import OptionMarketEvidence, OptionMar
 from ati_shared_sdk.common.options.market_calendar import OptionMarketCalendarQuery, OptionMarketCalendarEvidence, calendar_deadlines
 from ati_shared_sdk.common.options.models import Quote
 from ati_shared_sdk.common.options.residual import execution_structure
+from ati_shared_sdk.common.options.semantics import execution_status_available
 
 
 class OptionMarketService:
@@ -130,9 +131,8 @@ class OptionMarketService:
         value = quote_value(query.legs, quotes, now=now, purpose="LIQUIDATION" if query.purpose == "PROTECTION" else query.purpose,
             max_age_ms=query.max_age_ms, max_leg_skew_ms=query.max_leg_skew_ms, allowed_sources=frozenset({(target.broker, feed)}))
         reasons = set(value.reasons)
-        certified = "LIVE_CERTIFIED" if target.environment == "LIVE" else "PAPER_CERTIFIED"
-        if capabilities.quotes.status != certified:
-            reasons.add("QUOTE_CAPABILITY_NOT_CERTIFIED")
+        if not execution_status_available(capabilities.quotes.status, target):
+            reasons.add("QUOTE_NATIVE_OPERATION_UNAVAILABLE")
         if not native.complete:
             reasons.add("QUOTE_SNAPSHOT_INCOMPLETE")
         if not utc_datetime(native.observed_at) <= now < utc_datetime(capabilities.expires_at):

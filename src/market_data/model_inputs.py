@@ -104,7 +104,7 @@ class ModelReferenceSource:
         source_evidence = dict(source_pin=context['pin'],reference_file_sha256=self.content_sha256,
             input_basis='SERVER_REFERENCES_AND_NATIVE_QUOTES',underlying_quote_basis=native.quote_time_basis,
             research_only=True,execution_authority=False,
-            reason_codes=['MODEL_NOT_CERTIFIED_FOR_ENTRY','UNDERLYING_FEED_NOT_CERTIFIED_FOR_ENTRY'])
+            reason_codes=[])
 
         await service.runner.guard_option_context(market_scope(target))
         observed = datetime.now(timezone.utc)

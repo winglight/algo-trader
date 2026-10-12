@@ -39,8 +39,7 @@ class RunnerOptionContext:
         self.journal = journal
         self.normalizer = normalizer
         self._event_binding = None
-        from .options_certification import OptionCertificates
-        self.certificates = certificates or OptionCertificates()
+        self.certificates = certificates  # Historical metadata; never trade authority.
         from .options_calendar_rules import BrokerCalendarRules
         self.calendar_rules = calendar_rules or BrokerCalendarRules()
 
@@ -186,14 +185,13 @@ class RunnerOptionContext:
         await self.guard(self.scope(target))
         return target
 
-    async def certified_read(self, scope, *, permissions=False):
-        """Use one server-owned certificate for read clients and native dispatch."""
+    async def capability_read(self, scope, *, permissions=False):
+        """Read native software support; no attestation or approval prerequisite."""
         from algo_trader_broker_sdk import dataclass_to_payload
         from algo_trader_broker_sdk.options import option_from_payload
         from algo_trader_broker_sdk.options_account import OptionAccountPermissions
         from algo_trader_broker_sdk.options_capabilities import OptionCapabilities
         from ati_shared_sdk.common.broker.options_validation import validate_read_response
-        from ati_shared_sdk.common.options.canonical import canonical_bytes
         active, verified = await self.verified_account(scope)
         active.bind_option_account(verified)
         if permissions:
@@ -205,23 +203,13 @@ class RunnerOptionContext:
             return result
         caps = option_from_payload(OptionCapabilities, dataclass_to_payload(await active.option_capabilities(scope)))
         validate_read_response(scope, caps, adapter_id=active.adapter_id)
-        server_version = None
-        if self.certificates.records and verified.broker == "IBKR":
-            reader = getattr(active, "option_certification_context", None)
-            require(callable(reader), "CERTIFICATE_CONTEXT_UNAVAILABLE", "IB certification requires its current server version.")
-            server_version = await reader(scope)
-        record = self.certificates.select(scope, verified.broker, caps, ib_server_version=server_version)
-        if record is not None:
-            require(self.journal is not None, "CERTIFICATE_STORAGE_UNAVAILABLE", "Certification needs durable evidence retention.")
-            from .options_lifecycle import OptionLifecycleArchive
-            reference = await OptionLifecycleArchive(self.journal.sessions).retain(scope,
-                canonical_bytes(record.model_dump(mode="json", exclude={"certificate_hash"})))
-            require(reference == record.certificate_hash, "CERTIFICATE_INVALID", "Certificate archive changed its contents.")
-        result = self.certificates.capabilities(caps, record)
         checked, _ = await self.guard(scope)
-        require(checked is active, "EXECUTION_TARGET_CHANGED", "Adapter changed while reading certification.")
-        validate_read_response(scope, result, adapter_id=active.adapter_id)
-        return result
+        require(checked is active, "EXECUTION_TARGET_CHANGED", "Adapter changed while reading software support.")
+        return caps
+
+    async def certified_read(self, scope, *, permissions=False):
+        # Compatibility for stored integrations. No certificate is consumed.
+        return await self.capability_read(scope, permissions=permissions)
 
     async def calendar_with_rules(self, query):
         from algo_trader_broker_sdk import dataclass_to_payload
@@ -237,7 +225,7 @@ class RunnerOptionContext:
         active.bind_option_account(verified)
         native = option_from_payload(OptionCalendar, dataclass_to_payload(await active.option_calendar(query)))
         validate_read_response(query, native, adapter_id=active.adapter_id)
-        capabilities = await self.certified_read(scope)
+        capabilities = await self.capability_read(scope)
         require(self.normalizer is not None and self.journal is not None, "CALENDAR_STORAGE_UNAVAILABLE", "Calendar rules need exact qualification and durable evidence.")
         contracts = {}
         for binding in query.bindings:

@@ -115,7 +115,7 @@ def test_ib_opt_and_bag_retain_native_identity_before_socket_send(monkeypatch):
                 query = OptionMarketCalendarQuery(context=target, legs=legs, bindings=bindings, trade_date=request.trade_date)
                 async with runner_http(journal, runtime, role="market") as (client, _, _):
                     result = await OptionMarketService(client).calendar(query)
-                    assert result.reason_codes == [] and result.capability_status == "PAPER_CERTIFIED"
+                    assert result.reason_codes == [] and result.capability_status == "IMPLEMENTED"
                     assert (result.due_at, result.entry_deadline) == ("2026-10-08T19:45:00Z", "2026-10-08T19:30:00Z")
                     assert all(row["exercise_cutoff_at"] == "2026-10-08T21:25:00Z" for row in result.calendar["sessions"])
                     assert (await OptionMarketService(client).calendar(query)).calendar["revision"] == result.calendar["revision"]

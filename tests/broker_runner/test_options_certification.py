@@ -54,8 +54,8 @@ def test_original_capability_gate_preserves_fixture_level_runtime_gaps_and_scope
     assert records.select(replace(scope, account="another-account"), "IBKR", caps, ib_server_version=180) is None
     assert records.select(scope, "IBKR", caps, ib_server_version=181) is None
     assert records.select(scope, "IBKR", replace(caps, revision="new-code"), ib_server_version=180) is None
-    with pytest.raises(BrokerCapabilityError, match="CAPABILITY_NOT_CERTIFIED"):
-        observed.require_entry(scope=scope, structure="LONG_CALL", route="NATIVE", feed="OPRA", now=datetime.now(timezone.utc))
+    assert observed.require_entry(scope=scope, structure="LONG_CALL", route="NATIVE", feed="OPRA",
+        now=datetime.now(timezone.utc)) == observed.shapes[0]
     changed = {**wire, "reviewed_by": "changed"}
     with pytest.raises(ValidationError, match="CERTIFICATE_INVALID"):
         AccountCertificate.model_validate(changed)
@@ -101,14 +101,14 @@ def test_typed_http_certificate_read_and_durable_archive_use_verified_account():
             try:
                 async with http_client(context) as (client, _, _):
                     result = await client.option_capabilities(scope)
-                    assert result.quotes.status == "FIXTURE_VERIFIED"
-                    assert result == await context.certified_read(scope)
+                    assert result == caps
+                    assert result == await context.capability_read(scope)
                     permission = await client.option_account_permissions(scope)
                     assert permission.approval_status == "UNKNOWN"  # fixture cannot grant approval
                     async with sessions() as session:
                         row = (await session.execute("""SELECT raw_payload FROM broker_option_lifecycle_evidence
                             WHERE account_key=:key AND raw_hash=:hash""", {"key": scope.execution_target, "hash": wire["certificate_hash"]})).mappings().first()
-                    assert row is not None and bytes(row["raw_payload"]) == canonical_bytes({k:v for k,v in wire.items() if k != "certificate_hash"})
+                    assert row is None  # No certificate is read or stored on this route.
             finally:
                 async with sessions() as session:
                     await session.execute("DELETE FROM broker_option_lifecycle_evidence WHERE account_key=:key", {"key": scope.execution_target})

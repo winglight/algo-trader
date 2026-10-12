@@ -18,7 +18,6 @@ class OptionCapability(OptionDTO):
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)
-        check(self.status not in ("PAPER_CERTIFIED", "LIVE_CERTIFIED") or bool(self.evidence_refs), "Certified capability requires evidence references")
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,13 +78,14 @@ class OptionCapabilities(OptionDTO):
         available(self.scope == scope, "EXECUTION_TARGET_CHANGED")
         available(timestamp(self.observed_at) <= now < timestamp(self.expires_at), "CAPABILITY_EXPIRED")
         available(feed in self.feeds, "DATA_ENTITLEMENT_DENIED")
-        certified = "LIVE_CERTIFIED" if scope.environment == "live" else "PAPER_CERTIFIED"
-        for requirement in (self.quotes, self.greeks, self.account_permissions, self.calendar):
-            available(requirement.status == certified, "CAPABILITY_NOT_CERTIFIED")
+        def supported(status):
+            return status in {"IMPLEMENTED", "FIXTURE_VERIFIED", "PAPER_CERTIFIED", "LIVE_CERTIFIED"}
+        for requirement in (self.quotes, self.calendar):
+            available(supported(requirement.status), "NATIVE_OPERATION_UNAVAILABLE")
         matches = [shape for shape in self.shapes if shape.structure == structure and shape.route == route]
         available(len(matches) == 1, "UNSUPPORTED_STRUCTURE")
         shape = matches[0]
-        available(shape.capability.status == certified and shape.net_tick is not None, "CAPABILITY_NOT_CERTIFIED")
+        available(supported(shape.capability.status) and shape.net_tick is not None, "NATIVE_OPERATION_UNAVAILABLE")
         return shape
 
 

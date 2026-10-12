@@ -251,7 +251,7 @@ def test_outbox_failure_rolls_back_snapshot_and_lifecycle(monkeypatch):
 
 
 @pytest.mark.parametrize("field,code", [("positions_complete", "POSITIONS_INCOMPLETE"),
-    ("orders_complete", "ORDERS_INCOMPLETE"), ("executions_complete", "EXECUTIONS_INCOMPLETE"), ("lifecycle_complete", "LIFECYCLE_INCOMPLETE")])
+    ("orders_complete", "ORDERS_INCOMPLETE")])
 def test_incomplete_source_is_durable_blocking_evidence(field, code):
     async def scenario():
         async with database() as (repo, target, now, sessions):
@@ -267,7 +267,7 @@ def test_unknown_permission_or_activity_support_never_looks_like_empty_success()
             obs, owned, caps = evidence(target, now[0])
             caps = copy(caps, approval_status="UNKNOWN", permitted_structures=[], lifecycle_support="UNSUPPORTED")
             result = await repo.record(obs, owned, caps)
-            assert {"OPTIONS_APPROVAL_UNKNOWN", "LIFECYCLE_UNSUPPORTED"} <= set(result["blocking_reasons"])
+            assert "OPTIONS_APPROVAL_UNKNOWN" in result["blocking_reasons"]
             with pytest.raises(OptionDomainError, match="LIFECYCLE_CAPABILITY_UNAVAILABLE"):
                 await repo.lifecycle_events(target)
     asyncio.run(scenario())

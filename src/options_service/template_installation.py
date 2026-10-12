@@ -82,6 +82,9 @@ async def apply_template(service,basket_id,request,subject,command_id):
         require(spec['plan_version']==basket['plan_version']+1,'PLAN_DRAFT_REQUIRED','Save preferences for the next plan first.')
         pin=body['pin'];package=await installed_definition(repository,subject,pin,session)
         require_execution_template(package.definition)
+        if pin['kind']=='PRICING' and package.definition.algorithm_version=='model-pricing/1':
+            require(draft.get('model_policy') is not None, 'MODEL_POLICY_REQUIRED',
+                'Save the model target and fixed entry terms before applying this template.')
         require(package.environment==spec['execution_target']['environment'],'EXCHANGE_AUDIENCE_MISMATCH','Template environment differs from the plan.')
         require({leg['contract']['underlying'] for leg in spec['legs']}<=set(package.definition.underlying_scope),
             'TEMPLATE_SCOPE_MISMATCH','Plan underlying is outside the installed template scope.')

@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from algo_trader_broker_sdk import dataclass_to_payload
 from ati_shared_sdk.common.options.canonical import utc_datetime, utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
-from ati_shared_sdk.common.options.semantics import SUPPORTED_STRUCTURES
+from ati_shared_sdk.common.options.semantics import SUPPORTED_STRUCTURES, execution_status_available
 
 
 async def account_capabilities(service):
@@ -41,23 +41,24 @@ async def account_capabilities(service):
     account_state, adapter_state = observation(account, account=True), observation(adapter)
     permissions, capabilities = account_state['evidence'] or {}, adapter_state['evidence'] or {}
     account_permissions = account if account_state['evidence'] is not None else None
-    certified = 'LIVE_CERTIFIED' if target.environment == 'LIVE' else 'PAPER_CERTIFIED'
     rows = []
     for shape in capabilities.get('shapes', []):
         reasons = list(permissions.get('readiness_reasons', []))
+        reasons = [reason for reason in reasons if reason not in {'LIFECYCLE_SOURCE_UNVERIFIED',
+            'LIFECYCLE_NOT_CERTIFIED','LIVE_DATA_ENTITLEMENT_UNOBSERVED','OPRA_ENTITLEMENT_UNOBSERVED'}]
         if account_permissions is not None and account_permissions.broker_decides_approval:
             reasons = [reason for reason in reasons if reason != 'IB_OPTION_APPROVAL_UNOBSERVED']
         if account_state['state'] != 'CURRENT' or adapter_state['state'] != 'CURRENT':
             reasons.append('CAPABILITY_EVIDENCE_UNAVAILABLE')
         if account_permissions is None or not account_permissions.permits_structure(shape['structure']):
             reasons.append('ACCOUNT_PERMISSION_DENIED')
-        for field in ('trading_entitlement','data_entitlement'):
+        for field in ('trading_entitlement',):
             if field == 'trading_entitlement' and account_permissions is not None and account_permissions.trading_permission_available:
                 continue
             if permissions.get(field) != 'ALLOWED':
                 reasons.append(field.upper()+'_DENIED')
-        if shape['capability']['status'] != certified or any(capabilities.get(field,{}).get('status') != certified for field in ('discovery','quotes','calendar')):
-            reasons.append('CAPABILITY_NOT_CERTIFIED')
+        if not execution_status_available(shape['capability']['status'], target) or any(not execution_status_available(capabilities.get(field,{}).get('status'), target) for field in ('discovery','quotes','calendar')):
+            reasons.append('NATIVE_OPERATION_UNAVAILABLE')
         if shape['structure'] not in SUPPORTED_STRUCTURES or shape['route'] != 'NATIVE' or not shape['net_tick'] or (shape['max_legs'] > 1 and not shape['native_combo']):
             reasons.append('STRUCTURE_NOT_RELEASED')
         if service.proposals is None or service.proposals.feed not in capabilities.get('feeds', []):
