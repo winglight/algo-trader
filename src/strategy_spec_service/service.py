@@ -453,7 +453,7 @@ class StrategySpecService:
         expected = ml_runtime.runtime_manifest
         if (
             payload.get("runtimeId") != expected.runtime_id
-            or payload.get("contractVersion") != expected.contract_version
+            or expected.contract_version not in list(payload.get("supportedContractVersions") or [payload.get("contractVersion")])
             or payload.get("imageDigest") != expected.image_digest
             or payload.get("sourceRevision") != expected.source_revision
             or ml_runtime.decision_contract
@@ -461,7 +461,7 @@ class StrategySpecService:
             or payload.get("executionEnvironment") != "container"
         ):
             raise RuntimeError("ml_inference_runtime_identity_mismatch")
-        return dict(payload)
+        return {**dict(payload), "contractVersion": expected.contract_version}
 
     async def _evaluate_ml_shadow_decision(
         self,
@@ -506,6 +506,13 @@ class StrategySpecService:
         }
         if signal is not None:
             context["signal"] = dict(signal)
+            if ml_runtime.runtime_manifest.contract_version == "ml-decision.v2":
+                context["candidate"] = {
+                    "candidateId": str(signal.get("signalId") or hashlib.sha256(json.dumps(dict(signal), sort_keys=True, default=str).encode()).hexdigest()),
+                    "candidateAction": str(signal.get("action") or signal.get("side") or "").upper(),
+                    "candidateTime": bars[-1].get("end") or bars[-1].get("timestamp"),
+                    "sourceStrategyRef": ml_runtime.upstream_strategy_spec_ref.spec_hash,
+                }
         if ml_runtime.decision_contract == "TARGET_POSITION":
             model_payload = ml_runtime.model_bundle.payload or {}
             model = model_payload.get("model")
@@ -562,6 +569,29 @@ class StrategySpecService:
                 payload = response.json()
         except (httpx.HTTPError, ValueError) as exc:
             raise RuntimeError("ml_inference_evaluation_failed") from exc
+        if ml_runtime.runtime_manifest.contract_version == "ml-decision.v2":
+            from ati_shared_sdk.common.ml_signal import CandidateBinding, MlSignalReceipt, filter_signal, validate_signal_context, validate_signal_policy
+            try:
+                if (not isinstance(payload, Mapping) or payload.get("schemaVersion") != "ml-decision.v2"
+                        or payload.get("packageHash") != release.strategy_package_hash
+                        or payload.get("modelStrategyId") != ml_runtime.model_strategy_id
+                        or payload.get("decisionContract") != ml_runtime.decision_contract
+                        or payload.get("executionMode") != execution_mode):
+                    raise ValueError("ml_inference_response_identity_invalid")
+                contract, confidence_policy = validate_signal_policy(ml_runtime.decision_policy.payload or {})
+                receipt = MlSignalReceipt.model_validate(payload.get("signalReceipt"))
+                now = datetime.now(timezone.utc)
+                validate_signal_context(receipt, contract_ref=contract.ref, bundle_ref=release.strategy_package_hash,
+                    symbol=str(bars[-1].get("symbol") or ""), timeframe=timeframe,
+                    decision_time=self._parse_utc_datetime(bars[-1].get("end") or bars[-1].get("timestamp")),
+                    now=now, candidate=CandidateBinding.model_validate(context["candidate"]) if "candidate" in context else None)
+                result = dict(payload)
+                result["consumedAt"] = now.isoformat()
+                if ml_runtime.decision_contract == "CANDIDATE_FILTER":
+                    result["confidenceFilter"] = filter_signal(receipt, confidence_policy)
+                return result
+            except (ValueError, TypeError, AttributeError) as exc:
+                raise RuntimeError(f"ml_inference_response_contract_invalid:{exc}") from exc
         allowed_decisions = (
             {"ACCEPT", "VETO"}
             if ml_runtime.decision_contract == "CANDIDATE_FILTER"
@@ -7455,6 +7485,9 @@ class StrategySpecService:
                 f"{ml_signal_score_node_id}-{decision_stamp}"
             )
             variables["__mlSignalScoreDecision__"] = ml_signal_score_decision
+            if ml_runtime_spec.runtime_manifest.contract_version == "ml-decision.v2":
+                variables["__mlSignalPolicy__"] = ml_runtime_spec.decision_policy.payload
+                variables["__mlSignalConsumedAt__"] = ml_signal_score_decision["consumedAt"]
         elif (
             ml_runtime_spec is not None
             and ml_runtime_spec.decision_contract == "TARGET_POSITION"
@@ -12051,27 +12084,41 @@ class StrategySpecService:
         ]
         if not decisions:
             raise ValueError("ml_observation_decisions_missing")
-        decision_names = [
-            str(dict(item.get("payload") or {}).get("decision") or "").upper()
-            for item in decisions
-        ]
-        allowed_decisions = (
-            {"ACCEPT", "VETO"}
-            if ml_runtime.decision_contract == "CANDIDATE_FILTER"
-            else {"BUY", "SELL", "NO_SCORE"}
-            if ml_runtime.decision_contract == "SIGNAL_SCORE"
-            else {"SHORT", "FLAT", "LONG"}
-        )
-        if any(item not in allowed_decisions for item in decision_names):
-            raise ValueError("ml_observation_decision_contract_invalid")
-        if ml_runtime.decision_contract == "TARGET_POSITION":
-            expected_positions = {"SHORT": -1, "FLAT": 0, "LONG": 1}
-            if any(
-                isinstance((position := dict(item.get("payload") or {}).get("targetPosition")), bool)
-                or position != expected_positions[decision]
-                for item, decision in zip(decisions, decision_names, strict=True)
-            ):
-                raise ValueError("ml_observation_target_position_invalid")
+        standard_funnel = None
+        if ml_runtime.runtime_manifest.contract_version == "ml-decision.v2":
+            from ati_shared_sdk.common.ml_signal import MlSignalReceipt, signal_funnel, validate_signal_policy
+            contract, confidence = validate_signal_policy(ml_runtime.decision_policy.payload or {})
+            receipts = []
+            for item in decisions:
+                payload = dict(item.get("payload") or {})
+                receipt = MlSignalReceipt.model_validate(payload.get("signalReceipt"))
+                if payload.get("packageHash") != release.strategy_package_hash or receipt.bundle_ref != release.strategy_package_hash or receipt.contract_ref != contract.ref:
+                    raise ValueError("ml_observation_signal_identity_mismatch")
+                receipts.append(receipt)
+            standard_funnel = signal_funnel(receipts, confidence)
+            decision_names = []
+        else:
+            decision_names = [
+                str(dict(item.get("payload") or {}).get("decision") or "").upper()
+                for item in decisions
+            ]
+            allowed_decisions = (
+                {"ACCEPT", "VETO"}
+                if ml_runtime.decision_contract == "CANDIDATE_FILTER"
+                else {"BUY", "SELL", "NO_SCORE"}
+                if ml_runtime.decision_contract == "SIGNAL_SCORE"
+                else {"SHORT", "FLAT", "LONG"}
+            )
+            if any(item not in allowed_decisions for item in decision_names):
+                raise ValueError("ml_observation_decision_contract_invalid")
+            if ml_runtime.decision_contract == "TARGET_POSITION":
+                expected_positions = {"SHORT": -1, "FLAT": 0, "LONG": 1}
+                if any(
+                    isinstance((position := dict(item.get("payload") or {}).get("targetPosition")), bool)
+                    or position != expected_positions[decision]
+                    for item, decision in zip(decisions, decision_names, strict=True)
+                ):
+                    raise ValueError("ml_observation_target_position_invalid")
         latencies = sorted(
             float(value)
             for value in (
@@ -12087,10 +12134,10 @@ class StrategySpecService:
             raise ValueError("ml_observation_latency_evidence_incomplete")
         p95_index = min(math.ceil(len(latencies) * 0.95) - 1, len(latencies) - 1)
         p95_latency = latencies[p95_index]
-        missing_inputs = sum(
+        missing_inputs = (standard_funnel["NOT_READY"] if standard_funnel else 0) + sum(
             1 for item in selected if item.get("event_name") == "workflow.input_blocked"
         )
-        runtime_errors = sum(
+        runtime_errors = (standard_funnel["ERROR"] if standard_funnel else 0) + sum(
             1
             for item in selected
             if str(item.get("severity") or "").lower() == "error"
@@ -12113,6 +12160,8 @@ class StrategySpecService:
         ]
         sessions = len({value.date().isoformat() for value in timestamps})
         observed = len(decisions) + missing_inputs + runtime_errors
+        if standard_funnel:
+            observed -= standard_funnel["NOT_READY"] + standard_funnel["ERROR"]
         missing_rate = missing_inputs / observed if observed else 1.0
         error_rate = runtime_errors / observed if observed else 1.0
         gate_passed = (
@@ -12185,6 +12234,7 @@ class StrategySpecService:
             metrics=MlObservationMetrics(
                 sessions=sessions,
                 decisions=len(decisions),
+                signalFunnel=standard_funnel,
                 accepted=decision_names.count("ACCEPT"),
                 vetoed=decision_names.count("VETO"),
                 buys=decision_names.count("BUY"),
