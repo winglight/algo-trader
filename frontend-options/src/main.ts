@@ -1,6 +1,7 @@
 import {protectionObservation} from './protection-observation';
 import {accountLimitsPanel,bindAccountLimits} from './account-limits';
-import {ApiError,request,sessionToken,watch} from './api';
+import {ApiError,request,sessionToken} from './api';
+import {followEvents} from './event-sync';
 import {importActions,bindImportActions} from './import-actions';
 import {planActions,bindPlanActions} from './plan-actions';
 import {bindWorkspaceFrame} from './workspace-frame';
@@ -26,7 +27,7 @@ const esc=(value:unknown)=>text(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'
 const labels:Record<string,string>={inbox:'接收箱',baskets:'交易组合',rounds:'交易轮次',orders:'订单与对账',calendar:'到期与动作日历',accounts:'账户与 Adapter 能力',templates:'本地已安装规则',health:'运行健康',audit:'操作审计',performance:'方案绩效',settings:'研究同步与设置'};
 const status:Record<string,string>={RECEIVED:'待复核',REVIEW_PENDING:'复核中',REVIEWED:'已复核',ACCEPTED:'已接受',DRAFT:'草案',READY:'就绪',RUNNING:'运行中',
   PREPARING:'准备中',WAITING_TRIGGER:'等待入场条件',OPEN_ACCEPTED:'开仓已受理',PROTECTED:'保护中',CLOSED:'已结束',CANCELED:'已取消',BLOCKED:'已阻断',UNKNOWN:'待对账'};
-let controller=new AbortController(),detailController=new AbortController(), generation=0, selected='', section='inbox', lastCursor=0, dirty=false;
+let controller=new AbortController(),detailController=new AbortController(), generation=0, selected='', selectedDate:string|undefined, section='inbox', lastCursor=0, dirty=false;
 let lastToken=sessionToken();
 const badge=(value:unknown)=>`<span class="badge">${esc(status[text(value)] || value)}</span>`;
 const stateBadge=(item:Record<string,unknown>)=>badge(item.state==='PREPARING' &&
@@ -68,7 +69,7 @@ function list(page:Page){const path=section==='inbox'?'imports':section==='order
   document.querySelector<HTMLButtonElement>('#performance-export')?.addEventListener('click',async event=>{const button=event.currentTarget as HTMLButtonElement;button.disabled=true;const search=new URLSearchParams(location.search);search.delete('cursor');try{await downloadPerformance(search,controller.signal);}catch(error){if(!controller.signal.aborted)notice(error instanceof Error?error.message:'导出失败',true);}finally{button.disabled=false;}});
   document.querySelector('#next')?.addEventListener('click',()=>{search.set('cursor',String(section==='health'?object(page.rounds).next_cursor:page.next_cursor));navigate(`/options/${section}?${search}`);});
 }
-async function details(id:string,path:string,tradeDate?:string){const revision=generation;selected=id;dirty=false;detailController.abort();detailController=new AbortController();const detailSignal=detailController.signal;
+async function details(id:string,path:string,tradeDate?:string){const revision=generation;selected=id;selectedDate=tradeDate;dirty=false;detailController.abort();detailController=new AbortController();const detailSignal=detailController.signal;
   const panel=document.querySelector<HTMLElement>('#detail')!;panel.hidden=false;panel.innerHTML='正在读取详情…';
   try{const endpoint=path==='calendar'?`/baskets/${encodeURIComponent(id)}/calendar${tradeDate?'?trade_date='+encodeURIComponent(tradeDate):''}`:`/${path}/${encodeURIComponent(id)}`;const item=await request<Row>(endpoint,detailSignal);if(revision!==generation || selected!==id)return;
     let body='',workspaceHeader='';
@@ -117,14 +118,17 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
     document.querySelector('#close-detail')!.addEventListener('click',()=>{selected='';detailController.abort();panel.hidden=true;document.querySelector<HTMLElement>('#content')!.hidden=false;document.querySelector('h1')!.textContent=labels[section];document.querySelector('.breadcrumb b')!.textContent=labels[section];document.querySelector('.pagehead p')!.textContent=descriptions[section];});
   }catch(error){if(!detailSignal.aborted){panel.hidden=true;document.querySelector<HTMLElement>('#content')!.hidden=false;notice(error instanceof Error?error.message:'读取失败',true);}}
 }
-async function load(){detailController.abort();controller.abort();controller=new AbortController();const revision=++generation;
+async function load(preserveSelection=false){const previous=preserveSelection?selected:'',previousDate=selectedDate;detailController.abort();controller.abort();controller=new AbortController();const revision=++generation;
   const match=location.pathname.match(/^\/options\/(inbox|baskets|rounds|orders|calendar|accounts|templates|health|audit|performance|settings)(?:\/([^/]+))?\/?$/);section=match?.[1] || 'inbox';selected='';skeleton();
   if(!sessionToken()){document.querySelector('#content')!.innerHTML='<div class="empty"><h2>请先登录</h2><p>使用主界面的现有本地账户登录后返回。</p><a class="button" href="/">前往登录</a></div>';return;}
   try{const path=section==='inbox'?'imports':section==='orders'?'rounds':section==='health'?'operations/health':section==='accounts'?'accounts/current':section==='templates'?'templates/installed':section==='settings'?'consent':section,search=new URLSearchParams(location.search);search.set('limit','50');
     const feed=await request<{projection_revision:number}>('/events?limit=1',controller.signal);
     const page=await request<Page>(`/${path}${section==='settings'?'':'?'+search}`,controller.signal);if(revision!==generation)return;lastCursor=feed.projection_revision;list(page);
     if(match?.[2])await details(decodeURIComponent(match[2]),path);
-    if(!document.hidden)void watch(lastCursor,controller.signal,(_event,sequence)=>{lastCursor=sequence;notice(dirty?'交易状态已更新，已保留当前输入。':'交易状态已更新，请刷新查看。');}).catch(()=>{if(revision===generation && !controller.signal.aborted)notice('状态连接已断开，请刷新恢复。',true);});
+    else if(previous)await details(previous,section==='health'?'rounds':section==='settings'?'research/batches':path,previousDate);
+    if(!document.hidden)void followEvents({signal:controller.signal,active:()=>revision===generation&&!document.hidden,
+      cursor:()=>lastCursor,dirty:()=>dirty,resetCursor:sequence=>{lastCursor=sequence;},reload:()=>{void load(true);},notice,
+      event:(_event,sequence)=>{lastCursor=sequence;notice(dirty?'交易状态已更新，已保留当前输入。':'交易状态已更新，请刷新查看。');}});
   }catch(error){if(revision!==generation || controller.signal.aborted)return;if(section==='settings'&&error instanceof ApiError&&['EXCHANGE_UNCONFIGURED','RESEARCH_OWNER_REQUIRED'].includes(error.code)){document.querySelector('#content')!.innerHTML=accountLimitsPanel()+settingsUnavailable(error,esc);bindAccountLimits(controller.signal,esc,error=>notice(error instanceof Error?error.message:'限额操作未完成',true),()=>{dirty=true;});return;}const message=error instanceof Error?error.message:'读取失败';document.querySelector('#content')!.innerHTML=`<div class="empty"><h2>暂时无法读取</h2><p>${esc(message)}</p></div>`;if(error instanceof ApiError)notice(error.code,true);}
 }
 function navigate(path:string){history.pushState(null,'',path);void load();}

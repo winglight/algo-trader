@@ -32,15 +32,29 @@ export async function request<T>(path:string, signal:AbortSignal, body?:unknown,
   return payload as T;
 }
 export async function watch(cursor:number,signal:AbortSignal,onEvent:(event:Record<string,unknown>,sequence:number)=>void){
-  return watchStream('/events',signal,(event,_type,id)=>{if(id)onEvent(event,Number(id));},{'Last-Event-ID':String(cursor)});
+  let position=cursor;
+  await watchStream('/events',signal,(event,type,id)=>{
+    if(type==='gap'||type==='resync_required')throw new ApiError('EVENT_CURSOR_GAP','事件已断档，请重新读取当前状态。',409);
+    if(!id)return;
+    const sequence=Number(id);
+    if(!/^\d+$/.test(id)||!Number.isSafeInteger(sequence)||sequence>position+1)
+      throw new ApiError('EVENT_CURSOR_GAP','事件序列已断档，请重新读取当前状态。',409);
+    if(sequence<=position)return;
+    position=sequence;onEvent(event,sequence);
+  },{'Last-Event-ID':String(cursor)});
+  if(!signal.aborted)throw new ApiError('EVENTS_UNAVAILABLE','状态连接已结束，正在恢复。',503);
 }
 export async function watchStream(path:string,signal:AbortSignal,onEvent:(event:Record<string,unknown>,type:string,id:string|undefined)=>void,extra:Record<string,string>={}){
   const token=sessionToken(); if(!token) throw new ApiError('AUTH_REQUIRED','请先登录。',401);
   const response=await fetch('/options-api/v1'+path,{signal,headers:{Accept:'text/event-stream',Authorization:`Bearer ${token}`,...extra}});
-  if(!response.ok || !response.body) throw new ApiError('EVENTS_UNAVAILABLE','状态连接已断开，请刷新。',response.status);
+  if(!response.ok){
+    const payload=await response.json().catch(()=>null),problem=payload?.error||payload?.detail;
+    throw new ApiError(problem?.code||'EVENTS_UNAVAILABLE',problem?.message||'状态连接已断开，请刷新。',response.status);
+  }
+  if(!response.body)throw new ApiError('EVENTS_UNAVAILABLE','状态连接已断开，请刷新。',response.status);
   const reader=response.body.getReader(), decoder=new TextDecoder(); let buffer='';
   try {while(!signal.aborted){const next=await reader.read();if(next.done) break;
-    buffer+=decoder.decode(next.value,{stream:true}).replace(/\r\n/g,'\n');
+    buffer=(buffer+decoder.decode(next.value,{stream:true})).replace(/\r\n/g,'\n');
     let boundary:number;
     while((boundary=buffer.indexOf('\n\n'))>=0){const frame=buffer.slice(0,boundary);buffer=buffer.slice(boundary+2);
       const lines=frame.split('\n'), id=lines.find(line=>line.startsWith('id:'))?.slice(3).trim();
