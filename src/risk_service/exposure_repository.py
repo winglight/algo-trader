@@ -385,9 +385,9 @@ class ExposureRepository:
             proof = strict_json_loads(budget["admission_evidence"])
             require(digest(proof) == budget["admission_evidence_hash"], "ADMISSION_EVIDENCE_INVALID", "Account activation proof changed.")
             policy = proof["policy"]
-            require(utc_datetime(policy["as_of"]).replace(tzinfo=None) <= now < utc_datetime(policy["expires_at"]).replace(tzinfo=None),
-                    "ADMISSION_POLICY_UNAVAILABLE", "Account risk policy needs renewal before new exposure.")
             if not reducing:
+                require(utc_datetime(policy["as_of"]).replace(tzinfo=None) <= now < utc_datetime(policy["expires_at"]).replace(tzinfo=None),
+                        "ADMISSION_POLICY_UNAVAILABLE", "Account risk policy needs renewal before new exposure.")
                 require(self.admission_policies is not None, "ADMISSION_POLICY_UNAVAILABLE",
                         "New exposure requires the current server account allowlist.")
                 scope = AccountScope(broker=budget["broker"], environment=budget["environment"], account_id=budget["account_id"])
