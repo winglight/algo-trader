@@ -119,16 +119,9 @@ reports `options_guardian_workers_ready` (Risk) and
 does not replace current Account/Market/policy/lease checks.
 
 ```bash
-python3 scripts/env/generate_options_env.py --overwrite
-./scripts/run/backend.sh options
-# Or start it under the existing background process monitor:
-./scripts/run/backend.sh start options
-# Check or restart only Options:
-./scripts/run/backend.sh options status
-./scripts/run/backend.sh restart options
-# In another terminal, start the independent UI; its dev proxy uses the Gateway.
-cd frontend-options
-npm run dev
+docker exec -w /app algo-trader-backend python scripts/env/generate_options_env.py --overwrite
+docker compose -f docker/docker-compose.yml --profile options up -d options-service frontend-options
+docker compose -f docker/docker-compose.yml restart options-service
 ```
 
 The launcher recognizes `options` and `options-service`, uses the independent
@@ -144,6 +137,39 @@ service/UI containers. The service is advertised as `options-service:8118`
 inside that network and is reached through the Gateway. The main frontend
 proxies `/options/` to `frontend-options`. The public installer and its image
 publishing list are unchanged; this stage is for local execution only.
+
+The local trading system, Cloud, frontends and debugging processes run in their
+Compose containers. Options publishes `127.0.0.1:8118`; its frontend publishes
+`127.0.0.1:5175` and is also available at the main frontend `/options/` path.
+Use the main frontend path to retain the existing same-origin Local login.
+
+`scripts/maintenance/configure_options_studio_pairing.py` runs in a maintenance
+container with Local mounted at `/app`, Cloud at `/cloud`, and Shared at
+`/app/packages/ati-shared-sdk`. It verifies the real licensed installation and
+its Cloud owner, retains the existing Ed25519 key/token on reruns, and configures
+only the PAPER audience. Pass `--cloud-root /cloud --feed IBKR_LIVE`; that feed
+name means IB's current quotes, while the account scope remains PAPER. Optional
+`--indicative-source` reuses existing Alpaca credentials for this owner's private
+indicative research source. Secrets remain in ignored mode-0600 files and Cloud's
+existing encrypted provider store. Recreate Studio/Options to load their env files.
+
+For a legacy installation without registered accounts, run
+`scripts/maintenance/prepare_options_paper_profile.py` in the existing Runner
+image with the same Local/Shared mounts. It preserves existing keys, uses the
+original profile installer with a separate read-only IB probe client, and enables
+the database registry only after a real PAPER account is verified. Restart Runner
+and the main API, then run the command with `--establish-context` after explicitly
+selecting IB Paper. This binds its verified account and durable generation;
+new entries remain disabled and no orders are sent.
+
+The original M3 engineering flow can run with the sibling workspace mounted at
+`/workspace` using `scripts/maintenance/run_options_m3_container_flow.py`. Run
+`--only cloud` in the Studio image and `--only local` in the Runner image. Each
+uses fresh owned UUID databases in the existing test MariaDB and removes them
+afterwards; all HTTP peers run inside the test container. Local verification stops
+after signed reception, review, draft acceptance, proposal and confirmed plan,
+before any submission. The full original trading test remains available without
+`ATI_OPTIONS_M3_MAIN_FLOW_ONLY=true`; its execution acceptance is a separate check.
 
 The checked local dependency set is `requirements-options.lock` (Python 3.11,
 macOS arm64). It preserves the tested Local versions and adds Shared SDK runtime
