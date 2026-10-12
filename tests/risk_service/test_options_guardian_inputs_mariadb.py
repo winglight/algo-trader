@@ -319,13 +319,15 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     observed = await market.client.calendar(query)
                                     wire = observed.model_dump(mode="json")
                                     current = datetime.now(timezone.utc)
+                                    exercise = min(current + timedelta(hours=2), current.astimezone(ZoneInfo('America/New_York'))
+                                        .replace(hour=23, minute=59, second=59, microsecond=999999).astimezone(timezone.utc))
                                     wire["calendar"]["revision"] = "fixture-entry-session"
                                     for row in wire["calendar"]["sessions"]:
                                         row.update(session_open_at=utc_string(current - timedelta(hours=1)),
                                             session_close_at=utc_string(current + timedelta(hours=2)),
                                             broker_entry_cutoff_at=utc_string(current + timedelta(hours=2)),
                                             broker_close_cutoff_at=utc_string(current + timedelta(hours=2)),
-                                            exercise_cutoff_at=utc_string(current + timedelta(hours=2)))
+                                            exercise_cutoff_at=utc_string(exercise))
                                     wire["due_at"], wire["entry_deadline"], wire["reason_codes"] = calendar_deadlines(query,
                                         option_from_payload(OptionCalendar, wire["calendar"]), wire["capability_status"])
                                     wire["evidence_hash"] = digest({key: value for key, value in wire.items() if key != "evidence_hash"})
@@ -1082,6 +1084,16 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 start_body = confirmed_details["start_request"]
                                 assert start_body == {"expected_version": 6, "plan_hash": content_hash("OptionExecutionSpec", spec.model_dump(mode="json")),
                                     "trade_date": spec.entry_policy.trade_date, "execution_target": target.model_dump(mode="json")}
+                                if os.getenv('ATI_OPTIONS_M3_MAIN_FLOW_ONLY') == 'true':
+                                    assert cloud_peer is not None, 'M3 main flow requires the actual Cloud HTTP peer'
+                                    assert [item['results'][0]['status'] for item in delivered_receipts] == [
+                                        'RECEIVED', 'REVIEWED', 'ACCEPTED_AS_DRAFT']
+                                    assert not market.native.submitted
+                                    print('M3_MAIN_FLOW ' + json.dumps(dict(signed_bundle_received=True,
+                                        receipt_stages=['RECEIVED', 'REVIEWED', 'ACCEPTED_AS_DRAFT'],
+                                        basket_id=spec.basket_id, plan_id=confirmed.json()['plan_id'],
+                                        plan_hash=start_body['plan_hash'], plan_confirmed=True, native_submissions=0)))
+                                    return
                                 # The original accepted-but-unsent cancellation
                                 # now enters through Local's durable user intent.
                                 local.new_entry_enabled = False
