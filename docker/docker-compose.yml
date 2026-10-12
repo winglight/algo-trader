@@ -270,22 +270,16 @@ services:
     restart: unless-stopped
 
   frontend:
-    image: node:22-slim
+    image: algo-trader-frontend:local
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.frontend
+      args:
+        VITE_OPTIONS_UI_ENABLED: "true"
+        VITE_BROKER_ADAPTER_SWITCH_UI_ENABLED: "true"
     container_name: algo-trader-frontend
-    working_dir: /app
-    environment:
-      OPTIONS_FRONTEND_DEV_URL: http://frontend-options:80
-    command: ["bash", "-lc", "./scripts/run/frontend.sh $${FRONTEND_MODE:-dev}"]
-    env_file:
-      - path: ../frontend/.env.example
-      - path: ../frontend/.env
-        required: false
     ports:
-      - "5173:5173"
-    volumes:
-      - ../:/app
-      - *ati-shared-sdk-volume
-      - frontend-node-modules:/app/frontend/node_modules
+      - "5173:80"
     restart: unless-stopped
     depends_on:
       backend:
