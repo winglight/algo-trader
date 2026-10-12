@@ -65,16 +65,18 @@ def test_account_client_discovery_is_lazy_and_lifetime_ownership_is_explicit(mon
                 assert clients[0]._token == "r" * 32
                 assert await clients[0]._path("/internal/options/v1/accounts/paper/snapshots") == "http://account/internal/options/v1/accounts/paper/snapshots"
                 clients[0].snapshot.assert_not_awaited()
-                assert len(bootstraps[0].clients) == 7
+                assert len(bootstraps[0].clients) == 8
                 activation = instance.state.account_admission_activation
                 assert isinstance(activation.orders, OptionOrdersClient)
                 assert isinstance(activation.runner, BrokerRunnerClient)
                 assert activation.exposure is service and activation.policies.rules[0].account.account_id == "configured-account"
                 assert service.admission_policies is activation.policies
+                assert service.repository.admission_policies is activation.policies
                 assert service.terminal_orders is activation.orders
             else:
                 assert not clients and service.account is injected
-                assert len(bootstraps[0].clients) == (5 if mode == "injected" else 4)
+                assert len(bootstraps[0].clients) == (6 if mode == "injected" else 5)
+                assert "broker_calendar_client" in bootstraps[0].clients
                 assert isinstance(service.terminal_orders, OptionOrdersClient) if mode == "injected" else service.terminal_orders is None
         assert instance.state.exposure_service is None and instance.state.exposure_account_evidence is None
         if clients:

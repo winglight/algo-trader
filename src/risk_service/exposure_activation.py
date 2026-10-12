@@ -59,6 +59,7 @@ class AccountAdmissionActivation:
     def __init__(self, exposure, *, policies, orders=None, runner=None):
         self.exposure, self.policies, self.orders, self.runner = exposure, policies, orders, runner
         exposure.admission_policies = policies
+        exposure.repository.admission_policies = policies
 
     async def activate(self, request):
         request = AccountAdmissionActivate.model_validate(request.model_dump(mode="json"))

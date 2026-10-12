@@ -134,6 +134,7 @@ class ExposureRepository:
     def __init__(self, session_factory: Callable, *, clock: Callable[[], datetime] | None = None):
         self.sessions = session_factory
         self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.admission_policies = None
 
     def _now(self) -> datetime:
         now = self.clock()
@@ -379,14 +380,20 @@ class ExposureRepository:
                 WHERE account_key=:key""", {"key": scope.key, "proof": canonical_bytes(proof).decode(), "hash": proof_hash})
         return evidence
 
-    @staticmethod
-    def _ready(budget, now, *, reducing=False, delivery_evidence=None):
+    def _ready(self, budget, now, *, reducing=False, delivery_evidence=None):
         if budget.get("admission_evidence") is not None:
             proof = strict_json_loads(budget["admission_evidence"])
             require(digest(proof) == budget["admission_evidence_hash"], "ADMISSION_EVIDENCE_INVALID", "Account activation proof changed.")
             policy = proof["policy"]
             require(utc_datetime(policy["as_of"]).replace(tzinfo=None) <= now < utc_datetime(policy["expires_at"]).replace(tzinfo=None),
                     "ADMISSION_POLICY_UNAVAILABLE", "Account risk policy needs renewal before new exposure.")
+            if not reducing:
+                require(self.admission_policies is not None, "ADMISSION_POLICY_UNAVAILABLE",
+                        "New exposure requires the current server account allowlist.")
+                scope = AccountScope(broker=budget["broker"], environment=budget["environment"], account_id=budget["account_id"])
+                current = self.admission_policies.resolve(scope, now.replace(tzinfo=timezone.utc))
+                require(current.model_dump(mode="json") == policy, "ADMISSION_POLICY_CONFLICT",
+                        "The active account policy no longer matches the current server allowlist.")
         require(not budget.get("option_recovery_required", False), "ACCOUNT_RECOVERY_REQUIRED", "Late option exposure must be reconciled before new entry.")
         require(budget["options_enabled"], "ACCOUNT_OPTIONS_DISABLED", "Coordinated admission is not enabled for this account.")
         require(budget["all_order_writers_admission_version"] >= 1, "ADMISSION_WRITERS_INCOMPLETE", "Not all account order writers use admission.")

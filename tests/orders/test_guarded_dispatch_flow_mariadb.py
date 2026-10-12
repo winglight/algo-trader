@@ -225,6 +225,16 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 receipt = await activation_client.activate_account(activate)
                 assert receipt.options_enabled and receipt.all_order_writers_admission_version == 1
                 assert await activation_client.activate_account(activate) == receipt
+                # A retained activation is not authority after the operator
+                # removes this account from the current server allowlist.
+                installed_rules = account_policies.rules
+                account_policies.rules = ()
+                with pytest.raises(OptionDomainError, match="ADMISSION_POLICY_UNAVAILABLE"):
+                    async with env.sessions() as session:
+                        env.repo._ready(await env.repo._lock(session, env.scope.key), env.repo._now())
+                account_policies.rules = installed_rules
+                async with env.sessions() as session:
+                    env.repo._ready(await env.repo._lock(session, env.scope.key), env.repo._now())
                 with pytest.raises(OptionDomainError, match="ACCOUNT_ADMISSION_REQUIRED"):
                     async with ordinary_entry(runner_app, adapter):
                         raise AssertionError("Ordinary entry bypassed coordinated admission")
