@@ -98,7 +98,7 @@ async def entry_authority(repository, command, account, *, expected_version=None
             return ExposureService.wire(stored, target)
         require(stored["status"] == "COMMITTED" and stored["bound_order_group_id"] == group.order_group_id,
                 "ENTRY_CLAIM_REQUIRED", "Orders must commit the exact reservation before dispatch.")
-        expiry = min(now + timedelta(seconds=2), utc_datetime(command.expires_at), utc_datetime(state.lease_expires_at),
+        expiry = min(utc_datetime(command.expires_at), utc_datetime(state.lease_expires_at),
             utc_datetime(account.observation.as_of) + timedelta(seconds=5), utc_datetime(account.ownership.as_of) + timedelta(seconds=5),
             utc_datetime(account.capabilities.valid_until))
         approval = OptionDispatchApproval(command_hash=command.payload_hash, guardian_instance_id=state.guardian_owner,
