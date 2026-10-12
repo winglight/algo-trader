@@ -70,9 +70,10 @@ def test_reviewed_permission_input_preserves_native_denial_and_data_unknown():
     value = OptionAccountPermissions(scope, "UNKNOWN", None, (), "DENIED", "UNKNOWN", "UNKNOWN", "AVAILABLE_FUNDS",
         caps.observed_at, caps.expires_at, "native-read", ("IB_CONNECTION_READ_ONLY", "IB_OPTION_APPROVAL_UNOBSERVED"))
     observed = OptionCertificates.permissions(value, record)
-    assert observed.approval_status == "ALLOWED" and observed.permitted_structures == ("LONG_CALL",)
+    assert observed == value
+    assert observed.approval_status == "UNKNOWN" and observed.permitted_structures == ()
     assert observed.trading_entitlement == "DENIED" and observed.data_entitlement == "UNKNOWN"
-    assert observed.lifecycle_support == "UNKNOWN" and observed.reason_codes == ("IB_CONNECTION_READ_ONLY",)
+    assert observed.lifecycle_support == "UNKNOWN" and observed.reason_codes == value.reason_codes
     assert OptionCertificates.permissions(replace(value, approval_status="DENIED"), record).approval_status == "DENIED"
     expired = certificate(caps, reviewed_at="2026-01-01T00:00:00Z", expires_at="2026-01-02T00:00:00Z")
     assert OptionCertificates([expired]).select(scope, "ALPACA", caps) is None

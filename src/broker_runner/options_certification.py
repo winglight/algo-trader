@@ -83,8 +83,6 @@ class AccountCertificate(EvidenceModel):
         require(all(values for values in self.features.values()) and bool(references)
             and all(len(ref) == 64 and all(c in "0123456789abcdef" for c in ref) for ref in references),
             "CERTIFICATE_INVALID", "Certified features need immutable SHA256 evidence references.")
-        require(not self.permitted_structures or self.approval_level is not None and "account_permissions" in self.features,
-            "CERTIFICATE_INVALID", "Account approval requires reviewed permission evidence.")
         require(digest(self.model_dump(mode="json", exclude={"certificate_hash"})) == self.certificate_hash,
             "CERTIFICATE_INVALID", "Certificate contents differ from their pinned hash.")
         return self
@@ -149,20 +147,7 @@ class OptionCertificates:
 
     @staticmethod
     def permissions(native, record):
-        if record is None or record.status == "FIXTURE_VERIFIED" or "account_permissions" not in record.features:
-            return native
-        structures = native.permitted_structures
-        approval, level, trading = native.approval_status, native.approval_level, native.trading_entitlement
-        if approval == "ALLOWED":
-            structures = tuple(s for s in structures if s in record.permitted_structures)
-        elif approval == "UNKNOWN" and record.approval_level is not None:
-            approval, level, structures = "ALLOWED", record.approval_level, tuple(record.permitted_structures)
-        if trading == "UNKNOWN":
-            trading = record.trading_entitlement
-        if record.trading_entitlement == "DENIED":
-            trading = "DENIED"
-        reasons = tuple(r for r in native.reason_codes if r != "IB_OPTION_APPROVAL_UNOBSERVED" or approval == "UNKNOWN")
-        return replace(native, approval_status=approval, approval_level=level, permitted_structures=structures,
-            trading_entitlement=trading, reason_codes=reasons,
-            source_ref=digest([native.source_ref, record.certificate_hash]),
-            expires_at=utc_string(min(utc_datetime(native.expires_at), utc_datetime(record.expires_at))))
+        # Operator metadata cannot grant or deny a broker's account permissions.
+        # IB's missing approval field stays UNKNOWN; actual orders determine
+        # acceptance. Other brokers' reported levels and denials stay intact.
+        return native
