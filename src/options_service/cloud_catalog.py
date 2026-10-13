@@ -85,6 +85,7 @@ class OptionsCloudCatalog:
             if details['state']!='AVAILABLE':
                 # Durable signing-state notifications; never poll Cloud lists.
                 async with client.stream('GET',self.base+'/strategy-studio/options/v1/events',
+                    headers={'Accept':'text/event-stream'},
                     params=dict(resource_type='BUNDLE',resource_id=bundle_id,after_version=0)) as stream:
                     if stream.is_error:
                         await stream.aread(); self.checked_response(stream)
