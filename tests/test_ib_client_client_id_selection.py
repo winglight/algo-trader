@@ -403,3 +403,38 @@ async def test_stream_real_time_price_raises_on_competing_live_session_error() -
     assert error.value.details["nativeCode"] == 10197
 
     await stream.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('module_name', ['src.ib.client', 'algo_trader_broker_adapter_ibkr_paper.client'])
+async def test_stock_quote_stream_keeps_error_listener_across_multiple_ticks(monkeypatch, module_name):
+    from importlib import import_module
+    if module_name.startswith('algo_trader_broker_adapter_'):
+        from pathlib import Path
+        monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'adapters/packages/ibkr-paper/src'))
+    module = import_module(module_name)
+    client = module.IBAsyncClient(IBGatewaySettings(client_id=20))
+    fake_ib = _FakeStreamingIB()
+    fake_ib.pendingTickersEvent = _Event()
+    ticker = _FakeTicker(7)
+    contract = SimpleNamespace(conId=101, symbol="SPY")
+    ticker.contract = contract
+    fake_ib.reqMktData = lambda *args: ticker
+    client._ib = fake_ib
+    client._connected.set()
+    client._loop = asyncio.get_running_loop()
+    monkeypatch.setattr(module, "_build_realtime_price", lambda value: value.bid)
+    stream = await client.stream_real_time_price(contract)
+    for value in (778.37, 778.40):
+        pending = asyncio.create_task(anext(stream))
+        ticker.bid = value
+        fake_ib.pendingTickersEvent.emit([ticker])
+        assert await asyncio.wait_for(pending, 1) == value
+    pending = asyncio.create_task(anext(stream))
+    await asyncio.sleep(0)
+    fake_ib.errorEvent.emit(7, 10197, "No market data during competing live session", None)
+    with pytest.raises(module.IBMarketDataError, match="Real-time market data request rejected by IB"):
+        await pending
+    await stream.aclose()
+    assert not fake_ib.pendingTickersEvent._handlers
+    assert not fake_ib.errorEvent._handlers
