@@ -7,6 +7,7 @@ from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.models import (
     OptionEntryPolicy, OptionExitPolicy, OptionOrderPolicy, OptionRiskPolicy, OptionExecutionSpec,
 )
+from ati_shared_sdk.common.options.semantics import execution_status_available
 from .proposals import LegPriceInput, SaveDraft
 
 ALGORITHM_VERSIONS = dict(valuation="quote-only-1.0.0", entry="option-entry-1.0.0", risk="option-risk-1.0.0",
@@ -25,6 +26,17 @@ class PlanPreferences(EvidenceModel):
     total_fee_bound_cash: str
 
 
+def single_contract_tick(capabilities, contract, target):
+    shapes=[value for value in capabilities.shapes
+        if value.structure == ('LONG_CALL' if contract['right']=='C' else 'LONG_PUT')
+        and value.max_legs==1 and not value.native_combo
+        and execution_status_available(value.capability.status,target) and value.net_tick is not None]
+    ticks={value.net_tick for value in shapes}
+    require(len(ticks)==1,'PRICE_TICK_UNKNOWN',
+        'The broker must supply single-contract price tick metadata; no tick is assumed.')
+    return next(iter(ticks))
+
+
 async def save_preferences(service, basket_id, request, subject, command_id):
     body = request.model_dump(mode="json")
     async with service.repository.sessions() as session:
@@ -36,7 +48,7 @@ async def save_preferences(service, basket_id, request, subject, command_id):
     origin = current["origin"]
     require(origin is not None, "PLAN_SOURCE_REQUIRED", "An accepted source selection is required.")
     # Reuse the same retained draft's immutable bindings when editing. Initial
-    # construction uses the account's explicit single-contract tick certificate,
+    # construction uses the broker's explicit single-contract tick metadata,
     # never guesses a tick from a combo price or a browser value.
     prior = current["draft"] or current["plan"]
     context = current["execution_target"]
@@ -56,19 +68,15 @@ async def save_preferences(service, basket_id, request, subject, command_id):
                 "CAPABILITY_EXPIRED", "Refresh broker metadata before saving preferences.")
         native = {value["canonical_id"]: value for value in origin["bindings"]}
         bindings = []
-        certified = "PAPER_CERTIFIED" if target.environment == "PAPER" else "LIVE_CERTIFIED"
         for leg in origin["selection"]["legs"]:
             contract, raw = leg["contract"], native[leg["contract"]["contract_id"]]
-            shape = [value for value in capabilities.shapes if value.structure == ("LONG_CALL" if contract["right"] == "C" else "LONG_PUT")
-                and value.max_legs == 1 and not value.native_combo and value.capability.status == certified and value.net_tick is not None]
-            require(len({value.net_tick for value in shape}) == 1, "PRICE_TICK_UNKNOWN",
-                    "The account needs explicit single-contract tick metadata; no tick is assumed.")
+            tick=single_contract_tick(capabilities,contract,target)
             require(raw["adapter_id"] == capabilities.adapter_id and raw["adapter_version"] == capabilities.adapter_version,
                     "CONTRACT_BINDING_CHANGED", "Review source bindings after an adapter change.")
             bindings.append(dict(leg_id=leg["leg_id"], contract_id=contract["contract_id"], broker=target.broker,
                 environment=target.environment, profile_id=target.profile_id, generation=target.expected_generation,
                 provider_contract_id=raw["broker_contract_id"], local_symbol=raw["local_symbol"], exchange=raw["exchange"],
-                trading_class=None, min_tick=shape[0].net_tick, qualified_at=raw["qualified_at"],
+                trading_class=None, min_tick=tick, qualified_at=raw["qualified_at"],
                 metadata_hash=digest(contract)))
     spec = OptionExecutionSpec.model_validate(dict(protocol="option-execution/1.0", basket_id=basket_id,
         selection_hash=origin["selection"]["content_hash"], plan_version=(current["plan"]["version"] if current["plan"] else 0)+1,
