@@ -99,8 +99,8 @@ class LocalProposalService:
             await self.repository.basket(session, saved["basket_id"], subject)
             return checked(saved["payload"], saved["payload_hash"])
 
-    async def save_draft(self, request, subject, command_id, *, receipt_kind="DRAFT", receipt_request=None):
-        await self.service.check_plan_source(request.spec, subject,model_policy=request.model_policy)
+    async def save_draft(self, request, subject, command_id, *, receipt_kind="DRAFT", receipt_request=None, refresh_context=None):
+        await self.service.check_plan_source(request.spec, subject,model_policy=request.model_policy,source_context=refresh_context)
         await self.service.guard.guard(request.spec.execution_target)
         body, basket_id = request.model_dump(mode="json"), request.spec.basket_id
         receipt_request = body if receipt_request is None else receipt_request
@@ -114,6 +114,15 @@ class LocalProposalService:
                     "ROUND_ACTIVE", "A running round keeps its confirmed plan.")
             require(request.spec.plan_version == basket["plan_version"] + 1,
                     "PLAN_VERSION_CONFLICT", "Draft must name the next plan version.")
+            if refresh_context is not None:
+                from .preferences import check_draft_reconnection
+                check_draft_reconnection(dict(execution_target=checked(basket["context"], basket["context_hash"]),
+                    plan=basket["current_plan_id"], status=basket["status"]), request.spec.execution_target)
+                require(checked(basket["context"], basket["context_hash"]) == refresh_context,
+                        "EXECUTION_TARGET_CHANGED", "Draft connection changed during save.")
+                target = request.spec.execution_target.model_dump(mode="json")
+                await session.execute("UPDATE option_local_basket SET context=:context,context_hash=:hash WHERE basket_id=:id",
+                    {"id": basket_id, "context": wire(target), "hash": digest(target)})
             result = {"basket_id": basket_id, "resource_version": request.expected_version + 1, **body}
             await self._draft(session, basket_id, result)
             await self.repository.receipt(session, basket_id, subject, command_id, receipt_kind, receipt_request, result)
