@@ -1,5 +1,6 @@
 """Bound-account research cards and explicit idempotent Local draft imports."""
 import json
+from urllib.parse import quote
 from urllib.parse import urlparse
 
 import httpx
@@ -55,6 +56,22 @@ class OptionsCloudCatalog:
             retained=imported.get(item['selection_id'])
             item.update(imported=retained is not None,import_id=retained['import_id'] if retained else None)
         return result
+
+    async def reference(self, import_id, subject):
+        # Opening a packet reads its immutable Cloud snapshot, never current
+        # quotes and never another Local user's packet or Cloud account.
+        packet = await self.importer.get(import_id, subject)
+        selections = packet['bundle']['selections']
+        items = []
+        async with httpx.AsyncClient(headers=self.headers, timeout=30) as client:
+            for selection in selections:
+                quotes = []
+                for leg in selection['legs']:
+                    path = '/strategy-studio/options/v1/snapshots/' + quote(selection['snapshot_id'], safe='') + '/contracts/' + quote(leg['contract']['contract_id'], safe='')
+                    detail = self.checked_response(await client.get(self.base + path))
+                    quotes.append(dict(contract_id=leg['contract']['contract_id'], **{key: detail['quote'].get(key) for key in ('bid', 'ask', 'quote_at')}))
+                items.append(dict(selection_id=selection['selection_id'], quotes=quotes))
+        return dict(items=items)
 
     async def import_selection(self, selection_id, subject):
         if self.importer is None:

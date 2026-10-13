@@ -32,7 +32,8 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
         {"authorization", "accept", "content-type", "idempotency-key", "last-event-id", "x-request-id"}}
     if "authorization" not in headers and request.cookies.get("access_token"):
         headers["authorization"] = "Bearer " + request.cookies["access_token"]
-    if path=='cloud-selections' or path.startswith('cloud-selections/'):
+    if path=='cloud-selections' or path.startswith('cloud-selections/') or (
+            path.startswith('imports/') and path.endswith('/cloud-reference') and len(path.split('/')) == 3):
         # Reuse the SPEC Runtime bound-account forwarding contract. Browser
         # supplied private headers are excluded above and replaced here.
         headers.update(cloud_context_headers_from_request(request))
