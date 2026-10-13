@@ -1,6 +1,6 @@
 """Local basket/plan/round authority; no writes to other services' tables."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -136,6 +136,10 @@ class LocalOptionsRepository:
                     "EXECUTION_TARGET_CHANGED", "Plan context differs from the basket.")
             result = {"review_id": self.operation_id(request.spec.basket_id, subject, command_id),
                       "request": body, "decision": decision.model_dump(mode="json")}
+            # This is a user choice window, never execution authority. Entry
+            # independently collects current quotes/account evidence at start.
+            result["confirm_until"] = utc_string(min(await self.now(session) + timedelta(seconds=60),
+                utc_datetime(request.spec.entry_policy.entry_deadline)))
             result["review_hash"] = digest(result)
             await self.receipt(session, request.spec.basket_id, subject, command_id, "REVIEW", body, result)
             return result
@@ -159,7 +163,8 @@ class LocalOptionsRepository:
             decision, now = review["decision"], await self.now(session)
             require(decision["allowed"] and decision["evidence"] is not None,
                     "PLAN_REVIEW_BLOCKED", "The reviewed plan is not eligible for confirmation.")
-            require(now < utc_datetime(decision["evidence"]["expires_at"]), "PLAN_REVIEW_EXPIRED", "Refresh the plan preview.")
+            require(now < utc_datetime(review.get("confirm_until", decision["evidence"]["expires_at"])),
+                    "PLAN_REVIEW_EXPIRED", "Refresh the plan preview.")
             from copy import deepcopy
             reviewed_spec = review["request"]["spec"]
             spec = deepcopy(reviewed_spec)
