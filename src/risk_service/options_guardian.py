@@ -135,6 +135,10 @@ class OptionGuardian:
         if self.account is not None:
             try:
                 account = await self.account.snapshot(state.execution_target, refresh=True)
+                # Native account reads can take several seconds and deliver
+                # executions. Observe the resulting journal after that read,
+                # rather than submitting an already stale ownership view.
+                orders = await self._orders().protection_snapshot(query)
             except OptionDomainError as exc:
                 LOGGER.warning("Guardian Account observation unavailable: %s", exc.code)
         # Account unavailability cannot erase already committed Orders fills.
@@ -153,7 +157,26 @@ class OptionGuardian:
         return await self.repository.evaluate(state.protection_session_id, state.execution_target,
             owner=self.instance_id, epoch=state.guardian_epoch, market=market)
 
+    async def exit_inputs(self, details):
+        state = details.session
+        require(self.account is not None and self.market is not None,
+                'EXIT_INPUTS_UNAVAILABLE', 'Closing needs native account and limit quotes.')
+        query = ProtectionOrdersQuery(context=state.execution_target, protection_session_id=state.protection_session_id,
+            basket_id=details.spec.basket_id, round_id=state.round_id, plan_hash=state.plan_hash)
+        market_query = OptionMarketQuery(context=state.execution_target, legs=details.spec.legs,
+            bindings=details.spec.bindings, purpose='PROTECTION', max_age_ms=5000,
+            max_leg_skew_ms=details.spec.entry_policy.max_leg_skew_ms)
+        account = await self.account.snapshot(state.execution_target, refresh=True)
+        require(account.complete, 'ACCOUNT_RECONCILIATION_REQUIRED',
+                'Native account reconciliation: '+', '.join(account.blocking_reasons))
+        market = await self.market.snapshot(market_query)
+        orders = await self._orders().protection_snapshot(query)
+        await self.repository.record_inputs(orders, account, owner=self.instance_id, epoch=state.guardian_epoch)
+        return await self.repository.evaluate(state.protection_session_id, state.execution_target,
+            owner=self.instance_id, epoch=state.guardian_epoch, market=market)
+
     async def close(self, details):
+        details = await self.exit_inputs(details)
         state = details.session
         authority = await self.repository.authorize_close(state.protection_session_id, state.execution_target,
             owner=self.instance_id, epoch=state.guardian_epoch)
@@ -171,9 +194,11 @@ class OptionGuardian:
         receipt = await self._orders().reconcile_protection(ProtectionTerminalRequest(query=query,
             guardian_instance_id=self.instance_id, guardian_epoch=state.guardian_epoch,
             unaccepted_command=details.entry_authorization.command if abort_unaccepted else None))
-        account = await self.account.snapshot(state.execution_target, refresh=True)
-        orders = await self._orders().protection_snapshot(query)
-        return await self.repository.finalize(receipt, orders, account, owner=self.instance_id, epoch=state.guardian_epoch)
+        # The terminal receipt already contains independently read native
+        # Account and Orders evidence. Repeating both reads here expires that
+        # exact proof without adding a new terminal fact.
+        return await self.repository.finalize(receipt, receipt.orders, receipt.account,
+            owner=self.instance_id, epoch=state.guardian_epoch)
 
     async def replace_close(self, details):
         state = details.session
@@ -181,9 +206,9 @@ class OptionGuardian:
             basket_id=details.spec.basket_id, round_id=state.round_id, plan_hash=state.plan_hash)
         receipt = await self._orders().reconcile_replacement(ProtectionReplacementRequest(query=query,
             order_group_id=state.active_close_group_id, guardian_instance_id=self.instance_id, guardian_epoch=state.guardian_epoch))
-        current = await self.observe(details)
-        await self.evaluate(current)
-        authority = await self.repository.authorize_replacement(receipt, owner=self.instance_id, epoch=state.guardian_epoch)
+        current = await self.exit_inputs(details)
+        authority = await self.repository.authorize_replacement(receipt, owner=self.instance_id,
+            epoch=state.guardian_epoch, market=current.market_evidence)
         return await self._orders().submit_group(authority.command)
 
     async def reduce_residual(self, details):
@@ -274,6 +299,17 @@ class OptionGuardian:
                     continue
                 try:
                     current = await self.observe(details)
+                    expired_closes = [item for item in current.orders_evidence.groups
+                        if item.order_group.action != 'OPEN' and item.order_group.status == 'PENDING'
+                        and current.close_authorization is not None
+                        and current.close_authorization.command.order_group.order_group_id == item.order_group.order_group_id
+                        and utc_datetime(current.close_authorization.command.expires_at) <= datetime.now(timezone.utc)]
+                    if expired_closes:
+                        for item in expired_closes:
+                            await self._orders().cancel_group(item.order_group.order_group_id, OptionCancelRequest(
+                                context=state.execution_target, command_id='unsent-close-'+str(uuid4()),
+                                expected_version=item.resource_version, reason='EXPIRED_BEFORE_SEND'))
+                        continue
                     openings = [item for item in current.orders_evidence.groups
                         if item.order_group.action == "OPEN" and item.order_group.status not in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}]
                     if openings and (current.active_close_intent_id is not None
@@ -314,7 +350,7 @@ class OptionGuardian:
                             leg.signed_contracts for leg in current.session.actual_legs):
                         await self.close(current)
                 except OptionDomainError as exc:
-                    LOGGER.warning("Guardian inputs for %s unavailable: %s", state.protection_session_id, exc.code)
+                    LOGGER.warning("Guardian inputs for %s unavailable: %s", state.protection_session_id, str(exc))
                     try:
                         await self.repository.input_failure(state.protection_session_id, state.execution_target,
                             owner=self.instance_id, epoch=state.guardian_epoch, reason=exc.code)

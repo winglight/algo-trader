@@ -1,6 +1,7 @@
 """Account evidence collection across explicit broker and Orders ports."""
 
 from typing import Protocol
+import asyncio
 
 from ati_shared_sdk.common.options.account_evidence import BrokerAccountObservation, OptionAccountCapabilities, OrdersOwnershipEvidence
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
@@ -25,6 +26,7 @@ class OptionAccountEvidenceService:
     def __init__(self, repository: OptionAccountRepository, *, broker: BrokerAccountEvidencePort | None,
                  orders: OrdersOwnershipPort | None):
         self.repository, self.broker, self.orders = repository, broker, orders
+        self._snapshot_locks = {}
 
     async def guard(self, target: ExecutionTarget):
         if self.broker is None:
@@ -42,13 +44,23 @@ class OptionAccountEvidenceService:
         return capabilities.model_dump(mode="json")
 
     async def snapshot(self, target: ExecutionTarget, *, refresh: bool, max_age_ms: int = 5000) -> dict:
+        from ati_shared_sdk.common.options.account_evidence import account_key
+        key = account_key(target)
+        lock = self._snapshot_locks.setdefault(key, asyncio.Lock())
+        async with lock:
+            return await self._snapshot(target, refresh=refresh, max_age_ms=max_age_ms)
+
+    async def _snapshot(self, target: ExecutionTarget, *, refresh: bool, max_age_ms: int) -> dict:
         await self.guard(target)
         if refresh:
             if self.orders is None:
                 raise OptionDomainError("ACCOUNT_OWNERSHIP_UNAVAILABLE", "An Orders ownership evidence source is required.", status=503)
-            observation = await self.broker.option_account_observation(target)
             capabilities = await self.broker.option_account_capabilities(target)
+            # The capabilities reference lives longer than the position read.
+            # Read positions last so the native account-summary request does
+            # not age actual holdings while assembling the same snapshot.
             ownership = await self.orders.option_ownership(target)
+            observation = await self.broker.option_account_observation(target)
             require(observation.execution_target == ownership.execution_target == capabilities.execution_target == target,
                     "EXECUTION_TARGET_CHANGED", "Collected evidence differs from the requested scope.")
             await self.guard(target)
