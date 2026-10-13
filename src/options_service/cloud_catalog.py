@@ -1,5 +1,6 @@
 """Bound-account research cards and explicit idempotent Local draft imports."""
 import json
+from contextlib import asynccontextmanager
 from urllib.parse import quote
 from urllib.parse import urlparse
 
@@ -27,6 +28,15 @@ class OptionsCloudCatalog:
         self.headers={'authorization':auth} if auth else {'cookie':headers.get('x-ati-cloud-session-cookie-name','ati_cloud_session')+'='+token}
         self.headers['User-Agent']=ATI_LOCAL_RUNTIME_USER_AGENT
 
+    @asynccontextmanager
+    async def client(self, *, timeout=30):
+        try:
+            async with httpx.AsyncClient(headers=self.headers, timeout=timeout) as client:
+                yield client
+        except httpx.TransportError as exc:
+            raise OptionDomainError('CLOUD_TRANSPORT_UNAVAILABLE',
+                'Cloud connection is unavailable; the retained import is unchanged.', status=503) from exc
+
     @staticmethod
     def checked_response(response):
         if response.is_error:
@@ -39,7 +49,7 @@ class OptionsCloudCatalog:
         return response.json()
 
     async def listing(self, subject, *, limit=20, cursor=None):
-        async with httpx.AsyncClient(headers=self.headers,timeout=30) as client:
+        async with self.client() as client:
             result=self.checked_response(await client.get(self.base+'/strategy-studio/options/v1/local-selections',
                 params={'limit':limit,**({'cursor':cursor} if cursor else {})}))
         identities=[item['selection_id'] for item in result['items']]
@@ -63,7 +73,7 @@ class OptionsCloudCatalog:
         packet = await self.importer.get(import_id, subject)
         selections = packet['bundle']['selections']
         items = []
-        async with httpx.AsyncClient(headers=self.headers, timeout=30) as client:
+        async with self.client() as client:
             for selection in selections:
                 quotes = []
                 for leg in selection['legs']:
@@ -77,7 +87,7 @@ class OptionsCloudCatalog:
         if self.importer is None:
             raise OptionDomainError('EXCHANGE_UNCONFIGURED','Local signed-selection receiver is not configured.',status=503)
         audience=self.importer.verifier.audience
-        async with httpx.AsyncClient(headers=self.headers,timeout=httpx.Timeout(30,read=60)) as client:
+        async with self.client(timeout=httpx.Timeout(30,read=60)) as client:
             prepared=self.checked_response(await client.post(self.base+'/strategy-studio/options/v1/local-selections/'+selection_id+'/import',
                 json=dict(instance_id=audience.instance_id,environment=audience.environment)))
             bundle_id=prepared['resource_id']

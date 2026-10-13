@@ -315,6 +315,12 @@ class LocalImportService:
                     current = await self.read(session, identity, lock=True)
                     if current["status"] in {"RECEIVED", "REVIEW_PENDING"}:
                         code = getattr(exc, "code", "IMPORT_REVIEW_UNAVAILABLE")
+                        if current.get("reasons") == [code] and code not in {
+                                "BUNDLE_EXPIRED", "EXCHANGE_KEY_UNTRUSTED", "EXCHANGE_AUDIENCE_MISMATCH"}:
+                            # Retrying an unchanged read failure is not a new
+                            # state. Re-emitting it continuously aborts the
+                            # selected import's in-flight detail/accept UI.
+                            continue
                         current["reasons"] = [code]
                         if code in {"BUNDLE_EXPIRED", "EXCHANGE_KEY_UNTRUSTED", "EXCHANGE_AUDIENCE_MISMATCH"}:
                             current["status"] = "BLOCKED"

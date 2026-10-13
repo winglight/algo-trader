@@ -41,7 +41,10 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
     content = await request.body()
     if len(content) > 1024 * 1024:
         raise HTTPException(413, "Request exceeds 1 MiB")
-    client = httpx.AsyncClient(timeout=httpx.Timeout(30, read=None if "text/event-stream" in headers.get("accept", "") else 30),
+    # Import acceptance performs scoped guard, contract resolution and a
+    # durable receipt sequentially. Do not cut off its 30-second inner reads.
+    read_timeout = 90 if path.startswith('imports/') and path.endswith('/accept') else 30
+    client = httpx.AsyncClient(timeout=httpx.Timeout(30, read=None if "text/event-stream" in headers.get("accept", "") else read_timeout),
         transport=getattr(request.app.state, "options_service_transport", None))
     try:
         upstream = await client.send(client.build_request(request.method, base.rstrip("/") + "/options-api/v1/" + path,

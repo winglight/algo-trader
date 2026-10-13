@@ -60,6 +60,20 @@ function list(page:Page){const path=section==='inbox'?'imports':section==='order
     bindAccountLimits(controller.signal,esc,error=>notice(error instanceof Error?error.message:'限额操作未完成',true),()=>{dirty=true;});
   }
   document.querySelector('#content')!.setAttribute('aria-busy','false');
+  if(section==='templates')bindInstalledTemplates(controller.signal,esc,error=>notice(error instanceof Error?error.message:'定义读取失败',true),load);
+  if(section==='settings')bindSettings(page,controller.signal,esc,load,error=>notice(error instanceof Error?error.message:'设置未保存',true),()=>{dirty=true;});
+  document.querySelectorAll<HTMLButtonElement>('[data-diagnostics]').forEach(button=>button.addEventListener('click',async()=>{
+    button.disabled=true;try{await downloadDiagnostics(button.dataset.diagnostics || undefined,controller.signal);}
+    catch(error){if(!controller.signal.aborted)notice(error instanceof Error?error.message:'诊断下载失败',true);}
+    finally{if(button.isConnected)button.disabled=false;}
+  }));
+  bindListFilters(section,controller.signal,error=>notice(error instanceof Error?error.message:'导出失败',true));
+  const search=new URLSearchParams(location.search);
+  for(const name of ['underlying','account_id','status','from_date','to_date','plan_version','kind','event_type','aggregate_id']){const field=document.querySelector<HTMLInputElement|HTMLSelectElement>(`[name="${name}"]`);if(field) field.value=search.get(name) || '';}
+  document.querySelector<HTMLButtonElement>('#performance-export')?.addEventListener('click',async event=>{const button=event.currentTarget as HTMLButtonElement;button.disabled=true;const search=new URLSearchParams(location.search);search.delete('cursor');try{await downloadPerformance(search,controller.signal);}catch(error){if(!controller.signal.aborted)notice(error instanceof Error?error.message:'导出失败',true);}finally{button.disabled=false;}});
+  document.querySelector('#next')?.addEventListener('click',()=>{search.set('cursor',String(section==='health'?object(page.rounds).next_cursor:page.next_cursor));navigate(`/options/${section}?${search}`);});
+}
+function bindInboxImport(){
   if(section==='inbox'){
     const dialog=document.querySelector<HTMLDialogElement>('#cloud-import-dialog')!,host=document.querySelector('#cloud-catalog-host')!;
     let catalogController=new AbortController();
@@ -75,20 +89,8 @@ function list(page:Page){const path=section==='inbox'?'imports':section==='order
     dialog.addEventListener('cancel',event=>{if(dirty)event.preventDefault();});
     dialog.addEventListener('close',()=>catalogController.abort());
   }
-  if(section==='templates')bindInstalledTemplates(controller.signal,esc,error=>notice(error instanceof Error?error.message:'定义读取失败',true),load);
-  if(section==='settings')bindSettings(page,controller.signal,esc,load,error=>notice(error instanceof Error?error.message:'设置未保存',true),()=>{dirty=true;});
-  document.querySelectorAll<HTMLButtonElement>('[data-diagnostics]').forEach(button=>button.addEventListener('click',async()=>{
-    button.disabled=true;try{await downloadDiagnostics(button.dataset.diagnostics || undefined,controller.signal);}
-    catch(error){if(!controller.signal.aborted)notice(error instanceof Error?error.message:'诊断下载失败',true);}
-    finally{if(button.isConnected)button.disabled=false;}
-  }));
-  bindListFilters(section,controller.signal,error=>notice(error instanceof Error?error.message:'导出失败',true));
-  const search=new URLSearchParams(location.search);
-  for(const name of ['underlying','account_id','status','from_date','to_date','plan_version','kind','event_type','aggregate_id']){const field=document.querySelector<HTMLInputElement|HTMLSelectElement>(`[name="${name}"]`);if(field) field.value=search.get(name) || '';}
-  document.querySelector<HTMLButtonElement>('#performance-export')?.addEventListener('click',async event=>{const button=event.currentTarget as HTMLButtonElement;button.disabled=true;const search=new URLSearchParams(location.search);search.delete('cursor');try{await downloadPerformance(search,controller.signal);}catch(error){if(!controller.signal.aborted)notice(error instanceof Error?error.message:'导出失败',true);}finally{button.disabled=false;}});
-  document.querySelector('#next')?.addEventListener('click',()=>{search.set('cursor',String(section==='health'?object(page.rounds).next_cursor:page.next_cursor));navigate(`/options/${section}?${search}`);});
 }
-async function details(id:string,path:string,tradeDate?:string){const revision=generation;selected=id;selectedDate=tradeDate;dirty=false;detailController.abort();detailController=new AbortController();const detailSignal=detailController.signal;
+async function details(id:string,path:string,tradeDate?:string){const revision=generation;selected=id;selectedDate=tradeDate;if(!document.querySelector<HTMLDialogElement>('#cloud-import-dialog')?.open)dirty=false;detailController.abort();detailController=new AbortController();const detailSignal=detailController.signal;
   const panel=document.querySelector<HTMLElement>('#detail')!;panel.hidden=false;panel.innerHTML='正在读取详情…';
   try{const endpoint=path==='calendar'?`/baskets/${encodeURIComponent(id)}/calendar${tradeDate?'?trade_date='+encodeURIComponent(tradeDate):''}`:`/${path}/${encodeURIComponent(id)}`;const item=await request<Row>(endpoint,detailSignal);if(revision!==generation || selected!==id)return;
     let body='',workspaceHeader='';
@@ -140,7 +142,7 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
   }catch(error){if(!detailSignal.aborted){panel.hidden=true;document.querySelector<HTMLElement>('#content')!.hidden=false;notice(error instanceof Error?error.message:'读取失败',true);}}
 }
 async function load(preserveSelection=false){const previous=preserveSelection?selected:'',previousDate=selectedDate;detailController.abort();controller.abort();controller=new AbortController();const revision=++generation;
-  const match=location.pathname.match(/^\/options\/(inbox|baskets|rounds|orders|calendar|accounts|templates|health|audit|performance|settings)(?:\/([^/]+))?\/?$/);section=match?.[1] || 'inbox';selected='';skeleton();
+  const match=location.pathname.match(/^\/options\/(inbox|baskets|rounds|orders|calendar|accounts|templates|health|audit|performance|settings)(?:\/([^/]+))?\/?$/);section=match?.[1] || 'inbox';selected='';skeleton();bindInboxImport();
   if(!sessionToken()){document.querySelector('#content')!.innerHTML='<div class="empty"><h2>请先登录</h2><p>使用主界面的现有本地账户登录后返回。</p><a class="button" href="/">前往登录</a></div>';return;}
   try{const path=section==='inbox'?'imports':section==='orders'?'rounds':section==='health'?'operations/health':section==='accounts'?'accounts/current':section==='templates'?'templates/installed':section==='settings'?'consent':section,search=new URLSearchParams(location.search);search.set('limit','50');
     const feed=await request<{projection_revision:number}>('/events?limit=1',controller.signal);
