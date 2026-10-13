@@ -185,7 +185,10 @@ class OptionNativeInterpretation(OptionDTO):
         check(len({(fee.order_id, fee.execution_id) for fee in self.fees}) == len(self.fees), "Duplicate native fee component")
         check(not any(item.revision is not None for item in self.executions + self.fees)
               or self.session_key == "IBKR_PERM_ID", "IB revision authority requires the IB native order namespace")
-        check(self.status is not None or bool(self.executions) or bool(self.fees), "Native frame has no supported fact")
+        # The scoped parent identity is itself a supported LINK fact. A replay
+        # need not invent financial status when a completed order omits totals.
+        check(self.client_order_ref is not None or self.status is not None or bool(self.executions) or bool(self.fees),
+              "Native frame has no supported fact")
         check(self.status_contract_id is None or (self.status is not None and any(
             leg.order_id == self.order_id and leg.contract_id == self.status_contract_id for leg in self.legs)),
             "Child status requires its exact native order and economic contract")
