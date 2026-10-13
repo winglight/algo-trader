@@ -29,3 +29,23 @@ async def test_current_account_refreshes_after_reconnection_without_changing_sel
     assert await context.current_target()==second
     assert adapter.summary_calls==2
     assert repository.activate.await_count==2
+
+
+@pytest.mark.asyncio
+async def test_ib_recovery_download_runs_once_per_connection_then_uses_callbacks():
+    from src.broker_runner.options_activity_worker import RunnerOptionActivityWorker
+    from src.broker_runner.options_context import RunnerOptionContext
+    first = ExecutionTarget(broker='IBKR', environment='PAPER', account_id='paper-account',
+        profile_id='ibkr_paper', expected_generation=1)
+    adapter = SimpleNamespace(bind_option_account=lambda _: None, reconcile_options=AsyncMock())
+    context = SimpleNamespace(current_target=AsyncMock(return_value=first),
+        scope=RunnerOptionContext.scope, verified_account=AsyncMock(return_value=(adapter, object())),
+        guard=AsyncMock(), normalizer=None)
+    worker = RunnerOptionActivityWorker(context, None, None, SimpleNamespace(native_request=AsyncMock()))
+    await worker.run_once()
+    await worker.run_once()
+    adapter.reconcile_options.assert_awaited_once()
+    second = first.model_copy(update={'expected_generation':2})
+    context.current_target.return_value = second
+    await worker.run_once()
+    assert adapter.reconcile_options.await_count == 2

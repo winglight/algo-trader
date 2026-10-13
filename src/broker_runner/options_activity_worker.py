@@ -23,7 +23,6 @@ class RunnerOptionActivityWorker:
         self.runtime, self.backfill, self.interpreter = runtime, backfill, interpreter
         self.dispatch_repository = dispatch_repository
         self._ib_target = None
-        self._ib_next = 0.0
 
     async def _activity_request(self, target):
         # Reuse the immutable scan and durable page cursor after a restart.
@@ -67,8 +66,7 @@ class RunnerOptionActivityWorker:
                 if request is not None:
                     progress["backfill"] = await self.backfill.collect(request, self.runtime)
             elif target.broker == "IBKR" and target.environment == "PAPER":
-                loop = asyncio.get_running_loop()
-                if self._ib_target != target or loop.time() >= self._ib_next:
+                if self._ib_target != target:
                     async def resolve_order(reference):
                         return await self.dispatch_repository.native_request(scope, reference)
                     # Existing native recovery routes each downloaded callback
@@ -77,7 +75,11 @@ class RunnerOptionActivityWorker:
                         ReconcileOptionsRequest(**dataclass_to_payload(scope), since=None, cursor=None),
                         resolve_order=resolve_order)
                     await self.runtime.guard(scope)
-                    self._ib_target, self._ib_next = target, loop.time() + 30
+                    # Recover once per connection. Live order/execution
+                    # callbacks own subsequent changes; repeatedly downloading
+                    # the same completed orders bloats the durable journal and
+                    # competes with current account/entry reads.
+                    self._ib_target = target
         except Exception:
             # Failed acquisition must not strand saved evidence. Cancellation
             # propagates directly so shutdown does not start more broker reads.
