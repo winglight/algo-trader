@@ -13,7 +13,9 @@ from src.server.routes.options import router
 from tests.license_redis import make_license_manager
 
 
-def test_options_namespace_preserves_commands_events_and_entitlement():
+def test_options_namespace_preserves_commands_events_and_entitlement(monkeypatch):
+    monkeypatch.setattr("src.server.routes.options.cloud_context_headers_from_request", lambda request: {"x-ati-cloud-authorization":"Bearer bound-cloud-user"})
+    monkeypatch.setattr("src.server.routes.options.cloud_gateway_url_from_request", lambda request: "http://cloud-gateway:8200")
     app, seen = FastAPI(), []
     manager = make_license_manager("options-gateway")
     state = manager.load_state()
@@ -28,6 +30,11 @@ def test_options_namespace_preserves_commands_events_and_entitlement():
     def upstream(request):
         seen.append(request)
         assert request.headers["authorization"] == "Bearer original-local-user"
+        if request.url.path.endswith("/cloud-reference"):
+            assert request.headers["x-ati-cloud-authorization"] == "Bearer bound-cloud-user"
+            assert request.headers["x-ati-cloud-gateway-url"] == "http://cloud-gateway:8200"
+        else:
+            assert "x-ati-cloud-authorization" not in request.headers
         if request.url.path.endswith("/events"):
             assert request.headers["last-event-id"] == "7"
             return httpx.Response(200, content=b'id: 8\nevent: option_event\ndata: {"event_id":"retained"}\n\n',
@@ -60,7 +67,8 @@ def test_options_namespace_preserves_commands_events_and_entitlement():
         assert response.headers['content-disposition'] == 'attachment; filename="options-baskets.csv"'
         assert response.headers['x-options-as-of'] == '2026-10-09T00:00:00Z'
         assert response.headers['x-options-row-count'] == '0' and response.headers['x-options-projection-revision'] == '8'
+        assert client.get("/options-api/v1/imports/packet/cloud-reference",headers={**headers,"x-ati-cloud-authorization":"Bearer forged"}).status_code == 200
         state["runtime_lease"]["entitlements"]["local_trading.enabled"] = False
         manager.save_state(state)
         assert client.post("/options-api/v1/imports",headers=headers,json={}).status_code == 403
-        assert len(seen) == 4
+        assert len(seen) == 5

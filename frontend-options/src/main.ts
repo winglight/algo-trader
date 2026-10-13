@@ -17,6 +17,7 @@ import {accountPage} from './account-page';
 import {installedTemplates,bindInstalledTemplates} from './installed-templates';
 import './style.css';
 import {cloudSelectionCards} from './cloud-catalog';
+import {importStages,receivedCards,importReview,loadCloudReference} from './import-review';
 
 type Row=Record<string,unknown>;
 type Page={rounds?:Row,items:Row[],next_cursor:string|null,projection_revision?:number,as_of?:string};
@@ -25,7 +26,7 @@ const object=(value:unknown):Row=>value && typeof value==='object' && !Array.isA
 const array=(value:unknown):unknown[]=>Array.isArray(value)?value:[];
 const text=(value:unknown)=>value===undefined || value===null?'—':String(value);
 const esc=(value:unknown)=>text(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
-const labels:Record<string,string>={inbox:'接收箱',baskets:'交易组合',rounds:'交易轮次',orders:'订单与对账',calendar:'到期与动作日历',accounts:'账户与 Adapter 能力',templates:'本地已安装规则',health:'运行健康',audit:'操作审计',performance:'方案绩效',settings:'研究同步与设置'};
+const labels:Record<string,string>={inbox:'导入与本地复核',baskets:'本地交易组合',rounds:'交易轮次',orders:'订单与对账',calendar:'到期与动作日历',accounts:'账户与 Adapter 能力',templates:'本地已安装规则',health:'运行健康',audit:'操作审计',performance:'方案绩效',settings:'研究同步与设置'};
 const status:Record<string,string>={RECEIVED:'待复核',REVIEW_PENDING:'复核中',REVIEWED:'已复核',ACCEPTED:'已接受',DRAFT:'草案',READY:'就绪',RUNNING:'运行中',
   PREPARING:'准备中',WAITING_TRIGGER:'等待入场条件',OPEN_ACCEPTED:'开仓已受理',PROTECTED:'保护中',CLOSED:'已结束',CANCELED:'已取消',BLOCKED:'已阻断',UNKNOWN:'待对账'};
 let controller=new AbortController(),detailController=new AbortController(), generation=0, selected='', selectedDate:string|undefined, section='inbox', lastCursor=0, dirty=false;
@@ -45,11 +46,11 @@ function navigation(){
   const groups:[string,string[]][]=[['第二阶段 · 本地独立执行',['inbox','baskets','performance','settings','templates']],['服务查询与运行',['rounds','accounts','orders','calendar','health','audit']]];
   return groups.map(([title,keys])=>`<div class="navgroup">${title}</div>${keys.map(key=>`<a href="/options/${key}" aria-label="${labels[key]}" title="${labels[key]}" data-nav class="${key===section?'active':''}"><span class="navicon" aria-hidden="true">${icons[key]}</span><span class="navlabel">${labels[key]}</span></a>`).join('')}`).join('');
 }
-function skeleton(){root.innerHTML=`<div class="layout"><aside class="sidebar"><a class="brand" href="/">ATI <span>LOCAL<br>EXECUTION DESK</span></a><nav aria-label="本地期权导航">${navigation()}</nav><div class="sidebarfoot"><span class="badge">LOCAL</span><p>交易状态来自本地服务。关闭页面后，已有保护继续运行。</p><a href="/">返回主界面 ↗</a></div></aside><div class="shell"><header class="topbar"><span class="local-label">LOCAL · 本地执行</span><div class="breadcrumb">期权 / <b>${labels[section]}</b></div><a href="/">返回主界面 ↗</a></header><main><div class="heading pagehead"><div><small>LOCAL / OPTIONS EXECUTION</small><h1>${labels[section]}</h1><p>${descriptions[section]}</p></div><button id="refresh">刷新</button></div><div id="notice" role="status"></div><section id="content" class="panel" aria-busy="true">正在读取…</section><section id="detail" class="panel" hidden></section></main></div></div>`;}
+function skeleton(){root.innerHTML=`<div class="layout"><aside class="sidebar"><a class="brand" href="/">ATI <span>LOCAL<br>EXECUTION DESK</span></a><nav aria-label="本地期权导航">${navigation()}</nav><div class="sidebarfoot"><span class="badge">LOCAL</span><p>交易状态来自本地服务。关闭页面后，已有保护继续运行。</p><a href="/">返回主界面 ↗</a></div></aside><div class="shell"><header class="topbar"><span class="local-label">LOCAL · 本地执行</span><div class="breadcrumb">期权 / <b>${labels[section]}</b></div><a href="/">返回主界面 ↗</a></header><main><div class="heading pagehead"><div><small>LOCAL / OPTIONS EXECUTION</small><h1>${labels[section]}</h1><p>${descriptions[section]}</p></div><button id="refresh">刷新</button></div><div id="notice" role="status"></div>${section==='inbox'?importStages()+'<section id="cloud-catalog-host"></section><div class="inbox-layout">':''}<section id="content" class="panel" aria-busy="true">正在读取…</section><section id="detail" class="panel" hidden></section>${section==='inbox'?'</div>':''}</main></div></div>`;}
 function filters(){return listFilters(section);}
 function list(page:Page){const path=section==='inbox'?'imports':section==='orders'?'rounds':section, idField=section==='inbox'?'import_id':section==='baskets'?'basket_id':'round_id';
   const upload=section==='inbox'?`<div class="upload"><label class="button">导入 Studio 签名文件<input type="file" id="upload" accept="application/json,.json" hidden></label><span>自动接收的方案也显示在此处</span></div>`:'';
-  document.querySelector('#content')!.innerHTML=section==='accounts'?accountPage(page,esc):section==='templates'?filters()+installedTemplates(page,esc):section==='settings'?settingsPage(page,esc):section==='performance'?performancePage(page,esc):section==='health'?healthPage(page,esc):section==='audit'?filters()+auditList(page,esc):section==='calendar'?filters()+calendarList(page,esc):upload+filters()+(!page.items.length?`<div class="empty"><h2>暂无${labels[section]}</h2><p>${section==='inbox'?'从 Studio 交付方案后，在这里复核并接受。':'接受方案并创建本地交易计划后，记录会显示在这里。'}</p></div>`:
+  document.querySelector('#content')!.innerHTML=section==='accounts'?accountPage(page,esc):section==='templates'?filters()+installedTemplates(page,esc):section==='settings'?settingsPage(page,esc):section==='performance'?performancePage(page,esc):section==='health'?healthPage(page,esc):section==='audit'?filters()+auditList(page,esc):section==='calendar'?filters()+calendarList(page,esc):section==='inbox'?upload+receivedCards(page.items,esc)+`<footer>${page.next_cursor?'<button id="next">下一页</button>':''}</footer>`:upload+filters()+(!page.items.length?`<div class="empty"><h2>暂无${labels[section]}</h2><p>${section==='inbox'?'从 Studio 交付方案后，在这里复核并接受。':'接受方案并创建本地交易计划后，记录会显示在这里。'}</p></div>`:
     `<div class="table-wrap"><table><thead><tr><th>对象</th><th>账户 / 环境</th><th>状态</th><th>版本 / 轮次</th>${section==='orders'?'<th>最近归属张数</th>':''}<th>创建时间</th><th></th></tr></thead><tbody>${page.items.map(item=>`<tr><td><strong>${esc(item.underlying ?? labels[section])}</strong><div class="mono">${esc(item[idField])}</div></td><td>${section==='inbox'&&!item.execution_target?'尚未绑定 · '+esc(item.environment):target(item.execution_target)}</td><td>${stateBadge(item)}</td><td>${esc(item.plan_version ?? item.resource_version)}${item.round_no?' / '+esc(item.round_no):''}</td>${section==='orders'?`<td>${array(object(item.protection).actual_legs).length?array(object(item.protection).actual_legs).map(value=>esc(object(value).signed_contracts)).join(' / '):'待观察'}</td>`:''}<td>${esc(item.created_at)}</td><td><button data-detail="${esc(item[idField])}" data-path="${path}">查看</button></td></tr>`).join('')}</tbody></table></div>`)+
     `<footer><span>更新于 ${esc(page.as_of)}</span>${page.next_cursor?`<button id="next">下一页</button>`:''}</footer>`;
   if(section==='accounts'||section==='settings'){
@@ -59,7 +60,7 @@ function list(page:Page){const path=section==='inbox'?'imports':section==='order
   document.querySelector('#content')!.setAttribute('aria-busy','false');
   if(section==='inbox'){
     const catalog=document.createElement('section');catalog.className='cloud-catalog';catalog.setAttribute('aria-label','云端研究组合');
-    document.querySelector('#content')!.prepend(catalog);
+    document.querySelector('#cloud-catalog-host')!.append(catalog);
     void cloudSelectionCards(catalog,controller.signal,esc,id=>{selected=id;void load(true);},value=>{dirty=value;});
   }
   if(section==='templates')bindInstalledTemplates(controller.signal,esc,error=>notice(error instanceof Error?error.message:'定义读取失败',true),load);
@@ -82,10 +83,8 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
     if(path==='research/batches'){body=researchBatchDetail(item,esc);
     }else if(path==='audit'){body=auditDetail(item,esc);
     }else if(path==='calendar'){body=calendarDetail(item,esc);
-    }else if(path==='imports'){const bundle=object(item.bundle),review=object(item.review);
-      body=`<h2>方案来源与复核</h2>${badge(item.status)}<dl>${fact('签发方',bundle.iss)}${fact('环境',bundle.environment)}${fact('来源 hash',bundle.payload_hash)}${fact('有效期',typeof bundle.exp==='number'?new Date(bundle.exp*1000).toISOString():undefined)}${fact('复核版本',review.review_version)}</dl>${reasons(item.reasons)}`+
-        array(bundle.selections).map(value=>{const selection=object(value);return `<h3>${esc(selection.underlying)} · ${esc(selection.structure)}</h3>${legs(selection.legs)}`;}).join('')+
-        array(review.items).map(value=>{const result=object(value);return `<h3>${esc(result.item_id ?? result.selection_id)} ${badge(result.status)}</h3>${reasons(result.reason_codes)}<div class="table-wrap"><table><thead><tr><th>本地合约</th><th>券商合约 ID</th><th>资格时刻</th></tr></thead><tbody>${array(result.bindings).map(value=>{const binding=object(value);return `<tr><td>${esc(binding.local_symbol)}</td><td>${esc(binding.broker_contract_id)}</td><td>${esc(binding.qualified_at)}</td></tr>`;}).join('')}</tbody></table></div><p>本地报价时刻：${esc(object(result.quotes).observed_at)} · 完整性：${esc(object(result.quotes).complete)}</p>`;}).join('')+importActions(item,esc);
+    }else if(path==='imports'){
+      body=importReview(item,esc)+importActions(item,esc);
     }else if(path==='baskets'){const plan=object(item.plan),draft=object(item.draft),spec=object(draft.spec ?? plan.spec),selection=object(object(item.origin).selection);
       const confirmed=!!plan.spec,unconfirmed=!!draft.spec && spec.plan_version!==plan.version,running=item.status==='RUNNING';
       const structures:Record<string,string>={LONG_CALL:'买入看涨',LONG_PUT:'买入看跌',CALL_DEBIT_VERTICAL:'看涨借记价差',PUT_DEBIT_VERTICAL:'看跌借记价差',CALL_CREDIT_VERTICAL:'看涨贷记价差',PUT_CREDIT_VERTICAL:'看跌贷记价差',STRADDLE:'跨式',STRANGLE:'宽跨式',BUTTERFLY:'蝶式',IRON_CONDOR:'铁鹰式',IRON_BUTTERFLY:'铁蝶式'};
@@ -110,10 +109,12 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
       if(section!=='orders')body+=roundActions();
     }
     panel.className=path==='imports'?'panel':'detail-workspace';
-    document.querySelector<HTMLElement>('#content')!.hidden=true;
-    panel.innerHTML=`${workspaceHeader || '<div class="detail-toolbar"><button id="close-detail">← 返回列表</button></div>'}${body}`;
+    document.querySelector<HTMLElement>('#content')!.hidden=path!=='imports';
+    document.querySelectorAll<HTMLElement>('.received-packet').forEach(button=>button.classList.toggle('active',button.dataset.detail===id));
+    panel.innerHTML=`${path==='imports'?'':workspaceHeader || '<div class="detail-toolbar"><button id="close-detail">← 返回列表</button></div>'}${body}`;
     panel.dataset.object=id;
     if(workspaceHeader)document.querySelector('.breadcrumb b')!.textContent=document.querySelector('h1')!.textContent;
+    if(path==='imports')void loadCloudReference(item,detailSignal,esc);
     if(path==='imports')bindImportActions(item,controller.signal,esc,()=>details(id,path),error=>notice(error instanceof Error?error.message:'操作未完成',true));
     if(path==='baskets')bindWorkspaceFrame(item,detailSignal,esc);
     if(path==='baskets')bindPlanActions(item,controller.signal,esc,()=>details(id,path),error=>notice(error instanceof Error?error.message:'操作未完成',true),()=>{dirty=true;},navigate);
@@ -121,7 +122,7 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
       bindExecutionPanel(item,detailSignal,esc,section==='orders');
       if(section!=='orders')bindRoundActions(item,detailSignal,esc,error=>notice(error instanceof Error?error.message:'操作未完成',true),()=>{dirty=true;});
     }
-    document.querySelector('#close-detail')!.addEventListener('click',()=>{selected='';detailController.abort();panel.hidden=true;document.querySelector<HTMLElement>('#content')!.hidden=false;document.querySelector('h1')!.textContent=labels[section];document.querySelector('.breadcrumb b')!.textContent=labels[section];document.querySelector('.pagehead p')!.textContent=descriptions[section];});
+    document.querySelector('#close-detail')?.addEventListener('click',()=>{selected='';detailController.abort();panel.hidden=true;document.querySelector<HTMLElement>('#content')!.hidden=false;document.querySelector('h1')!.textContent=labels[section];document.querySelector('.breadcrumb b')!.textContent=labels[section];document.querySelector('.pagehead p')!.textContent=descriptions[section];});
   }catch(error){if(!detailSignal.aborted){panel.hidden=true;document.querySelector<HTMLElement>('#content')!.hidden=false;notice(error instanceof Error?error.message:'读取失败',true);}}
 }
 async function load(preserveSelection=false){const previous=preserveSelection?selected:'',previousDate=selectedDate;detailController.abort();controller.abort();controller=new AbortController();const revision=++generation;
@@ -132,6 +133,7 @@ async function load(preserveSelection=false){const previous=preserveSelection?se
     const page=await request<Page>(`/${path}${section==='settings'?'':'?'+search}`,controller.signal);if(revision!==generation)return;lastCursor=feed.projection_revision;list(page);
     if(match?.[2])await details(decodeURIComponent(match[2]),path);
     else if(previous)await details(previous,section==='health'?'rounds':section==='settings'?'research/batches':path,previousDate);
+    else if(section==='inbox' && page.items.length)await details(String(page.items[0].import_id),'imports');
     if(!document.hidden)void followEvents({signal:controller.signal,active:()=>revision===generation&&!document.hidden,
       cursor:()=>lastCursor,dirty:()=>dirty,resetCursor:sequence=>{lastCursor=sequence;},reload:()=>{void load(true);},notice,
       event:(_event,sequence)=>{lastCursor=sequence;notice(dirty?'交易状态已更新，已保留当前输入。':'交易状态已更新，请刷新查看。');}});

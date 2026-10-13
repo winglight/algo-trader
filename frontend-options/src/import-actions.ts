@@ -5,9 +5,9 @@ const rows=(value:unknown):Row[]=>Array.isArray(value)?value.map(row):[];
 export function importActions(item:Row,esc:(value:unknown)=>string){
   const review=row(item.review),available=rows(review.items).filter(value=>value.status==='REVIEWED');
   const canAccept=item.status==='REVIEWED' && available.length>0 && Date.parse(String(review.expires_at))>Date.now();
-  return `<section class="actions"><h3>选择本地账户并复核</h3><button type="button" id="read-context">读取当前已连接账户</button><div id="review-context"></div><button type="button" id="review-import" disabled>复核此账户</button>
+  return `<section class="actions"><h3>本地账户与独立复核</h3><button type="button" id="read-context">读取当前已连接账户</button><div id="review-context"></div><button type="button" id="review-import" disabled>重新获取本地数据并复核</button>
     ${item.status==='REVIEW_PENDING'?'<p>复核处理中，状态更新后点击刷新查看。</p>':''}
-    ${item.review?`<h3>接受为本地草案</h3><p>仅创建交易草案，计划确认与开始交易在后续步骤执行。</p><div>${rows(review.items).map(value=>`<label class="check"><input type="checkbox" name="selection_id" value="${esc(value.selection_id)}" ${value.status==='REVIEWED'?'checked':'disabled'}>${esc(value.selection_id)} · ${esc(value.status)}</label>`).join('')}</div><button id="accept-import" ${canAccept?'':'disabled'}>接受选中方案</button><p>复核有效期：${esc(review.expires_at)}</p>`:''}<div id="import-result" role="status"></div></section>`;
+    ${item.review?`<div>${available.map(value=>`<input type="checkbox" name="selection_id" value="${esc(value.selection_id)}" checked hidden>`).join('')}</div><label class="check"><input type="checkbox" id="accept-ack" ${canAccept?'':'disabled'}>我已检查逐腿身份、数据差异及观点期限；只创建本地草案，所有新组合默认需人工开始。</label><button id="accept-import" disabled>接受符合项并创建本地草案</button><p>复核有效期：${esc(review.expires_at)}</p>`:''}<div id="import-result" role="status"></div></section>`;
 }
 export function bindImportActions(item:Row,signal:AbortSignal,esc:(value:unknown)=>string,onRefresh:()=>Promise<void>,onError:(error:unknown)=>void){
   let context:unknown=item.context, busy=false;
@@ -27,7 +27,9 @@ export function bindImportActions(item:Row,signal:AbortSignal,esc:(value:unknown
     await request('/imports/'+encodeURIComponent(String(item.import_id))+'/review',signal,{context,expected_version:item.resource_version});
     if(active())await onRefresh();
   }));
+  document.querySelector('#accept-ack')?.addEventListener('change',event=>{document.querySelector<HTMLButtonElement>('#accept-import')!.disabled=!(event.target as HTMLInputElement).checked;});
   document.querySelector('#accept-import')?.addEventListener('click',()=>void execute(async()=>{
+    if(!document.querySelector<HTMLInputElement>('#accept-ack')?.checked)throw new Error('请先检查逐腿身份、报价和有效期。');
     const review=row(item.review),itemIds=Array.from(document.querySelectorAll<HTMLInputElement>('input[name="selection_id"]:checked')).map(input=>input.value);
     if(!itemIds.length)throw new Error('请选择已通过复核的方案。');
     if(Date.parse(String(review.expires_at))<=Date.now())throw new Error('复核已过期，请重新复核。');

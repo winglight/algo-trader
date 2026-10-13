@@ -326,6 +326,11 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     async def get_import(import_id: str, user=Depends(get_current_user)):
         return await importer().get(import_id, user.username)
 
+    @app.get('/options-api/v1/imports/{import_id}/cloud-reference')
+    async def import_cloud_reference(import_id: str, request: Request, user=Depends(get_current_user)):
+        from .cloud_catalog import OptionsCloudCatalog
+        return await OptionsCloudCatalog(service.repository, importer(), request.headers).reference(import_id, user.username)
+
     @app.get("/options-api/v1/import-conflicts/{conflict_id}")
     async def get_import_conflict(conflict_id: str, user=Depends(get_current_user)):
         return await importer().conflict(conflict_id, user.username)
