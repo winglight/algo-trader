@@ -1,0 +1,378 @@
+"""Presentation adapter for the PnL calendar; accounting lives in the SDK."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import date, timedelta
+from decimal import Decimal
+from typing import Any
+
+from fastapi import HTTPException
+
+from ati_shared_sdk.common.accounting.performance import MARKET_TZ, aggregate
+from .performance_service import PerformanceScopeError, PerformanceService
+
+
+def numeric(value):
+    return float(value) if value is not None else None
+
+
+async def calendar_snapshot(
+    repository,
+    *,
+    start: date | None,
+    end: date | None,
+    month_anchor: date,
+    symbol_filter: str | None = None,
+    strategy_filter: str | None = None,
+) -> dict[str, Any]:
+    from datetime import datetime, timezone
+
+    first = start or month_anchor.replace(day=1)
+    if end is None:
+        next_month = date(
+            month_anchor.year + (month_anchor.month == 12), month_anchor.month % 12 + 1, 1
+        )
+        last = next_month - timedelta(days=1)
+    else:
+        last = end
+
+    def boundary(day):
+        return datetime.combine(day, datetime.min.time(), MARKET_TZ).astimezone(timezone.utc)
+
+    try:
+        ledger = await PerformanceService(repository).ledger()
+    except PerformanceScopeError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    owners = None if strategy_filter in {None, "", "all"} else {strategy_filter}
+    # Base-symbol filters only affect presentation/query scope, never lot match.
+    matching_symbols = None
+    if symbol_filter:
+        from .routes.orders import _matches_symbol_filter
+
+        matching_symbols = {
+            e["symbol"] for e in ledger.events if _matches_symbol_filter(symbol_filter, e["symbol"])
+        }
+        owners = owners if owners is not None else {e["owner"] for e in ledger.events}
+    snap = ledger.snapshot(
+        start=boundary(first), end=boundary(last + timedelta(days=1)), owners=owners
+    )
+    if matching_symbols is not None:
+        # Scope by actual contract identity before aggregating; never rewrite costs.
+        snap["events"] = [e for e in snap["events"] if e["symbol"] in matching_symbols]
+        snap["rounds"] = [r for r in snap["rounds"] if r["symbol"] in matching_symbols]
+        snap["metrics"] = aggregate(snap["events"], snap["rounds"])
+        days = sorted({e["at"].astimezone(MARKET_TZ).date().isoformat() for e in snap["events"]})
+        snap["byDay"] = [
+            {
+                "date": d,
+                **aggregate(
+                    [
+                        e
+                        for e in snap["events"]
+                        if e["at"].astimezone(MARKET_TZ).date().isoformat() == d
+                    ],
+                    [
+                        r
+                        for r in snap["rounds"]
+                        if r["at"].astimezone(MARKET_TZ).date().isoformat() == d
+                    ],
+                ),
+            }
+            for d in days
+        ]
+    if snap["quality"]["status"] != "COMPLETE" or snap["metrics"]["netRealizedPnl"] is None:
+        codes = sorted({i["code"] for i in snap["quality"]["issues"]})
+        raise HTTPException(
+            409,
+            detail="PERFORMANCE_INCOMPLETE: "
+            + ", ".join(codes or ["CURRENCY_CONVERSION_REQUIRED"]),
+        )
+    return build_calendar(
+        snap,
+        month_anchor=month_anchor,
+        strategy_options=sorted({e["owner"] for e in ledger.events}),
+        base_symbols=sorted({e["symbol"] for e in ledger.events}),
+    )
+
+
+def build_calendar(
+    snap: dict[str, Any], *, month_anchor: date, strategy_options=None, base_symbols=None
+) -> dict[str, Any]:
+    events, rounds, m = snap["events"], snap["rounds"], snap["metrics"]
+    trades = [
+        {
+            "TransactionID": e["id"],
+            "EntryTransactionID": e["entryId"],
+            "Symbol": e["symbol"],
+            "TradeDate": e["at"].astimezone(MARKET_TZ).date().isoformat(),
+            "DateTime": e["at"].isoformat(),
+            "Quantity": float(e["qty"]),
+            "FifoPnlRealized": numeric(e["net"]),
+            "Commission": numeric(e["fee"]),
+            "GrossPnlRealized": numeric(e["gross"]),
+            "Buy/Sell": "Buy" if e["side"] in {"BUY", "BOT"} else "Sell",
+            "PositionSide": "Long" if e["openingSide"] in {"BUY", "BOT"} else "Short",
+            "OpenDateTime": e["openedAt"].isoformat() if e["openedAt"] else None,
+            "TradeAmount": float(e["price"] * e["qty"] * e["multiplier"]),
+            "NetRoi": None,
+            "Instrument": e["secType"],
+            "Strategy": e["owner"],
+            "StrategyName": e["name"],
+            "AttributedStrategyIds": [e["owner"]],
+            "AttributedStrategyNames": [e["name"]],
+            "PnlAllocation": "entry_price",
+            "PositionEffect": "close" if e["entryId"] else "open",
+        }
+        for e in events
+    ]
+    day_items = []
+    cumulative = peak = Decimal(0)
+    max_drawdown = Decimal(0)
+    for point in snap["byDay"]:
+        day_trades = [t for t in trades if t["TradeDate"] == point["date"]]
+        groups = []
+        for symbol in sorted({t["Symbol"] for t in day_trades}):
+            items = [
+                e
+                for e in events
+                if e["symbol"] == symbol
+                and e["at"].astimezone(MARKET_TZ).date().isoformat() == point["date"]
+            ]
+            cycles = [
+                r
+                for r in rounds
+                if r["symbol"] == symbol
+                and r["at"].astimezone(MARKET_TZ).date().isoformat() == point["date"]
+            ]
+            totals = aggregate(items, cycles)
+            group_trades = [t for t in day_trades if t["Symbol"] == symbol]
+            groups.append(
+                {
+                    "key": point["date"] + "__" + symbol,
+                    "date": point["date"],
+                    "symbol": symbol,
+                    "instrument": group_trades[0]["Instrument"],
+                    "side": group_trades[0]["PositionSide"],
+                    "tradeTimes": totals["tradeCount"],
+                    "netPnl": numeric(totals["netRealizedPnl"]),
+                    "winCount": totals["winCount"],
+                    "absPnl": float(sum(abs(e["net"]) for e in items)),
+                    "roi": None,
+                    "netRoi": None,
+                    "openDateTime": group_trades[0]["OpenDateTime"],
+                    "trades": group_trades,
+                }
+            )
+        cumulative += Decimal(point["netRealizedPnl"])
+        peak = max(peak, cumulative)
+        max_drawdown = max(max_drawdown, peak - cumulative)
+        day_items.append(
+            {
+                "date": point["date"],
+                "netPnl": numeric(point["netRealizedPnl"]),
+                "tradeCount": point["tradeCount"],
+                "symbolCount": len(groups),
+                "winRate": point["winRate"],
+                "roi": None,
+                "trades": day_trades,
+                "groups": groups,
+                "cumulativePnl": float(cumulative),
+                "drawdown": float(peak - cumulative),
+            }
+        )
+    net_rounds = [r["net"] for r in rounds if r["net"] is not None]
+    positives = [v for v in net_rounds if v > 0]
+    negatives = [-v for v in net_rounds if v < 0]
+    durations = [(r["at"] - r["openedAt"]).total_seconds() / 60 for r in rounds]
+    stats = {
+        "netPnl": numeric(m["netRealizedPnl"]),
+        "totalTrades": m["tradeCount"],
+        "winRate": m["winRate"],
+        "avgTradePnl": float(sum(net_rounds) / len(net_rounds)) if net_rounds else None,
+        "profitFactor": m["profitFactor"],
+        "avgWinLossRatio": float(
+            (sum(positives) / len(positives)) / (sum(negatives) / len(negatives))
+        )
+        if positives and negatives
+        else None,
+        "maxDrawdown": float(max_drawdown),
+        "avgDurationMinutes": sum(durations) / len(durations) if durations else None,
+        "avgDailyPnl": numeric(m["netRealizedPnl"]) / len(day_items) if day_items else None,
+        "profitDayRate": sum(d["netPnl"] > 0 for d in day_items) / len(day_items)
+        if day_items
+        else None,
+        **{k: m[k] for k in ("winCount", "lossCount", "flatCount")},
+        "dayWinCount": sum(d["netPnl"] > 0 for d in day_items),
+        "dayLossCount": sum(d["netPnl"] < 0 for d in day_items),
+        "dayFlatCount": sum(d["netPnl"] == 0 for d in day_items),
+    }
+
+    def cycle_series(labels, classify):
+        bins = [[r["net"] for r in rounds if classify(r) == label] for label in labels]
+        return {
+            "labels": labels,
+            "net": [float(sum(values)) for values in bins],
+            "winRate": [
+                sum(v > 0 for v in values) / len(values) if values else 0 for values in bins
+            ],
+        }
+
+    def duration_bucket(r):
+        minutes = (r["at"] - r["openedAt"]).total_seconds() / 60
+        return (
+            "0-15m"
+            if minutes < 15
+            else "15-30m"
+            if minutes < 30
+            else "30-60m"
+            if minutes < 60
+            else "1-2h"
+            if minutes < 120
+            else "2-4h"
+            if minutes < 240
+            else "4h+"
+        )
+
+    symbol_rows = []
+    for symbol in sorted({e["symbol"] for e in events}):
+        items = [e for e in events if e["symbol"] == symbol]
+        cycles = [r for r in rounds if r["symbol"] == symbol]
+        totals = aggregate(items, cycles)
+        symbol_rows.append(
+            {
+                "symbol": symbol,
+                "net": numeric(totals["netRealizedPnl"]),
+                "profit": float(sum((r["net"] for r in cycles if r["net"] > 0), Decimal(0))),
+                "loss": float(sum((r["net"] for r in cycles if r["net"] < 0), Decimal(0))),
+                "trades": totals["tradeCount"],
+            }
+        )
+    weekly = defaultdict(list)
+    for point in day_items:
+        d = date.fromisoformat(point["date"])
+        weekly[(d - timedelta(days=d.weekday())).isoformat()].append(point)
+    weekly_stats = {
+        "labels": [],
+        "net": [],
+        "tradeCount": [],
+        "winRate": [],
+        "profitAmount": [],
+        "lossAmount": [],
+        "avgWinLossRatio": [],
+    }
+    weekly_metrics = []
+    for week, points in sorted(weekly.items()):
+        cycles = [
+            r
+            for r in rounds
+            if week
+            <= r["at"].astimezone(MARKET_TZ).date().isoformat()
+            < (date.fromisoformat(week) + timedelta(days=7)).isoformat()
+        ]
+        weekly_stats["labels"].append(week[5:])
+        weekly_stats["net"].append(sum(p["netPnl"] for p in points))
+        weekly_stats["tradeCount"].append(len(cycles))
+        weekly_stats["winRate"].append(
+            sum(r["net"] > 0 for r in cycles) / len(cycles) if cycles else 0
+        )
+        weekly_stats["profitAmount"].append(
+            float(sum((r["net"] for r in cycles if r["net"] > 0), Decimal(0)))
+        )
+        weekly_stats["lossAmount"].append(
+            float(-sum((r["net"] for r in cycles if r["net"] < 0), Decimal(0)))
+        )
+        weekly_stats["avgWinLossRatio"].append(None)
+        week_events = [
+            e
+            for e in events
+            if week
+            <= e["at"].astimezone(MARKET_TZ).date().isoformat()
+            < (date.fromisoformat(week) + timedelta(days=7)).isoformat()
+        ]
+        totals = aggregate(week_events, cycles)
+        weekly_metrics.append(
+            {
+                "weekStart": week,
+                "tradeCount": totals["tradeCount"],
+                "netPnl": numeric(totals["netRealizedPnl"]),
+                "winRate": totals["winRate"],
+                "maxWin": float(max([Decimal(0), *(r["net"] for r in cycles)])),
+                "maxLoss": float(min([Decimal(0), *(r["net"] for r in cycles)])),
+                "followsDailyLimit": all(
+                    sum(
+                        r["at"].astimezone(MARKET_TZ).date().isoformat() == p["date"]
+                        for r in cycles
+                    )
+                    <= 3
+                    for p in points
+                ),
+            }
+        )
+    month_points = [d for d in day_items if d["date"].startswith(month_anchor.strftime("%Y-%m"))]
+    month_rounds = [
+        r
+        for r in rounds
+        if r["at"].astimezone(MARKET_TZ).strftime("%Y-%m") == month_anchor.strftime("%Y-%m")
+    ]
+    charts = {
+        "dailyNet": {
+            "labels": [d["date"][5:] for d in day_items],
+            "data": [d["netPnl"] for d in day_items],
+        },
+        "dailyCumulative": {
+            "labels": [d["date"][5:] for d in day_items],
+            "data": [d["cumulativePnl"] for d in day_items],
+        },
+        "drawdown": {
+            "labels": [d["date"][5:] for d in day_items],
+            "data": [d["drawdown"] for d in day_items],
+        },
+        "durationPerformance": cycle_series(
+            ["0-15m", "15-30m", "30-60m", "1-2h", "2-4h", "4h+"], duration_bucket
+        ),
+        "timePerformance": cycle_series(
+            [f"{h:02d}:00" for h in range(24)],
+            lambda r: r["at"].astimezone(MARKET_TZ).strftime("%H:00"),
+        ),
+        "symbolPerformance": {
+            "labels": [r["symbol"] for r in symbol_rows],
+            "data": [r["net"] for r in symbol_rows],
+        },
+        "topProfitableSymbols": sorted(
+            [r for r in symbol_rows if r["profit"] > 0], key=lambda r: -r["profit"]
+        )[:5],
+        "mostLossSymbols": sorted(
+            [r for r in symbol_rows if r["loss"] < 0], key=lambda r: r["loss"]
+        )[:5],
+        "weeklyStats": weekly_stats,
+    }
+    return {
+        "trades": trades,
+        "month_anchor": month_anchor.isoformat(),
+        "strategy_options": strategy_options or [],
+        "strategy_labels": {e["owner"]: e["name"] for e in events},
+        "base_symbol_options": base_symbols or [],
+        "trade_dates": [d["date"] for d in day_items],
+        "days": day_items,
+        "month_summary": {
+            "netPnl": sum(d["netPnl"] for d in month_points),
+            "tradeCount": len(month_rounds),
+            "symbolCount": len(
+                {
+                    t["Symbol"]
+                    for t in trades
+                    if t["TradeDate"].startswith(month_anchor.strftime("%Y-%m"))
+                }
+            ),
+            "winRate": sum(r["net"] > 0 for r in month_rounds) / len(month_rounds)
+            if month_rounds
+            else None,
+            "roi": None,
+        },
+        "stats": stats,
+        "charts": charts,
+        "weeklyMetrics": weekly_metrics,
+        "ledgerRevision": snap["ledgerRevision"],
+        "calculationVersion": snap["calculationVersion"],
+    }

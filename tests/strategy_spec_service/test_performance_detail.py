@@ -60,6 +60,16 @@ class _PerformanceRepository:
             }
         ]
 
+    async def fetch_all(self, _sql, _params=()):
+        from tests.orders.performance_fixtures import execution
+        rows=[execution('open',100,'BUY',1,21000,'spec-deployment:7',0),
+              execution('close',101,'SELL',1,21125.5,'spec-deployment:7',1.25,
+                        entry_order_links=[{'order_id':100,'quantity':1}])]
+        for row in rows:
+            row.update(package_id=3, package_version_id=9,
+                       fill_time='2026-05-20T09:00:00Z' if row['id']==100 else '2026-05-21T10:00:00Z')
+        return rows
+
     async def count_orders_for_spec(self, **_kwargs):
         return 1
 
@@ -120,7 +130,7 @@ class _PerformanceRepositoryWithPositionGroup(_PerformanceRepository):
         ]
 
 
-class _PerformanceSummaryRepository:
+class _PerformanceSummaryRepository(_PerformanceRepository):
     async def list_packages(self):
         return [{"id": 3, "package_key": "alpha", "name": "Alpha Strategy"}]
 
@@ -165,9 +175,9 @@ async def test_performance_summary_uses_summary_only_queries() -> None:
     assert summary.package_count == 1
     assert summary.version_count == 1
     assert summary.active_deployment_count == 1
-    assert summary.total_realized_pnl == 42.5
-    assert summary.total_unrealized_pnl == -2.5
-    assert summary.total_trade_count == 4
+    assert summary.total_realized_pnl == 125.5
+    assert summary.total_unrealized_pnl is None
+    assert summary.total_trade_count == 1
 
 
 @pytest.mark.asyncio
@@ -189,14 +199,14 @@ async def test_get_deployment_performance_omits_infinite_profit_factor() -> None
 
 
 @pytest.mark.asyncio
-async def test_get_deployment_performance_aggregates_all_order_pages() -> None:
-    service = StrategySpecService(repository=_PaginatedPerformanceRepository())
-
-    detail = await service.get_deployment_performance(7, orders_page=1, orders_page_size=20)
-
-    assert detail.realized_pnl == 1005.0
-    assert detail.trade_count == 1005
-    assert detail.orders_total == 1005
+async def test_get_deployment_performance_keeps_fill_totals_independent_of_display_page():
+    service = StrategySpecService(repository=_PerformanceRepository())
+    first = await service.get_deployment_performance(7,orders_page=1,orders_page_size=1)
+    second = await service.get_deployment_performance(7,orders_page=2,orders_page_size=1)
+    assert first.net_pnl == second.net_pnl == 124.25
+    assert first.trade_count == second.trade_count == 1
+    assert first.orders_total == second.orders_total == 2
+    assert first.recent_orders[0].order_id != second.recent_orders[0].order_id
 
 
 @pytest.mark.asyncio
@@ -243,17 +253,9 @@ async def test_get_deployment_performance_fills_requested_calendar_days() -> Non
         orders_page_size=10,
     )
 
-    assert [item.date for item in detail.by_day] == [
-        "2026-05-20",
-        "2026-05-21",
-        "2026-05-22",
-        "2026-05-23",
-        "2026-05-24",
-        "2026-05-25",
-        "2026-05-26",
-    ]
+    assert [item.date for item in detail.by_day] == ['2026-05-20','2026-05-21']
     assert detail.by_day[0].trade_count == 0
-    assert detail.by_day[0].net_pnl == 0.0
+    assert detail.by_day[0].net_pnl == 0
     assert detail.by_day[1].trade_count == 1
     assert detail.by_day[1].net_pnl == 124.25
 

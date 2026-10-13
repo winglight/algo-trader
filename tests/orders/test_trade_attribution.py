@@ -487,8 +487,8 @@ def test_partial_close_uses_remaining_close_quantity_when_position_hint_is_prese
     result = build_close_order_attributions(records)
 
     reverse = result["3"]
-    assert [link.order_id for link in reverse.entry_links] == ["1", "2"]
-    assert [link.quantity for link in reverse.entry_links] == [1.0, 1.0]
+    assert [link.order_id for link in reverse.entry_links] == ["1"]
+    assert [link.quantity for link in reverse.entry_links] == [2.0]
 
 
 class _DummyRepository:

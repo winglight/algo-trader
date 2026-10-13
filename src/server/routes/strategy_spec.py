@@ -101,7 +101,7 @@ async def _resolve_service_url(request: Request) -> tuple[str | None, float, str
 
 
 def _filter_headers(headers: Mapping[str, str]) -> dict[str, str]:
-    allowed = {"content-type", "accept", "x-request-id"}
+    allowed = {"content-type", "accept", "x-request-id", "idempotency-key", "if-match"}
     return {key: value for key, value in headers.items() if key.lower() in allowed}
 
 
@@ -155,7 +155,8 @@ def _requires_local_admin(method: str, normalized_path: str) -> bool:
     if method.upper() not in {"POST", "PUT", "PATCH", "DELETE"}:
         return False
     return (
-        path.startswith("deployments")
+        path.startswith("reports/v2/combinations")
+        or path.startswith("deployments")
         or path == "cloud/workflows/import"
         or (path.startswith("packages/") and path.endswith("/install-update"))
     )
@@ -177,7 +178,9 @@ async def _proxy_request(
             detail="admin role required",
         )
     if (
-        normalized_path.startswith("runtime/reports")
+        normalized_provider_path.startswith("reports/v2")
+        or normalized_provider_path.startswith("runtime/report-catalog")
+        or normalized_path.startswith("runtime/reports")
         or normalized_path.startswith("runtime/evaluation/reports")
         or normalized_path.startswith("spec/runtime/reports")
         or normalized_path.startswith("spec/runtime/evaluation/reports")
