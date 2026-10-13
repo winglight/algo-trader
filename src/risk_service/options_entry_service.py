@@ -37,7 +37,9 @@ class OptionEntryService:
         require(self.guardian.account is not None and self.guardian.market is not None,
                 "ENTRY_INPUTS_UNAVAILABLE", "Independent Account and Market services are required.")
         policy = OptionEntryPolicyEvidence.model_validate((await self.policies.policy(request)).model_dump(mode="json"))
-        account = await self.guardian.account.snapshot(target, refresh=False)
+        # A preview may be the first operation for an idle account. Collect
+        # current broker/Orders evidence instead of requiring a pre-warmed cache.
+        account = await self.guardian.account.snapshot(target, refresh=True)
         calendar = await self.guardian.market.calendar(OptionMarketCalendarQuery(context=target, legs=spec.legs,
             bindings=spec.bindings, trade_date=spec.entry_policy.trade_date))
         model = None
