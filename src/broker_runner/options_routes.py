@@ -310,7 +310,7 @@ async def flex_coverage(request: Request):
 
 @router.post("/events/query")
 async def journal_events(request: Request):
-    runtime = _authorize(request, frozenset({"orders", "account"}))
+    _authorize(request, frozenset({"orders", "account"}))
     try:
         query = JournalQuery.model_validate(strict_json_loads(await request.body()))
     except ValidationError as exc:
@@ -318,15 +318,13 @@ async def journal_events(request: Request):
     journal = getattr(request.app.state, "option_journal", None)
     if journal is None:
         raise OptionDomainError("OPTION_JOURNAL_UNAVAILABLE", "Durable broker evidence storage is unavailable.", status=503)
-    scope = RunnerOptionContext.scope(query.context)
     try:
-        active, _ = await runtime.guard(scope)
         # Native callbacks and the recovery worker normalize retained frames.
         # A page reader must not replay an entire pending batch before it can
-        # observe already committed events.
+        # observe already committed events. The journal validates the exact
+        # independently observed scope; reconnecting cannot revoke a read of
+        # those immutable facts. Executing operations retain runtime guards.
         result = await journal.page(query)
-        checked, _ = await runtime.guard(scope)
-        require(checked is active, "EXECUTION_TARGET_CHANGED", "Broker changed while reading the journal.")
         return result.model_dump(mode="json")
     except BrokerCapabilityError as exc:
         raise OptionDomainError(exc.code, str(exc), status=409) from exc

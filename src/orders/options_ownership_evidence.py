@@ -256,16 +256,23 @@ class OptionOwnershipService:
 
     async def research_snapshot(self, query):
         query = ProtectionOrdersQuery.model_validate(query.model_dump(mode="json"))
-        return await self.option_ownership(query.context, protection_query=query, research=True)
+        # Reporting observes the retained native journal boundary, including
+        # after reconnection. It neither collects callbacks nor needs the old
+        # execution connection to remain active. Execution snapshots below
+        # still guard the current connection and consume pending callbacks.
+        require(self.runner is not None, 'ORDERS_CONTEXT_UNAVAILABLE', 'Research requires the retained native journal source.')
+        cursor = await self.repository.delivery_cursor(query.context)
+        page = await self.runner.option_journal_events(JournalQuery(context=query.context, after_sequence=cursor, limit=1))
+        page = JournalPage.model_validate(page.model_dump(mode='json'))
+        require(page.context == query.context and page.after_sequence == cursor and len(page.events) <= 1,
+                'BROKER_OPTIONS_RESPONSE_INVALID', 'Retained journal evidence changed scope or delivery cursor.')
+        return await self.repository.snapshot(query.context, observed_runner_head=page.head_sequence,
+            protection_query=query, research=True)
 
     async def order_identity(self, query):
         from ati_shared_sdk.common.options.order_identity import OrderIdentityQuery
         checked=OrderIdentityQuery.model_validate(query.model_dump(mode='json'))
-        require(self.guard is not None,'ORDERS_CONTEXT_UNAVAILABLE','Order identity requires an established scoped guard.')
-        await self.guard.guard(checked.context)
-        result=await self.repository.order_identity(checked)
-        await self.guard.guard(checked.context)
-        return result
+        return await self.repository.order_identity(checked)
 
     async def option_ownership(self, target, *, protection_query=None, research=False):
         if self.guard is None or self.runner is None:
