@@ -50,7 +50,7 @@ class LocalPerformance:
             identity = candidate['round_id']
             await session.execute("""INSERT INTO option_local_performance (round_id,basket_id)
                 SELECT round_id,basket_id FROM option_local_round WHERE round_id=:id
-                ON DUPLICATE KEY UPDATE round_id=round_id""", dict(id=identity))
+                ON DUPLICATE KEY UPDATE round_id=VALUES(round_id)""", dict(id=identity))
             claim = await session.execute("""UPDATE option_local_performance SET lease_token=:token,
                 lease_until=DATE_ADD(UTC_TIMESTAMP(6),INTERVAL 60 SECOND)
                 WHERE round_id=:id AND next_attempt_at<=UTC_TIMESTAMP(6) AND (lease_until IS NULL OR lease_until<=UTC_TIMESTAMP(6))""", dict(id=identity, token=token))
