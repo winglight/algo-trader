@@ -134,6 +134,45 @@ class LocalImportService:
             prior = await self.previous(session, subject, command_id, "RECEIVE", body)
             if prior is not None:
                 return prior
+            claims=[]
+            claim_imports=[]
+            retained=set()
+            for selection in sorted(bundle.selections,key=lambda item:item.selection_id):
+                claim_id=digest(['selection-import',bundle.iss,bundle.tenant_id,bundle.instance_id,bundle.environment,selection.selection_id])
+                await session.execute("""INSERT INTO option_local_import_operation(operation_id,kind,request_hash)
+                    VALUES (:id,'SELECTION_RECEIVE',:hash) ON DUPLICATE KEY UPDATE operation_id=operation_id""",
+                    dict(id=claim_id,hash=selection.content_hash))
+                claim=await row(session,'SELECT * FROM option_local_import_operation WHERE operation_id=:id FOR UPDATE',dict(id=claim_id))
+                require(claim['kind']=='SELECTION_RECEIVE' and claim['request_hash']==selection.content_hash,
+                    'SELECTION_IMPORT_CONFLICT','This selection identity has different immutable content.')
+                claims.append(claim_id)
+                claimed_import=claim['import_id']
+                if not claimed_import:
+                    legacy=await row(session,"""SELECT i.import_id,s.content_hash FROM option_local_import i
+                        JOIN JSON_TABLE(i.payload,'$.bundle.selections[*]' COLUMNS(selection_id VARCHAR(128) PATH '$.selection_id',
+                            content_hash VARCHAR(64) PATH '$.content_hash')) s
+                        WHERE JSON_UNQUOTE(JSON_EXTRACT(i.payload,'$.bundle.iss'))=:issuer
+                            AND JSON_UNQUOTE(JSON_EXTRACT(i.payload,'$.bundle.tenant_id'))=:tenant
+                            AND JSON_UNQUOTE(JSON_EXTRACT(i.payload,'$.bundle.instance_id'))=:instance
+                            AND JSON_UNQUOTE(JSON_EXTRACT(i.payload,'$.bundle.environment'))=:environment
+                            AND s.selection_id=:selection ORDER BY i.created_at DESC LIMIT 1""",
+                        dict(issuer=bundle.iss,tenant=bundle.tenant_id,instance=bundle.instance_id,
+                            environment=bundle.environment,selection=selection.selection_id))
+                    if legacy:
+                        require(legacy['content_hash']==selection.content_hash,'SELECTION_IMPORT_CONFLICT','Retained selection content differs.')
+                        claimed_import=legacy['import_id']
+                        await session.execute('UPDATE option_local_import_operation SET import_id=:import_id WHERE operation_id=:id',
+                            dict(import_id=claimed_import,id=claim_id))
+                claim_imports.append(claimed_import)
+                if claimed_import and claimed_import!=identity: retained.add(claimed_import)
+            if retained:
+                if not (len(retained)==1 and all(import_id in retained for import_id in claim_imports)):
+                    raise OptionDomainError('SELECTION_ALREADY_IMPORTED','The bundle contains an already imported combination.',status=409)
+                existing=await self.read(session,next(iter(retained)),subject,lock=True)
+                result=dict(import_id=existing['import_id'],status='DUPLICATE',resource_version=existing['resource_version'],
+                    status_url='/options-api/v1/imports/'+existing['import_id'])
+                await self.receipt(session,subject,command_id,'RECEIVE',body,result,existing['import_id'])
+                return result
             # The inbox row serializes both the bundle and its permanent jti.
             await session.execute("""INSERT INTO option_local_import
                 (import_id,replay_key,subject,bundle_hash,payload,payload_hash)
@@ -163,6 +202,9 @@ class LocalImportService:
                 payload = await self.save(session, payload)
             result = dict(import_id=identity, status=payload["status"], resource_version=payload["resource_version"],
                 status_url="/options-api/v1/imports/" + identity)
+            for claim_id in claims:
+                await session.execute('UPDATE option_local_import_operation SET import_id=:import_id WHERE operation_id=:id',
+                    dict(import_id=identity,id=claim_id))
             await self.receipt(session, subject, command_id, "RECEIVE", body, result, identity)
             return result
 

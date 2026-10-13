@@ -7,6 +7,7 @@ from fastapi.responses import StreamingResponse
 from ati_shared_sdk.common.http_security import get_current_user
 from ati_shared_sdk.shared.service_config import ServiceConfigResolver
 from src.server.license import require_runtime_entitlement
+from .cloud_gateway import cloud_context_headers_from_request, cloud_gateway_url_from_request
 
 router = APIRouter(tags=["options"])
 
@@ -31,6 +32,11 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
         {"authorization", "accept", "content-type", "idempotency-key", "last-event-id", "x-request-id"}}
     if "authorization" not in headers and request.cookies.get("access_token"):
         headers["authorization"] = "Bearer " + request.cookies["access_token"]
+    if path=='cloud-selections' or path.startswith('cloud-selections/'):
+        # Reuse the SPEC Runtime bound-account forwarding contract. Browser
+        # supplied private headers are excluded above and replaced here.
+        headers.update(cloud_context_headers_from_request(request))
+        headers['x-ati-cloud-gateway-url']=cloud_gateway_url_from_request(request)
     content = await request.body()
     if len(content) > 1024 * 1024:
         raise HTTPException(413, "Request exceeds 1 MiB")

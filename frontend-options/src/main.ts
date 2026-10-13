@@ -16,6 +16,7 @@ import {listFilters,bindListFilters} from './list-filters';
 import {accountPage} from './account-page';
 import {installedTemplates,bindInstalledTemplates} from './installed-templates';
 import './style.css';
+import {cloudSelectionCards} from './cloud-catalog';
 
 type Row=Record<string,unknown>;
 type Page={rounds?:Row,items:Row[],next_cursor:string|null,projection_revision?:number,as_of?:string};
@@ -56,6 +57,11 @@ function list(page:Page){const path=section==='inbox'?'imports':section==='order
     bindAccountLimits(controller.signal,esc,error=>notice(error instanceof Error?error.message:'限额操作未完成',true),()=>{dirty=true;});
   }
   document.querySelector('#content')!.setAttribute('aria-busy','false');
+  if(section==='inbox'){
+    const catalog=document.createElement('section');catalog.className='cloud-catalog';catalog.setAttribute('aria-label','云端研究组合');
+    document.querySelector('#content')!.prepend(catalog);
+    void cloudSelectionCards(catalog,controller.signal,esc,id=>{selected=id;void load(true);},value=>{dirty=value;});
+  }
   if(section==='templates')bindInstalledTemplates(controller.signal,esc,error=>notice(error instanceof Error?error.message:'定义读取失败',true),load);
   if(section==='settings')bindSettings(page,controller.signal,esc,load,error=>notice(error instanceof Error?error.message:'设置未保存',true),()=>{dirty=true;});
   document.querySelectorAll<HTMLButtonElement>('[data-diagnostics]').forEach(button=>button.addEventListener('click',async()=>{
