@@ -32,6 +32,20 @@ async def test_current_account_refreshes_after_reconnection_without_changing_sel
 
 
 @pytest.mark.asyncio
+async def test_ib_current_account_uses_handshake_identity_without_waiting_for_balances():
+    target=ExecutionTarget(broker='IBKR',environment='PAPER',account_id='acct_'+'1'*64,
+        profile_id='profile-a',expected_generation=1)
+    repository=SimpleNamespace(activate=AsyncMock(return_value=target),guard=AsyncMock())
+    context,_,adapter,_,_,_=runtime(repository,'f'*64,broker='IBKR')
+    adapter.option_account_identities=AsyncMock(return_value=('wrong-first-account',adapter.native))
+    adapter.get_account_summary=AsyncMock(side_effect=AssertionError('Balance subscription must not block identity'))
+    assert await context.current_target()==target
+    assert await context.current_target()==target
+    adapter.option_account_identities.assert_awaited_once()
+    adapter.get_account_summary.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_ib_recovery_download_runs_once_per_connection_then_uses_callbacks():
     from src.broker_runner.options_activity_worker import RunnerOptionActivityWorker
     from src.broker_runner.options_context import RunnerOptionContext
