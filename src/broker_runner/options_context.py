@@ -179,10 +179,11 @@ class RunnerOptionContext:
 
     async def current_target(self):
         """Use the already selected, connected broker account without a setup step."""
-        if self._bound is None:
-            selected = await self.selected_profile()
-            require(bool(selected), 'OPTION_CONTEXT_REQUIRED', 'Select and connect an option broker account in the main account page.')
-            _, profile, _, broker, _, _ = await self._current(selected)
+        selected = await self.selected_profile()
+        require(bool(selected), 'OPTION_CONTEXT_REQUIRED', 'Select and connect an option broker account in the main account page.')
+        current = await self._current(selected)
+        if self._bound is None or self._bound_adapter is not current[0] or not self._matches(self._bound[0], current):
+            _, profile, _, broker, _, _ = current
             await self.establish(OptionContextRequest(protocol_version='options/1.0', broker=broker,
                 environment=profile.environment.lower(), profile_id=profile.profile_id,
                 profile_account_id=profile.current_broker_account_id, profile_revision=profile.revision))
