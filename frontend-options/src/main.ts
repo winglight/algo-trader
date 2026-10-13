@@ -32,6 +32,7 @@ const status:Record<string,string>={RECEIVED:'待复核',REVIEW_PENDING:'复核�
   PREPARING:'准备中',WAITING_TRIGGER:'等待入场条件',OPEN_ACCEPTED:'开仓已受理',PROTECTED:'保护中',CLOSED:'已结束',CANCELED:'已取消',BLOCKED:'已阻断',UNKNOWN:'待对账'};
 let controller=new AbortController(),detailController=new AbortController(), generation=0, selected='', selectedDate:string|undefined, section='inbox', lastCursor=0, dirty=false;
 let lastToken=sessionToken();
+let liveRound:Row|undefined;
 const badge=(value:unknown)=>`<span class="badge">${esc(status[text(value)] || value)}</span>`;
 const stateBadge=(item:Record<string,unknown>)=>badge(item.state==='PREPARING' &&
   (object(item.resolution).state==='WAITING' || array(item.reasons).some(code=>code==='ENTRY_TRIGGER_NOT_MET' || code==='ENTRY_UNDERLYING_TRIGGER_NOT_MET'))
@@ -106,9 +107,10 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
         ${spec.legs?'':`<div class="summary-grid"><div><dt>计划状态</dt><strong>${running?'运行中':unconfirmed?'下一版待确认':'草案'}</strong><small>确认后冻结本版参数</small></div><div><dt>计划版本</dt><strong>${esc(spec.plan_version ?? plan.version)}</strong><small>${confirmed?'当前确认 v'+esc(plan.version):'尚未确认'}</small></div><div><dt>本地交易组数</dt><strong>${esc(spec.groups)}</strong><small>${target(item.execution_target)}</small></div></div>`}
         `+planActions(item,esc);
     }else{const preparation=object(item.preparation),protection=object(item.protection ?? preparation.protection),session=object(protection.session);
-      body=`<h2>交易轮次</h2>${target(object(item.entry_request).context)}${stateBadge(item)}<dl>${fact('轮次 ID',item.round_id)}${fact('轮次',item.round_no)}${fact('保护状态',session.status)}${fact('有效止损',session.effective_stop_value)}${fact('关闭订单组',session.active_close_group_id)}${fact('资源版本',item.resource_version)}</dl>${reasons(item.reasons)}${reasons(protection.health_reasons)}`;
+      liveRound=item;
+      body=`<div id="round-live-summary"><h2>交易轮次</h2>${target(object(item.entry_request).context)}${stateBadge(item)}<dl>${fact('轮次 ID',item.round_id)}${fact('轮次',item.round_no)}${fact('保护状态',session.status)}${fact('有效止损',session.effective_stop_value)}${fact('关闭订单组',session.active_close_group_id)}${fact('资源版本',item.resource_version)}</dl>${reasons(item.reasons)}${reasons(protection.health_reasons)}</div>`;
       const requestSpec=object(object(item.entry_request).spec);
-      if(array(session.actual_legs).length)body+=`<h3>实际持仓</h3>${legs(array(session.actual_legs).map(value=>{const actual=object(value),frozen=array(requestSpec.legs).map(object).find(leg=>leg.leg_id===actual.leg_id);return {...actual,contract:frozen?.contract};}))}`;
+      body+=`<div id="round-live-positions">${array(session.actual_legs).length?`<h3>实际持仓</h3>${legs(array(session.actual_legs).map(value=>{const actual=object(value),frozen=array(requestSpec.legs).map(object).find(leg=>leg.leg_id===actual.leg_id);return {...actual,contract:frozen?.contract};}))}`:''}</div>`;
       body+=`<h3>本轮冻结计划</h3><dl>${fact('计划版本',requestSpec.plan_version)}${fact('组数',requestSpec.groups)}${fact('入场截止',object(requestSpec.entry_policy).entry_deadline)}</dl>`;
       if(section==='orders'){
         const quantities=array(session.actual_legs).map(value=>esc(object(value).signed_contracts));
@@ -147,7 +149,19 @@ async function load(preserveSelection=false){const previous=preserveSelection?se
     else if(section==='inbox' && page.items.length)await details(String(page.items[0].import_id),'imports');
     if(!document.hidden)void followEvents({signal:controller.signal,active:()=>revision===generation&&!document.hidden,
       cursor:()=>lastCursor,dirty:()=>dirty,resetCursor:sequence=>{lastCursor=sequence;},reload:()=>{void load(true);},notice,
-      event:(_event,sequence)=>{lastCursor=sequence;notice(dirty?'交易状态已更新，已保留当前输入。':'交易状态已更新，请刷新查看。');}});
+      event:(event,sequence)=>{lastCursor=sequence;
+        const update=object(event.payload),panel=document.querySelector<HTMLElement>('#detail');
+        if(event.event_type==='round.state' && liveRound && panel && panel.dataset.object===update.round_id && section==='rounds'){
+          liveRound={...liveRound,...update};const state=object(update.protection),spec=object(object(liveRound.entry_request).spec);
+          const summary=panel.querySelector('#round-live-summary');
+          if(summary)summary.innerHTML=`<h2>交易轮次</h2>${target(object(liveRound.entry_request).context)}${stateBadge(liveRound)}<dl>${fact('轮次 ID',liveRound.round_id)}${fact('轮次',liveRound.round_no)}${fact('保护状态',state.status)}${fact('有效止损',state.effective_stop_value)}${fact('关闭订单组',state.active_close_group_id)}${fact('资源版本',update.resource_version)}</dl>${reasons(update.reasons)}${reasons(object(update.protection_observation).health_reasons)}`;
+          const positions=panel.querySelector('#round-live-positions');
+          if(positions)positions.innerHTML=`<h3>实际持仓</h3>${legs(array(state.actual_legs).map(value=>{const actual=object(value),frozen=array(spec.legs).map(object).find(leg=>leg.leg_id===actual.leg_id);return {...actual,contract:frozen?.contract};}))}`;
+          const observation=panel.querySelector('.protection-observation');
+          if(observation)observation.outerHTML=protectionObservation(liveRound,esc);
+          return;
+        }
+        notice(dirty?'交易状态已更新，已保留当前输入。':'交易状态已更新，请刷新查看。');}});
   }catch(error){if(revision!==generation || controller.signal.aborted)return;if(section==='settings'&&error instanceof ApiError&&['EXCHANGE_UNCONFIGURED','RESEARCH_OWNER_REQUIRED'].includes(error.code)){document.querySelector('#content')!.innerHTML=accountLimitsPanel()+settingsUnavailable(error,esc);bindAccountLimits(controller.signal,esc,error=>notice(error instanceof Error?error.message:'限额操作未完成',true),()=>{dirty=true;});return;}const message=error instanceof Error?error.message:'读取失败';document.querySelector('#content')!.innerHTML=`<div class="empty"><h2>暂时无法读取</h2><p>${esc(message)}</p></div>`;if(error instanceof ApiError)notice(error.code,true);}
 }
 function navigate(path:string){history.pushState(null,'',path);void load();}
