@@ -543,6 +543,7 @@ def create_app(
         admission_activation = AccountAdmissionActivation(exposure_service, policies=admission_policies,
             orders=resources.option_guardian_orders, runner=resources.account_admission_runner)
         app.state.account_admission_activation = admission_activation
+        guardian.admission_activation = admission_activation
 
         state_store = resources.state_store
         if state_store is None:
@@ -692,7 +693,7 @@ def create_app(
             exposure_specs += (DiscoveredServiceClientSpec(
                 service_name=settings.market_data_service_name, state_attr="option_guardian_market",
                 factory=lambda resolver: OptionMarketClient("", service_token=risk_token,
-                    timeout=settings.market_data_rest_timeout, base_url_resolver=resolver.endpoint.resolve),
+                    timeout=max(30.0, settings.market_data_rest_timeout), base_url_resolver=resolver.endpoint.resolve),
                 metadata_keys=("market_data_base_url", "rest_base_url", "api_url", "url"),
             ),)
         client_bootstrap = DiscoveredServiceClientBootstrap(

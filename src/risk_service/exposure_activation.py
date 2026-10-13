@@ -96,9 +96,19 @@ class AccountAdmissionActivation:
                     retained = strict_json_loads(current["admission_evidence"]) if current.get("admission_evidence") else None
                     require(retained is not None and digest(retained) == current["admission_evidence_hash"]
                             and retained["policy"] == proof["policy"]
-                            and (current["profile_id"], current["generation"]) == (target.profile_id, target.expected_generation),
+                            and current["profile_id"] == target.profile_id
+                            and current["generation"] <= target.expected_generation,
                             "ADMISSION_POLICY_CONFLICT", "An active account cannot replace its policy or context through activation.")
                     evidence_hash = current["admission_evidence_hash"]
+                    if current["generation"] != target.expected_generation:
+                        claims = await bound._row(session, """SELECT COUNT(*) AS n FROM account_exposure_claims
+                            WHERE account_key=:key AND status IN ('HELD','COMMITTED','REFLECTED')""", {"key": scope.key})
+                        require(claims["n"] == 0, "ACCOUNT_RECOVERY_REQUIRED", "Reconnect must reconcile existing exposure first.")
+                        evidence_hash = digest(proof)
+                        await session.execute("""UPDATE account_exposure_budget SET generation=:generation,
+                            admission_evidence=:proof,admission_evidence_hash=:hash WHERE account_key=:key""",
+                            {"key": scope.key, "generation": target.expected_generation,
+                             "proof": canonical_bytes(proof).decode(), "hash": evidence_hash})
                 else:
                     claims = await bound._row(session, """SELECT COUNT(*) AS n FROM account_exposure_claims
                         WHERE account_key=:key AND status IN ('HELD','COMMITTED','REFLECTED')""", {"key": scope.key})

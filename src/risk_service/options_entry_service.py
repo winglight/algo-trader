@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 from uuid import uuid4
+import logging
 
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import digest, strict_json_loads, utc_datetime, utc_string
@@ -34,12 +35,19 @@ class OptionEntryService:
     async def evidence(self, request):
         self.guardian.require_new_entry()
         target, spec = request.context, request.spec
+        activation = getattr(self.guardian, "admission_activation", None)
+        if activation is not None:
+            from .exposure_repository import AccountScope
+            scope = AccountScope(broker=target.broker, environment=target.environment, account_id=target.account_id)
+            async with self.repository.exposure.sessions() as session:
+                budget = await self.repository.exposure._row(session,
+                    "SELECT profile_id,generation,options_enabled FROM account_exposure_budget WHERE account_key=:key", {"key": scope.key})
+            if budget is None or not budget["options_enabled"] or (budget["profile_id"], budget["generation"]) != (target.profile_id, target.expected_generation):
+                from ati_shared_sdk.common.options.admission_activation import AccountAdmissionActivate
+                await activation.activate(AccountAdmissionActivate(context=target, command_id="option-account-" + digest(target.model_dump(mode="json"))))
         require(self.guardian.account is not None and self.guardian.market is not None,
                 "ENTRY_INPUTS_UNAVAILABLE", "Independent Account and Market services are required.")
         policy = OptionEntryPolicyEvidence.model_validate((await self.policies.policy(request)).model_dump(mode="json"))
-        # A preview may be the first operation for an idle account. Collect
-        # current broker/Orders evidence instead of requiring a pre-warmed cache.
-        account = await self.guardian.account.snapshot(target, refresh=True)
         calendar = await self.guardian.market.calendar(OptionMarketCalendarQuery(context=target, legs=spec.legs,
             bindings=spec.bindings, trade_date=spec.entry_policy.trade_date))
         model = None
@@ -50,6 +58,9 @@ class OptionEntryService:
         else:
             market = await self.guardian.market.snapshot(OptionMarketQuery(context=target, legs=spec.legs, bindings=spec.bindings,
                 purpose="ENTRY", max_age_ms=spec.entry_policy.max_quote_age_ms, max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms))
+        # Qualification may exceed the account freshness window. Collect the
+        # account after the quote snapshot, immediately before assessment.
+        account = await self.guardian.account.snapshot(target, refresh=True)
         self.guardian.require_new_entry()
         now = datetime.now(timezone.utc)
         metrics = assess_entry(request, account, market, calendar, policy, now=now,model=model)
@@ -73,6 +84,7 @@ class OptionEntryService:
             await self.repository.exposure.evaluate_requirements(evidence.account, evidence.metrics)
             return OptionEntryDecision(request_hash=digest(request.model_dump(mode="json")), allowed=True, reasons=[], evidence=evidence)
         except OptionDomainError as exc:
+            logging.getLogger(__name__).warning("Option entry assessment blocked: %s: %s", exc.code, str(exc))
             return OptionEntryDecision(request_hash=digest(request.model_dump(mode="json")), allowed=False, reasons=[exc.code], evidence=None)
 
     def public_receipt(self, request, receipt):
