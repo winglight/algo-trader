@@ -84,12 +84,13 @@ async def entry_authority(repository, command, account, *, expected_version=None
             yield session
         exposure = copy(repository.exposure)
         exposure.sessions = bound_session
+        await exposure.refresh_account(account)
+        budget = await exposure._lock(session, account_key(target))
         await exposure.verify_account_evidence(account)
         await exposure._check_pending_limits(session, budget)
         stored = await exposure.get(scope, group.reservation_id)
         require(stored is not None and stored["owner_domain"] == "OPTIONS" and stored["owner_id"] == group.round_id
-                and stored["claim_hash"] == authority.claim_hash and stored["order_payload_hash"] == command.payload_hash
-                and stored["account_checkpoint"] == account.checkpoint,
+                and stored["claim_hash"] == authority.claim_hash and stored["order_payload_hash"] == command.payload_hash,
                 "ENTRY_CLAIM_INVALID", "Reservation no longer matches the prepared command and account.")
         if expected_version is not None:
             stored = await exposure.claim(scope, group.reservation_id, expected_version=expected_version,

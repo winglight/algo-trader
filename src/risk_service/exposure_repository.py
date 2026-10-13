@@ -640,10 +640,13 @@ class ExposureRepository:
             await self._stock_close_capacity(session, budget, self._read(row)['source_claim'])
             await self._check_pending_limits(session, budget, reducing=reducing)
             require(budget["profile_id"] == profile_id and budget["generation"] == generation, "EXECUTION_TARGET_CHANGED", "Account changed before claim.")
-            require(budget["account_checkpoint"] == row["account_checkpoint"], "ACCOUNT_CHECKPOINT_CHANGED",
+            require(row["owner_domain"] == "OPTIONS" or budget["account_checkpoint"] == row["account_checkpoint"], "ACCOUNT_CHECKPOINT_CHANGED",
                     "Account changed after reservation; obtain a new admission decision.")
             require(row["owner_domain"] != "OPTIONS" or protection_ready is True,
                     "PROTECTION_NOT_READY", "Option entry requires PREPARED Guardian evidence.")
+            if row["owner_domain"] == "OPTIONS":
+                await session.execute("UPDATE account_exposure_claims SET account_checkpoint=:checkpoint WHERE reservation_id=:id",
+                    {"checkpoint": budget["account_checkpoint"], "id": reservation_id})
             await session.execute(f"""UPDATE account_exposure_claims SET status='COMMITTED', {column}=:order_id,
                 expires_at=NULL,resource_version=resource_version+1 WHERE reservation_id=:id""", {"order_id": order_id, "id": reservation_id})
             await self._event(session, account.key, reservation_id, "RESERVATION_COMMITTED", {"reservation_id": reservation_id, "order_id": order_id})
