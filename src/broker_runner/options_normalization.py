@@ -7,6 +7,7 @@ from algo_trader_broker_sdk.options import OptionScope, QualificationBatch, Qual
 from algo_trader_broker_sdk.options_events import OptionNativeInterpretation, OptionRawEvent
 from ati_shared_sdk.common.broker.options_events import native_event_facts
 from ati_shared_sdk.common.broker.options_validation import validate_read_response
+from ati_shared_sdk.common.broker.ib_native_notices import ib_pending_identity
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
@@ -14,36 +15,6 @@ from ati_shared_sdk.common.options.models import ExecutionTarget
 from pydantic import ValidationError
 
 from .options_journal import _payload, _row
-
-
-def ib_pending_identity(raw, observed):
-    """Retain an API identity without claiming IB acceptance or a fill."""
-    from ati_shared_sdk.common.options.order_events import BrokerFactBatch
-    if raw["source"] not in {"IB_OPTION_CALLBACK", "IB_OPTION_SUBMISSION"}:
-        return None
-    value = _payload(raw["raw_payload"])
-    if raw["source"] == "IB_OPTION_CALLBACK":
-        if (value.get("kind") != "orderStatus" or value.get("state", {}).get("status") != "ApiPending"
-                or value.get("order", {}).get("permId") != 0):
-            return None
-        native = value["order"]
-    else:
-        if value.get("observations") != []:
-            return None
-        preparation = _payload(value["preparation"])
-        native = preparation["order"]
-        value = preparation
-    client, order, reference = native.get("clientId"), native.get("orderId"), native.get("orderRef")
-    from algo_trader_broker_adapter_ibkr_paper.settings import account_matches_environment
-    require(native.get("account") == value.get("native_account_ref")
-            and account_matches_environment(native.get("account"), observed.environment.lower()),
-            "NATIVE_EVENT_INVALID", "Pending IB identity differs from its actual account or environment.")
-    require(type(client) is int and client >= 0 and type(order) is int and order > 0
-            and isinstance(reference, str) and reference.startswith("atiopt_"),
-            "NATIVE_EVENT_INVALID", "Pending IB identity needs its retained API client and order reference.")
-    return BrokerFactBatch(kind="BATCH", facts=[dict(kind="LINK", leg_id=None, correlation=dict(
-        client_order_ref=reference, broker_order_id=f"api:{client}:{order}",
-        broker_order_session_key=f"IBKR_API_GENERATION_{observed.expected_generation}"))])
 
 
 def scope_of(target):

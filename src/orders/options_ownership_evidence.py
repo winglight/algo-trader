@@ -242,8 +242,9 @@ class OptionOwnershipRepository:
 
 
 class OptionOwnershipService:
-    def __init__(self, repository, guard, runner):
+    def __init__(self, repository, guard, runner, collector=None):
         self.repository, self.guard, self.runner = repository, guard, runner
+        self.collector = collector
 
     async def protection_snapshot(self, query):
         query = ProtectionOrdersQuery.model_validate(query.model_dump(mode="json"))
@@ -266,6 +267,8 @@ class OptionOwnershipService:
         if self.guard is None or self.runner is None:
             raise OptionDomainError("ORDERS_CONTEXT_UNAVAILABLE", "Ownership requires a scoped Runner guard and journal source.", status=503)
         await self.guard.guard(target)
+        if self.collector is not None:
+            await self.collector.collect(target, limit=100)
         cursor = await self.repository.delivery_cursor(target)
         query = JournalQuery(context=target, after_sequence=cursor, limit=1)
         page = await self.runner.option_journal_events(query)
