@@ -105,8 +105,12 @@ class RunnerOptionContext:
             else:
                 # Match a fresh account identity reported by this adapter to
                 # the profile's verified HMAC. Never choose its first account.
-                summaries = await active.get_account_summary(None)
-                candidates = {str(item.account).strip() for item in summaries if item.account}
+                identities = getattr(active, 'option_account_identities', None)
+                if callable(identities):
+                    candidates = {str(account).strip() for account in await identities() if account}
+                else:
+                    summaries = await active.get_account_summary(None)
+                    candidates = {str(item.account).strip() for item in summaries if item.account}
                 matches = [native for native in candidates if self.profiles.cipher.account_ref_hash(profile.adapter_type, native)
                            == account["broker_account_ref_hash"]]
                 require(len(matches) == 1, "BROKER_ACCOUNT_IDENTITY_MISMATCH", "Connected broker account does not match the verified profile binding.")
