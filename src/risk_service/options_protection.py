@@ -143,6 +143,7 @@ class OptionProtectionRepository:
             if entry_authorization is not None:
                 from .options_entry import validate_preparation
                 validate_preparation(estimate, spec, checked_lease, entry_authorization, account_evidence, await self._now(session))
+                await exposure.refresh_account(account_evidence)
                 await exposure.verify_account_evidence(account_evidence)
             reservation = await exposure.reserve(estimate)
             details = ProtectionDetails(session=ProtectionSession(protection_session_id=identity, round_id=estimate.owner_id,

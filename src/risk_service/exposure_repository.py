@@ -472,7 +472,7 @@ class ExposureRepository:
         return True
 
     async def evaluate_requirements(self, evidence, metrics):
-        """Read-only capacity check; actual preparation repeats this under lock."""
+        """Collect the observed budget and check capacity under one account lock."""
         target = evidence.observation.execution_target
         key = AccountScope(broker=target.broker, environment=target.environment, account_id=target.account_id).key
         async with self.sessions() as session:
@@ -482,6 +482,8 @@ class ExposureRepository:
                 yield session
             repository = copy(self)
             repository.sessions = bound_session
+            await repository.refresh_account(evidence)
+            budget = await self._lock(session, key)
             await repository.verify_account_evidence(evidence)
             totals = await self._row(session, """SELECT COALESCE(SUM(remaining_bp_cash),0) AS bp,
                 COALESCE(SUM(remaining_cash),0) AS cash, COALESCE(SUM(held_risk_cash),0) AS risk

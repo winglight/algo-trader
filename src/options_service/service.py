@@ -106,7 +106,7 @@ class LocalOptionsService:
         entry = OptionEntryRequest(context=request.spec.execution_target, spec=request.spec,
             command_id="review_" + identity, round_id="preview_" + identity,
             order_group_id="preview_group_" + identity, intent_id="preview_intent_" + identity,
-            model_policy=request.model_policy,assessment_phase="PLAN_REVIEW" if request.model_policy else "ENTRY")
+            model_policy=request.model_policy,assessment_phase="PLAN_REVIEW")
         decision = OptionEntryDecision.model_validate((await self.risk.evaluate(entry)).model_dump(mode="json"))
         require(decision.request_hash == digest(entry.model_dump(mode="json")), "ENTRY_RESPONSE_INVALID", "Risk reviewed another plan.")
         await self.guard.guard(request.spec.execution_target)
