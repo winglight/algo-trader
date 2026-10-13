@@ -39,3 +39,29 @@ def test_options_service_can_read_current_context_without_broker_data_or_dispatc
     assert denied.status_code == 403
     assert denied.json()["error"]["code"] == "SERVICE_SCOPE_DENIED"
     assert client.post("/broker/options/v1/contracts/query", json={}, headers=headers).status_code == 403
+
+
+def test_retained_journal_read_does_not_require_a_live_execution_connection(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from ati_shared_sdk.common.options.broker_journal import JournalPage
+    from ati_shared_sdk.common.options.models import ExecutionTarget
+
+    monkeypatch.delenv('ATI_OPTIONS_SERVICE_TOKENS', raising=False)
+    app = create_app(BrokerRunnerSettings(profile_registry_enabled=False, service_registry_enabled=False))
+    app.state.options_service_auth = OptionServiceAuth({'orders': 'd' * 48, 'options': 'o' * 48})
+    guard = AsyncMock(side_effect=AssertionError('Retained journal must not consult current broker connection'))
+    app.state.option_context = SimpleNamespace(guard=guard)
+    target = ExecutionTarget(broker='IBKR', environment='PAPER', account_id='paper-account',
+        profile_id='ibkr_paper', expected_generation=11)
+    page = JournalPage(context=target, after_sequence=9, head_sequence=9, next_sequence=9, has_more=False, events=[])
+    app.state.option_journal = SimpleNamespace(page=AsyncMock(return_value=page))
+    client = TestClient(app)
+    query = dict(context=target.model_dump(mode='json'), after_sequence=9, limit=1)
+    response = client.post('/broker/options/v1/events/query', json=query,
+        headers={'Authorization': 'Bearer ' + 'd' * 48})
+    assert response.status_code == 200
+    assert response.json() == page.model_dump(mode='json')
+    guard.assert_not_awaited()
+    assert client.post('/broker/options/v1/events/query', json=query,
+        headers={'Authorization': 'Bearer ' + 'o' * 48}).status_code == 403

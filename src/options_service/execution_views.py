@@ -165,9 +165,11 @@ async def execution_identity(service, round_id, subject, group_id):
     if observed is None:
         raise OptionDomainError('ORDER_GROUP_NOT_FOUND','This round has no matching order group.',status=404)
     query=OrderIdentityQuery(**evidence.protection.query.model_dump(mode='json'),order_group_id=group_id)
-    await service.guard.guard(entry.context)
+    if current['state'] != 'CLOSED':
+        await service.guard.guard(entry.context)
     identity=await service.orders.order_identity(query)
-    await service.guard.guard(entry.context)
+    if current['state'] != 'CLOSED':
+        await service.guard.guard(entry.context)
     require(identity.query == query and all(link.leg_id is None or any(leg.leg_id == link.leg_id for leg in observed.order_group.legs)
         for link in identity.links),'ORDER_IDENTITY_SCOPE_CHANGED','Orders returned another original group or leg.')
     return dict(round_id=round_id,basket_id=current['basket_id'],group_id=group_id,client_order_ref=identity.client_order_ref,

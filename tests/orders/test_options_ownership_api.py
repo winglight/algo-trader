@@ -8,6 +8,7 @@ import pytest
 from ati_shared_sdk.common.options.account_evidence import OrdersOwnershipEvidence, account_key
 from ati_shared_sdk.common.options.broker_journal import JournalPage
 from ati_shared_sdk.common.options.errors import OptionDomainError
+from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
 from src.orders.options_ownership_evidence import OptionOwnershipService
 from tests.orders.test_options_leases_api import TARGET, TOKENS
@@ -105,4 +106,26 @@ def test_live_ownership_uses_the_consumed_boundary_not_a_later_moving_head():
         source.repository.snapshot.assert_awaited_once_with(TARGET,
             observed_runner_head=104, protection_query=None, research=False)
         assert source.collector.collect.await_count == 2
+    asyncio.run(scenario())
+
+
+def test_research_reads_retained_journal_without_the_current_execution_connection():
+    async def scenario():
+        source = service()
+        source.guard.guard.side_effect = OptionDomainError('EXECUTION_TARGET_CHANGED', 'Reconnected', status=409)
+        source.collector = SimpleNamespace(collect=AsyncMock())
+        query = ProtectionOrdersQuery(context=TARGET, protection_session_id='protection',
+            basket_id='basket', round_id='round', plan_hash='a' * 64)
+        assert await source.research_snapshot(query) == EVIDENCE
+        source.guard.guard.assert_not_awaited()
+        source.collector.collect.assert_not_awaited()
+        source.repository.snapshot.assert_awaited_once_with(TARGET, observed_runner_head=0,
+            protection_query=query, research=True)
+        source.repository.snapshot.reset_mock()
+        source.runner.option_journal_events.return_value = JournalPage(
+            context=TARGET.model_copy(update={'expected_generation': 9}),
+            after_sequence=0, head_sequence=0, next_sequence=0, has_more=False, events=[])
+        with pytest.raises(OptionDomainError, match='BROKER_OPTIONS_RESPONSE_INVALID'):
+            await source.research_snapshot(query)
+        source.repository.snapshot.assert_not_awaited()
     asyncio.run(scenario())

@@ -26,6 +26,7 @@ async def load_workspace(service, basket_id, subject, plan_id, spec=None):
     same_account = all(getattr(observed_spec.execution_target, key) == getattr(spec.execution_target, key)
         for key in ("broker", "environment", "account_id", "profile_id"))
     historical = not same_plan and current["state"] == "CLOSED" and same_account
+    completed = current["state"] == "CLOSED"
     require(same_plan or historical,
             "WORKSPACE_ROUND_PLAN_CHANGED", "The latest round belongs to another plan; inspect that round before continuing.")
     if historical and observed_spec.execution_target != spec.execution_target:
@@ -46,14 +47,14 @@ async def load_workspace(service, basket_id, subject, plan_id, spec=None):
         require(entry.spec == observed_spec, "WORKSPACE_ROUND_PLAN_CHANGED", "Workspace round plan changed during observation.")
         prepared = OptionEntryPrepared.model_validate(current["preparation"]).check(entry)
         require(service.protection is not None, "PROTECTION_UNAVAILABLE", "Current Guardian evidence is unavailable.")
-        if not historical:
+        if not completed:
             await service.guard.guard(entry.context)
         details = await service.protection.get(prepared.protection.session.protection_session_id, entry.context)
         require(details.spec == observed_spec and details.session.round_id == current["round_id"] and
             details.session.protection_session_id == prepared.protection.session.protection_session_id and
             details.session.execution_target == entry.context,
             "PROTECTION_SCOPE_CHANGED", "Guardian returned another workspace round.")
-        if not historical:
+        if not completed:
             await service.guard.guard(entry.context)
         source.update(current=current, evidence=evidence, protection=details)
     latest = await service.repository.workspace_round(basket_id, subject, plan_id)
