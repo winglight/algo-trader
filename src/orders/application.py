@@ -517,7 +517,8 @@ def create_app(
                 repository_obj.session_factory, option_account, resources.option_context_guard))
         app.state.option_ownership_service = OptionOwnershipService(
             resources.option_ownership_repository or OptionOwnershipRepository(repository_obj.session_factory),
-            resources.option_context_guard, option_runner_client or getattr(resources.option_context_guard, "client", None))
+            resources.option_context_guard, option_runner_client or getattr(resources.option_context_guard, "client", None),
+            collector=app.state.option_journal_collector)
         app.state.option_terminal_service = OptionTerminalService(app.state.option_ownership_service, account=option_account)
         app.state.option_lifecycle_service = OptionLifecycleAllocationService(app.state.option_ownership_service, option_account)
         app.state.option_group_service = OptionGroupService(
