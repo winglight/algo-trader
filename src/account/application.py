@@ -530,7 +530,7 @@ def create_app(
         ownership_specs = ()
         if discover_option_ownership:
             def ownership_factory(resolver):
-                return OptionOrdersClient("", service_token=option_auth.outbound_token("account"),
+                return OptionOrdersClient("", service_token=option_auth.outbound_token("account"), timeout=30,
                     base_url_resolver=resolver.endpoint.resolve)
             ownership_specs = (DiscoveredServiceClientSpec(service_name="orders", state_attr="option_orders_client",
                 factory=ownership_factory),)
