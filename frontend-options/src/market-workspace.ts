@@ -102,7 +102,7 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
       underlyingHost.querySelector('[data-underlying-quote]')!.textContent='Bid — / Ask — / Last —';
       underlyingHost.querySelector('[data-underlying-quality]')!.textContent='底层报价 '+(value.underlying_status || 'WAITING');
     }
-    for(const quote of value.quotes){const host=Array.from(workspace.querySelectorAll<HTMLElement>('[data-market-leg]')).find(el=>el.dataset.marketLeg===quote.contract_id);if(!host)continue;
+    for(const quote of value.quotes){const priceCard=Array.from(workspace.querySelectorAll<HTMLElement>('[data-draft-live-leg]')).find(el=>el.dataset.draftLiveLeg===quote.contract_id);if(priceCard)priceCard.textContent=`当前 Bid ${quote.bid ?? '—'} / Ask ${quote.ask ?? '—'} · ${et(quote.as_of)} ET`;const host=Array.from(workspace.querySelectorAll<HTMLElement>('[data-market-leg]')).find(el=>el.dataset.marketLeg===quote.contract_id);if(!host)continue;
       host.querySelector('[data-quote-label]')!.textContent=`Bid ${quote.bid ?? '—'} / Ask ${quote.ask ?? '—'} · ${timestamp(value.observed_at)-timestamp(quote.as_of)>spec.entry_policy.max_quote_age_ms?'STALE':quote.quality}`;
       const series=ticks.get(quote.contract_id) || [[],[]];
       ['bid','ask'].forEach((key,index)=>{if(finite(quote[key]) && timestamp(quote.as_of)> (series[index].at(-1)?.time ?? 0)){series[index].push(point(quote,key));if(series[index].length>300)series[index].shift();}});

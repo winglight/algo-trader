@@ -113,3 +113,11 @@
 .analysis-workspace .plan-summary{top:auto}
 .analysis-workspace .workspace-pane-body{min-width:0}
 .analysis-workspace.has-expanded-pane .pane-expanded{inset:calc(min(var(--overview-height,180px),45dvh) + 24px) 14px 14px!important;max-height:none}
+
+.draft-price-card{display:block;border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:12px;background:#fbfcff}
+.draft-price-card header{display:flex;justify-content:space-between;gap:8px;font-size:12px}.draft-price-card>small{display:block;margin:5px 0}
+.draft-price-quotes{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0}.draft-price-quotes strong{display:block;font-size:18px;color:var(--blue)}.draft-price-quotes small{display:block;font-size:9px}
+.draft-price-card>label{margin-top:8px}.draft-price-card>p{font-size:10px;color:var(--muted)}
+#trade-settings{margin:15px 0;padding:12px;background:#f7f9fc;border-radius:8px}#trade-settings>summary{cursor:pointer;font-size:11px;color:#526888}
+
+.shell main:has(#detail:not([hidden]) .analysis-workspace)>.pagehead{display:none}
