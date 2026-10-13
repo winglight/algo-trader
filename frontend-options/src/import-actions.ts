@@ -6,7 +6,7 @@ export function importActions(item:Row,esc:(value:unknown)=>string){
   const review=row(item.review),available=rows(review.items).filter(value=>value.status==='REVIEWED');
   const canAccept=item.status==='REVIEWED' && available.length>0 && Date.parse(String(review.expires_at))>Date.now();
   return `<section class="actions"><h3>本地账户与独立复核</h3><button type="button" id="read-context">读取当前已连接账户</button><div id="review-context"></div><button type="button" id="review-import" disabled>重新获取本地数据并复核</button>
-    ${item.status==='REVIEW_PENDING'?'<p>复核处理中，状态更新后点击刷新查看。</p>':''}
+    ${item.status==='REVIEW_PENDING'?'<p role="status">正在复核，完成后自动更新。</p>':''}
     ${item.review?`<div>${available.map(value=>`<input type="checkbox" name="selection_id" value="${esc(value.selection_id)}" checked hidden>`).join('')}</div><label class="check"><input type="checkbox" id="accept-ack" ${canAccept?'':'disabled'}>我已检查逐腿身份、数据差异及观点期限；只创建本地草案，所有新组合默认需人工开始。</label><button id="accept-import" disabled>接受符合项并创建本地草案</button><p>复核有效期：${esc(review.expires_at)}</p>`:''}<div id="import-result" role="status"></div></section>`;
 }
 export function bindImportActions(item:Row,signal:AbortSignal,esc:(value:unknown)=>string,onRefresh:()=>Promise<void>,onError:(error:unknown)=>void){
@@ -19,7 +19,7 @@ export function bindImportActions(item:Row,signal:AbortSignal,esc:(value:unknown
   if(context)showContext();
   document.querySelector('#read-context')?.addEventListener('click',()=>void execute(async()=>{
     const current=await request<Row>('/execution-context',signal);if(!active())return;
-    if(item.context && ['broker','environment','account_id','profile_id','expected_generation'].some(key=>row(item.context)[key]!==row(current.execution_target)[key]))throw new Error('当前账户与已绑定账户不同，请在主界面恢复原账户后复核。');
+    if(item.context && (['broker','environment','account_id','profile_id'].some(key=>row(item.context)[key]!==row(current.execution_target)[key]) || Number(row(current.execution_target).expected_generation)<Number(row(item.context).expected_generation)))throw new Error('当前账户与已绑定账户不同，请在主界面恢复原账户后复核。');
     context=current.execution_target;showContext();
   }));
   document.querySelector('#review-import')?.addEventListener('click',()=>void execute(async()=>{

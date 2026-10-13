@@ -18,7 +18,7 @@ import {installedTemplates,bindInstalledTemplates} from './installed-templates';
 import './style.css';
 import {cloudSelectionCards} from './cloud-catalog';
 import {basketLibrary} from './basket-library';
-import {importStages,receivedCards,importReview,loadCloudReference} from './import-review';
+import {importStages,receivedCards,importReview,loadCloudReference,importStateLabel} from './import-review';
 
 type Row=Record<string,unknown>;
 type Page={rounds?:Row,counts?:Row,items:Row[],next_cursor:string|null,projection_revision?:number,as_of?:string};
@@ -126,6 +126,7 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
     document.querySelectorAll<HTMLElement>('.received-packet').forEach(button=>button.classList.toggle('active',button.dataset.detail===id));
     panel.innerHTML=`${path==='imports'?'':workspaceHeader || '<div class="detail-toolbar"><button id="close-detail">← 返回列表</button></div>'}${body}`;
     panel.dataset.object=id;
+    panel.dataset.version=String(item.resource_version ?? 0);
     if(workspaceHeader)document.querySelector('.breadcrumb b')!.textContent=document.querySelector('h1')!.textContent;
     if(path==='imports')void loadCloudReference(item,detailSignal,esc);
     if(path==='imports')bindImportActions(item,controller.signal,esc,()=>details(id,path),error=>notice(error instanceof Error?error.message:'操作未完成',true));
@@ -151,6 +152,14 @@ async function load(preserveSelection=false){const previous=preserveSelection?se
       cursor:()=>lastCursor,dirty:()=>dirty,resetCursor:sequence=>{lastCursor=sequence;},reload:()=>{void load(true);},notice,
       event:(event,sequence)=>{lastCursor=sequence;
         const update=object(event.payload),panel=document.querySelector<HTMLElement>('#detail');
+        if(event.event_type==='import.state' && section==='inbox'){
+          const card=Array.from(document.querySelectorAll<HTMLElement>('.received-packet')).find(node=>node.dataset.detail===update.import_id);
+          const label=card?.querySelector('span');if(label)label.textContent=importStateLabel(update.status);
+          if(panel && !panel.hidden && panel.dataset.object===update.import_id && Number(update.resource_version)>Number(panel.dataset.version)){
+            void details(String(update.import_id),'imports');
+          }
+          return;
+        }
         if(event.event_type==='round.state' && liveRound && panel && panel.dataset.object===update.round_id && section==='rounds'){
           liveRound={...liveRound,...update};const state=object(update.protection),spec=object(object(liveRound.entry_request).spec);
           const summary=panel.querySelector('#round-live-summary');
