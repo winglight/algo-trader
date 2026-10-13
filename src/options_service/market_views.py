@@ -51,7 +51,19 @@ async def frozen_market(service, basket_id, subject, plan_id, draft_version=None
         require(plan is not None and plan["plan_id"] == plan_id, "CHART_PLAN_CHANGED", "Refresh the confirmed workspace plan.")
     spec = OptionExecutionSpec.model_validate(plan["spec"])
     require(service.proposals is not None, "OPTION_MARKET_UNAVAILABLE", "Local Market is unavailable.")
-    await service.guard.guard(spec.execution_target)
+    try:
+        await service.guard.guard(spec.execution_target)
+    except OptionDomainError as exc:
+        if exc.code not in {'EXECUTION_TARGET_CHANGED', 'OPTION_CONTEXT_REQUIRED'}:
+            raise
+        from .preferences import check_draft_reconnection
+        target = await service.guard.current()
+        check_draft_reconnection(basket, target)
+        await service.guard.guard(target)
+        # Charts use the current connection of the same account. The saved
+        # draft/confirmation and its execution authority remain immutable.
+        spec = spec.model_copy(update={'execution_target': target,
+            'bindings': [binding.model_copy(update={'generation': target.expected_generation}) for binding in spec.bindings]})
     return spec, service.proposals.market
 
 
@@ -161,7 +173,7 @@ async def quote_events(service, basket_id, subject, plan_id, spec, market, expir
             if asyncio.get_running_loop().time() >= workspace_refresh_at:
                 try:
                     if draft_version is None:
-                        workspace_source = await load_workspace(service, basket_id, subject, plan_id, spec)
+                        workspace_source = await load_workspace(service, basket_id, subject, plan_id)
                     else:
                         await frozen_market(service, basket_id, subject, None, draft_version)
                     workspace_error = None

@@ -66,11 +66,15 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
     if(net.length)chart.innerHTML=svg([net],['#4d6cd8'],esc,[{value:spec.order_policy.entry_signed_limit,label:'计划入场'},{value:spec.exit_policy.initial_stop_value,label:'初始 SL',color:'#d45d64'},{value:spec.exit_policy.take_profit_value,label:'TP',color:'#16816c'}],[],spec.entry_policy.max_quote_age_ms,chart.clientWidth);
   };
   const chartWidths=new WeakMap<Element,number>();
+  let drawFrame:number|undefined;
+  const draw=()=>{if(drawFrame!==undefined || signal.aborted)return;drawFrame=requestAnimationFrame(()=>{
+    drawFrame=undefined;if(signal.aborted)return;paintBars();paintUnderlying();paintNet();
+  });};
   const resize=new ResizeObserver(entries=>{
     let changed=false;
-    for(const entry of entries){const width=entry.contentRect.width,old=chartWidths.get(entry.target);chartWidths.set(entry.target,width);if(width>0 && width!==old)changed=true;}
+    for(const entry of entries){const width=Math.round(entry.contentRect.width),old=chartWidths.get(entry.target);chartWidths.set(entry.target,width);if(width>0 && (old===undefined || Math.abs(width-old)>1))changed=true;}
     if(!changed)return;
-    paintBars();paintUnderlying();paintNet();
+    draw();
   });
   workspace.querySelectorAll('.workspace-chart').forEach(chart=>resize.observe(chart));
   async function history(morePages:boolean,current:AbortController){
@@ -103,7 +107,7 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
       summary.textContent=`${underlying.bid ?? '—'} / ${underlying.ask ?? '—'} / ${underlying.last ?? '—'}`;
       summaryTime.textContent=et(underlying.as_of)+' ET';
       ['bid','ask','last'].forEach((key,index)=>{const series=underlyingTicks[index];if(finite(underlying[key]) && timestamp(underlying.as_of)>(series.at(-1)?.time ?? 0)){series.push({time:timestamp(underlying.as_of),value:Number(underlying[key]),label:`${et(underlying.as_of)} ET ${key} ${underlying[key]}`});if(series.length>300)series.shift();}});
-      paintUnderlying();
+      draw();
     }else{
       summary.textContent='— / — / —';summaryTime.textContent='底层报价 '+(value.underlying_status || 'WAITING');
       underlyingHost.querySelector('[data-underlying-quote]')!.textContent='Bid — / Ask — / Last —';
@@ -115,12 +119,12 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
       ['bid','ask'].forEach((key,index)=>{if(finite(quote[key]) && timestamp(quote.as_of)> (series[index].at(-1)?.time ?? 0)){series[index].push(point(quote,key));if(series[index].length>300)series[index].shift();}});
       ticks.set(quote.contract_id,series);
     }
-    paintBars();
+    draw();
     const netHost=pane.querySelector('#market-net')!;
     netHost.querySelector('[data-net-value]')!.textContent=value.net_liquidation ?? '—';
     netHost.querySelector('[data-net-quality]')!.textContent=value.net_liquidation===null?`估值不可用 · ${value.quality_reasons.join(' / ')}`:`报价 ${et(value.quote_as_of)} ET · ${value.warnings.join(' / ') || '同步参考估值'}`;
     if(finite(value.net_liquidation) && timestamp(value.quote_as_of)>(net.at(-1)?.time ?? 0)){net.push({time:timestamp(value.quote_as_of),value:Number(value.net_liquidation),label:`${et(value.quote_as_of)} ET 净清算参考 ${value.net_liquidation}`});if(net.length>300)net.shift();}
-    paintNet();
+    draw();
   }
   function start(){
     if(!eligible() || controller)return;const current=controller=new AbortController();status.textContent='连接行情…';
@@ -137,7 +141,7 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
         try{await watchStream(base+'/events?'+new URLSearchParams(marketContext),current.signal,(value,type)=>{if(type==='market_quote')failures=0;frame(value,type);});
           if(!current.signal.aborted)invalidate('行情连接已结束，正在恢复推送');}
         catch(error){if(current.signal.aborted)break;invalidate(error instanceof Error?error.message:'行情连接已断开');
-          if(error instanceof ApiError && [401,403].includes(error.status))break;}
+          if(error instanceof ApiError && [401,403,409,422].includes(error.status))break;}
         if(current.signal.aborted || !eligible())break;
         await new Promise<void>(resolve=>{const done=()=>{clearTimeout(timer);current.signal.removeEventListener('abort',done);resolve();};
           const timer=setTimeout(done,Math.min(8000,1000*2**Math.min(failures++,3)));
@@ -156,5 +160,5 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
   pane.querySelector('#market-refresh')!.addEventListener('click',()=>{stop();loaded=false;bars=[];net=[];ticks.clear();underlyingTicks=[[],[],[]];underlyingBars=[];paintBars();paintUnderlying();start();},{signal});
   timeframe.addEventListener('change',()=>{stop();loaded=false;bars=[];underlyingBars=[];paintBars();paintUnderlying();start();},{signal});
   more.addEventListener('click',()=>{if(controller && eligible() && cursor)void history(true,controller);},{signal});
-  signal.addEventListener('abort',()=>{stop();observer.disconnect();mutation.disconnect();resize.disconnect();},{once:true});
+  signal.addEventListener('abort',()=>{stop();observer.disconnect();mutation.disconnect();resize.disconnect();if(drawFrame!==undefined)cancelAnimationFrame(drawFrame);},{once:true});
 }
