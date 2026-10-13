@@ -93,6 +93,8 @@ _SYSTEM_NOTIFICATION_EVENT_CHANNEL = "notifications"
 _SYSTEM_NOTIFICATION_TTL_SECONDS = 24 * 60 * 60
 _SYSTEM_NOTIFICATION_MAX_SIZE = 500
 _LATEST_PRICE_BAR_TIMEFRAME = "bar_5s"
+_LATEST_PRICE_SNAPSHOT_TIMEOUT_SECONDS = 15.0
+_LATEST_PRICE_HISTORY_TIMEOUT_SECONDS = 8.0
 
 
 @dataclass(slots=True)
@@ -4016,6 +4018,78 @@ class MarketDataService:
         currency: str | None,
         local_symbol: str | None,
     ) -> Mapping[str, Any] | None:
+        # Historical requests may wait for pacing/concurrency gates or the
+        # broker's 300-second history timeout. Interactive price reads must
+        # finish before the gateway's downstream request timeout (20 seconds).
+        snapshot_config = config or MarketDataSubscription(
+            symbol=symbol,
+            sec_type=sec_type or "STK",
+            exchange=exchange,
+            currency=currency,
+            local_symbol=local_symbol,
+            enable_latest_price=True,
+            enable_dom=False,
+            enable_ticker=False,
+            enable_bars=False,
+        )
+        subscription_id = snapshot_config.subscription_id
+        try:
+            async with asyncio.timeout(_LATEST_PRICE_SNAPSHOT_TIMEOUT_SECONDS):
+                async with self._live_request_lock(
+                    stream="latest_price_snapshot", symbol=subscription_id,
+                ):
+                    async with self._state_lock:
+                        cached = self._latest_price.get(subscription_id)
+                        cached = dict(cached) if cached is not None else None
+                    age = _latest_price_effective_staleness_seconds(
+                        cached, now=datetime.now(UTC),
+                    )
+                    if (
+                        cached is not None
+                        and cached.get("price") is not None
+                        and age is not None
+                        and age <= 10.0
+                    ):
+                        return cached
+                    try:
+                        async with asyncio.timeout(_LATEST_PRICE_HISTORY_TIMEOUT_SECONDS):
+                            return await self._fetch_latest_price_bar_snapshot(
+                                config=config, is_active=is_active, symbol=symbol,
+                                sec_type=sec_type, exchange=exchange,
+                                currency=currency, local_symbol=local_symbol,
+                            )
+                    except TimeoutError:
+                        LOGGER.warning(
+                            "Latest price history timed out for %s; requesting ticker snapshot", symbol,
+                        )
+                        ticker = await self._fetch_ticker_snapshot(
+                            config=replace(snapshot_config), is_active=is_active, symbol=symbol,
+                            sec_type=sec_type, exchange=exchange,
+                            currency=currency, local_symbol=local_symbol, snapshot=True,
+                        )
+                        if ticker is not None:
+                            price = _build_latest_price_payload(ticker, observed_at=datetime.now(UTC))
+                            if price.get("price") is not None:
+                                return price
+                        raise RealTimeDataUnavailableError(
+                            f"No broker price available for {symbol}", reason="broker_no_data",
+                        )
+        except TimeoutError as exc:
+            raise RealTimeDataUnavailableError(
+                f"Latest price snapshot timed out for {symbol}", reason="broker_request_timeout",
+            ) from exc
+
+    async def _fetch_latest_price_bar_snapshot(
+        self,
+        *,
+        config: MarketDataSubscription | None,
+        is_active: bool,
+        symbol: str,
+        sec_type: str | None,
+        exchange: str | None,
+        currency: str | None,
+        local_symbol: str | None,
+    ) -> Mapping[str, Any] | None:
         snapshot_config = config or MarketDataSubscription(
             symbol=symbol,
             sec_type=sec_type or "STK",
@@ -4125,7 +4199,7 @@ class MarketDataService:
                     symbol=snapshot_config.symbol,
                     timeframe=timeframe,
                 ):
-                    async with _optional_historical_gate(historical_gate):
+                    async with _optional_historical_gate(historical_gate, priority=True):
                         bars = await client.get_historical_data(
                             contract,
                             end_datetime="",
@@ -8316,6 +8390,8 @@ class MarketDataService:
                     payload = self._latest_dom.get(subscription_id)
                 elif payload_kind == "bars":
                     payload = self._latest_bar.get(subscription_id)
+                elif payload_kind == "latest_price":
+                    payload = self._latest_price.get(subscription_id)
                 else:
                     payload = None
                 if payload is not None:

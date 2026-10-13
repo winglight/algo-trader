@@ -1213,6 +1213,59 @@ async def test_stopped_shadow_deployment_seals_signed_observation_report(
 
 
 @pytest.mark.asyncio
+async def test_standard_shadow_import_and_seal_keep_distinct_signal_funnel(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from ati_shared_sdk.common.ml_signal import OutputContract, ConfidencePolicy, build_signal_receipt
+    bundle = _bundle(shadow_candidate=True, decision_contract="SIGNAL_SCORE")
+    raw = bundle.manifest.runtime_specs["mlStrategy"]
+    contract = OutputContract.model_validate({"decisionContract":"SIGNAL_SCORE", "labelSpecRef":"a"*64,
+        "horizonBars":3, "rawOutputKind":"BINARY_PROBABILITY", "rawOutputUnit":"PROBABILITY", "probabilitySource":"NATIVE",
+        "positiveClass":"UP", "mutuallyExclusiveExhaustive":True,
+        "classes":[{"label":"UP","event":"positive forward return","action":"BUY"},
+                   {"label":"NOT_UP","event":"non-positive forward return","action":"HOLD"}]})
+    policy = {"schemaVersion":"ml-decision-policy.v2", "decisionContract":"SIGNAL_SCORE",
+        "outputContract":contract.model_dump(by_alias=True,mode="json"), "outputContractRef":contract.ref,
+        "confidencePolicy":ConfidencePolicy(confidenceThreshold=.60).model_dump(by_alias=True,mode="json"),
+        "missingInputAction":"BLOCK_NEW_ENTRY"}
+    raw["decisionPolicy"] = _artifact("DecisionPolicy.v1", "ml-decision-policy.v2", policy)
+    raw["runtimeManifest"]["contractVersion"] = "ml-decision.v2"
+    raw.pop("releaseManifest"); raw.pop("signature")
+    runtime = MlStrategyRuntimeSpec.model_validate(raw)
+    digest = compute_ml_strategy_package_hash(runtime)
+    manifest = MlStrategyReleaseManifest(modelStrategyId="mls_1", researchRunId="mlrun_1", decisionContract="SIGNAL_SCORE",
+        researchTrack="SUPERVISED_TABULAR", strategyPackageHash=digest, releasedBy="admin-1", releasedAt="2026-09-04T12:00:00Z")
+    raw["releaseManifest"] = manifest.model_dump(by_alias=True, mode="json")
+    raw["signature"] = sign_ml_release_manifest(manifest, key_id="ml-research-local", secret="ml-secret").model_dump(by_alias=True,mode="json")
+    importer = _Repository()
+    imported = await StrategySpecService(repository=importer, bundle_signature_secret="spec-secret", ml_bundle_signature_secret="ml-secret").import_bundle(
+        StrategySpecImportRequest(bundle=bundle, source="cloud_release"))
+    assert imported.accepted is True, imported.issues
+    repository = _DeploymentRepository(bundle)
+    repository.row.update({"status":"stopped", "started_at":"2026-09-03T00:00:00+00:00"})
+    now = datetime(2026, 9, 3, 12, tzinfo=timezone.utc)
+    for index, probability in enumerate([.15, .58, .8, .5, .5, .5]):
+        stamp = now+timedelta(days=index)
+        receipt = build_signal_receipt(contract, probability, bundleRef=digest, inferenceId=f"infer-{index}",
+            symbol="MNQ", timeframe="5m", decisionTime=stamp, informationCutoff=stamp, availableAt=stamp, validUntil=stamp+timedelta(minutes=5))
+        payload = receipt.model_dump(by_alias=True, mode="json")
+        if index >= 4:
+            payload.update({"status":"NOT_READY" if index == 4 else "ERROR", "reasonCode":"FIXTURE_STATE"})
+        repository.runtime_rows.append({"id":index+1, "event_type":"ml_decision", "event_name":"ml.shadow_decision.recorded",
+            "severity":"info", "payload":{"signalReceipt":payload,"packageHash":digest,"latencyMs":2,"orderSubmitted":False},
+            "occurred_at":stamp.isoformat()})
+    service = StrategySpecService(repository=repository, bundle_signature_secret="spec-secret", ml_bundle_signature_secret="ml-secret",
+        ml_observation_signing_key_id="local-observation", ml_observation_signing_secret="observation-secret")
+    async def healthy(*_args, **_kwargs):
+        return {**raw["runtimeManifest"], "executionEnvironment":"container"}
+    monkeypatch.setattr(service, "_require_compatible_ml_inference_runtime", healthy)
+    envelope = await service.seal_ml_observation_report(41, research_run_id="mlrun_1")
+    report = verify_ml_observation_report(envelope.model_dump(by_alias=True,mode="json"), key_id="local-observation", secret="observation-secret")
+    assert report.metrics.signal_funnel == {"BUY":2,"SELL":0,"MODEL_HOLD":1,"LOW_CONFIDENCE":1,"CONFIDENCE_PASSED":1,"ABSTAIN":1,"NOT_READY":1,"ERROR":1}
+    assert report.metrics.runtime_errors == report.metrics.missing_inputs == 1
+    assert report.metrics.orders_submitted == 0 and report.gate_passed is False
+
+
+@pytest.mark.asyncio
 async def test_stopped_target_position_shadow_seals_signed_observation_report(
     monkeypatch,
 ) -> None:

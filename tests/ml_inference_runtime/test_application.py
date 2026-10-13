@@ -554,3 +554,42 @@ def test_runtime_rejects_host_process_execution(monkeypatch) -> None:
     assert health.json()["executionEnvironment"] == "host-forbidden"
     assert response.status_code == 503
     assert response.json()["detail"] == "ml_inference_host_execution_forbidden"
+
+
+def _standard_signed_runtime(role="SIGNAL_SCORE"):
+    from ati_shared_sdk.common.ml_signal import OutputContract, ConfidencePolicy
+    runtime, _ = _signed_runtime(role)
+    contract=OutputContract.model_validate({'decisionContract':role,'labelSpecRef':'a'*64,'horizonBars':3,'rawOutputKind':'BINARY_PROBABILITY','rawOutputUnit':'PROBABILITY','probabilitySource':'NATIVE','positiveClass':'UP' if role=='SIGNAL_SCORE' else 'ACCEPT','mutuallyExclusiveExhaustive':True,'classes':[{'label':'UP' if role=='SIGNAL_SCORE' else 'ACCEPT','event':'positive future outcome','action':'BUY' if role=='SIGNAL_SCORE' else 'CANDIDATE'},{'label':'NOT_UP' if role=='SIGNAL_SCORE' else 'REJECT','event':'complement','action':'HOLD'}]})
+    policy={'schemaVersion':'ml-decision-policy.v2','decisionContract':role,'outputContract':contract.model_dump(by_alias=True,mode='json'),'outputContractRef':contract.ref,'confidencePolicy':ConfidencePolicy(confidenceThreshold=.55).model_dump(by_alias=True,mode='json'),'missingInputAction':'BLOCK_NEW_ENTRY'}
+    runtime['decisionPolicy']=_artifact('DecisionPolicy.v1','ml-decision-policy.v2',policy)
+    runtime['runtimeManifest']['contractVersion']='ml-decision.v2'
+    runtime.pop('releaseManifest');runtime.pop('signature')
+    parsed=MlStrategyRuntimeSpec.model_validate(runtime); digest=compute_ml_strategy_package_hash(parsed)
+    release=MlStrategyReleaseManifest(modelStrategyId=parsed.model_strategy_id,researchRunId=parsed.research_run_id,decisionContract=role,researchTrack=parsed.research_track,strategyPackageHash=digest,releasedBy='admin-1',releasedAt='2026-09-04T12:00:00Z')
+    runtime['releaseManifest']=release.model_dump(by_alias=True,mode='json');runtime['signature']=sign_ml_release_manifest(release,key_id='ml-research-local',secret='runtime-secret').model_dump(by_alias=True,mode='json')
+    return runtime,digest
+
+
+def test_standard_runtime_preserves_hold_and_error_states(monkeypatch):
+    from datetime import datetime,timezone
+    from ati_shared_sdk.common.ml_feature_streaming import MlFeatureStreamingError
+    monkeypatch.setattr(ml_runtime_module,'_running_in_container',lambda:True)
+    monkeypatch.setattr(ml_runtime_module,'_utc_now',lambda:datetime(2026,9,4,12,0,1,tzinfo=timezone.utc))
+    monkeypatch.setenv('STRATEGY_SPEC_ML_BUNDLE_SIGNATURE_SECRET','runtime-secret')
+    monkeypatch.setenv('ML_INFERENCE_RUNTIME_IMAGE_DIGEST','sha256:'+'b'*64)
+    monkeypatch.setenv('ML_INFERENCE_RUNTIME_SOURCE_REVISION','git:runtime-test')
+    runtime,digest=_standard_signed_runtime()
+    payload=_request(runtime,digest);payload['bars'][0]['symbol']='MNQ'
+    client=TestClient(create_app())
+    monkeypatch.setattr(ml_runtime_module,'score_logistic_model_scalar',lambda *args,**kwargs:.15)
+    result=client.post('/v1/decisions/evaluate',json=payload)
+    assert result.status_code==200,result.text
+    assert result.json()['signalReceipt']['signal']=={'action':'HOLD','confidence':.85}
+    assert 'score' not in result.json() and 'decision' not in result.json()
+    def warmup(*args,**kwargs): raise MlFeatureStreamingError('ml_feature_warmup_incomplete')
+    monkeypatch.setattr(ml_runtime_module,'stream_registered_ml_features',warmup)
+    result=client.post('/v1/decisions/evaluate',json=payload)
+    assert result.json()['signalReceipt']['status']=='NOT_READY'
+    assert result.json()['signalReceipt']['signal'] is None
+    monkeypatch.setattr(ml_runtime_module,'_utc_now',lambda:datetime(2026,9,4,12,5,tzinfo=timezone.utc))
+    assert client.post('/v1/decisions/evaluate',json=payload).status_code==422

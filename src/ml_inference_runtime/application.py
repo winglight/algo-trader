@@ -11,11 +11,13 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import json
 import math
 import os
 import re
 import time
 from pathlib import Path
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 import numpy as np
@@ -37,6 +39,9 @@ from ati_shared_sdk.common.ml_model_runtime import (
 from ati_shared_sdk.common.ml_strategy_package import (
     MlStrategyPackageError,
     verify_ml_strategy_runtime_spec,
+)
+from ati_shared_sdk.common.ml_signal import (
+    CandidateBinding, MlSignalReceipt, build_signal_receipt, validate_signal_policy,
 )
 
 _IMAGE_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -85,6 +90,44 @@ class MlInferenceDecision(BaseModel):
     latency_ms: float = Field(alias="latencyMs")
 
 
+class StandardMlInferenceDecision(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    schema_version: Literal["ml-decision.v2"] = Field(default="ml-decision.v2", alias="schemaVersion")
+    package_hash: str = Field(alias="packageHash")
+    model_strategy_id: str = Field(alias="modelStrategyId")
+    decision_contract: Literal["CANDIDATE_FILTER", "SIGNAL_SCORE"] = Field(alias="decisionContract")
+    execution_mode: Literal["SHADOW"] = Field(alias="executionMode")
+    signal_receipt: MlSignalReceipt = Field(alias="signalReceipt")
+    features: dict[str, float]
+    latency_ms: float = Field(alias="latencyMs")
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _standard_identity(payload: MlInferenceRequest) -> tuple[dict[str, Any], CandidateBinding | None]:
+    latest = payload.bars[-1]
+    clock = datetime.fromisoformat(str(latest.get("end") or latest.get("timestamp") or "").replace("Z", "+00:00"))
+    matched = re.fullmatch(r"([1-9][0-9]*)([mhd])", payload.timeframe)
+    if clock.tzinfo is None or matched is None or not str(latest.get("symbol") or "").strip():
+        raise ValueError("ml_signal_bar_identity_invalid")
+    duration = timedelta(seconds=int(matched[1]) * {"m": 60, "h": 3600, "d": 86400}[matched[2]])
+    candidate = CandidateBinding.model_validate(payload.context["candidate"]) if "candidate" in payload.context else None
+    now = _utc_now()
+    if not clock <= now < clock + duration:
+        raise ValueError("ml_signal_bar_unavailable_or_expired")
+    identity = {"bundleRef": payload.package_hash.removeprefix("sha256:"),
+                "symbol": str(latest["symbol"]), "timeframe": payload.timeframe,
+                "decisionTime": clock, "informationCutoff": clock,
+                "availableAt": now, "validUntil": clock + duration}
+    identity["inferenceId"] = hashlib.sha256(json.dumps(
+        {"bundle": identity["bundleRef"], "symbol": identity["symbol"], "timeframe": payload.timeframe,
+         "clock": clock.isoformat(), "candidate": candidate.model_dump(mode="json") if candidate else None},
+        sort_keys=True).encode()).hexdigest()
+    return identity, candidate
+
+
 def _settings() -> dict[str, str]:
     return {
         "key_id": os.getenv(
@@ -122,6 +165,7 @@ def create_app() -> FastAPI:
             "status": "ready" if ready else "unconfigured",
             "runtimeId": "ati-ml-inference-runtime",
             "contractVersion": "ml-decision.v1",
+            "supportedContractVersions": ["ml-decision.v1", "ml-decision.v2"],
             "imageDigest": settings["image_digest"] or None,
             "sourceRevision": settings["source_revision"] or None,
             "supportedContracts": [
@@ -132,8 +176,8 @@ def create_app() -> FastAPI:
             "executionEnvironment": "container" if container_runtime else "host-forbidden",
         }
 
-    @app.post("/v1/decisions/evaluate", response_model=MlInferenceDecision)
-    async def evaluate(payload: MlInferenceRequest) -> MlInferenceDecision:
+    @app.post("/v1/decisions/evaluate", response_model=MlInferenceDecision | StandardMlInferenceDecision)
+    async def evaluate(payload: MlInferenceRequest) -> MlInferenceDecision | StandardMlInferenceDecision:
         started = time.perf_counter()
         settings = _settings()
         if not _running_in_container():
@@ -146,6 +190,10 @@ def create_app() -> FastAPI:
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="ml_package_trust_secret_not_configured",
             )
+        standard_contract = None
+        standard_identity = None
+        candidate = None
+        features = {}
         try:
             runtime_spec = verify_ml_strategy_runtime_spec(
                 payload.runtime_spec,
@@ -171,6 +219,10 @@ def create_app() -> FastAPI:
             )
             if payload.execution_mode != expected_mode:
                 raise MlStrategyPackageError("ml_inference_execution_mode_mismatch")
+
+            if runtime_spec.runtime_manifest.contract_version == "ml-decision.v2":
+                standard_contract, _ = validate_signal_policy(runtime_spec.decision_policy.payload or {})
+                standard_identity, candidate = _standard_identity(payload)
 
             graph = runtime_spec.feature_graph.payload or {}
             members = graph.get("members")
@@ -257,7 +309,7 @@ def create_app() -> FastAPI:
                 logit = float(np.asarray(output).reshape(-1)[0])
                 if not math.isfinite(logit):
                     raise MlModelRuntimeError("local_sequence_score_non_finite")
-                score = 1.0 / (1.0 + math.exp(-logit))
+                score = 1.0 / (1.0 + math.exp(-logit)) if logit >= 0 else math.exp(logit) / (1.0 + math.exp(logit))
                 latest = window[-1]
                 features = {str(name): float(latest[str(name)]) for name in members}
             elif runtime_spec.research_track == "OFFLINE_RL":
@@ -327,12 +379,31 @@ def create_app() -> FastAPI:
                     else map_signal_score_decision(
                         runtime_spec.decision_policy.payload or {}, score
                     )
-                )
+                ) if standard_contract is None else None
+            if standard_contract is not None:
+                raw = logit if (runtime_spec.research_track == "SUPERVISED_SEQUENCE" and standard_contract.raw_output_kind == "BINARY_LOGIT") else score
+                if runtime_spec.research_track == "SUPERVISED_TABULAR" and standard_contract.raw_output_kind != "BINARY_PROBABILITY":
+                    raise MlModelRuntimeError("ml_tabular_output_contract_mismatch")
+                receipt = build_signal_receipt(standard_contract, raw, candidate=candidate, **standard_identity)
+                return StandardMlInferenceDecision(packageHash=payload.package_hash.removeprefix("sha256:"),
+                    modelStrategyId=runtime_spec.model_strategy_id, decisionContract=runtime_spec.decision_contract,
+                    executionMode=payload.execution_mode, signalReceipt=receipt, features=features,
+                    latencyMs=round((time.perf_counter() - started) * 1000, 3))
         except (MlStrategyPackageError, MlFeatureStreamingError, MlModelRuntimeError) as exc:
+            if standard_contract is not None and standard_identity is not None and not isinstance(exc, MlStrategyPackageError):
+                receipt = MlSignalReceipt(contractRef=standard_contract.ref, candidate=candidate,
+                    status="NOT_READY" if isinstance(exc, MlFeatureStreamingError) and "warmup" in str(exc) else "ERROR",
+                    reasonCode=str(exc), signal=None, **standard_identity)
+                return StandardMlInferenceDecision(packageHash=payload.package_hash.removeprefix("sha256:"),
+                    modelStrategyId=runtime_spec.model_strategy_id, decisionContract=runtime_spec.decision_contract,
+                    executionMode=payload.execution_mode, signalReceipt=receipt, features=features,
+                    latencyMs=round((time.perf_counter() - started) * 1000, 3))
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail=str(exc),
             ) from exc
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=422, detail=f"ml_output_contract_mismatch:{exc}") from exc
         return MlInferenceDecision(
             packageHash=payload.package_hash.removeprefix("sha256:"),
             modelStrategyId=runtime_spec.model_strategy_id,
