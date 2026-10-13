@@ -1,6 +1,11 @@
 type PaneState={id:string,span:number,height:number|null,collapsed:boolean};
 const widths=[4,6,8,12];
-const defaults=(stage='waiting'):PaneState[]=>stage==='position'?[
+const defaults=(stage='waiting'):PaneState[]=>stage==='analysis'?[
+  {id:'workspace-analysis',span:8,height:null,collapsed:false},
+  {id:'workspace-plan',span:4,height:null,collapsed:false},
+  {id:'workspace-market',span:12,height:null,collapsed:false},
+  {id:'workspace-events',span:12,height:null,collapsed:false},
+]:stage==='position'?[
   {id:'workspace-position',span:12,height:null,collapsed:false},
   {id:'workspace-market',span:8,height:null,collapsed:false},
   {id:'workspace-protection',span:4,height:null,collapsed:false},
@@ -26,13 +31,13 @@ export function bindWorkspaceLayout(workspace:HTMLElement,item:Record<string,unk
   const editButton=workspace.querySelector<HTMLButtonElement>('#workspace-layout')!;
   const fullButton=workspace.querySelector<HTMLButtonElement>('#workspace-fullscreen')!;
   const narrow=matchMedia('(max-width:1120px)');
-  let stage='waiting';
+  let stage=workspace.classList.contains('analysis-workspace')?'analysis':'waiting';
   const toolbarNote=workspace.querySelector<HTMLElement>('.workspace-toolbar>small')!,waitingNote=toolbarNote.textContent;
-  const panes=new Map([...defaults(),...defaults('position'),...defaults('archive')].map(p=>[p.id,workspace.querySelector<HTMLElement>('#'+p.id)!]));
+  const panes=new Map([...defaults(),...defaults('analysis'),...defaults('position'),...defaults('archive')].filter(p=>workspace.querySelector('#'+p.id)).map(p=>[p.id,workspace.querySelector<HTMLElement>('#'+p.id)!]));
   // Match the prototype's four-panel grid; the original analysis stays collapsed below it.
-  workspace.insertBefore(editor,grid.nextSibling);
+  if(stage!=='analysis')workspace.insertBefore(editor,grid.nextSibling);
   panes.forEach(pane=>grid.append(pane));
-  const key=()=>`ati-options-layout.v1:${item.basket_id}:${(item.plan as {version:number}).version}:${stage}:${narrow.matches?'narrow':'wide'}`;
+  const key=()=>`ati-options-layout.v1:${item.basket_id}:${(item.plan as {version:number}|null)?.version ?? item.resource_version}:${stage}:${narrow.matches?'narrow':'wide'}`;
   let activeKey=key();
   let state=defaults(stage),editing=false,dragging:string|null=null,expanded:string|null=null,scrollBefore=0;
   const read=()=>{try{
