@@ -229,8 +229,10 @@ class OptionAccountRepository:
         require(type(after_cursor) is int and after_cursor >= 0 and type(limit) is int and 1 <= limit <= 200,
                 "CURSOR_INVALID", "Use a nonnegative fee cursor and a limit from 1 to 200.")
         async with self.sessions() as session:
-            current = await self._row(session, """SELECT s.* FROM option_account_snapshot s JOIN option_account_cursor c
-                ON c.account_key=s.account_key AND c.account_sequence=s.account_sequence WHERE s.account_key=:key""", {"key": account_key(target)})
+            current = await self._row(session, """SELECT s.* FROM option_account_snapshot s
+                WHERE s.account_key=:key AND s.profile_id=:profile AND s.generation=:generation
+                ORDER BY s.account_sequence DESC LIMIT 1""", {"key": account_key(target),
+                    "profile": target.profile_id, "generation": target.expected_generation})
             self._scope(current, target)
             evidence = self._payload(current["payload"])
             result = await session.execute("""SELECT sequence,fee_key,payload FROM option_account_fee
