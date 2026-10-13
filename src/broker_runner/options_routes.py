@@ -321,9 +321,9 @@ async def journal_events(request: Request):
     scope = RunnerOptionContext.scope(query.context)
     try:
         active, _ = await runtime.guard(scope)
-        normalizer = getattr(runtime, "normalizer", None)
-        if normalizer is not None:
-            await normalizer.replay(active, query.context, limit=query.limit)
+        # Native callbacks and the recovery worker normalize retained frames.
+        # A page reader must not replay an entire pending batch before it can
+        # observe already committed events.
         result = await journal.page(query)
         checked, _ = await runtime.guard(scope)
         require(checked is active, "EXECUTION_TARGET_CHANGED", "Broker changed while reading the journal.")
