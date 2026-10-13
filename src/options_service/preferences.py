@@ -17,8 +17,8 @@ ALGORITHM_VERSIONS = dict(valuation="quote-only-1.0.0", entry="option-entry-1.0.
 def check_draft_reconnection(current, target):
     old = current["execution_target"]
     fresh = target.model_dump(mode="json")
-    require(current["plan"] is None and current["status"] == "DRAFT",
-            "PLAN_RECONNECTION_REQUIRED", "A confirmed plan cannot be silently rebound after reconnection.")
+    require(current["status"] in {"DRAFT", "CONFIRMED", "READY", "CLOSED"},
+            "PLAN_RECONNECTION_REQUIRED", "An active round must reconcile its original connection first.")
     require(all(old[key] == fresh[key] for key in ("broker", "environment", "account_id", "profile_id"))
             and fresh["expected_generation"] > old["expected_generation"],
             "EXECUTION_TARGET_CHANGED", "Draft reconnection must retain the same broker account and environment.")

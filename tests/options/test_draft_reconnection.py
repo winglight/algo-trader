@@ -13,5 +13,8 @@ def test_unconfirmed_draft_reconnects_only_to_the_same_account():
     for changes in ({'account_id': 'other-account'}, {'environment': 'LIVE'}, {'expected_generation': 6}):
         with pytest.raises(OptionDomainError, match='same broker account'):
             check_draft_reconnection(current, target(**changes))
-    with pytest.raises(OptionDomainError, match='cannot be silently rebound'):
-        check_draft_reconnection({**current, 'plan': {'plan_id': 'frozen'}}, target())
+    frozen = {'plan_id':'frozen'}
+    assert check_draft_reconnection({**current, 'status':'CLOSED','plan':frozen}, target()) == old
+    assert frozen == {'plan_id':'frozen'}
+    with pytest.raises(OptionDomainError, match='active round'):
+        check_draft_reconnection({**current, 'status':'RUNNING','plan':frozen}, target())
