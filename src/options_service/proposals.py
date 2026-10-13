@@ -1,6 +1,7 @@
 """Durable Local drafts and quote proposals; none grants trading authority."""
 
 import asyncio
+from datetime import timedelta
 from typing import Literal
 
 from pydantic import Field, model_validator, model_serializer
@@ -20,6 +21,16 @@ from .model_plan import ModelPlanInput
 
 T01 = {"algorithm": "quote-boundary/1", "pricing": "CROSS_BID_ASK_PLUS_BUFFER",
        "rounding": "FLOOR_CERTIFIED_NET_TICK", "max_adverse_slippage": "0"}
+
+
+def check_quote_proposal_window(proposal, now):
+    # Choosing a frozen draft is separate from an executable market snapshot.
+    # The prototype keeps a comparison for 60 seconds; preview/start still
+    # acquire current quotes under the execution policy's short freshness bound.
+    deadline=utc_datetime(proposal['valuation_at'])+timedelta(seconds=60)
+    if proposal.get('target_at'):
+        deadline=min(deadline,utc_datetime(proposal['target_at']))
+    require(now < deadline,'PROPOSAL_STALE','Refresh quotes and generate another proposal.')
 T01_PIN = {"template_id": "T01", "version": 1, "kind": "PRICING", "content_hash": digest(T01)}
 
 
@@ -312,7 +323,7 @@ class LocalProposalService:
                     "PROPOSAL_CHANGED", "Proposal belongs to another draft version.")
             now = await self.repository.now(session)
             if model_candidate is None:
-                require(now < utc_datetime(proposal["market_evidence"]["expires_at"]), "PROPOSAL_STALE", "Refresh quotes and generate another proposal.")
+                check_quote_proposal_window(proposal,now)
             else:
                 require(now<utc_datetime(model_candidate["model_adoption_review"]["evidence"]["expires_at"]),
                     "PLAN_REVIEW_EXPIRED","Model adoption needs its fresh independent review.")
