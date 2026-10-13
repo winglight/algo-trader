@@ -81,6 +81,9 @@ def test_prepared_session_renews_independently_and_recovers_original_controls():
                     tightened = await client.tighten(identity, stop)
                     assert tightened.session.effective_stop_value == stop.new_stop_value
                     assert await client.tighten(identity, stop) == tightened
+                    # A lease/input tick after UI read cannot reject a reduction
+                    # intent; its current quantity and price are resolved later.
+                    await guardian.run_once()
                     close = ProtectionCloseRequest(context=target, command_id="close", expected_version=tightened.session.resource_version, reason="USER")
                     requested = await client.request_close(identity, close)
                     assert requested.session.status == "EXIT_REQUESTED" and requested.active_close_intent_id
