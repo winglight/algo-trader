@@ -1,0 +1,20 @@
+import pytest
+from ati_shared_sdk.common.options.canonical import canonical_bytes
+from ati_shared_sdk.common.options.errors import OptionDomainError
+from ati_shared_sdk.common.options.models import ExecutionTarget
+from src.broker_runner.options_normalization import ib_pending_identity
+
+
+def test_api_pending_keeps_only_session_scoped_identity_without_financial_status():
+    target = ExecutionTarget(broker='IBKR',environment='PAPER',account_id='paper',profile_id='ibkr_paper',expected_generation=11)
+    value = dict(kind='orderStatus',native_account_ref='DU12345',state={'status':'ApiPending'},
+        order=dict(account='DU12345',clientId=1,orderId=2390,permId=0,orderRef='atiopt_'+'a'*40))
+    fact = ib_pending_identity(dict(source='IB_OPTION_CALLBACK',raw_payload=canonical_bytes(value)),target)
+    assert [item.kind for item in fact.facts] == ['LINK']
+    assert fact.facts[0].correlation.broker_order_id == 'api:1:2390'
+    assert fact.facts[0].correlation.broker_order_session_key == 'IBKR_API_GENERATION_11'
+    value['order']['permId']=123
+    assert ib_pending_identity(dict(source='IB_OPTION_CALLBACK',raw_payload=canonical_bytes(value)),target) is None
+    value['order'].update(permId=0,account='U12345')
+    with pytest.raises(OptionDomainError,match='actual account'):
+        ib_pending_identity(dict(source='IB_OPTION_CALLBACK',raw_payload=canonical_bytes(value)),target)

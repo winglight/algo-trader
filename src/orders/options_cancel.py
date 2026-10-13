@@ -65,7 +65,7 @@ class OptionCancelRepository:
                 require(digest(receipt.model_dump(mode="json")) == state["dispatch_receipt_hash"], "DISPATCH_RECEIPT_INVALID", "Stored dispatch receipt changed.")
                 native = receipt.check(original).parent_order_ref
             if native is None:
-                links = await rows(session, "SELECT broker_order_id FROM option_broker_order_link WHERE account_key=:key AND group_id=:id AND leg_id IS NULL",
+                links = await rows(session, "SELECT broker_order_id FROM option_broker_order_link WHERE account_key=:key AND group_id=:id AND leg_id IS NULL AND broker_order_id NOT LIKE 'api:%'",
                     {"key": key, "id": group_id})
                 require(len(links) == 1, "CANCEL_NATIVE_ORDER_UNRESOLVED", "Resolve the original native parent before cancellation.")
                 native = links[0]["broker_order_id"]
