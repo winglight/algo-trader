@@ -2,14 +2,30 @@ export class ApiError extends Error {
   constructor(public code:string, message:string, public status:number) {super(message);}
 }
 export const sessionToken=()=>localStorage.getItem('algoTrader.accessToken');
+let restoring:Promise<string>|null=null;
+async function accessToken(signal:AbortSignal){
+  const token=sessionToken();let expired=false;
+  if(token){try{const payload=JSON.parse(atob(token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/')));expired=Number(payload.exp)*1000<=Date.now();}catch{/* Original isolated tokens do not carry a JWT clock. */}}
+  if(token && !expired)return token;
+  if(localStorage.getItem('algoTrader.autoLogin')!=='true')throw new ApiError('AUTH_REQUIRED','本地登录会话已过期，请返回主界面登录。',401);
+  if(!restoring)restoring=(async()=>{
+    const stored=JSON.parse(localStorage.getItem('algoTrader.credentials')||'null');
+    if(!stored?.username || !stored?.password)throw new ApiError('AUTH_REQUIRED','请在主界面登录本地系统。',401);
+    const response=await fetch('/api/login',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify(stored)});
+    if(!response.ok)throw new ApiError('AUTH_REQUIRED','自动登录未完成，请返回主界面登录。',response.status);
+    const payload=await response.json(),renewed=payload.access_token||payload.accessToken;
+    if(typeof renewed!=='string')throw new ApiError('AUTH_REQUIRED','登录响应未包含访问会话。',401);
+    localStorage.setItem('algoTrader.accessToken',renewed);return renewed;
+  })().finally(()=>{restoring=null;});
+  const renewed=await restoring;if(signal.aborted)throw new DOMException('Aborted','AbortError');return renewed;
+}
 function principal(token:string){
   try{return String(JSON.parse(atob(token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))).sub || token);}
   catch{return token;}
 }
 export const sessionSubject=()=>principal(sessionToken() || '');
 export async function request<T>(path:string, signal:AbortSignal, body?:unknown, refreshCompleted=false):Promise<T> {
-  const token=sessionToken();
-  if(!token) throw new ApiError('AUTH_REQUIRED','请先在主界面登录。',401);
+  const token=await accessToken(signal);
   const headers:Record<string,string>={Accept:'application/json',Authorization:`Bearer ${token}`};
   let commandStorage:string|undefined;
   if(body!==undefined){
@@ -25,9 +41,10 @@ export async function request<T>(path:string, signal:AbortSignal, body?:unknown,
   }
   const response=await fetch('/options-api/v1'+path,{method:body===undefined?'GET':'POST',headers,signal,
     body:body===undefined?undefined:JSON.stringify(body)});
-  const payload=await response.json();
+  const payload=await response.json().catch(()=>null);
+  if(!payload)throw new ApiError(response.status===502?'GATEWAY_UNAVAILABLE':'REQUEST_FAILED',`期权服务请求失败（HTTP ${response.status}）：${path}`,response.status);
   if(!response.ok){const problem=payload.detail || payload.error || payload;
-    throw new ApiError(problem.code || 'REQUEST_FAILED',problem.message || '请求未完成，请刷新当前状态。',response.status);}
+    throw new ApiError(problem.code || (response.status===401?'AUTH_REQUIRED':'REQUEST_FAILED'),problem.message || (typeof problem==='string'?problem:'请求未完成，请刷新当前状态。'),response.status);}
   if(commandStorage)sessionStorage.setItem(commandStorage+'.completed','1');
   return payload as T;
 }
@@ -45,7 +62,7 @@ export async function watch(cursor:number,signal:AbortSignal,onEvent:(event:Reco
   if(!signal.aborted)throw new ApiError('EVENTS_UNAVAILABLE','状态连接已结束，正在恢复。',503);
 }
 export async function watchStream(path:string,signal:AbortSignal,onEvent:(event:Record<string,unknown>,type:string,id:string|undefined)=>void,extra:Record<string,string>={}){
-  const token=sessionToken(); if(!token) throw new ApiError('AUTH_REQUIRED','请先登录。',401);
+  const token=await accessToken(signal);
   const response=await fetch('/options-api/v1'+path,{signal,headers:{Accept:'text/event-stream',Authorization:`Bearer ${token}`,...extra}});
   if(!response.ok){
     const payload=await response.json().catch(()=>null),problem=payload?.error||payload?.detail;
