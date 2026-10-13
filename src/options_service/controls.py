@@ -70,7 +70,11 @@ class LocalControlRepository:
                 return prior
             saved = await row(session, "SELECT * FROM option_local_round WHERE round_id=:id FOR UPDATE", {"id": round_id})
             current = checked(saved["payload"], saved["payload_hash"])
-            self.rounds.version(saved, request.expected_version)
+            if kind == 'CLOSE':
+                require(request.expected_version <= saved['resource_version'], 'VERSION_CONFLICT',
+                        'The close intent cannot reference a future round version.')
+            else:
+                self.rounds.version(saved, request.expected_version)
             require(current["entry_request"]["context"] == body["context"], "EXECUTION_TARGET_CHANGED", "Control context differs from the frozen round.")
             require(kind in {"LIFECYCLE", "DELIVERY"} or current["state"] not in {"PREPARING", "OPEN_REQUESTED", "CLOSED", "CANCELED", "BLOCKED"},
                     "ROUND_CONTROL_UNAVAILABLE", "The prepared active round is required.")

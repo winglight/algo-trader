@@ -171,7 +171,13 @@ class OptionProtectionRepository:
         async def apply(session):
             details = await self._read(session, identity, request.context)
             state = details.session
-            require(state.resource_version == request.expected_version, "VERSION_CONFLICT", "Protection version changed.")
+            # A close is a persistent reduction intent, not an order derived
+            # from a stale price/quantity. Guardian resolves the current lots
+            # and limit price separately. Lease/quote callbacks must not make
+            # every user close impossible between read and submit.
+            require((state.resource_version == request.expected_version if model is ProtectionTighten
+                     else request.expected_version <= state.resource_version),
+                    "VERSION_CONFLICT", "Protection version changed.")
             require(state.status != "CLOSED", "PROTECTION_CLOSED", "Closed protection cannot be changed.")
             if model is ProtectionTighten:
                 stop = tighten_stop(ExitState(decimal_value(state.effective_stop_value)), request.new_stop_value).effective_stop
