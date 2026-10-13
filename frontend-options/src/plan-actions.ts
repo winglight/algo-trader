@@ -129,7 +129,7 @@ export function bindPlanActions(item:Row,signal:AbortSignal,esc:(value:unknown)=
   }));
   document.querySelector('#preview-plan')?.addEventListener('click',()=>void run(async()=>{
     review=await request<Row>(path+'/plans/preview',signal,{expected_version:item.resource_version,spec:row(item.draft).spec,...(row(item.draft).model_policy?{model_policy:row(item.draft).model_policy}:{})},true);if(!active())return;
-    const decision=row(review.decision),evidence=row(decision.evidence),metrics=row(evidence.metrics);
+    const decision=row(review.decision),metrics=row(row(decision.evidence).metrics),evidence={...row(decision.evidence),expires_at:review.confirm_until ?? row(decision.evidence).expires_at};
     document.querySelector('#plan-review')!.innerHTML=`<h3>服务端预检结果</h3><p>${decision.allowed?'可确认':'暂不可确认'} · ${esc(Array.isArray(decision.reasons)?decision.reasons.join('、'):'')}</p><dl>${[['入场现金流',metrics.entry_cashflow],['含费用最大损失',metrics.max_loss_cash],['所需现金',metrics.required_cash],['所需购买力',metrics.required_buying_power],['总费用上界',metrics.total_fee_bound_cash],['有效期',evidence.expires_at]].map(([label,value])=>`<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>${decision.allowed?'<button class="primary" id="confirm-plan">确认此交易计划</button>':''}`;
     document.querySelector('#confirm-plan')?.addEventListener('click',()=>void run(async()=>{if(!review)throw new Error('参数已改变，请重新预检。');await request(path+'/plans/confirm',signal,{expected_version:item.resource_version,review_id:review.review_id,review_hash:review.review_hash});await after('计划已确认。点击开始本次交易或批准每日首轮后，系统才会按许可处理入场。');}));
   }));
