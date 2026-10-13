@@ -104,9 +104,8 @@ class OptionJournalCollector:
         return results
 
     async def collect(self, target, *, limit=100):
-        if self.client is None or self.guard is None:
+        if self.client is None:
             raise OptionDomainError("BROKER_JOURNAL_UNAVAILABLE", "Scoped Runner transport is required.", status=503)
-        await self.guard.guard(target)
         async with self.sessions() as session:
             await lock_account(session, target)
             cursor = await self._cursor(session, target)
@@ -128,7 +127,6 @@ class OptionJournalCollector:
             cursor = await self._cursor(session, target)
             pending = await row(session, """SELECT COUNT(*) AS n FROM option_order_raw_inbox
                 WHERE account_key=:key AND processing_state<>'APPLIED'""", {"key": account_key(target)})
-        await self.guard.guard(target)
         return {"context": target.model_dump(mode="json"), "consumed_sequence": max(consumed, cursor["consumed_sequence"]),
             "observed_runner_head": page.head_sequence, "has_more": cursor["consumed_sequence"] < page.head_sequence,
             "replayed_receipts": len(applied), "unresolved_receipts": pending["n"], "replay_sequence": cursor["replay_sequence"]}
@@ -138,8 +136,9 @@ class OptionJournalCollector:
         """One bounded pass over persisted account scopes, including late facts.
 
         Lease expiry ends write authority, not financial evidence consumption.
-        The latest retained generation is only a candidate: collect() still
-        requires the current Runner guard before and after acquiring evidence.
+        The journal verifies the independently retained scope and immutable
+        source bytes. Financial callbacks must still be consumed when that
+        connection retires; collection cannot acquire execution authority.
         """
         async with self.sessions() as session:
             accounts = await rows(session, """SELECT a.account_key,a.broker,a.environment,a.account_id,
@@ -157,7 +156,7 @@ class OptionJournalCollector:
             try:
                 results.append(await self.collect(target, limit=100))
             except OptionDomainError as exc:
-                # Inactive/fenced accounts never fall back to another profile.
+                # Unknown source scopes never fall back to another profile.
                 LOGGER.debug("Option journal account %s awaits context/source: %s", account["account_key"], exc.code)
             except Exception:
                 LOGGER.exception("Option journal account %s collection failed", account["account_key"])
