@@ -15,7 +15,9 @@ def test_api_pending_keeps_only_session_scoped_identity_without_financial_status
     assert fact.facts[0].correlation.broker_order_id == 'api:1:2390'
     assert fact.facts[0].correlation.broker_order_session_key == 'IBKR_API_GENERATION_11'
     value['order']['permId']=123
-    assert ib_pending_identity(dict(source='IB_OPTION_CALLBACK',raw_payload=canonical_bytes(value)),target) is None
+    permanent = ib_pending_identity(dict(source='IB_OPTION_CALLBACK',raw_payload=canonical_bytes(value)),target)
+    assert permanent.facts[0].correlation.broker_order_id == '123'
+    assert permanent.facts[0].correlation.broker_order_session_key == 'IBKR_PERM_ID'
     value['order'].update(permId=0,account='U12345')
     with pytest.raises(OptionDomainError,match='actual account'):
         ib_pending_identity(dict(source='IB_OPTION_CALLBACK',raw_payload=canonical_bytes(value)),target)

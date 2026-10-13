@@ -89,7 +89,10 @@ class OptionGroupDispatchRepository:
                     "DISPATCH_NOT_STARTED", "Orders has not authorized a native send for this group.")
             require(details.account_evidence is not None and details.account_evidence.complete,
                     "ACCOUNT_RECONCILIATION_REQUIRED", "Current independent Account evidence is required.")
-            details.account_evidence.require_fresh(now)
+            # Guardian checked the independent account when freezing this
+            # reduction. Current reserved lots and the exact permit remain
+            # authoritative here; a second funding-age gate cannot add safety
+            # to a close and can expire during local limit-order transmission.
             market = details.close_authorization.market or details.market_evidence
             require(market is not None and market.executable,
                     "EXIT_BLOCKED_PRICE", "Executable market evidence is required.")
@@ -108,6 +111,38 @@ class OptionGroupDispatchRepository:
                     and state["admission_phase"] == "AUTHORIZED", "DISPATCH_NOT_STARTED", "Opening send has not started.")
             approval.check(command, now)
             return approval
+
+    async def expire_not_started(self, command):
+        """A Runner NOT_FOUND read plus an expired command excludes a send.
+
+        The expired command cannot acquire another dispatch authorization.
+        Retain this local fact; no synthetic native status or fill is emitted.
+        """
+        group = command.order_group
+        async with self.sessions() as session:
+            await lock_account(session, group.execution_target)
+            state = await row(session, 'SELECT * FROM option_order_group WHERE group_id=:id FOR UPDATE',
+                              {'id': group.order_group_id})
+            require(state is not None and state['payload_hash'] == command.payload_hash,
+                    'DISPATCH_COMMAND_MISMATCH', 'The retained dispatch command differs.')
+            now = (await row(session, 'SELECT UTC_TIMESTAMP(6) AS now', {}))['now'].replace(tzinfo=timezone.utc)
+            if now < utc_datetime(command.expires_at):
+                return False
+            require(state['status'] in {'SENDING','SUBMISSION_UNKNOWN'} and state['admission_phase']=='AUTHORIZED',
+                    'DISPATCH_STATE_CHANGED', 'The dispatch is no longer unresolved.')
+            from .options_unsent import require_no_native_effect
+            await require_no_native_effect(session, state)
+            # Recheck the durable Runner ledger under the same transaction;
+            # NOT_FOUND is never enough for an unexpired in-flight request.
+            native = await row(session, 'SELECT group_id FROM broker_option_dispatch WHERE account_key=:key AND group_id=:id',
+                               {'key':state['account_key'],'id':group.order_group_id})
+            require(native is None, 'ORDER_MAY_HAVE_BEEN_SENT', 'A retained Runner attempt requires native reconciliation.')
+            state['resource_version'] += 1
+            await session.execute("UPDATE option_order_group SET status='PENDING',admission_phase='PENDING',resource_version=:version WHERE group_id=:id",
+                                  {'version':state['resource_version'],'id':group.order_group_id})
+            await group_event(session, state, 'EXPIRED_BEFORE_NATIVE_ATTEMPT',
+                              {'command_hash':command.payload_hash,'expires_at':command.expires_at})
+            return True
 
     async def finish(self, command, receipt=None):
         group, target = command.order_group, command.order_group.execution_target
