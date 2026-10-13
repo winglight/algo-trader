@@ -148,7 +148,7 @@ async def current_context(request: Request):
     require(not request.query_params and strict_json_loads(await request.body()) == {},
             "OPTIONS_CONTRACT_INVALID", "Current context does not accept selection overrides.")
     target = await runtime.current_target()
-    require(target is not None, "OPTION_CONTEXT_REQUIRED", "Establish an explicit verified connection first.")
+    require(target is not None, "OPTION_CONTEXT_REQUIRED", "Select and connect an option broker account in the main account page.")
     return target.model_dump(mode="json")
 
 

@@ -178,9 +178,14 @@ class RunnerOptionContext:
         return active, OptionVerifiedAccount(scope, self._bound[1].broker, native)
 
     async def current_target(self):
-        """Background readers may use, but never establish, an explicit context."""
+        """Use the already selected, connected broker account without a setup step."""
         if self._bound is None:
-            return None
+            selected = await self.selected_profile()
+            require(bool(selected), 'OPTION_CONTEXT_REQUIRED', 'Select and connect an option broker account in the main account page.')
+            _, profile, _, broker, _, _ = await self._current(selected)
+            await self.establish(OptionContextRequest(protocol_version='options/1.0', broker=broker,
+                environment=profile.environment.lower(), profile_id=profile.profile_id,
+                profile_account_id=profile.current_broker_account_id, profile_revision=profile.revision))
         target = self._bound[1]
         await self.guard(self.scope(target))
         return target
