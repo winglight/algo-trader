@@ -1,6 +1,6 @@
 """Read-only entry assessment and atomic preparation using Risk-owned policies."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from uuid import uuid4
 import logging
 
@@ -121,7 +121,9 @@ class OptionEntryService:
         if evidence is None:
             evidence = await self.evidence(request)
         metrics, account, market = evidence.metrics, evidence.account, evidence.market
-        expires = utc_string(min(utc_datetime(evidence.expires_at), utc_datetime(lease.expires_at)))
+        expires = utc_string(min(utc_datetime(evidence.evaluated_at) + timedelta(seconds=30),
+            utc_datetime(spec.entry_policy.entry_deadline), utc_datetime(evidence.calendar.entry_deadline),
+            utc_datetime(evidence.policy.expires_at), utc_datetime(lease.expires_at)))
         group = dict(order_group_id=request.order_group_id, intent_id=request.intent_id, command_id=request.command_id,
             basket_id=spec.basket_id, round_id=request.round_id, plan_hash=content_hash("OptionExecutionSpec", spec.model_dump(mode="json")),
             execution_target=target.model_dump(mode="json"), action="OPEN", groups=spec.groups,
