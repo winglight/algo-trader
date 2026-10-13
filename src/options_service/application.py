@@ -425,9 +425,9 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
         return await history_page(service, basket_id, user.username, query)
 
     @app.get("/options-api/v1/baskets/{basket_id}/market/events")
-    async def market_events(basket_id: str, plan_id: str, follow: bool = True, user=Depends(get_current_user)):
-        spec, market = await frozen_market(service, basket_id, user.username, plan_id)
-        return StreamingResponse(quote_events(service, basket_id, user.username, plan_id, spec, market, user.expires_at, follow=follow),
+    async def market_events(basket_id: str, plan_id: Identifier | None = None, draft_version: int | None = Query(default=None, ge=1), follow: bool = True, user=Depends(get_current_user)):
+        spec, market = await frozen_market(service, basket_id, user.username, plan_id, draft_version)
+        return StreamingResponse(quote_events(service, basket_id, user.username, plan_id, spec, market, user.expires_at, follow=follow, draft_version=draft_version),
             media_type="text/event-stream", headers={"Cache-Control":"no-cache", "X-Accel-Buffering":"no"})
 
     @app.get("/options-api/v1/baskets/{basket_id}/fees/pending")

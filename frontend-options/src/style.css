@@ -104,3 +104,12 @@
 
 .library-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:20px}.library-metrics>div{padding:16px;border:1px solid var(--line);border-radius:9px;background:#fff}.library-metrics strong{display:block;font-size:25px;margin-top:5px}.local-basket-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.local-basket-card{padding:18px;border:1px solid var(--line);border-radius:9px;background:#fff;min-width:0}.local-basket-card header{display:flex;justify-content:space-between;gap:10px}.local-basket-card h2{font-size:17px;margin:13px 0}.basket-tags{display:flex;gap:7px;margin-bottom:13px}.basket-mini-legs{background:#f6f8fb;padding:10px;border-radius:6px;font-size:11px}.basket-mini-legs>div{display:flex;justify-content:space-between;gap:8px;padding:5px 0}.basket-net{display:flex;justify-content:space-between;align-items:center;margin-top:16px;color:var(--muted);font-size:11px}.basket-net b{font-size:24px;color:var(--ink)}.local-basket-card footer{gap:10px}
 .proposal-dialog{width:min(1100px,94vw);max-height:90vh;overflow:auto;border:1px solid #ccdcd8;border-radius:16px;padding:24px;color:var(--ink);background:white}.proposal-dialog::backdrop{background:rgba(25,48,50,.4)}.proposal-dialog header,.proposal-dialog footer{display:flex;align-items:center;justify-content:space-between;gap:16px}.proposal-dialog header{border-bottom:1px solid #dce6e3;margin-bottom:18px;padding-bottom:14px}.proposal-dialog footer{margin-top:20px;border-top:1px solid #dce6e3;padding-top:16px}.proposal-dialog td small{display:block;max-width:380px;color:#6b8582;margin-top:6px}.proposal-dialog th button{padding:3px;border:0;background:transparent;font-weight:700;white-space:nowrap}
+
+/* Analysis uses the prototype's 8/4 price workspace before any plan is confirmed. */
+.analysis-workspace>.workspace-grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:16px;align-items:start}
+.analysis-workspace>.workspace-grid>.workspace-pane{grid-column:span var(--pane-span,12);min-width:0;margin-bottom:0}
+.analysis-workspace .plan-editor>.workspace-panelhead,.analysis-workspace .plan-summary>.workspace-panelhead{margin:-17px -17px 14px}
+.analysis-workspace .plan-editor,.analysis-workspace .plan-summary{position:relative;grid-row:auto}
+.analysis-workspace .plan-summary{top:auto}
+.analysis-workspace .workspace-pane-body{min-width:0}
+.analysis-workspace.has-expanded-pane .pane-expanded{inset:calc(min(var(--overview-height,180px),45dvh) + 24px) 14px 14px!important;max-height:none}

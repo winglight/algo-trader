@@ -8,9 +8,9 @@ const axisTime=(value:number,seconds=false)=>new Date(value).toLocaleTimeString(
 const finite=(value:unknown)=>value!==null && value!==undefined && Number.isFinite(Number(value));
 
 export function marketMarkup(item:Row,esc:Escape){
-  const spec=item.plan.spec;
-  const legend=(underlying=false)=>`<div class="market-legend"><span><i style="--legend-color:#16816c"></i>原始成交 K 线</span><span><i style="--legend-color:#16816c"></i>Bid</span><span><i style="--legend-color:#c18a35"></i>Ask</span>${underlying?'<span><i style="--legend-color:#4d6cd8"></i>Last</span>':'<span class="legend-reference"><i style="--legend-color:#4d6cd8"></i>确认入场参考</span>'}</div>`;
-  return `<div class="market-toolbar"><label>成交 K 线 <select id="market-timeframe"><option value="1Min">1 分钟</option><option value="5Min">5 分钟</option><option value="15Min">15 分钟</option><option value="30Min">30 分钟</option></select></label><button type="button" id="market-refresh">刷新行情</button><button type="button" id="market-more" hidden>下一页成交 K 线</button><span id="market-status" role="status">进入行情区域后连接</span></div><p id="market-window" class="section-note">原始成交 K 线与实时 Bid / Ask 共用价格和时间轴；净清算参考按确认比例同步计算。</p><div class="workspace-charts"><article class="workspace-chart chart-wide" id="market-underlying"><div class="card-title"><h3>${esc(spec.legs[0].contract.underlying)} 底层走势</h3><small data-underlying-quote>Bid — / Ask — / Last —</small><button type="button" class="chart-max" data-chart-expand="market-underlying" aria-label="放大底层走势图" aria-pressed="false">⛶</button></div><div data-underlying-chart><div class="chart-unavailable">原始成交 K 线与底层报价待加载</div></div>${legend(true)}<small data-underlying-quality>底层参考行情</small></article>${spec.legs.map((leg:Row,index:number)=>`<article class="workspace-chart" id="market-leg-${index}" data-market-leg="${esc(leg.contract.contract_id)}"><div class="card-title"><h3>L${index+1} · ${esc(leg.contract.expiry)} ${esc(leg.contract.strike)} ${leg.contract.right==='C'?'Call':'Put'}</h3><small data-quote-label>Bid — / Ask —</small><button type="button" class="chart-max" data-chart-expand="market-leg-${index}" aria-label="放大 L${index+1} 合约图" aria-pressed="false">⛶</button></div><div data-leg-chart><div class="chart-unavailable">原始成交 K 线与实时 Bid / Ask 待加载</div></div>${legend()}</article>`).join('')}<article class="workspace-chart chart-wide" id="market-net"><div class="card-title"><h3>组合同步净清算参考（非 K 线）</h3><strong data-net-value>—</strong><button type="button" class="chart-max" data-chart-expand="market-net" aria-label="放大组合净清算参考图" aria-pressed="false">⛶</button></div><div data-net-chart><div class="chart-unavailable">等待全部腿的同步报价</div></div><div class="market-legend"><span><i style="--legend-color:#4d6cd8"></i>净清算参考</span><span class="legend-reference"><i style="--legend-color:#4d6cd8"></i>确认入场</span><span class="legend-reference"><i style="--legend-color:#d45d64"></i>初始 SL</span><span class="legend-reference"><i style="--legend-color:#16816c"></i>TP</span></div><small data-net-quality>参考估值不代表成交或已激活保护</small></article></div>`;
+  const spec=item.draft?.spec ?? item.plan.spec;
+  const legend=(underlying=false)=>`<div class="market-legend"><span><i style="--legend-color:#16816c"></i>原始成交 K 线</span><span><i style="--legend-color:#16816c"></i>Bid</span><span><i style="--legend-color:#c18a35"></i>Ask</span>${underlying?'<span><i style="--legend-color:#4d6cd8"></i>Last</span>':'<span class="legend-reference"><i style="--legend-color:#4d6cd8"></i>计划入场参考</span>'}</div>`;
+  return `<div class="market-toolbar"><label>成交 K 线 <select id="market-timeframe"><option value="1Min">1 分钟</option><option value="5Min">5 分钟</option><option value="15Min">15 分钟</option><option value="30Min">30 分钟</option></select></label><button type="button" id="market-refresh">刷新行情</button><button type="button" id="market-more" hidden>下一页成交 K 线</button><span id="market-status" role="status">进入行情区域后连接</span></div><p id="market-window" class="section-note">原始成交 K 线与实时 Bid / Ask 共用价格和时间轴；净清算参考按固定比例同步计算。</p><div class="workspace-charts"><article class="workspace-chart chart-wide" id="market-underlying"><div class="card-title"><h3>${esc(spec.legs[0].contract.underlying)} 底层走势</h3><small data-underlying-quote>Bid — / Ask — / Last —</small><button type="button" class="chart-max" data-chart-expand="market-underlying" aria-label="放大底层走势图" aria-pressed="false">⛶</button></div><div data-underlying-chart><div class="chart-unavailable">原始成交 K 线与底层报价待加载</div></div>${legend(true)}<small data-underlying-quality>底层参考行情</small></article>${spec.legs.map((leg:Row,index:number)=>`<article class="workspace-chart" id="market-leg-${index}" data-market-leg="${esc(leg.contract.contract_id)}"><div class="card-title"><h3>L${index+1} · ${esc(leg.contract.expiry)} ${esc(leg.contract.strike)} ${leg.contract.right==='C'?'Call':'Put'}</h3><small data-quote-label>Bid — / Ask —</small><button type="button" class="chart-max" data-chart-expand="market-leg-${index}" aria-label="放大 L${index+1} 合约图" aria-pressed="false">⛶</button></div><div data-leg-chart><div class="chart-unavailable">原始成交 K 线与实时 Bid / Ask 待加载</div></div>${legend()}</article>`).join('')}<article class="workspace-chart chart-wide" id="market-net"><div class="card-title"><h3>组合同步净清算参考（非 K 线）</h3><strong data-net-value>—</strong><button type="button" class="chart-max" data-chart-expand="market-net" aria-label="放大组合净清算参考图" aria-pressed="false">⛶</button></div><div data-net-chart><div class="chart-unavailable">等待全部腿的同步报价</div></div><div class="market-legend"><span><i style="--legend-color:#4d6cd8"></i>净清算参考</span><span class="legend-reference"><i style="--legend-color:#4d6cd8"></i>计划入场</span><span class="legend-reference"><i style="--legend-color:#d45d64"></i>初始 SL</span><span class="legend-reference"><i style="--legend-color:#16816c"></i>TP</span></div><small data-net-quality>参考估值不代表成交或已激活保护</small></article></div>`;
 }
 
 function svg(series:Point[][],colors:string[],esc:Escape,reference:{value:unknown,label:string,color?:string}[]=[],bars:Row[]=[],maxGap=10000,viewportWidth=700){
@@ -32,7 +32,9 @@ function svg(series:Point[][],colors:string[],esc:Escape,reference:{value:unknow
 export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc:Escape){
   const pane=workspace.querySelector<HTMLElement>('#workspace-market')!,body=pane.querySelector<HTMLElement>('.workspace-pane-body')!;
   const status=pane.querySelector<HTMLElement>('#market-status')!,more=pane.querySelector<HTMLButtonElement>('#market-more')!,timeframe=pane.querySelector<HTMLSelectElement>('#market-timeframe')!;
-  const base=`/baskets/${encodeURIComponent(item.basket_id)}/market`,spec=item.plan.spec;
+  const base=`/baskets/${encodeURIComponent(item.basket_id)}/market`,spec=item.draft?.spec ?? item.plan.spec;
+  const draftMode=!!item.draft && item.draft.spec.plan_version!==item.plan?.version;
+  const marketContext=draftMode?new URLSearchParams({draft_version:String(item.resource_version)}):new URLSearchParams({plan_id:String(item.plan.plan_id)});
   let visible=false,summaryVisible=false,positionVisible=false,legsVisible=false,controller:AbortController|undefined,loaded=false,cursor:string|null=null,busy=false;
   let bars:Row[]=[],net:Point[]=[],ticks=new Map<string,[Point[],Point[]]>(),historyTask:Promise<void>|undefined;
   let underlyingTicks:Point[][]=[[],[],[]],underlyingBars:Row[]=[];
@@ -40,7 +42,7 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
   const summary=workspace.querySelector<HTMLElement>('[data-underlying-summary]')!,summaryTime=workspace.querySelector<HTMLElement>('[data-underlying-summary-time]')!;
   const chartVisible=()=>visible && !pane.hidden && !pane.classList.contains('pane-collapsed');
   const legsPane=workspace.querySelector<HTMLElement>('#workspace-legs')!;
-  const legsChartVisible=()=>legsVisible && !legsPane.hidden && !legsPane.classList.contains('pane-collapsed');
+  const legsChartVisible=()=>legsVisible && !!legsPane && !legsPane.hidden && !legsPane.classList.contains('pane-collapsed');
   const eligible=()=>(chartVisible() || legsChartVisible() || summaryVisible || positionVisible) && !document.hidden && !signal.aborted;
   const invalidate=(message:string)=>{workspace.dispatchEvent(new CustomEvent('workspace-observation',{detail:{error:message}}));status.textContent=message;summary.textContent='— / — / —';summaryTime.textContent='底层报价未实时观察';underlyingHost.querySelector('[data-underlying-quote]')!.textContent='未实时观察 · Bid — / Ask — / Last —';underlyingHost.querySelector('[data-underlying-quality]')!.textContent='连接未实时观察；图中保留历史参考';pane.querySelector('[data-net-value]')!.textContent='—';pane.querySelector('[data-net-quality]')!.textContent='连接未实时观察；图中保留已接收的参考序列';workspace.querySelectorAll<HTMLElement>('[data-quote-label]').forEach(label=>{if(!label.textContent!.startsWith('未实时观察'))label.textContent='未实时观察 · '+label.textContent;});};
   const stop=()=>{controller?.abort();controller=undefined;invalidate('行情连接已暂停');};
@@ -50,12 +52,12 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
     const leg=spec.legs.find((value:Row)=>value.contract.contract_id===host.dataset.marketLeg);
     const reference=item.plan_reference_snapshot?.legs?.find((value:Row)=>value.leg_id===leg.leg_id);
     const chart=host.querySelector<HTMLElement>('[data-leg-chart]')!;
-    chart.innerHTML=svg(ticks.get(host.dataset.marketLeg!) || [],['#16816c','#c18a35'],esc,[{value:reference?.entry_reference_price,label:'确认入场参考'}],values,spec.entry_policy.max_quote_age_ms,chart.clientWidth);
+    chart.innerHTML=svg(ticks.get(host.dataset.marketLeg!) || [],['#16816c','#c18a35'],esc,[{value:reference?.entry_reference_price,label:'计划入场参考'}],values,spec.entry_policy.max_quote_age_ms,chart.clientWidth);
     if(loaded && !cursor && !values.length)chart.insertAdjacentHTML('beforeend','<p class="section-note" role="status">该时段暂无交易数据</p>');
   });
   const paintUnderlying=()=>{const chart=underlyingHost.querySelector<HTMLElement>('[data-underlying-chart]')!;chart.innerHTML=svg(underlyingTicks,['#16816c','#c18a35','#4d6cd8'],esc,[],underlyingBars,spec.entry_policy.max_quote_age_ms,chart.clientWidth);};
   const paintNet=()=>{const chart=pane.querySelector<HTMLElement>('[data-net-chart]')!;
-    if(net.length)chart.innerHTML=svg([net],['#4d6cd8'],esc,[{value:spec.order_policy.entry_signed_limit,label:'确认入场'},{value:spec.exit_policy.initial_stop_value,label:'初始 SL',color:'#d45d64'},{value:spec.exit_policy.take_profit_value,label:'TP',color:'#16816c'}],[],spec.entry_policy.max_quote_age_ms,chart.clientWidth);
+    if(net.length)chart.innerHTML=svg([net],['#4d6cd8'],esc,[{value:spec.order_policy.entry_signed_limit,label:'计划入场'},{value:spec.exit_policy.initial_stop_value,label:'初始 SL',color:'#d45d64'},{value:spec.exit_policy.take_profit_value,label:'TP',color:'#16816c'}],[],spec.entry_policy.max_quote_age_ms,chart.clientWidth);
   };
   const chartWidths=new WeakMap<Element,number>();
   const resize=new ResizeObserver(entries=>{
@@ -67,12 +69,12 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
   workspace.querySelectorAll('.workspace-chart').forEach(chart=>resize.observe(chart));
   async function history(morePages:boolean,current:AbortController){
     if(busy)return;busy=true;more.disabled=true;
-    try{const query=new URLSearchParams({plan_id:item.plan.plan_id,timeframe:timeframe.value,limit:'200'});if(morePages && cursor)query.set('cursor',cursor);
+    try{const query=new URLSearchParams(marketContext);query.set('timeframe',timeframe.value);query.set('limit','200');if(morePages && cursor)query.set('cursor',cursor);
       const page=await request<Row>(base+'/history?'+query,current.signal);if(current.signal.aborted)return;
       const collected=morePages?[...bars,...page.bars]:page.bars;
       bars=[...new Map(collected.map((bar:Row)=>[bar.canonical_id+'|'+bar.time,bar])).values()] as Row[];
       cursor=page.next_cursor;loaded=true;more.hidden=!cursor;
-      pane.querySelector('#market-window')!.textContent=`${et(page.time_from)} — ${et(page.time_to)} ET · ${page.source} · ${page.coverage==='COMPLETE'?'覆盖完整':page.coverage==='PARTIAL'?'部分覆盖':'暂无覆盖'}${page.acquisition_complete?' · 本窗口已读完':''}`;
+      pane.querySelector('#market-window')!.textContent=`${et(page.time_from)} — ${et(page.time_to)} ET · ${page.coverage==='COMPLETE'?'覆盖完整':page.coverage==='PARTIAL'?'部分覆盖':'暂无覆盖'}${page.acquisition_complete?' · 本窗口已读完':''}`;
       paintBars();
       if(!morePages){const underlying=page.underlying;
         underlyingBars=underlying?.bars || [];paintUnderlying();
@@ -83,14 +85,14 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
   }
   function frame(value:Row,type:string){
     if(type==='market_error')throw new Error(value.message || '行情连接已断开');
-    if(type!=='market_quote' || value.plan_id!==item.plan.plan_id)return;
+    if(type!=='market_quote' || (draftMode?value.draft_version!==item.resource_version:value.plan_id!==item.plan.plan_id))return;
     workspace.dispatchEvent(new CustomEvent('workspace-observation',{detail:value}));
-    status.textContent=`${value.feed} · 更新 ${et(value.observed_at)} ET`;
+    status.textContent=`更新 ${et(value.observed_at)} ET`;
     const underlying=value.underlying_quote;
     if(underlying){
       const label=`Bid ${underlying.bid ?? '—'} / Ask ${underlying.ask ?? '—'} / Last ${underlying.last ?? '—'}`;
       underlyingHost.querySelector('[data-underlying-quote]')!.textContent=label;
-      underlyingHost.querySelector('[data-underlying-quality]')!.textContent=`${underlying.source} · ${et(underlying.as_of)} ET · 参考行情`;
+      underlyingHost.querySelector('[data-underlying-quality]')!.textContent=`${et(underlying.as_of)} ET · 参考行情`;
       summary.textContent=`${underlying.bid ?? '—'} / ${underlying.ask ?? '—'} / ${underlying.last ?? '—'}`;
       summaryTime.textContent=et(underlying.as_of)+' ET';
       ['bid','ask','last'].forEach((key,index)=>{const series=underlyingTicks[index];if(finite(underlying[key]) && timestamp(underlying.as_of)>(series.at(-1)?.time ?? 0)){series.push({time:timestamp(underlying.as_of),value:Number(underlying[key]),label:`${et(underlying.as_of)} ET ${key} ${underlying[key]}`});if(series.length>300)series.shift();}});
@@ -118,12 +120,12 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
     // Completed facts do not depend on a still-tradable option quote stream.
     // Read once for the visible workspace before opening its live connection.
     void (async()=>{
-      try{const facts=await request<Row>(`/baskets/${encodeURIComponent(item.basket_id)}/workspace?`+new URLSearchParams({plan_id:item.plan.plan_id}),current.signal);
-        if(!current.signal.aborted)workspace.dispatchEvent(new CustomEvent('workspace-observation',{detail:{workspace:facts}}));
+      try{if(!draftMode){const facts=await request<Row>(`/baskets/${encodeURIComponent(item.basket_id)}/workspace?`+new URLSearchParams({plan_id:item.plan.plan_id}),current.signal);
+        if(!current.signal.aborted)workspace.dispatchEvent(new CustomEvent('workspace-observation',{detail:{workspace:facts}}));}
       }catch(error){if(!current.signal.aborted)workspace.dispatchEvent(new CustomEvent('workspace-observation',{detail:{workspace_error:{message:error instanceof Error?error.message:'本轮事实暂时无法读取'}}}));}
       if(current.signal.aborted)return;
       if((chartVisible() || legsChartVisible()) && !loaded)historyTask=(async()=>{await historyTask;if(!current.signal.aborted && !loaded)await history(false,current);})();
-      try{await watchStream(base+'/events?'+new URLSearchParams({plan_id:item.plan.plan_id}),current.signal,frame);if(!current.signal.aborted)invalidate('行情连接已结束，点击刷新重连');}
+      try{await watchStream(base+'/events?'+new URLSearchParams(marketContext),current.signal,frame);if(!current.signal.aborted)invalidate('行情连接已结束，点击刷新重连');}
       catch(error){if(!current.signal.aborted)invalidate(error instanceof Error?error.message:'行情连接已断开');}
     })();
   }
@@ -131,9 +133,9 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
     if((chartVisible() || legsChartVisible()) && !loaded && !busy && controller){const current=controller;historyTask=(async()=>{await historyTask;if(!current.signal.aborted && !loaded)await history(false,current);})();}
   };
   const overview=workspace.querySelector('.workspace-overview')!,position=workspace.querySelector('#workspace-position')!;
-  const observer=new IntersectionObserver(entries=>{for(const entry of entries){if(entry.target===body)visible=entry.isIntersecting;else if(entry.target===overview)summaryVisible=entry.isIntersecting;else if(entry.target===legsPane.querySelector('.workspace-pane-body'))legsVisible=entry.isIntersecting;else positionVisible=entry.isIntersecting;}sync();});
-  observer.observe(body);observer.observe(overview);observer.observe(position.querySelector('.workspace-pane-body')!);observer.observe(legsPane.querySelector('.workspace-pane-body')!);
-  const mutation=new MutationObserver(sync);mutation.observe(pane,{attributes:true,attributeFilter:['class','hidden']});mutation.observe(position,{attributes:true,attributeFilter:['class','hidden']});mutation.observe(legsPane,{attributes:true,attributeFilter:['class','hidden']});
+  const observer=new IntersectionObserver(entries=>{for(const entry of entries){if(entry.target===body)visible=entry.isIntersecting;else if(entry.target===overview)summaryVisible=entry.isIntersecting;else if(entry.target===legsPane?.querySelector('.workspace-pane-body'))legsVisible=entry.isIntersecting;else positionVisible=entry.isIntersecting;}sync();});
+  observer.observe(body);observer.observe(overview);if(position)observer.observe(position.querySelector('.workspace-pane-body')!);if(legsPane)observer.observe(legsPane.querySelector('.workspace-pane-body')!);
+  const mutation=new MutationObserver(sync);mutation.observe(pane,{attributes:true,attributeFilter:['class','hidden']});if(position)mutation.observe(position,{attributes:true,attributeFilter:['class','hidden']});if(legsPane)mutation.observe(legsPane,{attributes:true,attributeFilter:['class','hidden']});
   document.addEventListener('visibilitychange',sync,{signal});
   pane.querySelector('#market-refresh')!.addEventListener('click',()=>{stop();loaded=false;bars=[];net=[];ticks.clear();underlyingTicks=[[],[],[]];underlyingBars=[];paintBars();paintUnderlying();start();},{signal});
   timeframe.addEventListener('change',()=>{stop();loaded=false;bars=[];underlyingBars=[];paintBars();paintUnderlying();start();},{signal});

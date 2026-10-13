@@ -21,7 +21,8 @@ from .workspace_views import load_workspace, workspace_view
 
 
 class ChartHistoryQuery(EvidenceModel):
-    plan_id: Identifier
+    plan_id: Identifier | None = None
+    draft_version: int | None = Field(default=None, ge=1)
     time_from: str | None = None
     time_to: str | None = None
     timeframe: str = Field(default="1Min", pattern=r"^(1|5|15|30)Min$")
@@ -30,6 +31,7 @@ class ChartHistoryQuery(EvidenceModel):
 
     @model_validator(mode="after")
     def window(self):
+        require((self.plan_id is None) != (self.draft_version is None), "CHART_CONTEXT_REQUIRED", "Choose a confirmed plan or the current saved draft.")
         require((self.time_from is None) == (self.time_to is None), "CHART_WINDOW_INVALID", "Use both history window bounds.")
         if self.time_from is not None:
             require(timedelta(0) < utc_datetime(self.time_to) - utc_datetime(self.time_from) <= timedelta(days=1),
@@ -37,10 +39,16 @@ class ChartHistoryQuery(EvidenceModel):
         return self
 
 
-async def frozen_market(service, basket_id, subject, plan_id):
+async def frozen_market(service, basket_id, subject, plan_id, draft_version=None):
     basket = await service.repository.read(basket_id, subject)
-    plan = basket["plan"]
-    require(plan is not None and plan["plan_id"] == plan_id, "CHART_PLAN_CHANGED", "Refresh the confirmed workspace plan.")
+    require((plan_id is None) != (draft_version is None), "CHART_CONTEXT_REQUIRED", "Choose a confirmed plan or the current saved draft.")
+    if draft_version is not None:
+        plan = basket["draft"]
+        require(plan is not None and basket["resource_version"] == draft_version,
+                "CHART_DRAFT_CHANGED", "Refresh the saved analysis draft.")
+    else:
+        plan = basket["plan"]
+        require(plan is not None and plan["plan_id"] == plan_id, "CHART_PLAN_CHANGED", "Refresh the confirmed workspace plan.")
     spec = OptionExecutionSpec.model_validate(plan["spec"])
     require(service.proposals is not None, "OPTION_MARKET_UNAVAILABLE", "Local Market is unavailable.")
     await service.guard.guard(spec.execution_target)
@@ -67,13 +75,13 @@ async def native_bindings(service, market, spec):
 
 
 async def history_page(service, basket_id, subject, query):
-    spec, market = await frozen_market(service, basket_id, subject, query.plan_id)
+    spec, market = await frozen_market(service, basket_id, subject, query.plan_id, query.draft_version)
     if query.time_from is None:
         start = datetime.fromisoformat(spec.entry_policy.trade_date).replace(tzinfo=ZoneInfo("America/New_York"))
         time_from, time_to = utc_string(start), utc_string(start + timedelta(days=1))
     else:
         time_from, time_to = query.time_from, query.time_to
-    scope = digest([subject, basket_id, query.plan_id, content_hash("OptionExecutionSpec", spec.model_dump(mode="json")),
+    scope = digest([subject, basket_id, query.plan_id, query.draft_version, content_hash("OptionExecutionSpec", spec.model_dump(mode="json")),
         time_from, time_to, query.timeframe, query.limit])
     native_cursor = None
     if query.cursor is not None:
@@ -106,7 +114,7 @@ async def history_page(service, basket_id, subject, query):
         except (OptionDomainError, BrokerError) as exc:
             underlying_error = dict(code=exc.code, message=str(exc))
     await service.guard.guard(spec.execution_target)
-    return dict(basket_id=basket_id, plan_id=query.plan_id, plan_version=spec.plan_version,
+    return dict(basket_id=basket_id, plan_id=query.plan_id, draft_version=query.draft_version, plan_version=spec.plan_version,
         execution_target=spec.execution_target.model_dump(mode="json"), time_from=time_from, time_to=time_to,
         timeframe=query.timeframe, bars=[dataclass_to_payload(bar) for bar in page.bars], next_cursor=next_cursor,
         acquisition_complete=page.complete, coverage=page.coverage, source=page.source, observed_at=page.observed_at,
@@ -125,7 +133,7 @@ def quote_frame(spec, feed, latest, now):
         quality_reasons=list(valuation.reasons), warnings=list(valuation.warnings), display_only=True)
 
 
-async def quote_events(service, basket_id, subject, plan_id, spec, market, expires_at, *, follow=True):
+async def quote_events(service, basket_id, subject, plan_id, spec, market, expires_at, *, follow=True, draft_version=None):
     source, pending, underlying_source, underlying_pending = None, None, None, None
     try:
         require(service.market_pubsub is not None, "OPTION_STREAM_UNAVAILABLE", "Quote subscriptions require Local Redis transport.")
@@ -149,10 +157,13 @@ async def quote_events(service, basket_id, subject, plan_id, spec, market, expir
             await service.guard.guard(spec.execution_target)
             if asyncio.get_running_loop().time() >= workspace_refresh_at:
                 try:
-                    workspace_source = await load_workspace(service, basket_id, subject, plan_id, spec)
+                    if draft_version is None:
+                        workspace_source = await load_workspace(service, basket_id, subject, plan_id, spec)
+                    else:
+                        await frozen_market(service, basket_id, subject, None, draft_version)
                     workspace_error = None
                 except OptionDomainError as exc:
-                    if exc.code == "CHART_PLAN_CHANGED":
+                    if exc.code in {"CHART_PLAN_CHANGED", "CHART_DRAFT_CHANGED"}:
                         raise
                     workspace_source, workspace_error = None, dict(code=exc.code, message=str(exc))
                 workspace_refresh_at = asyncio.get_running_loop().time() + 3
@@ -179,7 +190,7 @@ async def quote_events(service, basket_id, subject, plan_id, spec, market, expir
                 if prior is None or utc_datetime(quote.as_of) >= utc_datetime(prior.as_of):
                     latest[quote.contract_id] = quote
             frame = quote_frame(spec, service.proposals.feed, latest, datetime.now(timezone.utc))
-            frame.update(basket_id=basket_id, plan_id=plan_id, plan_version=spec.plan_version)
+            frame.update(basket_id=basket_id, plan_id=plan_id, draft_version=draft_version, plan_version=spec.plan_version)
             frame.update(workspace=workspace_view(workspace_source, latest.values(), now=datetime.now(timezone.utc),
                 feed=service.proposals.feed) if workspace_source is not None else None, workspace_error=workspace_error)
             age = (datetime.now(timezone.utc) - utc_datetime(underlying.as_of)).total_seconds() * 1000 if underlying is not None else None
