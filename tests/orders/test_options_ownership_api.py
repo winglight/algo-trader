@@ -92,3 +92,17 @@ def test_connection_change_after_read_and_runner_scope_substitution_reject_evide
             await source.option_ownership(TARGET)
         source.repository.snapshot.assert_not_awaited()
     asyncio.run(scenario())
+
+
+def test_live_ownership_uses_the_consumed_boundary_not_a_later_moving_head():
+    async def scenario():
+        source = service()
+        source.collector = SimpleNamespace(collect=AsyncMock(side_effect=[
+            dict(has_more=True, unresolved_receipts=1, observed_runner_head=102),
+            dict(has_more=False, unresolved_receipts=0, observed_runner_head=104)]))
+        assert await source.option_ownership(TARGET) == EVIDENCE
+        source.runner.option_journal_events.assert_not_awaited()
+        source.repository.snapshot.assert_awaited_once_with(TARGET,
+            observed_runner_head=104, protection_query=None, research=False)
+        assert source.collector.collect.await_count == 2
+    asyncio.run(scenario())

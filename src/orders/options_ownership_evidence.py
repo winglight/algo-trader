@@ -176,6 +176,10 @@ class OptionOwnershipRepository:
             require(len(unresolved) <= MAX_EVIDENCE_ROWS, "OWNERSHIP_EVIDENCE_LIMIT", "Unresolved evidence exceeds the snapshot budget.")
             consumed = await self._cursor(session, key)
             if consumed < observed_runner_head: reasons.add("BROKER_JOURNAL_LAG")
+            # Orders owns this snapshot and its account lock has excluded
+            # mutations throughout the read. Timestamp the completed current
+            # database observation, not the start of its evidence assembly.
+            now = (await row(session, 'SELECT UTC_TIMESTAMP(6) AS now', {}))['now'].replace(tzinfo=timezone.utc)
             wire = dict(execution_target=target.model_dump(mode="json"), as_of=utc_string(now), complete=not reasons,
                 lots=[lot.model_dump(mode="json") for lot in lots], allocated_lifecycle_refs=sorted(projection.allocated_lifecycle_refs),
                 unresolved_order_refs=sorted(unresolved), owned_order_refs=owned, quality_reasons=sorted(reasons))
@@ -268,7 +272,18 @@ class OptionOwnershipService:
             raise OptionDomainError("ORDERS_CONTEXT_UNAVAILABLE", "Ownership requires a scoped Runner guard and journal source.", status=503)
         await self.guard.guard(target)
         if self.collector is not None:
-            await self.collector.collect(target, limit=100)
+            progress = await self.collector.collect(target, limit=100)
+            for _ in range(4):
+                if not progress['has_more'] and not progress['unresolved_receipts']:
+                    break
+                progress = await self.collector.collect(target, limit=100)
+            # Observe one delivered journal boundary. Re-reading a newer head
+            # after consuming it creates perpetual lag under live callbacks.
+            result = await self.repository.snapshot(target,
+                observed_runner_head=progress['observed_runner_head'],
+                protection_query=protection_query, research=research)
+            await self.guard.guard(target)
+            return result
         cursor = await self.repository.delivery_cursor(target)
         query = JournalQuery(context=target, after_sequence=cursor, limit=1)
         page = await self.runner.option_journal_events(query)
