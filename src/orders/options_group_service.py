@@ -99,7 +99,9 @@ class OptionGroupService:
             receipt = await self.runner.submit_option_group(command, recover=recover)
             await self.dispatches.finish(command, receipt)
             return receipt
-        except BaseException:
+        except BaseException as exc:
+            if recover and getattr(exc, 'code', None) == 'OPTION_DISPATCH_NOT_FOUND':
+                await self.dispatches.expire_not_started(command)
             if not recover:
                 await self.dispatches.finish(command)
             raise

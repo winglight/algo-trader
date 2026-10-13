@@ -26,7 +26,7 @@ async def project_progress(session, target):
     states = await rows(session, "SELECT * FROM option_order_group WHERE account_key=:key", {"key": account_key(target)})
     for state in states:
         legs = await rows(session, "SELECT * FROM option_order_leg WHERE group_id=:id", {"id": state["group_id"]})
-        facts = await rows(session, "SELECT status FROM option_order_status_fact WHERE group_id=:id", {"id": state["group_id"]})
+        facts = await rows(session, "SELECT DISTINCT status FROM option_order_status_fact WHERE group_id=:id", {"id": state["group_id"]})
         progress = project_group_progress(state["status"], {leg["leg_id"]: int(leg["target_contracts"]) for leg in legs},
             {leg["leg_id"]: int(leg["filled_contracts"]) for leg in legs}, {fact["status"] for fact in facts})
         reasons = sorted(progress.reasons)

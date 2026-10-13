@@ -30,8 +30,10 @@ async def terminal_groups(session, orders, account):
             continue
         fact = await row(session, """SELECT s.*,r.raw_payload,r.raw_hash,r.normalized,r.normalized_hash,r.processing_state
             FROM option_order_status_fact s JOIN option_order_raw_inbox r ON r.receipt_id=s.receipt_id
-            WHERE s.group_id=:id AND s.status IN ('FILLED','CANCELED','REJECTED','EXPIRED')
-            ORDER BY s.effective_at DESC,s.receipt_id DESC LIMIT 1""", {"id": identity})
+            WHERE s.group_id=:id AND s.status=:status AND s.effective_at<=:account_as_of
+            ORDER BY s.effective_at DESC,s.receipt_id DESC LIMIT 1""",
+            {"id": identity, "status": item.order_group.status,
+             "account_as_of": utc_datetime(account.observation.as_of).replace(tzinfo=None)})
         require(fact is not None and fact["processing_state"] == "APPLIED", "BROKER_TERMINAL_REQUIRED",
                 "Actual fills alone do not prove that the broker order is terminal.")
         wire = payload(fact["normalized"])

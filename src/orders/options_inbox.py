@@ -291,6 +291,13 @@ class OptionEventInbox:
             if native and native["leg_id"] is not None:
                 count = await row(session, "SELECT COUNT(*) AS n FROM option_order_leg WHERE group_id=:id", {"id": state["group_id"]})
                 require(count["n"] == 1, "BROKER_PARENT_REQUIRED", "One leg's status cannot terminate a combination.")
+            # Progress consumes a set of observed parent statuses. A repeated
+            # completed-order response adds no new financial state. Preserve
+            # its full raw/normalized receipt, but do not replay ownership.
+            observed = await row(session, 'SELECT receipt_id FROM option_order_status_fact WHERE group_id=:id AND status=:status LIMIT 1',
+                                 {'id':state['group_id'],'status':fact.status})
+            if observed is not None:
+                return {'order_group_id':state['group_id'],'duplicate_status':True}
             await session.execute("""INSERT INTO option_order_status_fact (receipt_id,group_id,status,effective_at)
                 VALUES (:receipt,:group,:status,:time)""",
                 {"receipt": record["receipt_id"], "group": state["group_id"], "status": fact.status,
