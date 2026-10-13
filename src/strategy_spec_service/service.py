@@ -10488,6 +10488,10 @@ class StrategySpecService:
 
     async def delete_deployment(self, deployment_id: int) -> None:
         current = await self.repository.get_deployment(deployment_id)
+        if current is not None and str(current.get("status") or "").lower() in {"running", "starting"}:
+            # Release runtime tasks, market subscriptions and Risk/EE before
+            # removing the record that identifies their owner.
+            await self.stop_deployment(deployment_id)
         deleted = await self.repository.delete_deployment(deployment_id)
         if not deleted:
             raise KeyError("deployment not found")
