@@ -147,6 +147,10 @@ class RunnerOptionNormalizer:
             await self.journal._lock(session, target)
             key = account_key(target)
             await session.execute("INSERT IGNORE INTO broker_option_normalization_cursor (account_key) VALUES (:key)", {"key": key})
+        # Selecting pending work can scan historical receipts. Release the
+        # native callback writer lock before that read; process() still locks
+        # and checks each receipt before committing its interpretation.
+        async with self.sessions() as session:
             cursor = await _row(session, "SELECT after_sequence FROM broker_option_normalization_cursor WHERE account_key=:key", {"key": key})
             records = (await session.execute("""SELECT a.receipt_id,a.source_sequence FROM broker_option_normalization_attempt a
                 JOIN broker_option_raw_event r ON r.receipt_id=a.receipt_id

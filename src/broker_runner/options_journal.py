@@ -157,12 +157,24 @@ class RunnerOptionJournal:
     async def page(self, query: JournalQuery) -> JournalPage:
         query = JournalQuery.model_validate(query.model_dump(mode="json"))
         async with self.sessions() as session:
-            account = await self._lock(session, query.context)
-            head, key = account["event_sequence"], account_key(query.context)
+            # Journal pages are immutable reads. A repeatable-read snapshot
+            # keeps the head and its events coherent without blocking native
+            # callbacks behind the journal's writer lock.
+            key = account_key(query.context)
+            account = await _row(session, "SELECT * FROM broker_option_journal_account WHERE account_key=:key", {"key": key})
+            await self._verify_observed_scope(session, query.context)
+            if account is None:
+                require(query.after_sequence == 0, "JOURNAL_CURSOR_INVALID", "Cursor is ahead of the durable journal.")
+                return JournalPage(context=query.context, after_sequence=0, head_sequence=0,
+                    next_sequence=0, has_more=False, events=[])
+            require((account["account_id"], account["broker"], account["environment"]) ==
+                (query.context.account_id, query.context.broker, query.context.environment),
+                "EXECUTION_TARGET_CHANGED", "Journal stable account identity differs.")
+            head = account["event_sequence"]
             require(query.after_sequence <= head, "JOURNAL_CURSOR_INVALID", "Cursor is ahead of the durable journal.")
             candidates = (await session.execute("""SELECT event_sequence,OCTET_LENGTH(payload) AS bytes FROM broker_option_event_outbox
-                WHERE account_key=:key AND event_sequence>:after ORDER BY event_sequence LIMIT :limit""",
-                {"key": key, "after": query.after_sequence, "limit": query.limit})).mappings().all()
+                WHERE account_key=:key AND event_sequence>:after AND event_sequence<=:head ORDER BY event_sequence LIMIT :limit""",
+                {"key": key, "after": query.after_sequence, "head": head, "limit": query.limit})).mappings().all()
             end, size = query.after_sequence, 0
             for candidate in candidates:
                 if size and size + candidate["bytes"] > 16 * 1024 * 1024:
