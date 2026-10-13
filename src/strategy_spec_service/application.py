@@ -52,6 +52,7 @@ from ati_shared_sdk.shared.service_config import ServiceConfigResolver
 from ati_shared_sdk.common.env_shared import parse_env_file
 
 from .api import router
+from .reports_api import router as reports_router
 from .local_llm import LocalLlmProviderStore, LocalLlmService
 from .local_llm_api import router as local_llm_router
 from .config import (
@@ -296,6 +297,8 @@ def create_app(
                     database_engine.session_factory()
                 )
                 await runtime_evaluation_repository.ensure_schema()
+                from .combination_reports import CombinationReports
+                await CombinationReports(repository).ensure_schema()
                 local_llm_service = LocalLlmService(
                     LocalLlmProviderStore(
                         database_engine.session_factory(),
@@ -574,6 +577,10 @@ def create_app(
                     "Strategy Spec service discovery clients were not ready before deployment resume"
                 )
 
+        if repository is not None:
+            from src.orders.performance_service import active_adapter_provider
+            repository.performance_adapter_provider = active_adapter_provider(redis_manager)
+
         if runtime_evaluation_repository is not None:
             app.state.strategy_spec_runtime_evaluation_service = (
                 StrategySpecRuntimeEvaluationService(
@@ -582,10 +589,6 @@ def create_app(
                     llm_service=local_llm_service,
                     on_report_updated=app.state.strategy_spec_service.publish_report_update,
                 )
-            )
-            app.state.resume_pending_llm_evaluations_task = asyncio.create_task(
-                app.state.strategy_spec_runtime_evaluation_service.resume_pending_llm_evaluations(),
-                name="strategy-spec-resume-pending-llm-evaluations",
             )
         if repository is not None:
             app.state.strategy_spec_service.start_one_shot_candidate_consumer()
@@ -746,6 +749,7 @@ def create_app(
     )
     install_audit_http_middleware(app, service="strategy_spec", reporter=audit_reporter)
     app.include_router(router)
+    app.include_router(reports_router)
     app.include_router(local_llm_router)
     return app
 

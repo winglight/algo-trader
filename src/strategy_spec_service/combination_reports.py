@@ -1,0 +1,224 @@
+"""Persistent combination identities; historical results never enter orders."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import asdict
+from uuid import uuid4
+
+from ati_shared_sdk.common.execution_templates import RUN_TEMPLATE_DEFAULT
+from src.screeners.repository import ScreenersRepository
+
+
+def dump(value):
+    return json.dumps(value, sort_keys=True, default=str, ensure_ascii=False, separators=(",", ":"))
+
+
+class CombinationReports:
+    def __init__(self, repository, service=None):
+        self.repo, self.service = repository, service
+
+    async def ensure_schema(self):
+        await self.repo.execute("""
+            CREATE TABLE IF NOT EXISTS report_combinations (
+                combo_id VARCHAR(64) PRIMARY KEY, local_scope VARCHAR(191) NOT NULL,
+                screener_id VARCHAR(191) NOT NULL, package_id BIGINT UNSIGNED NOT NULL,
+                version_id BIGINT UNSIGNED NOT NULL, screener_name VARCHAR(191) NOT NULL,
+                strategy_name VARCHAR(191) NOT NULL, version_label VARCHAR(191) NOT NULL,
+                snapshot_hash VARCHAR(64) NOT NULL, snapshot_json LONGTEXT NOT NULL,
+                bundle_storage_json LONGTEXT NOT NULL, auto_update BOOLEAN NOT NULL DEFAULT 0,
+                history_start DATE NULL, revision BIGINT NOT NULL DEFAULT 1,
+                created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+                updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+                UNIQUE KEY uq_report_pair (local_scope, screener_id, package_id)
+            )
+        """)
+        await self.repo.execute("""
+            CREATE TABLE IF NOT EXISTS report_combination_days (
+                combo_id VARCHAR(64) NOT NULL, session_date DATE NOT NULL,
+                state VARCHAR(40) NOT NULL DEFAULT 'PENDING', reason VARCHAR(191) NULL,
+                net_pnl DECIMAL(28,10) NULL, trade_count INT NULL,
+                active_revision BIGINT NOT NULL DEFAULT 0,
+                PRIMARY KEY(combo_id, session_date)
+            )
+        """)
+        await self.repo.execute("""
+            CREATE TABLE IF NOT EXISTS report_operations (
+                operation_id VARCHAR(64) PRIMARY KEY, combo_id VARCHAR(64) NOT NULL,
+                kind VARCHAR(32) NOT NULL, status VARCHAR(40) NOT NULL,
+                input_hash VARCHAR(64) NOT NULL, error_code VARCHAR(191) NULL,
+                created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+                updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+                UNIQUE KEY uq_report_operation_input(combo_id, input_hash)
+            )
+        """)
+
+    def screeners(self):
+        return ScreenersRepository(self.repo.session_factory)
+
+    async def options(self):
+        screeners = await self.screeners().list_definitions()
+        packages = await self.repo.list_packages()
+        return {
+            "screeners": [{"screenerId": s["screener_id"], "name": s["name"]} for s in screeners],
+            "strategies": [
+                {
+                    "packageId": int(p["id"]),
+                    "name": p["name"],
+                    "versionLabel": p["latest_version_label"],
+                }
+                for p in packages
+                if p.get("latest_version_id")
+            ],
+        }
+
+    async def preview(self, screener_id, package_id):
+        definition = await self.screeners().get_definition(screener_id)
+        package = await self.repo.get_package(package_id)
+        if package is None or not package.get("latest_version_id"):
+            raise KeyError("Published strategy not found")
+        bundle = await self.repo.get_version_bundle(int(package["latest_version_id"]))
+        if bundle is None:
+            raise KeyError("Strategy bundle unavailable")
+        spec = bundle.normalized_spec
+        if (
+            self.service._agent_signal_nodes(bundle)
+            or str(bundle.manifest.package_type).upper() == "ML_STRATEGY_PACKAGE"
+        ):
+            raise ValueError(
+                "UNSUPPORTED_REPLAY: strategy requires historical signal/model evidence"
+            )
+        defaults = RUN_TEMPLATE_DEFAULT.defaults_by_run_type["backtest"]["execution"]
+        snapshot = {
+            "versionId": int(package["latest_version_id"]),
+            "versionLabel": package["latest_version_label"],
+            "packageId": package_id,
+            "strategyName": package["name"],
+            "screenerId": screener_id,
+            "screenerName": definition["name"],
+            "screenerRevision": definition["revision"],
+            "definitionHash": definition["definition_hash"],
+            "specHash": spec.spec_hash or bundle.release_metadata.spec_hash,
+            "execution": defaults,
+            "ruleVersion": "screener-combination.v1",
+            "selection": {"cadenceMinutes": 20, "minAppearances": 3, "dailyLimit": 3},
+        }
+        digest = hashlib.sha256(dump(snapshot).encode()).hexdigest()
+        return snapshot, digest, bundle
+
+    async def create(self, screener_id, package_id, token, auto_update=False):
+        existing = await self.repo.fetch_one(
+            "SELECT combo_id FROM report_combinations WHERE local_scope = 'local' AND screener_id = ? AND package_id = ?",
+            (screener_id, package_id),
+        )
+        if existing:
+            return await self.get(existing["combo_id"]), False
+        if auto_update:
+            raise ValueError("AUTO_UPDATE_UNAVAILABLE")
+        snapshot, digest, bundle = await self.preview(screener_id, package_id)
+        if token != digest:
+            raise ValueError("INPUT_CHANGED")
+        identity = f"combo-{uuid4().hex}"
+        encoded = await self.repo._bundle_storage_codec.encode_json_for_storage(
+            bundle.model_dump(by_alias=True, mode="json"),
+            settings=await self.repo._bundle_encryption_settings_provider.current(),
+            context_id=identity,
+            ref_kind="report-combination-bundle",
+        )
+        await self.repo.execute(
+            """
+            INSERT INTO report_combinations(combo_id,local_scope,screener_id,package_id,version_id,
+                screener_name,strategy_name,version_label,snapshot_hash,snapshot_json,bundle_storage_json,auto_update)
+            VALUES (?, 'local', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON DUPLICATE KEY UPDATE combo_id = combo_id
+        """,
+            (
+                identity,
+                screener_id,
+                package_id,
+                snapshot["versionId"],
+                snapshot["screenerName"],
+                snapshot["strategyName"],
+                snapshot["versionLabel"],
+                digest,
+                dump(snapshot),
+                dump(asdict(encoded)),
+                auto_update,
+            ),
+        )
+        row = await self.repo.fetch_one(
+            "SELECT combo_id FROM report_combinations WHERE local_scope = 'local' AND screener_id = ? AND package_id = ?",
+            (screener_id, package_id),
+        )
+        return await self.get(row["combo_id"]), row["combo_id"] == identity
+
+    async def get(self, identity):
+        row = await self.repo.fetch_one(
+            "SELECT * FROM report_combinations WHERE combo_id = ? AND local_scope = 'local'",
+            (identity,),
+        )
+        if row is None:
+            raise KeyError("Combination not found")
+        days = await self.repo.fetch_all(
+            "SELECT * FROM report_combination_days WHERE combo_id = ? ORDER BY session_date",
+            (identity,),
+        )
+        valid = [
+            d
+            for d in days
+            if d["state"] in {"COMPLETE", "COMPLETE_NO_SELECTION", "COMPLETE_NO_TRADES"}
+        ]
+        values = [d["net_pnl"] for d in valid]
+        return {
+            "comboId": identity,
+            "screenerId": row["screener_id"],
+            "packageId": int(row["package_id"]),
+            "screenerName": row["screener_name"],
+            "strategyName": row["strategy_name"],
+            "versionLabel": row["version_label"],
+            "autoUpdate": bool(row["auto_update"]),
+            "autoUpdateAvailable": False,
+            "revision": row["revision"],
+            "dataState": "NEW"
+            if not days
+            else "COMPLETE"
+            if len(valid) == len(days)
+            else "WAITING_DATA",
+            "netRealizedPnl": str(sum(values)) if valid else None,
+            "grossRealizedPnl": None,
+            "fees": None,
+            "currency": "USD",
+            "tradeCount": sum(d["trade_count"] or 0 for d in valid),
+            "winRate": None,
+            "profitFactor": None,
+            "sharpe": None,
+            "lifetimeBacktestDays": len(valid),
+            "completeDays": len(valid),
+            "targetDays": len(days),
+            "historyStart": str(row["history_start"]) if row["history_start"] else None,
+            "targetDate": str(days[-1]["session_date"]) if days else None,
+            "updatedAt": str(row["updated_at"]),
+            "snapshot": json.loads(row["snapshot_json"]),
+            "days": [
+                {"date": str(d["session_date"]), "state": d["state"], "reason": d["reason"]}
+                for d in days
+            ],
+        }
+
+    async def list(self):
+        rows = await self.repo.fetch_all(
+            "SELECT combo_id FROM report_combinations WHERE local_scope = 'local' ORDER BY updated_at DESC,combo_id"
+        )
+        return [await self.get(r["combo_id"]) for r in rows]
+
+    async def set_auto_update(self, identity, enabled, expected_revision):
+        if enabled:
+            raise ValueError("AUTO_UPDATE_UNAVAILABLE")
+        result = await self.repo.execute(
+            "UPDATE report_combinations SET auto_update=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP(6) WHERE combo_id=? AND local_scope='local' AND revision=?",
+            (enabled, identity, expected_revision),
+        )
+        if result.rowcount != 1:
+            raise ValueError("OPERATION_CONFLICT")
+        return await self.get(identity)

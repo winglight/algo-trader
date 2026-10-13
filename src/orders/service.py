@@ -4303,6 +4303,13 @@ class OrderExecutionService:
             ]
             record.entry_strategy_ids = list(preview_attribution.strategy_ids)
             record.entry_strategy_names = list(preview_attribution.strategy_names)
+        # Keep the intended lot links stable across partial fills and later
+        # order annotations. This is captured only for newly submitted orders.
+        performance_payload = dict(record.raw_payload or {})
+        performance_metadata = dict(performance_payload.get("metadata") or {})
+        performance_metadata["performanceEntryLinks"] = list(record.entry_order_links or [])
+        performance_payload["metadata"] = performance_metadata
+        record.raw_payload = performance_payload
         return await self._repository.create(record)
 
     def _resolve_submission_metrics_owner(
@@ -5843,10 +5850,36 @@ class OrderExecutionService:
             )
         if fill_time.tzinfo is None:
             fill_time = fill_time.replace(tzinfo=timezone.utc)
+        # Freeze evidence from this execution callback, not today's selected
+        # broker account. Publishers redact account keys from UI payloads.
+        metadata = dict(validate_adapter_metadata(update.adapter_metadata))
+        evidence = {}
+        for execution in execution_sources:
+            if execution.get("execId"):
+                evidence["sourceExecutionId"] = str(execution["execId"])
+            for key in ("acctNumber", "account", "accountId"):
+                account = self._normalise_identifier(execution.get(key))
+                if account:
+                    evidence["account"] = account
+                    break
+        if isinstance(message, Mapping) and isinstance(message.get("contract"), Mapping):
+            contract = message["contract"]
+            for source, target in (("conId", "contractId"), ("localSymbol", "localSymbol"), ("currency", "currency")):
+                if contract.get(source) not in (None, "", 0):
+                    evidence[target] = contract[source]
+        extensions = dict(metadata.get("extensions") or {})
+        accounting = dict(extensions.get("accounting") or {})
+        # New accounting starts with fills captured by this pipeline. Existing
+        # stored fills are not retagged or backfilled when fees are updated.
+        accounting["performanceVersion"] = "fill-lot-performance.v2"
+        if evidence:
+            accounting["executionEvidence"] = evidence
+        extensions["accounting"] = accounting
+        metadata["extensions"] = extensions
         return _ExecutionFill(
             adapter_id=update.adapter_id,
             adapter_execution_id=adapter_execution_id,
-            adapter_metadata=validate_adapter_metadata(update.adapter_metadata),
+            adapter_metadata=validate_adapter_metadata(metadata),
             fill_time=fill_time,
             quantity=quantity,
             price=price,
@@ -5984,6 +6017,7 @@ class OrderExecutionService:
             ):
                 commission_update = self._normalise_commission_value(
                     fill.commission,
+                    preserve_sign=True,
                     allow_zero=self._has_authoritative_zero_commission(
                         fill.adapter_metadata
                     ),
@@ -6219,12 +6253,13 @@ class OrderExecutionService:
             order_id=order.id,
             adapter_id=fill.adapter_id,
             adapter_execution_id=fill.adapter_execution_id,
-            adapter_metadata=fill.adapter_metadata,
+            adapter_metadata=self._freeze_fill_ownership(fill.adapter_metadata, order),
             fill_time=fill.fill_time,
             quantity=fill.quantity,
             price=fill.price,
             commission=self._normalise_commission_value(
                 fill.commission,
+                preserve_sign=True,
                 allow_zero=self._has_authoritative_zero_commission(
                     fill.adapter_metadata
                 ),
@@ -6316,6 +6351,23 @@ class OrderExecutionService:
                 )
         return True, stored_timestamp, fill_tracked, False
 
+    @staticmethod
+    def _freeze_fill_ownership(metadata: Mapping[str, Any], order: OrderRecord) -> dict[str, Any]:
+        result = dict(metadata)
+        extensions = dict(result.get("extensions") or {})
+        accounting = dict(extensions.get("accounting") or {})
+        intent = (order.raw_payload or {}).get("metadata") or {}
+        accounting["ownership"] = {
+            "ownerId": order.metrics_owner_id or (f"spec-deployment:{order.deployment_id}" if order.deployment_id else order.strategy)
+                       or ("MANUAL" if order.order_source is OrderSource.MANUAL else "UNATTRIBUTED"),
+            "packageId": order.package_id, "versionId": order.package_version_id,
+            "deploymentId": order.deployment_id, "positionGroupId": order.position_group_id,
+            "entryLinks": list(intent.get("performanceEntryLinks", order.entry_order_links or [])),
+        }
+        extensions["accounting"] = accounting
+        result["extensions"] = extensions
+        return result
+
     async def _backfill_existing_fill_metrics_from_update(
         self,
         order: OrderRecord,
@@ -6341,7 +6393,10 @@ class OrderExecutionService:
             existing.commission is None
             or abs(existing.commission - fill.commission) > 1e-9
         ):
-            commission_update = self._normalise_commission_value(fill.commission)
+            commission_update = self._normalise_commission_value(
+                fill.commission, preserve_sign=True,
+                allow_zero=self._has_authoritative_zero_commission(fill.adapter_metadata),
+            )
             if commission_update is not None:
                 updates["commission"] = commission_update
         if fill.realized_pnl is not None and (
@@ -6397,6 +6452,17 @@ class OrderExecutionService:
             adapter_order_id=None,
             adapter_order_ref=None,
             adapter_metadata=parent.adapter_metadata,
+            instrument_id=parent.instrument_id,
+            asset_class=parent.asset_class,
+            local_symbol=parent.local_symbol,
+            contract_fingerprint=parent.contract_fingerprint,
+            position_effect=parent.position_effect,
+            reduce_only=parent.reduce_only,
+            entry_order_links=parent.entry_order_links,
+            package_id=parent.package_id,
+            package_version_id=parent.package_version_id,
+            deployment_id=parent.deployment_id,
+            position_group_id=parent.position_group_id,
             symbol=parent.symbol,
             action=parent.action or (parent.side.value if parent.side else None),
             side=parent.side,
@@ -6429,7 +6495,7 @@ class OrderExecutionService:
             invoker_price=parent.invoker_price,
             account=parent.account,
             source="child_fill",
-            raw_payload=None,
+            raw_payload=parent.raw_payload,
             metrics_owner_id=parent.metrics_owner_id,
         )
         created = await self._repository.create(child)
@@ -7854,11 +7920,12 @@ class OrderExecutionService:
         value: Any,
         *,
         allow_zero: bool = False,
+        preserve_sign: bool = False,
     ) -> float | None:
         amount = self._safe_float(value)
         if amount is None:
             return None
-        rounded = self._round_commission(abs(amount))
+        rounded = self._round_commission(amount if preserve_sign else abs(amount))
         if rounded is None:
             return None
         if abs(rounded) <= 1e-9:
@@ -10588,7 +10655,12 @@ class OrderExecutionService:
         *,
         previous_record: OrderRecord | None = None,
     ) -> None:
-        if not self._publisher or not self._settings.enable_status_events:
+        if not self._publisher:
+            return
+        # Commission-only corrections must invalidate performance even when
+        # the order status has not changed.
+        await self._publish_spec_daily_metrics(record, event_time)
+        if not self._settings.enable_status_events:
             return
         if not self._has_publishable_status_change(
             previous_record=previous_record,
@@ -10607,7 +10679,6 @@ class OrderExecutionService:
         await self._publisher.publish(
             self._channel(self._settings.redis_status_channel), payload
         )
-        await self._publish_spec_daily_metrics(record, event_time)
         await self._publish_broker_rejection_alert(
             record=record,
             event_time=event_time,
@@ -10633,7 +10704,8 @@ class OrderExecutionService:
                     deployment_ids.add(identifier)
         if not deployment_ids:
             return
-        trading_now = event_time.astimezone(ZoneInfo("America/New_York"))
+        published_at = datetime.now(timezone.utc)
+        trading_now = published_at.astimezone(ZoneInfo("America/New_York"))
         day_start = trading_now.replace(hour=0, minute=0, second=0, microsecond=0)
         day_end = day_start + timedelta(days=1)
         try:
@@ -10650,8 +10722,11 @@ class OrderExecutionService:
                         "dailyPnl": metrics["daily_pnl"],
                         "dailyTrades": metrics["daily_trades"],
                         "tradingDate": day_start.date().isoformat(),
-                        "updatedAt": event_time.astimezone(timezone.utc).isoformat(),
+                        "updatedAt": published_at.isoformat(),
                         "sourceOrderId": record.id,
+                        "ledgerRevision": metrics.get("ledger_revision"),
+                        "calculationVersion": metrics.get("calculation_version"),
+                        "quality": metrics.get("quality"),
                     },
                 )
         except Exception:

@@ -16,7 +16,6 @@ from algo_trader_broker_sdk.metadata import validate_adapter_metadata
 
 from ati_shared_sdk.common.orders import OrderSide
 from ati_shared_sdk.database import BaseRepository
-from ati_shared_sdk.common.performance_attribution import allocate_order, load_entries, number, value
 from .models import (
     OrderFillRecord,
     FundingLedgerRecord,
@@ -206,44 +205,19 @@ class OrderRepository(BaseRepository):
     async def list_spec_deployment_daily_metrics(
         self, deployment_ids: Sequence[int], *, start_at: datetime, end_at: datetime
     ) -> list[dict[str, float | int]]:
-        """Use matched entry prices for cards, including shared close orders."""
-        normalized_ids = sorted({int(item) for item in deployment_ids if int(item) > 0})
-        totals = {identifier: {"deployment_id": identifier, "daily_pnl": 0.0, "daily_trades": 0} for identifier in normalized_ids}
-        if not normalized_ids:
-            return []
-        available = await self._get_available_columns()
-        if not {"deployment_id", "status", "created_at"}.issubset(available):
-            return list(totals.values())
-        timestamps = [column for column in ("executed_at", "updated_at", "created_at") if column in available]
-        time_sql = f"COALESCE({', '.join(timestamps)})"
-        matches = [f"deployment_id IN ({', '.join('?' for _ in normalized_ids)})"]
-        params: list[Any] = list(normalized_ids)
-        for column in ("entry_strategy_ids", "entry_order_links"):
-            if column in available:
-                for identifier in normalized_ids:
-                    matches.append(f"{column} LIKE ?")
-                    params.append(f'%"spec-deployment:{identifier}"%')
-        deleted = " AND COALESCE(is_deleted, 0) = 0" if "is_deleted" in available else ""
-        filled = "(LOWER(status) IN ('filled', 'partially_filled', 'inactive')"
-        filled += " OR COALESCE(filled_quantity, 0) > 0)" if "filled_quantity" in available else ")"
-        rows = [dict(row) for row in await self.fetch_all(
-            f"SELECT * FROM orders WHERE ({' OR '.join(matches)}) AND {filled} "
-            f"AND {time_sql} >= ? AND {time_sql} < ?{deleted}",
-            (*params, start_at, end_at),
-        )]
-        entries = await load_entries(self.fetch_all, rows)
-        for identifier, metrics in totals.items():
-            owner = f"spec-deployment:{identifier}"
-            for row in rows:
-                allocated = allocate_order(row, {owner}, entries)
-                if allocated is None:
-                    continue
-                # Non-close rows belong only to their direct deployment.
-                if allocated is row and int(value(row, "deployment_id", "deploymentId") or 0) != identifier:
-                    continue
-                metrics["daily_pnl"] += (number(value(allocated, "realized_pnl", "pnl")) or 0.0) - (number(value(allocated, "commission")) or 0.0)
-                metrics["daily_trades"] += 1
-        return list(totals.values())
+        from src.orders.performance_service import PerformanceService
+        ledger = await PerformanceService(self).ledger()
+        items = []
+        for identifier in sorted({int(item) for item in deployment_ids if int(item) > 0}):
+            snapshot = ledger.snapshot(start=start_at, end=end_at, owners={f"spec-deployment:{identifier}"})
+            metrics = snapshot["metrics"]
+            items.append({"deployment_id": identifier,
+                          "daily_pnl": float(metrics["netRealizedPnl"]) if metrics["netRealizedPnl"] is not None else None,
+                          "daily_trades": metrics["tradeCount"],
+                          "ledger_revision": snapshot["ledgerRevision"],
+                          "calculation_version": snapshot["calculationVersion"],
+                          "quality": snapshot["quality"]})
+        return items
 
     def __init__(
         self,

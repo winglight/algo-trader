@@ -1020,118 +1020,11 @@ CREATE TABLE IF NOT EXISTS spec_runtime_backtest_baselines (
     KEY idx_spec_runtime_backtest_baselines_package_id (package_id)
 );
 
-CREATE TABLE IF NOT EXISTS spec_runtime_daily_performance (
-    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    performance_id VARCHAR(191) NOT NULL,
-    deployment_id BIGINT UNSIGNED NOT NULL,
-    package_id VARCHAR(191) NULL,
-    version_id VARCHAR(191) NULL,
-    trade_date DATE NOT NULL,
-    realized_pnl DOUBLE NOT NULL DEFAULT 0,
-    unrealized_pnl DOUBLE NOT NULL DEFAULT 0,
-    total_pnl DOUBLE NOT NULL DEFAULT 0,
-    trade_count INT NOT NULL DEFAULT 0,
-    win_rate DOUBLE NULL,
-    average_win DOUBLE NULL,
-    average_loss DOUBLE NULL,
-    expectancy DOUBLE NULL,
-    profit_factor DOUBLE NULL,
-    max_drawdown DOUBLE NULL,
-    consecutive_losses INT NULL,
-    average_slippage DOUBLE NULL,
-    order_rejections INT NOT NULL DEFAULT 0,
-    kill_switch_events INT NOT NULL DEFAULT 0,
-    metrics_json LONGTEXT NOT NULL,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    CONSTRAINT uq_spec_runtime_daily_performance_id UNIQUE KEY (performance_id),
-    CONSTRAINT uq_spec_runtime_daily_performance_deployment_date UNIQUE KEY (deployment_id, trade_date),
-    KEY idx_spec_runtime_daily_performance_date (trade_date)
-);
 
-CREATE TABLE IF NOT EXISTS spec_runtime_performance_reports (
-    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    report_id VARCHAR(191) NOT NULL,
-    deployment_id BIGINT UNSIGNED NULL,
-    package_id VARCHAR(191) NULL,
-    version_id VARCHAR(191) NULL,
-    period_type VARCHAR(32) NOT NULL,
-    period_start DATETIME NOT NULL,
-    period_end DATETIME NOT NULL,
-    recommendation VARCHAR(64) NOT NULL,
-    drift_type VARCHAR(64) NULL,
-    llm_log_id VARCHAR(191) NULL,
-    report_json LONGTEXT NOT NULL,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT uq_spec_runtime_performance_reports_report_id UNIQUE KEY (report_id),
-    KEY idx_spec_runtime_performance_reports_deployment_period (deployment_id, period_type, period_start),
-    KEY idx_spec_runtime_performance_reports_package_period (package_id, period_type, period_start),
-    KEY idx_spec_runtime_performance_reports_created_at (created_at)
-);
 
-CREATE TABLE IF NOT EXISTS spec_runtime_period_reports (
-    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    report_id VARCHAR(191) NOT NULL,
-    schema_version VARCHAR(64) NOT NULL,
-    period_type VARCHAR(32) NOT NULL,
-    period_start DATETIME NOT NULL,
-    period_end DATETIME NOT NULL,
-    timezone VARCHAR(64) NOT NULL,
-    status VARCHAR(32) NOT NULL,
-    data_status VARCHAR(32) NOT NULL,
-    trade_count INT NOT NULL DEFAULT 0,
-    strategy_count INT NOT NULL DEFAULT 0,
-    net_pnl DOUBLE NOT NULL DEFAULT 0,
-    final_recommendation VARCHAR(64) NULL,
-    llm_status VARCHAR(64) NULL,
-    llm_log_id VARCHAR(191) NULL,
-    report_json LONGTEXT NOT NULL,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT uq_spec_runtime_period_reports_report_id UNIQUE KEY (report_id),
-    KEY idx_spec_runtime_period_reports_period (period_type, period_start, period_end),
-    KEY idx_spec_runtime_period_reports_created_at (created_at),
-    KEY idx_spec_runtime_period_reports_status (status, data_status)
-);
 
-CREATE TABLE IF NOT EXISTS spec_runtime_report_task_runs (
-    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    run_id VARCHAR(191) NOT NULL,
-    trigger_type VARCHAR(32) NOT NULL,
-    status VARCHAR(32) NOT NULL,
-    started_at DATETIME NOT NULL,
-    completed_at DATETIME NULL,
-    generated_count INT NOT NULL DEFAULT 0,
-    skipped_count INT NOT NULL DEFAULT 0,
-    error_count INT NOT NULL DEFAULT 0,
-    llm_log_ids_json LONGTEXT NULL,
-    details_json LONGTEXT NOT NULL,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT uq_spec_runtime_report_task_runs_run_id UNIQUE KEY (run_id),
-    KEY idx_spec_runtime_report_task_runs_started_at (started_at),
-    KEY idx_spec_runtime_report_task_runs_status (status)
-);
 
-CREATE TABLE IF NOT EXISTS spec_runtime_report_schedule_executions (
-    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    execution_key VARCHAR(191) NOT NULL,
-    trigger_type VARCHAR(32) NOT NULL,
-    period_type VARCHAR(32) NOT NULL,
-    period_start DATETIME NOT NULL,
-    period_end DATETIME NOT NULL,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT uq_spec_runtime_report_schedule_executions_key UNIQUE KEY (execution_key),
-    KEY idx_spec_runtime_report_schedule_executions_period (trigger_type, period_type, period_start, period_end)
-);
 
-CREATE TABLE IF NOT EXISTS spec_runtime_evaluation_settings (
-    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    settings_key VARCHAR(191) NOT NULL DEFAULT 'default',
-    settings_json LONGTEXT NOT NULL,
-    updated_by VARCHAR(191) NULL,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    CONSTRAINT uq_spec_runtime_evaluation_settings_key UNIQUE KEY (settings_key)
-);
 
 CREATE TABLE IF NOT EXISTS screeners_definitions (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,

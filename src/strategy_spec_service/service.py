@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ati_shared_sdk.common.performance_attribution import allocate_order, decode_json, load_entries
+from ati_shared_sdk.common.performance_attribution import allocate_order, decode_json
 
 import asyncio
 import contextlib
@@ -161,7 +161,6 @@ from .schemas import (
     StrategySpecPerformanceDayPoint,
     StrategySpecPerformanceDetailResponse,
     StrategySpecPerformanceOrderSummary,
-    StrategySpecPositionGroupSummary,
     StrategySpecPackageSummary,
     StrategySpecPerformanceSummaryResponse,
     StrategySpecRuntimeEventListResponse,
@@ -14631,165 +14630,63 @@ class StrategySpecService:
         )
 
     async def get_performance_summary(self) -> StrategySpecPerformanceSummaryResponse:
+        from src.orders.performance_service import PerformanceService
         packages = await self.repository.list_packages()
         deployments = await self.repository.list_deployments()
-        version_rows = (
-            await asyncio.gather(
-            *[
-                self.repository.list_versions_for_package(int(package["id"]))
-                for package in packages
-            ]
-            )
-            if packages
-            else []
-        )
-        version_count = sum(len(items) for items in version_rows)
-        supports_order_summary = (
-            not hasattr(self.repository, "list_orders_for_spec")
-            and hasattr(self.repository, "summarize_orders_for_spec")
-        )
-        summaries = (
-            await asyncio.gather(
-            *[
-                self.repository.summarize_orders_for_spec(
-                    package_id=int(deployment["package_id"]),
-                    version_id=int(deployment["version_id"]),
-                    deployment_id=int(deployment["deployment_id"]),
-                    start_time=None,
-                    end_time=None,
-                )
-                for deployment in deployments
-            ]
-            )
-            if deployments and supports_order_summary
-            else []
-        )
-        if supports_order_summary:
-            total_realized_pnl = sum(float((item or {}).get("realized_pnl") or 0.0) for item in summaries)
-            total_unrealized_pnl = sum(float((item or {}).get("unrealized_pnl") or 0.0) for item in summaries)
-            total_trade_count = sum(int((item or {}).get("trade_count") or 0) for item in summaries)
-        else:
-            details = (
-                await asyncio.gather(
-                    *[
-                        self._build_performance_detail(
-                            scope="deployment",
-                            deployment=deployment,
-                            package=None,
-                            include_recent_orders=False,
-                            include_position_groups=False,
-                        )
-                        for deployment in deployments
-                    ]
-                )
-                if deployments
-                else []
-            )
-            total_realized_pnl = sum(detail.realized_pnl for detail in details)
-            total_unrealized_pnl = sum(detail.unrealized_pnl for detail in details)
-            total_trade_count = sum(detail.trade_count for detail in details)
-        active_count = sum(1 for item in deployments if str(item["status"]) == "running")
+        versions = await asyncio.gather(*[self.repository.list_versions_for_package(int(p["id"])) for p in packages])
+        ledger = await PerformanceService(self.repository).ledger()
+        owner_ids = {f"spec-deployment:{int(d['deployment_id'])}" for d in deployments}
+        # Persisted opening owners survive deployment deletion.
+        owner_ids.update(e["owner"] for e in ledger.events if e["owner"].startswith("spec-deployment:"))
+        m = ledger.snapshot(owners=owner_ids)["metrics"]
         return StrategySpecPerformanceSummaryResponse(
-            packageCount=len(packages),
-            versionCount=version_count,
-            deploymentCount=len(deployments),
-            activeDeploymentCount=active_count,
-            totalRealizedPnl=total_realized_pnl,
-            totalUnrealizedPnl=total_unrealized_pnl,
-            totalTradeCount=total_trade_count,
+            packageCount=len(packages), versionCount=sum(map(len, versions)),
+            deploymentCount=len(deployments), activeDeploymentCount=sum(d["status"] == "running" for d in deployments),
+            totalRealizedPnl=float(m["grossRealizedPnl"]) if m["grossRealizedPnl"] is not None else None,
+            totalUnrealizedPnl=None, totalTradeCount=m["tradeCount"],
         )
 
-    async def list_deployment_performance(
-        self,
-        *,
-        start_time: str | None = None,
-        end_time: str | None = None,
-    ) -> StrategySpecDeploymentPerformanceListResponse:
+    async def list_deployment_performance(self, *, start_time: str | None = None,
+                                         end_time: str | None = None, scope_kind: str = "deployment") -> StrategySpecDeploymentPerformanceListResponse:
+        from src.orders.performance_service import PerformanceService
+        from ati_shared_sdk.common.accounting.performance import timestamp
         deployments = await self.repository.list_deployments()
-        normalized_deployments = (
-            await asyncio.gather(
-            *[
-                self._ensure_runtime_projection(item, project_events=False)
-                if str(item["status"]) == "running"
-                else asyncio.sleep(0, result=item)
-                for item in deployments
-            ]
-            )
-            if deployments
-            else []
-        )
-        details = (
-            await asyncio.gather(
-            *[
-                self._build_performance_detail(
-                    scope="deployment",
-                    deployment=deployment,
-                    package=None,
-                    start_time=start_time,
-                    end_time=end_time,
-                    include_recent_orders=False,
-                )
-                for deployment in normalized_deployments
-            ]
-            )
-            if normalized_deployments
-            else []
-        )
-        items: list[StrategySpecDeploymentPerformanceSummary] = []
-        total_net_pnl = 0.0
-        total_realized_pnl = 0.0
-        total_unrealized_pnl = 0.0
-        total_commission = 0.0
-        total_trade_count = 0
-        total_filled_order_count = 0
-        for current, detail in zip(normalized_deployments, details):
-            runtime_state = current.get("runtime_state") or {}
-            item = StrategySpecDeploymentPerformanceSummary(
-                deploymentId=int(current["deployment_id"]),
-                packageId=int(current["package_id"]),
-                versionId=int(current["version_id"]),
-                packageKey=str(current["package_key"]),
-                packageName=detail.package_name or "",
-                versionLabel=str(current["version_label"]),
-                status=str(current["status"]),
-                symbol=self._string_or_none(runtime_state.get("symbol"))
-                or self._string_or_none(current.get("symbol_override")),
-                runId=self._string_or_none(current.get("run_id")),
-                netPnl=detail.net_pnl,
-                realizedPnl=detail.realized_pnl,
-                unrealizedPnl=detail.unrealized_pnl,
-                commission=detail.commission,
-                tradeCount=detail.trade_count,
-                filledOrderCount=detail.filled_order_count,
-                winRate=detail.win_rate,
-                profitFactor=detail.profit_factor,
-                maxDrawdown=detail.max_drawdown,
-                sharpe=detail.sharpe,
-                openPositionGroupCount=detail.open_position_group_count,
-                closedPositionGroupCount=detail.closed_position_group_count,
-                lastHeartbeatAt=current.get("last_heartbeat_at"),
-                updatedAt=detail.updated_at,
-            )
-            items.append(item)
-            total_net_pnl += item.net_pnl
-            total_realized_pnl += item.realized_pnl
-            total_unrealized_pnl += item.unrealized_pnl
-            total_commission += item.commission
-            total_trade_count += item.trade_count
-            total_filled_order_count += item.filled_order_count
-        return StrategySpecDeploymentPerformanceListResponse(
-            items=items,
-            summary=StrategySpecDeploymentPerformanceRangeSummary(
-                deploymentCount=len(items),
-                activeDeploymentCount=sum(1 for item in items if item.status == "running"),
-                totalNetPnl=total_net_pnl,
-                totalRealizedPnl=total_realized_pnl,
-                totalUnrealizedPnl=total_unrealized_pnl,
-                totalCommission=total_commission,
-                totalTradeCount=total_trade_count,
-                totalFilledOrderCount=total_filled_order_count,
-            ),
-        )
+        ledger = await PerformanceService(self.repository).ledger()
+        if scope_kind == "package":
+            packages = await self.repository.list_packages()
+            entities = [(p, None) for p in packages]
+        else:
+            entities = [(None, d) for d in deployments]
+        details = await asyncio.gather(*[self._build_performance_detail(
+            scope=scope_kind, deployment=d, package=p, start_time=start_time, end_time=end_time,
+            include_recent_orders=False, include_position_groups=False, performance_ledger=ledger,
+        ) for p, d in entities])
+        items = []
+        for (package, deployment), detail in zip(entities, details):
+            current = deployment or {}
+            package_deployments = [d for d in deployments if int(d["package_id"]) == detail.package_id]
+            items.append(StrategySpecDeploymentPerformanceSummary(
+                deploymentId=int(current.get("deployment_id") or -detail.package_id), packageId=detail.package_id,
+                versionId=int(current.get("version_id") or 0), packageKey=detail.package_key or "", packageName=detail.package_name or "",
+                versionLabel=str(current.get("version_label") or f"{len(package_deployments)} deployments"),
+                status=str(current.get("status") or f"{sum(d['status'] == 'running' for d in package_deployments)}/{len(package_deployments)} running"),
+                symbol=current.get("symbol_override"), runId=current.get("run_id"),
+                netPnl=detail.net_pnl, realizedPnl=detail.realized_pnl, unrealizedPnl=None, commission=detail.commission,
+                tradeCount=detail.trade_count, filledOrderCount=detail.filled_order_count, winRate=detail.win_rate,
+                profitFactor=detail.profit_factor, maxDrawdown=detail.max_drawdown, sharpe=detail.sharpe,
+                openPositionGroupCount=0, closedPositionGroupCount=detail.trade_count,
+                updatedAt=detail.updated_at, ledgerRevision=detail.ledger_revision,
+                calculationVersion=detail.calculation_version, quality=detail.quality,
+            ))
+        owners = {e["owner"] for e in ledger.events if e["owner"].startswith("spec-deployment:")}
+        metrics = ledger.snapshot(start=timestamp(start_time), end=timestamp(end_time), owners=owners)["metrics"]
+        def money(key):
+            return float(metrics[key]) if metrics[key] is not None else None
+        return StrategySpecDeploymentPerformanceListResponse(items=items, summary=StrategySpecDeploymentPerformanceRangeSummary(
+            deploymentCount=len(deployments), activeDeploymentCount=sum(d["status"] == "running" for d in deployments),
+            totalNetPnl=money("netRealizedPnl"), totalRealizedPnl=money("grossRealizedPnl"), totalUnrealizedPnl=None,
+            totalCommission=money("fees"), totalTradeCount=metrics["tradeCount"], totalFilledOrderCount=metrics["filledOrderCount"],
+        ))
 
     async def get_package_performance(
         self,
@@ -15144,283 +15041,71 @@ class StrategySpecService:
         include_recent_orders: bool = True,
         include_position_groups: bool = True,
         include_all_deployment_versions: bool = False,
+        performance_ledger: Any | None = None,
     ) -> StrategySpecPerformanceDetailResponse:
+        from src.orders.performance_service import PerformanceService
         package_id = int(package["id"]) if package is not None else int(deployment["package_id"])
         package_row = package or await self.repository.get_package(package_id)
-        version_id = int(deployment["version_id"]) if deployment is not None else None
         deployment_id = int(deployment["deployment_id"]) if deployment is not None else None
-        order_version_id = (
-            None if include_all_deployment_versions and deployment_id is not None else version_id
-        )
-        normalized_orders_page = max(1, int(orders_page))
-        normalized_orders_page_size = max(1, min(int(orders_page_size), 200))
-        page_offset = (normalized_orders_page - 1) * normalized_orders_page_size
-        # Performance attribution can span multiple deployment owners on one
-        # close order. SQL totals cannot safely assign that order without
-        # expanding entry_order_links, so calculate from the canonical rows.
-        supports_order_aggregates = False
-        if supports_order_aggregates:
-            (
-                summary,
-                day_rows,
-                paged_orders,
-                filled_orders_total,
-                position_groups,
-            ) = await asyncio.gather(
-                self.repository.summarize_orders_for_spec(
-                    package_id=package_id,
-                    version_id=order_version_id,
-                    deployment_id=deployment_id,
-                    start_time=start_time,
-                    end_time=end_time,
-                ),
-                self.repository.list_order_performance_days(
-                    package_id=package_id,
-                    version_id=order_version_id,
-                    deployment_id=deployment_id,
-                    start_time=start_time,
-                    end_time=end_time,
-                ),
-                self.repository.list_orders_for_spec(
-                    package_id=package_id,
-                    version_id=order_version_id,
-                    deployment_id=deployment_id,
-                    start_time=start_time,
-                    end_time=end_time,
-                    filled_only=True,
-                    limit=normalized_orders_page_size,
-                    offset=page_offset,
-                )
-                if include_recent_orders
-                else asyncio.sleep(0, result=[]),
-                self.repository.count_orders_for_spec(
-                    package_id=package_id,
-                    version_id=order_version_id,
-                    deployment_id=deployment_id,
-                    start_time=start_time,
-                    end_time=end_time,
-                    filled_only=True,
-                )
-                if include_recent_orders
-                else asyncio.sleep(0, result=0),
-                self.repository.list_position_groups(
-                    package_id=package_id,
-                    version_id=order_version_id,
-                    deployment_id=deployment_id,
-                    limit=200,
-                )
-                if include_position_groups
-                else asyncio.sleep(0, result=[]),
-            )
-            realized_pnl = float((summary or {}).get("realized_pnl") or 0.0)
-            unrealized_pnl = float((summary or {}).get("unrealized_pnl") or 0.0)
-            commission = float((summary or {}).get("commission") or 0.0)
-            trade_count = int((summary or {}).get("trade_count") or 0)
-            filled_order_count = int((summary or {}).get("filled_order_count") or 0)
-            winning_order_count = int((summary or {}).get("winning_order_count") or 0)
-            gross_profit = float((summary or {}).get("gross_profit") or 0.0)
-            gross_loss = float((summary or {}).get("gross_loss") or 0.0)
-            by_day_source = {
-                str(row.get("day_key") or "unknown"): {
-                    "realizedPnl": float(row.get("realized_pnl") or 0.0),
-                    "unrealizedPnl": float(row.get("unrealized_pnl") or 0.0),
-                    "commission": float(row.get("commission") or 0.0),
-                    "tradeCount": int(row.get("trade_count") or 0),
-                }
-                for row in day_rows
-            }
-        else:
-            orders, performance_owner_ids = await self._list_orders_for_performance_scope(
-                package_id=package_id,
-                version_id=order_version_id,
-                deployment_id=deployment_id,
-                start_time=start_time,
-                end_time=end_time,
-            )
-            position_groups = (
-                await self.repository.list_position_groups(
-                    package_id=package_id,
-                    version_id=order_version_id,
-                    deployment_id=deployment_id,
-                    limit=200,
-                )
-                if include_position_groups
-                else []
-            )
-            entries = (
-                await load_entries(self.repository.fetch_all, orders)
-                if hasattr(self.repository, "fetch_all") else {}
-            )
-            normalized_orders = []
-            for row in orders:
-                allocated = self._allocate_order_to_performance_owners(
-                    self._normalize_order_row(row),
-                    performance_owner_ids,
-                    entries,
-                )
-                if allocated is not None:
-                    normalized_orders.append(allocated)
-            filled_orders = [
-                item
-                for item in normalized_orders
-                if str(item.get("status") or "").lower()
-                in {"filled", "partially_filled", "inactive"}
-                or (item.get("filledQuantity") or 0) > 0
-            ]
-            filled_orders.sort(
-                key=lambda item: (
-                    str(item.get("executedAt") or item.get("updatedAt") or ""),
-                    int(item.get("orderId") or 0),
-                ),
-                reverse=True,
-            )
-            filled_orders_total = len(filled_orders) if include_recent_orders else 0
-            paged_orders = (
-                filled_orders[page_offset : page_offset + normalized_orders_page_size]
-                if include_recent_orders
-                else []
-            )
-            realized_pnl = sum(item.get("realizedPnl") or 0.0 for item in normalized_orders)
-            unrealized_pnl = sum(item.get("unrealizedPnl") or 0.0 for item in normalized_orders)
-            commission = sum(item.get("commission") or 0.0 for item in normalized_orders)
-            trade_count = len([item for item in normalized_orders if (item.get("filledQuantity") or 0) > 0])
-            filled_order_count = len(
-                [
-                    item
-                    for item in normalized_orders
-                    if str(item.get("status") or "").lower() in {"filled", "partially_filled", "inactive"}
-                    or (item.get("filledQuantity") or 0) > 0
-                ]
-            )
-            winning_orders = [item for item in normalized_orders if (item.get("realizedPnl") or 0.0) > 0]
-            losing_orders = [item for item in normalized_orders if (item.get("realizedPnl") or 0.0) < 0]
-            winning_order_count = len(winning_orders)
-            gross_profit = sum(item.get("realizedPnl") or 0.0 for item in winning_orders)
-            gross_loss = sum(abs(item.get("realizedPnl") or 0.0) for item in losing_orders)
-            by_day_source = {}
-            for item in normalized_orders:
-                ts = str(item.get("executedAt") or item.get("updatedAt") or "")
-                day_key = ts[:10] if len(ts) >= 10 else "unknown"
-                bucket = by_day_source.setdefault(
-                    day_key,
-                    {
-                        "realizedPnl": 0.0,
-                        "unrealizedPnl": 0.0,
-                        "commission": 0.0,
-                        "tradeCount": 0,
-                    },
-                )
-                bucket["realizedPnl"] = float(bucket["realizedPnl"]) + float(item.get("realizedPnl") or 0.0)
-                bucket["unrealizedPnl"] = float(bucket["unrealizedPnl"]) + float(item.get("unrealizedPnl") or 0.0)
-                bucket["commission"] = float(bucket.get("commission") or 0.0) + float(item.get("commission") or 0.0)
-                if (item.get("filledQuantity") or 0) > 0:
-                    bucket["tradeCount"] = int(bucket["tradeCount"]) + 1
-        win_rate = (winning_order_count / trade_count) if trade_count > 0 else None
-        profit_factor = (gross_profit / gross_loss) if gross_loss > 0 else None
-        by_day_map: dict[str, dict[str, float | int]] = defaultdict(
-            lambda: {
-                "realizedPnl": 0.0,
-                "unrealizedPnl": 0.0,
-                "commission": 0.0,
-                "netPnl": 0.0,
-                "tradeCount": 0,
-            }
-        )
-        for day_key, source_bucket in by_day_source.items():
-            bucket = by_day_map[day_key]
-            bucket["realizedPnl"] = float(bucket["realizedPnl"]) + float(source_bucket.get("realizedPnl") or 0.0)
-            bucket["unrealizedPnl"] = float(bucket["unrealizedPnl"]) + float(source_bucket.get("unrealizedPnl") or 0.0)
-            bucket["commission"] = float(bucket.get("commission") or 0.0) + float(source_bucket.get("commission") or 0.0)
-            bucket["tradeCount"] = int(bucket["tradeCount"]) + int(source_bucket.get("tradeCount") or 0)
-            bucket["netPnl"] = (
-                float(bucket["realizedPnl"])
-                + float(bucket["unrealizedPnl"])
-                - float(bucket.get("commission") or 0.0)
-            )
-        for day_key in self._range_day_keys(start_time, end_time):
-            _ = by_day_map[day_key]
-        sorted_days = sorted(by_day_map.items(), key=lambda item: item[0])
-        running_pnl = 0.0
-        peak_pnl = 0.0
-        max_drawdown = 0.0
-        by_day = []
-        daily_returns: list[float] = []
-        for day_key, bucket in sorted_days:
-            running_pnl += float(bucket["realizedPnl"])
-            peak_pnl = max(peak_pnl, running_pnl)
-            max_drawdown = min(max_drawdown, running_pnl - peak_pnl)
-            daily_returns.append(float(bucket["netPnl"]))
-            by_day.append(
-                StrategySpecPerformanceDayPoint(
-                    date=day_key,
-                    realizedPnl=float(bucket["realizedPnl"]),
-                    unrealizedPnl=float(bucket["unrealizedPnl"]),
-                    netPnl=float(bucket["netPnl"]),
-                    tradeCount=int(bucket["tradeCount"]),
-                )
-            )
-        sharpe = self._compute_daily_sharpe(daily_returns)
-        recent_orders = [
-            StrategySpecPerformanceOrderSummary(
-                orderId=int(item["orderId"]),
-                packageVersionId=item.get("packageVersionId"),
-                positionGroupId=item.get("positionGroupId"),
-                symbol=str(item.get("symbol") or ""),
-                side=item.get("side"),
-                status=item.get("status"),
-                quantity=item.get("quantity"),
-                filledQuantity=item.get("filledQuantity"),
-                avgFillPrice=item.get("avgFillPrice"),
-                realizedPnl=item.get("realizedPnl"),
-                unrealizedPnl=item.get("unrealizedPnl"),
-                commission=item.get("commission"),
-                intentType=item.get("intentType"),
-                intentId=item.get("intentId"),
-                signalNodeId=item.get("signalNodeId"),
-                correlationId=item.get("correlationId"),
-                executedAt=item.get("executedAt"),
-                updatedAt=item.get("updatedAt"),
-                metadata=item.get("metadata") or {},
-            )
-            for item in [
-                item if "orderId" in item else self._normalize_order_row(item)
-                for item in paged_orders
-            ]
-        ]
-        position_group_items = [
-            StrategySpecPositionGroupSummary.model_validate(item)
-            for item in position_groups
-        ]
+        # Historical versions remain attributed to their opening lots, even when
+        # a running deployment has since switched to a newer strategy version.
+        from ati_shared_sdk.common.accounting.performance import timestamp
+        ledger = performance_ledger or await PerformanceService(self.repository).ledger()
+        snapshot = ledger.snapshot(start=timestamp(start_time), end=timestamp(end_time),
+                                   owners={f"spec-deployment:{deployment_id}"} if deployment_id else None,
+                                   package_id=None if deployment_id else package_id)
+        snapshot["scope"] = {"asOf": datetime.now(timezone.utc).isoformat()}
+        metrics = snapshot["metrics"]
+        def monetary(key):
+            raw = metrics.get(key)
+            return float(raw) if raw is not None else None
+        events = snapshot["events"]
+        recent = []
+        order_ids = list(dict.fromkeys(e["orderId"] for e in reversed(events) if e["orderId"]))
+        page = max(1, orders_page)
+        page_size = max(1, min(orders_page_size, 200))
+        if include_recent_orders:
+            for identifier in order_ids[(page-1)*page_size:page*page_size]:
+                items = [e for e in events if e["orderId"] == identifier]
+                last = items[-1]
+                gross = None if any(e["gross"] is None for e in items) else sum(e["gross"] for e in items)
+                fee = None if any(e["fee"] is None for e in items) else sum(e["fee"] for e in items)
+                recent.append(StrategySpecPerformanceOrderSummary(
+                    orderId=int(identifier), symbol=last["symbol"], side=last["side"],
+                    status="filled", filledQuantity=float(sum(e["qty"] for e in items)),
+                    avgFillPrice=float(sum(e["price"] * e["qty"] for e in items) / sum(e["qty"] for e in items)), realizedPnl=float(gross) if gross is not None else None,
+                    commission=float(fee) if fee is not None else None,
+                    executedAt=last["at"].isoformat(), packageVersionId=last["versionId"],
+                    metadata={"calculationVersion": snapshot["calculationVersion"], "ledgerRevision": snapshot["ledgerRevision"]},
+                ))
+        position_groups = await self.repository.list_position_groups(
+            package_id=package_id, deployment_id=deployment_id,
+            version_id=None, limit=200,
+        ) if include_position_groups else []
         return StrategySpecPerformanceDetailResponse(
-            scope=scope,
-            packageId=package_id,
-            versionId=version_id,
-            deploymentId=deployment_id,
-            packageKey=str((package_row or deployment).get("package_key") or (package_row or deployment).get("packageKey") or ""),
-            packageName=str((package_row or deployment).get("name") or ""),
-            versionLabel=str(deployment.get("version_label") or "") if deployment is not None else None,
-            deploymentStatus=str(deployment.get("status") or "") if deployment is not None else None,
-            realizedPnl=realized_pnl,
-            unrealizedPnl=unrealized_pnl,
-            commission=commission,
-            netPnl=realized_pnl + unrealized_pnl - commission,
-            tradeCount=trade_count,
-            filledOrderCount=filled_order_count,
-            winRate=win_rate,
-            profitFactor=self._finite_or_none(profit_factor),
-            maxDrawdown=self._finite_or_none(max_drawdown) if by_day else None,
-            sharpe=self._finite_or_none(sharpe),
-            openPositionGroupCount=sum(1 for item in position_group_items if item.status == "open"),
-            closedPositionGroupCount=sum(1 for item in position_group_items if item.status != "open"),
-            byDay=by_day,
-            recentOrders=recent_orders,
-            positionGroups=position_group_items,
-            rangeStart=start_time,
-            rangeEnd=end_time,
-            ordersPage=normalized_orders_page,
-            ordersPageSize=normalized_orders_page_size,
-            ordersTotal=filled_orders_total,
-            updatedAt=datetime.now(timezone.utc).isoformat(),
+            scope=scope, packageId=package_id,
+            versionId=int(deployment["version_id"]) if deployment else None,
+            deploymentId=deployment_id, packageKey=str((package_row or {}).get("package_key") or ""),
+            packageName=str((package_row or {}).get("name") or (deployment or {}).get("package_name") or ""),
+            versionLabel=str(deployment.get("version_label") or "") if deployment else None,
+            deploymentStatus=str(deployment.get("status") or "") if deployment else None,
+            realizedPnl=monetary("grossRealizedPnl"), unrealizedPnl=None,
+            commission=monetary("fees"), netPnl=monetary("netRealizedPnl"),
+            tradeCount=metrics["tradeCount"], filledOrderCount=metrics["filledOrderCount"],
+            winRate=metrics["winRate"], profitFactor=metrics["profitFactor"],
+            maxDrawdown=monetary("maxDrawdown"), sharpe=None,
+            byDay=[StrategySpecPerformanceDayPoint(
+                date=d["date"], realizedPnl=float(d["grossRealizedPnl"]) if d["grossRealizedPnl"] is not None else None,
+                netPnl=float(d["netRealizedPnl"]) if d["netRealizedPnl"] is not None else None,
+                unrealizedPnl=None, tradeCount=d["tradeCount"],
+            ) for d in snapshot["byDay"]],
+            recentOrders=recent, positionGroups=position_groups,
+            openPositionGroupCount=sum(1 for g in position_groups if g["status"] == "open"),
+            closedPositionGroupCount=sum(1 for g in position_groups if g["status"] != "open"),
+            rangeStart=start_time, rangeEnd=end_time, ordersPage=page, ordersPageSize=page_size,
+            ordersTotal=len(order_ids), updatedAt=snapshot["scope"]["asOf"],
+            ledgerRevision=snapshot["ledgerRevision"], calculationVersion=snapshot["calculationVersion"],
+            quality=snapshot["quality"],
         )
 
     @classmethod
