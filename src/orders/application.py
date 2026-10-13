@@ -327,7 +327,7 @@ def create_app(
             discovery=RedisServiceDiscovery(resources.redis_manager) if resources.redis_manager is not None else None,
             explicit_base_url=env_map.get("ORDERS_ACCOUNT_URL"), metadata_keys=("account_base_url", "rest_base_url", "api_url", "url"))
         option_account = OptionAccountClient("", service_token=option_auth.outbound_token("orders"),
-            base_url_resolver=account_resolver.endpoint.resolve)
+            timeout=30, base_url_resolver=account_resolver.endpoint.resolve)
 
     option_market = resources.option_market_client
     owns_option_market = option_market is None and bool(option_auth.outbound_token("orders"))

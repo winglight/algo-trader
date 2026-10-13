@@ -41,7 +41,9 @@ class RunnerAccountEvidence:
             readiness_reasons=list(result.reason_codes))
 
     async def option_account_observation(self, target: ExecutionTarget) -> BrokerAccountObservation:
-        result = await self.client.option_account_state(self.scope(target))
+        from ati_shared_sdk.common.broker.option_catalog_lock import option_catalog_lock
+        async with option_catalog_lock(account_key(target), target.profile_id, target.expected_generation):
+            result = await self.client.option_account_state(self.scope(target))
         require(result.scope == self.scope(target), "EXECUTION_TARGET_CHANGED", "Account observation scope changed.")
         positions, unresolved = [], [UnresolvedPositionEvidence.model_validate(dataclass_to_payload(item)) for item in result.unresolved_positions]
         reasons = set(result.quality_reasons)

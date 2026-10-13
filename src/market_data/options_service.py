@@ -51,7 +51,12 @@ class OptionMarketService:
         require(self.runner is not None, "OPTION_MARKET_UNAVAILABLE", "Market needs an authenticated Runner transport.")
         scope = scope_of(request)
         await self.runner.guard_option_context(scope)
-        result = await getattr(self.runner, method)(request)
+        if method == 'qualify_option_contracts':
+            from ati_shared_sdk.common.broker.option_catalog_lock import option_catalog_lock
+            async with option_catalog_lock(scope.execution_target, scope.profile_id, scope.expected_generation):
+                result = await getattr(self.runner, method)(request)
+        else:
+            result = await getattr(self.runner, method)(request)
         await self.runner.guard_option_context(scope)
         return result
 
@@ -109,6 +114,12 @@ class OptionMarketService:
 
     async def snapshot(self, query):
         query = OptionMarketQuery.model_validate(query.model_dump(mode="json"))
+        from ati_shared_sdk.common.broker.option_catalog_lock import option_catalog_lock
+        target = query.context
+        async with option_catalog_lock(account_key(target), target.profile_id, target.expected_generation):
+            return await self._snapshot(query)
+
+    async def _snapshot(self, query):
         guard, capabilities, bindings = await self._qualified(query)
         scope, target = dataclass_to_payload(guard), query.context
         require(capabilities.quotes.status not in {"UNSUPPORTED", "UNKNOWN", "DENIED", "TEMPORARILY_UNAVAILABLE"},

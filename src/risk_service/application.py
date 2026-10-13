@@ -673,14 +673,14 @@ def create_app(
                 service_name=settings.account_service_name,
                 state_attr="exposure_account_evidence",
                 factory=lambda resolver: OptionAccountClient("", service_token=risk_token,
-                    timeout=settings.account_rest_timeout, base_url_resolver=resolver.endpoint.resolve),
+                    timeout=max(30.0, settings.account_rest_timeout), base_url_resolver=resolver.endpoint.resolve),
                 metadata_keys=("account_base_url", "rest_base_url", "api_url", "url"),
             ),)
         if risk_token and resources.option_guardian_orders is None:
             exposure_specs += (DiscoveredServiceClientSpec(
                 service_name=settings.orders_service_name, state_attr="option_guardian_orders",
                 factory=lambda resolver: OptionOrdersClient("", service_token=risk_token,
-                    timeout=settings.orders_rest_timeout, base_url_resolver=resolver.endpoint.resolve),
+                    timeout=max(30.0, settings.orders_rest_timeout), base_url_resolver=resolver.endpoint.resolve),
                 metadata_keys=("orders_base_url", "rest_base_url", "api_url", "url"),
             ),)
         if admission_policies.rules and risk_token and resources.account_admission_runner is None:
