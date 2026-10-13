@@ -1,9 +1,12 @@
 from types import SimpleNamespace
+from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock
 
 import pytest
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from src.options_service.preferences import check_draft_reconnection
 from src.options_service.imports import check_review_reconnection
+from src.options_service.imports import LocalImportService
 
 
 def test_unconfirmed_draft_reconnects_only_to_the_same_account():
@@ -31,3 +34,23 @@ def test_pending_import_can_be_reviewed_again_after_same_account_reconnection():
             check_review_reconnection(dict(context=old, status='REVIEWED'), {**new, **changes})
     with pytest.raises(OptionDomainError, match='accepted drafts retain'):
         check_review_reconnection(dict(context=old, status='ACCEPTED'), new)
+
+
+@pytest.mark.asyncio
+async def test_repeated_pending_read_failure_does_not_emit_another_import_state():
+    result = SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: [{'import_id':'pending'}]))
+    session = SimpleNamespace(execute=AsyncMock(return_value=result))
+    @asynccontextmanager
+    async def sessions():
+        yield session
+    current = {'status':'REVIEW_PENDING','reasons':[]}
+    service = LocalImportService.__new__(LocalImportService)
+    service.sessions = sessions
+    service.review = AsyncMock(side_effect=OptionDomainError('EXECUTION_TARGET_CHANGED','Reconnected'))
+    service.read = AsyncMock(return_value=current)
+    service.save = AsyncMock()
+    await service.run_once()
+    await service.run_once()
+    assert current['reasons'] == ['EXECUTION_TARGET_CHANGED']
+    service.save.assert_awaited_once()
+    service.review.assert_awaited()
