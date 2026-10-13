@@ -78,7 +78,10 @@ async def history_page(service, basket_id, subject, query):
     spec, market = await frozen_market(service, basket_id, subject, query.plan_id, query.draft_version)
     if query.time_from is None:
         start = datetime.fromisoformat(spec.entry_policy.trade_date).replace(tzinfo=ZoneInfo("America/New_York"))
-        time_from, time_to = utc_string(start), utc_string(start + timedelta(days=1))
+        now = datetime.now(start.tzinfo)
+        if start.date() > now.date():
+            start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        time_from, time_to = utc_string(start), utc_string(min(start + timedelta(days=1), now))
     else:
         time_from, time_to = query.time_from, query.time_to
     scope = digest([subject, basket_id, query.plan_id, query.draft_version, content_hash("OptionExecutionSpec", spec.model_dump(mode="json")),
