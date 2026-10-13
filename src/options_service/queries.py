@@ -84,6 +84,7 @@ class LocalQueries:
             if filters[name] is not None:
                 conditions.append(f"{date_column}{comparison}:{name}")
                 params[name] = filters[name]
+        count_conditions = list(conditions)
         if query.cursor:
             try:
                 value = strict_json_loads(base64.b64decode(query.cursor, altchars=b"-_", validate=True))
@@ -94,11 +95,13 @@ class LocalQueries:
                 require(created.tzinfo is None, "QUERY_CURSOR_INVALID", "Cursor time must be a database UTC value.")
             except (ValueError, TypeError, KeyError):
                 require(False, "QUERY_CURSOR_INVALID", "Invalid workbench cursor.")
-            conditions.append(f"({alias}.created_at>:after_time OR ({alias}.created_at=:after_time AND {alias}.{identity}>:after_id))")
+            conditions.append(f"({alias}.created_at{'>' if rounds else '<'}:after_time OR ({alias}.created_at=:after_time AND {alias}.{identity}{'>' if rounds else '<'}:after_id))")
             params.update(after_time=created, after_id=value["id"])
         columns = "b.basket_id,b.status,b.resource_version,b.context,b.context_hash,b.created_at,p.plan_id,p.version AS plan_version"
         if rounds:
             columns = "r.round_id,r.basket_id,r.trade_date,r.round_no,r.state,r.resource_version,r.entry_counted,r.created_at,r.payload,r.payload_hash,b.context,b.context_hash,p.plan_id,p.version AS plan_version"
+        if not rounds:
+            columns += ",JSON_UNQUOTE(JSON_EXTRACT(o.payload,'$.selection.structure')) AS structure,COALESCE(JSON_EXTRACT(p.payload,'$.spec.legs'),JSON_EXTRACT(d.payload,'$.spec.legs'),JSON_EXTRACT(o.payload,'$.selection.legs')) AS legs,COALESCE(JSON_EXTRACT(p.payload,'$.spec.groups'),JSON_EXTRACT(d.payload,'$.spec.groups')) AS groups,COALESCE(JSON_UNQUOTE(JSON_EXTRACT(p.payload,'$.spec.order_policy.entry_signed_limit')),JSON_UNQUOTE(JSON_EXTRACT(d.payload,'$.spec.order_policy.entry_signed_limit'))) AS entry_signed_limit,JSON_EXTRACT(p.reference_snapshot,'$.legs') AS leg_references"
         join = " JOIN option_local_round r ON r.basket_id=b.basket_id" if rounds else ""
         # A round remains bound to its frozen plan even after a newer plan is confirmed.
         plan_join = "p.basket_id=b.basket_id AND p.version=JSON_EXTRACT(r.payload,'$.entry_request.spec.plan_version')" if rounds else "p.plan_id=b.current_plan_id"
@@ -106,7 +109,10 @@ class LocalQueries:
             join += " LEFT JOIN option_local_draft d ON d.basket_id=b.basket_id LEFT JOIN option_local_origin o ON o.basket_id=b.basket_id"
         async with self.repository.sessions() as session:
             records = (await session.execute(f"SELECT {columns},{underlying} AS underlying,{pins} AS template_pins FROM option_local_basket b{join} LEFT JOIN option_local_plan p ON {plan_join} WHERE "
-                + " AND ".join(conditions) + f" ORDER BY {alias}.created_at,{alias}.{identity} LIMIT :limit", params)).mappings().all()
+                + " AND ".join(conditions) + f" ORDER BY {alias}.created_at{'' if rounds else ' DESC'},{alias}.{identity}{'' if rounds else ' DESC'} LIMIT :limit", params)).mappings().all()
+            counts = None
+            if not rounds:
+                counts = await row(session, "SELECT COUNT(*) AS total,SUM(b.status='DRAFT') AS draft,SUM(b.status='READY') AS ready,SUM(b.status='RUNNING') AS running FROM option_local_basket b" + join + " LEFT JOIN option_local_plan p ON " + plan_join + " WHERE " + " AND ".join(count_conditions), params)
             head = await row(session, "SELECT sequence FROM option_local_event_cursor WHERE subject=:subject", params)
             as_of = utc_string(await self.repository.now(session))
         items = []
@@ -121,10 +127,15 @@ class LocalQueries:
                     trade_date=record["trade_date"].isoformat(), round_no=record["round_no"], entry_counted=bool(record["entry_counted"]))
             else:
                 item["status"] = record["status"]
+                refs = strict_json_loads(record['leg_references']) if record['leg_references'] is not None else []
+                legs = strict_json_loads(record['legs']) if record['legs'] is not None else []
+                item.update(structure=record['structure'], groups=record['groups'], entry_signed_limit=record['entry_signed_limit'],
+                    leg_summary=[dict(ratio=leg['ratio'],strike=leg['contract']['strike'],right=leg['contract']['right'],expiry=leg['contract']['expiry'],
+                        reference_price=next((ref['entry_reference_price'] for ref in refs if ref['leg_id']==leg['leg_id']),None)) for leg in legs])
             items.append(item)
         next_cursor = None
         if len(records) > query.limit:
             last = records[query.limit - 1]
             next_cursor = base64.urlsafe_b64encode(canonical_bytes(dict(scope=scope,
                 created_at=last["created_at"].isoformat(timespec="microseconds"), id=last[identity]))).decode()
-        return dict(items=items, next_cursor=next_cursor, as_of=as_of, projection_revision=head["sequence"] if head else 0)
+        return dict(items=items, next_cursor=next_cursor, as_of=as_of, projection_revision=head["sequence"] if head else 0, **({"counts":{key:int(value or 0) for key,value in counts.items()}} if counts is not None else {}))
