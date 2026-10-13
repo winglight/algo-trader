@@ -58,13 +58,13 @@ class LocalOptionsService:
         await self.guard.guard(command.context)
         return await self.orders.allocate_fee(command)
 
-    async def check_plan_source(self, spec, subject, *, model_policy=None):
+    async def check_plan_source(self, spec, subject, *, model_policy=None, source_context=None):
         from .model_plan import check_policy
         check_policy(spec,model_policy)
         require(spec.confirmation.confirmed_by == subject,
                 "CONFIRMATION_SUBJECT_CHANGED", "The plan must identify the authenticated user.")
         current = await self.repository.read(spec.basket_id, subject)
-        require(current["execution_target"] == spec.execution_target.model_dump(mode="json"),
+        require(current["execution_target"] == (source_context if source_context is not None else spec.execution_target.model_dump(mode="json")),
                 "EXECUTION_TARGET_CHANGED", "Plan context differs from the basket.")
         if current["origin"] is not None:
             origin = current["origin"]

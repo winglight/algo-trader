@@ -3,7 +3,7 @@ from pydantic import Field
 
 from ati_shared_sdk.common.options.account_evidence import EvidenceModel
 from ati_shared_sdk.common.options.canonical import digest, utc_datetime, utc_string
-from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import (
     OptionEntryPolicy, OptionExitPolicy, OptionOrderPolicy, OptionRiskPolicy, OptionExecutionSpec,
 )
@@ -12,6 +12,17 @@ from .proposals import LegPriceInput, SaveDraft
 
 ALGORITHM_VERSIONS = dict(valuation="quote-only-1.0.0", entry="option-entry-1.0.0", risk="option-risk-1.0.0",
     exit="option-exit-1.0.0", cashflow="option-cashflow-1.0.0")
+
+
+def check_draft_reconnection(current, target):
+    old = current["execution_target"]
+    fresh = target.model_dump(mode="json")
+    require(current["plan"] is None and current["status"] == "DRAFT",
+            "PLAN_RECONNECTION_REQUIRED", "A confirmed plan cannot be silently rebound after reconnection.")
+    require(all(old[key] == fresh[key] for key in ("broker", "environment", "account_id", "profile_id"))
+            and fresh["expected_generation"] > old["expected_generation"],
+            "EXECUTION_TARGET_CHANGED", "Draft reconnection must retain the same broker account and environment.")
+    return old
 
 
 class PlanPreferences(EvidenceModel):
@@ -54,9 +65,20 @@ async def save_preferences(service, basket_id, request, subject, command_id):
     context = current["execution_target"]
     from ati_shared_sdk.common.options.models import ExecutionTarget
     target = ExecutionTarget.model_validate(context)
-    await service.guard.guard(target)
+    refresh_context = None
+    try:
+        await service.guard.guard(target)
+    except OptionDomainError as exc:
+        if exc.code not in {"EXECUTION_TARGET_CHANGED", "OPTION_CONTEXT_REQUIRED"}:
+            raise
+        target = await service.guard.current()
+        refresh_context = check_draft_reconnection(current, target)
+        await service.guard.guard(target)
+        context = target.model_dump(mode="json")
     if prior:
         bindings = prior["spec"]["bindings"]
+        if refresh_context is not None:
+            bindings = [{**binding, "generation": target.expected_generation} for binding in bindings]
         async with service.repository.sessions() as session:
             now = await service.repository.now(session)
     else:
@@ -88,4 +110,4 @@ async def save_preferences(service, basket_id, request, subject, command_id):
     draft = SaveDraft(expected_version=request.expected_version, spec=spec, price_inputs=request.price_inputs,
         adverse_buffer=request.adverse_buffer, total_fee_bound_cash=request.total_fee_bound_cash)
     require(service.proposals is not None, "PROPOSALS_UNCONFIGURED", "Local Market proposals are required.")
-    return await service.proposals.save_draft(draft, subject, command_id, receipt_kind="PREFERENCES", receipt_request=body)
+    return await service.proposals.save_draft(draft, subject, command_id, receipt_kind="PREFERENCES", receipt_request=body, refresh_context=refresh_context)
