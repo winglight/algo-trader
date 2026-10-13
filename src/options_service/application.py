@@ -239,6 +239,16 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
         require(service.imports is not None, "EXCHANGE_UNCONFIGURED", "Trusted exchange configuration is required.")
         return service.imports
 
+    @app.get('/options-api/v1/cloud-selections')
+    async def cloud_selections(request:Request,limit:int=Query(20,ge=1,le=50),cursor:str|None=None,user=Depends(get_current_user)):
+        from .cloud_catalog import OptionsCloudCatalog
+        return await OptionsCloudCatalog(service.repository,service.imports,request.headers).listing(user.username,limit=limit,cursor=cursor)
+
+    @app.post('/options-api/v1/cloud-selections/{selection_id}/import')
+    async def cloud_selection_import(selection_id:Identifier,request:Request,user=Depends(get_current_user)):
+        from .cloud_catalog import OptionsCloudCatalog
+        return await OptionsCloudCatalog(service.repository,importer(),request.headers).import_selection(selection_id,user.username)
+
     @app.get("/options-api/v1/execution-context")
     async def execution_context(user=Depends(get_current_user)):
         require(callable(getattr(service.guard, "current", None)), "EXECUTION_CONTEXT_UNAVAILABLE",
