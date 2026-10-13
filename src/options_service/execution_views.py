@@ -34,9 +34,11 @@ async def round_orders_evidence(service, round_id, subject):
             protection_session_id=prepared.protection.session.protection_session_id,
             basket_id=current["basket_id"], round_id=round_id,
             plan_hash=content_hash("OptionExecutionSpec", entry.spec.model_dump(mode="json")))
-        await service.guard.guard(entry.context)
+        if current["state"] != "CLOSED":
+            await service.guard.guard(entry.context)
         evidence = await service.orders.research_snapshot(query)
-        await service.guard.guard(entry.context)
+        if current["state"] != "CLOSED":
+            await service.guard.guard(entry.context)
         require(evidence.protection.query == query, "EXECUTION_SCOPE_CHANGED", "Orders returned another round.")
     return current, entry, evidence
 

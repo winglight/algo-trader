@@ -23,21 +23,38 @@ async def load_workspace(service, basket_id, subject, plan_id, spec=None):
     entry = OptionEntryRequest.model_validate(current["entry_request"])
     observed_spec = entry.spec
     same_plan = observed_spec == spec
-    require(same_plan or current["state"] == "CLOSED" and observed_spec.execution_target == spec.execution_target,
+    same_account = all(getattr(observed_spec.execution_target, key) == getattr(spec.execution_target, key)
+        for key in ("broker", "environment", "account_id", "profile_id"))
+    historical = not same_plan and current["state"] == "CLOSED" and same_account
+    require(same_plan or historical,
             "WORKSPACE_ROUND_PLAN_CHANGED", "The latest round belongs to another plan; inspect that round before continuing.")
+    if historical and observed_spec.execution_target != spec.execution_target:
+        # The closed round's native terminal receipt survives reconnection.
+        # A new plan must not pretend the old connection is still current.
+        from ati_shared_sdk.common.options.protection import ProtectionDetails
+        closed = ProtectionDetails.model_validate(current.get("protection"))
+        require(closed.spec == observed_spec and closed.session.round_id == current["round_id"]
+                and closed.session.status == "CLOSED" and closed.terminal_receipt is not None
+                and not any(leg.signed_contracts for leg in closed.session.actual_legs),
+                "WORKSPACE_ROUND_PLAN_CHANGED", "The prior connection's round needs a retained flat terminal receipt.")
+        return dict(spec=spec, current=None, evidence=None, protection=None,
+            previous_round=dict(round_id=current["round_id"], round_no=current["round_no"],
+                plan_version=observed_spec.plan_version, checked_at=closed.terminal_receipt.checked_at))
     source["spec"] = observed_spec
     if current.get("preparation"):
         current, entry, evidence = await round_orders_evidence(service, current["round_id"], subject)
         require(entry.spec == observed_spec, "WORKSPACE_ROUND_PLAN_CHANGED", "Workspace round plan changed during observation.")
         prepared = OptionEntryPrepared.model_validate(current["preparation"]).check(entry)
         require(service.protection is not None, "PROTECTION_UNAVAILABLE", "Current Guardian evidence is unavailable.")
-        await service.guard.guard(entry.context)
+        if not historical:
+            await service.guard.guard(entry.context)
         details = await service.protection.get(prepared.protection.session.protection_session_id, entry.context)
         require(details.spec == observed_spec and details.session.round_id == current["round_id"] and
             details.session.protection_session_id == prepared.protection.session.protection_session_id and
             details.session.execution_target == entry.context,
             "PROTECTION_SCOPE_CHANGED", "Guardian returned another workspace round.")
-        await service.guard.guard(entry.context)
+        if not historical:
+            await service.guard.guard(entry.context)
         source.update(current=current, evidence=evidence, protection=details)
     latest = await service.repository.workspace_round(basket_id, subject, plan_id)
     require(latest is not None and latest["round_id"] == current["round_id"] and latest["resource_version"] == current["resource_version"],
