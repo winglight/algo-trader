@@ -3,6 +3,7 @@ type Row=Record<string,unknown>;
 const object=(v:unknown):Row=>v && typeof v==='object'?v as Row:{};
 const rows=(v:unknown):Row[]=>Array.isArray(v)?v.map(object):[];
 const state:Record<string,string>={RECEIVED:'待本地复核',REVIEW_PENDING:'复核中',REVIEWED:'本地复核完成',ACCEPTED:'已创建本地草案',BLOCKED:'不能接受'};
+export const importStateLabel=(value:unknown)=>state[String(value)] || String(value);
 const structures:Record<string,string>={LONG_CALL:'买入看涨',LONG_PUT:'买入看跌',CALL_DEBIT_VERTICAL:'牛市看涨借记价差',PUT_DEBIT_VERTICAL:'熊市看跌借记价差',CALL_CREDIT_VERTICAL:'熊市看涨信用价差',PUT_CREDIT_VERTICAL:'牛市看跌信用价差',IRON_CONDOR:'铁鹰式',IRON_BUTTERFLY:'铁蝶式',CALL_BUTTERFLY:'看涨蝶式',LONG_STRADDLE:'买入跨式',LONG_STRANGLE:'买入宽跨式'};
 const date=(v:unknown)=>v?new Date(typeof v==='number'?v:String(v)).toLocaleString('zh-CN'):'—';
 export const importStages=()=>`<div class="import-stages"><div><b>01 接收组合定义</b><small>版本 / 摘要 / 来源用途</small></div><div><b>02 逐腿独立复核</b><small>精确合约 / 当前数据 / 时效</small></div><div><b>03 只建立草案</b><small>稍后确认，再等待条件</small></div></div>`;

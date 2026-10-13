@@ -17,6 +17,16 @@ from ati_shared_sdk.common.options.models import ExecutionTarget
 from .repository import checked, row, wire
 
 
+def check_review_reconnection(current, target):
+    previous = current['context']
+    if previous is None or previous == target:
+        return
+    require(current['status'] in {'RECEIVED', 'REVIEW_PENDING', 'REVIEWED'}
+            and all(previous[key] == target[key] for key in ('broker', 'environment', 'account_id', 'profile_id'))
+            and target['expected_generation'] > previous['expected_generation'],
+            'EXECUTION_TARGET_CHANGED', 'Re-review requires the same broker account and a newer connection; accepted drafts retain their original binding.')
+
+
 class ReceiveImport(EvidenceModel):
     context: ExecutionTarget | None = None
     envelope: SelectionEnvelope
@@ -226,7 +236,7 @@ class LocalImportService:
             current = await self.read(session, identity, subject, lock=True)
             self.repository.version(current, request.expected_version)
             require(current["bundle"]["environment"] == request.context.environment, "EXCHANGE_AUDIENCE_MISMATCH", "Bundle and review environment differ.")
-            require(current["context"] is None or current["context"] == body["context"], "EXECUTION_TARGET_CHANGED", "Review context differs from the import.")
+            check_review_reconnection(current, body['context'])
             current.update(status="REVIEW_PENDING", context=body["context"], review=None, reasons=[])
             result = await self.save(session, current)
             await self.receipt(session, subject, command_id, "REVIEW", body, result, identity)
