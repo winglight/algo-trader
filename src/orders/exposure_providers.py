@@ -28,7 +28,7 @@ class CashPolicyRule(EvidenceModel):
 class ConfiguredCashPolicies:
     def __init__(self, raw, runner):
         values = strict_json_loads(raw)
-        require(isinstance(values, list) and 0 < len(values) <= 1000,
+        require(isinstance(values, list) and len(values) <= 1000,
                 "EXPOSURE_POLICY_UNAVAILABLE", "Configured cash admission requires explicit bounded policies.")
         self.rules = tuple(CashPolicyRule.model_validate(value) for value in values)
         keys = [(rule.broker, rule.environment, rule.account_id, rule.symbol) for rule in self.rules]

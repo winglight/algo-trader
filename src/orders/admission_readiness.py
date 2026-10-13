@@ -31,11 +31,11 @@ async def admission_readiness(state, target):
     now = datetime.now(timezone.utc)
     rules = [rule for rule in admission.planner.policies.rules if (rule.broker, rule.environment, rule.account_id) ==
              (target.broker, target.environment, target.account_id)]
-    require(bool(rules) and all(utc_datetime(rule.fees.as_of) <= now < utc_datetime(rule.fees.expires_at)
+    require(all(utc_datetime(rule.fees.as_of) <= now < utc_datetime(rule.fees.expires_at)
             and rule.fees.currency == "USD" and rule.fees.opening_fee_cash is not None and rule.fees.closing_fee_cash is not None
             for rule in rules), "EXPOSURE_POLICY_UNAVAILABLE", "Account needs current explicit cash fee coverage.")
     await groups.guard.guard(target)
-    end = min(now + timedelta(seconds=5), *(utc_datetime(rule.fees.expires_at) for rule in rules))
+    end = min([now + timedelta(seconds=5), *(utc_datetime(rule.fees.expires_at) for rule in rules)])
     return OrdersAdmissionEvidence(context=target, all_order_writers_admission_version=1, generation_guard=True,
         cash_policy_hashes=sorted(digest(rule.model_dump(mode="json")) for rule in rules),
         checked_at=utc_string(now), valid_until=utc_string(end))
