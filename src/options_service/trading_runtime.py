@@ -182,7 +182,8 @@ class LocalTradingRuntime:
     async def run(self):
         try:
             await run_change_worker(self.signals, self.process, topics={'options.trading', 'orders.options.state',
-                'orders.options.facts', 'orders.options.context', 'risk.options.progress', 'risk.options.budget', 'runner.options.context'},
+                'orders.options.facts', 'orders.options.context', 'risk.options.progress', 'risk.options.budget',
+                'runner.options.context', 'runner.options.financial'},
                 registry_services={'orders', 'risk', 'account', 'market-data', 'broker-runner'}, logger=LOGGER)
         finally:
             await self.close()

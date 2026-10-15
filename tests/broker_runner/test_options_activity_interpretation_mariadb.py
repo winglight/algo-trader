@@ -91,11 +91,11 @@ def test_real_rest_order_evidence_and_ws_in_either_order_post_only_two_exact_leg
             assert len(archived) == 1 and archived[0]["validated"]
             # Repeated overlap creates more provenance, never additional fills.
             await RunnerOptionActivityBackfill(journal).collect(request(target, scan="overlap", budget=2), context)
-            # A restarted worker reuses the completed scan until the next due
-            # window, while continuing to interpret the newly retained pages.
+            # Restart performs one bounded current catch-up, then interprets
+            # saved pages. Repeated provenance cannot create duplicate fills.
             result = await RunnerOptionActivityWorker(context, RunnerOptionActivityBackfill(journal),
                 RunnerOptionActivityInterpreter(journal), None).run_once()
-            assert "backfill" not in result and result["interpretation"].published == 4
+            assert result['backfill'].pagination_exhausted and result['interpretation'].published == 6
             assert (await consume(journal, context, sessions, target))["unresolved_receipts"] == 0
             assert len(await lots(sessions, target)) == 2
     asyncio.run(scenario())

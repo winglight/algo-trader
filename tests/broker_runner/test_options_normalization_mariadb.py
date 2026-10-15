@@ -94,7 +94,8 @@ def test_late_qualification_http_replay_normalizes_original_frame_and_posts_only
             # Duplicate raw delivery remains visible but produces no new fills.
             await adapter._handle_native_trade_update(CapturedTradeFrame(raw, backend.raw_handler))
             async with runner_http(journal, context) as (client, _, _):
-                worker = OptionJournalCollector(sessions, client, RunnerOptionContextGuard(client))
+                from tests.options_change_fixture import MemoryChangeSignals
+                worker = OptionJournalCollector(sessions, client, RunnerOptionContextGuard(client), signals=MemoryChangeSignals())
                 task = asyncio.create_task(worker.run())
                 try:
                     deadline = asyncio.get_running_loop().time() + 5

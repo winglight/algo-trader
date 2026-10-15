@@ -2,6 +2,9 @@
 
 from typing import Protocol
 import asyncio
+import logging
+from ati_shared_sdk.common.change_workers import run_change_worker
+from ati_shared_sdk.common.options.account_evidence import account_key
 
 from ati_shared_sdk.common.options.account_evidence import BrokerAccountObservation, OptionAccountCapabilities, OrdersOwnershipEvidence
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
@@ -27,6 +30,21 @@ class OptionAccountEvidenceService:
                  orders: OrdersOwnershipPort | None):
         self.repository, self.broker, self.orders = repository, broker, orders
         self._snapshot_locks = {}
+
+    async def collect_source(self, keys=None):
+        require(self.broker is not None and callable(getattr(self.broker, 'current_target', None)),
+            'ACCOUNT_BROKER_EVIDENCE_UNAVAILABLE', 'Native source collection requires the selected Runner context.')
+        target = await self.broker.current_target()
+        if keys is None or account_key(target) in keys:
+            await self.snapshot(target, refresh=True)
+
+    async def run_source_updates(self, signals):
+        # Closed rounds still receive later native fees/corrections. Account
+        # owns their collection independently of active Guardian sessions.
+        # Its own options.account output never causes another native read.
+        await run_change_worker(signals, self.collect_source,
+            topics={'runner.options.financial', 'runner.options.context'},
+            registry_services={'broker-runner', 'orders'}, logger=logging.getLogger(__name__))
 
     async def guard(self, target: ExecutionTarget):
         if self.broker is None:

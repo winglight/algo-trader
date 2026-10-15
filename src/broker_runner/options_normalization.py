@@ -44,12 +44,17 @@ class RunnerOptionNormalizer:
                     require(previous["payload_hash"] == content == digest(_payload(previous["payload"])),
                             "QUALIFICATION_CONFLICT", "Retained qualification bytes changed.")
                     continue
+                mapped = (await session.execute("""SELECT DISTINCT canonical_id FROM broker_option_qualification
+                    WHERE account_key=:key AND adapter_id=:adapter AND native_contract_id=:native AND local_symbol=:symbol LIMIT 2""",
+                    dict(key=account_key(target), adapter=adapter_id, native=binding.broker_contract_id, symbol=binding.local_symbol))).mappings().all()
                 await session.execute("""INSERT INTO broker_option_qualification
                     (evidence_id,account_key,adapter_id,native_contract_id,local_symbol,canonical_id,payload,payload_hash,observed_target)
                     VALUES (:id,:key,:adapter,:native,:symbol,:canonical,:payload,:hash,:target)""",
                     {"id": identity, "key": account_key(target), "adapter": adapter_id, "native": binding.broker_contract_id,
                      "symbol": binding.local_symbol, "canonical": item.canonical_id, "payload": canonical_bytes(wire).decode(),
                      "hash": content, "target": canonical_bytes(target.model_dump(mode="json")).decode()})
+                if item.canonical_id not in {value['canonical_id'] for value in mapped} and self.journal.signals is not None:
+                    session.after_commit(lambda: self.journal.signals.notify('runner.options.interpret', account_key(target)))
 
     async def _resolve(self, target, adapter_id, native_id, symbol):
         require(type(native_id) is str and type(symbol) is str and len(native_id) <= 128 and len(symbol) <= 128,
@@ -142,12 +147,14 @@ class RunnerOptionNormalizer:
             require(proof is not None and proof["payload_hash"] == content == digest(_payload(proof["payload"])),
                     "QUALIFICATION_CONFLICT", "Used qualification changed before normalization commit.")
 
-    async def replay(self, adapter, target, *, limit=100):
+    async def replay(self, adapter, target, *, limit=100, through=None, reset=False):
         require(type(limit) is int and 1 <= limit <= 100, "PAGE_INVALID", "Normalization replay must be bounded.")
         async with self.sessions() as session:
             await self.journal._lock(session, target)
             key = account_key(target)
             await session.execute("INSERT IGNORE INTO broker_option_normalization_cursor (account_key) VALUES (:key)", {"key": key})
+            if reset:
+                await session.execute('UPDATE broker_option_normalization_cursor SET after_sequence=0 WHERE account_key=:key', {'key':key})
         # Selecting pending work can scan historical receipts. Release the
         # native callback writer lock before that read; process() still locks
         # and checks each receipt before committing its interpretation.
@@ -156,7 +163,8 @@ class RunnerOptionNormalizer:
             records = (await session.execute("""SELECT a.receipt_id,a.source_sequence FROM broker_option_normalization_attempt a
                 JOIN broker_option_raw_event r ON r.receipt_id=a.receipt_id
                 WHERE a.account_key=:key AND r.normalized_hash IS NULL AND a.source_sequence>:after
-                ORDER BY a.source_sequence LIMIT :limit""", {"key": key, "after": cursor["after_sequence"], "limit": limit})).mappings().all()
+                AND (:through IS NULL OR a.source_sequence<=:through)
+                ORDER BY a.source_sequence LIMIT :limit""", {"key": key, "after": cursor["after_sequence"], "limit": limit, 'through':through})).mappings().all()
             if not records:
                 await session.execute("UPDATE broker_option_normalization_cursor SET after_sequence=0 WHERE account_key=:key", {"key": key})
         for record in records:
