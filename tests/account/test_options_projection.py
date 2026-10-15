@@ -130,7 +130,7 @@ def test_unknown_bp_duplicate_fields_and_scope_substitution_fail_closed(state):
 def test_permissions_distinguish_unknown_and_denied_and_do_not_invent_support():
     scope = RunnerAccountEvidence.scope(TARGET)
     permissions = OptionAccountPermissions(scope, "UNKNOWN", None, (), "DENIED", "UNKNOWN", "UNSUPPORTED", "UNKNOWN",
-        TIME, "2026-10-05T14:00:05Z", "account-source", ("NEEDS_APPROVAL",))
+        TIME, "2026-10-05T14:00:05Z", "account-source", (), approval_authority="ORDER_VALIDATION")
     remote = SimpleNamespace(option_account_permissions=AsyncMock(return_value=permissions), guard_option_context=AsyncMock())
     async def scenario():
         collector = RunnerAccountEvidence(remote)

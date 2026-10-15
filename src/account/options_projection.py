@@ -38,7 +38,9 @@ class RunnerAccountEvidence:
             trading_entitlement=result.trading_entitlement, data_entitlement=result.data_entitlement,
             lifecycle_support=result.lifecycle_support, bp_semantics=result.bp_semantics,
             snapshot_at=result.observed_at, valid_until=result.expires_at, source_ref=result.source_ref,
-            readiness_reasons=list(result.reason_codes))
+            readiness_reasons=list(result.reason_codes), approval_authority=result.approval_authority,
+            trading_authority=result.trading_authority,
+            advisory_reasons=list(result.advisory_reason_codes) if result.advisory_reason_codes is not None else None)
 
     async def option_account_observation(self, target: ExecutionTarget) -> BrokerAccountObservation:
         from ati_shared_sdk.common.broker.option_catalog_lock import option_catalog_lock
@@ -82,7 +84,8 @@ class RunnerAccountEvidence:
                 for item in result.open_order_refs], unowned_order_refs=[], lifecycle_events=lifecycle,
             positions_complete=result.positions_complete, orders_complete=result.orders_complete,
             executions_complete=result.executions_complete, lifecycle_complete=result.lifecycle_complete,
-            quality_reasons=sorted(reasons), fees=[AccountFeeEvidence.model_validate(dataclass_to_payload(item)) for item in result.fees],
+            quality_reasons=sorted(reasons),
+            advisory_quality_reasons=list(result.advisory_quality_reasons) if result.advisory_quality_reasons is not None else None, fees=[AccountFeeEvidence.model_validate(dataclass_to_payload(item)) for item in result.fees],
             fees_complete=result.fees_complete, fee_quality_reasons=list(result.fee_quality_reasons),
             cash_executions=[CashExecutionEvidence.model_validate(dataclass_to_payload(item)) for item in result.cash_executions or ()],
             stock_inventory=None if result.stock_inventory is None else StockInventoryEvidence.model_validate(dataclass_to_payload(result.stock_inventory)))
