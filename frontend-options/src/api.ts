@@ -1,6 +1,14 @@
 export class ApiError extends Error {
   constructor(public code:string, message:string, public status:number) {super(message);}
 }
+export class StreamTransportError extends ApiError {
+  constructor(message:string,status=503){super('EVENTS_UNAVAILABLE',message,status);}
+}
+function streamNetworkError(error:unknown):never {
+  if(error instanceof TypeError || error instanceof DOMException && error.name==='NetworkError')
+    throw new StreamTransportError('状态推送连接已断开，正在恢复。');
+  throw error;
+}
 export const sessionToken=()=>localStorage.getItem('algoTrader.accessToken');
 let restoring:Promise<string>|null=null;
 async function accessToken(signal:AbortSignal){
@@ -59,18 +67,24 @@ export async function watch(cursor:number,signal:AbortSignal,onEvent:(event:Reco
     if(sequence<=position)return;
     position=sequence;onEvent(event,sequence);
   },{'Last-Event-ID':String(cursor)});
-  if(!signal.aborted)throw new ApiError('EVENTS_UNAVAILABLE','状态连接已结束，正在恢复。',503);
+  if(!signal.aborted)throw new StreamTransportError('状态连接已结束，正在恢复。');
 }
 export async function watchStream(path:string,signal:AbortSignal,onEvent:(event:Record<string,unknown>,type:string,id:string|undefined)=>void,extra:Record<string,string>={}){
   const token=await accessToken(signal);
-  const response=await fetch('/options-api/v1'+path,{signal,headers:{Accept:'text/event-stream',Authorization:`Bearer ${token}`,...extra}});
+  let response:Response;
+  try{response=await fetch('/options-api/v1'+path,{signal,headers:{Accept:'text/event-stream',Authorization:`Bearer ${token}`,...extra}});}
+  catch(error){return streamNetworkError(error);}
   if(!response.ok){
     const payload=await response.json().catch(()=>null),problem=payload?.error||payload?.detail;
+    if([502,503,504].includes(response.status) && (!payload || ['OPTIONS_UNAVAILABLE','OPTIONS_REQUEST_TIMEOUT'].includes(problem?.code)))
+      throw new StreamTransportError(problem?.message||'期权推送服务连接暂不可用。',response.status);
     throw new ApiError(problem?.code||'EVENTS_UNAVAILABLE',problem?.message||'状态连接已断开，请刷新。',response.status);
   }
-  if(!response.body)throw new ApiError('EVENTS_UNAVAILABLE','状态连接已断开，请刷新。',response.status);
+  if(!response.body || !response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream'))
+    throw new ApiError('EVENT_STREAM_PROTOCOL_INVALID','状态推送响应格式不正确，请刷新核对。',response.status);
   const reader=response.body.getReader(), decoder=new TextDecoder(); let buffer='';
-  try {while(!signal.aborted){const next=await reader.read();if(next.done) break;
+  try {while(!signal.aborted){let next:ReadableStreamReadResult<Uint8Array>;
+    try{next=await reader.read();}catch(error){return streamNetworkError(error);}if(next.done) break;
     buffer=(buffer+decoder.decode(next.value,{stream:true})).replace(/\r\n/g,'\n');
     let boundary:number;
     while((boundary=buffer.indexOf('\n\n'))>=0){const frame=buffer.slice(0,boundary);buffer=buffer.slice(boundary+2);
