@@ -92,7 +92,6 @@ LOGGER = logging.getLogger(__name__)
 
 _TRUTHY = {"1", "true", "yes", "on"}
 _MARKET_DATA_OWNER_ID = "risk-service"
-_DEFAULT_MARKET_DATA_RETRY_INTERVAL = 5.0
 
 
 def _should_auto_configure_database(env: Mapping[str, str]) -> bool:
@@ -1161,56 +1160,15 @@ def create_app(
                 asyncio.create_task(global_runtime.start(), name="risk-global-runtime")
             )
 
-        async def _monitor_market_data_subscription_health() -> None:
-            """Periodically detect loss of the Risk-owned live-price stream.
-
-            This is a health monitor, not an unbounded retry loop.  Each failed
-            check delegates to the service's finite recovery budget.
-            """
-
-            retry_interval = (
-                settings.market_data_retry_interval_seconds
-                if settings.market_data_retry_interval_seconds is not None
-                else _DEFAULT_MARKET_DATA_RETRY_INTERVAL
-            )
-            health_check_interval = (
-                settings.market_data_health_check_interval_seconds
-                if settings.market_data_health_check_interval_seconds is not None
-                else 30.0
-            )
-            health_check_interval = max(float(health_check_interval), 1.0)
-            try:
-                while True:
-                    if not await _ensure_market_data_helper():
-                        LOGGER.warning("Risk market-data helper is unavailable for subscription health check")
-                        await asyncio.sleep(retry_interval)
-                        continue
-                    healthy = await risk_service.refresh_market_data_subscriptions(
-                        reconcile_downstream=True
-                    )
-                    if not healthy:
-                        await risk_service.recover_market_data_subscriptions(
-                            reason="periodic_health_check"
-                        )
-                    await asyncio.sleep(health_check_interval)
-            except asyncio.CancelledError:  # pragma: no cover - cooperative cancellation
-                raise
-
         if option_signals is not None:
             from .session_runtime import SessionRiskRuntime
             background_tasks.append(asyncio.create_task(SessionRiskRuntime(risk_service, option_signals).run(),
                 name='risk-no-overnight-session-events'))
-        if settings.market_data_rest_instruments:
-            task = asyncio.create_task(
-                _ensure_configured_market_data_instruments(),
-                name="risk-configured-market-data-bootstrap",
-            )
-            background_tasks.append(task)
-        task = asyncio.create_task(
-            _monitor_market_data_subscription_health(),
-            name="risk-market-data-health-monitor",
-        )
-        background_tasks.append(task)
+        from .market_runtime import MarketSubscriptionRuntime
+        market_runtime = MarketSubscriptionRuntime(risk_service, option_signals,
+            configured=_ensure_configured_market_data_instruments)
+        background_tasks.append(asyncio.create_task(market_runtime.run(),
+            name="risk-market-data-source-events"))
         if monitor is not None:
             await monitor.start()
         else:
