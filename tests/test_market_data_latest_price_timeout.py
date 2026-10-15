@@ -121,6 +121,25 @@ async def test_wait_for_live_payload_reads_latest_price_cache(service):
 
 
 @pytest.mark.asyncio
+async def test_live_payload_wait_blocks_on_source_event_instead_of_rechecking_cache(service):
+    class Counted(dict):
+        reads = 0
+        def get(self, key, default=None):
+            self.reads += 1
+            return super().get(key, default)
+    cache = Counted()
+    service._latest_price = cache
+    task = asyncio.create_task(service._wait_for_live_payload(
+        subscription_id='SOXS', payload_kind='latest_price', timeout_seconds=.5))
+    await asyncio.sleep(.15)
+    assert cache.reads == 1
+    cache['SOXS'] = {'price':3.26}
+    await service._mark_stream_push('SOXS','latest_price',delivery_kind='READ')
+    assert await task == {'price':3.26}
+    assert cache.reads == 2
+
+
+@pytest.mark.asyncio
 async def test_latest_price_reports_503_within_deadline_when_both_sources_block(service, monkeypatch):
     monkeypatch.setattr(service, "_fetch_latest_price_bar_snapshot", AsyncMock(side_effect=_blocked))
     monkeypatch.setattr(service, "_fetch_ticker_snapshot", AsyncMock(side_effect=_blocked))
