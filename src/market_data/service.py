@@ -6730,8 +6730,20 @@ class MarketDataService:
             async def _fetch_range(
                 range_start: datetime, range_end: datetime
             ) -> list[Any]:
-                duration = _duration_from_bounds(range_start, range_end)
-                end_stamp = _format_broker_timestamp(range_end, tz=timezone)
+                # Chunk ranges describe inclusive bar-open timestamps. IB
+                # cuts its final bar at end_datetime, even for old history.
+                # Read an extra interval so internal chunk tails can close,
+                # and overlap the preceding interval for unaligned bounds.
+                intraday = interval_td < timedelta(days=1)
+                request_start = range_start - interval_td if intraday else range_start
+                request_end = (
+                    min(range_end + interval_td, end_utc, datetime.now(UTC))
+                    if intraday else range_end
+                )
+                if intraday and request_end <= request_start:
+                    return []
+                duration = _duration_from_bounds(request_start, request_end)
+                end_stamp = _format_broker_timestamp(request_end, tz=timezone)
                 try:
                     async with self._claim_live_request(
                         stream="historical_bars",
@@ -6757,6 +6769,16 @@ class MarketDataService:
                                 "contract": _contract_debug_snapshot(contract),
                             },
                         )
+                    if intraday:
+                        # Never persist a request-truncated bar as a complete
+                        # historical bar. A later wall clock cannot make the
+                        # missing trades reappear in that cached record.
+                        return [
+                            bar for bar in chunk_bars or []
+                            if (stamp := _ensure_datetime(getattr(bar, "time", None))) is not None
+                            and request_start <= stamp <= range_end
+                            and stamp + interval_td <= request_end
+                        ]
                     return list(chunk_bars or [])
                 except Exception as exc:
                     if _is_historical_pacing_violation(exc):
