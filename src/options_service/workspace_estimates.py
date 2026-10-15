@@ -36,29 +36,12 @@ async def estimate_workspace(service,basket_id,request,subject,command_id):
     current=await service.repository.read(basket_id,subject)
     require(current['resource_version']==request.expected_version,'VERSION_CONFLICT','Workspace changed; refresh before estimating.')
     require(service.proposals is not None,'OPTION_MARKET_UNAVAILABLE','Local Market is unavailable.')
-    target=ExecutionTarget.model_validate(current['execution_target'])
-    try: await service.guard.guard(target)
-    except OptionDomainError as exc:
-        if exc.code not in {"EXECUTION_TARGET_CHANGED", "OPTION_CONTEXT_REQUIRED"}: raise
-        from .preferences import check_draft_reconnection
-        target=await service.guard.current();check_draft_reconnection(current,target)
-        await service.guard.guard(target)
+    from .analysis_context import current_analysis_target, execution_bindings
+    target=await current_analysis_target(service)
     origin=current['origin'];market=service.proposals.market
     require(origin is not None,'PLAN_SOURCE_REQUIRED','Accepted fixed contracts are required.')
     legs=[EconomicLeg.model_validate(leg) for leg in origin['selection']['legs']]
-    capabilities=await market.capabilities(target)
-    from .preferences import single_contract_tick
-    native={value['canonical_id']:value for value in origin['bindings']}
-    bindings=[]
-    for leg in legs:
-        raw=native[leg.contract.contract_id]
-        require(raw['adapter_id']==capabilities.adapter_id and raw['adapter_version']==capabilities.adapter_version,
-            'CONTRACT_BINDING_CHANGED', 'Review source bindings after an adapter change.')
-        bindings.append(ContractBinding(leg_id=leg.leg_id,contract_id=leg.contract.contract_id,broker=target.broker,
-            environment=target.environment,profile_id=target.profile_id,generation=target.expected_generation,
-            provider_contract_id=raw['broker_contract_id'],local_symbol=raw['local_symbol'],exchange=raw['exchange'],
-            trading_class=None,min_tick=single_contract_tick(capabilities,leg.contract.model_dump(mode='json'),target),
-            qualified_at=raw['qualified_at'],metadata_hash=digest(leg.contract.model_dump(mode='json'))))
+    bindings,capabilities=await execution_bindings(service,legs,target)
     query=dict(context=target,legs=legs,bindings=bindings,purpose='ENTRY',feed=service.proposals.feed,max_age_ms=3000,max_leg_skew_ms=1000)
     model=None;source=None
     if request.include_model or request.scenario.opinion_enabled or request.scenario.algorithm!='quote':

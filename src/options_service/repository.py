@@ -80,8 +80,8 @@ class LocalOptionsRepository:
     async def create(self, request, subject, command_id):
         body = request.model_dump(mode="json")
         async with self.sessions() as session:
-            # INSERT serializes initial creation; only the same owner/context
-            # may replay it. Foreign baskets are never disclosed.
+            # INSERT serializes initial creation. The owner and economic basket
+            # remain stable; execution contexts belong to versioned plans.
             await session.execute("""INSERT INTO option_local_basket
                 (basket_id,subject,account_key,context,context_hash) VALUES (:id,:subject,:key,:context,:hash)
                 ON DUPLICATE KEY UPDATE basket_id=basket_id""", {
@@ -91,10 +91,8 @@ class LocalOptionsRepository:
             prior = await self.previous(session, request.basket_id, subject, command_id, "CREATE", body)
             if prior:
                 return prior
-            require(checked(basket["context"], basket["context_hash"]) == body["execution_target"],
-                    "EXECUTION_TARGET_CHANGED", "Basket already binds another account context.")
             result = {"basket_id": request.basket_id, "status": basket["status"],
-                      "resource_version": basket["resource_version"], "execution_target": body["execution_target"]}
+                      "resource_version": basket["resource_version"], "execution_target": checked(basket["context"],basket["context_hash"])}
             await self.receipt(session, request.basket_id, subject, command_id, "CREATE", body, result)
             return result
 
@@ -136,7 +134,11 @@ class LocalOptionsRepository:
                 spec = result["plan"]["spec"]
                 result["start_request"] = dict(expected_version=item["resource_version"],
                     plan_hash=content_hash("OptionExecutionSpec", spec), trade_date=entry_day(OptionExecutionSpec.model_validate(spec), observed_at),
-                    execution_target=result["execution_target"])
+                    execution_target=spec["execution_target"])
+            # Compatibility metadata in the basket row is not an execution binding.
+            # A saved draft/plan carries its own explicitly selected target.
+            selected_spec=(result['draft'] or result['plan'] or {}).get('spec')
+            if selected_spec is not None:result['execution_target']=selected_spec['execution_target']
             return result
 
     async def save_review(self, request, subject, command_id, decision):
@@ -147,8 +149,6 @@ class LocalOptionsRepository:
             if prior:
                 return prior
             self.version(basket, request.expected_version)
-            require(checked(basket["context"], basket["context_hash"]) == body["spec"]["execution_target"],
-                    "EXECUTION_TARGET_CHANGED", "Plan context differs from the basket.")
             result = {"review_id": self.operation_id(request.spec.basket_id, subject, command_id),
                       "request": body, "decision": decision.model_dump(mode="json")}
             # This is a user choice window, never execution authority. Entry

@@ -63,8 +63,8 @@ async def test_enabled_opinion_collects_model_inputs_even_when_include_model_is_
  current=dict(resource_version=1,execution_target=spec.execution_target.model_dump(mode='json'),origin=dict(selection=dict(legs=[leg.model_dump(mode='json') for leg in spec.legs]),bindings=[dict(canonical_id=b.contract_id,adapter_id='native',adapter_version='1',broker_contract_id=b.provider_contract_id,local_symbol=b.local_symbol,exchange=b.exchange,qualified_at=b.qualified_at) for b in spec.bindings]))
  repository=N(sessions=sessions,basket=AsyncMock(),previous=AsyncMock(return_value=None),read=AsyncMock(return_value=current))
  market=N(capabilities=AsyncMock(return_value=N(adapter_id='native',adapter_version='1')),model_inputs=AsyncMock(side_effect=RuntimeError('qualified model path')),snapshot=AsyncMock(side_effect=AssertionError('Quote-only path loses user scenario')))
- service=N(repository=repository,guard=N(guard=AsyncMock()),proposals=N(market=market,feed='INDICATIVE',model_source=N(content_sha256=None)))
- with patch('src.options_service.preferences.single_contract_tick',return_value='0.01'):
+ service=N(repository=repository,guard=N(guard=AsyncMock(),current=AsyncMock(return_value=spec.execution_target)),proposals=N(market=market,feed='INDICATIVE',model_source=N(content_sha256=None)))
+ with patch('src.options_service.analysis_context.execution_bindings',AsyncMock(return_value=(list(spec.bindings),N()))):
   with pytest.raises(RuntimeError,match='qualified model path'):
    await estimate_workspace(service,spec.basket_id,request,'owner','scenario')
  market.model_inputs.assert_awaited_once();market.snapshot.assert_not_awaited()
