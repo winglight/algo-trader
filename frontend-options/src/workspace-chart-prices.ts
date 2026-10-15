@@ -23,6 +23,16 @@ export function chartReferences(workspace:HTMLElement,spec:Row,item:Row,legId?:s
   ];
 }
 
+export function actualChartReferences(snapshot:Row|null,kind:'leg'|'net'|'underlying',observed:boolean,legId?:string):PriceReference[]{
+  const result:PriceReference[]=[],protection=snapshot?.protection,active=observed && protection?.active;
+  if(kind==='leg'){
+    const owned=snapshot?.position?.positions?.find((leg:Row)=>leg.leg_id===legId);
+    if(owned?.signed_contracts)result.push({value:owned.entry_average,label:'本轮持仓入场均价',color:'#ad7c36'});
+    if(active)result.push({value:protection.leg_stops?.[legId!],label:'有效逐腿 SL',color:'#ce465a'});
+  }else if(active)result.push({value:kind==='net'?protection.effective_stop_value:protection.underlying_stop,label:kind==='net'?'有效组合 SL':'有效底层 SL',color:'#ce465a'});
+  return result;
+}
+
 export function bindReferenceDrag(workspace:HTMLElement,signal:AbortSignal){
   workspace.addEventListener('pointerdown',event=>{
     const line=(event.target as Element).closest<SVGPathElement>('[data-price-input]');if(!line)return;
