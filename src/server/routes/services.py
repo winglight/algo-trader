@@ -240,8 +240,8 @@ async def list_service_statuses(request: Request) -> dict[str, object]:
         "cache": {
             "status": cache_status,
             "last_updated": updated_at.isoformat() if updated_at else None,
-            "next_refresh_in": next_refresh_in,
-            "refresh_interval": interval_value,
+            "next_refresh_in": None,
+            "refresh_interval": 0,
             "error": cache_error,
         },
     }

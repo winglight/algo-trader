@@ -69,11 +69,17 @@ class _FakeOrdersSnapshotBroadcaster:
 
 
 def test_app_bootstrap_starts_orders_snapshot_broadcaster(monkeypatch) -> None:
+    monkeypatch.setattr('src.server.application.ensure_server_env_loaded',lambda:None)
+    monkeypatch.setenv('MARIADB_URL','')
+    from tests.license_redis import make_license_manager
+    manager = make_license_manager('orders-startup')
+    monkeypatch.setattr('src.server.application.LocalLicenseManager.default',staticmethod(lambda:manager))
     monkeypatch.setattr(
         "src.server.application.OrdersSnapshotBroadcaster",
         _FakeOrdersSnapshotBroadcaster,
     )
     monkeypatch.setattr("src.server.application.forward_redis_events", _fake_forward_redis_events)
+    monkeypatch.setattr('src.server.screener_notifications.PubSubChannel',_FakePubSubChannel)
 
     settings = AppSettings(
         allow_anonymous_access=True,

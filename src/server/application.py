@@ -738,103 +738,26 @@ def create_app(
             names = discovery_snapshot["queried"]
             optional_names = _resolve_optional_discovery_service_names(base_settings)
 
-            def _env_float(name: str, default: float) -> float:
-                raw = os.environ.get(name)
-                if raw is None:
-                    return default
-                try:
-                    value = float(raw)
-                except (TypeError, ValueError):
-                    return default
-                if value <= 0:
-                    return default
-                return value
-
-            def _env_int(name: str, default: int) -> int:
-                raw = os.environ.get(name)
-                if raw is None:
-                    return default
-                try:
-                    return int(raw)
-                except (TypeError, ValueError):
-                    return default
-
-            retry_initial_delay = _env_float(
-                "SERVICE_DISCOVERY_RETRY_INITIAL_DELAY", 0.5
-            )
-            retry_max_delay = _env_float("SERVICE_DISCOVERY_RETRY_MAX_DELAY", 30.0)
-            retry_multiplier = _env_float("SERVICE_DISCOVERY_RETRY_MULTIPLIER", 2.0)
-            retry_multiplier = retry_multiplier if retry_multiplier >= 1.0 else 1.0
-            max_attempts = _env_int("SERVICE_DISCOVERY_REQUIRED_MAX_ATTEMPTS", 0)
-
             if isinstance(service_discovery, RedisServiceDiscovery):
                 await _wait_for_redis_manager_ready(resources.redis_manager)
-
-            attempt = 0
-            delay = retry_initial_delay
-
-            while True:
-                attempt += 1
-                results: dict[str, ServiceInstance | None] = {}
-                resolved: dict[str, object] = {}
-                missing: list[str] = []
-                errors: dict[str, str] = {}
-
-                for name in names:
-                    try:
-                        instance = await service_discovery.get_service(name)
-                    except ServiceDiscoveryError as exc:
-                        LOGGER.error("Service discovery error for '%s': %s", name, exc)
-                        errors[name] = str(exc)
-                        results[name] = None
-                        continue
-                    if instance is None:
-                        if name in optional_names:
-                            LOGGER.info(
-                                "Optional service '%s' not found in discovery registry", name
-                            )
-                        else:
-                            LOGGER.warning(
-                                "Required service '%s' not found in discovery registry", name
-                            )
-                            missing.append(name)
-                        results[name] = None
-                        continue
-                    resolved[name] = _snapshot_instance(instance, name, base_settings)
-                    results[name] = instance
-
-                discovery_snapshot["resolved"] = resolved
-                discovery_snapshot["missing"] = missing
-                discovery_snapshot["errors"] = errors
-                discovery_snapshot["attempt"] = attempt
-
-                required_errors = [
-                    name for name in errors.keys() if name not in optional_names
-                ]
-                if not missing and not required_errors:
-                    return results
-
-                if max_attempts > 0 and attempt >= max_attempts:
-                    LOGGER.error(
-                        "Service discovery missing required registrations after %d attempts "
-                        "(missing=%s, errors=%s); proceeding with partial snapshot",
-                        attempt,
-                        missing,
-                        required_errors,
-                    )
-                    return results
-
-                wait_time = min(delay, retry_max_delay)
-                LOGGER.warning(
-                    "Service discovery missing required registrations (attempt %d, missing=%s, "
-                    "errors=%s); retrying in %.2fs",
-                    attempt,
-                    missing,
-                    required_errors,
-                    wait_time,
-                )
-                await asyncio.sleep(wait_time)
-                delay = min(wait_time * retry_multiplier, retry_max_delay)
+            results, resolved, missing, errors = {}, {}, [], {}
+            for name in names:
+                try:
+                    instance = await service_discovery.get_service(name)
+                except ServiceDiscoveryError as exc:
+                    errors[name] = str(exc)
+                    results[name] = None
+                    continue
+                results[name] = instance
+                if instance is None:
+                    if name not in optional_names:
+                        missing.append(name)
+                else:
+                    resolved[name] = _snapshot_instance(instance,name,base_settings)
+            discovery_snapshot.update(resolved=resolved,missing=missing,errors=errors,attempt=1)
+            # DiscoveredServiceClientBootstrap applies later registry pushes.
+            # Missing registrations do not justify repeatedly querying Redis.
+            return results
 
         resolve_required_fn = _resolve_required
         try:
@@ -901,7 +824,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         nonlocal settings, discovered_services, pending_discovery_task, deferred_managed_refresh
-        nonlocal service_status_cache_task, orders_registry_monitor_task
+        nonlocal service_status_cache_task
         register_asyncio_loop(asyncio.get_running_loop())
         logger = None
         queue_metrics_task: asyncio.Task | None = None
@@ -1604,15 +1527,11 @@ def create_app(
         # Start analytics telemetry
         asyncio.create_task(track_server_start())
         service_status_cache_stop.clear()
-        orders_registry_monitor_stop.clear()
         service_status_cache_task = asyncio.create_task(
             _service_status_cache_worker(),
             name="service-status-cache-refresh",
         )
-        orders_registry_monitor_task = asyncio.create_task(
-            _orders_registry_monitor(),
-            name="orders-registry-monitor",
-        )
+
 
         try:
             yield
@@ -1629,12 +1548,6 @@ def create_app(
                 with suppress(asyncio.CancelledError):
                     await service_status_cache_task
                 service_status_cache_task = None
-            orders_registry_monitor_stop.set()
-            if orders_registry_monitor_task is not None:
-                orders_registry_monitor_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await orders_registry_monitor_task
-                orders_registry_monitor_task = None
             if redis_ready_task is not None:
                 redis_ready_task.cancel()
                 with suppress(asyncio.CancelledError):
@@ -1864,7 +1777,7 @@ def create_app(
     )
     app.state.service_health_checker = service_health_checker
 
-    service_status_refresh_interval = max(1.0, settings.service_status_refresh_interval)
+    service_status_refresh_interval = 0.0
     app.state.service_status_refresh_interval = service_status_refresh_interval
 
     service_status_cache: dict[str, object] = {
@@ -1878,8 +1791,6 @@ def create_app(
     service_status_cache_lock = asyncio.Lock()
     service_status_cache_stop = asyncio.Event()
     service_status_cache_task: asyncio.Task | None = None
-    orders_registry_monitor_stop = asyncio.Event()
-    orders_registry_monitor_task: asyncio.Task | None = None
 
     app.state.service_status_cache = service_status_cache
     app.state.service_status_cache_lock = service_status_cache_lock
@@ -1952,7 +1863,7 @@ def create_app(
         except Exception as exc:  # pragma: no cover - defensive logging
             LOGGER.exception("Failed to resolve managed services during refresh: %s", exc)
             now = datetime.now(timezone.utc)
-            next_refresh_at = now + timedelta(seconds=service_status_refresh_interval)
+            next_refresh_at = None
             async with service_status_cache_lock:
                 service_status_cache["updated_at"] = now
                 service_status_cache["next_refresh_at"] = next_refresh_at
@@ -2009,7 +1920,7 @@ def create_app(
             success = True
 
         now = datetime.now(timezone.utc)
-        next_refresh_at = now + timedelta(seconds=service_status_refresh_interval)
+        next_refresh_at = None
         cache_status = "ready" if success else "error"
 
         async with service_status_cache_lock:
@@ -2023,9 +1934,7 @@ def create_app(
         cache_payload = {
             "status": cache_status,
             "last_updated": now.isoformat(),
-            "next_refresh_in": max(
-                0.0, (next_refresh_at - now).total_seconds()
-            ),
+            "next_refresh_in": None,
             "refresh_interval": float(service_status_refresh_interval),
             "error": error_message,
         }
@@ -2042,59 +1951,8 @@ def create_app(
     app.state.refresh_service_status_cache = _refresh_service_status_cache
 
     async def _service_status_cache_worker() -> None:
-        try:
-            try:
-                await asyncio.wait_for(service_status_cache_stop.wait(), timeout=5.0)
-                return
-            except asyncio.TimeoutError:
-                pass
-            while not service_status_cache_stop.is_set():
-                await _refresh_service_status_cache()
-                try:
-                    await asyncio.wait_for(
-                        service_status_cache_stop.wait(),
-                        timeout=service_status_refresh_interval,
-                    )
-                except asyncio.TimeoutError:
-                    continue
-        except asyncio.CancelledError:  # pragma: no cover - cooperative cancellation
-            raise
-
-    async def _orders_registry_monitor() -> None:
-        retry_delay = 3.0
-        normal_delay = max(
-            5.0, float(getattr(settings, "service_status_refresh_interval", 30.0))
-        )
-        while not orders_registry_monitor_stop.is_set():
-            current_client = resources.orders_client or getattr(
-                app.state, "orders_client", None
-            )
-            current_url = (
-                current_client._base_url
-                if isinstance(current_client, OrderServiceClient)
-                else None
-            )
-            needs_refresh = not current_url
-            resolved_url = None
-            if needs_refresh or current_url is None:
-                resolved_url = await _resolve_orders_registry_url()
-            elif current_url:
-                resolved_url = await _resolve_orders_registry_url()
-                if resolved_url and resolved_url.rstrip("/") != current_url:
-                    needs_refresh = True
-            if needs_refresh:
-                updated = await _refresh_orders_client(
-                    resolved_url=resolved_url, current_client=current_client
-                )
-                delay = normal_delay if updated else retry_delay
-            else:
-                delay = normal_delay
-            try:
-                await asyncio.wait_for(
-                    orders_registry_monitor_stop.wait(), timeout=delay
-                )
-            except asyncio.TimeoutError:
-                continue
+        from .service_status_events import run_service_status_events
+        await run_service_status_events(resources.redis_manager,_refresh_service_status_cache)
 
     service_controller = resources.service_controller or ServiceController(
         service_registry,
