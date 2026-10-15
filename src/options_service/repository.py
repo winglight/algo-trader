@@ -295,6 +295,7 @@ class LocalOptionsRepository:
             result = checked(item["payload"], item["payload_hash"])
             result.setdefault("resource_version", item["resource_version"])
             result.setdefault("entry_counted", bool(item["entry_counted"]))
+            result.setdefault("trade_date", item["trade_date"].isoformat())
             return result
 
     async def cancel(self, round_id, request, subject, command_id):

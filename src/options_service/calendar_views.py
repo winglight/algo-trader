@@ -28,7 +28,8 @@ async def calendar_page(repository, subject, query):
     conditions, params = ["b.subject=:subject"], dict(subject=subject, limit=query.limit + 1)
     for field in ("broker", "environment", "account_id"):
         if filters[field] is not None:
-            conditions.append(f"JSON_UNQUOTE(JSON_EXTRACT(b.context,'$.{field}'))=:{field}")
+            target = "CASE WHEN r.round_id IS NOT NULL THEN JSON_EXTRACT(r.payload,'$.entry_request.context') WHEN p.plan_id IS NOT NULL THEN JSON_EXTRACT(p.payload,'$.spec.execution_target') ELSE JSON_EXTRACT(d.payload,'$.spec.execution_target') END"
+            conditions.append(f"JSON_UNQUOTE(JSON_EXTRACT({target},'$.{field}'))=:{field}")
             params[field] = filters[field]
     for field in ("basket_id", "status"):
         if filters[field] is not None:
@@ -36,7 +37,7 @@ async def calendar_page(repository, subject, query):
             params[field] = filters[field]
     source = "CASE WHEN r.round_id IS NOT NULL THEN r.payload WHEN p.plan_id IS NOT NULL THEN p.payload ELSE d.payload END"
     spec = "CASE WHEN r.round_id IS NOT NULL THEN JSON_EXTRACT(r.payload,'$.entry_request.spec') WHEN p.plan_id IS NOT NULL THEN JSON_EXTRACT(p.payload,'$.spec') ELSE JSON_EXTRACT(d.payload,'$.spec') END"
-    base = f"""SELECT b.basket_id,b.status,b.context,b.context_hash,b.resource_version,p.plan_id,r.round_id,
+    base = f"""SELECT b.basket_id,b.status,b.resource_version,p.plan_id,r.round_id,
         {spec} AS spec_json,{source} AS source_payload,
         CASE WHEN r.round_id IS NOT NULL THEN r.payload_hash WHEN p.plan_id IS NOT NULL THEN p.payload_hash ELSE d.payload_hash END AS source_hash,
         CASE WHEN r.round_id IS NOT NULL THEN 'ROUND' WHEN p.plan_id IS NOT NULL THEN 'CONFIRMED' ELSE 'DRAFT' END AS source_kind,
@@ -102,7 +103,7 @@ async def calendar_page(repository, subject, query):
             checked(record["origin_payload"], record["origin_hash"])
         items.append(dict(event_id=digest([record["basket_id"], record["kind"]]), basket_id=record["basket_id"],
             round_id=record["round_id"], status=record["status"], resource_version=record["resource_version"],
-            execution_target=checked(record["context"], record["context_hash"]), underlying=record["underlying"],
+            execution_target=spec.execution_target.model_dump(mode='json') if spec else None, underlying=record["underlying"],
             kind=record["kind"], label=EVENTS[record["kind"]], at=record["event_at"], expiry_date=record["expiry_date"],
             trade_date=record["trade_date"], plan_version=spec.plan_version if spec else None,
             plan_id=record["plan_id"], template_pins=[pin.model_dump(mode='json') for pin in spec.template_pins] if spec else [],

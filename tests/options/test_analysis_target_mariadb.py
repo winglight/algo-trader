@@ -15,6 +15,11 @@ from src.options_service.application import CreateBasket
 from src.options_service.repository import LocalOptionsRepository,wire,checked
 from src.options_service.service import LocalOptionsService
 from src.options_service.preferences import PlanPreferences,save_preferences
+from src.options_service.queries import LocalQueries,ListOptions
+from src.options_service.calendar_views import CalendarQuery,calendar_page
+from src.options_service.performance import PerformanceQuery,performance_page
+from src.options_service.round_queries import frozen_round_metadata
+from src.options_service.research_views import _batch_summary
 from tests.risk_service.test_exposure_repository_mariadb import database
 
 pytestmark=pytest.mark.integration
@@ -63,12 +68,32 @@ def test_next_execution_plan_uses_current_adapter_without_rebinding_basket_or_hi
     assert current['start_request']['execution_target']==old.model_dump(mode='json'),'An old confirmed plan must never receive the new account in its start payload'
     view=await service.read(identity,identity)
     assert view['execution_context_changed'] and view['analysis_execution_target']==fresh.model_dump(mode='json')
+    queries=LocalQueries(repo)
+    assert (await queries.list(identity,ListOptions(broker=fresh.broker)))['items'][0]['execution_target']==fresh.model_dump(mode='json')
+    assert (await queries.list(identity,ListOptions(broker=old.broker)))['items']==[]
+    round_id=identity+'-round'
+    frozen=dict(round_id=round_id,basket_id=identity,state='CLOSED',reasons=[],entry_request=dict(context=fresh.model_dump(mode='json'),spec=result['spec']))
+    async with sessions() as session:
+     await session.execute('INSERT INTO option_local_round (round_id,basket_id,trade_date,round_no,active_basket_id,state,payload,payload_hash) VALUES (:round,:id,:day,1,:id,\'CLOSED\',:payload,:hash)',dict(round=round_id,id=identity,day=spec.entry_policy.trade_date,payload=wire(frozen),hash=digest(frozen)))
+    projected=(await queries.list(identity,ListOptions(broker=fresh.broker),rounds=True))['items']
+    assert len(projected)==1 and projected[0]['execution_target']==fresh.model_dump(mode='json')
+    assert (await queries.list(identity,ListOptions(broker=old.broker),rounds=True))['items']==[]
+    assert all(item['execution_target']==fresh.model_dump(mode='json') for item in (await calendar_page(repo,identity,CalendarQuery(broker=fresh.broker)))['items'])
+    assert (await calendar_page(repo,identity,CalendarQuery(broker=old.broker)))['items']==[]
+    async with sessions() as session:
+     await session.execute('INSERT INTO option_local_performance (round_id,basket_id,payload,payload_hash,observed_at,source_as_of) VALUES (:round,:id,:payload,:hash,:now,:now)',dict(round=round_id,id=identity,payload=wire(dict(round_version=1,execution_target=fresh.model_dump(mode='json'),realized=False,template_pins=[])),hash=digest(dict(round_version=1,execution_target=fresh.model_dump(mode='json'),realized=False,template_pins=[])),now=clock[0].replace(tzinfo=None)))
+    assert (await performance_page(repo,identity,PerformanceQuery(broker=old.broker,view='rounds')))['items']==[]
+    assert len((await performance_page(repo,identity,PerformanceQuery(broker=fresh.broker,view='rounds')))['items'])==1
+    metadata=await frozen_round_metadata(repo,await repo.round(round_id,identity),N(context=fresh,spec=OptionExecutionSpec.model_validate(result['spec'])))
+    assert metadata['trade_date']==spec.entry_policy.trade_date
+    summary_record=dict(batch_id='batch',round_id=round_id,revision=1,consent_revision=1,state='PENDING',last_error=None,basket_id=identity,plan_id=None,plan_version=2,underlying='SPY',round_payload=wire(frozen),round_hash=digest(frozen),template_pins=None,created_at=clock[0].replace(tzinfo=None),next_attempt_at=clock[0].replace(tzinfo=None))
+    assert _batch_summary(summary_record)['execution_target']==fresh.model_dump(mode='json')
     async with sessions() as session:
      basket=(await session.execute('SELECT context,context_hash,account_key FROM option_local_basket WHERE basket_id=:id',dict(id=identity))).mappings().one()
      assert checked(basket['context'],basket['context_hash'])==old.model_dump(mode='json') and basket['account_key']==account_key(old),'No background rebinding of legacy basket metadata'
    finally:
     async with sessions() as session:
-     for table in ('option_local_draft','option_local_origin','option_local_operation','option_local_plan'):
+     for table in ('option_local_performance','option_local_round','option_local_draft','option_local_origin','option_local_operation','option_local_plan'):
       if table=='option_local_plan':await session.execute('UPDATE option_local_basket SET current_plan_id=NULL WHERE basket_id=:id',dict(id=identity))
       await session.execute(f'DELETE FROM {table} WHERE basket_id=:id',dict(id=identity))
      await session.execute('DELETE FROM option_local_basket WHERE basket_id=:id',dict(id=identity))

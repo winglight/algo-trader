@@ -60,9 +60,10 @@ class LocalQueries:
         scope = digest([subject, "rounds" if rounds else "baskets", filters])
         alias, identity = ("r", "round_id") if rounds else ("b", "basket_id")
         conditions, params = ["b.subject=:subject"], {"subject": subject, "limit": query.limit + 1}
+        target = "JSON_EXTRACT(r.payload,'$.entry_request.context')" if rounds else "COALESCE(JSON_EXTRACT(d.payload,'$.spec.execution_target'),JSON_EXTRACT(p.payload,'$.spec.execution_target'))"
         for name in ("broker", "environment", "account_id"):
             if filters[name] is not None:
-                conditions.append(f"JSON_UNQUOTE(JSON_EXTRACT(b.context,'$.{name}'))=:{name}")
+                conditions.append(f"JSON_UNQUOTE(JSON_EXTRACT({target},'$.{name}'))=:{name}")
                 params[name] = filters[name]
         for name, column in (("basket_id", "b.basket_id"), ("plan_id", "p.plan_id"),
                 ("plan_version", "p.version"), ("status", "r.state" if rounds else "b.status")):
@@ -97,9 +98,9 @@ class LocalQueries:
                 require(False, "QUERY_CURSOR_INVALID", "Invalid workbench cursor.")
             conditions.append(f"({alias}.created_at{'>' if rounds else '<'}:after_time OR ({alias}.created_at=:after_time AND {alias}.{identity}{'>' if rounds else '<'}:after_id))")
             params.update(after_time=created, after_id=value["id"])
-        columns = "b.basket_id,b.status,b.resource_version,b.context,b.context_hash,b.created_at,p.plan_id,p.version AS plan_version"
+        columns = "b.basket_id,b.status,b.resource_version,b.created_at,p.plan_id,p.version AS plan_version,COALESCE(d.payload,p.payload) AS target_payload,COALESCE(d.payload_hash,p.payload_hash) AS target_hash"
         if rounds:
-            columns = "r.round_id,r.basket_id,r.trade_date,r.round_no,r.state,r.resource_version,r.entry_counted,r.created_at,r.payload,r.payload_hash,b.context,b.context_hash,p.plan_id,p.version AS plan_version"
+            columns = "r.round_id,r.basket_id,r.trade_date,r.round_no,r.state,r.resource_version,r.entry_counted,r.created_at,r.payload,r.payload_hash,p.plan_id,p.version AS plan_version"
         if not rounds:
             columns += ",JSON_UNQUOTE(JSON_EXTRACT(o.payload,'$.selection.structure')) AS structure,COALESCE(JSON_EXTRACT(p.payload,'$.spec.legs'),JSON_EXTRACT(d.payload,'$.spec.legs'),JSON_EXTRACT(o.payload,'$.selection.legs')) AS legs,COALESCE(JSON_EXTRACT(p.payload,'$.spec.groups'),JSON_EXTRACT(d.payload,'$.spec.groups')) AS groups,COALESCE(JSON_UNQUOTE(JSON_EXTRACT(p.payload,'$.spec.order_policy.entry_signed_limit')),JSON_UNQUOTE(JSON_EXTRACT(d.payload,'$.spec.order_policy.entry_signed_limit'))) AS entry_signed_limit,JSON_EXTRACT(p.reference_snapshot,'$.legs') AS leg_references"
         join = " JOIN option_local_round r ON r.basket_id=b.basket_id" if rounds else ""
@@ -118,12 +119,14 @@ class LocalQueries:
         items = []
         for record in records[:query.limit]:
             item = {name: record[name] for name in ("basket_id", "resource_version", "plan_id", "plan_version", "underlying")}
-            item.update(execution_target=checked(record["context"], record["context_hash"]),
+            retained = checked(record['payload'],record['payload_hash']) if rounds else (checked(record['target_payload'],record['target_hash']) if record['target_payload'] is not None else None)
+            execution_target = retained['entry_request']['context'] if rounds else (retained['spec']['execution_target'] if retained else None)
+            item.update(execution_target=execution_target,
                 template_pins=strict_json_loads(record["template_pins"]) if record["template_pins"] is not None else [],
                 created_at=utc_string(record["created_at"].replace(tzinfo=timezone.utc)))
             if rounds:
                 from .events import round_summary
-                item.update(round_summary(checked(record["payload"], record["payload_hash"])),
+                item.update(round_summary(retained),
                     trade_date=record["trade_date"].isoformat(), round_no=record["round_no"], entry_counted=bool(record["entry_counted"]))
             else:
                 item["status"] = record["status"]
