@@ -177,7 +177,7 @@ async def test_upsert_exit_settings_uses_extended_timeout() -> None:
 
 
 @pytest.mark.asyncio
-async def test_risk_client_retries_when_readiness_check_temporarily_fails() -> None:
+async def test_risk_client_does_not_retry_a_degraded_readiness_response() -> None:
     wait_attempts = 0
 
     async def _flaky_wait_until_ready() -> None:
@@ -212,6 +212,9 @@ async def test_risk_client_retries_when_readiness_check_temporarily_fails() -> N
     client._send_request = _fake_send_request  # type: ignore[method-assign]
 
     payload = OrderEvaluationRequest(symbol="MES", side="BUY", quantity=1.0)
+    with pytest.raises(RiskServiceUnavailable):
+        await client.evaluate_order(payload)
+    assert wait_attempts == 1
     result = await client.evaluate_order(payload)
 
     assert result.permitted is True
