@@ -154,9 +154,8 @@ class OptionFillRepository:
         """Caller owns the stable account lock and commits the event inbox atomically."""
         _reference(raw_ref)
         require(fee_source in {"BROKER", "ACCOUNT"}, "FEE_SOURCE_INVALID", "Fee source is service-owned.")
-        if target.broker == "IBKR":
-            from .options_fee_components import project
-            fee, raw_ref = await project(session, account_key(target), fee, raw_ref, fee_source)
+        from .options_fee_components import project
+        fee, raw_ref = await project(session, account_key(target), fee, raw_ref, fee_source)
         key, payload = account_key(target), fee.model_dump(mode="json")
         payload_hash = digest(payload)
         identity = await self._row(session, "SELECT order_fill_id FROM option_execution_identity WHERE account_key=:key AND fill_id=:fill LIMIT 1",

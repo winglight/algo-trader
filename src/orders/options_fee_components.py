@@ -1,4 +1,4 @@
-"""Combine reviewed IB account adjustments with native execution commissions."""
+"""Project retained native commissions and explicitly attributed account fee components."""
 
 from decimal import Decimal, localcontext
 
