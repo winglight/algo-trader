@@ -106,6 +106,11 @@ async def replace_entry(service, request):
             yield session
         exposure = copy(repository.exposure)
         exposure.sessions = bound_session
+        # Reassessment collects a new independent Account checkpoint. Install
+        # that exact proof under the same lock before checking replacement
+        # capacity; the older periodic collector checkpoint cannot match it.
+        await exposure.refresh_account(evidence.account)
+        budget = await exposure._lock(session, key)
         await exposure.verify_account_evidence(evidence.account)
         old = await exposure.get(scope, current.reservation_id)
         require(old is not None and old["owner_domain"] == "OPTIONS" and old["owner_id"] == state.round_id

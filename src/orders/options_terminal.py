@@ -30,10 +30,13 @@ async def terminal_groups(session, orders, account):
             continue
         fact = await row(session, """SELECT s.*,r.raw_payload,r.raw_hash,r.normalized,r.normalized_hash,r.processing_state
             FROM option_order_status_fact s JOIN option_order_raw_inbox r ON r.receipt_id=s.receipt_id
-            WHERE s.group_id=:id AND s.status=:status AND s.effective_at<=:account_as_of
+            WHERE s.group_id=:id AND s.status IN ('FILLED','CANCELED','REJECTED','EXPIRED') AND s.effective_at<=:account_as_of
             ORDER BY s.effective_at DESC,s.receipt_id DESC LIMIT 1""",
-            {"id": identity, "status": item.order_group.status,
+            {"id": identity,
              "account_as_of": utc_datetime(account.observation.as_of).replace(tzinfo=None)})
+        # A late fill can make the local quantity projection FILLED while the
+        # native parent remains CANCELED. Require actual native terminal proof
+        # plus independently absent open orders, not identical display labels.
         require(fact is not None and fact["processing_state"] == "APPLIED", "BROKER_TERMINAL_REQUIRED",
                 "Actual fills alone do not prove that the broker order is terminal.")
         wire = payload(fact["normalized"])
@@ -109,6 +112,11 @@ class OptionTerminalService:
             await project_ownership(session, query.context)
             orders = await repository.snapshot(query.context, observed_runner_head=await repository._cursor(session, key), protection_query=query)
             now = (await row(session, "SELECT UTC_TIMESTAMP(6) AS now", {}))["now"].replace(tzinfo=timezone.utc)
+            # Projection and allocation reconciliation can outlive the account
+            # evidence. Fail as a retryable domain error before constructing the
+            # receipt, so this transaction rolls back and the worker refreshes
+            # the independent observations on its next cycle.
+            require_terminal_orders(orders, account, now=now)
             wire = dict(request=request.model_dump(mode="json"), orders=orders.model_dump(mode="json"), account=account.model_dump(mode="json"),
                 terminal_groups=terminal, allocations=retained, checked_at=utc_string(now))
             reprice = await row(session, "SELECT request_payload,request_hash,command_id FROM option_reprice_request WHERE account_key=:key AND group_id=:id AND phase='PENDING'",
