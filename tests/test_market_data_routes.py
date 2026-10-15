@@ -30,6 +30,23 @@ from ati_shared_sdk.common.broker import BrokerCapabilityError
 
 
 @pytest.mark.asyncio
+async def test_timed_out_history_range_waits_for_another_explicit_request(monkeypatch):
+    key = ('SPY','bar_5m')
+    start = datetime(2026,10,16,14,0,tzinfo=timezone.utc)
+    end = start+timedelta(minutes=5)
+    fetch = AsyncMock(return_value=market_routes._IBHistoricalFetchResult(items=[],timed_out=True))
+    monkeypatch.setattr(market_routes,'_fetch_ib_bars',fetch)
+    monkeypatch.setattr(market_routes,'_is_non_trading_backfill_range',lambda **kwargs:False)
+    request = SimpleNamespace()
+    for expected in (1,2):
+        await market_routes._schedule_historical_backfill_tasks(request,symbol='SPY',timeframe='bar_5m',ranges=[(start,end)])
+        await market_routes._IB_HISTORICAL_BACKFILL_TASKS[key]
+        await asyncio.sleep(.03)
+        assert fetch.await_count == expected
+        assert key not in market_routes._IB_HISTORICAL_BACKFILL_TASKS
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("source", [None, "ib", "cache"])
 async def test_history_returns_before_backfill_then_caches_and_pushes(monkeypatch, source) -> None:
     now = datetime(2026, 9, 23, 14, 0, tzinfo=timezone.utc)
@@ -55,7 +72,6 @@ async def test_history_returns_before_backfill_then_caches_and_pushes(monkeypatc
     monkeypatch.setattr(market_routes, "_fetch_ib_bars", fetch)
     monkeypatch.setattr(market_routes, "_broker_adapter_is_simulated", AsyncMock(return_value=False))
     monkeypatch.setattr(market_routes, "_is_non_trading_backfill_range", lambda **kwargs: False)
-    market_routes._IB_HISTORICAL_BACKFILL_RETRY_STATE.clear()
     kwargs = dict(symbol="MNQ", timeframe="bar_5m", start=now - timedelta(hours=1), end=now,
                   source=source, schedule_backfill=True, timezone=None, stream=False,
                   service=SimpleNamespace(), default_timeframe="bar_1m")
@@ -1778,7 +1794,6 @@ async def test_get_historical_does_not_wait_for_broker_timeout(monkeypatch) -> N
 async def test_historical_backfill_scheduler_dedupes_by_symbol_timeframe(monkeypatch) -> None:
     market_routes._IB_HISTORICAL_BACKFILL_TASKS.clear()
     market_routes._IB_HISTORICAL_BACKFILL_PENDING.clear()
-    market_routes._IB_HISTORICAL_BACKFILL_RETRY_STATE.clear()
     started = asyncio.Event()
     release = asyncio.Event()
 
@@ -1825,7 +1840,6 @@ async def test_historical_backfill_scheduler_dedupes_by_symbol_timeframe(monkeyp
     await market_routes._IB_HISTORICAL_BACKFILL_TASKS[key]
     market_routes._IB_HISTORICAL_BACKFILL_TASKS.clear()
     market_routes._IB_HISTORICAL_BACKFILL_PENDING.clear()
-    market_routes._IB_HISTORICAL_BACKFILL_RETRY_STATE.clear()
 
 
 def test_historical_backoff_is_scoped_per_symbol_and_timeframe() -> None:
