@@ -304,6 +304,16 @@ async def get_broker_account_fund_state(profile_id: str, request: Request):
     return payload
 
 
+@router.post("/broker-accounts/{profile_id}/fund-state/refresh")
+async def refresh_broker_account_funds(profile_id: str, request: Request,
+    user: AuthenticatedUser = Depends(get_current_user)):
+    _require_admin(user)
+    _, payload, _ = await _proxy(request, 'POST',
+        f"/broker/admin/profiles/{quote(profile_id, safe='')}/fund-state/refresh")
+    await _publish_profile_operation(request, action='fund-refresh', profile_id=profile_id)
+    return payload
+
+
 @router.get("/broker-accounts/{profile_id}/equity")
 async def get_broker_account_equity(profile_id: str, request: Request):
     query = f"?{request.url.query}" if request.url.query else ""

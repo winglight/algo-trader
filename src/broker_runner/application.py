@@ -817,7 +817,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             fund_collector = InactiveProfileFundCollector(
                 broker_account_profile_service,
                 active_profile_id=active_profile_id,
-                interval_seconds=settings.inactive_profile_poll_seconds,
+                signals=getattr(app.state.option_journal, 'signals', None),
             )
             fund_collector_task = asyncio.create_task(
                 fund_collector.run(), name="broker-runner.inactive-fund-collector"
@@ -829,6 +829,13 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 option_activity_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await option_activity_task
+            if fund_collector is not None:
+                fund_collector.stop()
+            if fund_collector_task is not None:
+                fund_collector_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await fund_collector_task
+                fund_collector_task = None
             if app.state.option_reference_collector is not None:
                 await asyncio.to_thread(app.state.option_reference_collector.redis.close)
             app.state.stock_dispatch_service = None
@@ -848,13 +855,6 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 except Exception:
                     LOGGER.exception("Unable to retire options connection during shutdown")
                 app.state.option_context = None
-            if fund_collector is not None:
-                fund_collector.stop()
-            if fund_collector_task is not None:
-                fund_collector_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await fund_collector_task
-                fund_collector_task = None
             if stream_manager is not None:
                 await stream_manager.stop_all()
             active_adapter.remove_connection_listener(_handle_connection)

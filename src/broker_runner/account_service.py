@@ -53,6 +53,12 @@ class BrokerAccountProfileService:
         self.adapter_factory = adapter_factory
         self.allow_controlled = allow_controlled
         self.flex_configuration_lock = asyncio.Lock()
+        self.profile_changes = None
+        self._fund_locks = {}
+
+    def profile_changed(self, profile_id):
+        if self.profile_changes is not None:
+            self.profile_changes.notify('runner.profiles.changed', profile_id)
 
     async def list_adapter_types(self) -> list[dict[str, Any]]:
         return [item.to_view() for item in await self.repository.list_adapter_types(available_only=True)]
@@ -240,6 +246,7 @@ class BrokerAccountProfileService:
                 str(operation["operation_id"]), target_revision=int(result["revision"])
             )
             result["operation_id"] = str(operation["operation_id"])
+        self.profile_changed(profile.profile_id)
         return result
 
     async def update_profile(
@@ -359,6 +366,7 @@ class BrokerAccountProfileService:
             )
         elif secret_action == "clear":
             await self.repository.clear_encrypted_secrets(profile.id)
+        self.profile_changed(profile.profile_id)
         return await self.get_profile(profile.profile_id)
 
     _validate_flex_config = staticmethod(validate_statement_config)
@@ -482,6 +490,7 @@ class BrokerAccountProfileService:
             await self._fail_claimed_operation(operation, exc, "BROKER_PROFILE_DELETE_FAILED")
             raise
         await self._complete_claimed_operation(operation, expected_revision + 1)
+        self.profile_changed(profile_id)
 
     async def _delete_profile(
         self,
@@ -687,7 +696,26 @@ class BrokerAccountProfileService:
         await self.repository.record_fund_snapshot(bound_account_id, snapshot)
         return await self.get_profile(profile_id, active_profile_id=profile_id)
 
-    async def poll_inactive_profile(self, profile: BrokerProfile) -> None:
+    async def refresh_funds(self, profile_id):
+        if self.adapter_factory is None:
+            raise BrokerAccountManagementError('BROKER_FUNDS_UNAVAILABLE', 'Native funding source is not configured.', status_code=503)
+        profile = await self._require_profile(profile_id)
+        if not profile.enabled or profile.management_mode is not ManagementMode.API_MULTI_ACCOUNT or not profile.current_broker_account_id:
+            raise BrokerAccountManagementError('BROKER_FUNDS_UNAVAILABLE', 'Fund refresh needs an enabled API profile with a verified account identity.')
+        try:
+            await self.collect_profile_funds(profile)
+        except BrokerAccountManagementError:
+            raise
+        except Exception as exc:
+            raise BrokerAccountManagementError('BROKER_FUNDS_REFRESH_FAILED',
+                'Native funding read failed; retained evidence was not refreshed.', status_code=503) from exc
+        return await self.get_profile(profile_id)
+
+    async def collect_profile_funds(self, profile: BrokerProfile) -> None:
+        async with self._fund_locks.setdefault(profile.profile_id, asyncio.Lock()):
+            await self._collect_profile_funds(profile)
+
+    async def _collect_profile_funds(self, profile: BrokerProfile) -> None:
         if (
             not profile.enabled
             or profile.management_mode is not ManagementMode.API_MULTI_ACCOUNT
@@ -702,6 +730,12 @@ class BrokerAccountProfileService:
             snapshot = await self.adapter_factory.probe(
                 profile.adapter_type, profile.profile_id, profile.config, secrets
             )
+            current = await self._require_profile(profile.profile_id)
+            if (not current.enabled or current.revision != profile.revision or
+                    current.config_fingerprint != profile.config_fingerprint or
+                    current.current_broker_account_id != profile.current_broker_account_id):
+                raise BrokerAccountManagementError('BROKER_PROFILE_REVISION_CONFLICT',
+                    'Profile changed during funding collection; refresh its current configuration.', status_code=412)
             account = await self.repository.account_view(profile.current_broker_account_id)
             expected_hash = str((account or {}).get("broker_account_ref_hash") or "")
             if expected_hash != self.cipher.account_ref_hash(
@@ -715,7 +749,9 @@ class BrokerAccountProfileService:
                 profile.current_broker_account_id, snapshot
             )
         except Exception:
-            await self.repository.mark_fund_state_stale(profile.current_broker_account_id)
+            current = await self.repository.get_profile(profile.profile_id)
+            if current is not None and current.revision == profile.revision and current.current_broker_account_id == profile.current_broker_account_id:
+                await self.repository.mark_fund_state_stale(profile.current_broker_account_id)
             raise
 
     async def _require_profile(self, profile_id: str) -> BrokerProfile:
