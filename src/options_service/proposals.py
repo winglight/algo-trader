@@ -209,7 +209,7 @@ class LocalProposalService:
             quotes = {quote.contract_id: quote for quote in market.quotes}
             value = quote_value(spec.legs, market.quotes, now=now, purpose="ENTRY",
                 max_age_ms=query.max_age_ms, max_leg_skew_ms=query.max_leg_skew_ms,
-                allowed_sources=frozenset({(spec.execution_target.broker, self.feed)}))
+                allowed_sources=frozenset({(spec.execution_target.broker, self.feed)}), execution_target=spec.execution_target)
             reasons = list(value.reasons) + list(market.quality_reasons)
             if not market.executable or now >= utc_datetime(market.expires_at):
                 reasons.append("QUOTE_NOT_EXECUTABLE")

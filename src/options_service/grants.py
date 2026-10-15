@@ -22,7 +22,7 @@ def entry_trigger(request, evidence, now):
     require(evidence.request == request, "DAILY_REVIEW_CHANGED", "Risk evaluated another daily-first plan.")
     quoted = quote_value(spec.legs, market.quotes, now=now, purpose="ENTRY",
         max_age_ms=spec.entry_policy.max_quote_age_ms, max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms,
-        allowed_sources=frozenset({(request.context.broker, market.feed)}))
+        allowed_sources=frozenset({(request.context.broker, market.feed)}), execution_target=request.context)
     require(quoted.value is not None and not quoted.reasons, "ENTRY_QUOTE_INVALID", "A current executable quote is required.")
     value, limit, trigger = quoted.value, decimal_value(spec.order_policy.entry_signed_limit), spec.entry_policy.trigger
     if trigger == "IMMEDIATE_WHEN_ELIGIBLE":
