@@ -34,5 +34,18 @@ def test_carry_requires_a_fresh_closing_checkpoint_but_survives_the_night():
         default_due_at='2026-10-05T19:45:00Z',approved_at='2026-10-05T19:00:00Z',last_checked_at='2026-10-05T19:44:30Z')
     assert carry_revocation_reason(details,utc_datetime('2026-10-06T13:00:00Z')) is None
     details.overnight_approval['last_checked_at']='2026-10-05T19:40:00Z'
-    assert carry_revocation_reason(details,utc_datetime('2026-10-05T19:42:00Z'))=='OVERNIGHT_REVIEW_STALE'
+    assert carry_revocation_reason(details,utc_datetime('2026-10-05T19:42:00Z')) is None
+    assert carry_revocation_reason(details,utc_datetime('2026-10-05T19:45:00Z'))=='OVERNIGHT_REVIEW_STALE'
     assert carry_revocation_reason(details,utc_datetime('2026-10-06T13:00:00Z'))=='OVERNIGHT_REVIEW_STALE'
+
+
+def test_intraday_approval_needs_one_real_closing_checkpoint_and_never_survives_changed_holding():
+    details=N(session=N(actual_legs=[]),exit_policy_override=None,spec=N(exit_policy=N(model_dump=lambda **kw:{})))
+    details.overnight_approval=dict(inventory_hash=inventory_hash(details),exit_policy_hash=exit_hash(details),
+        default_due_at='2026-10-05T19:45:00Z',approved_at='2026-10-05T14:00:00Z',last_checked_at='2026-10-05T14:00:00Z')
+    assert carry_revocation_reason(details,utc_datetime('2026-10-05T19:44:00Z')) is None
+    assert carry_revocation_reason(details,utc_datetime('2026-10-05T19:45:00Z'))=='OVERNIGHT_REVIEW_STALE'
+    details.overnight_approval['last_checked_at']='2026-10-05T19:44:00Z'
+    assert carry_revocation_reason(details,utc_datetime('2026-10-06T13:00:00Z')) is None
+    details.overnight_approval['inventory_hash']='changed'
+    assert carry_revocation_reason(details,utc_datetime('2026-10-05T14:01:00Z'))=='OVERNIGHT_HOLDING_CHANGED'

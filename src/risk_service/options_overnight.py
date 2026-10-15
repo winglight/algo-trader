@@ -28,7 +28,8 @@ def carry_revocation_reason(details, now):
     # the close. Once the closing checkpoint was fresh, retain the one-night
     # approval across the closed session; no overnight quote is fabricated.
     last = utc_datetime(approval.get('last_checked_at', approval['approved_at']))
-    if (min(now, utc_datetime(approval['default_due_at'])) - last).total_seconds() > 90:
+    due = utc_datetime(approval['default_due_at'])
+    if now >= due and (not due-timedelta(seconds=90) <= last <= due):
         return 'OVERNIGHT_REVIEW_STALE'
     return None
 
@@ -101,6 +102,8 @@ async def review(guardian,details):
         item['total_pnl_cash']=(decimal_string((D(item['liquidation_value'])-D(premium))*spec.groups*spec.legs[0].contract.multiplier-D(fees))
             if premium is not None and fees is not None else None)
     worst=min(D(v['extra_pnl_cash']) for v in rows)
+    require(datetime.now(timezone.utc) < utc_datetime(evidence.expires_at),
+        'OVERNIGHT_MODEL_EXPIRED', 'Stress computation must finish within its original input evidence validity.')
     report=dict(from_day=day,next_day=following.query.trade_date,next_open_at=next_at,
         default_due_at=today.due_at,approved_due_at=utc_string(min(utc_datetime(following.due_at),utc_datetime(spec.exit_policy.due_at))),
         plan_hash=details.session.plan_hash,exit_policy_hash=exit_hash(details),inventory_hash=inventory_hash(details),
@@ -109,6 +112,7 @@ async def review(guardian,details):
         entry_signed_premium=premium,total_fee_bound_cash=fees,
         worst_total_pnl_cash=min((v['total_pnl_cash'] for v in rows if v['total_pnl_cash'] is not None),key=D,default=None),
         reasons=[] if -worst<=D(s.stress_budget_cash) else ['OVERNIGHT_STRESS_BUDGET_EXCEEDED'],
+        checked_at=evidence.observed_at,
         expires_at=utc_string(min(datetime.now(timezone.utc)+timedelta(seconds=30),utc_datetime(today.due_at))),approved=False)
     report['review_hash']=digest(report)
     return await guardian.repository.retain_overnight_review(details,report)

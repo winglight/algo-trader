@@ -9,7 +9,7 @@ from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import utc_datetime
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.plan_streams import plan_market_changes, subscription_transport_failed
-from ati_shared_sdk.common.options.schedule import entry_window
+from ati_shared_sdk.common.options.schedule import entry_window, ny_date
 
 LOGGER = logging.getLogger(__name__)
 
@@ -30,6 +30,7 @@ class GuardianRuntime:
         self.transport_ready = False
         self.sync_lock = asyncio.Lock()
         self.stream_errors = {}
+        self.review_tasks, self.review_dirty = {}, set()
 
     def spawn(self, operation):
         task = asyncio.create_task(operation)
@@ -138,6 +139,7 @@ class GuardianRuntime:
                         self.schedule(identity, 'quote_expiry', expiry)
                     if identity in self.details:
                         self.enqueue(identity)
+                        self.request_review(identity)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -179,7 +181,18 @@ class GuardianRuntime:
             return
         self.details[identity] = details
         model = details.entry_authorization is not None and details.entry_authorization.risk_evidence is not None and details.entry_authorization.risk_evidence.model is not None
-        self.watch(identity, details.spec, model=model)
+        approval = details.overnight_approval
+        carry = bool(approval and not approval.get('revoked'))
+        self.watch(identity, details.spec, model=model or carry)
+        if carry:
+            due = utc_datetime(approval['default_due_at'])
+            self.schedule(identity, 'carry_checkpoint', due-timedelta(seconds=60))
+            self.schedule(identity, 'carry_deadline', due)
+        else:
+            for kind in ('carry_checkpoint', 'carry_deadline'):
+                entry = self.timers.pop((identity, kind), None)
+                if entry is not None:
+                    entry[1].cancel()
         if state.lease_expires_at is not None:
             expiry = utc_datetime(state.lease_expires_at)+timedelta(microseconds=1)
             self.schedule(identity, 'lease_expiry', expiry)
@@ -201,6 +214,8 @@ class GuardianRuntime:
             return
         if kind in {'lease_renewal', 'lease_expiry'}:
             await self.renew(identity)
+        elif kind == 'carry_checkpoint':
+            self.request_review(identity, immediate=True)
         elif kind == 'quote_expiry':
             if not self.has_quotes(identity):
                 self.covered.discard(identity)
@@ -215,6 +230,53 @@ class GuardianRuntime:
             except OptionDomainError as exc:
                 await self.failure(identity, exc.code)
             self.enqueue(identity, observe=True)
+
+    def request_review(self, identity, *, immediate=False):
+        details = self.details.get(identity)
+        if details is None:
+            return
+        approval = details.overnight_approval
+        now = datetime.now(timezone.utc)
+        if (not approval or approval.get('revoked') or details.session.status != 'ARMED'
+                or details.active_close_intent_id or ny_date(now) != approval['from_day']
+                or now >= utc_datetime(approval['default_due_at'])):
+            return
+        self.review_dirty.add(identity)
+        if identity not in self.review_tasks:
+            self.review_tasks[identity] = self.spawn(self.review_changes(identity, immediate=immediate))
+
+    async def review_changes(self, identity, *, immediate=False):
+        try:
+            while identity in self.review_dirty and identity in self.details:
+                # One bounded debounce after actual changed inputs; no idle
+                # timer reads. Quotes received during computation coalesce to
+                # one subsequent review of the newest inputs.
+                if not immediate:
+                    await asyncio.sleep(.25)
+                self.review_dirty.discard(identity)
+                details = self.details[identity]
+                target = details.session.execution_target
+                try:
+                    from .options_overnight import review
+                    current = await self.guardian.repository.get(identity, target)
+                    approval = current.overnight_approval
+                    if (not approval or approval.get('revoked') or datetime.now(timezone.utc) >= utc_datetime(approval['default_due_at'])):
+                        return
+                    current = await review(self.guardian, current)
+                    await self.track(current)
+                except OptionDomainError as exc:
+                    # Changed inventory/policy is independently checked by
+                    # the durable review CAS; no expired approval is extended.
+                    current = await self.guardian.repository.revoke_overnight(identity, target, exc.code)
+                    await self.track(current)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    LOGGER.exception('Carry review awaits another actual source or its closing checkpoint')
+                self.enqueue(identity, observe=False)
+                immediate = False
+        finally:
+            self.review_tasks.pop(identity, None)
 
     async def renew(self, identity):
         async with self.lease_locks.setdefault(identity, asyncio.Lock()):
@@ -299,11 +361,11 @@ class GuardianRuntime:
                     self.refreshes.pop(key, None)
             self.refreshes[key] = self.spawn(collect())
 
-    async def sync(self, keys=None, *, refresh=False, recover=False, renew_fences=False):
+    async def sync(self, keys=None, *, refresh=False, recover=False, renew_fences=False, review_changed=False):
         async with self.sync_lock:
-            await self._sync(keys, refresh=refresh, recover=recover, renew_fences=renew_fences)
+            await self._sync(keys, refresh=refresh, recover=recover, renew_fences=renew_fences, review_changed=review_changed)
 
-    async def _sync(self, keys=None, *, refresh=False, recover=False, renew_fences=False):
+    async def _sync(self, keys=None, *, refresh=False, recover=False, renew_fences=False, review_changed=False):
         if recover:
             await self.guardian.recover_once()
         found, targets, after = set(), {}, ''
@@ -317,6 +379,8 @@ class GuardianRuntime:
                 await self.track(details)
                 if renew_fences:
                     await self.renew(identity)
+                if review_changed:
+                    self.request_review(identity)
                 self.enqueue(identity, observe=True)
             if len(batch) < 100:
                 break
@@ -328,9 +392,9 @@ class GuardianRuntime:
             for target in targets.values():
                 self.refresh(target)
 
-    async def sync_notified(self, keys=None, *, refresh=False, recover=False, renew_fences=False):
+    async def sync_notified(self, keys=None, *, refresh=False, recover=False, renew_fences=False, review_changed=False):
         try:
-            await self.sync(keys, refresh=refresh, recover=recover, renew_fences=renew_fences)
+            await self.sync(keys, refresh=refresh, recover=recover, renew_fences=renew_fences, review_changed=review_changed)
             self.ready.set()
         except asyncio.CancelledError:
             raise
@@ -344,7 +408,7 @@ class GuardianRuntime:
             try:
                 changes = await self.signals.open()
                 self.transport_ready = True
-                await self.sync_notified(refresh=True, recover=True)
+                await self.sync_notified(refresh=True, recover=True, review_changed=True)
                 failures = 0
                 while True:
                     hints = await changes.wait()
@@ -358,7 +422,9 @@ class GuardianRuntime:
                         refresh = reset or any(topic == 'orders.options.facts' for topic, _ in hints)
                         await self.sync_notified(None if reset or '*' in keys else keys, refresh=refresh,
                             recover=reset or any(topic in {'orders.options.facts', 'runner.options.financial'} for topic, _ in hints),
-                            renew_fences=any(topic == 'orders.options.emergency.progress' for topic, _ in hints))
+                            renew_fences=any(topic == 'orders.options.emergency.progress' for topic, _ in hints),
+                            review_changed=reset or any(topic in {'risk.options.command', 'risk.options.budget',
+                                'orders.options.facts', 'runner.options.financial', 'runner.options.context'} for topic, _ in hints))
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -370,6 +436,11 @@ class GuardianRuntime:
 
     async def drop(self, identity):
         self.details.pop(identity, None)
+        self.review_dirty.discard(identity)
+        review = self.review_tasks.pop(identity, None)
+        if review is not None and review is not asyncio.current_task():
+            review.cancel()
+            await asyncio.gather(review, return_exceptions=True)
         if self.warmers.get(identity):
             return
         task = self.watchers.pop(identity, None)
