@@ -18,8 +18,8 @@ export function bindChartWorkspace(workspace:HTMLElement,item:Record<string,any>
   dialog.addEventListener('close',restore,{signal});
   dialog.querySelectorAll('[data-close-contract-chart]').forEach(button=>button.addEventListener('click',close,{signal}));
   workspace.addEventListener('click',event=>{
-    const button=(event.target as Element).closest<HTMLButtonElement>('[data-open-contract]');if(!button)return;
-    const target=Array.from(workspace.querySelectorAll<HTMLElement>('[data-market-leg]')).find(host=>host.dataset.marketLeg===button.dataset.openContract);if(!target)return;
+    const button=(event.target as Element).closest<HTMLButtonElement>('[data-open-contract],[data-open-chart]');if(!button)return;
+    const target=Array.from(workspace.querySelectorAll<HTMLElement>('.workspace-chart')).find(host=>button.dataset.openChart?host.id===button.dataset.openChart:host.dataset.marketLeg===button.dataset.openContract);if(!target)return;
     close();opener=button;chart=target;placeholder=document.createComment('contract chart location');chart.before(placeholder);
     dialog.querySelector('h2')!.textContent=chart.querySelector('h3')!.textContent+' · K 线';
     context();
