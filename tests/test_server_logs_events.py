@@ -1,10 +1,16 @@
 import json
 from types import SimpleNamespace
 import pytest
+from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock
 from src.server.routes import system
 
 @pytest.mark.asyncio
 async def test_log_events_forward_cursor_and_stop_when_client_disconnects(monkeypatch):
+    @asynccontextmanager
+    async def changes(*args):
+        yield SimpleNamespace(wait=AsyncMock())
+    monkeypatch.setattr('src.server.log_changes.log_changes',changes)
     cursors = []
     checks = iter([False, False, True])
     async def disconnected():

@@ -702,14 +702,18 @@ async def log_events(
     initial = await stream_logs(request, after_sequence, None, limit, levels, start, end, search, module)
 
     async def events():
+        from ..log_changes import log_changes
         payload = initial
         cursor = after_sequence
-        while not await request.is_disconnected():
-            yield "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
-            cursor = payload.get("latest_sequence") or cursor
-            if not payload.get("has_more"):
-                await asyncio.sleep(2)
-            payload = await stream_logs(request, cursor, None, limit, levels, start, end, search, module)
+        async with log_changes(request,module) as changes:
+            catchup = True
+            while not await request.is_disconnected():
+                yield "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
+                cursor = payload.get("latest_sequence") or cursor
+                if not payload.get("has_more") and not catchup:
+                    await changes.wait()
+                catchup = False
+                payload = await stream_logs(request, cursor, None, limit, levels, start, end, search, module)
 
     return StreamingResponse(
         events(), media_type="text/event-stream",
