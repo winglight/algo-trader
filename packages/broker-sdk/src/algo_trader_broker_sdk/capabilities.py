@@ -29,6 +29,7 @@ class BrokerCapabilities:
     native: dict[str, Any] = field(default_factory=dict)
     default_time_in_force: str | None = None
     options_protocol_version: Literal["options/1.0"] | None = field(default=None, metadata={"omit_if_none": True})
+    requires_explicit_asset_class: bool | None = field(default=None, metadata={"omit_if_none": True})
 
 
 @dataclass(slots=True)

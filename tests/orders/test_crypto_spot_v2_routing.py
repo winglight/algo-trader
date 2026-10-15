@@ -14,6 +14,10 @@ MANIFEST = {
     "adapter_id": "ccxt_crypto",
     "environment": "PAPER",
     "capabilities": {
+        "asset_classes": ["CRYPTO_SPOT"],
+        "order_types": ["MKT","LMT"],
+        "time_in_force": ["GTC"],
+        "requires_explicit_asset_class": True,
         "native": {"executionTargetId": "okx-spot-demo-paper-1"}
     },
 }
@@ -100,8 +104,9 @@ class _Repository:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('adapter_id',['ccxt_crypto','fixture-v3'])
 async def test_crypto_spot_submit_uses_v2_and_persists_neutral_identity(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch,adapter_id,
 ) -> None:
     repository = _Repository()
     client = _Client()
@@ -110,7 +115,7 @@ async def test_crypto_spot_submit_uses_v2_and_persists_neutral_identity(
         settings=OrdersServiceSettings(),
         ib_client_factory=lambda: client,  # type: ignore[arg-type]
     )
-    service._broker_manifest_cache = MANIFEST
+    service._broker_manifest_cache = {**MANIFEST,'adapter_id':adapter_id}
 
     async def no_risk(_submission: OrderSubmission) -> None:
         return None
@@ -139,6 +144,7 @@ async def test_crypto_spot_submit_uses_v2_and_persists_neutral_identity(
     assert result.execution_target_id == "okx-spot-demo-paper-1"
     assert result.instrument_id == "crypto-spot:BTC-USDT:OKX"
     assert result.asset_class == "CRYPTO_SPOT"
+    assert result.adapter_id == adapter_id
     assert result.sec_type == "CRYPTO"
     assert result.exchange == "OKX"
 

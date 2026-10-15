@@ -24,6 +24,10 @@ MANIFEST = {
     "adapter_id": "ccxt_crypto",
     "environment": "PAPER",
     "capabilities": {
+        "asset_classes": ["CRYPTO_SPOT","CRYPTO_PERPETUAL"],
+        "order_types": ["MKT","LMT"],
+        "time_in_force": ["GTC"],
+        "requires_explicit_asset_class": True,
         "native": {
             "paperOnly": True,
             "executionTargets": {
@@ -223,7 +227,8 @@ def _submission() -> OrderSubmission:
 
 
 @pytest.mark.asyncio
-async def test_perpetual_submit_is_explicit_risk_gated_and_audited(monkeypatch) -> None:
+@pytest.mark.parametrize('adapter_id',['ccxt_crypto','fixture-v3'])
+async def test_perpetual_submit_is_explicit_risk_gated_and_audited(monkeypatch,adapter_id) -> None:
     repository = _Repository()
     client = _Client()
     service = OrderExecutionService(
@@ -231,7 +236,7 @@ async def test_perpetual_submit_is_explicit_risk_gated_and_audited(monkeypatch) 
         settings=OrdersServiceSettings(),
         ib_client_factory=lambda: client,  # type: ignore[arg-type]
     )
-    service._broker_manifest_cache = MANIFEST
+    service._broker_manifest_cache = {**MANIFEST,'adapter_id':adapter_id}
 
     async def no_global_risk(_submission):
         return None
@@ -243,6 +248,7 @@ async def test_perpetual_submit_is_explicit_risk_gated_and_audited(monkeypatch) 
     assert client.submitted[0]["reduceOnly"] is False
     assert client.submitted[0]["positionEffect"] == "OPEN"
     assert result.asset_class == "CRYPTO_PERPETUAL"
+    assert result.adapter_id == adapter_id
     assert result.execution_policy_id == POLICY_ID
     assert result.margin_mode == "ISOLATED"
     assert result.leverage_decimal == "2"
