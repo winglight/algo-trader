@@ -5,6 +5,7 @@ from algo_trader_broker_adapter_ibkr_paper import IBKRPaperAdapter
 from algo_trader_broker_adapter_ibkr_paper.contract_builder import ContractParams,IBContractFactory
 from ati_shared_sdk.common.broker.instrument_query import BrokerContract
 from ati_shared_sdk.common.broker.client import _contract_payload
+from ati_shared_sdk.common.broker.instrument_factory import BrokerContractFactory,ContractParams as QueryParams
 
 
 @pytest.mark.parametrize('params',[
@@ -23,3 +24,6 @@ def test_runner_descriptor_roundtrip_keeps_exact_native_economic_identity(params
     native=adapter._build_contract(query)
     assert _contract_payload(native)==_contract_payload(original)
     assert query==retained
+    economic_query=BrokerContractFactory().build(QueryParams(**params)).contract
+    assert type(economic_query) is BrokerContract
+    assert _contract_payload(adapter._build_contract(economic_query))==_contract_payload(original)
