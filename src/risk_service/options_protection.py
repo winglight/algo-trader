@@ -16,7 +16,7 @@ from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.exit_evaluator import ExitState, tighten_stop
 from ati_shared_sdk.common.options.canonical import decimal_string, decimal_value
-from ati_shared_sdk.common.options.models import OptionExecutionSpec, ProtectionSession
+from ati_shared_sdk.common.options.models import ExecutionTarget, OptionExecutionSpec, ProtectionSession
 from ati_shared_sdk.common.options.orders_control import WriterLease
 from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionDetails, ProtectionTighten, ProtectionOrdersEvidence, ProtectionEvaluation, ProtectionTerminalReceipt, ProtectionReplacementReceipt, reconcile_protection, evaluate_protection, require_terminal_flat
 from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
@@ -286,10 +286,26 @@ class OptionProtectionRepository:
 
     async def recovery_targets(self, *, after="", limit=100):
         async with self.sessions() as session:
-            result = await session.execute("""SELECT account_key,MIN(session_id) AS session_id FROM option_protection_session
-                WHERE account_key>:after GROUP BY account_key ORDER BY account_key LIMIT :limit""", {"after": after, "limit": limit})
-            return [(row["account_key"], (await self._read(session, row["session_id"])).session.execution_target)
-                for row in result.mappings().all()]
+            result = await session.execute("""SELECT s.account_key,s.session_id,s.payload,s.payload_hash
+                FROM option_protection_session s JOIN
+                (SELECT account_key,MIN(session_id) AS session_id FROM option_protection_session
+                 WHERE account_key>:after GROUP BY account_key ORDER BY account_key LIMIT :limit) targets
+                ON targets.account_key=s.account_key AND targets.session_id=s.session_id
+                ORDER BY s.account_key""", {"after": after, "limit": limit})
+            targets = []
+            for saved in result.mappings().all():
+                data = strict_json_loads(saved['payload'])
+                require(digest(data) == saved['payload_hash'], 'PROTECTION_STATE_CONFLICT', 'Stored protection state changed.')
+                state = data['session']
+                target = ExecutionTarget.model_validate(state['execution_target'])
+                require(account_key(target) == saved['account_key'] and state['protection_session_id'] == saved['session_id'],
+                        'PROTECTION_STATE_CONFLICT', 'Stored recovery account identity changed.')
+                # Discovery does not reuse old Account evidence as authority.
+                # Its schema may predate the current validator. Orders supplies
+                # fresh recovery notices; every actual state change still uses
+                # _read() and validates the full protection and account proof.
+                targets.append((saved['account_key'], target))
+            return targets
 
     async def restore_exposure(self, notice, orders, lease):
         from .options_protection_recovery import restore_exposure
