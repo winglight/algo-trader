@@ -24,6 +24,14 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
  assert.equal([...panel.querySelector('#exit-rule').options].some(x=>x.disabled),false);
  assert.equal(panel.querySelector('#pricing-method').options.length,4);
  assert.equal(panel.querySelector('#opinion-fields').hidden,true);
+ assert.equal(input('scenario.entry_spot').closest('label').hidden,true);
+ input('spot-trigger').value='AT_OR_ABOVE';input('spot-trigger').dispatchEvent(new Event('change'));
+ assert.equal(input('scenario.entry_spot').closest('label').hidden,false,'Actual trigger price stays editable without adding a user opinion');
+ assert.ok(panel.querySelector('[data-primary-entry-host]').contains(input('scenario.entry_spot')));
+ input('spot-trigger').value='none';input('spot-trigger').dispatchEvent(new Event('change'));
+ assert.ok(panel.querySelector('[data-opinion-entry-host]').contains(input('scenario.entry_spot')));
+ assert.equal(panel.querySelectorAll('[name="scenario.entry_spot"]').length,1,'The two display locations must share one input and one saved value');
+ assert.equal(panel.querySelector('[data-target-profit-field]').hidden,true);
  assert.equal(input('schedule.valid_to').value,'2026-10-16');
  assert.equal(input('exit_policy.due_at').value,'2026-10-16T15:45','All date-time editing uses New York, independent of browser time zone');
  for(const name of ['adverse_buffer','total_fee_bound_cash','risk_policy.max_loss_cash']){
@@ -40,6 +48,7 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
  for(const [n,v] of [['scenario.entry_spot','600'],['scenario.stop_spot','597'],['scenario.target_spot','604']])input(n).value=v;
  const pricing=panel.querySelector('#pricing-method');pricing.value='target';pricing.dispatchEvent(new Event('change'));
  assert.equal(panel.querySelector('#enable-opinion').checked,true);
+ assert.equal(panel.querySelector('[data-target-profit-field]').hidden,false);
  assert.ok(panel.querySelectorAll('[data-scenario-drag]').length===3);
  const target=panel.querySelector('#opinion-clock').dataset.targetAt;
  input('scenario.iv_shift_points').value='2';input('scenario.iv_shift_points').dispatchEvent(new Event('input',{bubbles:true}));

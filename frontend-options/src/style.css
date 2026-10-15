@@ -142,3 +142,12 @@
 .stage-tools{display:flex;align-items:center;gap:12px;flex-shrink:0}.stage-tools button{border:0;padding:4px;background:transparent;color:#567ba6;font-size:11px}.stage-tools>a{padding:7px 10px;border:1px solid var(--line);border-radius:6px;background:white;white-space:nowrap}#workspace-guide section{padding:14px 0;border-bottom:1px solid var(--line)}#workspace-guide section p{margin-top:8px;font-size:12px;color:var(--muted);line-height:1.8}
 @media(max-width:760px){.stage-tools{flex-wrap:wrap;gap:8px}.workspace-caption{overflow-wrap:anywhere}.analysis-workspace>.workspace-grid>.workspace-pane{grid-column:span 12}.analysis-workspace .plan-editor>.workspace-panelhead,.analysis-workspace .plan-summary>.workspace-panelhead{margin:-14px -14px 14px}}
 .recommend-row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:12px;padding:10px 12px;border:1px solid #e1e8f3;border-radius:7px;background:#f7f9ff}.recommend-row>div{display:grid;gap:4px}.recommend-row label{margin:0;font-size:12px;color:#74859c}.recommend-row strong{font-size:18px;color:#4261da}.recommend-row small{font-size:11px;color:#8796a8}.draft-price-card .draft-quote-grid label{min-width:0}.draft-price-card .draft-quote-grid input{min-width:0;width:100%}#scenario-chart svg{display:block;width:100%;background:#fbfcfe;border:1px solid #e4eaf4;border-radius:8px}.v9-schedule .form-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.overnight-review{padding:12px;border:1px solid #dce5f1;border-radius:8px}.advanced-model-research{margin-top:14px}.advanced-model-research>summary{color:#76869d;font-size:12px;cursor:pointer}#workspace-estimate-status{font-size:12px;color:#617a94;margin:12px 0}
+
+/* V9 valuation: one three-column row, optional fields stay in their own section. */
+[data-primary-entry-host],[data-opinion-entry-host],[data-target-profit-field]{display:contents}
+.opinion-controls{grid-template-columns:repeat(3,minmax(0,1fr))}
+.opinion-toggle .checkrow{display:flex;align-items:center;gap:8px;color:var(--ink)}
+.workspace-estimate-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:14px 0}
+.workspace-estimate-actions button{font-size:11px;padding:6px 9px}
+.workspace-estimate-actions #workspace-estimate-status{flex:1;margin:0;min-width:180px}
+@media(max-width:760px){.opinion-controls{grid-template-columns:minmax(0,1fr)}}
