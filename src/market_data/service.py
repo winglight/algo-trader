@@ -4956,6 +4956,15 @@ class MarketDataService:
         existing_target = self._bar_close_confirmation_targets.get(subscription_id)
         existing_task = self._bar_close_confirmation_tasks.get(subscription_id)
         if (
+            existing_target is not None
+            and existing_target <= now
+            and existing_task is not None
+            and not existing_task.done()
+        ):
+            # A close push commonly arrives during the confirmation guard.
+            # Preserve the due fetch; its finally block schedules the next one.
+            return
+        if (
             existing_target == target_close
             and existing_task is not None
             and not existing_task.done()

@@ -55,3 +55,37 @@ async def test_bootstrap_never_relabels_an_open_cache_tail_as_closed(monkeypatch
     assert [x['timestamp'] for x in service._historical_bars[config.subscription_id]]==[rows[0]['timestamp']]
     saved=service._history_cache_manager.store_bars.call_args.kwargs['bars']
     assert len(saved)==1
+
+
+@pytest.mark.asyncio
+async def test_close_push_during_guard_does_not_cancel_due_confirmation(monkeypatch):
+    import asyncio
+    from src.market_data import service as module
+    service=MarketDataService(MarketDataServiceSettings())
+    config=MarketDataSubscription(symbol='MNQ',sec_type='FUT',bar_timeframe='bar_1m',enable_bars=True)
+    handle=_SubscriptionHandle(service,config,object())
+    service._subscriptions[config.subscription_id]=handle
+    release=asyncio.Event();never=asyncio.Event();real_sleep=asyncio.sleep;calls=0
+    async def guarded_sleep(_seconds):
+        nonlocal calls
+        calls+=1
+        await (release if calls==1 else never).wait()
+    monkeypatch.setattr(module.asyncio,'sleep',guarded_sleep)
+    confirm=AsyncMock();monkeypatch.setattr(service,'_confirm_closed_bar_after_close',confirm)
+    now=datetime.now(UTC)
+    service._schedule_bar_close_confirmation(handle,reference_at=now-timedelta(minutes=1))
+    pending=service._bar_close_confirmation_tasks[config.subscription_id]
+    target=service._bar_close_confirmation_targets[config.subscription_id]
+    try:
+        await real_sleep(0)
+        service._schedule_bar_close_confirmation(handle,reference_at=now)
+        assert service._bar_close_confirmation_tasks[config.subscription_id] is pending
+        assert not pending.cancelled()
+        release.set()
+        await asyncio.wait_for(asyncio.shield(pending),1)
+        confirm.assert_awaited_once_with(handle,target)
+    finally:
+        next_task=service._bar_close_confirmation_tasks.get(config.subscription_id)
+        service._cancel_bar_close_confirmation_task(config.subscription_id)
+        if not pending.done():pending.cancel()
+        await asyncio.gather(*[x for x in [pending,next_task] if x is not None],return_exceptions=True)
