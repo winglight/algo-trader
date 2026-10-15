@@ -77,9 +77,12 @@ def create_runtime(env=None):
         return ServiceConfigResolver(name, discovery=discovery,
             metadata_keys=(name.replace("-", "_") + "_base_url", "rest_base_url", "api_url", "url"))
     risk_resolver, orders_resolver = resolver("risk"), resolver("orders")
-    risk = OptionEntryClient("", service_token=token, base_url_resolver=risk_resolver.endpoint.resolve)
+    # Admission and entry review collect independent Account/Orders/Market
+    # observations. Their bounded native reads can exceed the client's 10s
+    # default; keep the caller alive for the complete command response.
+    risk = OptionEntryClient("", service_token=token, timeout=90, base_url_resolver=risk_resolver.endpoint.resolve)
     orders = OptionOrdersClient("", service_token=token, base_url_resolver=orders_resolver.endpoint.resolve)
-    protection = OptionProtectionClient("", service_token=token, base_url_resolver=risk_resolver.endpoint.resolve)
+    protection = OptionProtectionClient("", service_token=token, timeout=90, base_url_resolver=risk_resolver.endpoint.resolve)
     market = OptionMarketClient("", service_token=token, timeout=30, base_url_resolver=resolver("market-data").endpoint.resolve)
     account = OptionAccountClient("", service_token=token, timeout=30, base_url_resolver=resolver("account").endpoint.resolve)
     runner = BrokerRunnerClient(resolver("broker-runner"), redis_manager=redis, options_service_token=token)
