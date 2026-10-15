@@ -1,5 +1,6 @@
 import {paintConstraintSummary,signedReference} from './workspace-constraints';
 import {optionLabel} from './contract-labels';
+import {workspaceSpec} from './workspace-model';
 import {request,ApiError} from './api';
 type Row=Record<string,any>;
 const row=(x:any):Row=>x && typeof x==='object'?x:{};
@@ -56,7 +57,7 @@ export function editorValues(panel:Element,item:Row,output:Row){
 export function bindWorkspaceEditor(panel:HTMLElement,item:Row,signal:AbortSignal,run:(fn:()=>Promise<void>)=>Promise<void>,dirty:()=>void,onError:(x:unknown)=>void){
  const input=(name:string)=>panel.querySelector<HTMLInputElement|HTMLSelectElement>(`[name="${name}"]`)!;
  const status=panel.querySelector<HTMLElement>('#workspace-estimate-status');if(!status)return;
- const spec=row(row(item.draft).spec||row(item.plan).spec),clock=panel.querySelector<HTMLElement>('#opinion-clock')!,opinion=panel.querySelector<HTMLInputElement>('#enable-opinion')!;
+ const spec=workspaceSpec(item),clock=panel.querySelector<HTMLElement>('#opinion-clock')!,opinion=panel.querySelector<HTMLInputElement>('#enable-opinion')!;
  let estimate:Row|null=null;
  const feedback=(message:string)=>{status.textContent=message;};
  function updateClock(reset=false){

@@ -99,5 +99,19 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
   assert.match(panel.querySelector('#workspace-estimate-status').textContent,message);
   assert.equal(panel.querySelector('[data-leg="L1"] [name="leg-entry"]').value,'3.2');
  }
+ // An accepted import has economic legs but no saved executable preferences yet.
+ const fresh={...item,resource_version:1,draft:null,plan:null};
+ const freshSignal=new AbortController();panel.innerHTML=planActions(fresh,escape);errors=[];
+ bindPlanActions(fresh,freshSignal.signal,escape,async()=>{},e=>errors.push(String(e)),()=>{},()=>{});
+ input('adverse_buffer').value='0.01';input('total_fee_bound_cash').value='2.6';input('risk_policy.max_loss_cash').value='500';
+ global.fetch=async()=>new Response(JSON.stringify({estimate_id:'fresh-estimate',estimate_hash:'b'.repeat(64),estimated_at:'2026-10-14T13:31:00Z',price_layers:layers}),{headers:{'Content-Type':'application/json'}});
+ panel.querySelector('#estimate-workspace').click();
+ for(let i=0;i<500 && panel.querySelector('#estimate-workspace').disabled;i++)await new Promise(r=>setTimeout(r,10));
+ assert.deepEqual(errors,[],'The first estimate must complete before any plan is saved');
+ assert.match(panel.querySelector('#workspace-estimate-status').textContent,/建议已更新/);
+ assert.equal(panel.querySelector('[data-net-entry]').textContent,'1.5');
+ assert.equal(panel.querySelector('#workspace-estimate-status').dataset.estimateId,'fresh-estimate');
+ assert.equal(panel.querySelector('[data-leg="L1"] [name="leg-entry"]').value,'3');
+ freshSignal.abort();
  dom.window.close();console.log('PASS: five exits, four pricing methods, NY multi-day dates, fixed target, A/B/manual, exact saved payload, no trading side effects.');
 })().catch(e=>{console.error(e);process.exitCode=1});
