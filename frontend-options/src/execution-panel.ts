@@ -1,3 +1,4 @@
+import {optionLabel} from './contract-labels';
 import {ApiError,request,downloadCsv} from './api';
 import {listFilters} from './list-filters';
 import {feeReview} from './fee-review';
@@ -32,7 +33,7 @@ export function bindExecutionPanel(round: Row, signal: AbortSignal, esc: (value:
   signal.addEventListener('abort', () => queryController.abort(), {once: true});
   const contract = (id: unknown) => {
     const leg = legs.find(leg => row(leg.contract).contract_id === id), value = row(leg?.contract);
-    return leg ? `${esc(value.underlying)} ${esc(value.strike)} ${value.right === 'C' ? 'Call' : 'Put'}<small>${esc(value.expiry)}</small>` : esc(id);
+    return leg ? `${esc(optionLabel(value))}<small>${esc(value.expiry)}</small>` : esc(id);
   };
   const table = (headings: string[], body: string[]) => `<div class="table-wrap"><table><thead><tr>${headings.map(value => `<th>${value}</th>`).join('')}</tr></thead><tbody>${body.join('')}</tbody></table></div>`;
   function render(message = '') {

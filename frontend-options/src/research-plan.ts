@@ -1,3 +1,4 @@
+import {optionLabel} from './contract-labels';
 import {request} from './api';
 
 type Row=Record<string,unknown>;
@@ -12,7 +13,7 @@ function fixedTarget(item:Row){const selection=row(row(item.origin).selection);r
 
 export function researchInputSummary(inputs:unknown,esc:(value:unknown)=>string){
   const parsed=row(inputs),quote=row(parsed.underlying_quote),valuations=rows(parsed.valuations);
-  return `<p>标的 ${esc(quote.underlying)} · Bid / Ask ${esc(quote.bid)} / ${esc(quote.ask)} · ${esc(quote.as_of)} · ${esc(quote.source)}</p><div class="table-wrap"><table><thead><tr><th>合约</th><th>IV / 来源 / 时刻</th><th>利率 / 分红 / 日历版本</th><th>分红覆盖 / 最后交易时刻</th></tr></thead><tbody>${valuations.map(value=>{const contract=row(value.contract);return `<tr><td>${esc(contract.underlying)} ${esc(contract.strike)} ${esc(contract.right)}<br>${esc(contract.expiry)}</td><td>${esc(value.sigma ?? '—')}<br>${esc(value.iv_source)}<br>${esc(value.iv_as_of)}</td><td>${esc(value.curve_version)} / ${esc(value.dividend_version)} / ${esc(value.calendar_version)}</td><td>${value.dividend_coverage_complete?'完整':'未知'}<br>${esc(value.dividend_coverage_from)} — ${esc(value.dividend_coverage_to)}<br>${esc(value.last_trade_at)}</td></tr>`;}).join('')}</tbody></table></div>`;
+  return `<p>标的 ${esc(quote.underlying)} · Bid / Ask ${esc(quote.bid)} / ${esc(quote.ask)} · ${esc(quote.as_of)} · ${esc(quote.source)}</p><div class="table-wrap"><table><thead><tr><th>合约</th><th>IV / 来源 / 时刻</th><th>利率 / 分红 / 日历版本</th><th>分红覆盖 / 最后交易时刻</th></tr></thead><tbody>${valuations.map(value=>{const contract=row(value.contract);return `<tr><td>${esc(optionLabel(contract))}<br>${esc(contract.expiry)}</td><td>${esc(value.sigma ?? '—')}<br>${esc(value.iv_source)}<br>${esc(value.iv_as_of)}</td><td>${esc(value.curve_version)} / ${esc(value.dividend_version)} / ${esc(value.calendar_version)}</td><td>${value.dividend_coverage_complete?'完整':'未知'}<br>${esc(value.dividend_coverage_from)} — ${esc(value.dividend_coverage_to)}<br>${esc(value.last_trade_at)}</td></tr>`;}).join('')}</tbody></table></div>`;
 }
 
 export function researchPlan(item:Row,esc:(value:unknown)=>string){
