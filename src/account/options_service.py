@@ -9,7 +9,7 @@ from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.account_evidence import BrokerAccountObservation, OptionAccountCapabilities, OrdersOwnershipEvidence
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import ExecutionTarget
-from ati_shared_sdk.common.options.canonical import utc_datetime
+from ati_shared_sdk.common.options.canonical import digest, utc_datetime
 
 from .options_repository import OptionAccountRepository
 
@@ -30,13 +30,34 @@ class OptionAccountEvidenceService:
                  orders: OrdersOwnershipPort | None):
         self.repository, self.broker, self.orders = repository, broker, orders
         self._snapshot_locks = {}
+        self._collections = {}
+        self._closed = False
+
+    @staticmethod
+    def collection_key(target):
+        return digest(target.model_dump(mode='json'))
 
     async def collect_source(self, keys=None):
         require(self.broker is not None and callable(getattr(self.broker, 'current_target', None)),
             'ACCOUNT_BROKER_EVIDENCE_UNAVAILABLE', 'Native source collection requires the selected Runner context.')
         target = await self.broker.current_target()
         if keys is None or account_key(target) in keys:
+            # An actual financial change arriving during an older capture
+            # needs a capture starting after that event. Foreground readers
+            # can share an in-flight capture; a newer source cannot disappear
+            # into work that started before it was observed.
+            previous = self._collections.get(self.collection_key(target)) if keys is not None else None
+            if previous is not None:
+                await asyncio.shield(asyncio.gather(previous, return_exceptions=True))
             await self.snapshot(target, refresh=True)
+
+    async def close(self):
+        self._closed = True
+        tasks = list(self._collections.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self._collections.clear()
 
     async def run_source_updates(self, signals):
         # Closed rounds still receive later native fees/corrections. Account
@@ -62,15 +83,37 @@ class OptionAccountEvidenceService:
         return capabilities.model_dump(mode="json")
 
     async def snapshot(self, target: ExecutionTarget, *, refresh: bool, max_age_ms: int = 5000) -> dict:
-        from ati_shared_sdk.common.options.account_evidence import account_key
-        key = account_key(target)
-        lock = self._snapshot_locks.setdefault(key, asyncio.Lock())
-        async with lock:
-            return await self._snapshot(target, refresh=refresh, max_age_ms=max_age_ms)
-
-    async def _snapshot(self, target: ExecutionTarget, *, refresh: bool, max_age_ms: int) -> dict:
+        require(not self._closed, 'ACCOUNT_EVIDENCE_UNAVAILABLE', 'Account evidence service is closing.')
+        require(type(max_age_ms) is int and 0 < max_age_ms <= 5000,
+            'ACCOUNT_FRESHNESS_INVALID', 'Account evidence age is at most 5000ms.')
         await self.guard(target)
+        require(not self._closed, 'ACCOUNT_EVIDENCE_UNAVAILABLE', 'Account evidence service is closing.')
         if refresh:
+            key = self.collection_key(target)
+            task = self._collections.get(key)
+            if task is None:
+                task = asyncio.create_task(self._collect(target))
+                self._collections[key] = task
+                def finished(done):
+                    if self._collections.get(key) is done:
+                        self._collections.pop(key, None)
+                    # A cancelled HTTP waiter does not cancel the shared read.
+                    # Retrieve any eventual failure even if no waiter remains.
+                    if not done.cancelled():
+                        done.exception()
+                task.add_done_callback(finished)
+            await asyncio.shield(task)
+        # Cached reads never queue behind a slow native activity collection.
+        # Every caller still checks its own age limit against original evidence.
+        payload = await self.repository.latest(target, max_age_ms=max_age_ms)
+        await self.guard(target)
+        return payload
+
+    async def _collect(self, target):
+        # A profile/generation change must not let concurrent observations of
+        # the same financial account race the durable source checkpoint.
+        async with self._snapshot_locks.setdefault(account_key(target), asyncio.Lock()):
+            await self.guard(target)
             if self.orders is None:
                 raise OptionDomainError("ACCOUNT_OWNERSHIP_UNAVAILABLE", "An Orders ownership evidence source is required.", status=503)
             # Native activity reconciliation can take longer than the short
@@ -83,9 +126,6 @@ class OptionAccountEvidenceService:
                     "EXECUTION_TARGET_CHANGED", "Collected evidence differs from the requested scope.")
             await self.guard(target)
             await self.repository.record(observation, ownership, capabilities)
-        payload = await self.repository.latest(target, max_age_ms=max_age_ms)
-        await self.guard(target)
-        return payload
 
     async def checkpoint(self, target: ExecutionTarget, checkpoint: str) -> dict:
         await self.guard(target)

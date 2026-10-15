@@ -602,6 +602,8 @@ def create_app(
                 task.cancel()
             if background_tasks:
                 await asyncio.gather(*background_tasks, return_exceptions=True)
+            if app.state.option_account_service is not None:
+                await app.state.option_account_service.close()
             if option_signals is not None:
                 await option_signals.close()
             if registrar is not None:
