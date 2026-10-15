@@ -23,15 +23,12 @@ class PerpetualMarketDataError(RuntimeError):
 class PerpetualMarketDataCache:
     """Keep only validated, monotonic objects from the dedicated target."""
 
-    TARGET_ID = "okx-perpetual-demo-market-1"
-    INSTRUMENT_IDS = frozenset(
-        {
-            "crypto-perpetual:BTC-USDT:USDT:OKX",
-            "crypto-perpetual:ETH-USDT:USDT:OKX",
-        }
-    )
-
-    def __init__(self) -> None:
+    def __init__(self, *, target_id: str, source: str, instrument_ids: Iterable[str]) -> None:
+        self.target_id, self.source = str(target_id).strip(), str(source).strip()
+        self.instrument_ids = frozenset(instrument_ids)
+        if not self.target_id or not self.source or not self.instrument_ids:
+            raise PerpetualMarketDataError("explicit perpetual market-data scope is required")
+        self.scope = (self.target_id, self.source, self.instrument_ids)
         self._objects: dict[tuple[str, str], MarketDataObjectEnvelopeV1] = {}
         self._last_sequence: dict[tuple[str, str], int] = {}
         self._metadata_hashes: dict[str, str] = {}
@@ -69,13 +66,13 @@ class PerpetualMarketDataCache:
                 envelope = MarketDataObjectEnvelopeV1.model_validate(row)
             except ValidationError:
                 self._reject("invalid perpetual market-data envelope", row)
-            if envelope.market_data_target_id != self.TARGET_ID:
+            if envelope.market_data_target_id != self.target_id:
                 self._reject("perpetual market-data target mismatch", envelope)
-            if envelope.instrument_id not in self.INSTRUMENT_IDS:
+            if envelope.instrument_id not in self.instrument_ids:
                 self._reject("perpetual instrument is not allowlisted", envelope)
             if envelope.object_type not in {"mark", "index", "funding"}:
                 self._reject("unexpected perpetual market-data object", envelope)
-            if envelope.source != "OKX":
+            if envelope.source != self.source:
                 self._reject("perpetual market-data source mismatch", envelope)
             previous_hash = self._metadata_hashes.get(envelope.instrument_id)
             if previous_hash is not None and previous_hash != envelope.metadata_hash:
@@ -103,6 +100,8 @@ class PerpetualMarketDataCache:
         evaluated_at: datetime | None = None,
     ) -> dict[str, Any]:
         now = evaluated_at or datetime.now(UTC)
+        if instrument.asset_class != "CRYPTO_PERPETUAL" or instrument.instrument_id not in self.instrument_ids:
+            raise PerpetualMarketDataError("perpetual snapshot instrument scope mismatch")
         rows = {
             object_type: self._objects.get((instrument.instrument_id, object_type))
             for object_type in ("mark", "index", "funding")
@@ -121,7 +120,7 @@ class PerpetualMarketDataCache:
         )
         return {
             "schemaVersion": "perpetual-market-risk-snapshot.v1",
-            "marketDataTargetId": self.TARGET_ID,
+            "marketDataTargetId": self.target_id,
             "instrumentId": instrument.instrument_id,
             "objects": {
                 object_type: (

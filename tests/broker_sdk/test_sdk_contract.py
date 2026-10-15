@@ -86,6 +86,17 @@ def test_screener_capability_fails_closed() -> None:
     assert capabilities.supports_screener is False
 
 
+def test_native_market_data_routing_capabilities_roundtrip_without_provider_names() -> None:
+    capabilities = BrokerCapabilities(adapter_name="third-provider", environment="LIVE",
+        latest_price_snapshot_assets=["STOCK", "CRYPTO_PERPETUAL"],
+        market_data_sources={"CRYPTO_PERPETUAL": "CUSTOM"})
+    restored = dataclass_from_payload(BrokerCapabilities, dataclass_to_payload(capabilities))
+    assert restored.latest_price_snapshot_assets == capabilities.latest_price_snapshot_assets
+    assert restored.market_data_sources == capabilities.market_data_sources
+    assert "latest_price_snapshot_assets" not in dataclass_to_payload(
+        BrokerCapabilities(adapter_name="legacy", environment="PAPER"))
+
+
 def test_screener_request_and_snapshot_are_strongly_validated() -> None:
     request = ScreenerDiscoveryRequest(
         source_key="TOP_PERC_GAIN",

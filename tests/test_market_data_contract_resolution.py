@@ -23,7 +23,8 @@ class _EmptyHistoricalClient:
 
 
 @pytest.mark.asyncio
-async def test_latest_price_snapshot_preserves_ccxt_crypto_pair_symbol() -> None:
+@pytest.mark.parametrize("adapter_id", ["ccxt_crypto", "third_provider"])
+async def test_latest_price_snapshot_preserves_ccxt_crypto_pair_symbol(adapter_id) -> None:
     service = MarketDataService(MarketDataServiceSettings())
     qualified_symbols: list[str] = []
     snapshot_symbols: list[str] = []
@@ -31,9 +32,9 @@ async def test_latest_price_snapshot_preserves_ccxt_crypto_pair_symbol() -> None
     class _CcxtClient:
         async def get_manifest(self):
             return {
-                "adapter_id": "ccxt_crypto",
+                "adapter_id": adapter_id,
                 "environment": "PAPER",
-                "capabilities": {"native": {"exchangeId": "okx"}},
+                "capabilities": {"latest_price_snapshot_assets": ["CRYPTO_SPOT", "CRYPTO_PERPETUAL"]},
             }
 
         async def qualify_contract(self, contract):
@@ -102,7 +103,7 @@ async def test_latest_price_snapshot_uses_ticker_for_ccxt_perpetual_symbol() -> 
             return {
                 "adapter_id": "ccxt_crypto",
                 "environment": "PAPER",
-                "capabilities": {"native": {"exchangeId": "okx"}},
+                "capabilities": {"latest_price_snapshot_assets": ["CRYPTO_SPOT", "CRYPTO_PERPETUAL"]},
             }
 
         async def qualify_contract(self, contract):
@@ -150,7 +151,7 @@ async def test_latest_bar_snapshot_preserves_ccxt_crypto_pair_symbol() -> None:
             return {
                 "adapter_id": "ccxt_crypto",
                 "environment": "PAPER",
-                "capabilities": {"native": {"exchangeId": "okx"}},
+                "capabilities": {"latest_price_snapshot_assets": ["CRYPTO_SPOT", "CRYPTO_PERPETUAL"]},
             }
 
         async def qualify_contract(self, contract):
@@ -232,7 +233,7 @@ async def test_live_subscription_preserves_ccxt_crypto_pair_symbol(
             return {
                 "adapter_id": "ccxt_crypto",
                 "environment": "PAPER",
-                "capabilities": {"native": {"exchangeId": "okx"}},
+                "capabilities": {"latest_price_snapshot_assets": ["CRYPTO_SPOT", "CRYPTO_PERPETUAL"]},
             }
 
         async def qualify_contract(self, contract):
