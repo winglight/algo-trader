@@ -27,6 +27,7 @@ class OptionAccountRepository:
     def __init__(self, session_factory: Callable, *, clock: Callable[[], datetime] | None = None):
         self.sessions = session_factory
         self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.signals = None
 
     @staticmethod
     async def _row(session, sql, params):
@@ -49,6 +50,8 @@ class OptionAccountRepository:
             (event_id,account_key,checkpoint,payload,created_at)
             VALUES (:id,:key,:checkpoint,:payload,UTC_TIMESTAMP(6))""",
             {"id": str(uuid4()), "key": key, "checkpoint": checkpoint, "payload": canonical_bytes(payload).decode()})
+        if self.signals is not None:
+            session.after_commit(lambda: self.signals.notify('options.account', key))
 
     async def record(self, observation: BrokerAccountObservation, ownership: OrdersOwnershipEvidence,
                      capabilities: OptionAccountCapabilities) -> dict:

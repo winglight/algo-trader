@@ -90,10 +90,23 @@ def test_concurrent_same_snapshot_one_checkpoint_outbox_and_exact_decimal_after_
     async def scenario():
         async with database() as (repo, target, now, sessions):
             args = evidence(target, now[0])
+            notifications = []
+            class Signals:
+                async def notify(self, topic, key):
+                    # A separate DB connection must already see the effect.
+                    value = await repo.latest(target)
+                    notifications.append((topic, key, value['account_sequence']))
+            repo.signals = Signals()
             results = await asyncio.gather(*(repo.record(*args) for _ in range(6)))
             assert {r["account_sequence"] for r in results} == {1}
             assert len({r["checkpoint"] for r in results}) == 1
             assert results[0]["complete"]
+            assert notifications == [('options.account', account_key(target), 1)]
+            with pytest.raises(RuntimeError, match='rollback notification'):
+                async with sessions() as session:
+                    await repo._event(session, account_key(target), results[0]['checkpoint'], {'test': 'rollback'})
+                    raise RuntimeError('rollback notification')
+            assert len(notifications) == 1
             restarted = OptionAccountRepository(sessions, clock=lambda: now[0])
             assert await restarted.latest(target) == results[0]
             async with sessions() as session:
@@ -164,7 +177,6 @@ def test_assignment_retained_on_empty_pages_and_profile_switch_then_explicitly_o
     async def scenario():
         async with database() as (repo, target, now, sessions):
             now[0] = datetime.now(timezone.utc)
-            obs, owned, caps = evidence(target, now[0])
             spec, _ = inputs(target)
             spec = copy(spec, bindings=[copy(item, provider_contract_id=str(uuid4())).model_dump(mode="json") for item in spec.bindings])
             tokens = {"risk": "r" * 32, "account": "a" * 32, "orders": "o" * 32}
@@ -190,8 +202,12 @@ def test_assignment_retained_on_empty_pages_and_profile_switch_then_explicitly_o
                 # Retain the existing scenario's explicit source-completeness
                 # fixture; native acquisition itself never certifies it.
                 obs = copy(obs, executions_complete=True, lifecycle_complete=True, quality_reasons=[])
-                owned = copy(owned, lots=[copy(owned.lots[0], contract_id=leg.contract.contract_id).model_dump(mode="json")])
                 now[0] = datetime.now(timezone.utc)
+            # Collect the independent ownership fixture after native activity
+            # acquisition, matching Account's actual collection order. Do not
+            # expire it while constructing the HTTP/native test environment.
+            _, owned, caps = evidence(target, now[0])
+            owned = copy(owned, lots=[copy(owned.lots[0], contract_id=leg.contract.contract_id).model_dump(mode="json")])
             first = await repo.record(obs, owned, caps)
             assert not first["complete"] and first["unallocated_lifecycle"] == [event.revision_ref]
             changed = copy(target, profile_id="another-profile", expected_generation=2)
@@ -209,7 +225,7 @@ def test_assignment_retained_on_empty_pages_and_profile_switch_then_explicitly_o
             assert page["events"][0]["event"]["delivered_shares"] == -100
             final = await repo.record(copy(second_obs, snapshot_id="snapshot-3"),
                 copy(second_owned, allocated_lifecycle_refs=[event.revision_ref]), second_caps)
-            assert final["complete"]
+            assert final["complete"], final['blocking_reasons']
     asyncio.run(scenario())
 
 

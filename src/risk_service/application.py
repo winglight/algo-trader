@@ -1235,7 +1235,11 @@ def create_app(
         try:
             if guardian_enabled:
                 from .exposure_account_collector import ExposureAccountCollector
-                background_tasks.append(asyncio.create_task(ExposureAccountCollector(exposure_service).run(),
+                from ati_shared_sdk.common.change_signals import ChangeSignals
+                if resources.redis_manager is None:
+                    raise RuntimeError('Option account budget projection requires event transport')
+                background_tasks.append(asyncio.create_task(ExposureAccountCollector(exposure_service,
+                    signals=ChangeSignals(resources.redis_manager)).run(),
                     name="risk.account-budget"))
                 guardian.start()
             yield

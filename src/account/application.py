@@ -449,6 +449,12 @@ def create_app(
                     orders=resources.option_orders_ownership,
                 )
 
+        option_signals = None
+        if resources.redis_manager is not None and app.state.option_account_service is not None:
+            from ati_shared_sdk.common.change_signals import ChangeSignals
+            option_signals = ChangeSignals(resources.redis_manager)
+            app.state.option_account_service.repository.signals = option_signals
+
         app.state.account_service = account_service
 
         market_data_channels = {
@@ -582,12 +588,16 @@ def create_app(
             )
 
         await account_service.startup()
+        if option_signals is not None:
+            option_signals.notify('options.account')
 
         try:
             yield
         except asyncio.CancelledError:
             LOGGER.info("Account service lifespan cancelled; shutting down")
         finally:
+            if option_signals is not None:
+                await option_signals.close()
             for task in background_tasks:
                 task.cancel()
             if background_tasks:
