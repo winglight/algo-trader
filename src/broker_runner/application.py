@@ -1677,6 +1677,24 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     async def contract_details(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
         return await _active_adapter().request_contract_details(payload)
 
+    @app.post('/broker/contracts/session-calendar')
+    async def session_calendar(payload: Mapping[str, Any]) -> list[dict[str, str]]:
+        adapter = _active_adapter()
+        native = getattr(adapter,'request_session_calendar',None)
+        if not callable(native):
+            raise BrokerCapabilityError('Active adapter does not declare a native session calendar',code='session_calendar_not_supported')
+        try:
+            moment = datetime.fromisoformat(str(payload.get('timestamp') or '').replace('Z','+00:00'))
+            if moment.tzinfo is None or payload.get('session') not in {'RTH','ETH'} or not isinstance(payload.get('contract'),Mapping):
+                raise ValueError('Invalid session calendar query')
+        except ValueError as exc:
+            raise BrokerContractError('Invalid session calendar query') from exc
+        rows = await native(dict(payload['contract']),symbol=str(payload.get('symbol') or '').upper(),
+            session=payload['session'],session_profile=payload.get('session_profile'),timestamp=moment)
+        if _active_adapter() is not adapter:
+            raise BrokerConnectionError('Active adapter changed during calendar capture')
+        return rows
+
     @app.get("/broker/scanner/parameters")
     async def scanner_parameters() -> dict[str, Any]:
         return {"xml": await _active_adapter().request_scanner_parameters()}

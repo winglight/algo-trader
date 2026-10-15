@@ -23,6 +23,10 @@ class SessionRiskRuntime:
 
     async def process(self, keys=None):
         try:
+            if keys is None:
+                invalidate = getattr(getattr(self.service,'_session_calendar_loader',None),'invalidate',None)
+                if callable(invalidate):
+                    invalidate()
             await self.service.enforce_no_overnight_positions(discover=True)
         finally:
             self.arm()

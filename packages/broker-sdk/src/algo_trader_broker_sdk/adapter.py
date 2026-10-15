@@ -78,6 +78,12 @@ class BrokerAdapter(Protocol):
     async def stream_market_depth(self, contract: Mapping[str, Any], *, depth: int | None = None) -> AsyncIterator[DOMSnapshot]: ...
 
 
+class BrokerSessionCalendarExtension(Protocol):
+    """Optional normalized native sessions; provider fields remain in adapters."""
+    async def request_session_calendar(self, contract: Mapping[str, Any], *, symbol: str,
+        session: str, session_profile: str | None, timestamp: datetime) -> list[dict[str, str]]: ...
+
+
 class BrokerAdapterV2Extension(Protocol):
     """Optional Decimal V2 surface implemented by multi-asset adapters.
 
