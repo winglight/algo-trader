@@ -18,9 +18,6 @@ from ati_shared_sdk.common.options.models import ExecutionTarget
 from .options_context_repository import OptionContextRepository, VerifiedOptionConnection
 
 
-_BROKERS = {"ibkr_paper": "IBKR", "alpaca_paper": "ALPACA"}
-
-
 class RunnerOptionContext:
     def __init__(self, repository: OptionContextRepository, *, profile_service,
                  active_adapter: Callable, active_profile: Callable, selected_profile: Callable,
@@ -65,7 +62,7 @@ class RunnerOptionContext:
                 "ACCOUNT_REGISTRY_UNAVAILABLE", "The selected profile has no enabled verified account.")
         require(profile.configuration_status == "valid", "ACCOUNT_PROFILE_UNREADY", "Broker profile configuration is not verified.")
         manifest = active.manifest()
-        broker = _BROKERS.get(profile.adapter_type)
+        broker = getattr(manifest, "provider_id", None)
         require(broker is not None and active.adapter_id == profile.adapter_type and manifest.adapter_id == profile.adapter_type,
                 "EXECUTION_TARGET_CHANGED", "Active adapter does not match the verified profile.")
         require(manifest.environment == profile.environment and manifest.environment in {"PAPER", "LIVE"},

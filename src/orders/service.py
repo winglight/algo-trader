@@ -2616,7 +2616,11 @@ class OrderExecutionService:
             adapter_parameters=adapter_parameters,
         )
         if admission_intent is not None:
-            command = StockDispatchCommand(intent=admission_intent, stock=StockDispatchPayload.from_broker(request, admission_intent.context))
+            retained_order = await self._repository.get_by_id(admission_intent.order_id)
+            require(retained_order is not None and bool(retained_order.adapter_id),
+                    "DISPATCH_RECEIPT_INVALID", "Dispatch requires the retained order adapter identity.")
+            command = StockDispatchCommand(intent=admission_intent, expected_adapter_id=retained_order.adapter_id,
+                stock=StockDispatchPayload.from_broker(request, admission_intent.context))
             await self._exposure_admission.repository.bind_native(command)
             return await self._guarded_runner_client.place_guarded_stock_order(command)
         return await client.place_stock_order(request)

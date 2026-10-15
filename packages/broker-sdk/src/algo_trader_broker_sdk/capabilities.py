@@ -1,6 +1,7 @@
 """Adapter manifest and capability declarations."""
 
 from dataclasses import dataclass, field
+import re
 from datetime import datetime
 from typing import Any, Literal
 
@@ -39,6 +40,7 @@ class BrokerAdapterManifest:
     environment: Literal["SIMULATED", "PAPER", "LIVE"]
     entrypoint: str
     capabilities: BrokerCapabilities
+    provider_id: str | None = field(default=None, metadata={"omit_if_none": True})
 
     def __post_init__(self) -> None:
         self.adapter_id = str(self.adapter_id or "").strip()
@@ -56,6 +58,8 @@ class BrokerAdapterManifest:
             )
         ):
             raise BrokerContractError("broker adapter manifest identity fields are required")
+        if self.provider_id is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", self.provider_id):
+            raise BrokerContractError("adapter provider identity is invalid")
         if self.environment not in {"SIMULATED", "PAPER", "LIVE"}:
             raise BrokerContractError("broker adapter manifest environment is invalid")
         if self.capabilities.environment != self.environment:

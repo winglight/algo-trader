@@ -150,6 +150,10 @@ class ExposureDispatchRepository:
             stored = self._read(await row(session, "SELECT * FROM order_exposure_dispatch WHERE account_key=:key AND order_id=:order", params))
             require(stored["phase"] == "SENDING", "EXPOSURE_DISPATCH_UNRESOLVED", "Only a claimed send can bind its native payload.")
             self._match_native(stored, command)
+            order = await row(session, "SELECT adapter_id FROM orders WHERE id=:id FOR UPDATE", {"id": command.intent.order_id})
+            require(order is not None and command.expected_adapter_id is not None and
+                    order["adapter_id"] == command.expected_adapter_id,
+                    "DISPATCH_RECEIPT_INVALID", "Dispatch adapter differs from the retained order.")
             if stored.get("native_dispatch") is not None:
                 require(stored["native_dispatch"] == command, "IDEMPOTENCY_CONFLICT", "Native dispatch is immutable.")
                 return

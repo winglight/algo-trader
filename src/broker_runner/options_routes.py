@@ -128,7 +128,7 @@ async def _invoke(request, request_type, response_type, method, *, allowed=READE
 
 @router.post("/context")
 async def context(request: Request):
-    runtime = _authorize(request, CONTEXT_READERS)
+    runtime = _authorize(request, READERS)
     parsed = await _parse(request, OptionContextRequest)
     try:
         return dataclass_to_payload(await runtime.establish(parsed))

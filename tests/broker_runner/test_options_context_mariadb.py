@@ -112,7 +112,7 @@ def test_broker_and_environment_are_separate_identity_namespaces():
     async def scenario():
         async with database() as (repo, native_hash, sessions):
             targets = [await repo.activate(proof(native_hash, broker=broker, environment=environment))
-                for broker, environment in [("ALPACA", "PAPER"), ("ALPACA", "LIVE"), ("IBKR", "PAPER")]]
+                for broker, environment in [("ALPACA", "PAPER"), ("ALPACA", "LIVE"), ("provider-v3", "PAPER")]]
             assert len({target.account_id for target in targets}) == 3
     asyncio.run(scenario())
 
@@ -130,6 +130,7 @@ def test_two_competing_runners_cannot_both_pass_latest_fence():
 
 class FixtureAdapter:
     adapter_id = "alpaca_paper"
+    provider_id = "ALPACA"
     def __init__(self, native):
         self.native = native
         self.connected = True
@@ -141,7 +142,7 @@ class FixtureAdapter:
     def capabilities(self):
         return BrokerCapabilities(adapter_name=self.adapter_id, environment="PAPER", options_protocol_version="options/1.0")
     def manifest(self):
-        return SimpleNamespace(adapter_id=self.adapter_id, environment="PAPER")
+        return SimpleNamespace(adapter_id=self.adapter_id, provider_id=self.provider_id, environment="PAPER")
     def connection_state_snapshot(self):
         return BrokerConnectionState(connected=self.connected, adapter=self.adapter_id, connected_since=self.since)
     async def get_account_summary(self, account):
@@ -156,7 +157,7 @@ def runtime(repo, native_hash, *, broker="ALPACA"):
     # Synthetic HMAC adapter keeps a random DB test namespace, while the
     # profile-binding comparison still uses the real credential cipher.
     native = ("DU-fixture-" if broker == "IBKR" else "fixture-") + native_hash
-    adapter_id = "ibkr_paper" if broker == "IBKR" else "alpaca_paper"
+    adapter_id = {"IBKR": "ibkr_paper", "ALPACA": "alpaca_paper"}.get(broker, "fixture-provider-v3")
     cipher = BrokerCredentialCipher(b"k" * 32, hmac_key=b"h" * 32)
     raw_hash = cipher.account_ref_hash(adapter_id, native)
     real_hash = cipher.account_ref_hash
@@ -171,6 +172,7 @@ def runtime(repo, native_hash, *, broker="ALPACA"):
             return account if account_id == profile.current_broker_account_id else None
     adapter = FixtureAdapter(native)
     adapter.adapter_id = adapter_id
+    adapter.provider_id = broker
     selected = [profile.profile_id]
     async def selection(): return selected[0]
     async def no_switch(): return None
@@ -181,10 +183,11 @@ def runtime(repo, native_hash, *, broker="ALPACA"):
     return context, request, adapter, profile, account, selected
 
 
-def test_runtime_verifies_selected_native_account_and_reconnects_without_resetting_financial_identity():
+@pytest.mark.parametrize("provider", ["ALPACA", "IBKR", "provider-v3"])
+def test_runtime_verifies_selected_native_account_and_reconnects_without_resetting_financial_identity(provider):
     async def scenario():
         async with database() as (repo, native_hash, sessions):
-            context, request, adapter, profile, account, selected = runtime(repo, native_hash)
+            context, request, adapter, profile, account, selected = runtime(repo, native_hash, broker=provider)
             first = await context.establish(request)
             assert (await context.establish(request)).scope == first.scope
             assert adapter.summary_calls == 1

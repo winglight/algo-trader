@@ -321,7 +321,7 @@ def test_unresolved_broker_evidence_blocks_new_admission_but_not_historical_rece
             inbox = OptionEventInbox(sessions)
             if evidence == "raw": await inbox.receive(target, source="fixture", raw_payload=b"unknown")
             else: await apply(inbox, target, status(target, command, "FILLED"))
-            assert await groups.accept(command, spec, issuer="options", guardian_instance_id="guardian") == receipt
+            assert await groups.accept(command, spec, adapter_id="alpaca_paper", issuer="options", guardian_instance_id="guardian") == receipt
             spec, next_command = inputs(target, "next")
             with pytest.raises(OptionDomainError, match="ORDER_RECONCILIATION_REQUIRED"):
                 await prepare(groups, sessions, spec, next_command)

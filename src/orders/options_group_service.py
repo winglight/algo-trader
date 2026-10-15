@@ -126,6 +126,18 @@ class OptionGroupService:
                 LOGGER.exception("Option group dispatch pass failed")
             await asyncio.sleep(1)
 
+    async def _adapter_identity(self, target):
+        from ati_shared_sdk.common.options.market_reads import market_scope
+        from ati_shared_sdk.common.options.canonical import utc_datetime
+        from datetime import datetime, timezone
+        runner = self.runner or getattr(self.guard, "client", None)
+        require(runner is not None, "ORDERS_CONTEXT_UNAVAILABLE", "Current adapter identity requires authenticated Runner capabilities.")
+        capabilities = await runner.option_capabilities(market_scope(target))
+        require(utc_datetime(capabilities.observed_at) <= datetime.now(timezone.utc) < utc_datetime(capabilities.expires_at),
+                "CAPABILITY_EXPIRED", "Current adapter capabilities expired.")
+        await self.guard.guard(target)
+        return capabilities.adapter_id
+
     async def accept_close(self, command):
         command = OptionOrderGroupCommand.model_validate(command.model_dump(mode="json"))
         group = command.order_group
@@ -142,7 +154,7 @@ class OptionGroupService:
                     "REPLACEMENT_EVIDENCE_INVALID", "Risk replacement authority must retain the exact Orders reconciliation.")
             receipt = await self.repository.accept(command, details.spec,
                 issuer=issuer,
-                guardian_instance_id=authority.guardian_instance_id, close_permit=permit, replacement_receipt=replacement)
+                guardian_instance_id=authority.guardian_instance_id, adapter_id=await self._adapter_identity(group.execution_target), close_permit=permit, replacement_receipt=replacement)
         await self.guard.guard(group.execution_target)
         return receipt
 
@@ -162,6 +174,6 @@ class OptionGroupService:
             require(terms is None or (replacement is not None and terms.reconciliation_hash == replacement.receipt_hash),
                     "REPLACEMENT_EVIDENCE_INVALID", "Risk must retain the exact opening reconciliation.")
             receipt = await self.repository.accept(command, details.spec, issuer="options",
-                guardian_instance_id=details.session.guardian_owner, replacement_receipt=replacement)
+                guardian_instance_id=details.session.guardian_owner, adapter_id=await self._adapter_identity(group.execution_target), replacement_receipt=replacement)
         await self.guard.guard(group.execution_target)
         return receipt
