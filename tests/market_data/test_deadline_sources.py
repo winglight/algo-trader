@@ -1,0 +1,132 @@
+import asyncio
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from src.market_data.service import MarketDataService, _SubscriptionHandle, SubscriptionFeatureState
+from src.market_data.config import MarketDataServiceSettings, MarketDataSubscription
+from tests.orders.test_options_journal_push import until
+
+
+@pytest.mark.asyncio
+async def test_market_stays_idle_and_checks_only_the_stream_whose_native_source_expired():
+    service = MarketDataService(MarketDataServiceSettings())
+    service._deadlines.sync = AsyncMock()
+    service._check_stream_activity = AsyncMock()
+    service._cleanup_expired_websocket_owners = AsyncMock()
+    service._cleanup_passive_records = AsyncMock()
+    task = asyncio.create_task(service._stream_activity_watchdog())
+    try:
+        await until(lambda: service._deadlines.sync.await_count == 1)
+        await asyncio.sleep(.03)
+        service._check_stream_activity.assert_not_awaited()
+        service._cleanup_expired_websocket_owners.assert_not_awaited()
+        service._deadlines.schedule(('stream','one','latest_price'), datetime.now(timezone.utc)+timedelta(milliseconds=10),
+            (1,None,None), set())
+        await until(lambda: service._check_stream_activity.await_count == 1)
+        assert service._check_stream_activity.await_args.kwargs['allowed_streams'] == {('one','latest_price')}
+        service._deadlines.notify()
+        await asyncio.sleep(.03)
+        assert service._check_stream_activity.await_count == 1
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_cached_or_read_publication_never_changes_native_stream_health_or_attempts():
+    service = MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(symbol='SPY', enable_latest_price=True, enable_ticker=False, enable_dom=False, enable_bars=False)
+    owner = SubscriptionFeatureState()
+    owner.add_reference('account', config)
+    service._subscriptions['SPY'] = _SubscriptionHandle(service, config, object())
+    service._subscription_owners['SPY'] = {'account':owner}
+    original = datetime.now(timezone.utc)-timedelta(minutes=1)
+    service._stream_push_marks['SPY'] = {'latest_price':original}
+    service._stream_resubscribe_attempts['SPY'] = {'latest_price':2}
+    service._latest_price['SPY'] = {'price':500, 'delivery_kind':'READ'}
+    for kind in ('READ','CACHED'):
+        await service._mark_stream_push('SPY','latest_price',delivery_kind=kind)
+    assert service._stream_push_marks['SPY']['latest_price'] == original
+    assert service._stream_resubscribe_attempts['SPY']['latest_price'] == 2
+    assert not service._native_latest_price and not service._deadlines.changed.is_set()
+    service._latest_price['SPY'] = {'price':501,'delivery_kind':'PUSH'}
+    await service._mark_stream_push('SPY','latest_price')
+    assert service._native_latest_price['SPY']['price'] == 501 and service._deadlines.changed.is_set()
+    assert 'SPY' not in service._stream_resubscribe_attempts
+    await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_broker_health_is_probed_once_at_start_and_on_actual_connection_or_stream_events():
+    service = MarketDataService(MarketDataServiceSettings(ib_healthcheck_interval_seconds=.01))
+    service._probe_ib_health = AsyncMock()
+    service._ensure_ib_health_monitor()
+    try:
+        await until(lambda: service._probe_ib_health.await_count == 1)
+        await asyncio.sleep(.05)
+        assert service._probe_ib_health.await_count == 1
+        service._broker_health_changed.set()
+        await until(lambda: service._probe_ib_health.await_count == 2)
+        await asyncio.sleep(.05)
+        assert service._probe_ib_health.await_count == 2
+    finally:
+        await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_real_websocket_owner_and_passive_retention_deadlines_cleanup_without_periodic_passes():
+    service = MarketDataService(MarketDataServiceSettings(websocket_owner_ttl_seconds=.03, passive_config_ttl_seconds=.03))
+    service._live_market_data_paused = lambda **kwargs: (False,0)
+    config = MarketDataSubscription(symbol='SPY', enable_latest_price=True, enable_ticker=False, enable_dom=False, enable_bars=False)
+    owner = SubscriptionFeatureState()
+    owner.add_reference('ws:client', config)
+    service._subscriptions['SPY'] = _SubscriptionHandle(service, config, object())
+    service._subscription_owners['SPY'] = {'ws:client':owner}
+    task = asyncio.create_task(service._stream_activity_watchdog())
+    try:
+        await until(lambda: 'SPY' not in service._subscriptions)
+        await until(lambda: 'SPY' not in service._passive_configs)
+        assert not service._deadlines.timers
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_native_expiry_emits_owned_loss_once_and_snapshot_echo_never_rearms_it():
+    service = MarketDataService(MarketDataServiceSettings(latest_price_max_delay_seconds=.01, stream_watchdog_timeout=.01))
+    service._live_market_data_paused = lambda **kwargs: (False,0)
+    config = MarketDataSubscription(symbol='SPY', enable_latest_price=True, enable_ticker=False, enable_dom=False, enable_bars=False)
+    owner = SubscriptionFeatureState()
+    owner.add_reference('risk-service', config)
+    service._subscriptions['SPY'] = _SubscriptionHandle(service, config, object())
+    service._subscription_owners['SPY'] = {'risk-service':owner}
+    changes = Mock()
+    service.change_signals = changes
+    observed = asyncio.Event()
+    async def check(**kwargs): observed.set()
+    service._check_stream_activity = AsyncMock(side_effect=check)
+    task = asyncio.create_task(service._stream_activity_watchdog())
+    try:
+        await asyncio.sleep(0)
+        service._latest_price['SPY'] = {'price':500, 'price_source':'last', 'delivery_kind':'PUSH',
+            'observed_at':datetime.now(timezone.utc).isoformat()}
+        await service._mark_stream_push('SPY','latest_price')
+        await asyncio.wait_for(observed.wait(), 2)
+        service._check_stream_activity.assert_awaited_once()
+        changes.notify.assert_called_once_with('market.subscription.lost','risk-service')
+        service._latest_price['SPY'] = {'price':501, 'price_source':'last', 'delivery_kind':'READ',
+            'observed_at':datetime.now(timezone.utc).isoformat()}
+        await service._mark_stream_push('SPY','latest_price',delivery_kind='READ')
+        service._deadlines.notify()  # Even another material maintenance source cannot reinterpret READ as PUSH.
+        await asyncio.sleep(1.1)
+        assert service._check_stream_activity.await_count == 1
+        changes.notify.assert_called_once()
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await service.shutdown()

@@ -1808,6 +1808,7 @@ class _SubscriptionHandle:
             self.dom_started_at = now
         elif stream in {"ticker", "latest_price"}:
             self.ticker_started_at = now
+        self.service._deadlines.notify()
 
     def _mark_stream_stopped(self, stream: str) -> None:
         if stream == "bars":
@@ -1816,6 +1817,8 @@ class _SubscriptionHandle:
             self.dom_started_at = None
         elif stream in {"ticker", "latest_price"}:
             self.ticker_started_at = None
+        self.service._deadlines.notify()
+        self.service._broker_health_changed.set()
 
     def stream_started_at(self, stream: str) -> float | None:
         if stream == "bars":
@@ -2686,6 +2689,8 @@ class MarketDataService:
         self._latest_dom: dict[str, Mapping[str, Any]] = {}
         self._latest_ticker: dict[str, Mapping[str, Any]] = {}
         self._latest_price: dict[str, Mapping[str, Any]] = {}
+        self._native_latest_price: dict[str, Mapping[str, Any]] = {}
+        self.change_signals = None
         self._latest_bar: dict[str, Mapping[str, Any]] = {}
         self._perpetual_market_data: PerpetualMarketDataCache | None = None
         self._historical_bars: dict[str, deque[Mapping[str, Any]]] = {}
@@ -2709,6 +2714,10 @@ class MarketDataService:
         )
         self._stream_watchdog_task: asyncio.Task[None] | None = None
         self._ib_health_task: asyncio.Task[None] | None = None
+        self._broker_health_changed = asyncio.Event()
+        self._closing = False
+        from .deadlines import MarketDeadlines
+        self._deadlines = MarketDeadlines(self)
         self._ib_startup_task: asyncio.Task[None] | None = None
         self._qualification_recovery_task: asyncio.Task[None] | None = None
         self._bootstrap_tasks: dict[str, asyncio.Task[None]] = {}
@@ -2760,6 +2769,7 @@ class MarketDataService:
     async def startup(self) -> None:
         """Start persistence and kick off IB warmup without blocking HTTP startup."""
 
+        self._closing = False
         await self._ensure_persistence_started()
         supervisor = self._ib_supervisor
         if supervisor is not None:
@@ -2775,7 +2785,14 @@ class MarketDataService:
 
     async def shutdown(self) -> None:
         """Terminate streams and release resources."""
-
+        self._closing = True
+        for name in ('_stream_watchdog_task', '_ib_health_task'):
+            task = getattr(self, name)
+            setattr(self, name, None)
+            if task is not None:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
         async with self._subscriptions_lock:
             handles = list(self._subscriptions.values())
             self._subscriptions.clear()
@@ -2831,18 +2848,6 @@ class MarketDataService:
                 LOGGER.exception("Failed to shut down market data persistence worker")
             finally:
                 self._persistence_started = False
-        task = self._stream_watchdog_task
-        if task is not None:
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
-            self._stream_watchdog_task = None
-        health_task = self._ib_health_task
-        if health_task is not None:
-            health_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await health_task
-            self._ib_health_task = None
 
     def _ensure_ib_startup_task(self) -> None:
         task = self._ib_startup_task
@@ -3628,6 +3633,7 @@ class MarketDataService:
             self._stream_stale_log_marks,
             self._stream_deferred_log_marks,
             self._stream_stale_escalation_marks,
+            self._native_latest_price,
         ):
             marks.pop(subscription_id, None)
         self._latest_price_snapshot_fallback_marks.pop(subscription_id, None)
@@ -5200,6 +5206,7 @@ class MarketDataService:
                     return
                 if self._bootstrap_tasks.get(subscription_id) is current:
                     self._bootstrap_tasks.pop(subscription_id, None)
+                    self._deadlines.notify()
 
         self._bootstrap_tasks[subscription_id] = asyncio.create_task(
             _run(),
@@ -5420,7 +5427,7 @@ class MarketDataService:
                 self._indicator_channel(handle.config.symbol),
                 indicator_snapshot,
             )
-            await self._mark_stream_push(handle.config.subscription_id, "bars")
+            await self._mark_stream_push(handle.config.subscription_id, "bars", delivery_kind='READ')
             return False
 
         return needs_backfill and bootstrap_blocked
@@ -5755,6 +5762,8 @@ class MarketDataService:
         # the same Redis keys, so the source marker must reflect the currently
         # connected adapter before cached datasets are read or overwritten.
         self._broker_manifest_cache = None
+        self._deadlines.reset()
+        self._broker_health_changed.set()
 
         try:
             client = await self._ensure_ib_client()
@@ -7246,13 +7255,13 @@ class MarketDataService:
             self._latest_price[handle.config.subscription_id] = latest_price_payload
         if handle.config.enable_ticker:
             await self._publish(handle.config.ticker_channel_name(self.settings), payload)
-            await self._mark_stream_push(handle.config.subscription_id, "ticker")
+            await self._mark_stream_push(handle.config.subscription_id, "ticker", delivery_kind='READ')
         if getattr(handle.config, "enable_latest_price", False):
             await self._publish(
                 handle.config.latest_price_channel_name(self.settings),
                 latest_price_payload,
             )
-            await self._mark_stream_push(handle.config.subscription_id, "latest_price")
+            await self._mark_stream_push(handle.config.subscription_id, "latest_price", delivery_kind='READ')
         return True
 
     def _build_placeholder_snapshot(
@@ -7325,6 +7334,7 @@ class MarketDataService:
                 config=config, owners=owners
             )
             self._passive_marks[config.subscription_id] = datetime.now(UTC)
+        self._deadlines.notify()
 
     def _default_contract_factory(self, config: MarketDataSubscription) -> Any:
         if config.contract is not None:
@@ -7951,7 +7961,9 @@ class MarketDataService:
         except Exception:  # pragma: no cover - runtime publish failure
             LOGGER.exception("Failed to publish market data payload to %s", channel)
 
-    async def _mark_stream_push(self, subscription_id: str, stream: str) -> None:
+    async def _mark_stream_push(self, subscription_id: str, stream: str, *, delivery_kind='PUSH') -> None:
+        if delivery_kind != 'PUSH':
+            return
         async with self._subscriptions_lock:
             owners = self._subscription_owners.get(subscription_id)
             if not owners:
@@ -7959,6 +7971,8 @@ class MarketDataService:
             timestamp = datetime.now(UTC)
             stream_marks = self._stream_push_marks.setdefault(subscription_id, {})
             stream_marks[stream] = timestamp
+            if stream == 'latest_price' and subscription_id in self._latest_price:
+                self._native_latest_price[subscription_id] = dict(self._latest_price[subscription_id])
             attempts = self._stream_resubscribe_attempts.get(subscription_id)
             if attempts and stream in attempts:
                 attempts.pop(stream, None)
@@ -7966,6 +7980,7 @@ class MarketDataService:
                     self._stream_resubscribe_attempts.pop(subscription_id, None)
             for state in owners.values():
                 state.record_activity(stream, timestamp=timestamp)
+        self._deadlines.notify()
         self._clear_competing_live_session(
             subscription_id=subscription_id,
             stream=stream,
@@ -8412,6 +8427,9 @@ class MarketDataService:
         return False
 
     def _ensure_stream_watchdog(self) -> None:
+        if self._closing:
+            return
+        self._deadlines.notify()
         task = self._stream_watchdog_task
         if task is None or task.done():
             self._stream_watchdog_task = asyncio.create_task(
@@ -8419,6 +8437,9 @@ class MarketDataService:
             )
 
     def _ensure_ib_health_monitor(self) -> None:
+        if self._closing:
+            return
+        self._broker_health_changed.set()
         task = self._ib_health_task
         if task is None or task.done():
             self._ib_health_task = asyncio.create_task(
@@ -8426,27 +8447,7 @@ class MarketDataService:
             )
 
     async def _stream_activity_watchdog(self) -> None:
-        interval = float(getattr(self.settings, "stream_watchdog_interval", 5.0) or 5.0)
-        timeout = float(getattr(self.settings, "stream_watchdog_timeout", 30.0) or 30.0)
-        interval = max(interval, 0.25)
-        timeout = max(timeout, 1.0)
-        while True:
-            try:
-                await asyncio.sleep(self._watchdog_sleep_interval(interval))
-                await self._cleanup_expired_websocket_owners()
-                await self._publish_latest_price_heartbeats()
-                await self._check_stream_activity(timeout_seconds=timeout)
-                await self._cleanup_passive_records()
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # pragma: no cover - defensive monitoring
-                # A transient cleanup, heartbeat, or broker error must not kill
-                # the only loop responsible for detecting stale subscriptions.
-                # In particular, an error during the daily market break must
-                # not leave streams dormant after the market reopens.
-                LOGGER.exception(
-                    "Stream activity watchdog pass failed; continuing monitoring"
-                )
+        await self._deadlines.run()
 
     def _watchdog_sleep_interval(self, default_interval: float) -> float:
         return max(default_interval, 1.0)
@@ -8495,6 +8496,7 @@ class MarketDataService:
             await self._mark_stream_push(
                 handle.config.subscription_id,
                 "latest_price",
+                delivery_kind='CACHED',
             )
 
     async def _cleanup_expired_websocket_owners(self) -> None:
@@ -8650,17 +8652,19 @@ class MarketDataService:
                     self._dom_processors.pop(key, None)
 
     async def _ib_health_monitor_loop(self) -> None:
-        interval = max(1.0, float(self.settings.ib_healthcheck_interval_seconds))
-        try:
-            while True:
-                await asyncio.sleep(interval)
+        while not self._closing:
+            await self._broker_health_changed.wait()
+            self._broker_health_changed.clear()
+            if self._closing:
+                return
+            try:
                 await self._probe_ib_health()
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # pragma: no cover - defensive monitoring
-            LOGGER.exception("IB health monitor encountered an unexpected error")
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                LOGGER.exception('Broker health awaits another actual connection or stream event')
 
-    async def _check_stream_activity(self, *, timeout_seconds: float) -> None:
+    async def _check_stream_activity(self, *, timeout_seconds: float, allowed_streams=None) -> None:
         if not await self._watchdog_can_restart_streams():
             return
         async with self._subscriptions_lock:
@@ -8689,6 +8693,8 @@ class MarketDataService:
             for stream, enabled in active_streams.items():
                 if not enabled:
                     continue
+                if allowed_streams is not None and (subscription_id,stream) not in allowed_streams:
+                    continue
                 paused, _ = self._live_market_data_paused(
                     symbol=getattr(handle.config, "symbol", None),
                     exchange=getattr(handle.config, "exchange", None),
@@ -8699,6 +8705,8 @@ class MarketDataService:
                 if stream == "bars" and bootstrap_task is not None and not bootstrap_task.done():
                     continue
                 latest_price_payload = latest_price_snapshot.get(subscription_id)
+                if latest_price_payload is not None and (latest_price_payload.get('delivery_kind') in {'READ','CACHED'} or latest_price_payload.get('heartbeat')):
+                    latest_price_payload = self._native_latest_price.get(subscription_id)
                 stream_timeout_seconds = self._stream_watchdog_timeout_seconds(
                     handle,
                     stream,
@@ -8734,7 +8742,6 @@ class MarketDataService:
                         effective_staleness_seconds is not None
                         and effective_staleness_seconds <= stream_timeout_seconds
                     ):
-                        await self._mark_stream_push(subscription_id, "latest_price")
                         staleness_seconds = effective_staleness_seconds
                         stale = False
                     elif effective_staleness_seconds is not None:
@@ -9015,7 +9022,7 @@ class MarketDataService:
             config.latest_price_channel_name(self.settings),
             latest_price_payload,
         )
-        await self._mark_stream_push(config.subscription_id, "latest_price")
+        await self._mark_stream_push(config.subscription_id, "latest_price", delivery_kind='READ')
         attempts = self._stream_resubscribe_attempts.get(config.subscription_id)
         if attempts is not None:
             attempts.pop("latest_price", None)
