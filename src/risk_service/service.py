@@ -79,8 +79,6 @@ from .state import PositionState, PriceState, RiskStateStore, compute_unrealized
 
 LOGGER = logging.getLogger(__name__)
 
-_DEFAULT_MARKET_DATA_RETRY_INTERVAL = 5.0
-_MAX_MARKET_DATA_RECOVERY_ATTEMPTS = 5
 _REVERSE_SIGNAL_POLICIES = {"ignore", "reduce_only", "close_only", "reduce_then_close"}
 _AUTO_INACTIVE_ZOMBIE_REASON = "Auto-inactive: zombie order"
 
@@ -476,6 +474,7 @@ class RiskService:
         self._subscription_metrics = SubscriptionHealthMetrics()
         self._subscription_refresh_task: asyncio.Task[None] | None = None
         self._subscription_refresh_requested = False
+        self._market_subscription_runtime = None
         self._position_subscription_targets: set[tuple[str, str | None]] | None = None
         self._subscription_sync_lock = asyncio.Lock()
         self._exit_position_epsilon = max(
@@ -680,10 +679,13 @@ class RiskService:
     ) -> None:
         """Configure the bootstrapper used to manage market data subscriptions."""
 
+        changed = helper is not self._market_data_helper or owner_id != self._market_data_owner_id
         self._market_data_helper = helper
         self._market_data_owner_id = owner_id
         self._market_data_throttles = dict(throttles or {})
         self._market_data_metadata_factory = metadata_factory
+        if changed and self._market_subscription_runtime is not None:
+            self._market_subscription_runtime.notify()
 
     def _build_subscription_metadata(
         self,
@@ -4970,36 +4972,19 @@ class RiskService:
             )
 
     async def recover_market_data_subscriptions(self, *, reason: str) -> bool:
-        """Verify and restore Risk-owned streams with a finite retry budget."""
-
-        retry_interval = self.settings.market_data_retry_interval_seconds
-        delay = _DEFAULT_MARKET_DATA_RETRY_INTERVAL if retry_interval is None else max(retry_interval, 0.0)
-        for attempt in range(1, _MAX_MARKET_DATA_RECOVERY_ATTEMPTS + 1):
-            try:
-                if await self.refresh_market_data_subscriptions(reconcile_downstream=True):
-                    LOGGER.info(
-                        "Risk market-data subscription recovery succeeded | reason=%s attempt=%s",
-                        reason,
-                        attempt,
-                    )
-                    return True
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                self.record_subscription_failure()
-                LOGGER.exception(
-                    "Risk market-data subscription recovery attempt failed | reason=%s attempt=%s",
-                    reason,
-                    attempt,
-                )
-            if attempt < _MAX_MARKET_DATA_RECOVERY_ATTEMPTS:
-                self.record_subscription_retry()
-                await asyncio.sleep(delay)
-        LOGGER.error(
-            "Risk market-data subscription recovery exhausted | reason=%s attempts=%s",
-            reason,
-            _MAX_MARKET_DATA_RECOVERY_ATTEMPTS,
-        )
+        """One restoration per actual source; failures await another source."""
+        try:
+            if await self.refresh_market_data_subscriptions(reconcile_downstream=True):
+                return True
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self.record_subscription_failure()
+            LOGGER.exception('Risk market-data restoration failed; awaiting source | reason=%s', reason)
+        finally:
+            if self._market_subscription_runtime is not None:
+                self._market_subscription_runtime.arm()
+        LOGGER.error('Risk market-data unavailable; awaiting source | reason=%s', reason)
         targets = self._collect_rule_subscription_targets()
         position_targets = await self._collect_position_latest_price_subscription_targets()
         for key, owners in position_targets.items():
@@ -5021,7 +5006,7 @@ class RiskService:
                     metrics={
                         "reason": reason,
                         "timeframe": timeframe or "latest_price",
-                        "attempts": _MAX_MARKET_DATA_RECOVERY_ATTEMPTS,
+                        "attempts": 1,
                         "owners": ",".join(sorted(owners)),
                     },
                     actions=(
@@ -5085,8 +5070,9 @@ class RiskService:
 
     async def _run_subscription_refresh_loop(self) -> None:
         try:
-            self._subscription_refresh_requested = False
-            await self.recover_market_data_subscriptions(reason="refresh_requested")
+            while self._subscription_refresh_requested:
+                self._subscription_refresh_requested = False
+                await self.recover_market_data_subscriptions(reason="refresh_requested")
         finally:
             self._subscription_refresh_task = None
 

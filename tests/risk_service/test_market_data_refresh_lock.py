@@ -510,7 +510,7 @@ async def test_refresh_forces_latest_price_subscription_when_risk_owner_missing_
 
 
 @pytest.mark.asyncio
-async def test_subscription_recovery_has_a_finite_retry_budget() -> None:
+async def test_subscription_failure_waits_for_another_actual_source() -> None:
     class _MarketDataHelper:
         def __init__(self) -> None:
             self.ensure_calls = 0
@@ -545,7 +545,7 @@ async def test_subscription_recovery_has_a_finite_retry_budget() -> None:
     service._market_data_subscription_open = lambda _symbol, _now=None: (True, None)  # type: ignore[method-assign]
 
     assert await service.recover_market_data_subscriptions(reason="test") is False
-    assert helper.ensure_calls == 5
+    assert helper.ensure_calls == 1
     events = await service.list_recent_events()
     assert len(events) == 1
     assert events[0].rule_id == "system:market-data-subscription"
