@@ -2,6 +2,7 @@ fastapi>=0.110.3,<0.111
 pydantic>=2.11.0
 redis>=5.3.1,<6.0
 uvicorn[standard]>=0.31.1
+watchfiles>=1.1.1,<2
 ib_async>=2.0.1
 httpx>=0.27.2
 websockets>=15.0,<16
