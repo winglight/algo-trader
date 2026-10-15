@@ -12,21 +12,12 @@ from uuid import uuid4
 
 from ati_shared_sdk.common.broker.dto import dataclass_to_payload
 from ati_shared_sdk.common.broker.errors import BrokerError
+from algo_trader_broker_sdk.errors import is_transport_failure
 from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 
 
 LOGGER = logging.getLogger(__name__)
 
-_PERMANENT_STREAM_ERROR_CODES = {
-    "screener_not_supported",
-    "screener_scanner_code_disabled",
-    "screener_scanner_filter_not_allowed",
-    "screener_scanner_parameter_invalid",
-    "screener_scanner_subscription_limit",
-    "screener_market_data_competing_session",
-    "screener_fundamental_permission_denied",
-    "screener_news_permission_denied",
-}
 
 
 @dataclass(slots=True)
@@ -204,7 +195,7 @@ class BrokerStreamManager:
                     )
                     await self.stop_stream(stream_id)
                     return
-                await asyncio.sleep(min(remaining, 5.0))
+                await asyncio.sleep(remaining)
         except asyncio.CancelledError:
             raise
 
@@ -252,7 +243,7 @@ class BrokerStreamManager:
                     raise
                 except Exception as exc:
                     code = exc.code if isinstance(exc, BrokerError) else "broker_stream_error"
-                    permanent = code in _PERMANENT_STREAM_ERROR_CODES
+                    permanent = not is_transport_failure(exc)
                     await self._publish_envelope(
                         stream_id,
                         stream_type,

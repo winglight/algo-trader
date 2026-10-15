@@ -22,6 +22,7 @@ from typing import Any, Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
 import httpx
+from algo_trader_broker_sdk.errors import is_transport_failure
 from ati_shared_sdk.common.broker.instrument_query import BrokerContract as Contract, contract_descriptor
 from ati_shared_sdk.common.broker.instrument_factory import BrokerContractFactory
 
@@ -1777,6 +1778,7 @@ class _SubscriptionHandle:
     dom_request_id: int | None = field(default=None, init=False, repr=False)
     ticker_request_id: int | None = field(default=None, init=False, repr=False)
     unsupported_streams: dict[str, str] = field(default_factory=dict, init=False, repr=False)
+    blocked_streams: dict[str, str] = field(default_factory=dict, init=False, repr=False)
 
     def _enabled_features(self) -> list[str]:
         features: list[str] = []
@@ -1924,6 +1926,8 @@ class _SubscriptionHandle:
         return await self._stop_stream_task("ticker")
 
     async def start(self, *, start_bars: bool = True) -> None:
+        self.blocked_streams.clear()
+        self.unsupported_streams.clear()
         self.started_at = monotonic()
         LOGGER.info(
             "market.subscription.started",
@@ -1972,6 +1976,14 @@ class _SubscriptionHandle:
             self.ticker_started_at = None
         return all_stopped
 
+    def _await_source(self, stream, exc):
+        self.blocked_streams[stream] = str(exc)
+        LOGGER.error('Market stream awaits an actual source change | subscription=%s stream=%s error=%s',
+            self.config.subscription_id, stream, exc)
+        if self.service.change_signals is not None:
+            for owner in self.service._subscription_owners.get(self.config.subscription_id, {}):
+                self.service.change_signals.notify('market.subscription.lost', owner)
+
     async def _run_bar_stream(self) -> None:
         competing_session_failures = 0
         try:
@@ -2001,20 +2013,8 @@ class _SubscriptionHandle:
                         continue
                     client = await self.service._ensure_ib_client()
                     if client is None:
-                        if self.service.settings.allow_degraded_mode:
-                            LOGGER.warning(
-                                "IB client unavailable, bar stream disabled for %s in degraded mode",
-                                self.config.subscription_id,
-                            )
-                            # In degraded mode, we'll just wait and retry periodically
-                            await asyncio.sleep(
-                                max(5.0, self.config.restart_delay(self.service.settings))
-                            )
-                            continue
-                        else:
-                            raise MarketDataServiceError(
-                                f"IB client unavailable for bar stream {self.config.subscription_id}"
-                            )
+                        self._await_source(('latest_price' if self.config.enable_latest_price else 'ticker'), MarketDataServiceError('Broker Runner unavailable'))
+                        break
 
                     contract = await self.ensure_contract()
                     timeframe = self.config.resolved_bar_timeframe(
@@ -2073,105 +2073,12 @@ class _SubscriptionHandle:
                             await _close_async_iterator(stream)
                 except asyncio.CancelledError:
                     raise
-                except MarketDataServiceError as exc:
-                    LOGGER.error(
-                        "Bar stream provisioning failed for %s: %s",
-                        self.config.subscription_id,
-                        exc,
-                    )
-                    if not self.config.should_auto_restart(self.service.settings):
-                        break
-                    await asyncio.sleep(
-                        max(0.5, self.config.restart_delay(self.service.settings))
-                    )
-                    continue
-                except IBMarketDataError as exc:
-                    error_text = str(exc)
-                    default_delay = max(0.1, self.config.restart_delay(self.service.settings))
-                    if _is_non_retryable_broker_capability(exc):
-                        competing_session_failures = 0
-                        self.unsupported_streams["bars"] = str(
-                            getattr(exc, "code", None) or "unsupported_broker_capability"
-                        )
-                        LOGGER.warning(
-                            "Bar stream is unsupported by the active broker adapter for %s: %s",
-                            self.config.subscription_id,
-                            error_text,
-                            extra={
-                                "event": "market.subscription.bar_stream.unsupported",
-                                "subscription_id": self.config.subscription_id,
-                                "symbol": self.config.symbol,
-                                "broker_error_code": getattr(exc, "code", None),
-                            },
-                        )
-                        break
-                    if _is_bar_stream_reset_error(error_text):
-                        LOGGER.warning(
-                            "Bar stream reset for %s: %s",
-                            self.config.subscription_id,
-                            error_text,
-                        )
-                        competing_session_failures = 0
-                    elif _is_competing_live_session_error(error_text):
-                        competing_session_failures += 1
-                        await self.service._record_competing_live_session(
-                            subscription_id=self.config.subscription_id,
-                            symbol=self.config.symbol,
-                            stream="bars",
-                            error_text=error_text,
-                        )
-                        delay = _competing_session_backoff_seconds(
-                            failures=competing_session_failures,
-                            default_delay=default_delay,
-                        )
-                        LOGGER.error(
-                            "Bar stream blocked by competing live IB session for %s (attempt=%s, retry_in=%.1fs): %s",
-                            self.config.subscription_id,
-                            competing_session_failures,
-                            delay,
-                            error_text,
-                        )
-                        if not self.config.should_auto_restart(self.service.settings):
-                            break
-                        await asyncio.sleep(delay)
-                        continue
-                    elif _is_ib_gateway_host_resolution_error(error_text):
-                        competing_session_failures = 0
-                        delay = max(5.0, default_delay)
-                        LOGGER.error(
-                            "Bar stream failed due to IB gateway host resolution for %s (retry_in=%.1fs): %s",
-                            self.config.subscription_id,
-                            delay,
-                            error_text,
-                        )
-                        if not self.config.should_auto_restart(self.service.settings):
-                            break
-                        await asyncio.sleep(delay)
-                        continue
-                    else:
-                        competing_session_failures = 0
-                        LOGGER.exception(
-                            "Bar stream failed for %s", self.config.subscription_id
-                        )
-                    if not self.config.should_auto_restart(self.service.settings):
-                        break
-                    await asyncio.sleep(default_delay)
-                    continue
                 except Exception as exc:
-                    LOGGER.exception("Bar stream failed for %s", self.config.subscription_id)
-                    if _is_broker_runner_request_unavailable(exc):
-                        await self.service._request_broker_runner_restart(
-                            reason="bar_stream_broker_runner_unavailable",
-                            details={
-                                "subscription_id": self.config.subscription_id,
-                                "symbol": self.config.symbol,
-                                "stream": "bars",
-                                "error": str(exc),
-                            },
-                        )
-                    if not self.config.should_auto_restart(self.service.settings):
+                    if not self.config.should_auto_restart(self.service.settings) or not (is_transport_failure(exc) or isinstance(exc, httpx.TransportError)):
+                        self._await_source('bars', exc)
                         break
-                    await asyncio.sleep(max(0.1, self.config.restart_delay(self.service.settings)))
+                    LOGGER.warning('Native stream transport disconnected for %s: %s', self.config.subscription_id, exc)
+                    await asyncio.sleep(max(.1, self.config.restart_delay(self.service.settings)))
                     continue
                 else:
                     if not self.config.should_auto_restart(self.service.settings):
@@ -2259,108 +2166,12 @@ class _SubscriptionHandle:
                             await _close_async_iterator(stream)
                 except asyncio.CancelledError:
                     raise
-                except MarketDataServiceError as exc:
-                    LOGGER.error(
-                        "Depth stream provisioning failed for %s: %s",
-                        self.config.subscription_id,
-                        exc,
-                    )
-                    if not self.config.should_auto_restart(self.service.settings):
+                except Exception as exc:
+                    if not self.config.should_auto_restart(self.service.settings) or not (is_transport_failure(exc) or isinstance(exc, httpx.TransportError)):
+                        self._await_source('dom', exc)
                         break
-                    await asyncio.sleep(
-                        max(0.5, self.config.restart_delay(self.service.settings))
-                    )
-                    continue
-                except IBMarketDataError as exc:
-                    unsupported_detail = _detect_dom_unsupported(exc)
-                    if unsupported_detail and not had_data:
-                        LOGGER.warning(
-                            "Depth stream unsupported for %s (%s): %s",
-                            self.config.subscription_id,
-                            self.config.symbol,
-                            unsupported_detail,
-                        )
-                        await self.service._disable_dom_capability(
-                            self.config.subscription_id
-                        )
-                        self.config.enable_dom = False
-                        break
-                    error_text = str(exc)
-                    if _is_dom_reset_error(error_text):
-                        LOGGER.warning(
-                            "Depth stream reset for %s: %s",
-                            self.config.subscription_id,
-                            error_text,
-                        )
-                        async with self.service._state_lock:
-                            self.service._latest_dom.pop(
-                                self.config.subscription_id, None
-                            )
-                            self.service._dom_processors.pop(
-                                self.config.subscription_id, None
-                            )
-                        if not self.config.should_auto_restart(
-                            self.service.settings
-                        ):
-                            break
-                        await asyncio.sleep(
-                            max(0.1, self.config.restart_delay(self.service.settings))
-                        )
-                        continue
-                    if not had_data and _is_dom_qualification_error(error_text):
-                        retry_delay = min(
-                            1.0, max(0.25, self.config.restart_delay(self.service.settings))
-                        )
-                        LOGGER.warning(
-                            "Depth stream qualification failed for %s, retrying in %.2fs: %s",
-                            self.config.subscription_id,
-                            retry_delay,
-                            error_text,
-                        )
-                        await asyncio.sleep(retry_delay)
-                        continue
-                    if _is_competing_live_session_error(error_text):
-                        competing_session_failures += 1
-                        await self.service._record_competing_live_session(
-                            subscription_id=self.config.subscription_id,
-                            symbol=self.config.symbol,
-                            stream="dom",
-                            error_text=error_text,
-                        )
-                        delay = _competing_session_backoff_seconds(
-                            failures=competing_session_failures,
-                            default_delay=max(
-                                0.1, self.config.restart_delay(self.service.settings)
-                            ),
-                        )
-                        LOGGER.error(
-                            "Depth stream blocked by IB market data session state for %s (attempt=%s, retry_in=%.1fs): %s",
-                            self.config.subscription_id,
-                            competing_session_failures,
-                            delay,
-                            error_text,
-                        )
-                        if not self.config.should_auto_restart(self.service.settings):
-                            break
-                        await asyncio.sleep(delay)
-                        continue
-                    competing_session_failures = 0
-                    LOGGER.exception(
-                        "Depth stream failed for %s", self.config.subscription_id
-                    )
-                    if not self.config.should_auto_restart(self.service.settings):
-                        break
-                    await asyncio.sleep(
-                        max(0.1, self.config.restart_delay(self.service.settings))
-                    )
-                    continue
-                except Exception:
-                    LOGGER.exception("Depth stream failed for %s", self.config.subscription_id)
-                    if not self.config.should_auto_restart(self.service.settings):
-                        break
-                    await asyncio.sleep(
-                        max(0.1, self.config.restart_delay(self.service.settings))
-                    )
+                    LOGGER.warning('Native stream transport disconnected for %s: %s', self.config.subscription_id, exc)
+                    await asyncio.sleep(max(.1, self.config.restart_delay(self.service.settings)))
                     continue
                 else:
                     competing_session_failures = 0
@@ -2503,117 +2314,12 @@ class _SubscriptionHandle:
                                 await _close_async_iterator(stream)
                 except asyncio.CancelledError:
                     raise
-                except MarketDataServiceError as exc:
-                    LOGGER.error(
-                        "Real-time price stream provisioning failed for %s: %s",
-                        self.config.subscription_id,
-                        exc,
-                    )
-                    if not self.config.should_auto_restart(self.service.settings):
-                        break
-                    await asyncio.sleep(
-                        max(0.5, self.config.restart_delay(self.service.settings))
-                    )
-                    continue
-                except IBMarketDataError as exc:
-                    error_text = str(exc)
-                    lowered_error_text = error_text.lower()
-
-                    if _is_non_retryable_broker_capability(exc):
-                        competing_session_failures = 0
-                        self.unsupported_streams[stream_name] = str(
-                            getattr(exc, "code", None) or "unsupported_broker_capability"
-                        )
-                        LOGGER.warning(
-                            "Price stream is unsupported by the active broker adapter for %s: %s",
-                            self.config.subscription_id,
-                            error_text,
-                            extra={
-                                "event": "market.subscription.price_stream.unsupported",
-                                "subscription_id": self.config.subscription_id,
-                                "symbol": self.config.symbol,
-                                "broker_error_code": getattr(exc, "code", None),
-                            },
-                        )
-                        break
-
-                    if _is_competing_live_session_error(error_text):
-                        competing_session_failures += 1
-                        await self.service._record_competing_live_session(
-                            subscription_id=self.config.subscription_id,
-                            symbol=self.config.symbol,
-                            stream=stream_name,
-                            error_text=error_text,
-                        )
-                        delay = _competing_session_backoff_seconds(
-                            failures=competing_session_failures,
-                            default_delay=max(
-                                0.1, self.config.restart_delay(self.service.settings)
-                            ),
-                        )
-                        LOGGER.error(
-                            "Price stream blocked by IB market data session state for %s (attempt=%s, retry_in=%.1fs): %s",
-                            self.config.subscription_id,
-                            competing_session_failures,
-                            delay,
-                            error_text,
-                        )
-                        if not self.config.should_auto_restart(self.service.settings):
-                            break
-                        await asyncio.sleep(delay)
-                        continue
-
-                    competing_session_failures = 0
-                    if "10182" in lowered_error_text or "disconnected" in lowered_error_text:
-                        LOGGER.warning(
-                            "Price stream disconnected for %s: %s; forcing contract re-qualification",
-                            self.config.subscription_id,
-                            lowered_error_text,
-                        )
-                        self.contract = None
-                        self.config.contract = None
-                        await asyncio.sleep(
-                            max(1.0, self.config.restart_delay(self.service.settings))
-                        )
-                        continue
-
-                    LOGGER.exception(
-                        "Real-time price stream failed for %s", self.config.subscription_id
-                    )
-                    if (
-                        not self.config.should_auto_restart(self.service.settings)
-                        or "qualify" in lowered_error_text
-                        or "conid" in lowered_error_text
-                    ):
-                        break
-                    await asyncio.sleep(max(0.1, self.config.restart_delay(self.service.settings)))
-                    continue
                 except Exception as exc:
-                    LOGGER.exception("Real-time price stream failed for %s", self.config.subscription_id)
-                    error_text = str(exc).lower()
-
-                    if "10182" in error_text or "disconnected" in error_text:
-                        LOGGER.warning(
-                            "Price stream disconnected for %s: %s; forcing contract re-qualification",
-                            self.config.subscription_id,
-                            error_text,
-                        )
-                        self.contract = None
-                        self.config.contract = None
-                        await asyncio.sleep(
-                            max(1.0, self.config.restart_delay(self.service.settings))
-                        )
-                        continue
-
-                    competing_session_failures = 0
-                    if (
-                        not self.config.should_auto_restart(self.service.settings)
-                        or "qualify" in error_text or "conid" in error_text
-                    ):
+                    if not self.config.should_auto_restart(self.service.settings) or not (is_transport_failure(exc) or isinstance(exc, httpx.TransportError)):
+                        self._await_source(('latest_price' if self.config.enable_latest_price else 'ticker'), exc)
                         break
-                    if not self.config.should_auto_restart(self.service.settings):
-                        break
-                    await asyncio.sleep(max(0.1, self.config.restart_delay(self.service.settings)))
+                    LOGGER.warning('Native stream transport disconnected for %s: %s', self.config.subscription_id, exc)
+                    await asyncio.sleep(max(.1, self.config.restart_delay(self.service.settings)))
                     continue
                 else:
                     if not self.config.should_auto_restart(self.service.settings):
@@ -9032,7 +8738,7 @@ class MarketDataService:
         handle: _SubscriptionHandle | Any,
         owners: Mapping[str, Any],
     ) -> dict[str, bool]:
-        return {
+        active = {
             "bars": bool(getattr(handle.config, "enable_bars", False))
             and any(bool(getattr(state, "bars", 0)) for state in owners.values()),
             "dom": bool(getattr(handle.config, "enable_dom", False))
@@ -9042,6 +8748,8 @@ class MarketDataService:
             "latest_price": bool(getattr(handle.config, "enable_latest_price", False))
             and any(bool(getattr(state, "latest_price", 0)) for state in owners.values()),
         }
+        blocked = getattr(handle, 'blocked_streams', {})
+        return {stream: enabled and stream not in blocked for stream, enabled in active.items()}
 
     async def _record_external_stream_restart_attempts(
         self,
@@ -10117,6 +9825,9 @@ class MarketDataService:
         force: bool = False,
     ) -> None:
         subscription_id = handle.config.subscription_id
+        if force:
+            getattr(handle, 'blocked_streams', {}).pop(stream, None)
+            getattr(handle, 'unsupported_streams', {}).pop(stream, None)
         attempts = self._stream_resubscribe_attempts.setdefault(subscription_id, {})
         attempt_number = attempts.get(stream, 0) + 1
         last_restart_at = self._stream_restart_marks.get(subscription_id, {}).get(stream)
