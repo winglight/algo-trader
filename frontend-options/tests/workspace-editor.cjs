@@ -16,6 +16,8 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
  const layers=ref.map((r,i)=>({leg_id:r.leg_id,a:{bid:i?'1.4':'2.9',ask:i?'1.5':'3'},a_price:r.entry,b:{model_price:i?'1.6':'3.2'},reference:r}));
  const item={round_occupancy:{trade_date:'2026-10-14',as_of:'2026-10-14T13:31:00Z',used:2,reserved:1,daily_used:1,daily_reserved:1},basket_id:'basket-test',resource_version:2,status:'DRAFT',execution_target:{broker:'IBKR',environment:'PAPER',account_id:'fixture'},origin:{selection:{legs,structure:'CALL_DEBIT_VERTICAL'}},draft:{spec,adverse_buffer:'0.03',total_fee_bound_cash:'4',price_inputs:ref.map(r=>({leg_id:r.leg_id,selected_source:'A',manual_price:null,override_reason:null})),price_layers:layers.map(l=>({...l,b:{model_price:null}}))},plan:null};
  const escape=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;');
+ assert.match(planActions({...item,draft:{...item.draft,adopted_variant_id:'T01'}},escape),/交易方案 · T01 · 已采用模板/);
+ assert.match(planActions(item,escape),/交易方案 · CUSTOM · 未选择模板/);
  const changedAccountMarkup=planActions({...item,status:'READY',draft:null,plan:{spec,version:1},execution_context_changed:true},escape);
  assert.ok(!changedAccountMarkup.includes('id="start-plan"'));assert.ok(changedAccountMarkup.includes('重新估价、预检并确认'));
  const panel=document.querySelector('#detail');panel.innerHTML=planActions(item,escape);
