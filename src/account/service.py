@@ -3008,41 +3008,21 @@ class AccountDataService:
             LOGGER.warning("Broker runner client factory is not configured")
             return False
 
-        for attempt in range(self._settings.ib_connection_retry_attempts):
-            try:
-                LOGGER.info("Attempting broker runner connection (attempt %d/%d)",
-                           attempt + 1, self._settings.ib_connection_retry_attempts)
-                
-                client = self._ib_factory()
-                if client is None:
-                    LOGGER.warning("Broker runner client factory returned None")
-                    continue
-                
-                # Try to connect with timeout
-                connect_timeout = self._settings.ib_connection_timeout
-                await asyncio.wait_for(client.connect(), timeout=connect_timeout)
-                
-                # Test the connection
-                await client.get_account_summary()
-                
-                LOGGER.info("Successfully connected to broker runner")
-                self._ib_client = client
-                return True
-                
-            except asyncio.TimeoutError:
-                LOGGER.warning("Broker runner connection attempt %d timed out after %.1f seconds",
-                             attempt + 1, connect_timeout)
-            except Exception as exc:
-                LOGGER.warning("Broker runner connection attempt %d failed: %s", attempt + 1, exc)
-            
-            if attempt < self._settings.ib_connection_retry_attempts - 1:
-                delay = self._settings.ib_connection_retry_delay
-                LOGGER.info("Waiting %.1f seconds before retry", delay)
-                await asyncio.sleep(delay)
-        
-        LOGGER.error("Failed to connect to broker runner after %d attempts",
-                    self._settings.ib_connection_retry_attempts)
-        return False
+        try:
+            client = self._ib_factory()
+            if client is None:
+                LOGGER.warning('Broker Runner client factory returned None')
+                return False
+            # Local services start their transport only. Native connection and
+            # account capture belong to Runner and actual financial sources.
+            await asyncio.wait_for(client.start(), timeout=self._settings.ib_connection_timeout)
+            self._ib_client = client
+            return True
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            LOGGER.exception('Broker Runner startup awaits dependency recovery')
+            return False
 
     async def _ensure_ib_client(self) -> BrokerRunnerClient:
         if self._ib_client is None:

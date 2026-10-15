@@ -10,7 +10,8 @@ from tests.orders.test_options_journal_push import until
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('kind', ['bars','dom','ticker'])
-async def test_business_rejection_does_not_retry_or_change_selected_features(kind):
+@pytest.mark.parametrize('unavailable', [False, True])
+async def test_business_rejection_does_not_retry_or_change_selected_features(kind, unavailable):
     service = MarketDataService(MarketDataServiceSettings(auto_restart=True, restart_delay_seconds=.01))
     service._live_market_data_paused = lambda **kwargs:(False,0)
     config = MarketDataSubscription(symbol='SPY',enable_bars=kind=='bars',enable_dom=kind=='dom',
@@ -20,7 +21,7 @@ async def test_business_rejection_does_not_retry_or_change_selected_features(kin
     owner = SubscriptionFeatureState()
     owner.add_reference('risk-service',config)
     service._subscription_owners[config.subscription_id] = {'risk-service':owner}
-    service._ensure_ib_client = AsyncMock(side_effect=BrokerError('native permission or qualification rejection'))
+    service._ensure_ib_client = AsyncMock(return_value=None) if unavailable else AsyncMock(side_effect=BrokerError('native permission or qualification rejection'))
     handle.ensure_bar_stream_started()
     handle.ensure_dom_stream_started()
     handle.ensure_ticker_stream_started()
