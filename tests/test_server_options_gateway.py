@@ -78,4 +78,24 @@ def test_options_namespace_preserves_commands_events_and_entitlement(monkeypatch
         assert app.state.options_proxy_client is pooled and not pooled.is_closed
         assert seen[2].extensions["timeout"]["read"] is None
         assert seen[0].extensions["timeout"]["read"] == 30
+        state['runtime_lease']['entitlements']['local_trading.enabled']=True
+        manager.save_state(state)
+        # A native estimate includes sequential 30s service reads. The Gateway
+        # must not cancel it at the first inner deadline or call it downtime.
+        for path in ('baskets/b/workspace/estimate', 'baskets/b/proposals',
+                     'baskets/b/plans/preview', 'imports/packet/accept'):
+            response=client.post('/options-api/v1/'+path,
+                headers={**headers,'Idempotency-Key':'same-command'},
+                content=b'{"context":null,"envelope":{}}')
+            assert response.status_code == 202
+            assert seen[-1].extensions['timeout']['read'] == 90
+        def timeout(request):
+            raise httpx.ReadTimeout('native operation exceeded its budget',request=request)
+        timed_client = httpx.AsyncClient(transport=httpx.MockTransport(timeout))
+        app.state.options_proxy_client = timed_client
+        response=client.get('/options-api/v1/baskets',headers=headers)
+        assert response.status_code == 504
+        assert response.json()['detail']['code'] == 'OPTIONS_REQUEST_TIMEOUT'
+        client.portal.call(timed_client.aclose)
+        app.state.options_proxy_client = pooled
     assert pooled.is_closed and app.state.options_proxy_client is None
