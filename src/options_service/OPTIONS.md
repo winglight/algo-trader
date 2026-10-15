@@ -2,36 +2,69 @@
 
 POST `/options-api/v1/baskets/{basket_id}/server-research-proposals` accepts
 `{proposal, threshold, profit_cap}` with the original proposal/CAS/idempotency
-fields. Market loads a configured immutable reference file, reads the scoped native
-option/underlying snapshots through Runner and inverts the current exact leg
-bid/ask mid to IV. Options requests the resulting scoped evidence over HTTP. Normalized inputs, file hash, source pins and model results
-are retained in the existing proposal receipt. Same-key replay does not read
-changed sources or refresh timestamps. Calculation itself produces no executable model spec.
+fields. By default Market obtains low-frequency inputs from the **local** Broker
+Runner, then reads scoped native option/underlying snapshots and inverts the
+current exact leg bid/ask mid to IV. Both Local and Cloud import the acquisition
+and cache code from `ati_shared_sdk.common.options.reference_collection`; each
+uses its own provider credentials, Redis namespace and receipt store. Local never
+calls a Studio/Gateway market-data endpoint or reads Cloud configuration.
 
-Set `ATI_OPTIONS_MODEL_REFERENCE_FILE` and `ATI_OPTIONS_MODEL_REFERENCE_SHA256`
-together in the Market service environment; Options retains the same expected
-hash configuration to pin the response. Options does not open the file. The file is at most 1 MiB:
-`{"schema":"ati.option.local-model-references.v1","documents":[...]}`. Supply
-one `option.reference-input/v1` RATES, DIVIDENDS and TRADING_CALENDAR document per
-SPY/QQQ. Validation is shared with Studio's existing reference input contract.
-Each document must use the current `profile_id` as `provider_connection_id` and
-Shared `account_key(context)` as `entitlement_scope`. Preserve actual source URL,
-revision/check time, complete validity/coverage, continuous ACT/365F rate points,
-announced dividends and explicit sessions including closed dates. Rate/dividend
-and calendar coverage must extend through each contract's last trade time.
-Reference receipt time is sampled by the server when read; publication/check time
-is never rewritten or used as receipt time. Do not populate missing data with
-zeros or inferred expiration cutoffs. Prepare the file from verified licensed
-source records; the file and its hash are local administrator configuration,
-not user-submitted request fields.
+The existing local `BROKER_RUNNER_ALPACA_*` configuration supplies calendar and
+corporate-action reads; public SOFR is fetched without sending broker credentials.
+Rates/dividends refresh after 24 hours and calendars after 7 days. First receipt
+and raw response hashes remain unchanged on cache hits; account, connection,
+credential revision, symbol and date window partition cache entries. Source
+acquisition completes before native quotes are read, so a cold cache does not
+consume quote freshness. Requests coalesce while a cache entry is being fetched.
 
-Compute exact byte SHA256, update both configuration values and restart Market and Options
-when installing a new reference version. A changed file with an old hash is
-rejected. The original declared research input endpoint remains available;
-neither mode certifies data rights, numerical behavior or broker execution.
-Native snapshot feed/time basis are recorded and model proposals stay research
-only until independently reviewed adoption. Missing bid/ask, sizes, stale/skewed inputs,
-incomplete coverage and failed IV inversion reject the current calculation.
+The short-term rate is an explicitly identified SOFR flat **research** curve,
+converted from ACT/360 to continuous ACT/365F. Dividend references cover currently
+received announcements, with receipt time as known-at evidence, not a guarantee
+of every future announcement. The query includes earlier process dates and then
+filters actual ex dates. These assumptions are retained in each reference and
+model receipt; the page identifies them when returning model suggestions. A
+provider error, incomplete action, invalid calendar, failed IV inversion or stale
+quote does not become a zero price or an executable quote.
+
+An administrator may still explicitly select an immutable local reference file
+with `ATI_OPTIONS_MODEL_REFERENCE_FILE` and `ATI_OPTIONS_MODEL_REFERENCE_SHA256`.
+Both values must match in Market and Options. This optional file uses
+`{"schema":"ati.option.local-model-references.v1","documents":[...]}` and the
+shared `option.reference-input/v1` schema. Its maximum size is 1 MiB; documents
+must belong to the current profile/account, and hash changes are rejected. The
+normal provider-backed path requires no reference file.
+
+Normalized inputs, source pins, assumptions and model results are retained in the
+existing proposal/workspace receipt. Same-key replay does not refresh sources.
+Calculation alone grants no execution authority; current trading checks remain
+independent of displayed model suggestions.
+
+## Alpaca Paper indicative pricing
+
+The local Paper environment can explicitly select `INDICATIVE` with
+`ATI_OPTIONS_IMPORT_FEED=INDICATIVE` in Options and
+`ATI_OPTIONS_ALPACA_PAPER_FEED=INDICATIVE` in Market. The latter supplies the
+default for Risk/Guardian reads that do not pin a feed and applies only to
+`ALPACA` + `PAPER`; explicit query feeds remain explicit.
+Persist both choices in the root `.env` as well: the backend launcher can
+regenerate service env files from it. Compose `env_file` values are fixed when
+the container is created, so configuration changes require recreating the
+affected container. The preflight's `--feed DEFAULT` checks Market's actual
+default rather than supplying a feed in the request.
+
+Shared pricing accepts fresh Alpaca indicative inputs for that Paper context
+through opening, replacement, protection and closing. Native quote quality stays
+`RESEARCH_ONLY`, its feed stays `INDICATIVE`, and the pricing result records
+`PAPER_INDICATIVE_REFERENCE` warnings. No context, a different broker, LIVE,
+delayed/frozen feeds, stale/crossed quotes or missing sizes retain their rejection.
+All account, funding, ownership, order, quote-age and cross-leg checks still run.
+`market.executable` in this context means usable for the selected Paper execution,
+not that the underlying indicative quote is an executable OPRA/NBBO observation.
+
+The read-only `scripts/validation/options_paper_preflight.py` defaults to this
+feed, resolves an existing basket's economic contracts on the selected Alpaca
+Paper account and reads through Local Market/Runner. It does not modify the
+source basket, rebind its account, confirm a plan or submit an order.
 
 Market exposes POST `/internal/options/v1/model-inputs` only to authenticated
 Options and Risk service callers. `OptionModelInputQuery` includes the full
