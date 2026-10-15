@@ -207,20 +207,8 @@ class BrokerRunnerSettings:
         return _redis_settings_from_url(self.redis_url)
 
     def adapter_settings(self, env: Mapping[str, str] | None = None) -> dict[str, object]:
-        source = env if env is not None else os.environ
-        prefix = "BROKER_RUNNER_SIM_"
-        settings: dict[str, object] = {
-            "account": source.get(f"{prefix}ACCOUNT", "SIM-001"),
-            "currency": source.get(f"{prefix}CURRENCY", "USD"),
-            "initial_cash": _float(source.get(f"{prefix}INITIAL_CASH"), 1_000_000.0),
-            "commission_per_order": _float(source.get(f"{prefix}COMMISSION_PER_ORDER"), 1.0),
-            "slippage_bps": _float(source.get(f"{prefix}SLIPPAGE_BPS"), 1.0),
-            "seed": _int(source.get(f"{prefix}SEED"), 20260701),
-        }
-        for key, value in source.items():
-            if key.startswith("BROKER_RUNNER_IB_"):
-                settings[key.removeprefix("BROKER_RUNNER_").lower()] = value
-        return settings
+        from src.broker_adapters.profile_configuration import legacy_adapter_settings
+        return legacy_adapter_settings(env if env is not None else os.environ)
 
     def profile_settings(
         self, profile_id: str, env: Mapping[str, str] | None = None

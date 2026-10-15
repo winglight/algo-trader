@@ -16,6 +16,7 @@ from algo_trader_broker_sdk import BrokerError as SDKBrokerError
 
 from ati_shared_sdk.app_logging.environment import build_logging_config
 from ati_shared_sdk.app_logging.setup import setup_logging
+from src.broker_adapters.profile_management import deployment_profile_settings, execution_mode_environment, validate_mode_activation
 from src.broker_runner.plugin_loader import load_adapter
 from src.broker_runner.active_selection import RedisActiveAdapterSelectionStore
 from src.broker_runner.profile_models import AdapterProfileError
@@ -545,6 +546,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         active_broker_account_id = ""
         dispatch_bootstrap = dispatch_bootstrap_task = None
         option_activity_task = None
+        selected_persisted_mode = None
         if redis_manager is not None:
             await redis_manager.init_pool()
         if settings.database_profile_registry_enabled:
@@ -562,9 +564,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             )
             database_adapter_factory = DatabaseProfileAdapterFactory(
                 projectx_state_root=settings.profile_state_root,
-                deployment_settings={
-                    "ibkr_paper": settings.profile_settings("ibkr_paper", env_map)
-                },
+                deployment_settings=deployment_profile_settings(settings, env_map),
                 provider_env=env_map,
             )
             broker_account_profile_service = BrokerAccountProfileService(
@@ -600,12 +600,8 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             mode_store = BrokerSwitchStore(redis_manager)
             persisted_mode = await mode_store.read_execution_mode(active_profile.profile_id)
             if persisted_mode is not None:
-                if active_profile.adapter_type != "projectx_topstep":
-                    raise AdapterProfileError(
-                        "broker_execution_mode_profile_unsupported",
-                        f"Persisted execution mode is not supported for {active_profile.profile_id}",
-                    )
                 active_config["execution_mode"] = persisted_mode
+                selected_persisted_mode = persisted_mode
             adapter = database_adapter_factory.load(
                 active_profile.adapter_type,
                 active_profile.profile_id,
@@ -628,14 +624,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                     for profile_id in settings.enabled_adapter_ids:
                         persisted_mode = await mode_store.read_execution_mode(profile_id)
                         if persisted_mode is not None:
-                            if profile_id != "projectx_topstep":
-                                raise AdapterProfileError(
-                                    "broker_execution_mode_profile_unsupported",
-                                    f"Persisted execution mode is not supported for {profile_id}",
-                                )
-                            effective_env[
-                                "BROKER_RUNNER_PROJECTX_EXECUTION_MODE"
-                            ] = persisted_mode
+                            execution_mode_environment(profile_id, effective_env, persisted_mode)
                 profile_registry = AdapterProfileRegistry(
                     settings.enabled_adapter_ids, effective_env
                 )
@@ -649,6 +638,8 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                     if selected is not None:
                         active_profile_id = selected
                 adapter = profile_registry.load(active_profile_id)
+                if redis_manager is not None:
+                    selected_persisted_mode = await mode_store.read_execution_mode(active_profile_id)
             except BrokerSwitchStoreError as exc:
                 wrapped = AdapterProfileError(exc.code, str(exc))
                 LOGGER.error(
@@ -677,6 +668,8 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                     "BROKER_RUNNER_ADAPTER_ENTRYPOINT is ignored in profile registry mode",
                     extra={"event": "broker.profile.legacy_entrypoint_ignored"},
                 )
+        if selected_persisted_mode is not None and _execution_mode_from_manifest(dataclass_to_payload(adapter.manifest())) != selected_persisted_mode:
+            raise AdapterProfileError("broker_execution_mode_profile_unsupported", "Native adapter did not expose its persisted execution mode.")
         app.state.active_profile_id = active_profile_id
         app.state.active_broker_account_id = active_broker_account_id
         active_adapter = _active_adapter()
@@ -1189,12 +1182,14 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             )
             if database_profile is not None:
                 adapter_type = database_profile.adapter_type
-        if adapter_type != "projectx_topstep" or active_profile_id != profile_id:
+        current_manifest = dataclass_to_payload(_active_adapter().manifest())
+        current_mode = _execution_mode_from_manifest(current_manifest)
+        if active_profile_id != profile_id or current_mode not in {"dry_run", "read_only", "provider_api"}:
             raise HTTPException(
                 status_code=409,
                 detail={
                     "code": "broker_execution_mode_profile_unsupported",
-                    "message": "Execution-mode changes require the active projectx_topstep profile",
+                    "message": "Execution-mode changes require the active adapter to expose its execution mode",
                 },
             )
         target_mode = str(payload.get("execution_mode") or "").strip().lower()
@@ -1217,8 +1212,6 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                     "message": "provider_api validation requires its separate exact-scope activation confirmation",
                 },
             )
-        current_manifest = dataclass_to_payload(_active_adapter().manifest())
-        current_mode = _execution_mode_from_manifest(current_manifest)
         if current_mode == target_mode:
             return {
                 "profile_id": profile_id,
@@ -1259,7 +1252,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 )
             else:
                 candidate_env = dict(env_map)
-                candidate_env["BROKER_RUNNER_PROJECTX_EXECUTION_MODE"] = target_mode
+                execution_mode_environment(profile_id, candidate_env, target_mode)
                 candidate_registry = AdapterProfileRegistry(
                     settings.enabled_adapter_ids, candidate_env
                 )
@@ -1291,34 +1284,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                     "Execution-mode target has positions or working orders",
                 )
             if target_mode == "provider_api":
-                status_getter = getattr(candidate, "provider_status", None)
-                if not callable(status_getter):
-                    raise AdapterProfileError(
-                        "broker_provider_activation_scope_invalid",
-                        "provider_api candidate does not expose activation status",
-                    )
-                provider_status = dict(status_getter())
-                expected_confirmation = {
-                    "account": provider_status.get("account"),
-                    "contractId": provider_status.get("contractId"),
-                    "templateHash": provider_status.get("templateHash"),
-                    "quantity": 1,
-                    "localDeviceId": provider_status.get("localDeviceId"),
-                    "confirm": True,
-                }
-                if dict(provider_confirmation or {}) != expected_confirmation:
-                    raise AdapterProfileError(
-                        "broker_provider_activation_scope_invalid",
-                        "provider_api activation confirmation does not exactly match the configured scope",
-                    )
-                if (
-                    provider_status.get("armed") is not False
-                    or provider_status.get("killSwitch") is not True
-                ):
-                    raise AdapterProfileError(
-                        "broker_provider_activation_state_invalid",
-                        "provider_api candidate must start disarmed with its kill switch engaged",
-                    )
+                validate_mode_activation(candidate, provider_confirmation)
             return {
                 "profile_id": profile_id,
                 "current_execution_mode": current_mode,

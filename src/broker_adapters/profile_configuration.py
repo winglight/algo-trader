@@ -486,3 +486,20 @@ def profile_settings(profile_id: str, source: Mapping[str, str]) -> dict[str, ob
         if key.startswith(prefix)
     }
 
+
+
+def legacy_adapter_settings(source):
+    from src.broker_runner.settings import _float, _int
+    prefix = "BROKER_RUNNER_SIM_"
+    settings: dict[str, object] = {
+        "account": source.get(f"{prefix}ACCOUNT", "SIM-001"),
+        "currency": source.get(f"{prefix}CURRENCY", "USD"),
+        "initial_cash": _float(source.get(f"{prefix}INITIAL_CASH"), 1_000_000.0),
+        "commission_per_order": _float(source.get(f"{prefix}COMMISSION_PER_ORDER"), 1.0),
+        "slippage_bps": _float(source.get(f"{prefix}SLIPPAGE_BPS"), 1.0),
+        "seed": _int(source.get(f"{prefix}SEED"), 20260701),
+    }
+    for key, value in source.items():
+        if key.startswith("BROKER_RUNNER_IB_"):
+            settings[key.removeprefix("BROKER_RUNNER_").lower()] = value
+    return settings
