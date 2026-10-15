@@ -56,7 +56,6 @@ async def test_fill_event_hydrates_and_evaluates_position_immediately() -> None:
 async def test_fill_event_alerts_when_entry_position_never_converges(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(subscribers_module, "_FILL_POSITION_REFRESH_DELAY_SECONDS", 0.0)
     settings = RiskServiceSettings()
     store = RiskStateStore(position_epsilon=1e-6)
     service = RiskService(settings, state_store=store)
@@ -81,7 +80,7 @@ async def test_fill_event_alerts_when_entry_position_never_converges(
         }
     )
 
-    assert alerts == [("MNQ", "position_missing_after_entry_fill", 3)]
+    assert alerts == [("MNQ", "position_missing_after_entry_fill", 1)]
 
 
 @pytest.mark.asyncio

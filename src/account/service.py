@@ -43,8 +43,6 @@ LOGGER = logging.getLogger(__name__)
 
 _REDIS_PUBLISH_TIMEOUT = 1.0
 _ACCOUNT_UPDATE_PUBLISH_DEBOUNCE_SECONDS = 0.25
-_FILL_REFRESH_ATTEMPTS = 3
-_FILL_REFRESH_RETRY_DELAY_SECONDS = 0.5
 
 if redis_exceptions is not None:  # pragma: no branch - small tuple creation
     _REDIS_FAILURE_EXCEPTIONS: tuple[type[BaseException], ...] = (
@@ -616,6 +614,7 @@ class AccountDataService:
         self._orders_fill_listener_supported = True
         self._orders_fill_reconnect_timer = None
         self._orders_fill_refresh_task: asyncio.Task[None] | None = None
+        self._orders_fill_refresh_dirty = False
         self._account_update_publish_task: asyncio.Task[None] | None = None
         self._account_update_publish_event = asyncio.Event()
         self._account_update_publish_pending = False
@@ -2120,9 +2119,10 @@ class AccountDataService:
         self._schedule_fill_refresh(symbol=symbol)
 
     def _schedule_fill_refresh(self, *, symbol: str | None) -> None:
+        self._orders_fill_refresh_dirty = True
         pending = self._orders_fill_refresh_task
         if pending is not None and not pending.done():
-            pending.cancel()
+            return
         self._orders_fill_refresh_task = asyncio.create_task(
             self._refresh_after_fill_event(symbol=symbol),
             name=f"account-fill-refresh-{symbol or 'all'}",
@@ -2148,7 +2148,8 @@ class AccountDataService:
         delay = max(0.0, float(self._settings.fill_event_refresh_debounce_seconds))
         if delay > 0:
             await asyncio.sleep(delay)
-        for attempt in range(1, _FILL_REFRESH_ATTEMPTS + 1):
+        while True:
+            self._orders_fill_refresh_dirty = False
             try:
                 snapshot = await self._refresh_with_timeout()
             except asyncio.CancelledError:
@@ -2162,24 +2163,17 @@ class AccountDataService:
                     extra={
                         "event": "account.positions.fill_refresh_failed",
                         "symbol": symbol or "",
-                        "attempt": attempt,
+                        "attempt": 1,
                     },
                 )
             if snapshot is not None:
                 account, positions = snapshot
                 await self._publish(account, positions, force=True)
+            else:
+                LOGGER.error('Fill-triggered account capture awaits a new financial source: %s', symbol or '*',
+                    extra={'event':'account.positions.fill_refresh_pending', 'symbol':symbol or '', 'attempts':1})
+            if not self._orders_fill_refresh_dirty:
                 return
-            if attempt < _FILL_REFRESH_ATTEMPTS:
-                await asyncio.sleep(_FILL_REFRESH_RETRY_DELAY_SECONDS * attempt)
-        LOGGER.error(
-            "Orders fill-triggered account refresh exhausted for %s",
-            symbol or "*",
-            extra={
-                "event": "account.positions.fill_refresh_exhausted",
-                "symbol": symbol or "",
-                "attempts": _FILL_REFRESH_ATTEMPTS,
-            },
-        )
 
     async def _sync_market_data_subscriptions(
         self,
