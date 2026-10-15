@@ -74,8 +74,30 @@ class LocalOptionsRepository:
 
     @staticmethod
     def version(basket, expected):
+        require(basket.get('status') != 'ARCHIVED', 'BASKET_ARCHIVED', 'Restore this basket before editing or starting it.')
         if basket["resource_version"] != expected:
             raise OptionDomainError("RESOURCE_VERSION_CONFLICT", "Refresh the current basket version.", status=409)
+
+    async def archive(self, basket_id, request, subject, command_id):
+        """Remove a retired research basket without deleting financial history."""
+        body = request.model_dump(mode='json')
+        async with self.sessions() as session:
+            basket = await self.basket(session, basket_id, subject, lock=True)
+            prior = await self.previous(session, basket_id, subject, command_id, 'ARCHIVE', body)
+            if prior:
+                return prior
+            if basket['resource_version'] != request.expected_version:
+                raise OptionDomainError('RESOURCE_VERSION_CONFLICT', 'Refresh the current basket version.', status=409)
+            active = await row(session, 'SELECT COUNT(*) AS n FROM option_local_round WHERE active_basket_id=:id', {'id': basket_id})
+            require(active['n'] == 0, 'BASKET_ACTIVE', 'An active round must finish before removing its basket.')
+            from .grants import DailyGrantRepository
+            await DailyGrantRepository(self).revoke_available(session, basket_id, 'BASKET_ARCHIVED')
+            status = ('READY' if basket['current_plan_id'] else 'DRAFT') if request.restore else 'ARCHIVED'
+            await session.execute('UPDATE option_local_basket SET status=:status,resource_version=resource_version+1 WHERE basket_id=:id',
+                {'id': basket_id, 'status': status})
+            result = dict(basket_id=basket_id, status=status, resource_version=basket['resource_version']+1)
+            await self.receipt(session, basket_id, subject, command_id, 'ARCHIVE', body, result)
+            return result
 
     async def create(self, request, subject, command_id):
         body = request.model_dump(mode="json")
@@ -342,7 +364,7 @@ class LocalOptionsRepository:
                 "counted": bool(result["entry_counted"]),
                 "payload": wire(result), "hash": digest(result), "active": None if result["state"] in {"BLOCKED", "CLOSED", "CANCELED"} else item["basket_id"]})
             if result["state"] in {"BLOCKED", "CLOSED", "CANCELED"} and expected_state != result["state"]:
-                await session.execute("UPDATE option_local_basket SET status='READY',resource_version=resource_version+1 WHERE basket_id=:id", {"id": item["basket_id"]})
+                await session.execute("UPDATE option_local_basket SET status=IF(status='ARCHIVED','ARCHIVED','READY'),resource_version=resource_version+1 WHERE basket_id=:id", {"id": item["basket_id"]})
             from .events import round_summary
             if round_summary(previous) != round_summary(result):
                 await self.events.basket(session, item["basket_id"], "round.state", result["entry_request"]["command_id"],

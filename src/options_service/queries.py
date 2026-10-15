@@ -60,6 +60,8 @@ class LocalQueries:
         scope = digest([subject, "rounds" if rounds else "baskets", filters])
         alias, identity = ("r", "round_id") if rounds else ("b", "basket_id")
         conditions, params = ["b.subject=:subject"], {"subject": subject, "limit": query.limit + 1}
+        if not rounds and query.status != 'ARCHIVED':
+            conditions.append("b.status<>'ARCHIVED'")
         target = "JSON_EXTRACT(r.payload,'$.entry_request.context')" if rounds else "COALESCE(JSON_EXTRACT(d.payload,'$.spec.execution_target'),JSON_EXTRACT(p.payload,'$.spec.execution_target'))"
         for name in ("broker", "environment", "account_id"):
             if filters[name] is not None:
