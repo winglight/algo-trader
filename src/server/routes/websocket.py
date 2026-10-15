@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import inspect
 import uuid
 import os
+import time as time_module
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 import logging
@@ -13,7 +15,7 @@ from typing import Any
 from collections.abc import Mapping, Sequence
 
 import httpx
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, status
 from starlette.websockets import WebSocketState
 from pydantic import BaseModel
 
@@ -36,7 +38,10 @@ from src.server.routes.system import build_system_info_payload
 from ati_shared_sdk.common.http_security import (
     InvalidTokenError,
     TokenExpiredError,
-    verify_token,
+)
+
+from src.server.browser_sessions import (
+    SessionUnavailable, browser_eula_accepted, guard_browser_websocket, require_browser_origin, verify_trading_access,
 )
 
 router = APIRouter()
@@ -327,9 +332,45 @@ async def websocket_events(websocket: WebSocket) -> None:
         )
         return
 
-    metadata = _authenticate_websocket(websocket)
-    if metadata is None:
+    accepted = False
+    auth_token = None
+    if not websocket.query_params.get("token") and not getattr(app.state, "auth_optional", False):
+        # The browser sends its in-memory token in the first frame, never a URL.
         await websocket.accept()
+        accepted = True
+        try:
+            require_browser_origin(websocket, csrf=False)
+            frame = await asyncio.wait_for(websocket.receive_json(), timeout=10)
+            if not isinstance(frame, dict) or frame.get("type") != "auth":
+                raise ValueError("Expected authentication frame")
+            auth_token = frame.get("token")
+            if not isinstance(auth_token, str) or len(auth_token) > 8192:
+                raise ValueError("Invalid authentication frame")
+        except (asyncio.TimeoutError, ValueError, HTTPException):
+            await websocket.close(code=4401, reason="authentication required")
+            return
+        except WebSocketDisconnect:
+            return
+    try:
+        metadata = await asyncio.to_thread(_authenticate_websocket, websocket, auth_token=auth_token)
+        auth_token = None
+    except SessionUnavailable:
+        if not accepted:
+            await websocket.accept()
+        await websocket.close(code=1013, reason="authentication temporarily unavailable")
+        return
+    if metadata and getattr(getattr(websocket, "state", None), "browser_session_id", None):
+        try:
+            accepted_eula = await asyncio.to_thread(browser_eula_accepted, app, metadata["username"])
+        except SessionUnavailable:
+            await websocket.close(code=1013, reason="authentication temporarily unavailable")
+            return
+        if not accepted_eula:
+            await websocket.close(code=4403, reason="eula_acceptance_required")
+            return
+    if metadata is None:
+        if not accepted:
+            await websocket.accept()
         await websocket.close(
             code=status.WS_1008_POLICY_VIOLATION,
             reason="token invalid",
@@ -340,7 +381,8 @@ async def websocket_events(websocket: WebSocket) -> None:
     if not isinstance(client_id, str) or not client_id:
         client_id = uuid.uuid4().hex
 
-    await websocket.accept()
+    if not accepted:
+        await websocket.accept()
     LOGGER.debug("WebSocket client %s connected", client_id)
     await hub.register_client(client_id, websocket, user=metadata)
     account_updates_subscribed = False
@@ -359,10 +401,18 @@ async def websocket_events(websocket: WebSocket) -> None:
 
         while True:
             try:
-                payload = await websocket.receive_json()
-                LOGGER.debug(
-                    "Received WebSocket payload from %s: %s", client_id, payload
-                )
+                if not await guard_browser_websocket(websocket):
+                    break
+                if getattr(getattr(websocket, "state", None), "browser_session_id", None):
+                    try:
+                        payload = await asyncio.wait_for(websocket.receive_json(), timeout=5)
+                    except asyncio.TimeoutError:
+                        continue
+                    if not await guard_browser_websocket(websocket, force=True):
+                        break
+                else:
+                    payload = await websocket.receive_json()
+                LOGGER.debug("Received WebSocket message from %s", client_id)
             except RuntimeError as exc:
                 message = str(exc)
                 if "WebSocket is not connected" in message:
@@ -797,11 +847,11 @@ async def websocket_events(websocket: WebSocket) -> None:
                 )
 
 
-def _authenticate_websocket(websocket: WebSocket) -> dict[str, Any] | None:
+def _authenticate_websocket(websocket: WebSocket, *, auth_token: str | None = None) -> dict[str, Any] | None:
     app = websocket.app
     settings = getattr(app.state, "settings", None)
     auth_optional = bool(getattr(app.state, "auth_optional", False))
-    token = str(websocket.query_params.get("token") or "").strip()
+    token = auth_token if auth_token is not None else str(websocket.query_params.get("token") or "").strip()
     public_tokens = {
         value.strip()
         for value in (
@@ -825,11 +875,18 @@ def _authenticate_websocket(websocket: WebSocket) -> dict[str, Any] | None:
     if not token or settings is None:
         return None
     try:
-        payload = verify_token(token, getattr(settings, "jwt_secret", "change-me"))
+        payload = verify_trading_access(app, token, getattr(settings, "jwt_secret", "change-me"))
+        if payload.get("sid"):
+            if auth_token is None:
+                return None
+            require_browser_origin(websocket, csrf=False)
+            websocket.state.browser_session_id = payload["sid"]
+            websocket.state.browser_access_expires = payload["exp"]
+            websocket.state.browser_validation_until = time_module.monotonic() + 5
     except TokenExpiredError:
         LOGGER.debug("Rejected WebSocket connection with expired token")
         return None
-    except InvalidTokenError:
+    except (InvalidTokenError, HTTPException):
         LOGGER.debug("Rejected WebSocket connection with invalid token")
         return None
     username = str(payload.get("sub") or "").strip()
@@ -952,6 +1009,8 @@ async def _send_json_safe(websocket: WebSocket, data: Any) -> None:
     if websocket.application_state == WebSocketState.DISCONNECTED:
         raise WebSocketDisconnect()
 
+    if not await guard_browser_websocket(websocket):
+        return
     try:
         await websocket.send_json(_json_safe(data))
     except WebSocketDisconnect:

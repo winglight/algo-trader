@@ -105,6 +105,12 @@ class AppSettings:
     anonymous_roles: Tuple[str, ...] = field(default_factory=tuple)
     jwt_secret: str = "change-me"
     token_expire_minutes: int = 60
+    browser_access_minutes: int = 15
+    browser_refresh_idle_days: int = 7
+    browser_refresh_absolute_days: int = 30
+    browser_session_db_path: str = ""
+    browser_auth_allowed_origins: Tuple[str, ...] = field(default_factory=tuple)
+    browser_cookie_secure: bool = True
     docs_request_timeout: float = 5.0
     service_docs: Tuple[ServiceDocConfig, ...] = field(default_factory=tuple)
     service_docs_auth_header_name: str | None = None
@@ -825,6 +831,12 @@ def load_app_settings(
         anonymous_roles=anonymous_roles,
         jwt_secret=jwt_secret,
         token_expire_minutes=token_expire_minutes,
+        browser_access_minutes=max(1, min(15, int(env.get("BROWSER_ACCESS_MINUTES", "15")))),
+        browser_refresh_idle_days=max(1, min(7, int(env.get("BROWSER_REFRESH_IDLE_DAYS", "7")))),
+        browser_refresh_absolute_days=max(1, min(30, int(env.get("BROWSER_REFRESH_ABSOLUTE_DAYS", "30")))),
+        browser_session_db_path=env.get("BROWSER_SESSION_DB_PATH", ""),
+        browser_auth_allowed_origins=_split_env_list(env.get("BROWSER_AUTH_ALLOWED_ORIGINS")),
+        browser_cookie_secure=_coerce_bool(env.get("BROWSER_COOKIE_SECURE"), True),
         docs_request_timeout=docs_request_timeout,
         service_docs=service_docs,
         service_docs_auth_header_name=service_docs_auth_header_name,
