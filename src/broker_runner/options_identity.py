@@ -14,6 +14,12 @@ from .options_journal import _payload, _row
 
 
 def check_native_origins(adapter, target, interpretation, source):
+    for item in interpretation.executions + interpretation.fees:
+        revision = item.revision
+        if revision is not None:
+            require(adapter.manifest().provider_id == target.broker == revision.provider_id and
+                    revision.order_namespace == interpretation.session_key and revision.native_execution_id == item.execution_id,
+                    "EXECUTION_ALIAS_INVALID", "Native revision declaration changed its provider, order or delivered execution.")
     for execution in interpretation.executions:
         origin = execution.origin
         if origin is not None:
