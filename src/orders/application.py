@@ -506,6 +506,7 @@ def create_app(
         if resources.redis_manager is not None:
             from ati_shared_sdk.common.change_signals import ChangeSignals
             option_changes = ChangeSignals(resources.redis_manager)
+        repository_obj.signals = option_changes
         from ati_shared_sdk.common.change_workers import notifying_sessions
         option_sessions = notifying_sessions(repository_obj.session_factory, option_changes)
         writer_repository = resources.option_writer_repository

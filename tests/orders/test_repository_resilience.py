@@ -1,7 +1,7 @@
 import asyncio
 import pytest
 from datetime import datetime, timezone
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 from src.orders.repository import OrderRepository
 from src.orders.models import OrderFillRecord, OrderRecord, OrderStatus, OrderSide, OrderType
 from ati_shared_sdk.database.settings import RetryPolicy
@@ -11,6 +11,7 @@ def mock_session():
     session = AsyncMock()
     session.execute = AsyncMock()
     session.commit = AsyncMock()
+    session.after_commit = Mock()
     # Context manager support
     session.__aenter__ = AsyncMock(return_value=session)
     session.__aexit__ = AsyncMock(return_value=None)

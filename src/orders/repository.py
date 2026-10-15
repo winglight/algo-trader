@@ -34,6 +34,32 @@ from .models import (
 class OrderRepository(BaseRepository):
     """Data access object handling persistence for orders."""
 
+    def add_change_listener(self, callback):
+        if not hasattr(self, '_change_listeners'):
+            self._change_listeners = []
+        self._change_listeners.append(callback)
+
+    def _record_changed(self, order_id):
+        for callback in getattr(self, '_change_listeners', ()):
+            callback(order_id)
+        signals = getattr(self, 'signals', None)
+        if signals is not None:
+            signals.notify('orders.cash.record', str(order_id))
+
+    async def deactivate_unidentified(self, order_id, *, cutoff):
+        reason = 'Auto-inactive: zombie order (no broker ID)'
+        async with self.session_factory() as session:
+            result = await session.execute(
+                """UPDATE orders SET status = ?, rejection_reason = ?, updated_at = ?
+                WHERE id = ? AND status IN (?, ?) AND created_at <= ?
+                AND (adapter_order_id IS NULL OR adapter_order_id = '')
+                AND COALESCE(filled_quantity, 0) = 0 AND is_deleted = 0""",
+                (OrderStatus.INACTIVE.value, reason, self._format_datetime(datetime.now(timezone.utc)),order_id,
+                 OrderStatus.SUBMITTED.value,OrderStatus.PENDING_SUBMIT.value,self._format_datetime(cutoff)))
+            if getattr(result,'rowcount',0):
+                session.after_commit(lambda:self._record_changed(order_id))
+        return await self.get_by_id(order_id)
+
     _DEFAULT_SORT = "ORDER BY created_at DESC, id DESC"
     _LOGGER = logging.getLogger(__name__)
     _JSON_ORDER_COLUMNS = {
@@ -474,6 +500,8 @@ class OrderRepository(BaseRepository):
                 async with self.session_factory() as session:
                     await session.execute(sql, filtered_values)
                     row = await self._fetch_inserted_row(session)
+                    if row is not None:
+                        session.after_commit(lambda order_id=row['id']:self._record_changed(order_id))
                 break
             except Exception:
                 delay = delays[min(attempt, len(delays) - 1)]
@@ -765,6 +793,7 @@ class OrderRepository(BaseRepository):
             try:
                 async with self.session_factory() as session:
                     await session.execute(sql, values)
+                    session.after_commit(lambda:self._record_changed(order_id))
                     await session.commit()
 
                     fetch_sql = "SELECT * FROM orders WHERE id = ?"
@@ -805,6 +834,8 @@ class OrderRepository(BaseRepository):
             f"UPDATE orders SET is_deleted = 1, updated_at = ? WHERE id IN ({placeholders})",
             params,
         )
+        for order_id in order_ids:
+            self._record_changed(order_id)
 
     async def list_open_orders(self) -> List[OrderRecord]:
         active_statuses = [

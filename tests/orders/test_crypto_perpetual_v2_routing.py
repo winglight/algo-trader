@@ -290,16 +290,7 @@ async def test_zombie_monitor_does_not_race_an_inflight_perpetual_submit(
     assert repository.record is not None
     assert repository.record.id in service._inflight_submission_ids
 
-    sleep_calls = 0
-
-    async def one_iteration(_seconds):
-        nonlocal sleep_calls
-        sleep_calls += 1
-        if sleep_calls > 1:
-            raise asyncio.CancelledError
-
-    monkeypatch.setattr("src.orders.service.asyncio.sleep", one_iteration)
-    await service._monitor_zombie_orders()
+    await service._lifecycle_events.process()
     assert repository.record.status.value != "Inactive"
 
     client.release.set()
