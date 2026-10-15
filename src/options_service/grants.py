@@ -8,6 +8,7 @@ from pydantic import Field, field_validator
 from ati_shared_sdk.common.options.account_evidence import EvidenceModel
 from ati_shared_sdk.common.options.canonical import decimal_value, digest, utc_datetime, utc_string
 from ati_shared_sdk.common.options.contract import content_hash
+from ati_shared_sdk.common.options.schedule import entry_window, ny_date, automatic_day_eligible
 from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import EntryGrant, ExecutionTarget, PlanVersion
@@ -71,9 +72,11 @@ class DailyGrantRepository:
             require(request.execution_target == spec.execution_target and request.plan_hash == content_hash("OptionExecutionSpec", spec.model_dump(mode="json")),
                     "PLAN_REVIEW_CHANGED", "Approval requires the exact confirmed plan and execution target.")
             require(spec.entry_policy.mode == "DAILY_FIRST_APPROVED", "DAILY_MODE_REQUIRED", "The confirmed plan must request daily-first mode.")
-            require(request.trade_date == spec.entry_policy.trade_date
-                    and request.trade_date >= now.astimezone(ZoneInfo("America/New_York")).date().isoformat()
-                    and now < utc_datetime(spec.entry_policy.entry_deadline), "ENTRY_WINDOW_CLOSED", "Approval must name an unexpired trading day.")
+            start, end = entry_window(spec, request.trade_date)
+            require(request.trade_date >= ny_date(now) and now < end, "ENTRY_WINDOW_CLOSED", "Approval must name an unexpired trading day.")
+            if spec.entry_policy.schedule:
+                require(automatic_day_eligible(spec, request.trade_date, now), 'DAILY_APPROVAL_TOO_LATE',
+                        'Automatic first rounds require confirmation before that day opens; otherwise use manual start.')
             gate = await self.day(session, basket_id, request.trade_date)
             require(not gate["auto_claimed"] and not gate["suppressed_by_user"], "DAILY_OPPORTUNITY_FINISHED", "Today's automatic opportunity has been consumed or stopped.")
             require(gate["active_grant_id"] is None, "DAILY_GRANT_EXISTS", "A daily-first grant is already available.")
@@ -85,7 +88,7 @@ class DailyGrantRepository:
             identity = "grant_" + self.rounds.operation_id(basket_id, subject, command_id)
             grant = EntryGrant(grant_id=identity, basket_id=basket_id, plan_hash=request.plan_hash,
                 execution_target=spec.execution_target, trade_date=request.trade_date, mode="DAILY_FIRST_APPROVED", max_rounds=1,
-                approved_by=subject, approved_at=utc_string(now), expires_at=spec.entry_policy.entry_deadline, status="AVAILABLE")
+                approved_by=subject, approved_at=utc_string(now), expires_at=utc_string(end), status="AVAILABLE")
             from .model_plan import policy_from_plan
             model_policy=policy_from_plan(saved,plan)
             evaluation = OptionEntryRequest(context=spec.execution_target, spec=spec, model_policy=model_policy,command_id="check_" + identity,
@@ -206,6 +209,42 @@ class DailyGrantRepository:
         if payload["grant"]["status"] != result["grant"]["status"]:
             payload["grant"] = result["grant"]
             await self.save(session, payload)
+
+    async def schedule_confirmed(self):
+        """Rebuild only today's grant from explicit, frozen multi-day permission.
+
+        Basket locks, day gates and deterministic command IDs make concurrent
+        workers/restarts harmless. Older plans without a schedule remain manual.
+        Native calendar eligibility is checked by Risk before claiming a round.
+        """
+        from ati_shared_sdk.common.options.models import StartBasket
+        async with self.sessions() as session:
+            now = await self.rounds.now(session)
+            candidates = (await session.execute("""SELECT b.basket_id,b.subject,b.resource_version,p.payload,p.payload_hash
+                FROM option_local_basket b JOIN option_local_plan p ON p.plan_id=b.current_plan_id
+                WHERE b.status IN ('READY','CLOSED','RUNNING')""")).mappings().all()
+        for item in candidates:
+            plan = PlanVersion.model_validate(checked(item['payload'], item['payload_hash']))
+            spec, day = plan.spec, ny_date(now)
+            if spec.entry_policy.schedule is None or spec.entry_policy.mode != 'DAILY_FIRST_APPROVED': continue
+            try:
+                if not automatic_day_eligible(spec, day, now): continue
+                async with self.sessions() as session:
+                    await self.rounds.basket(session,item['basket_id'],item['subject'],lock=True)
+                    existing = await row(session,'SELECT active_grant_id,auto_claimed,suppressed_by_user FROM option_local_day WHERE basket_id=:basket AND trade_date=:day',dict(basket=item['basket_id'],day=day))
+                    if existing and (existing['active_grant_id'] or existing['auto_claimed'] or existing['suppressed_by_user']): continue
+                    prior = await row(session,'SELECT round_id FROM option_local_round WHERE active_basket_id=:basket AND trade_date<:day',dict(basket=item['basket_id'],day=day))
+                    if prior and now >= entry_window(spec,day)[0]:
+                        gate = await self.day(session,item['basket_id'],day)
+                        if not gate['auto_claimed']:
+                            await session.execute('UPDATE option_local_day SET auto_claimed=1 WHERE basket_id=:basket AND trade_date=:day',dict(basket=item['basket_id'],day=day))
+                        continue
+                request = StartBasket(expected_version=item['resource_version'], execution_target=spec.execution_target,
+                    plan_hash=content_hash('OptionExecutionSpec', spec.model_dump(mode='json')), trade_date=day)
+                await self.approve(item['basket_id'], request, item['subject'], 'schedule_'+plan.plan_id+'_'+day)
+            except OptionDomainError as exc:
+                if exc.code not in {'ENTRY_WINDOW_CLOSED','DAILY_OPPORTUNITY_FINISHED','DAILY_GRANT_EXISTS',
+                        'DAILY_FIRST_ALREADY_STARTED','ROUND_ACTIVE','VERSION_CONFLICT','RESOURCE_VERSION_CONFLICT','ROUND_LIMIT_REACHED'}: raise
 
     async def pending(self):
         async with self.sessions() as session:

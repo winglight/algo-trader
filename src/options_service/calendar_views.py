@@ -1,8 +1,9 @@
 """Local action times and explicitly requested, scoped broker calendar reads."""
 
 import base64
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads, utc_string
 from ati_shared_sdk.common.options.errors import require
@@ -129,7 +130,7 @@ async def calendar_details(service, basket_id, subject, trade_date=None):
     require(service.proposals is not None and service.proposals.market is not None,
         "CALENDAR_UNAVAILABLE", "Local Market calendar is unavailable.")
     query = OptionMarketCalendarQuery(context=spec.execution_target, legs=spec.legs, bindings=spec.bindings,
-        trade_date=trade_date.isoformat() if trade_date else spec.entry_policy.trade_date)
+        trade_date=trade_date.isoformat() if trade_date else (min(max(datetime.now(timezone.utc).astimezone(ZoneInfo('America/New_York')).date().isoformat(),spec.entry_policy.schedule.valid_from),spec.entry_policy.schedule.valid_to) if spec.entry_policy.schedule else spec.entry_policy.trade_date))
     await service.guard.guard(query.context)
     evidence = await service.proposals.market.calendar(query)
     await service.guard.guard(query.context)

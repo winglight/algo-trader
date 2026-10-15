@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads, utc_datetime, utc_string
 from ati_shared_sdk.common.options.contract import content_hash
+from ati_shared_sdk.common.options.schedule import entry_day, entry_window, ny_date
 from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import EntryGrant, OptionExecutionSpec, PlanVersion
@@ -99,8 +100,10 @@ class LocalOptionsRepository:
 
     async def read(self, basket_id, subject):
         async with self.sessions() as session:
+            head = await row(session, "SELECT sequence FROM option_local_event_cursor WHERE subject=:subject", {"subject": subject})
             item = await self.basket(session, basket_id, subject)
             result = dict(basket_id=basket_id, status=item["status"], resource_version=item["resource_version"],
+                          projection_revision=head["sequence"] if head else 0,
                           execution_target=checked(item["context"], item["context_hash"]), plan=None, origin=None, draft=None,
                           plan_reference_snapshot=None)
             draft = await row(session, "SELECT * FROM option_local_draft WHERE basket_id=:id", {"id": basket_id})
@@ -120,7 +123,7 @@ class LocalOptionsRepository:
                         checked(plan["reference_snapshot"], plan["reference_snapshot_hash"])).check(result["plan"]).model_dump(mode="json")
                 spec = result["plan"]["spec"]
                 result["start_request"] = dict(expected_version=item["resource_version"],
-                    plan_hash=content_hash("OptionExecutionSpec", spec), trade_date=spec["entry_policy"]["trade_date"],
+                    plan_hash=content_hash("OptionExecutionSpec", spec), trade_date=entry_day(OptionExecutionSpec.model_validate(spec), await self.now(session)),
                     execution_target=result["execution_target"])
             return result
 
@@ -139,7 +142,7 @@ class LocalOptionsRepository:
             # This is a user choice window, never execution authority. Entry
             # independently collects current quotes/account evidence at start.
             result["confirm_until"] = utc_string(min(await self.now(session) + timedelta(seconds=60),
-                utc_datetime(request.spec.entry_policy.entry_deadline)))
+                entry_window(request.spec, decision.evidence.calendar.query.trade_date if decision.evidence else entry_day(request.spec, await self.now(session), review=True))[1]))
             result["review_hash"] = digest(result)
             await self.receipt(session, request.spec.basket_id, subject, command_id, "REVIEW", body, result)
             return result
@@ -213,22 +216,24 @@ class LocalOptionsRepository:
             require(request.execution_target == spec.execution_target and request.plan_hash == content_hash("OptionExecutionSpec", spec.model_dump(mode="json")),
                     "PLAN_REVIEW_CHANGED", "Start must name the exact confirmed plan and context.")
             now = await self.now(session)
-            require(request.trade_date == spec.entry_policy.trade_date == now.astimezone(ZoneInfo("America/New_York")).date().isoformat()
-                    and utc_datetime(spec.entry_policy.valid_from) <= now < utc_datetime(spec.entry_policy.entry_deadline),
+            window_start, window_end = entry_window(spec, request.trade_date)
+            require(request.trade_date == ny_date(now) and now < window_end
+                    and (spec.entry_policy.schedule is not None or window_start <= now),
                     "ENTRY_WINDOW_CLOSED", "Start requires the confirmed current trading date and entry window.")
             require(await row(session, "SELECT round_id FROM option_local_round WHERE active_basket_id=:id", {"id": basket_id}) is None,
                     "ROUND_ACTIVE", "This basket already has an unresolved round.")
             count = await row(session, """SELECT COUNT(*) AS attempts,
-                COALESCE(SUM(entry_counted=1),0) AS total,
+                COALESCE(SUM(entry_counted=1 OR active_basket_id IS NOT NULL),0) AS total,
                 COALESCE(SUM(trade_date=:day),0) AS daily_attempts,
-                COALESCE(SUM(entry_counted=1 AND trade_date=:day),0) AS daily
+                COALESCE(SUM((entry_counted=1 OR active_basket_id IS NOT NULL) AND trade_date=:day),0) AS daily
                 FROM option_local_round WHERE basket_id=:id""", {"id": basket_id, "day": request.trade_date})
             require(count["daily"] < spec.entry_policy.daily_round_limit and count["total"] < spec.entry_policy.total_round_limit,
                     "ROUND_LIMIT_REACHED", "The confirmed round limits have been reached.")
             identity = "round_" + str(uuid4())
             from .model_plan import policy_from_plan
             model_policy=policy_from_plan(saved,plan)
-            entry = OptionEntryRequest(context=spec.execution_target, spec=spec, round_id=identity,model_policy=model_policy,
+            monitoring_end = min(window_end, max(now,window_start) + timedelta(minutes=spec.entry_policy.schedule.monitor_minutes)) if spec.entry_policy.schedule else window_end
+            entry = OptionEntryRequest(entry_expires_at=utc_string(monitoring_end) if spec.entry_policy.schedule else None, context=spec.execution_target, spec=spec, round_id=identity,model_policy=model_policy,
                 command_id="open_" + str(uuid4()), order_group_id="group_" + str(uuid4()), intent_id="intent_" + str(uuid4()))
             from .grants import DailyGrantRepository
             grants = DailyGrantRepository(self)
@@ -240,14 +245,14 @@ class LocalOptionsRepository:
                 await grants.revoke_available(session, basket_id, "MANUAL_START")
                 grant = EntryGrant(grant_id="grant_" + str(uuid4()), basket_id=basket_id, plan_hash=request.plan_hash,
                     execution_target=spec.execution_target, trade_date=request.trade_date, mode="MANUAL_SINGLE_ROUND", max_rounds=1,
-                    approved_by=subject, approved_at=utc_string(now), expires_at=spec.entry_policy.entry_deadline, status="CLAIMED")
+                    approved_by=subject, approved_at=utc_string(now), expires_at=utc_string(monitoring_end), status="CLAIMED")
             payload = {"round_id": identity, "basket_id": basket_id, "round_no": count["attempts"] + 1,
                        "state": "PREPARING", "entry_request": entry.model_dump(mode="json"), "grant": grant.model_dump(mode="json"),
-                       "preparation": None, "accepted": None, "reasons": [], "resource_version": 1, "entry_counted": model_policy is None,
+                       "preparation": None, "accepted": None, "reasons": [], "resource_version": 1, "entry_counted": False,
                        "cancel_requested": None, "cancel_close_request": None}
             await session.execute("""INSERT INTO option_local_round
-                (round_id,basket_id,trade_date,round_no,active_basket_id,payload,payload_hash)
-                VALUES (:id,:basket,:day,:number,:basket,:payload,:hash)""", {"id": identity, "basket": basket_id,
+                (round_id,basket_id,trade_date,round_no,active_basket_id,entry_counted,payload,payload_hash)
+                VALUES (:id,:basket,:day,:number,:basket,0,:payload,:hash)""", {"id": identity, "basket": basket_id,
                 "day": request.trade_date, "number": count["attempts"] + 1, "payload": wire(payload), "hash": digest(payload)})
             await session.execute("UPDATE option_local_basket SET resource_version=resource_version+1,status='RUNNING' WHERE basket_id=:id", {"id": basket_id})
             result = {"round_id": identity, "state": "PREPARING", "resource_version": basket["resource_version"] + 1}
