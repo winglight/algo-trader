@@ -13,7 +13,7 @@ from ati_shared_sdk.common.options.models import OptionExecutionSpec
 
 class LegReference(EvidenceModel):
     leg_id: Identifier
-    selected_source: Literal["A", "MANUAL"] | None
+    selected_source: Literal["A", "B", "MANUAL"] | None
     entry_reference_price: str | None
     quote_as_of: str | None
 
@@ -75,7 +75,8 @@ def freeze_references(plan, reviewed_spec, draft, model_policy=None):
             as_of = (layer.get("a") or {}).get("as_of") if selected == "A" else None
         elif source is not None:
             selected = source["selected_source"]
-            price = source["manual_price"] if selected == "MANUAL" else None
+            ref = next((value for value in (plan['spec']['exit_policy'].get('rule') or {}).get('leg_prices', []) if value['leg_id'] == leg['leg_id']), None)
+            price = ref['entry'] if ref else source["manual_price"] if selected == "MANUAL" else None
             as_of = None
         else:
             selected, price, as_of = None, None, None

@@ -460,6 +460,11 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
         require(payload.spec.basket_id == basket_id, "BASKET_CHANGED", "URL and draft basket differ.")
         return await proposer().save_draft(payload, user.username, key)
 
+    @app.post("/options-api/v1/baskets/{basket_id}/workspace/estimate")
+    async def workspace_estimate(basket_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        from .workspace_estimates import WorkspaceEstimate, estimate_workspace
+        return await estimate_workspace(service,basket_id,await body(request,WorkspaceEstimate),user.username,key)
+
     @app.post("/options-api/v1/baskets/{basket_id}/preferences")
     async def preferences(basket_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
         return await save_preferences(service, basket_id, await body(request, PlanPreferences), user.username, key)
