@@ -1,77 +1,78 @@
+"""Backfill is a Runner consumer; native credentials and sessions stay in Runner."""
+import json
+import shlex
 import sys
-from types import SimpleNamespace
-
+from datetime import datetime, timezone, timedelta
+from unittest.mock import AsyncMock
+import httpx
 import pytest
-
-if sys.version_info < (3, 10):
-    pytest.skip("requires Python 3.10+", allow_module_level=True)
-
 from scripts.data import run_backfill
 
 
-def _args(**overrides):
-    values = {
-        "ib_host": None,
-        "ib_port": None,
-        "ib_connect_timeout": None,
-        "ib_historical_timeout": None,
-        "ib_read_only": False,
-        "ib_account": None,
-        "ib_client_id": None,
-        "ib_client_id_fallbacks": None,
-    }
-    values.update(overrides)
-    return SimpleNamespace(**values)
+def args(monkeypatch, tmp_path, *extra):
+    monkeypatch.setattr(sys, 'argv', ['run_backfill', '--runner', '--runner-url', 'http://runner.test',
+        '--symbol', 'CUSTOM', '--timeframe', 'bar_1m', '--start', '2026-10-15T13:30:00Z',
+        '--end', '2026-10-15T13:31:00Z', '--output-dir', str(tmp_path), '--skip-catalog-refresh',
+        '--request-pause', '0', '--chunk-delay', '0', '--history-retry-attempts', '1', '--retry-attempts', '1', '--history-retry-delay', '0', *extra])
+    return run_backfill._argument_parser().parse_args()
 
 
-def test_run_backfill_reads_broker_runner_ib_settings(tmp_path, monkeypatch):
-    config_dir = tmp_path / "config"
-    config_dir.mkdir()
-    (config_dir / "broker_runner_service.env").write_text(
-        "\n".join(
-            [
-                "BROKER_RUNNER_IB_GATEWAY_HOST=ib-gateway",
-                "BROKER_RUNNER_IB_GATEWAY_PORT=4004",
-                "BROKER_RUNNER_IB_CLIENT_ID=40",
-                "BROKER_RUNNER_IB_CONNECT_TIMEOUT=17.5",
-                "BROKER_RUNNER_IB_HISTORICAL_TIMEOUT=300",
-            ]
-        ),
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(run_backfill, "ROOT_DIR", tmp_path)
-    monkeypatch.delenv("IB_BACKFILL_CLIENT_ID", raising=False)
-    monkeypatch.delenv("IB_CLIENT_ID", raising=False)
-
-    settings = run_backfill._resolve_ib_settings(_args())
-
-    assert settings.host == "ib-gateway"
-    assert settings.port == 4004
-    assert settings.connect_timeout == 17.5
-    assert settings.historical_timeout == 300
-    assert settings.client_id == 41
-    assert settings.client_id_fallbacks == (42, 43, 44, 45, 46)
+def test_backfill_neutral_flags_and_legacy_contract_aliases_roundtrip(monkeypatch, tmp_path):
+    parsed = args(monkeypatch, tmp_path, '--ib-sec-type', 'STK', '--expiry', '20261016')
+    assert parsed.sec_type == 'STK' and parsed.expiry == '20261016'
+    command = run_backfill._build_retry_command(parsed,
+        run_backfill.parse_timestamp(parsed.start), run_backfill.parse_timestamp(parsed.end))
+    assert '--runner-url http://runner.test' in command and '--ib-' not in command
+    monkeypatch.setattr(sys, 'argv', shlex.split(command)[1:])
+    replay = run_backfill._argument_parser().parse_args()
+    assert replay.runner_url == parsed.runner_url and replay.sec_type == parsed.sec_type
+    assert replay.expiry == parsed.expiry and replay.contract_details_timeout == parsed.contract_details_timeout
 
 
-def test_run_backfill_explicit_client_id_overrides_broker_runner_default(tmp_path, monkeypatch):
-    config_dir = tmp_path / "config"
-    config_dir.mkdir()
-    (config_dir / "broker_runner_service.env").write_text(
-        "\n".join(
-            [
-                "BROKER_RUNNER_IB_GATEWAY_HOST=ib-gateway",
-                "BROKER_RUNNER_IB_GATEWAY_PORT=4004",
-                "BROKER_RUNNER_IB_CLIENT_ID=40",
-                "BROKER_RUNNER_IB_CLIENT_ID_FALLBACKS=50,51",
-            ]
-        ),
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(run_backfill, "ROOT_DIR", tmp_path)
+@pytest.mark.asyncio
+async def test_complete_backfill_uses_only_runner_reads_and_closes_its_http_client(monkeypatch, tmp_path):
+    parsed = args(monkeypatch, tmp_path)
+    selected = run_backfill._runner_client(parsed)
+    paths = []
+    start = run_backfill.parse_timestamp(parsed.start)
+    def handler(request):
+        paths.append(request.url.path)
+        if request.url.path == '/broker/connection':
+            return httpx.Response(200, json={'connected': True})
+        if request.url.path == '/broker/contracts/details':
+            wire = json.loads(request.content)
+            return httpx.Response(200, json=[{'contract': {**wire, 'nativeBinding': {'provider': 'third-provider'}}}])
+        if request.url.path == '/broker/market/historical-bars':
+            wire = json.loads(request.content)
+            assert wire['contract']['nativeBinding'] == {'provider': 'third-provider'}
+            return httpx.Response(200, json=[dict(time=(start+timedelta(minutes=i)).isoformat(),
+                open=1, high=2, low=.5, close=1.5, volume=10, wap=1.2, count=3) for i in range(2)])
+        pytest.fail('Unexpected Runner lifecycle/native endpoint: '+request.url.path)
+    transport = httpx.AsyncClient(base_url='http://runner.test', transport=httpx.MockTransport(handler))
+    selected._client, selected._base_url = transport, 'http://runner.test'
+    monkeypatch.setattr(run_backfill, '_runner_client', lambda supplied: selected)
+    storage = type('Storage', (), {'cache_bars': AsyncMock(return_value=tmp_path/'result.parquet')})()
+    monkeypatch.setattr(run_backfill, 'HistoricalDataProvider', lambda **kw: storage)
+    assert await run_backfill.run_backfill(parsed, start, run_backfill.parse_timestamp(parsed.end), timedelta(minutes=1))
+    assert paths == ['/broker/connection', '/broker/contracts/details', '/broker/market/historical-bars']
+    assert transport.is_closed
+    stored = storage.cache_bars.call_args.args[1]
+    assert len(stored) == 2 and stored[0]['close'] == 1.5
 
-    settings = run_backfill._resolve_ib_settings(
-        _args(ib_client_id=101, ib_client_id_fallbacks="102,103")
-    )
 
-    assert settings.client_id == 101
-    assert settings.client_id_fallbacks == (102, 103)
+@pytest.mark.asyncio
+async def test_runner_unavailable_still_closes_only_consumer_http_client(monkeypatch, tmp_path):
+    from ati_shared_sdk.common.broker.errors import BrokerError
+    parsed = args(monkeypatch, tmp_path)
+    selected = run_backfill._runner_client(parsed)
+    paths = []
+    def handler(request):
+        paths.append(request.url.path)
+        return httpx.Response(503, json={'detail': {'message': 'runner unavailable'}})
+    transport = httpx.AsyncClient(base_url='http://runner.test', transport=httpx.MockTransport(handler))
+    selected._client, selected._base_url = transport, 'http://runner.test'
+    monkeypatch.setattr(run_backfill, '_runner_client', lambda supplied: selected)
+    with pytest.raises(BrokerError):
+        await run_backfill.run_backfill(parsed, run_backfill.parse_timestamp(parsed.start),
+            run_backfill.parse_timestamp(parsed.end), timedelta(minutes=1))
+    assert paths == ['/broker/connection'] and transport.is_closed

@@ -5,10 +5,11 @@ sys.path.insert(0, os.getcwd())
 
 
 from datetime import date
-from src.ib.contract_builder import IBContractFactory, ContractParams
+from ati_shared_sdk.common.broker.contract_builder import ContractParams
+from ati_shared_sdk.common.broker.instrument_factory import BrokerContractFactory
 
 def test_contract_resolution():
-    factory = IBContractFactory()
+    factory = BrokerContractFactory()
     
     # Test case: Jan 31, 2025
     ref_date = date(2025, 1, 31)

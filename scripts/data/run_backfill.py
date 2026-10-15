@@ -3,8 +3,9 @@
 Run a market-data backfill job locally without starting the FastAPI server.
 
 This script enqueues a backfill job via BackfillManager and executes it
-immediately using the existing MarketDataServiceClient and
-HistoricalDataProvider implementations. Progress events are printed to the
+immediately through Market Data or the active Broker Runner adapter, using
+HistoricalDataProvider for caching. Native credentials and connection lifecycle
+remain in Runner. Progress events are printed to the
 console so you can observe the lifecycle without relying on the websocket
 hub or Redis forwarding.
 """
@@ -33,10 +34,12 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from scripts.env._env_shared import ROOT_DIR, load_env_file
-from ati_shared_sdk.common.ib_gateway import IBGatewaySettings, _parse_client_id_fallbacks
+from ati_shared_sdk.common.broker.client import BrokerRunnerClient
+from ati_shared_sdk.common.broker.instrument_query import BrokerContract
+from ati_shared_sdk.shared.service_config import ServiceConfigResolver
 from ati_shared_sdk.common.market_hours import is_us_equity_trading_day
-from src.ib.client import IBAsyncClient
-from src.ib.contract_builder import ContractDefaults, ContractParams, IBContractFactory
+from ati_shared_sdk.common.broker.contract_builder import ContractDefaults, ContractParams
+from ati_shared_sdk.common.broker.instrument_factory import BrokerContractFactory
 from src.market_data.config import load_market_data_settings
 from ati_shared_sdk.common.market_data.history_chunks import (
     DEFAULT_HISTORY_MAX_BARS_PER_REQUEST,
@@ -158,62 +161,12 @@ def _quarter_month_start(now: datetime) -> datetime:
     return datetime(year, 9, 1, tzinfo=timezone.utc)
 
 
-def _resolve_ib_settings(args: argparse.Namespace) -> IBGatewaySettings:
-    env_map: dict[str, str] = {}
-    broker_runner_path = ROOT_DIR / "config" / "broker_runner_service.env"
-    if broker_runner_path.exists():
-        env_map.update(load_env_file(broker_runner_path))
-    else:
-        broker_runner_example_path = ROOT_DIR / "config" / "broker_runner_service.env.example"
-        if broker_runner_example_path.exists():
-            env_map.update(load_env_file(broker_runner_example_path))
-    env_map.update(os.environ)
-    settings = IBGatewaySettings.from_env(prefix="BROKER_RUNNER_IB_", env=env_map)
-    if args.ib_host:
-        settings.host = args.ib_host
-    if args.ib_port:
-        settings.port = args.ib_port
-    if args.ib_connect_timeout is not None:
-        settings.connect_timeout = args.ib_connect_timeout
-    if args.ib_historical_timeout is not None:
-        settings.historical_timeout = args.ib_historical_timeout
-    if args.ib_read_only:
-        settings.read_only = True
-    if args.ib_account:
-        settings.account = args.ib_account
-
-    client_id = args.ib_client_id
-    if client_id is None:
-        env_id = env_map.get("IB_BACKFILL_CLIENT_ID")
-        if env_id:
-            try:
-                client_id = int(env_id)
-            except ValueError:
-                client_id = None
-    if client_id is None:
-        client_id = (
-            settings.client_id_fallbacks[0]
-            if settings.client_id_fallbacks
-            else settings.client_id + 1
-        )
-    if client_id is not None:
-        settings.client_id = client_id
-
-    fallback_value = args.ib_client_id_fallbacks
-    if not fallback_value:
-        fallback_value = env_map.get("IB_BACKFILL_CLIENT_ID_FALLBACKS")
-    if fallback_value:
-        settings.client_id_fallbacks = _parse_client_id_fallbacks(fallback_value)
-    elif not settings.client_id_fallbacks:
-        settings.client_id_fallbacks = tuple(
-            range(settings.client_id + 1, settings.client_id + 6)
-        )
-
-    settings.validate()
-    return settings
+def _runner_client(args: argparse.Namespace) -> BrokerRunnerClient:
+    return BrokerRunnerClient(ServiceConfigResolver(None, explicit_base_url=args.runner_url),
+        timeout=args.timeout, market_data_timeout=args.timeout)
 
 
-def _load_contract_factory() -> IBContractFactory:
+def _load_contract_factory() -> BrokerContractFactory:
     settings = load_market_data_settings()
     defaults = ContractDefaults(
         stock_exchange=settings.default_stock_exchange,
@@ -225,11 +178,11 @@ def _load_contract_factory() -> IBContractFactory:
         forex_exchange=settings.default_forex_exchange,
         forex_currency=settings.default_forex_currency,
     )
-    return IBContractFactory(defaults)
+    return BrokerContractFactory(defaults)
 
 
 def _build_contract(
-    factory: IBContractFactory,
+    factory: BrokerContractFactory,
     *,
     symbol: str,
     end_utc: datetime,
@@ -350,8 +303,8 @@ def _build_retry_command(
     ]
     if args.service_url:
         parts.extend(["--service-url", args.service_url])
-    elif args.direct_ib:
-        parts.append("--direct-ib")
+    elif args.runner_mode:
+        parts.append("--runner")
 
     parts.extend([
         "--symbol",
@@ -363,62 +316,47 @@ def _build_retry_command(
         "--end",
         _format_iso(end),
     ])
-    if args.direct_ib:
-        if args.ib_host:
-            parts.extend(["--ib-host", args.ib_host])
-        if args.ib_port:
-            parts.extend(["--ib-port", str(args.ib_port)])
-        if args.ib_client_id:
-            parts.extend(["--ib-client-id", str(args.ib_client_id)])
-        if args.ib_client_id_fallbacks:
-            parts.extend(["--ib-client-id-fallbacks", args.ib_client_id_fallbacks])
-        if args.ib_connect_timeout is not None:
-            parts.extend(["--ib-connect-timeout", str(args.ib_connect_timeout)])
-        if args.ib_historical_timeout is not None:
-            parts.extend(["--ib-historical-timeout", str(args.ib_historical_timeout)])
-        ib_contract_details_timeout = getattr(args, "ib_contract_details_timeout", None)
-        if ib_contract_details_timeout is not None:
-            parts.extend(["--ib-contract-details-timeout", str(ib_contract_details_timeout)])
-        if args.ib_read_only:
-            parts.append("--ib-read-only")
-        if args.ib_account:
-            parts.extend(["--ib-account", args.ib_account])
-        if args.ib_sec_type:
-            parts.extend(["--ib-sec-type", args.ib_sec_type])
-        if args.ib_exchange:
-            parts.extend(["--ib-exchange", args.ib_exchange])
-        if args.ib_primary_exchange:
-            parts.extend(["--ib-primary-exchange", args.ib_primary_exchange])
-        if args.ib_currency:
-            parts.extend(["--ib-currency", args.ib_currency])
-        if args.ib_local_symbol:
-            parts.extend(["--ib-local-symbol", args.ib_local_symbol])
-        if args.ib_trading_class:
-            parts.extend(["--ib-trading-class", args.ib_trading_class])
-        if args.ib_expiry:
-            parts.extend(["--ib-expiry", args.ib_expiry])
-        if args.ib_retry_exchange:
-            parts.extend(["--ib-retry-exchange", args.ib_retry_exchange])
-        if args.ib_retry_primary_exchange:
-            parts.extend(["--ib-retry-primary-exchange", args.ib_retry_primary_exchange])
-        if args.ib_retry_local_symbol:
-            parts.extend(["--ib-retry-local-symbol", args.ib_retry_local_symbol])
-        if args.ib_retry_trading_class:
-            parts.extend(["--ib-retry-trading-class", args.ib_retry_trading_class])
-        if args.ib_retry_expiry:
-            parts.extend(["--ib-retry-expiry", args.ib_retry_expiry])
-        if args.ib_what_to_show:
-            parts.extend(["--ib-what-to-show", args.ib_what_to_show])
-        if args.ib_retry_attempts:
-            parts.extend(["--ib-retry-attempts", str(args.ib_retry_attempts)])
-        if args.ib_retry_delay is not None:
-            parts.extend(["--ib-retry-delay", str(args.ib_retry_delay)])
-        if args.ib_retry_backoff is not None:
-            parts.extend(["--ib-retry-backoff", str(args.ib_retry_backoff)])
-        if args.ib_request_pause is not None:
-            parts.extend(["--ib-request-pause", str(args.ib_request_pause)])
-        if args.ib_sub_span_days is not None:
-            parts.extend(["--ib-sub-span-days", str(args.ib_sub_span_days)])
+    if args.runner_mode:
+        parts.extend(["--runner-url", args.runner_url])
+        details_timeout = getattr(args, "contract_details_timeout", None)
+        if details_timeout is not None:
+            parts.extend(["--contract-details-timeout", str(details_timeout)])
+        if args.sec_type:
+            parts.extend(["--sec-type", args.sec_type])
+        if args.exchange:
+            parts.extend(["--exchange", args.exchange])
+        if args.primary_exchange:
+            parts.extend(["--primary-exchange", args.primary_exchange])
+        if args.currency:
+            parts.extend(["--currency", args.currency])
+        if args.local_symbol:
+            parts.extend(["--local-symbol", args.local_symbol])
+        if args.trading_class:
+            parts.extend(["--trading-class", args.trading_class])
+        if args.expiry:
+            parts.extend(["--expiry", args.expiry])
+        if args.history_retry_exchange:
+            parts.extend(["--history-retry-exchange", args.history_retry_exchange])
+        if args.history_retry_primary_exchange:
+            parts.extend(["--history-retry-primary-exchange", args.history_retry_primary_exchange])
+        if args.history_retry_local_symbol:
+            parts.extend(["--history-retry-local-symbol", args.history_retry_local_symbol])
+        if args.history_retry_trading_class:
+            parts.extend(["--history-retry-trading-class", args.history_retry_trading_class])
+        if args.history_retry_expiry:
+            parts.extend(["--history-retry-expiry", args.history_retry_expiry])
+        if args.what_to_show:
+            parts.extend(["--what-to-show", args.what_to_show])
+        if args.history_retry_attempts:
+            parts.extend(["--history-retry-attempts", str(args.history_retry_attempts)])
+        if args.history_retry_delay is not None:
+            parts.extend(["--history-retry-delay", str(args.history_retry_delay)])
+        if args.history_retry_backoff is not None:
+            parts.extend(["--history-retry-backoff", str(args.history_retry_backoff)])
+        if args.request_pause is not None:
+            parts.extend(["--request-pause", str(args.request_pause)])
+        if args.sub_span_days is not None:
+            parts.extend(["--sub-span-days", str(args.sub_span_days)])
     if args.skip_catalog_refresh:
         parts.append("--skip-catalog-refresh")
     return " ".join(shlex.quote(part) for part in parts)
@@ -614,15 +552,15 @@ async def run_backfill(
     )
 
     client: MarketDataServiceClient | None = None
-    client = MarketDataServiceClient(args.service_url, timeout=timeout)
-    ib_client: IBAsyncClient | None = None
+    client = None if args.runner_mode else MarketDataServiceClient(args.service_url, timeout=timeout)
+    runner_client: BrokerRunnerClient | None = None
     qualified_contract: Any | None = None
     qualified_contract_key: tuple[Any, ...] | None = None
-    contract_factory: IBContractFactory | None = None
+    contract_factory: BrokerContractFactory | None = None
     normalizer: PriceNormalizer | None = None
     bar_what_to_show = "TRADES"
     bar_use_rth = False
-    configured_contract_details_timeout = getattr(args, "ib_contract_details_timeout", None)
+    configured_contract_details_timeout = getattr(args, "contract_details_timeout", None)
     contract_details_timeout = max(
         1.0,
         float(
@@ -631,20 +569,15 @@ async def run_backfill(
             else 30.0
         ),
     )
-    if args.direct_ib:
-        if not args.ib_verbose:
-            for name in ("ib_async", "ib_async.wrapper", "ib_async.client"):
-                logging.getLogger(name).setLevel(logging.WARNING)
-        ib_settings = _resolve_ib_settings(args)
-        ib_client = IBAsyncClient(ib_settings)
-        await ib_client.connect()
+    if args.runner_mode:
+        runner_client = _runner_client(args)
         contract_factory = _load_contract_factory()
         md_settings = load_market_data_settings()
         normalizer = PriceNormalizer(rules=md_settings.price_normalization_rules)
         bar_what_to_show = md_settings.default_bar_what_to_show
         bar_use_rth = md_settings.default_bar_use_rth
-        if args.ib_what_to_show:
-            bar_what_to_show = args.ib_what_to_show
+        if args.what_to_show:
+            bar_what_to_show = args.what_to_show
 
     max_span_days = args.max_span_days
     if _is_index_future_symbol(args.symbol) and interval <= timedelta(minutes=1):
@@ -674,6 +607,9 @@ async def run_backfill(
     chunk_summaries: list[dict[str, object]] = []
     missing_recommendations: list[str] = []
     try:
+        if runner_client is not None:
+            # Verify availability without changing Runner's shared native session.
+            await runner_client.ensure_connected()
         for index, (chunk_start, chunk_end) in enumerate(chunk_ranges, start=1):
             print(
                 "Processing chunk"
@@ -736,8 +672,8 @@ async def run_backfill(
             backoff = args.retry_delay
             while True:
                 try:
-                    if args.direct_ib:
-                        assert ib_client is not None
+                    if args.runner_mode:
+                        assert runner_client is not None
                         assert contract_factory is not None
                         assert normalizer is not None
 
@@ -749,14 +685,14 @@ async def run_backfill(
                                 contract_factory,
                                 symbol=target.symbol,
                                 end_utc=end_utc,
-                                sec_type=args.ib_sec_type,
-                                exchange=args.ib_exchange,
-                                currency=args.ib_currency,
-                                local_symbol=args.ib_local_symbol,
-                                primary_exchange=args.ib_primary_exchange,
-                                trading_class=args.ib_trading_class,
+                                sec_type=args.sec_type,
+                                exchange=args.exchange,
+                                currency=args.currency,
+                                local_symbol=args.local_symbol,
+                                primary_exchange=args.primary_exchange,
+                                trading_class=args.trading_class,
                                 expiry=(
-                                    args.ib_expiry
+                                    args.expiry
                                     or (
                                         nearest_index_future_contract_month(end_utc)
                                         if _is_index_future_symbol(target.symbol)
@@ -766,7 +702,7 @@ async def run_backfill(
                             )
                             await manager.append_log(
                                 target.id,
-                                f"Resolved IB contract: {_contract_debug_snapshot(contract)}",
+                                f"Resolved broker contract: {_contract_debug_snapshot(contract)}",
                             )
 
                             contract_key = (
@@ -786,21 +722,19 @@ async def run_backfill(
                                     try:
                                         await manager.append_log(
                                             target.id,
-                                            "Requesting IB contract details "
+                                            "Requesting broker contract details "
                                             f"(candidate {index + 1}/{len(candidates)}, "
                                             f"timeout={contract_details_timeout:.1f}s): "
                                             f"{_contract_debug_snapshot(candidate)}",
                                         )
                                         details = await asyncio.wait_for(
-                                            ib_client._execute_with_reconnect_async(  # type: ignore[attr-defined]
-                                                lambda ib, _c=candidate: ib.reqContractDetailsAsync(_c)
-                                            ),
+                                            runner_client.request_contract_details(candidate),
                                             timeout=contract_details_timeout,
                                         )
                                     except asyncio.TimeoutError:
                                         await manager.append_log(
                                             target.id,
-                                            "IB contract details request timed out "
+                                            "Broker contract details request timed out "
                                             f"after {contract_details_timeout:.1f}s "
                                             f"(candidate {index + 1}/{len(candidates)})",
                                         )
@@ -809,15 +743,15 @@ async def run_backfill(
                                         if index > 0:
                                             await manager.append_log(
                                                 target.id,
-                                                "Qualified IB contract using fallback "
+                                                "Qualified broker contract using fallback "
                                                 f"{index}/{len(candidates) - 1}: "
                                                 f"{_contract_debug_snapshot(candidate)}",
                                             )
-                                        qualified_contract = details[0].contract
+                                        qualified_contract = BrokerContract(details[0]["contract"])
                                         qualified_contract_key = contract_key
                                         await manager.append_log(
                                             target.id,
-                                            f"Qualified IB contract: {_contract_debug_snapshot(qualified_contract)}",
+                                            f"Qualified broker contract: {_contract_debug_snapshot(qualified_contract)}",
                                         )
                                         break
                                 if not details:
@@ -842,13 +776,13 @@ async def run_backfill(
                                 duration = _duration_for_async(
                                     range_start, range_end
                                 )
-                                retry_attempts = max(1, args.ib_retry_attempts)
-                                retry_delay = max(0.0, args.ib_retry_delay)
-                                retry_backoff = max(1.0, args.ib_retry_backoff)
-                                request_pause = max(0.0, args.ib_request_pause)
+                                retry_attempts = max(1, args.history_retry_attempts)
+                                retry_delay = max(0.0, args.history_retry_delay)
+                                retry_backoff = max(1.0, args.history_retry_backoff)
+                                request_pause = max(0.0, args.request_pause)
                                 for attempt in range(1, retry_attempts + 1):
                                     try:
-                                        bars = await ib_client.get_historical_data(
+                                        bars = await runner_client.get_historical_data(
                                             qualified_contract,
                                             end_datetime=range_end,
                                             duration=duration,
@@ -856,51 +790,47 @@ async def run_backfill(
                                             what_to_show=bar_what_to_show,
                                             use_rth=bar_use_rth,
                                         )
-                                        if not bars and args.ib_retry_exchange:
-                                            retry_local_symbol = args.ib_retry_local_symbol
-                                            retry_trading_class = args.ib_retry_trading_class
+                                        if not bars and args.history_retry_exchange:
+                                            retry_local_symbol = args.history_retry_local_symbol
+                                            retry_trading_class = args.history_retry_trading_class
                                             if retry_local_symbol is None:
                                                 retry_local_symbol = ""
                                             if retry_trading_class is None:
                                                 retry_trading_class = ""
                                             retry_contract = _mutate_contract_for_retry(
                                                 qualified_contract,
-                                                exchange=args.ib_retry_exchange,
-                                                primary_exchange=args.ib_retry_primary_exchange,
+                                                exchange=args.history_retry_exchange,
+                                                primary_exchange=args.history_retry_primary_exchange,
                                                 local_symbol=retry_local_symbol,
                                                 trading_class=retry_trading_class,
-                                                expiry=args.ib_retry_expiry,
+                                                expiry=args.history_retry_expiry,
                                             )
                                             await manager.append_log(
                                                 target.id,
-                                                "Requesting IB fallback contract details "
+                                                "Requesting broker fallback contract details "
                                                 f"(timeout={contract_details_timeout:.1f}s): "
                                                 f"{_contract_debug_snapshot(retry_contract)}",
                                             )
                                             try:
                                                 retry_details = await asyncio.wait_for(
-                                                    ib_client._execute_with_reconnect_async(  # type: ignore[attr-defined]
-                                                        lambda ib: ib.reqContractDetailsAsync(
-                                                            retry_contract
-                                                        )
-                                                    ),
+                                                    runner_client.request_contract_details(retry_contract),
                                                     timeout=contract_details_timeout,
                                                 )
                                             except asyncio.TimeoutError:
                                                 await manager.append_log(
                                                     target.id,
-                                                    "IB fallback contract details request timed out "
+                                                    "Broker fallback contract details request timed out "
                                                     f"after {contract_details_timeout:.1f}s",
                                                 )
                                                 retry_details = None
                                             if retry_details:
-                                                retry_contract = retry_details[0].contract
+                                                retry_contract = BrokerContract(retry_details[0]["contract"])
                                                 await manager.append_log(
                                                     target.id,
-                                                    "Retrying IB historical request with fallback contract "
+                                                    "Retrying broker historical request with fallback contract "
                                                     f"{_contract_debug_snapshot(retry_contract)}",
                                                 )
-                                                bars = await ib_client.get_historical_data(
+                                                bars = await runner_client.get_historical_data(
                                                     retry_contract,
                                                     end_datetime=range_end,
                                                     duration=duration,
@@ -921,13 +851,13 @@ async def run_backfill(
                                             )
                                         await manager.append_log(
                                             target.id,
-                                            "Direct IB request returned no bars on "
+                                            "Broker Runner request returned no bars on "
                                             f"attempt {attempt}/{retry_attempts}",
                                         )
                                     except Exception as exc:
                                         await manager.append_log(
                                             target.id,
-                                            "Direct IB request failed on "
+                                            "Broker Runner request failed on "
                                             f"attempt {attempt}/{retry_attempts}: {exc}",
                                         )
                                     if request_pause > 0:
@@ -936,7 +866,7 @@ async def run_backfill(
                                         delay = retry_delay * (retry_backoff ** (attempt - 1))
                                         await manager.append_log(
                                             target.id,
-                                            "Retrying direct IB request in "
+                                            "Retrying Broker Runner request in "
                                             f"{delay:.1f}s (attempt {attempt + 1}/{retry_attempts})",
                                         )
                                         await asyncio.sleep(delay)
@@ -944,11 +874,11 @@ async def run_backfill(
 
                             records = await _fetch_range(start_utc, end_utc)
                             if not records:
-                                # IB can time out or cancel large 1m requests. Retry with smaller windows.
+                                # Large one-minute requests may time out; retry with smaller windows.
                                 if interval <= timedelta(minutes=1):
-                                    sub_span_days = args.ib_sub_span_days
+                                    sub_span_days = args.sub_span_days
                                 else:
-                                    sub_span_days = max(args.ib_sub_span_days, 30)
+                                    sub_span_days = max(args.sub_span_days, 30)
                                 sub_ranges = list(
                                     iter_chunk_ranges(
                                         start_utc,
@@ -978,17 +908,17 @@ async def run_backfill(
                             records.sort(key=lambda item: item["timestamp"])
                             await manager.append_log(
                                 target.id,
-                                f"Direct IB request produced {len(records)} bars for "
+                                f"Broker Runner request produced {len(records)} bars for "
                                 f"{target.symbol} {target.data_type} "
                                 f"{start_utc.isoformat()} -> {end_utc.isoformat()}",
                             )
                             if not records:
                                 await manager.append_log(
                                     target.id,
-                                    "Direct IB request returned no bars",
+                                    "Broker Runner request returned no bars",
                                 )
                                 raise RuntimeError(
-                                    "IB returned no bars for requested historical range "
+                                    "Broker Runner returned no bars for requested historical range "
                                     f"{start_utc.isoformat()} -> {end_utc.isoformat()} "
                                     f"({target.symbol} {target.data_type}, "
                                     f"contract={_contract_debug_snapshot(qualified_contract)})"
@@ -1039,7 +969,7 @@ async def run_backfill(
                             "Retrying missing daily range: "
                             f"{missing_start.isoformat()} -> {missing_end.isoformat()}"
                         )
-                        if args.direct_ib:
+                        if args.runner_mode:
                             repair_job = await manager.run_backfill_job(repair_job.id, runner=_runner)
                         else:
                             assert client is not None
@@ -1127,9 +1057,9 @@ async def run_backfill(
     finally:
         if client is not None:
             await client.aclose()
-        if ib_client is not None:
+        if runner_client is not None:
             with suppress(Exception):
-                await ib_client.disconnect(reason="backfill_complete")
+                await runner_client.close()
 
     if chunk_summaries:
         print("\nBackfill summary:")
@@ -1161,33 +1091,17 @@ async def run_backfill(
     return True
 
 
-def main() -> None:
+def _argument_parser() -> argparse.ArgumentParser:
     # Load environment variables for defaults
     env_map: dict[str, str] = {}
     env_path = ROOT_DIR / ".env"
     if env_path.exists():
         env_map.update(load_env_file(env_path))
-    broker_runner_path = ROOT_DIR / "config" / "broker_runner_service.env"
-    if broker_runner_path.exists():
-        env_map.update(load_env_file(broker_runner_path))
-    else:
-        broker_runner_example_path = ROOT_DIR / "config" / "broker_runner_service.env.example"
-        if broker_runner_example_path.exists():
-            env_map.update(load_env_file(broker_runner_example_path))
     fallback_path = ROOT_DIR / "config" / "market_data_service.env"
     if fallback_path.exists():
         env_map.update(load_env_file(fallback_path))
 
     # Resolve defaults
-    if any(key.startswith("BROKER_RUNNER_IB_") for key in env_map):
-        default_ib_settings = IBGatewaySettings.from_env(
-            prefix="BROKER_RUNNER_IB_",
-            env={**env_map, **os.environ},
-        )
-    else:
-        default_ib_settings = IBGatewaySettings.from_env(env={**env_map, **os.environ})
-    def_ib_host = default_ib_settings.host
-    def_ib_port = default_ib_settings.port
     def_service_url = env_map.get("MARKET_DATA_SERVICE_URL")
     if not def_service_url:
         reg_host = env_map.get("MARKET_DATA_SERVICE_REGISTRY_HOST", "127.0.0.1")
@@ -1204,10 +1118,11 @@ def main() -> None:
         help="Market data service base URL (default: from .env).",
     )
     mode_group.add_argument(
-        "--direct-ib",
+        "--runner", "--direct-ib", dest="runner_mode",
         action="store_true",
-        help="Fetch historical bars directly from IB using a dedicated client id (default mode).",
+        help="Fetch historical bars through the active Broker Runner adapter (default mode).",
     )
+    parser.add_argument("--runner-url", default=os.environ.get("BROKER_RUNNER_SERVICE_URL") or env_map.get("BROKER_RUNNER_SERVICE_URL") or "http://127.0.0.1:8115", help="Broker Runner HTTP base URL; native account configuration remains in Runner.")
     parser.add_argument("--symbol", required=True, help="Instrument symbol (e.g. ES).")
     parser.add_argument("--timeframe", default="bar_1m", help="Data type / timeframe.")
     parser.add_argument("--start", required=True, help="Inclusive start (ISO 8601, e.g. 2024-01-01T00:00:00Z).")
@@ -1295,121 +1210,85 @@ def main() -> None:
         help="Skip catalog refresh after each chunk (avoids long filesystem scans).",
     )
     parser.add_argument(
-        "--ib-host",
-        default=def_ib_host,
-        help="IB gateway host for direct IB backfill.",
-    )
-    parser.add_argument(
-        "--ib-port",
-        type=int,
-        default=def_ib_port,
-        help="IB gateway port for direct IB backfill.",
-    )
-    parser.add_argument(
-        "--ib-client-id",
-        type=int,
-        help="IB client id for direct IB backfill.",
-    )
-    parser.add_argument(
-        "--ib-client-id-fallbacks",
-        help="Comma-separated IB client id fallbacks for direct IB backfill.",
-    )
-    parser.add_argument(
-        "--ib-connect-timeout",
-        type=float,
-        help="IB connect timeout in seconds for direct IB backfill.",
-    )
-    parser.add_argument(
-        "--ib-historical-timeout",
-        type=float,
-        help="IB historical request timeout in seconds for direct IB backfill.",
-    )
-    parser.add_argument(
-        "--ib-contract-details-timeout",
+        "--contract-details-timeout", "--ib-contract-details-timeout",
         type=float,
         default=30.0,
-        help="IB contract details request timeout in seconds for direct IB backfill.",
+        help="Broker contract details request timeout in seconds for Broker Runner backfill.",
     )
     parser.add_argument(
-        "--ib-retry-attempts",
+        "--history-retry-attempts", "--ib-retry-attempts",
         type=int,
         default=3,
-        help="Number of retry attempts for direct IB historical requests.",
+        help="Number of retry attempts for Broker Runner historical requests.",
     )
     parser.add_argument(
-        "--ib-retry-delay",
+        "--history-retry-delay", "--ib-retry-delay",
         type=float,
         default=10.0,
-        help="Initial retry delay in seconds for direct IB historical requests.",
+        help="Initial retry delay in seconds for Broker Runner historical requests.",
     )
     parser.add_argument(
-        "--ib-retry-backoff",
+        "--history-retry-backoff", "--ib-retry-backoff",
         type=float,
         default=2.0,
-        help="Backoff multiplier for direct IB retry delays.",
+        help="Backoff multiplier for Broker Runner retry delays.",
     )
     parser.add_argument(
-        "--ib-request-pause",
+        "--request-pause", "--ib-request-pause",
         type=float,
         default=10.0,
-        help="Pause in seconds after each direct IB historical request.",
+        help="Pause in seconds after each Broker Runner historical request.",
     )
     parser.add_argument(
-        "--ib-sub-span-days",
+        "--sub-span-days", "--ib-sub-span-days",
         type=int,
         default=7,
-        help="Max days per sub-range when splitting large direct IB requests.",
+        help="Max days per sub-range when splitting large Broker Runner requests.",
+    )
+    parser.add_argument("--sec-type", "--ib-sec-type", help="Override contract secType (e.g. FUT).")
+    parser.add_argument("--exchange", "--ib-exchange", help="Override contract exchange (e.g. CME).")
+    parser.add_argument("--primary-exchange", "--ib-primary-exchange", help="Override contract primaryExchange.")
+    parser.add_argument("--currency", "--ib-currency", help="Override contract currency (e.g. USD).")
+    parser.add_argument("--local-symbol", "--ib-local-symbol", help="Override contract localSymbol (e.g. MNQH5).")
+    parser.add_argument("--trading-class", "--ib-trading-class", help="Override contract tradingClass (e.g. MNQ).")
+    parser.add_argument(
+        "--expiry", "--ib-expiry",
+        help="Override contract lastTradeDateOrContractMonth (YYYYMM or YYYYMMDD).",
     )
     parser.add_argument(
-        "--ib-read-only",
-        action="store_true",
-        help="Connect to IB in read-only mode for direct IB backfill.",
-    )
-    parser.add_argument("--ib-account", help="IB account for direct IB backfill.")
-    parser.add_argument(
-        "--ib-verbose",
-        action="store_true",
-        help="Enable verbose IB gateway logs during direct IB backfill.",
-    )
-    parser.add_argument("--ib-sec-type", help="Override IB contract secType (e.g. FUT).")
-    parser.add_argument("--ib-exchange", help="Override IB contract exchange (e.g. CME).")
-    parser.add_argument("--ib-primary-exchange", help="Override IB primaryExchange.")
-    parser.add_argument("--ib-currency", help="Override IB contract currency (e.g. USD).")
-    parser.add_argument("--ib-local-symbol", help="Override IB localSymbol (e.g. MNQH5).")
-    parser.add_argument("--ib-trading-class", help="Override IB tradingClass (e.g. MNQ).")
-    parser.add_argument(
-        "--ib-expiry",
-        help="Override IB lastTradeDateOrContractMonth (YYYYMM or YYYYMMDD).",
+        "--history-retry-exchange", "--ib-retry-exchange",
+        help="Fallback exchange to retry when the adapter returns no bars (e.g. GLOBEX).",
     )
     parser.add_argument(
-        "--ib-retry-exchange",
-        help="Fallback exchange to retry when IB returns no bars (e.g. GLOBEX).",
-    )
-    parser.add_argument(
-        "--ib-retry-primary-exchange",
+        "--history-retry-primary-exchange", "--ib-retry-primary-exchange",
         help="Fallback primaryExchange for retry contract.",
     )
     parser.add_argument(
-        "--ib-retry-local-symbol",
+        "--history-retry-local-symbol", "--ib-retry-local-symbol",
         help="Fallback localSymbol for retry contract.",
     )
     parser.add_argument(
-        "--ib-retry-trading-class",
+        "--history-retry-trading-class", "--ib-retry-trading-class",
         help="Fallback tradingClass for retry contract.",
     )
     parser.add_argument(
-        "--ib-retry-expiry",
+        "--history-retry-expiry", "--ib-retry-expiry",
         help="Fallback lastTradeDateOrContractMonth for retry contract.",
     )
     parser.add_argument(
-        "--ib-what-to-show",
-        help="Override IB whatToShow (e.g. MIDPOINT, TRADES).",
+        "--what-to-show", "--ib-what-to-show",
+        help="Override contract whatToShow (e.g. MIDPOINT, TRADES).",
     )
+    return parser
+
+
+def main() -> None:
+    parser = _argument_parser()
     args = parser.parse_args()
 
-    if not args.service_url and not args.direct_ib:
-        print("No mode specified, defaulting to direct IB backfill.")
-        args.direct_ib = True
+    if not args.service_url and not args.runner_mode:
+        print("No mode specified, defaulting to Broker Runner backfill.")
+        args.runner_mode = True
 
     start = parse_timestamp(args.start)
     end = parse_timestamp(args.end)
@@ -1417,18 +1296,18 @@ def main() -> None:
         parser.error("--end must be greater than --start")
     if args.chunk_delay < 0:
         parser.error("--chunk-delay must be non-negative")
-    if args.ib_retry_attempts <= 0:
-        parser.error("--ib-retry-attempts must be positive")
-    if args.ib_contract_details_timeout <= 0:
-        parser.error("--ib-contract-details-timeout must be positive")
-    if args.ib_retry_delay < 0:
-        parser.error("--ib-retry-delay must be non-negative")
-    if args.ib_retry_backoff < 1:
-        parser.error("--ib-retry-backoff must be at least 1")
-    if args.ib_request_pause < 0:
-        parser.error("--ib-request-pause must be non-negative")
-    if args.ib_sub_span_days <= 0:
-        parser.error("--ib-sub-span-days must be positive")
+    if args.history_retry_attempts <= 0:
+        parser.error("--history-retry-attempts must be positive")
+    if args.contract_details_timeout <= 0:
+        parser.error("--contract-details-timeout must be positive")
+    if args.history_retry_delay < 0:
+        parser.error("--history-retry-delay must be non-negative")
+    if args.history_retry_backoff < 1:
+        parser.error("--history-retry-backoff must be at least 1")
+    if args.request_pause < 0:
+        parser.error("--request-pause must be non-negative")
+    if args.sub_span_days <= 0:
+        parser.error("--sub-span-days must be positive")
     if args.skip_cache_min_ratio <= 0:
         parser.error("--skip-cache-min-ratio must be positive")
 
