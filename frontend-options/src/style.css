@@ -151,3 +151,23 @@
 .workspace-estimate-actions button{font-size:11px;padding:6px 9px}
 .workspace-estimate-actions #workspace-estimate-status{flex:1;margin:0;min-width:180px}
 @media(max-width:760px){.opinion-controls{grid-template-columns:minmax(0,1fr)}}
+
+/* V9 price pane: a shared contract card, source suggestion rows, then three prices. */
+.analysis-workspace .plan-summary{padding:0}
+.analysis-workspace .plan-summary>.workspace-panelhead{margin:0}
+.analysis-workspace .plan-summary>.workspace-pane-body{padding:15px}
+.price-plan-card{border:1px solid var(--line);border-radius:8px;overflow:hidden;margin:14px 0}
+.price-plan-card .price-plan-heading{padding:11px 14px;margin:0;border-bottom:1px solid var(--line)}
+.price-plan-card .draft-price-card{margin:0;border:0;border-radius:0;border-bottom:1px solid var(--line);padding:13px 14px;background:transparent}
+.price-plan-card .draft-price-card>header{align-items:center;flex-wrap:wrap}
+.draft-price-card .draft-quote-grid{gap:7px;margin:12px 0 6px}
+.draft-price-card .draft-quote-source{font-size:9px;margin:0 0 10px;color:var(--muted)}
+.draft-price-card .recommend-row{padding:10px;gap:7px;border-color:#e4ebfb;background:#f3f6ff}
+.draft-price-card .recommend-row.b{background:#f5fafb;border-color:#dcebee}
+.draft-price-card .recommend-row label{font-size:10px}.draft-price-card .recommend-row button{padding:5px 7px;font-size:10px;white-space:nowrap}
+.draft-price-card .priceinputs{gap:8px;margin-top:12px}.draft-price-card .priceinputs label{font-size:10px}
+.draft-price-card .priceinputs label:has([name="leg-entry"]){color:var(--blue)}
+.draft-price-card .priceinputs label:has([name="leg-stop"]){color:#b76271}
+.draft-price-card .priceinputs label:has([name="leg-take_profit"]){color:var(--teal)}
+.price-plan-card>.section-note{padding:0 14px;font-size:10px;margin:10px 0 13px}
+.badge.red{background:#fceff2;color:#bb6173}
