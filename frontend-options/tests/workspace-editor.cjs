@@ -57,6 +57,8 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
  input('scenario.iv_shift_points').value='2';input('scenario.iv_shift_points').dispatchEvent(new Event('input',{bubbles:true}));
  assert.equal(panel.querySelector('#opinion-clock').dataset.targetAt,target,'Editing IV cannot roll the fixed target');
  for(const mode of ['any','trailNet','trailLeg','trailSpot']){const el=panel.querySelector('#exit-rule');el.value=mode;el.dispatchEvent(new Event('change'));assert.equal(panel.querySelector('#trailing-fields').hidden,!mode.startsWith('trail'));}
+ assert.match(input('exit_policy.trailing_distance').closest('label').textContent,/底层固定跟随价差/);
+ input('groups').value='2';input('groups').dispatchEvent(new Event('input'));assert.match(panel.querySelector('[data-planned-quantity]').textContent,/买 2 张/);input('groups').value='1';input('groups').dispatchEvent(new Event('input'));
  input('underlying-direction').value='UP';input('underlying-stop').value='597';
  // Updating and selecting B is a local reference action; it must not submit an order or grant.
  panel.querySelector('#estimate-workspace').click();for(let i=0;i<500 && (!calls.length || panel.querySelector('#estimate-workspace').disabled);i++)await new Promise(r=>setTimeout(r,10));assert.equal(panel.querySelector('#estimate-workspace').disabled,false,errors.join('; '));
