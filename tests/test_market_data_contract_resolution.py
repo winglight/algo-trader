@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from dataclasses import replace
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
+import asyncio
 
 import httpx
 import pytest
@@ -517,6 +518,29 @@ async def test_resolve_contract_stops_after_broker_runner_unavailable(monkeypatc
         await service._resolve_contract(config)
 
     assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_unavailable_qualification_never_waits_for_recovery_or_substitutes_unqualified_data(monkeypatch):
+    service=MarketDataService(MarketDataServiceSettings(allow_degraded_mode=True))
+    client=SimpleNamespace(qualify_contract=AsyncMock(side_effect=httpx.ConnectError('broker runner unavailable')))
+    monkeypatch.setattr(service,'_ensure_ib_client',AsyncMock(return_value=client))
+    started,release=asyncio.Event(),asyncio.Event()
+    async def recovery(**kwargs):
+        started.set()
+        await release.wait()
+        raise RuntimeError('Synthetic recovery failure must not change the original request error')
+    recover=AsyncMock(side_effect=recovery)
+    monkeypatch.setattr(service,'_request_broker_runner_restart',recover)
+    for symbol in ('MNQ','MES'):
+        config=MarketDataSubscription(symbol=symbol,sec_type='FUT',exchange='CME',enable_bars=True,enable_dom=False,enable_ticker=False,bar_timeframe='bar_5m')
+        with pytest.raises(ContractQualificationServiceUnavailableError,match='broker runner unavailable'):
+            await asyncio.wait_for(service._resolve_contract(config),timeout=0.5)
+        assert config.contract is None
+    await asyncio.wait_for(started.wait(),timeout=0.5)
+    recover.assert_awaited_once()
+    release.set()
+    await service._qualification_recovery_task
 
 
 @pytest.mark.asyncio
