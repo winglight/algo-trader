@@ -159,6 +159,7 @@ class NativeCashExecution(OptionDTO):
     effective_at: str
     activity_ref: str
     order_ref: str
+    provider_id: str | None = field(default=None, metadata={"omit_if_none": True})
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)
@@ -201,6 +202,7 @@ class NativeStockInventory(OptionDTO):
     as_of: str
     received_at: str
     raw_ref: str
+    provider_id: str | None = field(default=None, metadata={"omit_if_none": True})
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)

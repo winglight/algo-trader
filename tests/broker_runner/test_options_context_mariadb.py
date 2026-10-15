@@ -466,7 +466,7 @@ def test_account_projection_through_runner_http_persists_exact_reconciliation_an
                     (position,), (), tuple(NativeOrderReference("ALPACA_ORDER_UUID", ref) for ref in ("owned-parent", "external-parent")),
                     (), True, True, True, True, (),stock_inventory=NativeStockInventory('ALPACA_POSITIONS',
                         (NativeStockPosition('ALPACA:00000000-0000-4000-8000-000000000002','SPY','-100.125','USD','e'*64,stamp,stamp),),
-                        True,(),stamp,stamp,'f'*64))
+                        True,(),stamp,stamp,'f'*64,provider_id=target.broker))
                 permissions = OptionAccountPermissions(scope, "ALLOWED", "fixture", ("LONG_CALL",), "ALLOWED", "ALLOWED",
                     "SUPPORTED", "OPTIONS_BUYING_POWER", stamp, utc_string(now + timedelta(seconds=5)), "permissions-fixture", ())
                 adapter.option_account_state = AsyncMock(return_value=observed)
@@ -516,4 +516,26 @@ def test_account_projection_through_runner_http_persists_exact_reconciliation_an
                     async with sessions() as session:
                         for table in ("option_account_outbox", "option_account_fee", "option_account_lifecycle", "option_account_snapshot", "option_account_broker_observation", "option_account_cursor"):
                             await session.execute(f"DELETE FROM {table} WHERE account_key=:key", {"key": account_key(target)})
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("provider,expected", [("ALPACA",200),("IBKR",502),(None,502),("provider-v3",502)])
+def test_runner_account_read_rejects_native_facts_without_the_verified_provider(provider, expected):
+    from unittest.mock import AsyncMock
+    from algo_trader_broker_sdk.options_account import OptionAccountState, NativeBuyingPower, NativeStockInventory
+    from ati_shared_sdk.common.options.canonical import utc_string
+    async def scenario():
+        async with database() as (repo, native_hash, sessions):
+            context, selection, adapter, *_ = runtime(repo, native_hash)
+            bound = await context.establish(selection)
+            stamp = utc_string(datetime.now(timezone.utc))
+            inventory = NativeStockInventory("ALPACA_POSITIONS", (), True, (), stamp, stamp, "a"*64, provider_id=provider)
+            native = OptionAccountState(bound.scope, "snapshot", stamp, stamp, "USD", "1", "1", "1",
+                (NativeBuyingPower("native-funds","1"),), "OPTIONS_BUYING_POWER", "checkpoint", (), (), (), (),
+                True, True, False, False, (), stock_inventory=inventory)
+            adapter.option_account_state = AsyncMock(return_value=native)
+            async with http_client(context) as (_, http, tokens):
+                response = await http.post("/broker/options/v1/account/state", json=dataclass_to_payload(bound.scope),
+                    headers={"Authorization":"Bearer "+tokens["account"]})
+                assert response.status_code == expected, response.text
     asyncio.run(scenario())

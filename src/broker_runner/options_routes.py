@@ -110,6 +110,11 @@ async def _invoke(request, request_type, response_type, method, *, allowed=READE
         except BrokerContractError as exc:
             raise OptionDomainError("BROKER_OPTIONS_RESPONSE_INVALID", "Broker returned an invalid options response.", status=502) from exc
         validate_read_response(parsed, result, adapter_id=active.adapter_id)
+        if isinstance(result, OptionAccountState):
+            if not (all(item.provider_id == verified.broker for item in result.cash_executions or ()) and
+                    (result.stock_inventory is None or result.stock_inventory.provider_id == verified.broker)):
+                raise OptionDomainError("BROKER_ACCOUNT_PROVENANCE_MISMATCH",
+                    "Native account facts differ from the registry-verified provider.", status=502)
         normalizer = getattr(runtime, "normalizer", None)
         if isinstance(result, QualificationBatch) and normalizer is not None:
             target = ExecutionTarget(broker=verified.broker, environment=scope.environment.upper(), account_id=scope.account,

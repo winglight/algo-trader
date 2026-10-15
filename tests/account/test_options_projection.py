@@ -53,7 +53,7 @@ def test_exact_unit_conversion_and_native_buying_power_are_preserved(state):
     assert position.raw_cost_ref == "raw-position"
     assert position.contract.contract_id == state.positions[0].contract.canonical_id
     assert observation.stock_inventory is None and 'stock_inventory' not in payload(state)
-    empty = NativeStockInventory('IB_POSITION_MULTI',(),True,(),TIME,TIME,'e'*64)
+    empty = NativeStockInventory('IB_POSITION_MULTI',(),True,(),TIME,TIME,'e'*64,provider_id=TARGET.broker)
     assert projected(replace(state,stock_inventory=empty)).stock_inventory.positions == []
 
 
@@ -100,7 +100,7 @@ def test_lifecycle_correction_lineage_and_delivered_cash_survive_transport(state
     event = OptionLifecycleEvent("assignment", "ASSIGNMENT", state.positions[0].contract.canonical_id, -1,
         "SPY", 100, "-60000", "USD", TIME, TIME, "ib-activities", 2, 1, "raw-activity")
     stock = NativeStockPosition('IBKR:100','SPY','100.125','USD','e'*64,TIME,TIME)
-    state = replace(state, activities=(event,),stock_inventory=NativeStockInventory('IB_POSITION_MULTI',(stock,),True,(),TIME,TIME,'f'*64))
+    state = replace(state, activities=(event,),stock_inventory=NativeStockInventory('IB_POSITION_MULTI',(stock,),True,(),TIME,TIME,'f'*64,provider_id=TARGET.broker))
     assert option_from_payload(OptionAccountState, payload(state)) == state
     converted = projected(state).lifecycle_events[0]
     assert converted.correction_of_revision == 1 and converted.revision == 2
@@ -156,6 +156,7 @@ def test_account_application_wires_collector_only_with_explicit_account_credenti
         calls.append(options_service_token)
         return lambda: remote
     monkeypatch.setattr(application, "_build_broker_runner_client_factory", factory)
+    monkeypatch.setattr(application, "ensure_account_env_loaded", lambda: None)
     monkeypatch.setenv("ACCOUNT_AUTO_CONFIGURE_BROKER_RUNNER", "false")
     resources = AccountServiceResources(options_service_tokens={"account": token, "options": "o" * 32}, ib_client_factory=lambda: remote)
     app = application.create_app(AccountServiceSettings(service_registry_enabled=False), resources)
@@ -166,3 +167,10 @@ def test_account_application_wires_collector_only_with_explicit_account_credenti
     blank = AccountServiceResources(options_service_tokens={"options": "o" * 32}, ib_client_factory=lambda: remote)
     application.create_app(AccountServiceSettings(service_registry_enabled=False), blank)
     assert blank.option_broker_evidence is None and calls == [token]
+
+
+@pytest.mark.parametrize("provider", [None, "wrong-provider"])
+def test_active_account_projection_rejects_missing_or_foreign_native_provider(state, provider):
+    inventory = NativeStockInventory("IB_POSITION_MULTI", (), True, (), TIME, TIME, "a"*64, provider_id=provider)
+    with pytest.raises(OptionDomainError, match="ACCOUNT_SOURCE_IDENTITY_MISMATCH"):
+        projected(replace(state, stock_inventory=inventory))
