@@ -29,6 +29,12 @@ from .exposure_repository import ExposureRequest, AccountScope
 EXIT_PRIORITY = {"RESIDUAL": 0, "ASSIGNMENT": 0, "GLOBAL_HALT": 0, "TIME": 1, "USER": 2, "STOP": 3, "TAKE_PROFIT": 4}
 
 
+def protection_progress(details):
+    state = details.session
+    return (state.status, state.actual_legs, state.active_close_group_id, details.active_close_intent_id,
+            details.close_reason, details.requested_groups)
+
+
 class OptionProtectionRepository:
     def __init__(self, exposure):
         self.exposure = exposure
@@ -73,6 +79,9 @@ class OptionProtectionRepository:
         # Do not turn them into periodic downstream projection reads.
         if kind != 'GUARDIAN_LEASE_OBSERVED':
             notify_committed(session, 'risk.options.state', params['key'])
+        if kind not in {'GUARDIAN_LEASE_OBSERVED', 'PROTECTION_INPUTS_OBSERVED',
+                        'PROTECTION_INPUTS_UNAVAILABLE', 'PROTECTION_EVALUATED'}:
+            notify_committed(session, 'risk.options.progress', params['key'])
         if kind in {'PROTECTION_PREPARED', 'TIGHTEN', 'REQUEST_CLOSE', 'OVERNIGHT_APPROVED',
                     'LATE_EXPOSURE_RESTORED', 'RESIDUAL_EXIT_REQUESTED'}:
             notify_committed(session, 'risk.options.command', params['key'])
@@ -299,6 +308,7 @@ class OptionProtectionRepository:
             result = await self._save(session, details, "GUARDIAN_LEASE_OBSERVED")
             if changed_owner:
                 notify_committed(session, 'risk.options.state', account_key(lease.execution_target))
+                notify_committed(session, 'risk.options.progress', account_key(lease.execution_target))
             return result
 
     async def recovery_targets(self, *, after="", limit=100):
@@ -381,6 +391,8 @@ class OptionProtectionRepository:
             result = self._change(details, session=updates, health_reasons=reasons,
                                   orders_evidence=orders.model_dump(mode="json"),
                                   account_evidence=account.model_dump(mode="json") if account is not None else None)
+            if protection_progress(details) != protection_progress(result):
+                notify_committed(session, 'risk.options.progress', account_key(query.context))
             return await self._save(session, result, "PROTECTION_INPUTS_OBSERVED")
 
     async def input_failure(self, identity, target, *, owner, epoch, reason):
@@ -509,6 +521,8 @@ class OptionProtectionRepository:
                 underlying_stop=decimal_string(decision.state.underlying_stop) if decision.state.underlying_stop is not None else None,
                 underlying_evidence=underlying.model_dump(mode='json') if underlying else None,
                 market_evidence=market.model_dump(mode="json") if market else None, last_evaluation=evaluation.model_dump(mode="json"))
+            if protection_progress(details) != protection_progress(result):
+                notify_committed(session, 'risk.options.progress', account_key(target))
             return await self._save(session, result, "PROTECTION_EVALUATED")
 
     async def authorize_close(self, identity, target, *, owner, epoch, market=None):

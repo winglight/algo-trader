@@ -91,16 +91,8 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
         value["last_cycle_at"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
     async def worker():
-        while True:
-            try:
-                await service.run_once(include_exchange=False)
-                observed("trading", "CYCLE_COMPLETED")
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                observed("trading", "ERROR", getattr(exc, "code", "LOCAL_WORKER_UNAVAILABLE"))
-                logging.getLogger(__name__).exception("Local option opening remains pending; retained IDs will be recovered")
-            await asyncio.sleep(1)
+        from .trading_runtime import LocalTradingRuntime
+        await LocalTradingRuntime(service, observed=observed).run()
 
     async def exchange_worker():
         from .exchange_runtime import LocalExchangeRuntime

@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 from contextlib import asynccontextmanager
+from datetime import datetime
 from unittest.mock import AsyncMock
 
 import pytest
@@ -34,8 +35,12 @@ def test_pending_import_can_be_reviewed_on_another_current_adapter():
 
 @pytest.mark.asyncio
 async def test_repeated_pending_read_failure_does_not_emit_another_import_state():
-    result = SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: [{'import_id':'pending'}]))
-    session = SimpleNamespace(execute=AsyncMock(return_value=result))
+    result = SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: [{'identity':'pending'}]))
+    async def execute(query, *args):
+        if query == 'SELECT UTC_TIMESTAMP(6) AS now':
+            return SimpleNamespace(mappings=lambda: SimpleNamespace(one=lambda: {'now':datetime.utcnow()}))
+        return result
+    session = SimpleNamespace(execute=AsyncMock(side_effect=execute))
     @asynccontextmanager
     async def sessions():
         yield session

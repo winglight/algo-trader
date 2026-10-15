@@ -33,6 +33,8 @@ class LocalEvents:
             dict(subject=subject, sequence=sequence))
         if self.signals is not None:
             session.after_commit(lambda: self.signals.notify('options.local', subject))
+            if event_type.startswith('command.') or event_type.startswith('import.command.'):
+                session.after_commit(lambda: self.signals.notify('options.trading', subject))
             if event_type.startswith('import.command.') or event_type in {'import.state', 'research.consent', 'control.state'}:
                 session.after_commit(lambda: self.signals.notify('options.exchange', subject))
         return event

@@ -522,6 +522,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         journal = getattr(app.state, 'option_journal', None)
         if journal is not None and journal.signals is not None:
             journal.signals.notify('runner.options.journal')
+            journal.signals.notify('runner.options.context')
         identity = {
             key: str(payload.get(key) or "").strip()
             for key in ("executionTargetId", "marketDataTargetId")
@@ -726,6 +727,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 from ati_shared_sdk.common.change_signals import ChangeSignals
                 app.state.option_journal.signals = ChangeSignals(redis_manager)
                 app.state.option_journal.signals.notify('runner.options.journal')
+                app.state.option_journal.signals.notify('runner.options.context')
             app.state.option_lifecycle_archive = OptionLifecycleArchive(create_session_factory(database_engine))
             app.state.option_activity_backfill = RunnerOptionActivityBackfill(app.state.option_journal)
             app.state.option_activity_interpreter = RunnerOptionActivityInterpreter(app.state.option_journal)
