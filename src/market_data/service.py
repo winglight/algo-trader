@@ -24,6 +24,9 @@ from zoneinfo import ZoneInfo
 import httpx
 from ib_async import Contract, TagValue, ScannerSubscription
 
+from ati_shared_sdk.common.market_history_bounds import (
+    intraday_history_request_bounds, historical_bar_is_complete,
+)
 from ati_shared_sdk.common.runtime_control import invoke_runtime_action
 from ati_shared_sdk.common.broker import (
     BrokerCapabilityError,
@@ -6737,10 +6740,10 @@ class MarketDataService:
                 # Read an extra interval so internal chunk tails can close,
                 # and overlap the preceding interval for unaligned bounds.
                 intraday = interval_td < timedelta(days=1)
-                request_start = range_start - interval_td if intraday else range_start
-                request_end = (
-                    min(range_end + interval_td, end_utc, datetime.now(UTC))
-                    if intraday else range_end
+                request_start, request_end = (
+                    intraday_history_request_bounds(
+                        range_start, range_end, interval_td, overall_end=end_utc,
+                    ) if intraday else (range_start, range_end)
                 )
                 if intraday and request_end <= request_start:
                     return []
@@ -6778,8 +6781,11 @@ class MarketDataService:
                         return [
                             bar for bar in chunk_bars or []
                             if (stamp := _ensure_datetime(getattr(bar, "time", None))) is not None
-                            and request_start <= stamp <= range_end
-                            and stamp + interval_td <= request_end
+                            and stamp <= range_end
+                            and historical_bar_is_complete(
+                                stamp, interval_td,
+                                request_start=request_start, request_end=request_end,
+                            )
                         ]
                     return list(chunk_bars or [])
                 except Exception as exc:

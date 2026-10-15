@@ -27,6 +27,7 @@ FORCE_DEPLOY=0
 SKIP_GIT=0
 KNOWN_PUBLIC_RELEASE_DRIFT=0
 MARKET_DATA_STUDIO_ONLY=0
+RUNTIME_SDK_ONLY=0
 NARROW_CLOUD_REVISION=""
 NARROW_SDK_REVISION=""
 NARROW_COMPOSE_OVERRIDE=""
@@ -54,6 +55,7 @@ Options:
   --force-deploy  Redeploy cloud services even if no repository changed.
   --skip-git      Skip repository updates and only evaluate deployment.
   --product-sites Update only BroYu/Edge/Setup and their Cloud adapters; no core restarts.
+  --runtime-sdk-only        Update only SDK/Studio/data with idle worker and runtime identity gates.
   --market-data-studio-only  Update only data and Studio; no cron/prune/env regeneration.
   --cloud-revision SHA       Exact reviewed Cloud main revision for the narrow mode.
   --sdk-revision SHA         Exact reviewed SDK main revision for the narrow mode.
@@ -68,6 +70,7 @@ while (($# > 0)); do
     --skip-git) SKIP_GIT=1 ;;
     --product-sites) PRODUCT_SITES_ONLY=1 ;;
     --market-data-studio-only) MARKET_DATA_STUDIO_ONLY=1 ;;
+    --runtime-sdk-only) RUNTIME_SDK_ONLY=1 ;;
     --cloud-revision) [[ $# -gt 1 ]] || die "--cloud-revision needs a SHA"; NARROW_CLOUD_REVISION="$2"; shift ;;
     --sdk-revision) [[ $# -gt 1 ]] || die "--sdk-revision needs a SHA"; NARROW_SDK_REVISION="$2"; shift ;;
     --compose-override) [[ $# -gt 1 ]] || die "--compose-override needs a path"; NARROW_COMPOSE_OVERRIDE="$2"; shift ;;
@@ -872,7 +875,66 @@ for target,source in expected.items():
   log "Narrow data/Studio deployment finished; cron, prune, env generation, image push and other services were not invoked."
 }
 
+deploy_runtime_sdk_only() {
+  local compose_file="$CLOUD_DIR/docker/docker-compose.cloud-platform.yml"
+  local worker expected_runtime
+  local -a workers=()
+  [[ "$MARKET_DATA_STUDIO_ONLY" -eq 0 && "$PRODUCT_SITES_ONLY" -eq 0 ]] \
+    || die "SDK runtime deployment cannot be combined with another deployment mode"
+  narrow_preflight_repo cloud "$CLOUD_DIR" "$NARROW_CLOUD_REVISION"
+  narrow_preflight_repo shared-sdk "$SDK_DIR" "$NARROW_SDK_REVISION"
+  if [[ "$DRY_RUN" -eq 0 ]]; then
+    # Stop dispatch before changing bind-mounted executable sources. Active or
+    # queued research must finish first; never cancel a job to deploy this fix.
+    docker exec cloud-strategy-studio-service python -c '
+import json
+from urllib.request import urlopen
+with urlopen("http://127.0.0.1:8112/strategy-studio/workers",timeout=10) as r:
+    p=json.load(r)
+queues=p.get("queues") or {}
+assert not p.get("items"), "Studio has active worker jobs; retry after they finish"
+assert not any(q.get("activeJobs") or q.get("activeJobId") or q.get("queued") for q in queues.values()), "Studio has active or queued work"
+'
+    while IFS= read -r worker; do
+      [[ "$worker" =~ ^cloud-strategy-studio-worker-[0-9]+$ ]] && workers+=("$worker")
+    done < <(docker ps --format '{{.Names}}')
+  fi
+  # A build or update error must not leave an otherwise usable Studio stopped.
+  trap 'deploy_status=$?; if [[ "$deploy_status" -ne 0 && "$DRY_RUN" -eq 0 ]]; then docker start cloud-strategy-studio-service "${workers[@]-}" || true; fi; exit "$deploy_status"' EXIT
+  run docker stop cloud-strategy-studio-service
+  for worker in "${workers[@]-}"; do [[ -z "$worker" ]] || run docker stop "$worker"; done
+  narrow_update_repo cloud "$CLOUD_DIR" "$NARROW_CLOUD_REVISION"
+  narrow_update_repo shared-sdk "$SDK_DIR" "$NARROW_SDK_REVISION"
+  run docker compose -f "$compose_file" build cloud-strategy-studio-service
+  run docker compose -f "$compose_file" up -d --no-deps --no-build --pull never --force-recreate \
+    cloud-studio-market-data cloud-strategy-studio-service
+  verify_narrow_backend cloud-studio-market-data 8116
+  verify_strategy_studio_service
+  for worker in "${workers[@]-}"; do
+      [[ -n "$worker" ]] || continue
+    # Both Cloud and SDK are readonly/source bind mounts for these workers.
+    # Restart the previous active set; do not enlarge the configured pool.
+    run docker start "$worker"
+    verify_narrow_backend "$worker" 8112
+  done
+  if [[ "$DRY_RUN" -eq 0 ]]; then
+    expected_runtime="$(docker exec cloud-strategy-studio-service python -c 'import json;from urllib.request import urlopen;print(json.load(urlopen("http://127.0.0.1:8112/healthz",timeout=5))["workerRuntimeVersion"])')"
+    for worker in "${workers[@]-}"; do
+      [[ -n "$worker" ]] || continue
+      docker exec "$worker" python -c 'import json,sys;from urllib.request import urlopen;p=json.load(urlopen("http://127.0.0.1:8112/healthz",timeout=5));assert p["workerRuntimeVersion"]==sys.argv[1],"worker runtime drift"' "$expected_runtime"
+    done
+    mkdir -p "$HOME/.local/state/ati-cloud-deploy"
+    printf 'cloud %s\nshared-sdk %s\nruntime %s\n' "$NARROW_CLOUD_REVISION" "$NARROW_SDK_REVISION" "$expected_runtime" \
+      > "$HOME/.local/state/ati-cloud-deploy/runtime-sdk-revisions"
+  fi
+  log "Runtime SDK deployment complete; active Studio workers share the process-frozen runtime identity."
+}
+
 main() {
+  if [[ "$RUNTIME_SDK_ONLY" -eq 1 ]]; then
+    deploy_runtime_sdk_only
+    return
+  fi
   if [[ "$MARKET_DATA_STUDIO_ONLY" -eq 1 ]]; then
     deploy_market_data_studio_only
     return
