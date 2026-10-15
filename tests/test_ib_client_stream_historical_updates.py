@@ -3,8 +3,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from ati_shared_sdk.common.ib_gateway import IBGatewaySettings
-from src.ib.client import IBAsyncClient
+from algo_trader_broker_adapter_ibkr_paper.settings import IBGatewaySettings
+from algo_trader_broker_adapter_ibkr_paper.client import IBAsyncClient
 
 
 class _EventHook:

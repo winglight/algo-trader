@@ -2,7 +2,6 @@
 !requirements-options.lock
 !src/
 !src/__init__.py
-!src/ib_log_filter.py
 !src/options_service/
 !src/options_service/**
 !packages/

@@ -1,4 +1,4 @@
-from src.ib.contract_builder import ContractParams, IBContractFactory
+from algo_trader_broker_adapter_ibkr_paper.contract_builder import ContractParams, IBContractFactory
 
 
 def test_index_future_local_symbol_aligns_with_contract_month():

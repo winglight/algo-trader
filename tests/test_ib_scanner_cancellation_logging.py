@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 
-from src.ib_log_filter import (
+from algo_trader_broker_adapter_ibkr_paper.logging_policy import (
     IBExpectedScannerCancellationFilter,
     mark_expected_scanner_cancellation,
 )

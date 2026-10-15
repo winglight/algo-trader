@@ -69,15 +69,16 @@ def test_images_with_current_shared_sdk_also_use_current_broker_sdk() -> None:
         assert "/app/packages/broker-sdk/src" in dockerfile, dockerfile_name
 
 
-def test_selective_service_images_include_src_package_initializer_dependencies() -> None:
+def test_selective_service_images_do_not_copy_legacy_native_ib_modules() -> None:
     for dockerfile_path in (PROJECT_ROOT / "docker").glob("Dockerfile*"):
         dockerfile = dockerfile_path.read_text(encoding="utf-8")
         if "COPY src/__init__.py ./src/__init__.py" not in dockerfile:
             continue
 
-        assert "COPY src/ib_log_filter.py ./src/ib_log_filter.py" in dockerfile, (
+        assert "COPY src/ib_log_filter.py ./src/ib_log_filter.py" not in dockerfile, (
             dockerfile_path.name
         )
+        assert "COPY src/ib ./src/ib" not in dockerfile, dockerfile_path.name
 
 
 def test_backend_image_includes_indicator_library_imported_by_application() -> None:

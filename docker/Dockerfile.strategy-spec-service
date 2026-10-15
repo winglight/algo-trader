@@ -15,7 +15,6 @@ RUN pip install --no-cache-dir --timeout "${PIP_DEFAULT_TIMEOUT}" --retries 5 \
         "cryptography>=42.0.0"
 
 COPY src/__init__.py ./src/__init__.py
-COPY src/ib_log_filter.py ./src/ib_log_filter.py
 COPY src/config.py ./src/config.py
 COPY src/strategy_spec_service ./src/strategy_spec_service
 

@@ -7,7 +7,6 @@ COPY --from=ati_shared_sdk . ./packages/ati-shared-sdk
 COPY packages/broker-sdk ./packages/broker-sdk
 
 COPY src/__init__.py ./src/__init__.py
-COPY src/ib_log_filter.py ./src/ib_log_filter.py
 COPY src/config.py ./src/config.py
 COPY src/audit_service ./src/audit_service
 

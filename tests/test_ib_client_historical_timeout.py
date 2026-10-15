@@ -4,10 +4,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.ib.client import IBAsyncClient
-from src.ib import client as ib_client_module
-from ati_shared_sdk.common.ib_gateway import IBGatewaySettings
-from src.ib.exceptions import IBConnectionError, IBMarketDataError
+from algo_trader_broker_adapter_ibkr_paper.client import IBAsyncClient
+from algo_trader_broker_adapter_ibkr_paper import client as ib_client_module
+from algo_trader_broker_adapter_ibkr_paper.settings import IBGatewaySettings
+from algo_trader_broker_adapter_ibkr_paper.exceptions import IBConnectionError, IBMarketDataError
 
 
 def test_ib_historical_datetime_uses_explicit_utc_format() -> None:
