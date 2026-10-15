@@ -13,7 +13,7 @@ from ati_shared_sdk.common.options.errors import require, OptionDomainError
 from ati_shared_sdk.common.options.model_pricing import ModelResearchInputs, UnderlyingThreshold, TargetProfitCap
 from ati_shared_sdk.common.options.model_sources import qualify, request_for, KINDS
 from ati_shared_sdk.common.options.reference_inputs import OptionReferenceInput
-from ati_shared_sdk.common.options.underlying_market import UnderlyingScope, UnderlyingSnapshot
+from ati_shared_sdk.common.options.underlying_market import UnderlyingScope, UnderlyingSnapshot, current_underlying_quote
 from ati_shared_sdk.common.options.valuation import implied_volatility, OptionValuationRequest
 from ati_shared_sdk.common.options.model_market import OptionModelInputQuery, OptionModelInputEvidence
 from ati_shared_sdk.common.options.market_reads import market_scope
@@ -31,7 +31,7 @@ async def read_aligned_quotes(service, query):
 
     def live_snapshot(value):
         snapshot = UnderlyingSnapshot.model_validate(value)
-        require(snapshot.feed.upper() in {'IBKR_LIVE', 'SIP', 'IEX'},
+        require(current_underlying_quote(snapshot),
             'UNDERLYING_QUOTE_MISSING', 'Current native underlying feed is required; delayed, frozen and unknown feeds are not used.')
         return snapshot
 
