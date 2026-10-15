@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from typing import Mapping, Any, Callable, Awaitable, Sequence
+from ati_shared_sdk.common.change_signals import ChangeSignals
+from ati_shared_sdk.common.change_workers import run_change_worker
 
 from ati_shared_sdk.common.market_hours import next_market_open
 from ati_shared_sdk.redis_client.manager import RedisClientManager
@@ -16,6 +18,8 @@ from ati_shared_sdk.common.orders_api import OrderServiceClient
 from ati_shared_sdk.common.notification_localization import build_global_halt_localized_content
 from ati_shared_sdk.common.risk.models import RiskEvent, RiskEventLevel
 from .config import RiskServiceSettings
+
+LOGGER = logging.getLogger(__name__)
 
 
 _KEY_LEGACY_SETTINGS = "risk:global:settings"
@@ -53,9 +57,10 @@ class GlobalRiskSettings:
 
 
 class GlobalRiskCache:
-    def __init__(self, manager: RedisClientManager) -> None:
+    def __init__(self, manager: RedisClientManager, *, signals=None) -> None:
         self._manager = manager
         self._scope: str | None = None
+        self.signals = signals
 
     async def _client(self):
         return await self._manager.get_client()
@@ -87,7 +92,10 @@ class GlobalRiskCache:
             await client.set(
                 f"{_KEY_BROKER_ACCOUNT_SCOPE_PREFIX}{normalized_broker_account_id}", scope
             )
+        changed = self._scope != scope
         self._scope = scope
+        if changed and self.signals is not None:
+            self.signals.notify('risk.global.scope', scope)
         return scope
 
     async def bind_broker_account(self, broker_account_id: str) -> str | None:
@@ -212,6 +220,8 @@ class GlobalRiskCache:
             else f"{_KEY_LEGACY_ADAPTER_SETTINGS_PREFIX}{normalized_adapter}"
         )
         await client.set(key, json.dumps(payload))
+        if self.signals is not None:
+            self.signals.notify('risk.global.settings', normalized_account_id or normalized_adapter)
 
     async def record_daily_equity(
         self,
@@ -594,9 +604,12 @@ class GlobalRiskRuntime:
         pubsub: PubSubChannel,
         orders_client: OrderServiceClient | None,
         event_sink: Callable[[Sequence[RiskEvent]], Awaitable[None]] | None = None,
+        *, signals=None,
     ) -> None:
         self._settings = settings
-        self._cache = GlobalRiskCache(redis_manager)
+        self.signals = signals if signals is not None else ChangeSignals(redis_manager)
+        self._owns_signals = signals is None
+        self._cache = GlobalRiskCache(redis_manager, signals=self.signals)
         self._pubsub = pubsub
         self._orders_client = orders_client
         self._event_sink = event_sink
@@ -605,9 +618,14 @@ class GlobalRiskRuntime:
         self._shutdown = asyncio.Event()
         self._latest_positions: dict[str, Mapping[str, Any]] = {}
         self._day_boundary_lock = asyncio.Lock()
+        self._account_identity = None
+        self._weekend_timer, self._weekend_deadline = None, None
+        self._weekend_lock = asyncio.Lock()
 
     def set_orders_client(self, orders_client: OrderServiceClient | None) -> None:
         self._orders_client = orders_client
+        if not self._shutdown.is_set():
+            self.signals.notify('risk.global.dependency')
 
     def _next_day_boundary_utc(self) -> datetime:
         now = datetime.now(self._tz)
@@ -647,17 +665,20 @@ class GlobalRiskRuntime:
         self._tasks.append(asyncio.create_task(self._consume_account_snapshots(snap_channel)))
         pos_channel = f"{self._settings.account_channel_prefix}{self._settings.account_positions_channel}"
         self._tasks.append(asyncio.create_task(self._consume_account_positions(pos_channel)))
-        if self._orders_client is not None:
-            self._tasks.append(asyncio.create_task(self._poll_orders_pnl()))
+        self._tasks.append(asyncio.create_task(self._global_inputs()))
         self._tasks.append(asyncio.create_task(self._day_boundary_watcher()))
-        self._tasks.append(asyncio.create_task(self._market_close_watcher()))
 
     async def stop(self) -> None:
+        if self._weekend_timer is not None:
+            self._weekend_timer.cancel()
+            self._weekend_timer = None
         for task in list(self._tasks):
             task.cancel()
         if self._tasks:
             await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks.clear()
+        if self._owns_signals:
+            await self.signals.close()
         self._shutdown.set()
 
     async def wait_stopped(self) -> None:
@@ -828,6 +849,7 @@ class GlobalRiskRuntime:
         account = self._field_text(payload, fields, "account", "Account")
         if not adapter_id or not account:
             return
+        self._account_identity = (adapter_id, account)
         broker_account_id = self._field_text(
             payload, fields, "broker_account_id", "BrokerAccountId"
         )
@@ -960,6 +982,7 @@ class GlobalRiskRuntime:
                 account = str(payload.get("account") or "").strip()
                 if not adapter_id or not account:
                     continue
+                self._account_identity = (adapter_id, account)
                 broker_account_id = str(payload.get("broker_account_id") or "").strip()
                 if broker_account_id:
                     await self._cache.bind_scope(
@@ -1063,14 +1086,13 @@ class GlobalRiskRuntime:
         except Exception:
             pass
 
-    async def _poll_orders_pnl(self) -> None:
-        interval = max(1.0, float(self._settings.orders_poll_interval_seconds or 10.0))
-        try:
-            while True:
-                await self._evaluate_loss_streak_trades()
-                await asyncio.sleep(interval)
-        except asyncio.CancelledError:
-            raise
+    async def _global_inputs(self):
+        async def reconcile(keys):
+            await self._evaluate_loss_streak_trades()
+            await self._arm_weekend_close()
+        await run_change_worker(self.signals, reconcile,
+            topics={'orders.cash.native', 'orders.options.facts', 'risk.global.settings', 'risk.global.scope', 'risk.global.dependency'},
+            registry_services={'orders', 'broker-runner'}, logger=LOGGER)
 
     async def _day_boundary_watcher(self) -> None:
         try:
@@ -1084,57 +1106,65 @@ class GlobalRiskRuntime:
                     await self._evaluate_loss_streak_days(prev)
                     await self._reset_daily_halt()
                     await self._cache.set_day_date(day_key)
-                await asyncio.sleep(5.0)
+                boundary = self._next_day_boundary_utc()
+                await asyncio.sleep(max(0, (boundary-datetime.now(timezone.utc)).total_seconds()))
         except asyncio.CancelledError:
             raise
 
-    async def _market_close_watcher(self) -> None:
-        try:
-            while True:
-                await asyncio.sleep(30.0)
-                settings = await self._cache.load_settings()
-                if not settings or not settings.weekend_force_close:
-                    continue
+    async def _arm_weekend_close(self):
+        settings = await self._cache.load_settings()
+        scope = await self._cache.active_scope()
+        if not settings or not settings.weekend_force_close or not scope:
+            if self._weekend_timer is not None:
+                self._weekend_timer.cancel()
+            self._weekend_timer, self._weekend_deadline = None, None
+            return
+        now = datetime.now(self._tz)
+        friday = now.date()+timedelta(days=(4-now.weekday()) % 7)
+        cutoff = datetime(friday.year, friday.month, friday.day, 15, 30, tzinfo=self._tz)
+        if cutoff <= now and await self._cache.get_weekend_force_close_token() == friday.isoformat():
+            cutoff += timedelta(days=7)
+        key = (scope, cutoff)
+        if self._weekend_timer is not None and self._weekend_deadline == key:
+            return
+        if self._weekend_timer is not None:
+            self._weekend_timer.cancel()
+        self._weekend_deadline = key
+        def reached():
+            self._weekend_timer, self._weekend_deadline = None, None
+            task = asyncio.create_task(self._weekend_close_at(scope))
+            self._tasks.append(task)
+            def completed(done):
+                if done in self._tasks:
+                    self._tasks.remove(done)
+                if not done.cancelled() and done.exception() is not None:
+                    exc = done.exception()
+                    LOGGER.error('Weekend close awaits another actual source event', exc_info=(type(exc),exc,exc.__traceback__))
+            task.add_done_callback(completed)
+        self._weekend_timer = asyncio.get_running_loop().call_later(
+            max(0, (cutoff.astimezone(timezone.utc)-datetime.now(timezone.utc)).total_seconds()), reached)
 
-                now = datetime.now(self._tz)
-                # 4 = Friday
-                if now.weekday() == 4:
-                    # Close at 15:30 local time (30 mins before 16:00 close)
-                    # This assumes 16:00 close. Adjust if needed.
-                    if (now.hour, now.minute) >= (15, 30):
-                        token = now.strftime("%Y-%m-%d")
-                        last_token = await self._cache.get_weekend_force_close_token()
-                        if last_token == token:
-                            continue
-                        # Only trigger once per weekend window.
+    async def _weekend_close_at(self, scope):
+        async with self._weekend_lock:
+            await self._weekend_close(scope)
 
-                        # Check if already halted
-                        if await self._cache.is_daily_halt():
-                             # If already halted, maybe check if we need to extend it?
-                             # But simpler to just ensure halt is set.
-                             pass
-
-                        # Weekend force-close pauses trading only until the next
-                        # actual futures session reopen, not until midnight Monday.
-                        until = self._next_weekend_resume_utc().isoformat()
-                        await self._cache.set_halt_until(until)
-                        try:
-                            until_dt = datetime.fromisoformat(str(until))
-                        except Exception:
-                            until_dt = None
-                        await self._persist_halt_snapshot(
-                            scope="global",
-                            until=until_dt,
-                            until_iso=until,
-                            reason_override="周末强制平仓后暂停交易",
-                        )
-
-                        if self._orders_client:
-                            await self._orders_client.cancel_all(reason="weekend_force_close")
-                            await self._force_close_all_cached_positions("weekend_force_close")
-                        await self._cache.set_weekend_force_close_token(token)
-        except asyncio.CancelledError:
-            raise
+    async def _weekend_close(self, scope):
+        if await self._cache.active_scope() != scope:
+            return
+        settings = await self._cache.load_settings()
+        now = datetime.now(self._tz)
+        token = now.strftime('%Y-%m-%d')
+        if (settings and settings.weekend_force_close and now.weekday() == 4 and (now.hour,now.minute) >= (15,30)
+                and await self._cache.get_weekend_force_close_token() != token):
+            until = self._next_weekend_resume_utc()
+            await self._cache.set_halt_until(until.isoformat())
+            await self._persist_halt_snapshot(scope='global', until=until, until_iso=until.isoformat(),
+                reason_override='周末强制平仓后暂停交易')
+            if self._orders_client:
+                await self._orders_client.cancel_all(reason='weekend_force_close')
+                await self._force_close_all_cached_positions('weekend_force_close')
+            await self._cache.set_weekend_force_close_token(token)
+        await self._arm_weekend_close()
 
     async def _reset_daily_halt(self) -> None:
         await self._cache.set_daily_halt(False)
@@ -1203,38 +1233,40 @@ class GlobalRiskRuntime:
         return broker_daily_pnl if broker_daily_pnl is not None else 0.0
 
     async def _evaluate_loss_streak_trades(self) -> None:
-        if self._orders_client is None:
+        if self._orders_client is None or self._account_identity is None:
             return
         scope = await self._cache.active_scope()
-        adapter_id = str(scope or "").split(":", 1)[0]
-        if not adapter_id:
-            return
-        try:
-            response = await self._orders_client.list_orders({
-                "status": ["FILLED", "PARTIALLY_FILLED"],
-                "adapter_id": adapter_id,
-                "page": 1,
-                "page_size": 50,
-            })
-        except Exception:
-            return
-        items = getattr(response, "items", None)
-        if not isinstance(items, list):
-            items = response.get("items") if isinstance(response, Mapping) else None
-        if not isinstance(items, list):
-            return
-        # Count consecutive negative realized PnL from most recent backwards until first non-negative
+        identity = self._account_identity
+        adapter_id, account = identity
+        end = datetime.now(timezone.utc).isoformat()
         count = 0
-        for item in items:
-            pnl = item.get("realized_pnl") if isinstance(item, Mapping) else getattr(item, "realized_pnl", None)
+        page = 1
+        while True:
             try:
-                pnl_value = float(pnl) if pnl is not None else 0.0
-            except (TypeError, ValueError):
-                pnl_value = 0.0
-            if pnl_value < 0:
+                response = await self._orders_client.list_orders({
+                    'status':['FILLED','PARTIALLY_FILLED'], 'adapter_id':adapter_id, 'account':account,
+                    'end':end, 'page':page, 'page_size':100})
+            except Exception:
+                return
+            items = response.get('items') if isinstance(response, Mapping) else getattr(response, 'items', None)
+            if not isinstance(items, list):
+                return
+            negative = True
+            for item in items:
+                pnl = item.get('realized_pnl') if isinstance(item, Mapping) else getattr(item, 'realized_pnl', None)
+                try:
+                    value = float(pnl) if pnl is not None else 0.0
+                except (TypeError,ValueError):
+                    value = 0.0
+                if not value < 0:
+                    negative = False
+                    break
                 count += 1
-            else:
+            if not negative or len(items) < 100:
                 break
+            page += 1
+        if self._account_identity != identity or await self._cache.active_scope() != scope:
+            return
         await self._cache.set_loss_streak_trades(count)
         await self._evaluate_daily_halt()
 

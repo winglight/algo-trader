@@ -1153,6 +1153,7 @@ def create_app(
                 pubsub_channel,
                 orders_http_client,
                 event_sink=risk_service.record_external_events,
+                signals=option_signals,
             )
             resources.global_runtime = global_runtime  # type: ignore[attr-defined]
             app.state.global_runtime = global_runtime
@@ -1255,6 +1256,11 @@ def create_app(
             LOGGER.info("Risk service lifespan cancelled; shutting down")
         finally:
             await guardian.stop()
+            if global_runtime is not None:
+                try:
+                    await global_runtime.stop()
+                except Exception:
+                    LOGGER.exception('Failed to stop global risk runtime during shutdown')
             if option_signals is not None:
                 await option_signals.close()
             app.state.option_guardian = None
@@ -1269,11 +1275,6 @@ def create_app(
                     await monitor.stop()
                 except Exception:  # pragma: no cover - defensive cleanup
                     LOGGER.exception("Failed to stop risk data monitor during shutdown")
-            if global_runtime is not None:
-                try:
-                    await global_runtime.stop()
-                except Exception:
-                    LOGGER.exception("Failed to stop global risk runtime during shutdown")
             if market_data_helper is not None:
                 for symbol, timeframe in ensured_subscriptions:
                     try:

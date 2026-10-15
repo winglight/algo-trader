@@ -607,6 +607,7 @@ async def test_loss_streak_query_is_filtered_to_the_bound_adapter() -> None:
     spy_cache = _SpyCache()
     spy_cache.scope = ("ibkr_paper", "paper-account-a")
     runtime._cache = spy_cache  # type: ignore[assignment]
+    runtime._account_identity = ('ibkr_paper', 'paper-account-a')
 
     async def _skip_halt_evaluation() -> None:
         return None
@@ -615,6 +616,7 @@ async def test_loss_streak_query_is_filtered_to_the_bound_adapter() -> None:
     await runtime._evaluate_loss_streak_trades()
 
     assert captured["adapter_id"] == "ibkr_paper"
+    assert captured['account'] == 'paper-account-a'
     assert captured["status"] == ["FILLED", "PARTIALLY_FILLED"]
     assert spy_cache.loss_streak_trades == 1
 
