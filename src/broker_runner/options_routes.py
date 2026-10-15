@@ -91,7 +91,7 @@ async def _invoke(request, request_type, response_type, method, *, allowed=READE
             return await lifecycle.retain(scope, raw)
         if method in {"option_capabilities", "option_account_permissions"} and isinstance(runtime, RunnerOptionContext):
             result = await runtime.capability_read(scope, permissions=method == "option_account_permissions")
-        elif method == "option_calendar" and active.adapter_id == "ibkr_paper" and getattr(runtime, "calendar_rules", None) is not None and runtime.calendar_rules.records:
+        elif method == "option_calendar" and getattr(runtime, "calendar_rules", None) is not None and runtime.calendar_rules.has_scope(verified.broker, scope.account, scope.environment.upper()):
             result = await runtime.calendar_with_rules(parsed)
         elif method == "reconcile_options" and dispatch is not None:
             async def resolve_order(client_order_id):

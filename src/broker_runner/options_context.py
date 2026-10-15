@@ -228,7 +228,6 @@ class RunnerOptionContext:
         scope = scope_of(query)
         active, verified = await self.verified_account(scope)
         target = self._bound[1]
-        require(verified.broker == "IBKR", "CALENDAR_RULE_INVALID", "Configured rules belong to IB.")
         active.bind_option_account(verified)
         native = option_from_payload(OptionCalendar, dataclass_to_payload(await active.option_calendar(query)))
         validate_read_response(query, native, adapter_id=active.adapter_id)
@@ -239,13 +238,13 @@ class RunnerOptionContext:
             result = await self.normalizer._resolve(target, active.adapter_id, binding.broker_contract_id, binding.local_symbol)
             require(result.canonical_id == binding.canonical_id, "CONTRACT_BINDING_CHANGED", "Calendar binding changed economic identity.")
             contracts[result.canonical_id] = result.contract
-        calendar, applied = self.calendar_rules.apply(query, native, capabilities, contracts)
+        calendar, applied = self.calendar_rules.apply(query, native, capabilities, contracts, provider_id=verified.broker)
         archive = OptionLifecycleArchive(self.journal.sessions)
         for rule in applied:
             reference = await archive.retain(scope, canonical_bytes(rule.model_dump(mode="json", exclude={"rule_hash"})))
             require(reference == rule.rule_hash, "CALENDAR_RULE_INVALID", "Calendar archive changed rule contents.")
         if applied:
-            await archive.retain(scope, canonical_bytes(dict(source="IB_REVIEWED_CALENDAR", native=dataclass_to_payload(native),
+            await archive.retain(scope, canonical_bytes(dict(source="REVIEWED_OPTION_CALENDAR", native=dataclass_to_payload(native),
                 result=dataclass_to_payload(calendar), capability_revision=capabilities.revision)))
         checked, _ = await self.guard(scope)
         require(checked is active, "EXECUTION_TARGET_CHANGED", "Connection changed while applying broker calendar rules.")

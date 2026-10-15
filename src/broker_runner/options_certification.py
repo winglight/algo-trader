@@ -10,7 +10,7 @@ from typing import Literal
 from pydantic import Field, field_validator, model_validator
 
 from algo_trader_broker_sdk.options_capabilities import OptionCapability, OptionShapeCapability
-from ati_shared_sdk.common.options.account_evidence import EvidenceModel
+from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Identifier
 from ati_shared_sdk.common.options.canonical import digest, strict_json_loads, utc_datetime, utc_string
 from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.semantics import SUPPORTED_STRUCTURES, execution_structure_limits
@@ -40,13 +40,13 @@ class CertifiedShape(EvidenceModel):
 
 class AccountCertificate(EvidenceModel):
     schema_version: Literal["option-account-certificate/1"]
-    broker: Literal["ALPACA", "IBKR"]
+    broker: Identifier
     environment: Literal["PAPER", "LIVE"]
     account_id: str = Field(min_length=1, max_length=128)
-    adapter_id: Literal["alpaca_paper", "ibkr_paper"]
+    adapter_id: Identifier
     adapter_version: str = Field(min_length=1, max_length=128)
     native_revision: str = Field(min_length=1, max_length=128)
-    ib_server_version: int | None = Field(default=None, ge=1)
+    ib_server_version: int | None = Field(default=None, ge=1, description="Legacy wire key for an optional native server revision.")
     evidence_kind: Literal["ENGINEERING_FIXTURE", "BROKER_PAPER", "BROKER_LIVE"]
     reviewed_by: str = Field(min_length=1, max_length=128)
     reviewed_at: str
@@ -67,9 +67,6 @@ class AccountCertificate(EvidenceModel):
 
     @model_validator(mode="after")
     def coherent(self):
-        require((self.broker, self.adapter_id) in {("ALPACA", "alpaca_paper"), ("IBKR", "ibkr_paper")}
-            and (self.broker != "IBKR" or self.ib_server_version is not None),
-            "CERTIFICATE_INVALID", "Certificate must bind the actual adapter and IB server version.")
         require(self.evidence_kind == "ENGINEERING_FIXTURE" or self.evidence_kind == "BROKER_" + self.environment,
             "CERTIFICATE_INVALID", "Paper evidence cannot certify a live account.")
         require(utc_datetime(self.reviewed_at) < utc_datetime(self.expires_at), "CERTIFICATE_INVALID", "Certificate validity is empty.")
@@ -106,7 +103,7 @@ class OptionCertificates:
         require(type(wire) is list and len(wire) <= 100, "CERTIFICATE_INVALID", "Certificates must be a bounded list.")
         return cls(wire)
 
-    def select(self, scope, broker, native, *, ib_server_version=None):
+    def select(self, scope, broker, native, *, server_version=None):
         matches = [r for r in self.records if (r.broker, r.environment, r.account_id, r.adapter_id,
             r.adapter_version, r.native_revision) == (broker, scope.environment.upper(), scope.account,
             native.adapter_id, native.adapter_version, native.revision)]
@@ -116,7 +113,7 @@ class OptionCertificates:
         now = datetime.now(timezone.utc)
         if not utc_datetime(record.reviewed_at) <= now < utc_datetime(record.expires_at):
             return None
-        if broker == "IBKR" and record.ib_server_version != ib_server_version:
+        if record.ib_server_version is not None and record.ib_server_version != server_version:
             return None
         return record
 
@@ -135,7 +132,7 @@ class OptionCertificates:
         shapes = { (s.structure, s.route): s for s in native.shapes }
         for shape in record.shapes:
             existing = shapes.get((shape.structure, "NATIVE"))
-            if existing is None and native.adapter_id != "ibkr_paper":
+            if existing is None:
                 continue
             if existing is not None and existing.capability.status not in {"IMPLEMENTED", "FIXTURE_VERIFIED"}:
                 continue
@@ -148,6 +145,5 @@ class OptionCertificates:
     @staticmethod
     def permissions(native, record):
         # Operator metadata cannot grant or deny a broker's account permissions.
-        # IB's missing approval field stays UNKNOWN; actual orders determine
-        # acceptance. Other brokers' reported levels and denials stay intact.
+        # Missing fields stay UNKNOWN; reported levels and denials stay intact.
         return native
