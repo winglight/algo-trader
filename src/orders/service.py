@@ -381,10 +381,12 @@ class OrderExecutionService:
         market_auto_cancel_delay: float = 1.0,
         exposure_admission=None,
         guarded_runner_client=None,
+        change_signals=None,
     ) -> None:
         self._repository = repository
         self._exposure_admission = exposure_admission
         self._guarded_runner_client = guarded_runner_client
+        self._change_signals = change_signals
         self._settings = settings
         self._ib_client_factory = ib_client_factory
         self._publisher = publisher
@@ -10716,8 +10718,6 @@ class OrderExecutionService:
         *,
         previous_record: OrderRecord | None = None,
     ) -> None:
-        if not self._publisher or not self._settings.enable_status_events:
-            return
         if not self._has_publishable_status_change(
             previous_record=previous_record,
             current_record=record,
@@ -10727,6 +10727,10 @@ class OrderExecutionService:
                 record.id,
                 self._trade_update_source(update) or "unknown",
             )
+            return
+        if self._change_signals is not None:
+            self._change_signals.notify('orders.cash.native', record.execution_target_id or '*')
+        if not self._publisher or not self._settings.enable_status_events:
             return
         payload = self._serialise_record(record, event_time)
         if update and update.message:
@@ -10908,6 +10912,8 @@ class OrderExecutionService:
         fill_delta: float,
         update: TradeUpdate | None,
     ) -> None:
+        if self._change_signals is not None:
+            self._change_signals.notify('orders.cash.native', record.execution_target_id or '*')
         if not self._publisher or not self._settings.enable_fill_events:
             return
         payload = {

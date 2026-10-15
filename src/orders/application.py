@@ -549,7 +549,7 @@ def create_app(
             background_tasks.extend(app.state.option_dispatch_tasks)
         from .exposure_dispatch import ExposureDispatchRepository
         app.state.exposure_dispatch_repository = (resources.exposure_admission.repository if resources.exposure_admission is not None
-                                                  else ExposureDispatchRepository(repository_obj.session_factory))
+                                                  else ExposureDispatchRepository(option_sessions))
         app.state.exposure_dispatch_guard = resources.option_context_guard
         exposure_admission = resources.exposure_admission
         if exposure_admission is None and cash_policies_json is not None:
@@ -602,6 +602,7 @@ def create_app(
             market_auto_cancel_delay=settings.market_auto_cancel_delay_seconds,
             exposure_admission=exposure_admission,
             guarded_runner_client=option_runner_client or getattr(resources.option_context_guard, "client", None),
+            change_signals=option_changes,
         )
 
         app.state.order_service = service

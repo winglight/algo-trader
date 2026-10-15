@@ -12,6 +12,7 @@ from enum import Enum
 import logging
 from typing import Mapping, Protocol
 from uuid import uuid4
+from ati_shared_sdk.common.change_workers import notify_committed
 
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_string, decimal_value, digest, strict_json_loads, utc_datetime, utc_string
@@ -272,6 +273,7 @@ class ExposureDispatchRepository:
             require(current["phase"] == "SENDING", "EXPOSURE_DISPATCH_CONFLICT", "Dispatch outcome cannot overwrite a prior observation.")
             await session.execute("""UPDATE order_exposure_dispatch SET phase=:phase,version=version+1,updated_at=UTC_TIMESTAMP(6)
                 WHERE account_key=:key AND order_id=:order""", {**params, "phase": phase})
+            notify_committed(session, 'orders.cash.command', params['key'])
 
 
 class LegacyExposureAdmission:
