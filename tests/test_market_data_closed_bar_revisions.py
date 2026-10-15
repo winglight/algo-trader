@@ -18,7 +18,7 @@ async def test_close_window_refreshes_previous_final_trades_without_replaying_ol
     handle=_SubscriptionHandle(service,config,object())
     end=datetime(2026,10,15,15,5,tzinfo=UTC);step=timedelta(minutes=minutes)
     bars=[HistoricalBar(time=end+step*i,open=1,high=2,low=.5,close=1.5,volume=100+i,wap=None,count=None)
-          for i in range(-3,1)]
+          for i in ([-8,-3,-2,-1,0] if minutes==1 else [-3,-2,-1,0])]
     old=[{'timestamp':bar.time.isoformat(),'volume':1} for bar in bars[:-1]]
     service._historical_bars[config.subscription_id]=deque(old,maxlen=10)
     service._bar_watermarks[config.subscription_id]=bars[-2].time.isoformat()
@@ -28,9 +28,10 @@ async def test_close_window_refreshes_previous_final_trades_without_replaying_ol
     publish=AsyncMock();monkeypatch.setattr(service,'_publish',publish)
     await service._reconcile_closed_bar_history(handle,bars,end)
     records=service._history_cache_manager.append_bars.call_args.kwargs['bars']
-    assert [row['volume'] for row in records]==[97,98,99]
+    expected=[bar.volume for bar in bars[:-1]]
+    assert [row['volume'] for row in records]==expected
     assert all(row['is_closed'] is True for row in records)
-    assert [row['volume'] for row in service._historical_bars[config.subscription_id]]==[97,98,99]
+    assert [row['volume'] for row in service._historical_bars[config.subscription_id]]==expected
     assert service._bar_watermarks[config.subscription_id]==bars[-2].time.isoformat()
     assert service._latest_bar[config.subscription_id]==old[-1]
     publish.assert_not_awaited()
