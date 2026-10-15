@@ -32,6 +32,9 @@ class OptionAccountPermissions(OptionDTO):
     expires_at: str
     source_ref: str
     reason_codes: tuple[str, ...]
+    approval_authority: Literal["ACCOUNT_OBSERVATION", "ORDER_VALIDATION"] | None = field(default=None, metadata={"omit_if_none": True})
+    trading_authority: Literal["ACCOUNT_OBSERVATION", "ORDER_VALIDATION"] | None = field(default=None, metadata={"omit_if_none": True})
+    advisory_reason_codes: tuple[str, ...] | None = field(default=None, metadata={"omit_if_none": True})
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)
@@ -240,6 +243,7 @@ class OptionAccountState(OptionDTO):
     fee_quality_reasons: tuple[str, ...] = ()
     cash_executions: tuple[NativeCashExecution, ...] | None = field(default=None, metadata={"omit_if_none": True})
     stock_inventory: NativeStockInventory | None = field(default=None, metadata={"omit_if_none": True})
+    advisory_quality_reasons: tuple[str, ...] | None = field(default=None, metadata={"omit_if_none": True})
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)

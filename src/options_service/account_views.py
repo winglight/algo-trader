@@ -50,11 +50,7 @@ async def account_capabilities(service):
             pass
     rows = []
     for shape in capabilities.get('shapes', []):
-        reasons = list(permissions.get('readiness_reasons', []))
-        reasons = [reason for reason in reasons if reason not in {'LIFECYCLE_SOURCE_UNVERIFIED',
-            'LIFECYCLE_NOT_CERTIFIED','LIVE_DATA_ENTITLEMENT_UNOBSERVED','OPRA_ENTITLEMENT_UNOBSERVED'}]
-        if account_permissions is not None and account_permissions.broker_decides_approval:
-            reasons = [reason for reason in reasons if reason != 'IB_OPTION_APPROVAL_UNOBSERVED']
+        reasons = sorted(set(permissions.get('readiness_reasons', [])) - set(permissions.get('advisory_reasons') or []))
         if account_state['state'] != 'CURRENT' or adapter_state['state'] != 'CURRENT':
             reasons.append('CAPABILITY_EVIDENCE_UNAVAILABLE')
         if account_permissions is None or not account_permissions.permits_structure(shape['structure']):
