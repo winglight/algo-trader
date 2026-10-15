@@ -10,7 +10,6 @@ from ati_shared_sdk.common.options.canonical import canonical_bytes, digest
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import ExecutionTarget
 from ati_shared_sdk.common.options.execution_identity_evidence import NativeIdentityEvidence
-from ati_shared_sdk.common.broker.ib_native_notices import ib_pending_identity
 
 from .options_inbox import OptionEventInbox
 from .options_ownership import payload, rows
@@ -60,13 +59,6 @@ class OptionJournalCollector:
                     result = await self.inbox.receive_in_transaction(session, event.raw.observed_target, account,
                         source=event.raw.source, raw_payload=b64decode(event.raw.raw_payload_base64, validate=True), native_event_id=event.raw.native_event_id)
                     local_id, runner_id = result["receipt_id"], event.raw.receipt_id
-                    # ApiPending has no financial status. Its scoped identity
-                    # can be retained immediately instead of blocking known
-                    # executions while asynchronous normalization catches up.
-                    notice = ib_pending_identity(dict(source=event.raw.source,
-                        raw_payload=b64decode(event.raw.raw_payload_base64, validate=True)), event.raw.observed_target)
-                    if notice is not None:
-                        await self.inbox.stage_in_transaction(session, target, local_id, notice)
                 elif event.kind == "NORMALIZED":
                     original = await row(session, """SELECT f.local_receipt_id,r.raw_hash FROM option_broker_feed_event f
                         JOIN option_order_raw_inbox r ON r.receipt_id=f.local_receipt_id WHERE f.account_key=:key

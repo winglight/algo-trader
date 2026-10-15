@@ -7,7 +7,6 @@ from algo_trader_broker_sdk.options import OptionScope, QualificationBatch, Qual
 from algo_trader_broker_sdk.options_events import OptionNativeInterpretation, OptionRawEvent
 from ati_shared_sdk.common.broker.options_events import native_event_facts
 from ati_shared_sdk.common.broker.options_validation import validate_read_response
-from ati_shared_sdk.common.broker.ib_native_notices import ib_pending_identity
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
@@ -97,11 +96,12 @@ class RunnerOptionNormalizer:
                 return await FlexTradeFees(self.sessions).process(target, receipt_id)
             observed = ExecutionTarget.model_validate(_payload(raw["observed_target"]))
             require(account_key(observed) == account_key(target), "EXECUTION_TARGET_CHANGED", "Raw evidence changed stable account.")
-            pending_identity = ib_pending_identity(raw, observed)
+            event = OptionRawEvent(scope_of(observed), raw["source"], raw["raw_payload"], raw["native_event_id"])
+            from .options_identity import identity_notice
+            pending_identity = identity_notice(adapter, observed, event)
             if pending_identity is not None:
                 await self.journal.normalize(observed, receipt_id, pending_identity)
                 return True
-            event = OptionRawEvent(scope_of(observed), raw["source"], raw["raw_payload"], raw["native_event_id"])
             resolutions = {}
             async def resolve(native, symbol):
                 value = await self._resolve(observed, adapter.adapter_id, native, symbol)
