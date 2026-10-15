@@ -1196,24 +1196,10 @@ def create_app(
             except asyncio.CancelledError:  # pragma: no cover - cooperative cancellation
                 raise
 
-        async def _monitor_session_risk() -> None:
-            # Price/Redis silence must not suspend a selected session cutoff.
-            while True:
-                try:
-                    await risk_service.enforce_no_overnight_positions()
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    risk_service._append_exit_log(
-                        symbol="*", event="risk.no_overnight.monitor_failed", level="ERROR",
-                        details={"reason": str(exc)},
-                    )
-                    LOGGER.exception("Strategy session Risk monitor failed; protection remains pending")
-                await asyncio.sleep(5.0)
-
-        background_tasks.append(asyncio.create_task(
-            _monitor_session_risk(), name="risk-no-overnight-session-monitor"
-        ))
+        if option_signals is not None:
+            from .session_runtime import SessionRiskRuntime
+            background_tasks.append(asyncio.create_task(SessionRiskRuntime(risk_service, option_signals).run(),
+                name='risk-no-overnight-session-events'))
         if settings.market_data_rest_instruments:
             task = asyncio.create_task(
                 _ensure_configured_market_data_instruments(),
@@ -1261,8 +1247,6 @@ def create_app(
                     await global_runtime.stop()
                 except Exception:
                     LOGGER.exception('Failed to stop global risk runtime during shutdown')
-            if option_signals is not None:
-                await option_signals.close()
             app.state.option_guardian = None
             app.state.option_entry_service = None
             app.state.option_protection_repository = None
@@ -1270,6 +1254,8 @@ def create_app(
                 task.cancel()
             if background_tasks:
                 await asyncio.gather(*background_tasks, return_exceptions=True)
+            if option_signals is not None:
+                await option_signals.close()
             if monitor is not None:
                 try:
                     await monitor.stop()

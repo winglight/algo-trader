@@ -555,6 +555,20 @@ class RiskService:
         self._position_restart_requested_at: dict[str, datetime] = {}
         self._session_risk_supervisor = NoOvernightPositionSupervisor(self)
         self._session_calendar_loader: Callable[..., Awaitable[Any]] | None = None
+        self._session_runtime = None
+        self._session_position_identity = None
+
+    def request_session_review(self):
+        if self._session_runtime is not None:
+            self._session_runtime.notify()
+
+    def session_positions_changed(self, positions):
+        identity = frozenset((position.symbol, position.account, position.contract_id, position.local_symbol,
+            position.quantity, position.avg_cost) for position in positions)
+        if identity != self._session_position_identity:
+            self._session_position_identity = identity
+            if self._session_runtime is not None:
+                self._session_runtime.signals.notify('risk.strategy.positions')
 
     def set_session_calendar_loader(self, loader: Callable[..., Awaitable[Any]] | None) -> None:
         self._session_calendar_loader = loader
@@ -591,9 +605,9 @@ class RiskService:
             and (not metrics.get("local_symbol") or position.local_symbol == metrics.get("local_symbol"))]
         return matches[0] if len(matches) == 1 else None
 
-    async def enforce_no_overnight_positions(self, timestamp: datetime | None = None) -> None:
+    async def enforce_no_overnight_positions(self, timestamp: datetime | None = None, *, discover=False) -> None:
         """Evaluate session boundaries even when the quote feed is silent."""
-        await self._session_risk_supervisor.tick(timestamp)
+        await self._session_risk_supervisor.tick(timestamp, discover=discover)
 
     def set_publisher(self, publisher: Publisher | None) -> None:
         self._publisher = publisher
@@ -643,6 +657,7 @@ class RiskService:
         for symbol in normalized_symbols:
             refreshed[symbol] = await loader(symbol)
             self._spec_runtime_snapshot_unavailable.discard(symbol)
+        self.request_session_review()
         return refreshed
 
     def set_spec_ee_state_store(self, store: SpecEEStateStore | None) -> None:

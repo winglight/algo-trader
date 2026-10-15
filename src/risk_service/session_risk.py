@@ -7,7 +7,6 @@ close submission is never treated as a fill or as a flat position.
 from __future__ import annotations
 
 import asyncio
-import time
 from datetime import datetime, timezone
 from typing import Any, Mapping
 from uuid import uuid4
@@ -33,7 +32,7 @@ class NoOvernightPositionSupervisor:
         self._lock = asyncio.Lock()
         self._cancel_requested: dict[str, dict[str, Any]] = {}
         self._cancel_confirmed: set[str] = set()
-        self._last_idle_discovery: float | None = None
+        self._discovered = False
 
     async def _active_orders(self, symbol: str | None = None, *,
                              history: bool = False) -> list[Mapping[str, Any]]:
@@ -347,18 +346,14 @@ class NoOvernightPositionSupervisor:
             found.append({**observed, "strategy": service._spec_runtime_owner_id(record), flag: True})
         return found, ready
 
-    async def tick(self, timestamp: datetime | None = None) -> None:
-        registry = self.service._spec_runtime_registry
-        has_policy = registry is not None and any(no_overnight_rules(record) for record in registry.records())
-        if not has_policy:
-            moment = time.monotonic()
-            if self._last_idle_discovery is not None and moment - self._last_idle_discovery < 60.0:
-                return
-            self._last_idle_discovery = moment
-        if self._lock.locked():
-            return
+    async def tick(self, timestamp: datetime | None = None, *, discover=False) -> None:
         async with self._lock:
+            registry = self.service._spec_runtime_registry
+            has_policy = registry is not None and any(no_overnight_rules(record) for record in registry.records())
+            if not discover and not has_policy and self._discovered:
+                return
             await self._tick(timestamp or datetime.now(timezone.utc))
+            self._discovered = True
 
     async def _tick(self, now: datetime) -> None:
         service = self.service

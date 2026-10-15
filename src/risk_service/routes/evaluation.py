@@ -434,6 +434,9 @@ async def evaluate_order(payload: OrderEvaluationPayload, request: Request) -> O
         account_equity = await _resolve_order_account_equity(payload, request)
         if no_overnight_rules(runtime_record):
             await service.refresh_session_calendar(runtime_record, payload.symbol, datetime.now(timezone.utc))
+            notify = getattr(service, 'request_session_review', None)
+            if callable(notify):
+                notify()
         decision = evaluate_order_v2(
             record=runtime_record,
             symbol=payload.symbol,
@@ -469,6 +472,9 @@ async def register_spec_runtime(payload: dict[str, object], request: Request) ->
     if not record.workflow_id or not record.strategy_id or not record.spec_hash:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="workflowId, strategyId and specHash are required")
     registry.register(record)
+    notify = getattr(getattr(request.app.state, 'risk_service', None), 'request_session_review', None)
+    if callable(notify):
+        notify()
     return {
         "registered": True,
         "workflowId": record.workflow_id,
@@ -515,6 +521,10 @@ async def unregister_spec_runtime(payload: dict[str, object], request: Request) 
         strategy_id=strategy_id,
         spec_hash=spec_hash,
     )
+    if removed is not None:
+        notify = getattr(getattr(request.app.state, 'risk_service', None), 'request_session_review', None)
+        if callable(notify):
+            notify()
     return {"unregistered": removed is not None, "workflowId": workflow_id, "strategyId": strategy_id, "specHash": spec_hash}
 
 
