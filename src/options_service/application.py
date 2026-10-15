@@ -105,7 +105,7 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     async def exchange_worker():
         while True:
             try:
-                await service.run_exchange_once()
+                await service.run_exchange_once(include_inbox=False)
                 observed("exchange", "CYCLE_COMPLETED")
             except asyncio.CancelledError:
                 raise
@@ -124,6 +124,8 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
             for start in start_callbacks:
                 await start()
             tasks = [asyncio.create_task(worker()), asyncio.create_task(exchange_worker()), asyncio.create_task(performance_worker())] if worker_enabled else []
+            if worker_enabled and service.inbox_pull is not None:
+                tasks.append(asyncio.create_task(service.inbox_pull.run(observed=observed)))
             if worker_enabled:
                 for value in workers.values():
                     value.update(state="STARTED", started_at=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
