@@ -118,6 +118,27 @@
 .draft-price-card header{display:flex;justify-content:space-between;gap:8px;font-size:12px}.draft-price-card>small{display:block;margin:5px 0}
 .draft-price-quotes{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0}.draft-price-quotes strong{display:block;font-size:18px;color:var(--blue)}.draft-price-quotes small{display:block;font-size:9px}
 .draft-price-card>label{margin-top:8px}.draft-price-card>p{font-size:10px;color:var(--muted)}
-#trade-settings{margin:15px 0;padding:12px;background:#f7f9fc;border-radius:8px}#trade-settings>summary{cursor:pointer;font-size:11px;color:#526888}
+#trade-settings{margin:auto;background:#fff}
 
 .shell main:has(#detail:not([hidden]) .analysis-workspace)>.pagehead{display:none}
+
+/* V9 analysis: same hierarchy from accepted selection through saved draft. */
+.cloud-import-filter{display:flex;align-items:center;gap:7px;white-space:nowrap}
+.workspace-variant{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px;border:1px solid #d2defc;border-radius:8px;background:#f7faff;margin-bottom:18px}
+.workspace-variant p{font-size:10px;color:var(--muted);margin-top:3px}.workspace-variant>div:last-child{display:flex;gap:8px;flex-shrink:0}
+.valuation-heading{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);margin-bottom:16px}.valuation-heading .section-note{margin:4px 0 12px}
+.draft-quote-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 0}.draft-quote-grid b{display:block;margin-top:4px;font-size:12px}
+.draft-price-card header b{color:var(--blue);font-size:13px}.draft-price-card .draft-price-quotes{grid-template-columns:1fr;gap:10px}.draft-price-quotes>div{padding:10px;border:1px solid var(--line);border-radius:6px;background:white}
+.draft-price-references{padding-top:10px;border-top:1px solid var(--line)}.price-plan-heading{display:flex;justify-content:space-between;align-items:center;margin:16px 0 10px}
+.full{width:100%}.trade-settings-dialog{width:min(880px,94vw);max-height:88dvh;overflow:auto;padding:22px;border:1px solid var(--line);border-radius:12px;color:var(--ink)}
+.trade-settings-dialog::backdrop{background:#21324670}.trade-settings-dialog>header{display:flex;align-items:center;justify-content:space-between;gap:16px}.trade-settings-dialog fieldset{background:#fafcff}
+#price-review-dialog>p,#price-review-dialog>#plan-review{margin:16px 0}.analysis-workspace .form-grid input[type=checkbox]{width:16px;justify-self:start}
+@media(max-width:760px){.workspace-variant{flex-wrap:wrap}.workspace-variant>div:last-child{flex-wrap:wrap}.cloud-catalog-head{flex-wrap:wrap}.draft-quote-grid{gap:6px}}
+
+.opinion-toggle{border-top:1px solid var(--line);padding-top:16px;margin:16px 0}.opinion-toggle label{display:flex;align-items:center;gap:8px;font-weight:600;color:var(--ink)}.opinion-toggle small{display:block;margin-top:8px}.constraint-inputs{display:grid;gap:12px;margin:16px 0}#opinion-fields #research-plan{border:0;padding:0;box-shadow:none}
+
+.valuation-controls{grid-template-columns:repeat(3,minmax(0,1fr))}.valuation-exit{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;border-top:1px solid var(--line);padding-top:16px;margin:16px 0}.valuation-exit #trailing-fields label{height:100%}@media(max-width:1120px){.valuation-controls{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:760px){.valuation-controls,.valuation-exit{grid-template-columns:1fr}}
+
+.stage-tools{display:flex;align-items:center;gap:12px;flex-shrink:0}.stage-tools button{border:0;padding:4px;background:transparent;color:#567ba6;font-size:11px}.stage-tools>a{padding:7px 10px;border:1px solid var(--line);border-radius:6px;background:white;white-space:nowrap}#workspace-guide section{padding:14px 0;border-bottom:1px solid var(--line)}#workspace-guide section p{margin-top:8px;font-size:12px;color:var(--muted);line-height:1.8}
+@media(max-width:760px){.stage-tools{flex-wrap:wrap;gap:8px}.workspace-caption{overflow-wrap:anywhere}.analysis-workspace>.workspace-grid>.workspace-pane{grid-column:span 12}.analysis-workspace .plan-editor>.workspace-panelhead,.analysis-workspace .plan-summary>.workspace-panelhead{margin:-14px -14px 14px}}
+.recommend-row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:12px;padding:10px 12px;border:1px solid #e1e8f3;border-radius:7px;background:#f7f9ff}.recommend-row>div{display:grid;gap:4px}.recommend-row label{margin:0;font-size:12px;color:#74859c}.recommend-row strong{font-size:18px;color:#4261da}.recommend-row small{font-size:11px;color:#8796a8}.draft-price-card .draft-quote-grid label{min-width:0}.draft-price-card .draft-quote-grid input{min-width:0;width:100%}#scenario-chart svg{display:block;width:100%;background:#fbfcfe;border:1px solid #e4eaf4;border-radius:8px}.v9-schedule .form-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.overnight-review{padding:12px;border:1px solid #dce5f1;border-radius:8px}.advanced-model-research{margin-top:14px}.advanced-model-research>summary{color:#76869d;font-size:12px;cursor:pointer}#workspace-estimate-status{font-size:12px;color:#617a94;margin:12px 0}

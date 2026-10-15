@@ -3,7 +3,7 @@ import {ApiError, request, sessionSubject} from './api';
 type Row = Record<string, unknown>;
 const row = (value: unknown): Row => value && typeof value === 'object' && !Array.isArray(value) ? value as Row : {};
 const rows = (value: unknown): Row[] => Array.isArray(value) ? value.map(row) : [];
-const labels: Record<string, string> = {cancel: '取消剩余入场并退出本轮', close: '请求平仓', tighten: '收紧止损保护', reprice: '修改委托价格'};
+const labels: Record<string, string> = {carry:'批准本次隔夜', cancel: '取消剩余入场并退出本轮', close: '请求平仓', tighten: '收紧止损保护', reprice: '修改委托价格'};
 const phases: Record<string, string> = {PENDING: '已受理，等待处理', CANCEL_REQUESTED: '撤单处理中', SUCCEEDED: '指令已处理', FAILED: '指令处理失败'};
 
 export function roundActions() {
@@ -63,15 +63,19 @@ export function bindRoundActions(initial: Row, signal: AbortSignal, esc: (value:
   function render(values: Record<string, FormDataEntryValue> = {}) {
     const context = row(current.control_context), requests = row(context.requests), groups = rows(context.reprice_groups);
     const actions = [...Object.keys(requests), ...(groups.length ? ['reprice'] : [])];
+    const exit=row(context.exit_policy),rule=row(exit.rule),mode=String(rule.mode||'net'),legs=rows(rule.leg_prices);
+    const modes=mode==='net'?['net','trailNet']:mode==='any'?['any','trailLeg']:[mode];
     const action = actions.includes(String(values.action)) ? String(values.action) : actions[0];
     container.innerHTML = `<h3>本轮交易控制</h3><p>保护版本 ${esc(context.protection_version)} · 当前有符号止损 ${esc(context.effective_stop_value)} · 行情观察时刻 ${esc(context.observed_at)}</p>
       <button type="button" id="refresh-controls">读取最新保护和委托</button>
+      ${exit.overnight==='REVIEW_DAILY'?`<section class="overnight-review"><button type="button" id="review-overnight">计算本次隔夜压力情景</button><p>当前最晚退出：${esc(context.effective_due_at||exit.due_at)} · 每次隔夜单独确认</p>${context.overnight_review?`<p>额外压力损益最差 ${esc(row(context.overnight_review).worst_extra_pnl_cash)} USD · ${row(context.overnight_review).allowed?'可在下方批准本次隔夜':'不允许：'+esc(row(context.overnight_review).reasons)}</p><table><thead><tr><th>标的冲击 %</th><th>IV 点数</th><th>压力标的价</th><th>清算净价</th><th>额外损益 USD</th><th>含费用上限的总损益 USD</th></tr></thead><tbody>${rows(row(context.overnight_review).rows).map(v=>`<tr><td>${esc(v.spot_shock_percent)}</td><td>${esc(v.iv_shift_points)}</td><td>${esc(v.underlying_price)}</td><td>${esc(v.liquidation_value)}</td><td>${esc(v.extra_pnl_cash)}</td><td>${esc(v.total_pnl_cash??'—')}</td></tr>`).join('')}</tbody></table><p class="section-note">模型情景采样，不代表概率或实际损失上限。总损益使用实际入场均价与已确认费用上限；缺少证据时显示空值。</p>`:''}</section>`:''}
       ${context.cancel_pending ? '<p>本轮取消请求处理中，等待撤单及实际持仓对账。</p>' : ''}
       ${actions.length ? `<form id="round-action-form"><div class="form-grid">
         <label>操作<select name="action">${actions.map(value => `<option value="${value}" ${action === value ? 'selected' : ''}>${labels[value]}</option>`).join('')}</select></label>
         <label>操作原因<input name="reason" required maxlength="1000" value="${esc(values.reason ?? '')}"></label>
         <label data-for="close">平仓组数（留空表示本轮全部）<input name="requested_groups" type="number" min="1" step="1" value="${esc(values.requested_groups ?? '')}"></label>
-        <label data-for="tighten">新的有符号止损值<input name="new_stop_value" inputmode="decimal" value="${esc(values.new_stop_value ?? '')}"></label>
+        <label data-for="tighten">新的有符号止损值<input name="new_stop_value" inputmode="decimal" value="${esc(values.new_stop_value ?? context.effective_stop_value ?? '')}"></label>
+        ${legs.length?`<div data-for="tighten"><label>本轮退出规则<select name="exit_mode">${modes.map(v=>`<option value="${v}" ${String(values.exit_mode??mode)===v?'selected':''}>${({net:'组合固定 SL / TP',any:'逐腿固定 SL / TP',trailNet:'组合净值跟随',trailLeg:'逐腿 Bid / Ask 跟随',trailSpot:'底层跟随'} as Record<string,string>)[v]}</option>`).join('')}</select></label><label>固定跟随距离<input name="exit_distance" value="${esc(values.exit_distance??exit.trailing_distance??'0.3')}"></label><label><input type="checkbox" name="exit_keep_tp" ${values.exit_keep_tp||rule.keep_take_profit?'checked':''}>保留固定组合 TP</label><label>固定组合 TP<input name="exit_tp" value="${esc(values.exit_tp??exit.take_profit_value??'')}"></label>${legs.map((leg,i)=>`<label>L${i+1} 当前 SL ${esc(row(context.leg_stops)[String(leg.leg_id)]??leg.stop)}<input name="stop_${i}" value="${esc(values['stop_'+i]??row(context.leg_stops)[String(leg.leg_id)]??leg.stop)}"></label>`).join('')}${mode==='trailSpot'?`<label>底层当前 SL<input name="spot_stop" value="${esc(values.spot_stop??context.underlying_stop??rule.underlying_stop)}"></label>`:''}</div>`:''}
         <label data-for="reprice">委托<select name="group_id">${groups.map(group => `<option value="${esc(group.group_id)}" ${values.group_id === group.group_id ? 'selected' : ''}>${group.action === 'OPEN' ? '开仓' : '平仓'} · ${esc(group.signed_limit)} · ${esc(group.group_id)}</option>`).join('')}</select></label>
         <label data-for="reprice">新的有符号净限价<input name="new_signed_limit" inputmode="decimal" value="${esc(values.new_signed_limit ?? '')}"></label>
       </div><p id="action-explanation"></p><button ${needsRefresh ? 'disabled' : ''}>提交此操作</button></form>` : '<p>当前没有可提交的常规操作。</p>'}
@@ -91,6 +95,10 @@ export function bindRoundActions(initial: Row, signal: AbortSignal, esc: (value:
         : selected === 'tighten' ? '止损只能收紧，是否符合当前保护状态由服务端核对。'
         : '提交平仓意图，由已有保护服务按实际归属持仓执行。';
     };
+    container.querySelector('#review-overnight')?.addEventListener('click',()=>void run(async()=>{
+      const result=await request<Row>(path+'/overnight-review',signal,{});
+      if(active()){current=result;needsRefresh=false;render();}
+    }));
     changeAction();
     form?.querySelector('[name="action"]')?.addEventListener('change', changeAction);
     form?.addEventListener('input', onDirty);
@@ -101,7 +109,15 @@ export function bindRoundActions(initial: Row, signal: AbortSignal, esc: (value:
       const base = selected === 'reprice' ? row(group?.request) : row(requests[selected]);
       const body: Row = {...base, reason};
       if (selected === 'close') body.requested_groups = values.requested_groups ? Number(values.requested_groups) : null;
-      if (selected === 'tighten') body.new_stop_value = String(values.new_stop_value);
+      if (selected === 'tighten') {
+        body.new_stop_value = String(values.new_stop_value);
+        if(legs.length){const nextMode=String(values.exit_mode),trailing=nextMode.startsWith('trail');
+          body.exit_policy={...exit,initial_stop_value:body.new_stop_value,take_profit_value:String(values.exit_tp||'')||null,trailing_enabled:trailing,
+            trailing_activation_profit:trailing?'0':null,trailing_distance:trailing?String(values.exit_distance):null,
+            rule:{...rule,mode:nextMode,keep_take_profit:!!values.exit_keep_tp,underlying_stop:mode==='trailSpot'?String(values.spot_stop):rule.underlying_stop,
+              leg_prices:legs.map((leg,i)=>({...leg,stop:String(values['stop_'+i])}))}};
+        }
+      }
       if (selected === 'reprice') body.new_signed_limit = String(values.new_signed_limit);
       if (!reason || !base.context) { onError(new Error('请选择当前可用的操作并填写原因。')); return; }
       void run(async () => {

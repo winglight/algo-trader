@@ -1,3 +1,4 @@
+import {workspaceSpec,workspaceName} from './workspace-model';
 import {request} from './api';
 import {marketMarkup,bindMarket} from './market-workspace';
 import {bindWorkspaceLayout} from './workspace-layout';
@@ -13,17 +14,21 @@ export function panelHead(id:string,title:string,extra=''){
   return `<header class="workspace-panelhead"><div class="pane-heading"><button type="button" class="pane-drag" data-pane-drag="${id}" aria-label="拖动${title}" title="调整布局后可拖动" draggable="false">⠿</button><h3>${title}</h3></div><div class="pane-tools">${extra}<button type="button" data-pane-collapse="${id}" aria-label="收起${title}" aria-expanded="true">−</button><button type="button" data-pane-expand="${id}" aria-label="放大${title}" aria-pressed="false">⛶</button></div></header>`;
 }
 
+export function workspaceGuide(){
+  return `<dialog id="workspace-guide" class="proposal-dialog"><header><h2>操作前 / 中 / 后</h2><button type="button" data-close-guide aria-label="关闭操作指南">×</button></header><section><h3>操作前 · 准备与估价</h3><p>核对组合合约、账户、有效交易日、开仓窗口和轮次额度；逐腿检查报价来源与人工覆盖。生成并比较方案后，先保存，再预检并确认价格。没有用户观点时不绘制预测路径。</p></section><section><h3>操作中 · 入场与持仓</h3><p>确认价格不会自动提交本轮订单。开始本轮后查看入场检查、订单和实际成交；已有持仓以实际数量和有效保护为准。停止新开仓不停止已有持仓保护。</p></section><section><h3>操作后 · 复盘与归档</h3><p>核对实际平仓、费用与轮次损益；通过事件与审计查看保存、确认及执行记录。修改已确认参数需要重新保存、预检和确认。</p></section><footer><button type="button" data-close-guide>返回工作区</button></footer></dialog>`;
+}
+
 export function workspaceSummary(item:Row,esc:Escape){
-  const plan=row(item.plan),spec=row(row(item.draft).spec ?? plan.spec),policy=row(spec.entry_policy),exit=row(spec.exit_policy);
-  const selection=row(row(item.origin).selection),legs=rows(spec.legs),draftMode=!!item.draft && spec.plan_version!==plan.version;
+  const plan=row(item.plan),spec=workspaceSpec(item),policy=row(spec.entry_policy),exit=row(spec.exit_policy);
+  const selection=row(row(item.origin).selection),legs=rows(spec.legs),draftMode=!plan.spec || !!item.draft && spec.plan_version!==plan.version;
   const metric=(id:string,label:string,value:unknown,note:string)=>`<div><label>${label}</label><strong data-workspace-${id}>${esc(value)}</strong><small data-workspace-${id}-note>${note}</small></div>`;
-  return `<section class="card workspace-overview" aria-label="组合状态摘要"><div class="card-title"><h3>${esc(selection.underlying)} · 组合状态</h3><span class="badge">${draftMode?'草案版本 v'+esc(spec.plan_version):'确认版本 v'+esc(plan.version)}</span></div><div class="workspace-metrics">
-    <div><label>底层 Bid / Ask / 最新价</label><strong data-underlying-summary>— / — / —</strong><small data-underlying-summary-time>进入行情区域后更新报价</small></div>
-    ${metric('quantity','实际数量 / 合约张数',draftMode?'尚未开始':'—',`${legs.length} 个固定合约 · ${draftMode?'分析阶段':'读取本轮归属数量'}`)}
-    ${metric('net','本轮净清算损益','—','实际现金流与持仓清算参考 · 未计未来平仓费')}
-    ${metric('stop','有效 SL','—','计划止损不代表已激活保护')}
-    ${metric('next','下一必须动作',time(policy.entry_deadline),'计划入场截止 · 读取本轮状态')}
-    </div><div class="workspace-overview-foot"><span data-workspace-health>${draftMode?'草案分析 · 尚未执行':'正在读取本轮状态'}</span><span>必须退出 ${esc(time(exit.due_at))}</span></div></section>`;
+  return `<section class="card workspace-overview" aria-label="组合状态摘要"><div class="card-title"><h3>${esc(workspaceName(item))}</h3><span class="badge">${draftMode?'价格待确认':'已确认计划 v'+esc(plan.version)}</span><small>${esc(row(item.execution_target).broker)} · ${esc(row(item.execution_target).environment)}</small></div><div class="workspace-metrics">
+    <div><label>${esc(selection.underlying ?? row(legs[0]?.contract).underlying)} · Bid / Ask / Price</label><strong data-underlying-summary>— / — / —</strong><small data-underlying-summary-time>进入行情区域后更新报价</small></div>
+    ${metric('quantity','实际数量 / 合约张数',draftMode?legs.map(()=>0).join(' / '):'—',`${legs.length} 个固定合约 · ${draftMode?'分析阶段':'读取本轮归属数量'}`)}
+    ${metric('net','净浮盈 · 当前清算参考','—','实际现金流与持仓清算参考 · 未计未来平仓费')}
+    ${metric('stop','有效 SL · 期权 / 净价',draftMode?'未激活':'—','计划止损不代表已激活保护')}
+    ${metric('next','下一必须动作',time(policy.entry_deadline) ?? '待设置','每日开仓窗口截止')}
+    </div><div class="workspace-overview-foot"><span data-workspace-health>${draftMode?'草案分析 · 尚未执行':'正在读取本轮状态'}</span><span>绝对最晚持仓 ${esc(time(exit.due_at) ?? '待设置')}</span></div></section>`;
 }
 
 export function workspaceFooter(item:Row,esc:Escape){
@@ -32,6 +37,13 @@ export function workspaceFooter(item:Row,esc:Escape){
 
 export function bindWorkspaceFrame(item:Row,signal:AbortSignal,esc:Escape){
   const workspace=document.querySelector<HTMLElement>('.confirmed-workspace,.analysis-workspace');if(!workspace)return;
+  const guide=workspace.querySelector<HTMLDialogElement>('#workspace-guide');
+  workspace.querySelector('[data-open-guide]')?.addEventListener('click',()=>guide?.showModal(),{signal});
+  guide?.querySelectorAll('[data-close-guide]').forEach(button=>button.addEventListener('click',()=>guide.close(),{signal}));
+  workspace.querySelector<HTMLButtonElement>('[data-stage-collapse]')?.addEventListener('click',event=>{
+    const button=event.currentTarget as HTMLButtonElement,description=workspace.querySelector<HTMLElement>('.workspace-stage-notice p')!;
+    description.hidden=!description.hidden;button.setAttribute('aria-expanded',String(!description.hidden));button.textContent=description.hidden?'+':'−';
+  },{signal});
   bindWorkspaceLayout(workspace,item,signal);
   if(!workspace.classList.contains('analysis-workspace')){bindWorkspaceFacts(workspace,item,signal,esc);bindWorkspaceArchive(workspace,item,signal,esc);}
   bindTimeline(workspace,item,signal,esc);

@@ -1,0 +1,147 @@
+import {request,ApiError} from './api';
+type Row=Record<string,any>;
+const row=(x:any):Row=>x && typeof x==='object'?x:{};
+const number=(x:any)=>Number.isFinite(Number(x))?Number(x):0;
+const decimal=(x:number)=>String(Number(x.toFixed(10)));
+export function nyInput(value:any){if(!value || isNaN(Date.parse(value)))return '';const parts=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).format(new Date(value));return parts.replace(' ','T');}
+export function nyUTC(value:string){
+  if(!/^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d)?$/.test(value))throw new Error('请填写纽约日期与时间。');
+  const target=Date.parse(value+'Z');let guess=target;
+  for(let i=0;i<3;i++)guess+=target-Date.parse(nyInput(new Date(guess).toISOString())+'Z');
+  const result=new Date(guess).toISOString();
+  if(nyInput(result).slice(0,value.length)!==value)throw new Error('纽约夏令时切换中该时刻不存在，请重新选择。');
+  return result;
+}
+function field(name:string,label:string,value:any,esc:(x:any)=>string,type='number',extra=''){return `<label>${label}<input form="preferences" name="${name}" type="${type}" value="${esc(value??'')}" ${extra} ${type==='number'?'step="any"':''}></label>`;}
+export function scheduleFields(spec:Row,esc:(x:any)=>string){const p=row(spec.entry_policy),s=row(p.schedule),e=row(spec.exit_policy),today=nyInput(new Date().toISOString()).slice(0,10),last=(spec.legs||[]).map((l:Row)=>l.contract.expiry).sort()[0]||today;
+return `<fieldset class="v9-schedule"><legend>有效交易日与每天开仓窗口 · 纽约时间</legend><div class="form-grid">${field('schedule.valid_from','有效起始日',s.valid_from||p.trade_date||today,esc,'date',`max="${last}" required`)}${field('schedule.valid_to','有效结束日',s.valid_to||p.trade_date||today,esc,'date',`max="${last}" required`)}${field('schedule.entry_start','每天允许开仓',s.entry_start||nyInput(p.valid_from).slice(11,16)||'09:30',esc,'time','required')}${field('schedule.entry_end','每天开仓截止',s.entry_end||nyInput(p.entry_deadline).slice(11,16)||'10:30',esc,'time','required')}</div><p class="section-note">按真实交易日历取交集；开仓截止后持仓保护继续。自动首轮须在当天开窗前确认，否则从下一个符合条件的交易日开始。每天仅自动首轮，后续轮次需人工开始。</p><div class="form-grid">${field('schedule.day_stop_minutes','结束前停止新开仓 / 分钟',s.day_stop_minutes??5,esc)}${field('schedule.close_buffer_minutes','收盘退出缓冲 / 分钟',s.close_buffer_minutes??15,esc)}${field('schedule.overnight_review_minutes','隔夜复核提前量 / 分钟',s.overnight_review_minutes??30,esc)}${field('schedule.stress_spot_percent','隔夜标的压力 / %',s.stress_spot_percent??'2',esc)}${field('schedule.stress_iv_points','隔夜 IV 压力 / 百分点',s.stress_iv_points??'5',esc)}${field('schedule.stress_budget_cash','隔夜压力预算 / USD',s.stress_budget_cash??'400',esc)}</div></fieldset>`;}
+export function scenarioControls(spec:Row,esc:(x:any)=>string){const s=row(spec.valuation_scenario),p=row(spec.entry_policy),tr=row(p.underlying_trigger),on=!!s.opinion_enabled,base=s.entry_at?Date.parse(s.entry_at):Date.now(),target=s.target_at?Date.parse(s.target_at):base+8640000;
+return `<div class="form-grid valuation-controls"><label>实际入场触发<select form="preferences" name="spot-trigger"><option value="none">无 · 有效会话 + 报价 / 净限价</option><option value="AT_OR_BELOW" ${tr.direction==='AT_OR_BELOW'?'selected':''}>标的 ≤ 指定价格</option><option value="AT_OR_ABOVE" ${tr.direction==='AT_OR_ABOVE'?'selected':''}>标的 ≥ 指定价格</option></select></label>${field('scenario.entry_spot','标的触发价 / 拟入场情景',tr.level??s.entry_spot??'',esc)}<label>刷新建议与模型<button type="button" id="estimate-workspace">更新逐腿 A / B 建议</button></label></div><div class="opinion-toggle"><label><input form="preferences" type="checkbox" id="enable-opinion" ${on?'checked':''}>加入用户价格判断（可选）</label><small>默认关闭；路径只是用户假设，不代表预测概率。</small></div><div id="opinion-fields" ${on?'':'hidden'}><div class="form-grid"><label>用户路径<select form="preferences" name="scenario.path">${[['none','仅目标与压力端点'],['up','上涨'],['down','下跌'],['pullback','先回撤后上涨'],['range','区间']].map(([v,l])=>`<option value="${v}" ${s.path===v?'selected':''}>${l}</option>`).join('')}</select></label>${field('scenario.target_spot','目标标的价格',s.target_spot??'',esc)}${field('scenario.stop_spot','压力情景价格',s.stop_spot??'',esc)}${field('scenario.horizon_days','观点时长 / 天',Math.max(.0001,(target-base)/86400000),esc,'number','min="0.0001"')}${field('scenario.entry_minutes','预计入场 / 分钟',0,esc,'number','min="0"')}${field('scenario.iv_shift_points','IV 移位 / 百分点',s.iv_shift_points??'0',esc,'number','min="-15" max="20"')}${field('scenario.target_profit_cash','目标净利润 / USD',s.target_profit_cash??'120',esc,'number','min="0"')}</div><p class="section-note" id="opinion-clock" data-target-at="${esc(s.target_at??'')}" data-entry-at="${esc(s.entry_at??'')}"></p><div id="scenario-chart" aria-label="用户价格情景图"></div><p class="section-note">可拖动入场、压力和目标线，或编辑上方数字；固定目标时刻保存后不会跨日顺延。</p></div><div id="workspace-estimate-status" role="status"></div>`;}
+export function exitControls(spec:Row,esc:(x:any)=>string){const e=row(spec.exit_policy),r=row(e.rule),mode=r.mode||(e.trailing_enabled?'trailNet':'net');return `<div class="valuation-exit"><label>平仓规则<select form="preferences" id="exit-rule">${[['net','固定：组合净价 SL / TP'],['any','固定：任一腿 SL / TP，整组退出'],['trailNet','固定价差跟随：组合净清算价'],['trailLeg','固定价差跟随：各腿 Bid / Ask'],['trailSpot','固定价差跟随：底层价格']].map(([v,l])=>`<option value="${v}" ${mode===v?'selected':''}>${l}</option>`).join('')}</select></label><div id="trailing-fields" ${mode.startsWith('trail')?'':'hidden'}>${field('exit_policy.trailing_distance','固定跟随价差 / USD',e.trailing_distance??'0.3',esc,'number','min="0.000001"')}<label class="checkrow"><input form="preferences" name="keep-tp" type="checkbox" ${r.keep_take_profit?'checked':''}>同时保留固定组合 TP</label></div><div id="underlying-trailing" ${mode==='trailSpot'?'':'hidden'}><label>底层有利方向（显式选择）<select form="preferences" name="underlying-direction"><option value="UP" ${r.underlying_direction==='UP'?'selected':''}>上涨有利 · SL 只能上移</option><option value="DOWN" ${r.underlying_direction==='DOWN'?'selected':''}>下跌有利 · SL 只能下移</option></select></label>${field('underlying-stop','底层初始 SL / USD',r.underlying_stop??row(spec.valuation_scenario).stop_spot??'',esc,'number','min="0.000001"')}</div></div><p class="notice">逐腿跟随使用多头 Bid、空头 Ask；任一腿触发则整组退出。底层跟随需明确方向。跟随 SL 只收紧，逐腿和底层跟随仍保留初始组合风险底线。</p>`;}
+export function priceCard(leg:Row,index:number,draft:Row,spec:Row,esc:(x:any)=>string){const l=row((draft.price_layers||[]).find((x:Row)=>x.leg_id===leg.leg_id)),s=row((draft.price_inputs||[]).find((x:Row)=>x.leg_id===leg.leg_id)),ref=row(row(spec.exit_policy).rule?.leg_prices?.find((x:Row)=>x.leg_id===leg.leg_id)),q=row(l.a),a=l.a_price??(leg.ratio>0?q.ask:q.bid),b=row(l.b).model_price,c=leg.contract;
+return `<article class="draft-price-card leg-price" data-leg="${esc(leg.leg_id)}" data-ratio="${leg.ratio}"><header><b>L${index+1} ${esc(c.strike)}${esc(c.right)} · ${esc(c.expiry.slice(5))}</b><span class="badge">${leg.ratio>0?'买':'卖'} ${Math.abs(leg.ratio)} 张 / 组</span></header><small>${esc(c.expiry)} · × ${c.multiplier}</small><div class="draft-quote-grid">${['bid','ask','mid'].map(k=>`<div><label ${k==='mid'?'data-draft-mid-label':''}>${k==='mid'?'快照 Mid':k==='bid'?'Bid':'Ask'}</label><b data-draft-quote="${k}">${esc(k==='mid'?q.bid!=null&&q.ask!=null?decimal((number(q.bid)+number(q.ask))/2):'—':q[k]??'—')}</b></div>`).join('')}</div><div class="recommend-row"><div><label>A · 所选定价方法建议</label><strong data-reference-a>${esc(a??'—')}</strong></div><button type="button" data-pick-price="A">采用 A</button></div><div class="recommend-row"><div><label>B · 根据当前底层价格重估</label><strong data-reference-b>${esc(b??'—')}</strong><small>模型估值 · 非期权 Bid / Ask</small></div><button type="button" data-pick-price="B">采用 B</button></div><p data-draft-live-leg="${esc(c.contract_id)}">当前 Bid — / Ask —</p><label>采用来源<select form="preferences" name="price-source">${['A','B','MANUAL'].map(v=>`<option value="${v}" ${s.selected_source===v?'selected':''}>${v==='MANUAL'?'人工覆盖':v+' · 已采用参考'}</option>`).join('')}</select></label><div class="draft-quote-grid">${[['entry','计划入场'],['stop','初始 SL 参考'],['take_profit','TP 参考']].map(([v,label])=>field('leg-'+v,label,ref[v]??(v==='entry'?l.effective_reference_price??s.manual_price??'':''),esc,'number','min="0.000001" required')).join('')}</div><input form="preferences" type="hidden" name="manual-price" value="${esc(s.manual_price??ref.entry??'')}"><label data-manual-field ${s.selected_source==='MANUAL'?'':'hidden'}>手填依据<input form="preferences" name="override-reason" value="${esc(s.override_reason??'')}"></label></article>`;}
+export function editorValues(panel:Element,item:Row,output:Row){
+ const get=(name:string)=>(panel.querySelector(`[name="${name}"]`) as HTMLInputElement|HTMLSelectElement)?.value??'';
+ const checked=(name:string)=>(panel.querySelector(`[name="${name}"]`) as HTMLInputElement)?.checked??false;
+ const clock=panel.querySelector<HTMLElement>('#opinion-clock'),opinion=panel.querySelector<HTMLInputElement>('#enable-opinion')?.checked??false;
+ const algorithm=(panel.querySelector('#pricing-method') as HTMLSelectElement)?.value??row(row(item.draft).spec).valuation_scenario?.algorithm??'quote';
+ const scenario={algorithm,opinion_enabled:opinion,path:get('scenario.path')||'none',entry_spot:get('scenario.entry_spot')||'0',stop_spot:get('scenario.stop_spot')||'0',target_spot:get('scenario.target_spot')||'0',iv_shift_points:get('scenario.iv_shift_points')||'0',target_profit_cash:get('scenario.target_profit_cash')||'0',target_at:opinion?clock?.dataset.targetAt||null:null,entry_at:opinion?clock?.dataset.entryAt||null:null};
+ const schedule:any={timezone:'America/New_York',valid_from:get('schedule.valid_from'),valid_to:get('schedule.valid_to'),entry_start:get('schedule.entry_start'),entry_end:get('schedule.entry_end'),monitor_minutes:Number((panel.querySelector('#monitor-minutes') as HTMLInputElement)?.value)||60};
+ for(const key of ['day_stop_minutes','close_buffer_minutes','overnight_review_minutes'])schedule[key]=Number(get('schedule.'+key));
+ for(const key of ['stress_spot_percent','stress_iv_points','stress_budget_cash'])schedule[key]=get('schedule.'+key);
+ const mode=(panel.querySelector('#exit-rule') as HTMLSelectElement)?.value||'net',trigger=get('spot-trigger');
+ const prices=Array.from(panel.querySelectorAll<HTMLElement>('[data-leg]')).map(el=>{const value=(n:string)=>(el.querySelector(`[name="${n}"]`) as HTMLInputElement).value;return {leg_id:el.dataset.leg,entry:value('leg-entry'),stop:value('leg-stop'),take_profit:value('leg-take_profit')};});
+ output.valuation_scenario=scenario;
+ Object.assign(output.entry_policy,{mode:checked('daily-manual')?'MANUAL_START':'DAILY_FIRST_APPROVED',schedule,trade_date:schedule.valid_from,valid_from:nyUTC(schedule.valid_from+'T'+schedule.entry_start),entry_deadline:nyUTC(schedule.valid_to+'T'+schedule.entry_end),trigger:'IMMEDIATE_WHEN_ELIGIBLE'});
+ if(trigger && trigger!=='none')output.entry_policy.underlying_trigger={direction:trigger,level:scenario.entry_spot};
+ Object.assign(output.exit_policy,{trailing_enabled:mode.startsWith('trail'),trailing_activation_profit:mode.startsWith('trail')?'0':null,trailing_distance:mode.startsWith('trail')?get('exit_policy.trailing_distance'):null,rule:{mode,leg_prices:prices,underlying_direction:mode==='trailSpot'?get('underlying-direction'):null,underlying_stop:mode==='trailSpot'?get('underlying-stop'):null,keep_take_profit:mode.startsWith('trail')?checked('keep-tp'):true}});
+ if(!mode.startsWith('trail'))output.exit_policy.take_profit_value=output.exit_policy.take_profit_value||null;
+ const state=panel.querySelector<HTMLElement>('#workspace-estimate-status');
+ output.workspace_estimate_id=state?.dataset.estimateId||row(item.draft).workspace_estimate_id||null;
+ output.workspace_estimate_hash=state?.dataset.estimateHash||row(item.draft).workspace_estimate_hash||null;
+ return output;
+}
+export function bindWorkspaceEditor(panel:HTMLElement,item:Row,signal:AbortSignal,run:(fn:()=>Promise<void>)=>Promise<void>,dirty:()=>void,onError:(x:unknown)=>void){
+ const input=(name:string)=>panel.querySelector<HTMLInputElement|HTMLSelectElement>(`[name="${name}"]`)!;
+ const status=panel.querySelector<HTMLElement>('#workspace-estimate-status');if(!status)return;
+ const spec=row(row(item.draft).spec||row(item.plan).spec),clock=panel.querySelector<HTMLElement>('#opinion-clock')!,opinion=panel.querySelector<HTMLInputElement>('#enable-opinion')!;
+ let estimate:Row|null=null;
+ const feedback=(message:string)=>{status.textContent=message;};
+ function updateClock(reset=false){
+  if(opinion.checked && (reset || !clock.dataset.targetAt)){
+   const now=Date.now(),minutes=number(input('scenario.entry_minutes').value),days=number(input('scenario.horizon_days').value);
+   clock.dataset.entryAt=new Date(now+minutes*60000).toISOString();clock.dataset.targetAt=new Date(now+days*86400000).toISOString();
+  }
+  clock.textContent=opinion.checked?'固定目标 '+nyInput(clock.dataset.targetAt)+' ET · 预计入场 '+nyInput(clock.dataset.entryAt)+' ET':'';
+ }
+ function draw(){
+  const host=panel.querySelector<HTMLElement>('#scenario-chart')!;if(!opinion.checked){host.innerHTML='';return;}
+  const keys=['entry_spot','stop_spot','target_spot'],values=keys.map(k=>number(input('scenario.'+k).value));
+  if(values.some(v=>v<=0)){host.textContent='填写正数价格后显示用户情景；不会自动生成观点。';return;}
+  const lower=Math.min(...values),upper=Math.max(...values),pad=Math.max((upper-lower)*.3,upper*.001),low=lower-pad,high=upper+pad;
+  const Y=(v:number)=>190-(v-low)/(high-low)*170,colors=['#4568df','#ca7a89','#148c7d'],labels=['拟入场','压力','目标'];
+  const path=input('scenario.path').value;let points='';
+  if(path==='up'||path==='down')points=`35,${Y(values[0])} 740,${Y(values[2])}`;
+  if(path==='pullback')points=`35,${Y(values[0])} 270,${Y(values[1])} 740,${Y(values[2])}`;
+  if(path==='range')points=`35,${Y(values[0])} 210,${Y(values[1])} 380,${Y(values[2])} 560,${Y(values[1])} 740,${Y(values[2])}`;
+  host.innerHTML=`<svg viewBox="0 0 850 225" role="img" aria-label="用户条件路径，可拖动价格线">${points?`<polyline points="${points}" fill="none" stroke="#6477ac" stroke-width="2" stroke-dasharray="6 4"/>`:''}${keys.map((key,i)=>`<g><line x1="35" x2="740" y1="${Y(values[i])}" y2="${Y(values[i])}" stroke="${colors[i]}" stroke-dasharray="4 3"/><line data-scenario-drag="${key}" x1="35" x2="740" y1="${Y(values[i])}" y2="${Y(values[i])}" stroke="transparent" stroke-width="18" style="cursor:ns-resize;touch-action:none"/><text x="745" y="${Y(values[i])+4}" fill="${colors[i]}" font-size="12">${labels[i]} ${values[i]}</text></g>`).join('')}<text x="35" y="216" font-size="11" fill="#7e8ca0">预计入场</text><text x="570" y="216" font-size="11" fill="#7e8ca0">固定目标 · 条件假设</text></svg>`;
+  host.querySelectorAll<SVGLineElement>('[data-scenario-drag]').forEach(line=>line.addEventListener('pointerdown',event=>{
+   event.preventDefault();const svg=host.querySelector('svg')!,rect=svg.getBoundingClientRect(),key=line.dataset.scenarioDrag!;
+   const move=(e:PointerEvent)=>{const y=(e.clientY-rect.top)/rect.height*225;input('scenario.'+key).value=decimal(Math.max(.01,low+(190-y)/170*(high-low)));};
+   const end=()=>{window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',end);input('scenario.'+key).dispatchEvent(new Event('input',{bubbles:true}));};
+   window.addEventListener('pointermove',move,{signal});window.addEventListener('pointerup',end,{once:true,signal});
+  },{signal}));
+ }
+ function syncNet(){
+  const cards=Array.from(panel.querySelectorAll<HTMLElement>('[data-leg]'));
+  for(const [key,target] of [['entry','order_policy.entry_signed_limit'],['stop','exit_policy.initial_stop_value'],['take_profit','exit_policy.take_profit_value']]){
+   const values=cards.map(c=>{const text=(c.querySelector(`[name="leg-${key}"]`) as HTMLInputElement).value;return text?Number(text)*Number(c.dataset.ratio):NaN;});
+   if(values.every(Number.isFinite) && input(target))input(target).value=decimal(values.reduce((a,b)=>a+b,0));
+  }
+ }
+ function selected(card:HTMLElement,source:string){
+  const id=card.dataset.leg!,layer=estimate?.price_layers.find((v:Row)=>v.leg_id===id)||row(item.draft).price_layers?.find((v:Row)=>v.leg_id===id);
+  if(source!=='MANUAL'){
+   const price=source==='A'?layer?.a_price??layer?.effective_reference_price:layer?.b?.model_price;
+   if(price==null){(card.querySelector('[name="price-source"]') as HTMLSelectElement).value=source;panel.querySelector<HTMLButtonElement>('#estimate-workspace')!.click();return;}
+   const old=number((card.querySelector('[name="leg-entry"]') as HTMLInputElement).value);
+   (card.querySelector('[name="leg-entry"]') as HTMLInputElement).value=String(price);
+   for(const key of ['stop','take_profit']){const control=card.querySelector<HTMLInputElement>(`[name="leg-${key}"]`)!;
+    const value=number(control.value);control.value=decimal(old>0&&value>0?value*Number(price)/old:Number(layer.reference?.[key]??Number(price)*(key==='stop'?(Number(card.dataset.ratio)>0?.73:1.32):(Number(card.dataset.ratio)>0?1.4:.67)))*Number(price)/Number(layer.reference?.entry??price));}
+   (card.querySelector('[name="manual-price"]') as HTMLInputElement).value='';
+  }
+  (card.querySelector('[name="price-source"]') as HTMLSelectElement).value=source;
+  card.querySelectorAll<HTMLElement>('[data-manual-field]').forEach(el=>el.hidden=source!=='MANUAL');
+  syncNet();dirty();
+ }
+ panel.querySelectorAll<HTMLElement>('[data-leg]').forEach(card=>{
+  card.querySelectorAll<HTMLButtonElement>('[data-pick-price]').forEach(button=>button.addEventListener('click',()=>selected(card,button.dataset.pickPrice!),{signal}));
+  card.querySelector<HTMLSelectElement>('[name="price-source"]')!.addEventListener('change',event=>selected(card,(event.target as HTMLSelectElement).value),{signal});
+  card.querySelector<HTMLInputElement>('[name="leg-entry"]')!.addEventListener('input',event=>{
+   (card.querySelector('[name="manual-price"]') as HTMLInputElement).value=(event.target as HTMLInputElement).value;selected(card,'MANUAL');
+  },{signal});
+  for(const key of ['stop','take_profit'])card.querySelector(`[name="leg-${key}"]`)!.addEventListener('input',()=>{(card.querySelector('[name="manual-price"]') as HTMLInputElement).value=(card.querySelector('[name="leg-entry"]') as HTMLInputElement).value;selected(card,'MANUAL');},{signal});
+ });
+ for(const name of ['order_policy.entry_signed_limit','exit_policy.initial_stop_value','exit_policy.take_profit_value']){const control=input(name) as HTMLInputElement;if(control){control.readOnly=true;control.title='由逐腿价格与签名比例汇总';}}
+ const mode=panel.querySelector<HTMLSelectElement>('#exit-rule')!;
+ mode.addEventListener('change',()=>{panel.querySelector<HTMLElement>('#trailing-fields')!.hidden=!mode.value.startsWith('trail');panel.querySelector<HTMLElement>('#underlying-trailing')!.hidden=mode.value!=='trailSpot';dirty();},{signal});
+ const pricing=panel.querySelector<HTMLSelectElement>('#pricing-method')!;
+ pricing.value=row(spec.valuation_scenario).algorithm||'quote';
+ pricing.addEventListener('change',()=>{if(['trigger','target'].includes(pricing.value)){opinion.checked=true;updateOpinion();}dirty();},{signal});
+ function updateOpinion(){panel.querySelector<HTMLElement>('#opinion-fields')!.hidden=!opinion.checked;if(!opinion.checked && ['trigger','target'].includes(pricing.value))pricing.value='quote';updateClock();draw();dirty();}
+ opinion.addEventListener('change',updateOpinion,{signal});
+ panel.querySelectorAll<HTMLInputElement|HTMLSelectElement>('[name^="scenario."]').forEach(control=>control.addEventListener('input',()=>{updateClock(['scenario.horizon_days','scenario.entry_minutes'].includes(control.name));draw();dirty();},{signal}));
+ input('spot-trigger').addEventListener('change',dirty,{signal});
+ panel.querySelector('#estimate-workspace')!.addEventListener('click',()=>void run(async()=>{
+  for(const [name,label,positive] of [['adverse_buffer','每腿价格缓冲',false],['total_fee_bound_cash','费用上界',false],['risk_policy.max_loss_cash','单组合最大损失预算',true]] as const){
+   const value=input(name).value;
+   if(!/^(?:0|[1-9]\d*)(?:\.\d{1,12})?$/.test(value)||!Number.isFinite(Number(value))||(positive&&Number(value)<=0)){feedback('请先填写有效的'+label+'，再计算建议。');return;}
+  }
+  updateClock();const out=editorValues(panel,item,{entry_policy:{},exit_policy:{}}),body={expected_version:item.resource_version,scenario:out.valuation_scenario,groups:Number(input('groups').value),adverse_buffer:input('adverse_buffer').value,total_fee_bound_cash:input('total_fee_bound_cash').value,risk_budget_cash:input('risk_policy.max_loss_cash').value,include_model:opinion.checked||pricing.value!=='quote'||Array.from(panel.querySelectorAll<HTMLSelectElement>('[name="price-source"]')).some(s=>s.value==='B')};
+  feedback('正在读取本地报价并计算建议…');
+  const result=await request<Row>('/baskets/'+encodeURIComponent(item.basket_id)+'/workspace/estimate',signal,body,true).catch(error=>{
+   const messages:Record<string,string>={
+    OPTION_CATALOG_BUSY:'本地券商正在读取账户或行情，请稍后重新计算。',
+    MODEL_SOURCE_UNCONFIGURED:'模型参考来源未配置：需要真实的利率、分红和交易日历输入。',
+    REFERENCE_SOURCE_UNCONFIGURED:'本地参考数据源未配置，请检查交易端数据连接。',
+    REFERENCE_SOURCE_UNAVAILABLE:'本地参考数据源暂时无法读取，请稍后重试。',
+    MODEL_INPUT_STALE:'模型计算期间报价已过期，请使用最新行情重新计算。',
+    QUOTE_MISSING:'期权合约报价不完整，请在有效行情恢复后重新计算。',
+   };
+   if(!signal.aborted)feedback(error instanceof ApiError && messages[error.code] || '估值未完成，请检查提示后重试。');
+   throw error;
+  });
+  if(signal.aborted)return;estimate=result;status.dataset.estimateId=result.estimate_id;status.dataset.estimateHash=result.estimate_hash;
+  for(const card of panel.querySelectorAll<HTMLElement>('[data-leg]')){
+   const layer=result.price_layers.find((v:Row)=>v.leg_id===card.dataset.leg);if(!layer)continue;
+   card.querySelector('[data-reference-a]')!.textContent=layer.a_price;card.querySelector('[data-reference-b]')!.textContent=layer.b.model_price??'未请求模型';
+   const source=(card.querySelector('[name="price-source"]') as HTMLSelectElement).value;
+   if(source!=='MANUAL'){
+    const value=source==='B'?layer.b.model_price:layer.a_price;
+    if(value!=null){for(const key of ['entry','stop','take_profit'])(card.querySelector(`[name="leg-${key}"]`) as HTMLInputElement).value=String(key==='entry'?value:source==='B'&&layer.b_reference?layer.b_reference[key]:decimal(Number(layer.reference[key])*Number(value)/Number(layer.reference.entry)));}
+   }
+  }
+  syncNet();dirty();feedback('建议已更新 · '+nyInput(result.estimated_at)+' ET。人工覆盖已保留；保存、预检、确认后才冻结计划。'+(result.model_source?.reference_provenance?.calibrated_zero_curve===false?' 模型采用 SOFR 平坦研究曲线及当前已公布分红。':''));
+ }).catch(onError),{signal});
+ updateClock();draw();
+}
