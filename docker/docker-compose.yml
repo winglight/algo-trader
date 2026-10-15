@@ -297,6 +297,7 @@ services:
     volumes:
       - ../src/options_service:/app/src/options_service:ro
       - ../../ati-shared-sdk:/app/packages/ati-shared-sdk:ro
+      - ../packages/broker-sdk:/app/packages/broker-sdk:ro
     expose: ["8118"]
     ports:
       - "127.0.0.1:8118:8118"
