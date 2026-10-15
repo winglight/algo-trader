@@ -47,6 +47,9 @@ class RunnerAccountEvidence:
         async with option_catalog_lock(account_key(target), target.profile_id, target.expected_generation):
             result = await self.client.option_account_state(self.scope(target))
         require(result.scope == self.scope(target), "EXECUTION_TARGET_CHANGED", "Account observation scope changed.")
+        require(all(item.provider_id == target.broker for item in result.cash_executions or ()) and
+                (result.stock_inventory is None or result.stock_inventory.provider_id == target.broker),
+                "ACCOUNT_SOURCE_IDENTITY_MISMATCH", "Normalized native facts need the verified connection provider identity.")
         positions, unresolved = [], [UnresolvedPositionEvidence.model_validate(dataclass_to_payload(item)) for item in result.unresolved_positions]
         reasons = set(result.quality_reasons)
         for item in result.positions:
