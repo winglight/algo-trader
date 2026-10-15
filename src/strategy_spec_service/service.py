@@ -2072,6 +2072,45 @@ class StrategySpecService:
                 extra={"deployment_id": deployment_id, "target_count": len(targets)},
             )
 
+    async def _ensure_workflow_history_coverage(
+        self,
+        deployment: Mapping[str, Any],
+        bundle: StrategyPackageBundle | None = None,
+    ) -> bool:
+        """Repair feature history independently of healthy realtime subscriptions.
+
+        Called from the existing recovery task, so its in-flight deduplication
+        and persisted cooldown also bound failed/partial history warm attempts.
+        A successful sync request is NOT proof that feature coverage is ready.
+        """
+        active_bundle = bundle or await self._get_version_bundle_or_raise(
+            int(deployment["version_id"])
+        )
+        workflow = self._build_workflow_definition(active_bundle, dict(deployment))
+        required_node_ids = {
+            node.node_id
+            for node in list(getattr(workflow, "nodes", []) or [])
+            if str(node.type or "").strip().lower()
+            in {"input.market_bars", "source.market_bars"}
+        }
+        if not required_node_ids:
+            return True
+        inputs = await self._build_workflow_runtime_inputs(
+            workflow=workflow,
+            deployment=deployment,
+            end_at=datetime.now(timezone.utc),
+            history_coverage_only=True,
+        )
+        if required_node_ids.issubset(inputs):
+            return True
+        # Keep ALL owner targets: sync uses remove_missing=True. The target
+        # builder retains compiler-derived bounded windows and symbol overrides;
+        # Market Data merges owner demands and deduplicates active target warms.
+        await self._sync_history_cache_targets(
+            deployment, active_bundle, wait_for_warm=False
+        )
+        return False
+
     async def _wait_for_startup_history_ready(
         self,
         deployment: Mapping[str, Any],
@@ -6009,6 +6048,7 @@ class StrategySpecService:
         deployment: Mapping[str, Any],
         end_at: datetime | None = None,
         trigger_timeframe: str | None = None,
+        history_coverage_only: bool = False,
     ) -> dict[str, Any]:
         workflow_inputs: dict[str, Any] = {}
         default_symbol = str(workflow.execution_profile.symbol or "").strip().upper() or None
@@ -6167,7 +6207,7 @@ class StrategySpecService:
                     normalized_trigger_timeframe is None
                     or normalized_timeframe == normalized_trigger_timeframe
                 )
-                if require_fresh_bar and self._bar_binding_update_due(
+                if not history_coverage_only and require_fresh_bar and self._bar_binding_update_due(
                     {
                         "symbol": config.get("symbol")
                         or getattr(getattr(workflow, "execution_profile", None), "symbol", None),
@@ -6196,7 +6236,7 @@ class StrategySpecService:
             if str(node.type or "").strip().lower()
             in {"source.position_context", "source.account_positions"}
         ]
-        if position_nodes:
+        if position_nodes and not history_coverage_only:
             groups = await self.repository.list_position_groups(
                 deployment_id=int(deployment["deployment_id"]),
                 limit=50,
@@ -14083,6 +14123,22 @@ class StrategySpecService:
                 snapshots=snapshots,
                 history_snapshots=history_snapshots,
             ):
+                if not await self._ensure_workflow_history_coverage(deployment):
+                    await self._persist_subscription_recovery_state(
+                        deployment,
+                        self._subscription_recovery_payload(
+                            status=_SUBSCRIPTION_RECOVERY_IN_PROGRESS,
+                            reason="feature_history_warm_requested_waiting_for_coverage",
+                            subscription_ids=subscription_ids,
+                            cooldown_seconds=cooldown_seconds,
+                            next_allowed_at=next_allowed_at,
+                            attempt_count=attempt_count,
+                        ),
+                    )
+                    await self._wait_and_wake_deployment_runtime_for_pending_cached_bars(
+                        deployment, subscription_ids=subscription_ids
+                    )
+                    return
                 deployment = await self._mark_market_data_subscriptions_ensured(
                     deployment,
                     subscription_bindings=[
@@ -15755,5 +15811,6 @@ class StrategySpecService:
         if not isinstance(payload, dict):
             raise RuntimeError(f"{error_prefix}: payload must be a JSON object")
         return payload
+
 
 
