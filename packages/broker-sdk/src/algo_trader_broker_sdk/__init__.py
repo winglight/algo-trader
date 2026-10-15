@@ -2,7 +2,7 @@
 
 # ruff: noqa: F401 - this module intentionally defines the package re-export surface.
 
-from .adapter import BrokerAdapter, BrokerAdapterV2Extension, BrokerOptionsExtension
+from .adapter import BrokerAdapter, BrokerAdapterV2Extension, BrokerOptionsExtension, BrokerSessionCalendarExtension
 from .options import OptionExecutionRequest, OptionScope, OptionContextRequest, OptionConnectionContext, option_from_payload
 from .options_capabilities import OptionCapabilities, require_options_extension
 from .capabilities import BrokerAdapterManifest, BrokerCapabilities, BrokerConnectionState

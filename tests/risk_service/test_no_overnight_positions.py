@@ -228,11 +228,11 @@ async def test_disabled_policy_never_cancels_or_closes():
 async def test_selected_broker_calendar_drives_actual_supervisor(session, expected_orders):
     from src.risk_service.session_calendar import BrokerSessionCalendar
     class Broker:
-        async def request_contract_details(self, contract):
-            assert contract["conId"] == 123
-            return [{"contract": {"conId": 123, "symbol": "MNQ"}, "timeZoneId": "America/New_York",
-                "liquidHours": "20261127:0930-20261127:1300",
-                "tradingHours": "20261126:1800-20261127:1700"}]
+        async def request_session_calendar(self,contract,**kwargs):
+            assert contract['conId'] == 123
+            return [dict(symbol='MNQ',date='2026-11-27',session=kwargs['session'],
+                startTime='2026-11-27T14:30:00+00:00',sessionOpen='2026-11-27T14:30:00+00:00',
+                sessionClose='2026-11-27T18:00:00+00:00' if kwargs['session']=='RTH' else '2026-11-27T22:00:00+00:00')]
     risk, _, orders = await service()
     rec = risk._spec_runtime_registry.records()[0]
     rec.metadata.pop("sessionWindows")
