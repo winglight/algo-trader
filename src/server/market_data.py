@@ -2835,6 +2835,9 @@ class _RetryableMarketDataRequestError(RuntimeError):
     pass
 
 
+_LATEST_BAR_REQUEST_TIMEOUT_SECONDS = 12.0
+
+
 class MarketDataServiceClient:
     """HTTP client wrapper for the downstream Market Data service."""
 
@@ -3656,13 +3659,19 @@ class MarketDataServiceClient:
                 params["currency"] = str(currency).strip()
             if local_symbol is not None:
                 params["local_symbol"] = str(local_symbol).strip()
-        if force_refresh:
-            params["force_refresh"] = "true"
-        payload = await self._request(
-            "GET",
-            "/market/bar/latest",
-            params=params,
-        )
+        # False must be explicit: downstream defaults may differ between
+        # independently deployed service versions.
+        params["force_refresh"] = "true" if force_refresh else "false"
+        try:
+            payload = await asyncio.wait_for(
+                self._request("GET", "/market/bar/latest", params=params),
+                timeout=_LATEST_BAR_REQUEST_TIMEOUT_SECONDS,
+            )
+        except asyncio.TimeoutError as exc:
+            raise MarketDataServiceUnavailable(
+                "Latest bar request timed out; retry when market data is available",
+                retryable=True,
+            ) from exc
         hints = self._subscription_cache.get(normalized_identifier, {})
         normalized = self._normalize_snapshot_payload(
             payload,
