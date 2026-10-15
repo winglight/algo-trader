@@ -1428,6 +1428,26 @@ class StrategySpecService:
                             _SUBSCRIPTION_RECOVERY_NONE,
                             _SUBSCRIPTION_RECOVERY_RECOVERED,
                         }:
+                            recovery_task = self._subscription_recovery_tasks.get(deployment_id)
+                            if recovery_task is not None and not recovery_task.done():
+                                continue
+                            # A live stream can be current while compiler-required
+                            # history is still warming. Preserve its retry budget
+                            # until coverage, rather than just transport, recovers.
+                            history_pending = any(
+                                str(state.get("reason") or "").startswith("feature_history_")
+                                for state in (
+                                    recovery_state,
+                                    self._subscription_recovery_state_from_deployment(projected),
+                                )
+                            )
+                            if history_pending and not await self._ensure_workflow_history_coverage(
+                                projected, warm_if_missing=False
+                            ):
+                                self._queue_market_data_subscription_recovery(
+                                    projected, force_existing=False
+                                )
+                                continue
                             subscription_ids = [
                                 subscription_id
                                 for binding in list(
@@ -2076,6 +2096,8 @@ class StrategySpecService:
         self,
         deployment: Mapping[str, Any],
         bundle: StrategyPackageBundle | None = None,
+        *,
+        warm_if_missing: bool = True,
     ) -> bool:
         """Repair feature history independently of healthy realtime subscriptions.
 
@@ -2103,6 +2125,8 @@ class StrategySpecService:
         )
         if required_node_ids.issubset(inputs):
             return True
+        if not warm_if_missing:
+            return False
         # Keep ALL owner targets: sync uses remove_missing=True. The target
         # builder retains compiler-derived bounded windows and symbol overrides;
         # Market Data merges owner demands and deduplicates active target warms.
