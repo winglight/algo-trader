@@ -65,7 +65,7 @@ async def local_lifecycle_flow(sessions, orders, guard, spec, opening, allocatio
     group=opening.order_group
     entry=OptionEntryRequest(context=allocation.context,spec=spec,command_id=group.command_id,round_id=group.round_id,
         order_group_id=group.order_group_id,intent_id=group.intent_id)
-    anchor=dict(round_id=group.round_id,basket_id=spec.basket_id,resource_version=1,state='ARMED',entry_request=entry.model_dump(mode='json'))
+    anchor=dict(round_id=group.round_id,basket_id=spec.basket_id,resource_version=1,state='ARMED',grant=dict(trade_date=spec.entry_policy.trade_date),entry_request=entry.model_dump(mode='json'))
     async with sessions() as session:
         await session.execute('''INSERT INTO option_local_round (round_id,basket_id,trade_date,round_no,state,payload,payload_hash)
             VALUES (:id,:basket,:day,1,'ARMED',:payload,:hash)''',dict(id=group.round_id,basket=spec.basket_id,
@@ -252,7 +252,7 @@ async def review_ib_fee_flow(orders_application, orders_http, collector, target,
     assert all(abs(lot.signed_remaining_contracts) == 2 for lot in proof.ownership.lots)
 
 
-@pytest.mark.parametrize("broker_name", ["ALPACA", "IBKR"])
+@pytest.mark.parametrize("broker_name", ["ALPACA", "IBKR", "provider-v3"])
 def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_block_external_changes(broker_name):
     async def scenario():
         async with account_database(broker=broker_name) as (account, target, now, account_sessions):
@@ -272,7 +272,7 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                         signed_contracts=quantity, cost_basis_cash=str(quantity * 240)))
                 owned_ref = native_order_reference(target, "fixture-session", "17")
                 native_fill = execution(command)
-                fee = dict(source="ALPACA_ACCOUNT_FEE", activity_id="fee-1", fee_subtype="ORF", fee_cash="0.12",
+                fee = dict(source="custom-account-fee" if broker_name == "provider-v3" else "ALPACA_ACCOUNT_FEE", activity_id="fee-1", fee_subtype="ORF", fee_cash="0.12",
                     currency="USD", effective_at=None, effective_date="2026-10-06",
                     broker_execution_id=native_fill.broker_execution_id, raw_ref="native-fee-1")
                 observed = copy(observed, positions=positions, open_order_refs=[owned_ref], fees=[fee,
@@ -321,7 +321,7 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                                 positions=[copy(position, broker_as_of=observed_at, received_at=observed_at)
                                     for position in value.positions])
                         broker.option_account_observation.side_effect = current_observation
-                        if broker_name == "ALPACA":
+                        if broker_name != "IBKR":
                             # Existing background journal pass also attributes exact Account fees.
                             orders_account = OptionAccountClient("http://account", service_token="o" * 32, client=http)
                             guard = orders_application.state.option_ownership_service.guard
