@@ -77,6 +77,21 @@ def test_ib_environment_and_account_follow_user_configuration():
     assert inactive.state('sim').configuration_status == 'valid'
 
 
+@pytest.mark.parametrize('environment', ['paper', 'live'])
+def test_alpaca_registry_passes_selected_environment_and_option_feed_to_native_adapter(environment):
+    from src.broker_runner.profile_registry import AdapterProfileRegistry
+    env = dict(BROKER_RUNNER_ALPACA_ENVIRONMENT=environment, BROKER_RUNNER_ALPACA_API_KEY_ID='fixture-key',
+        BROKER_RUNNER_ALPACA_SECRET_KEY='fixture-secret', BROKER_RUNNER_ALPACA_OPTIONS_FEED='indicative',
+        BROKER_ASSET_CAPABILITY_GATE_ENABLED='true')
+    registry = AdapterProfileRegistry(('alpaca_paper',), env,
+        discovered={'alpaca_paper':'algo_trader_broker_adapter_alpaca_paper:create_adapter'})
+    adapter = registry.load('alpaca_paper')
+    assert registry.state('alpaca_paper').definition.environment == environment.upper()
+    assert adapter.manifest().environment == environment.upper()
+    assert adapter._settings.options_feed == 'INDICATIVE'
+    assert adapter._settings.trading_base_url == ('https://paper-api.alpaca.markets' if environment=='paper' else 'https://api.alpaca.markets')
+
+
 def test_registry_mode_rejects_invalid_ib_numeric_configuration() -> None:
     with pytest.raises(AdapterProfileError) as exc_info:
         profile_settings(
@@ -103,6 +118,8 @@ def test_alpaca_profile_settings_are_strict_namespaced_and_complete() -> None:
     )
 
     assert settings == {
+        "alpaca_environment": "paper",
+        "alpaca_options_feed": None,
         "alpaca_api_key_id": "paper-key",
         "alpaca_secret_key": "paper-secret",
         "alpaca_data_feed": "sip",
