@@ -37,7 +37,7 @@ async def get(request: Request, session_id: str = Depends(identity),
               execution_target: str = Query(pattern=r"^[0-9a-f]{64}$"),
               account_id: str = Query(min_length=1, max_length=128), profile_id: str = Query(min_length=1, max_length=128),
               expected_generation: str = Query(pattern=r"^[1-9][0-9]*$", max_length=16),
-              broker: Literal["ALPACA", "IBKR"] = Query(), environment: Literal["PAPER", "LIVE"] = Query()):
+              broker: str = Query(min_length=1,max_length=128,pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$"), environment: Literal["PAPER", "LIVE"] = Query()):
     fields = {"execution_target", "account_id", "profile_id", "expected_generation", "broker", "environment"}
     require(set(request.query_params) == fields and all(len(request.query_params.getlist(key)) == 1 for key in fields)
             and not await request.body(), "PROTECTION_REQUEST_INVALID", "Exactly one execution context is required.")

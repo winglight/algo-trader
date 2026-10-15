@@ -19,7 +19,7 @@ class ResearchBatchQuery(EvidenceModel):
     cursor: str | None = Field(default=None, max_length=2048)
     limit: int = Field(default=50, ge=1, le=100)
     state: Literal['PENDING','SENDING','SUPPRESSED','ACKED','CONFLICT','QUARANTINED'] | None = None
-    broker: Literal['ALPACA', 'IBKR'] | None = None
+    broker: Identifier | None = None
     environment: Literal['PAPER', 'LIVE'] | None = None
     account_id: Identifier | None = None
     basket_id: Identifier | None = None

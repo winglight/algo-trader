@@ -67,7 +67,7 @@ async def get(session_id: str, request: Request,
               account_id: str = Query(min_length=1, max_length=128),
               profile_id: str = Query(min_length=1, max_length=128),
               expected_generation: str = Query(pattern=r"^[1-9][0-9]*$"),
-              broker: Literal["ALPACA", "IBKR"] = Query(), environment: Literal["PAPER", "LIVE"] = Query()):
+              broker: str = Query(min_length=1,max_length=128,pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$"), environment: Literal["PAPER", "LIVE"] = Query()):
     try:
         target = ExecutionTarget(account_id=account_id, broker=broker, environment=environment,
             profile_id=profile_id, expected_generation=int(expected_generation))

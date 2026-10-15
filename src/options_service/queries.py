@@ -16,7 +16,7 @@ from .repository import checked, row, wire
 class ListOptions(EvidenceModel):
     cursor: str | None = Field(default=None, max_length=2048)
     limit: int = Field(default=50, ge=1, le=200)
-    broker: Literal["ALPACA", "IBKR"] | None = None
+    broker: Identifier | None = None
     environment: Literal["PAPER", "LIVE"] | None = None
     account_id: Identifier | None = None
     basket_id: Identifier | None = None
