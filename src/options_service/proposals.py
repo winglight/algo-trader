@@ -229,6 +229,7 @@ class LocalProposalService:
                     **retained.get(leg.leg_id, {}), **source, "effective_reference_price": reference})
             variants = []
             for kind in ("T01", "CUSTOM"):
+                quoted_layers = []
                 missing = list(reasons)
                 if kind == "CUSTOM" and len(manual_prices) != len(spec.legs):
                     missing.append("QUOTE_MISSING")
