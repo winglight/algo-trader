@@ -11,6 +11,7 @@ from ati_shared_sdk.common.schemas import (
     StrategySpecReleaseMetadata,
 )
 from src.strategy_spec_service.service import StrategySpecService
+from tests.orders.performance_fixtures import performance_client
 from src.strategy_spec_service.schemas import (
     StrategySpecPositionGroupSummary,
     StrategySpecUpdateCheckRequest,
@@ -164,7 +165,8 @@ class _PerformanceSummaryRepository(_PerformanceRepository):
 
 @pytest.mark.asyncio
 async def test_performance_summary_uses_summary_only_queries() -> None:
-    service = StrategySpecService(repository=_PerformanceSummaryRepository())  # type: ignore[arg-type]
+    repo = _PerformanceSummaryRepository()
+    service = StrategySpecService(repository=repo, orders_client=performance_client(repo))  # type: ignore[arg-type]
 
     async def unexpected_projection(*_args, **_kwargs):
         raise AssertionError("summary GET must not mutate runtime projections")
@@ -182,7 +184,8 @@ async def test_performance_summary_uses_summary_only_queries() -> None:
 
 @pytest.mark.asyncio
 async def test_get_deployment_performance_omits_infinite_profit_factor() -> None:
-    service = StrategySpecService(repository=_PerformanceRepository())
+    repo = _PerformanceRepository()
+    service = StrategySpecService(repository=repo, orders_client=performance_client(repo))
 
     detail = await service.get_deployment_performance(
         7,
@@ -200,7 +203,8 @@ async def test_get_deployment_performance_omits_infinite_profit_factor() -> None
 
 @pytest.mark.asyncio
 async def test_get_deployment_performance_keeps_fill_totals_independent_of_display_page():
-    service = StrategySpecService(repository=_PerformanceRepository())
+    repo = _PerformanceRepository()
+    service = StrategySpecService(repository=repo, orders_client=performance_client(repo))
     first = await service.get_deployment_performance(7,orders_page=1,orders_page_size=1)
     second = await service.get_deployment_performance(7,orders_page=2,orders_page_size=1)
     assert first.net_pnl == second.net_pnl == 124.25
@@ -211,7 +215,8 @@ async def test_get_deployment_performance_keeps_fill_totals_independent_of_displ
 
 @pytest.mark.asyncio
 async def test_get_deployment_performance_ignores_internal_position_group_columns() -> None:
-    service = StrategySpecService(repository=_PerformanceRepositoryWithPositionGroup())
+    repo = _PerformanceRepositoryWithPositionGroup()
+    service = StrategySpecService(repository=repo, orders_client=performance_client(repo))
 
     detail = await service.get_deployment_performance(7)
 
@@ -243,7 +248,8 @@ def test_mutation_request_still_rejects_unknown_fields() -> None:
 
 @pytest.mark.asyncio
 async def test_get_deployment_performance_fills_requested_calendar_days() -> None:
-    service = StrategySpecService(repository=_PerformanceRepository())
+    repo = _PerformanceRepository()
+    service = StrategySpecService(repository=repo, orders_client=performance_client(repo))
 
     detail = await service.get_deployment_performance(
         7,
@@ -261,7 +267,8 @@ async def test_get_deployment_performance_fills_requested_calendar_days() -> Non
 
 
 def test_deployment_detail_bundle_omits_internal_package_payload() -> None:
-    service = StrategySpecService(repository=_PerformanceRepository())
+    repo = _PerformanceRepository()
+    service = StrategySpecService(repository=repo, orders_client=performance_client(repo))
     bundle = StrategyPackageBundle(
         manifest=StrategyPackageManifest(
             deploymentDefaults={"runtimeProfileKey": "paper"},

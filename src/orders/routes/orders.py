@@ -971,6 +971,17 @@ async def get_order(order_id: int, request: Request) -> dict[str, Any]:
     return {"order": _record_payload(record)}
 
 
+@router.get("/orders/performance/v2/ledger")
+async def get_performance_ledger(request: Request) -> dict[str, Any]:
+    from src.orders.performance_service import PerformanceService, PerformanceScopeError
+
+    try:
+        ledger = await PerformanceService(_get_repository(request)).ledger()
+    except PerformanceScopeError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    return ledger.to_read_model()
+
+
 @router.get("/orders/performance/v2/snapshot")
 async def get_performance_snapshot(
     request: Request, grain: str = Query("month", pattern="^(day|week|month|year)$"),

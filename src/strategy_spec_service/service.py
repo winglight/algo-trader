@@ -14710,11 +14710,11 @@ class StrategySpecService:
         )
 
     async def get_performance_summary(self) -> StrategySpecPerformanceSummaryResponse:
-        from src.orders.performance_service import PerformanceService
+        from .performance import load_performance_ledger
         packages = await self.repository.list_packages()
         deployments = await self.repository.list_deployments()
         versions = await asyncio.gather(*[self.repository.list_versions_for_package(int(p["id"])) for p in packages])
-        ledger = await PerformanceService(self.repository).ledger()
+        ledger = await load_performance_ledger(self._orders_client)
         owner_ids = {f"spec-deployment:{int(d['deployment_id'])}" for d in deployments}
         # Persisted opening owners survive deployment deletion.
         owner_ids.update(e["owner"] for e in ledger.events if e["owner"].startswith("spec-deployment:"))
@@ -14728,10 +14728,10 @@ class StrategySpecService:
 
     async def list_deployment_performance(self, *, start_time: str | None = None,
                                          end_time: str | None = None, scope_kind: str = "deployment") -> StrategySpecDeploymentPerformanceListResponse:
-        from src.orders.performance_service import PerformanceService
+        from .performance import load_performance_ledger
         from ati_shared_sdk.common.accounting.performance import timestamp
         deployments = await self.repository.list_deployments()
-        ledger = await PerformanceService(self.repository).ledger()
+        ledger = await load_performance_ledger(self._orders_client)
         if scope_kind == "package":
             packages = await self.repository.list_packages()
             entities = [(p, None) for p in packages]
@@ -15123,14 +15123,14 @@ class StrategySpecService:
         include_all_deployment_versions: bool = False,
         performance_ledger: Any | None = None,
     ) -> StrategySpecPerformanceDetailResponse:
-        from src.orders.performance_service import PerformanceService
+        from .performance import load_performance_ledger
         package_id = int(package["id"]) if package is not None else int(deployment["package_id"])
         package_row = package or await self.repository.get_package(package_id)
         deployment_id = int(deployment["deployment_id"]) if deployment is not None else None
         # Historical versions remain attributed to their opening lots, even when
         # a running deployment has since switched to a newer strategy version.
         from ati_shared_sdk.common.accounting.performance import timestamp
-        ledger = performance_ledger or await PerformanceService(self.repository).ledger()
+        ledger = performance_ledger or await load_performance_ledger(self._orders_client)
         snapshot = ledger.snapshot(start=timestamp(start_time), end=timestamp(end_time),
                                    owners={f"spec-deployment:{deployment_id}"} if deployment_id else None,
                                    package_id=None if deployment_id else package_id)
