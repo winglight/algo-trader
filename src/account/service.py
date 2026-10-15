@@ -635,11 +635,12 @@ class AccountDataService:
         self._market_data_helper: MarketDataSubscriptionBootstrapper | None = None
         self._market_data_owner_id: str | None = None
         self._market_data_subscriptions: dict[str, _MarketDataSubscriptionRecord] = {}
-        self._market_data_failure_state: dict[str, tuple[int, float]] = {}
-        self._market_data_retry_tasks: dict[str, asyncio.Task[None]] = {}
+        self._market_data_failure_state: dict[str, int] = {}
         self._market_data_stale_recovery_at: dict[str, float] = {}
         self._market_data_resync_task: asyncio.Task[None] | None = None
         self._market_data_resync_stop = asyncio.Event()
+        from .price_deadlines import AccountPriceDeadlines
+        self._price_deadlines = AccountPriceDeadlines(self)
         self._autonomous_watchdog_task: asyncio.Task[None] | None = None
         self._autonomous_watchdog_stop = asyncio.Event()
         self._autonomous_runtime_changed = asyncio.Event()
@@ -695,8 +696,10 @@ class AccountDataService:
     ) -> None:
         """Configure the bootstrapper used to ensure market data streams."""
 
+        normalized_owner = owner_id.strip() if isinstance(owner_id, str) and owner_id.strip() else 'account-service'
+        changed = self._market_data_helper is not helper or self._market_data_owner_id != normalized_owner
         self._market_data_helper = helper
-        self._market_data_owner_id = owner_id.strip() if isinstance(owner_id, str) and owner_id.strip() else "account-service"
+        self._market_data_owner_id = normalized_owner
 
         prefix = channel_prefix.strip() if isinstance(channel_prefix, str) else None
         channel_value = (
@@ -725,6 +728,10 @@ class AccountDataService:
         if helper is None or self._market_data_owner_id is None:
             self._market_data_subscriptions.clear()
             return
+        if changed:
+            self._market_data_subscriptions.clear()
+            self._price_deadlines.request(self._positions_by_symbol.keys())
+        self._notify_autonomous_runtime()
 
     @staticmethod
     def _normalise_symbol(symbol: str | None) -> str | None:
@@ -1030,7 +1037,6 @@ class AccountDataService:
         await self._stop_autonomous_watchdog()
         await self._stop_market_data_resync_loop()
         await self._sync_market_data_subscriptions({})
-        await self._stop_market_subscription_retries()
         await self._stop_price_listeners()
         await self._stop_orders_fill_listener()
         account_update_publish_task = self._account_update_publish_task
@@ -2182,6 +2188,9 @@ class AccountDataService:
         recover_stale_symbols: set[str] | None = None,
     ) -> None:
         async with self._market_data_sync_lock:
+            if recover_stale_symbols is not None:
+                recover_stale_symbols = {symbol for symbol in recover_stale_symbols if
+                    not self._price_deadlines.has_symbol(symbol) or self._price_deadlines.is_expired(symbol)}
             if self._market_data_subscriptions:
                 updated: dict[str, _MarketDataSubscriptionRecord] = {}
                 for key, value in self._market_data_subscriptions.items():
@@ -2267,7 +2276,7 @@ class AccountDataService:
                 )
                 if not market_open:
                     closed_market_symbols.add(key)
-                    self._cancel_market_subscription_retry_task(key)
+                    self._price_deadlines.market_open(key, next_open)
                     self._market_data_failure_state.pop(key, None)
                     LOGGER.debug(
                         "Skipping account market data subscription for %s; market is closed",
@@ -2281,9 +2290,6 @@ class AccountDataService:
                             ),
                         },
                     )
-                    return None
-                if not self._can_attempt_market_subscription(key):
-                    self._schedule_market_subscription_retry(key)
                     return None
                 try:
                     result = await helper.ensure_subscription(
@@ -2302,7 +2308,6 @@ class AccountDataService:
                         "Failed to ensure market data subscription for %s", key
                     )
                     self._record_market_subscription_failure(key)
-                    self._schedule_market_subscription_retry(key)
                     return None
 
                 if not result.success:
@@ -2312,7 +2317,6 @@ class AccountDataService:
                         result.error,
                     )
                     self._record_market_subscription_failure(key)
-                    self._schedule_market_subscription_retry(key)
                     return None
 
                 enabled_streams = tuple(sorted(result.enabled_streams or frozenset()))
@@ -2321,7 +2325,6 @@ class AccountDataService:
                 )
                 if has_latest_price_stream:
                     self._clear_market_subscription_failure(key)
-                    self._cancel_market_subscription_retry_task(key)
                 else:
                     LOGGER.warning(
                         "Market data subscription for %s did not enable latest_price stream; enabled=%s",
@@ -2329,7 +2332,6 @@ class AccountDataService:
                         sorted(result.enabled_streams),
                     )
                     self._record_market_subscription_failure(key)
-                    self._schedule_market_subscription_retry(key)
                 subscription_id = getattr(result, "subscription_id", None)
                 subscription_token = (
                     subscription_id.strip() if isinstance(subscription_id, str) else None
@@ -2414,7 +2416,6 @@ class AccountDataService:
                     )
 
             for key in sorted(removed_symbols):
-                self._cancel_market_subscription_retry_task(key)
                 try:
                     await helper.release_subscription(
                         owner,
@@ -2453,6 +2454,7 @@ class AccountDataService:
         symbol_keys = set(snapshot_map.keys())
         async with self._price_state_lock:
             self._positions_by_symbol = snapshot_map
+            self._price_deadlines.positions(snapshot_map)
             if active_keys:
                 for key in list(self._loss_tracker.keys()):
                     if key not in active_keys:
@@ -2673,6 +2675,8 @@ class AccountDataService:
                 snapshot.mark_price = price
                 snapshot.market_price_updated_at = price_updated_at
                 self._update_position_metrics(snapshot)
+                if not payload.get('heartbeat') and payload.get('delivery_kind') not in {'READ','CACHED'}:
+                    self._price_deadlines.pushed(snapshot, symbol_key, price_updated_at)
         await self._publish_cached_snapshot_on_ticker_update()
 
     async def _publish_cached_snapshot_on_ticker_update(self) -> None:
@@ -2802,68 +2806,11 @@ class AccountDataService:
             next_market_open(moment, symbol=symbol, exchange=exchange, sec_type=sec_type),
         )
 
-    def _can_attempt_market_subscription(self, key: str) -> bool:
-        state = self._market_data_failure_state.get(key)
-        if state is None:
-            return True
-        _, next_ts = state
-        try:
-            now = asyncio.get_running_loop().time()
-        except Exception:
-            now = 0.0
-        return now >= next_ts
-
     def _record_market_subscription_failure(self, key: str) -> None:
-        try:
-            now = asyncio.get_running_loop().time()
-        except Exception:
-            now = 0.0
-        attempts, _ = self._market_data_failure_state.get(key, (0, 0.0))
-        attempts = min(attempts + 1, 10)
-        delay = min(60.0, 1.0 * (2 ** max(attempts - 1, 0)))
-        self._market_data_failure_state[key] = (attempts, now + delay)
+        self._market_data_failure_state[key] = min(10, self._market_data_failure_state.get(key,0)+1)
 
     def _clear_market_subscription_failure(self, key: str) -> None:
         self._market_data_failure_state.pop(key, None)
-        self._cancel_market_subscription_retry_task(key)
-
-    def _cancel_market_subscription_retry_task(self, key: str) -> None:
-        task = self._market_data_retry_tasks.pop(key, None)
-        if task is not None:
-            task.cancel()
-
-    def _schedule_market_subscription_retry(self, key: str) -> None:
-        normalized_key = key.strip().upper()
-        if not normalized_key:
-            return
-        task = self._market_data_retry_tasks.get(normalized_key)
-        if task is not None and not task.done():
-            return
-        retry_task = asyncio.create_task(
-            self._retry_market_data_subscription(normalized_key),
-            name=f"account-market-subscription-retry-{normalized_key}",
-        )
-        self._market_data_retry_tasks[normalized_key] = retry_task
-        retry_task.add_done_callback(
-            lambda t, symbol=normalized_key: self._on_market_subscription_retry_done(symbol, t)
-        )
-
-    def _on_market_subscription_retry_done(
-        self,
-        key: str,
-        task: asyncio.Task[None],
-    ) -> None:
-        if self._market_data_retry_tasks.get(key) is task:
-            self._market_data_retry_tasks.pop(key, None)
-        if task.cancelled():
-            return
-        exc = task.exception()
-        if exc is not None:
-            LOGGER.warning(
-                "Market data subscription retry task exited with error for %s: %s",
-                key,
-                exc,
-            )
 
     def _start_market_data_resync_loop(self) -> None:
         if self._market_data_helper is None or not self._market_data_owner_id:
@@ -2882,57 +2829,16 @@ class AccountDataService:
         )
 
     async def _market_data_resync_loop(self) -> None:
-        stale_after = max(
-            0.1,
-            float(self._settings.market_data_stale_after_seconds),
-        )
-        interval = max(0.05, min(1.0, stale_after / 2.0))
         try:
             while not self._market_data_resync_stop.is_set():
-                try:
-                    await asyncio.wait_for(
-                        self._market_data_resync_stop.wait(),
-                        timeout=interval,
-                    )
-                    break
-                except asyncio.TimeoutError:
-                    pass
-
+                expired = await self._price_deadlines.wait()
                 async with self._price_state_lock:
                     snapshot_map = dict(self._positions_by_symbol)
-                if not snapshot_map:
-                    continue
-                now_monotonic = time.monotonic()
-                stale_symbols: set[str] = set()
-                async with self._price_state_lock:
-                    for symbol, snapshots in snapshot_map.items():
-                        marks = [
-                            self._latest_price_updated_at[price_key]
-                            for snapshot in snapshots
-                            for price_key in self._price_cache_keys_for_snapshot(snapshot)
-                            if price_key in self._latest_price_updated_at
-                        ]
-                        if marks and now_monotonic - max(marks) <= stale_after:
-                            self._market_data_stale_recovery_at.pop(symbol, None)
-                            continue
-                        record = self._market_data_subscriptions.get(symbol)
-                        if not marks and record is not None:
-                            requested_age = max(
-                                0.0,
-                                (_now() - record.requested_at).total_seconds(),
-                            )
-                            if requested_age <= stale_after:
-                                continue
-                        last_recovery = self._market_data_stale_recovery_at.get(symbol)
-                        if (
-                            last_recovery is not None
-                            and now_monotonic - last_recovery < stale_after
-                        ):
-                            continue
-                        self._market_data_stale_recovery_at[symbol] = now_monotonic
-                        stale_symbols.add(symbol)
+                stale_symbols = expired & snapshot_map.keys()
                 if not stale_symbols:
                     continue
+                for symbol in stale_symbols:
+                    self._market_data_stale_recovery_at[symbol] = time.monotonic()
                 try:
                     await self._sync_market_data_subscriptions(
                         snapshot_map,
@@ -2948,6 +2854,7 @@ class AccountDataService:
             self._market_data_resync_stop.clear()
 
     async def _stop_market_data_resync_loop(self) -> None:
+        self._price_deadlines.close()
         task = self._market_data_resync_task
         self._market_data_resync_task = None
         self._market_data_resync_stop.set()
@@ -3034,39 +2941,6 @@ class AccountDataService:
             LOGGER.info("Scheduling account broker runner startup warmup (%s)", reason)
             self._ensure_ib_startup_task()
 
-    async def _retry_market_data_subscription(self, key: str) -> None:
-        state = self._market_data_failure_state.get(key)
-        if state is None:
-            return
-        _, next_ts = state
-        try:
-            now = asyncio.get_running_loop().time()
-        except Exception:
-            now = 0.0
-        delay = max(0.0, next_ts - now)
-        if delay > 0:
-            await asyncio.sleep(delay)
-        async with self._price_state_lock:
-            if key not in self._positions_by_symbol:
-                return
-            snapshot_map = dict(self._positions_by_symbol)
-        await self._sync_market_data_subscriptions(snapshot_map)
-
-    async def _stop_market_subscription_retries(self) -> None:
-        tasks = list(self._market_data_retry_tasks.values())
-        self._market_data_retry_tasks.clear()
-        for task in tasks:
-            task.cancel()
-        for task in tasks:
-            try:
-                await task
-            except asyncio.CancelledError:
-                continue
-            except Exception:
-                LOGGER.debug(
-                    "Suppressed error while stopping market subscription retry task",
-                    exc_info=True,
-                )
 
     async def _stop_publisher(self) -> None:
         scheduler = self._scheduler

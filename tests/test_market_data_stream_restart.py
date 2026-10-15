@@ -3420,8 +3420,9 @@ async def test_stale_latest_price_snapshot_fallback_publishes_and_resets_attempt
     assert recovered is True
     publish.assert_awaited_once_with(
         config.latest_price_channel_name(service.settings),
-        payload,
+        {**payload, 'delivery_kind':'READ'},
     )
+    assert 'delivery_kind' not in payload  # Original read evidence is immutable.
     mark_stream_push.assert_awaited_once_with("MNQ", "latest_price")
     assert "MNQ" not in service._stream_resubscribe_attempts
 

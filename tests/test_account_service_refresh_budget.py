@@ -1192,7 +1192,7 @@ def test_position_snapshot_publishes_before_market_data_sync_completes() -> None
     asyncio.run(_run())
 
 
-def test_market_data_subscription_retries_after_rejection() -> None:
+def test_market_data_subscription_retries_only_after_an_actual_source_after_rejection() -> None:
     async def _run() -> None:
         service = AccountDataService(AccountServiceSettings(), ib_client_factory=None)
         helper = _RetryingMarketDataHelper()
@@ -1216,12 +1216,15 @@ def test_market_data_subscription_retries_after_rejection() -> None:
 
         await service._sync_market_data_subscriptions({"MES": (position,)})
         assert helper.ensure_calls == 1
-        assert "MES" not in service.get_market_data_subscriptions()
+        assert service.get_market_data_subscriptions()['count'] == 0
 
         await asyncio.sleep(1.2)
+        assert helper.ensure_calls == 1
+        assert service.get_market_data_subscriptions()['count'] == 0
+        await service._sync_price_state((position,))
 
         subscriptions = service.get_market_data_subscriptions()
-        assert helper.ensure_calls >= 2
+        assert helper.ensure_calls == 2
         assert subscriptions["count"] == 1
         assert subscriptions["items"][0]["symbol"] == "MES"
         assert subscriptions["items"][0]["subscription_id"] == "latest-price-mes"

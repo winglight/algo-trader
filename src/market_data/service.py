@@ -4150,6 +4150,7 @@ class MarketDataService:
                 ticker_payload,
                 observed_at=datetime.now(UTC),
             )
+            latest_price_payload['delivery_kind'] = 'READ'
             async with self._state_lock:
                 self._latest_price[snapshot_config.subscription_id] = latest_price_payload
             if not is_active:
@@ -4225,6 +4226,7 @@ class MarketDataService:
             observed_at=datetime.now(UTC),
             subscription_id=snapshot_config.subscription_id,
         )
+        latest_price_payload['delivery_kind'] = 'READ'
         async with self._state_lock:
             self._latest_price[snapshot_config.subscription_id] = latest_price_payload
         if not is_active:
@@ -6171,6 +6173,7 @@ class MarketDataService:
             return
         payload = self._serialize_price_tick(handle, tick)
         latest_price_payload = _build_latest_price_payload(payload, observed_at=datetime.now(UTC))
+        latest_price_payload['delivery_kind'] = 'PUSH'
         async with self._state_lock:
             self._latest_ticker[handle.config.subscription_id] = payload
             self._latest_price[handle.config.subscription_id] = latest_price_payload
@@ -6201,6 +6204,7 @@ class MarketDataService:
             observed_at=datetime.now(UTC),
             subscription_id=handle.config.subscription_id,
         )
+        latest_price_payload['delivery_kind'] = 'PUSH'
         async with self._state_lock:
             self._latest_bar[price_bar_config.subscription_id] = dict(payload)
             self._latest_price[handle.config.subscription_id] = latest_price_payload
@@ -7159,10 +7163,12 @@ class MarketDataService:
             _SubscriptionHandle(self, snapshot_config, contract),
             tick,
         )
+        payload['delivery_kind'] = 'READ'
         latest_price_payload = _build_latest_price_payload(
             payload,
             observed_at=datetime.now(UTC),
         )
+        latest_price_payload['delivery_kind'] = 'READ'
         async with self._state_lock:
             self._latest_ticker[snapshot_config.subscription_id] = payload
             self._latest_price[snapshot_config.subscription_id] = latest_price_payload
@@ -7234,6 +7240,7 @@ class MarketDataService:
             payload,
             observed_at=datetime.now(UTC),
         )
+        latest_price_payload['delivery_kind'] = 'READ'
         async with self._state_lock:
             self._latest_ticker[handle.config.subscription_id] = dict(payload)
             self._latest_price[handle.config.subscription_id] = latest_price_payload
@@ -9003,6 +9010,7 @@ class MarketDataService:
             return False
 
         latest_price_payload = dict(payload)
+        latest_price_payload['delivery_kind'] = 'READ'
         await self._publish(
             config.latest_price_channel_name(self.settings),
             latest_price_payload,
