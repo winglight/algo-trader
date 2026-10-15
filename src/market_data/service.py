@@ -2013,7 +2013,7 @@ class _SubscriptionHandle:
                         continue
                     client = await self.service._ensure_ib_client()
                     if client is None:
-                        self._await_source(('latest_price' if self.config.enable_latest_price else 'ticker'), MarketDataServiceError('Broker Runner unavailable'))
+                        self._await_source('bars', MarketDataServiceError('Broker Runner unavailable'))
                         break
 
                     contract = await self.ensure_contract()
@@ -2131,20 +2131,8 @@ class _SubscriptionHandle:
                         continue
                     client = await self.service._ensure_ib_client()
                     if client is None:
-                        if self.service.settings.allow_degraded_mode:
-                            LOGGER.warning(
-                                "IB client unavailable, DOM stream disabled for %s in degraded mode",
-                                self.config.subscription_id,
-                            )
-                            # In degraded mode, we'll just wait and retry periodically
-                            await asyncio.sleep(
-                                max(5.0, self.config.restart_delay(self.service.settings))
-                            )
-                            continue
-                        else:
-                            raise MarketDataServiceError(
-                                f"IB client unavailable for DOM stream {self.config.subscription_id}"
-                            )
+                        self._await_source('dom', MarketDataServiceError('Broker Runner unavailable'))
+                        break
 
                     contract = await self.ensure_contract()
                     async with self.service._claim_live_request(
@@ -2229,20 +2217,8 @@ class _SubscriptionHandle:
                         continue
                     client = await self.service._ensure_ib_client()
                     if client is None:
-                        if self.service.settings.allow_degraded_mode:
-                            LOGGER.warning(
-                                "IB client unavailable, price stream disabled for %s in degraded mode",
-                                self.config.subscription_id,
-                            )
-                            # In degraded mode, we'll just wait and retry periodically
-                            await asyncio.sleep(
-                                max(5.0, self.config.restart_delay(self.service.settings))
-                            )
-                            continue
-                        else:
-                            raise MarketDataServiceError(
-                                f"IB client unavailable for price stream {self.config.subscription_id}"
-                            )
+                        self._await_source(('latest_price' if self.config.enable_latest_price else 'ticker'), MarketDataServiceError('Broker Runner unavailable'))
+                        break
 
                     contract = await self.ensure_contract()
                     latest_price_from_bars = bool(
@@ -5143,38 +5119,16 @@ class MarketDataService:
                 return None
 
         client = self._ib_client_factory()
-        connect = getattr(client, "connect", None)
-        if connect is None:
-            raise MarketDataServiceError("IB client factory returned object without connect()")
-
-        attempt = 0
-        max_attempts = self.settings.ib_connection_retry_attempts
-        while True:
-            attempt += 1
-            try:
-                LOGGER.info("Attempting IB connection (attempt %d/%d)", attempt, max_attempts)
-                await asyncio.wait_for(connect(), timeout=self.settings.ib_connection_timeout)
-                LOGGER.info("IB connection established successfully")
-                return client
-            except asyncio.TimeoutError:
-                LOGGER.warning(
-                    "IB connection attempt %d timed out after %.1f seconds",
-                    attempt,
-                    self.settings.ib_connection_timeout,
-                )
-            except Exception as exc:
-                LOGGER.warning("IB connection attempt %d failed: %s", attempt, exc)
-
-            if not self.settings.ib_connection_required and attempt >= max_attempts:
-                LOGGER.error(
-                    "Failed to connect to IB after %d attempts, operating in degraded mode",
-                    max_attempts,
-                )
-                return None
-
-            delay = self.settings.ib_connection_retry_delay * (2 ** (attempt - 1))
-            LOGGER.info("Retrying IB connection in %.1f seconds", delay)
-            await asyncio.sleep(delay)
+        try:
+            await asyncio.wait_for(client.start(), timeout=self.settings.ib_connection_timeout)
+            return client
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            if self.settings.ib_connection_required and not self.settings.allow_degraded_mode:
+                raise MarketDataServiceError('Broker Runner transport unavailable') from exc
+            LOGGER.warning('Broker Runner startup awaits dependency recovery: %s', exc)
+            return None
 
     async def _ensure_ib_client(self) -> Any:
         client = self._ib_client
