@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from ati_shared_sdk.common.history_requirements import HistoryCoveragePlanner, HistoryRequirement
 from ati_shared_sdk.common.market_data.timeframes import coerce_supported_bar_timeframe as _coerce_supported_bar_timeframe
 from ati_shared_sdk.redis_client.manager import RedisClientManager
 from ati_shared_sdk.redis_client.serialization import deserialize_message, serialize_message
@@ -551,17 +552,40 @@ class HistoryCacheManager:
                     else min(covered_start, start)
                 )
                 covered_end = end if covered_end is None else max(covered_end, end)
+                capacity_limited = False
+                if len(records) >= self._max_bars:
+                    targets = await self._load_targets(client)
+                    owners = targets.get(target_key(symbol, timeframe), {}).get("owners", {})
+                    requirement = HistoryRequirement()
+                    for owner in owners.values():
+                        metadata = owner.get("metadata") or {}
+                        requirement = requirement.union(
+                            HistoryRequirement.coerce(metadata.get("historyRequirement"))
+                        )
+                    if requirement.has_calendar_windows:
+                        retained = await self.read_bars(symbol=symbol, timeframe=timeframe)
+                        capacity_limited = not HistoryCoveragePlanner().evaluate(
+                            retained, requirement
+                        ).ready
+                        if capacity_limited and retained:
+                            covered_start = _parse_timestamp(retained[0]["timestamp"])
                 await self._write_status(
                     client,
                     symbol=symbol,
                     timeframe=timeframe,
-                    status="ready" if records else "empty",
-                    reason=None,
+                    status="degraded" if capacity_limited else "ready" if records else "empty",
+                    reason=(
+                        f"history_cache_capacity_insufficient: max_bars={self._max_bars}; "
+                        "calendar feature history is not covered"
+                        if capacity_limited else None
+                    ),
                     source=source,
                     bars=len(records),
                     covered_start=covered_start,
                     covered_end=covered_end,
                 )
+                if capacity_limited:
+                    return
                 latest_start, latest_end = await self._desired_range(
                     client, symbol=symbol, timeframe=timeframe
                 )

@@ -546,3 +546,50 @@ async def test_ready_history_status_cannot_claim_missing_bars_are_ready():
     status = (await manager.status())[0]
     assert status["status"] == "empty"
     assert status["bar_count"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("capacity,expected_status", [(1000, "degraded"), (50000, "ready")])
+async def test_calendar_history_cannot_report_ready_after_retention_discards_sessions(
+    capacity: int, expected_status: str,
+) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    redis = _FakeRedis()
+    start = datetime(2026, 9, 1, 13, 30, tzinfo=timezone.utc)
+    bars = [
+        {
+            "timestamp": (start + timedelta(days=day, minutes=5 * index)).isoformat(),
+            "open": 100, "high": 101, "low": 99, "close": 100, "volume": 10,
+        }
+        for day in range(20)
+        for index in range(120)
+    ]
+
+    async def fetch(*_args, **_kwargs):
+        return bars
+
+    manager = HistoryCacheManager(
+        redis_manager=_FakeRedisManager(redis), max_bars=capacity, fetcher=fetch,
+    )
+    target = HistoryCacheTarget(symbol="MNQ", timeframe="bar_5m", metadata={
+        "startTime": start.isoformat(), "endTime": bars[-1]["timestamp"],
+        "historyRequirement": {
+            "barWarmup": 14,
+            "calendarWindows": [{
+                "type": "session_time", "sessions": 14,
+                "sessionTimezone": "America/New_York", "bucketMinutes": 5,
+                "includeCurrent": False, "minimumComparableSessions": 14,
+            }],
+        },
+    })
+    await manager.sync_targets([target], owner_id="spec-deployment:44")
+    await asyncio.gather(*list(manager._tasks))
+    status = (await manager.status())[0]
+    assert status["status"] == expected_status
+    assert status["bar_count"] == min(capacity, len(bars))
+    if capacity == 1000:
+        assert "history_cache_capacity_insufficient" in status["reason"]
+        assert status["covered_start"] == bars[-1000]["timestamp"]
+    else:
+        assert status["reason"] is None
