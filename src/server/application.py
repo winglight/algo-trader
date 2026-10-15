@@ -1039,93 +1039,10 @@ def create_app(
         redis_forward_task = None
         redis_forward_stop: asyncio.Event | None = None
         redis_forward_status: RedisForwarderStatus | None = None
-        strategy_spec_subscription_status_task: asyncio.Task | None = None
-        strategy_spec_subscription_status_stop: asyncio.Event | None = None
         strategy_spec_subscription_status_listener: Callable[[str], Awaitable[None] | None] | None = None
         strategy_spec_proxy_warm_task: asyncio.Task | None = None
         orders_snapshot_broadcaster = None
         strategy_spec_subscription_status_topic = "strategy_spec.subscription_status"
-        strategy_spec_subscription_status_signatures: dict[int, str] = {}
-
-        def _strategy_spec_timeframe_seconds(value: Any) -> float | None:
-            text = str(value or "").strip().lower()
-            if not text:
-                return None
-            aliases = {
-                "1min": "1m",
-                "minute": "1m",
-                "hour": "1h",
-                "daily": "1d",
-                "day": "1d",
-            }
-            text = aliases.get(text, text)
-            unit = text[-1:]
-            amount_text = text[:-1] if unit in {"s", "m", "h", "d"} else text
-            try:
-                amount = float(amount_text)
-            except (TypeError, ValueError):
-                return None
-            if amount <= 0:
-                return None
-            if unit == "s":
-                return amount
-            if unit == "m":
-                return amount * 60.0
-            if unit == "h":
-                return amount * 3600.0
-            if unit == "d":
-                return amount * 86400.0
-            return None
-
-        def _strategy_spec_subscription_status_signature(payload: Mapping[str, Any]) -> str:
-            try:
-                return json.dumps(
-                    payload,
-                    sort_keys=True,
-                    separators=(",", ":"),
-                    default=str,
-                )
-            except Exception:
-                return repr(payload)
-
-        def _strategy_spec_subscription_status_interval(
-            payloads: Iterable[Mapping[str, Any]],
-        ) -> float:
-            intervals: list[float] = []
-            for payload in payloads:
-                deployment = payload.get("deployment")
-                if isinstance(deployment, Mapping):
-                    bindings = deployment.get("subscriptionBindings") or deployment.get("subscription_bindings")
-                    if isinstance(bindings, list):
-                        for binding in bindings:
-                            if not isinstance(binding, Mapping):
-                                continue
-                            seconds = _strategy_spec_timeframe_seconds(
-                                binding.get("timeframe") or binding.get("interval")
-                            )
-                            if seconds is not None:
-                                intervals.append(seconds)
-                groups = payload.get("runtimeLogGroups")
-                if not isinstance(groups, Mapping):
-                    continue
-                rows = groups.get("subscription")
-                if not isinstance(rows, list):
-                    continue
-                for row in rows:
-                    if not isinstance(row, Mapping):
-                        continue
-                    row_payload = row.get("payload")
-                    if not isinstance(row_payload, Mapping):
-                        continue
-                    seconds = _strategy_spec_timeframe_seconds(
-                        row_payload.get("timeframe") or row_payload.get("interval")
-                    )
-                    if seconds is not None:
-                        intervals.append(seconds)
-            if not intervals:
-                return 60.0
-            return max(5.0, min(intervals))
-
         async def _strategy_spec_service_client() -> tuple[httpx.AsyncClient | None, str | None]:
             try:
                 from src.server.routes.strategy_spec import _resolve_service_url
@@ -1179,99 +1096,16 @@ def create_app(
                     )
                 return payloads
 
-        async def _broadcast_strategy_spec_subscription_status(
-            payload: Mapping[str, Any],
-            *,
-            force: bool = False,
-        ) -> None:
-            hub = getattr(app.state, "websocket_hub", None)
-            if hub is None or not hub.has_subscribers(strategy_spec_subscription_status_topic):
-                return
-            try:
-                deployment_id = int(payload.get("deploymentId") or payload.get("deployment_id") or 0)
-            except (TypeError, ValueError):
-                deployment_id = 0
-            signature = _strategy_spec_subscription_status_signature(payload)
-            if not force and deployment_id > 0 and strategy_spec_subscription_status_signatures.get(deployment_id) == signature:
-                return
-            await hub.broadcast(strategy_spec_subscription_status_topic, dict(payload))
-            if deployment_id > 0:
-                strategy_spec_subscription_status_signatures[deployment_id] = signature
+        from src.server.subscription_status_events import SubscriptionStatusRelay
 
-        async def _push_strategy_spec_subscription_status_snapshot(*, force: bool = False) -> float:
-            payloads = await _load_strategy_spec_subscription_status_payloads()
-            for payload in payloads:
-                await _broadcast_strategy_spec_subscription_status(payload, force=force)
-            return _strategy_spec_subscription_status_interval(payloads)
-
-        async def _run_strategy_spec_subscription_status_worker() -> None:
-            hub = getattr(app.state, "websocket_hub", None)
-            if hub is None:
-                return
-            stop = strategy_spec_subscription_status_stop
-            if stop is None:
-                return
-            try:
-                next_interval = await _push_strategy_spec_subscription_status_snapshot(force=True)
-                while hub.has_subscribers(strategy_spec_subscription_status_topic):
-                    try:
-                        await asyncio.wait_for(stop.wait(), timeout=next_interval)
-                        break
-                    except asyncio.TimeoutError:
-                        pass
-                    if not hub.has_subscribers(strategy_spec_subscription_status_topic):
-                        break
-                    try:
-                        next_interval = await _push_strategy_spec_subscription_status_snapshot()
-                    except Exception:
-                        LOGGER.exception("Failed to push Strategy Spec subscription status snapshot")
-                        next_interval = max(30.0, next_interval)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                LOGGER.exception("Strategy Spec subscription status worker failed")
-
-        async def _ensure_strategy_spec_subscription_status_worker() -> None:
-            nonlocal strategy_spec_subscription_status_task
-            nonlocal strategy_spec_subscription_status_stop
-            hub = getattr(app.state, "websocket_hub", None)
-            if hub is None:
-                return
-            if not hub.has_subscribers(strategy_spec_subscription_status_topic):
-                if strategy_spec_subscription_status_task is not None:
-                    strategy_spec_subscription_status_task.cancel()
-                return
-            if (
-                strategy_spec_subscription_status_task is not None
-                and not strategy_spec_subscription_status_task.done()
-            ):
-                return
-            strategy_spec_subscription_status_stop = asyncio.Event()
-            strategy_spec_subscription_status_task = asyncio.create_task(
-                _run_strategy_spec_subscription_status_worker(),
-                name="strategy-spec-subscription-status-push",
-            )
-
-        async def _stop_strategy_spec_subscription_status_worker() -> None:
-            nonlocal strategy_spec_subscription_status_task
-            nonlocal strategy_spec_subscription_status_stop
-            if strategy_spec_subscription_status_stop is not None:
-                strategy_spec_subscription_status_stop.set()
-            if strategy_spec_subscription_status_task is not None:
-                strategy_spec_subscription_status_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await strategy_spec_subscription_status_task
-            strategy_spec_subscription_status_task = None
-            strategy_spec_subscription_status_stop = None
+        subscription_status_relay = SubscriptionStatusRelay(
+            _load_strategy_spec_subscription_status_payloads, hub,
+            strategy_spec_subscription_status_topic,
+        )
 
         async def _on_strategy_spec_subscription_status_topic_change(topic: str) -> None:
-            if topic != strategy_spec_subscription_status_topic:
-                return
-            hub = getattr(app.state, "websocket_hub", None)
-            if hub is not None and hub.has_subscribers(strategy_spec_subscription_status_topic):
-                await _ensure_strategy_spec_subscription_status_worker()
-            else:
-                await _stop_strategy_spec_subscription_status_worker()
+            if topic == strategy_spec_subscription_status_topic:
+                await subscription_status_relay.subscription_changed()
 
         strategy_spec_subscription_status_listener = _on_strategy_spec_subscription_status_topic_change
         hub.add_subscription_listener(strategy_spec_subscription_status_listener)
@@ -1380,23 +1214,19 @@ def create_app(
                     topic == "strategy_spec.runtime"
                     and isinstance(payload, Mapping)
                     and isinstance(payload.get("runtimeLogGroups"), Mapping)
-                    and app.state.websocket_hub.has_subscribers(
-                        strategy_spec_subscription_status_topic
-                    )
                 ):
                     deployment_id = (
                         payload.get("deploymentId")
                         or payload.get("deployment_id")
                     )
-                    await _broadcast_strategy_spec_subscription_status(
+                    await subscription_status_relay.publish(
                         {
                             "deploymentId": deployment_id,
                             "runtimeLogGroups": payload.get("runtimeLogGroups"),
                             "deployment": payload.get("deployment"),
-                            "publishedAt": datetime.now(timezone.utc).isoformat(),
+                            "publishedAt": payload.get("publishedAt") or payload.get("timestamp"),
                             "source": "strategy_spec.runtime",
                         },
-                        force=False,
                     )
                 if topic == "strategy_spec.runtime" and isinstance(payload, Mapping):
                     deployment_id = payload.get("deploymentId") or payload.get("deployment_id")
@@ -1568,7 +1398,7 @@ def create_app(
                     await strategy_spec_proxy_warm_task
             if strategy_spec_subscription_status_listener is not None:
                 hub.remove_subscription_listener(strategy_spec_subscription_status_listener)
-            await _stop_strategy_spec_subscription_status_worker()
+            await subscription_status_relay.close()
             if database_engine is not None:
                 dispose = getattr(database_engine, "dispose", None)
                 if callable(dispose):
