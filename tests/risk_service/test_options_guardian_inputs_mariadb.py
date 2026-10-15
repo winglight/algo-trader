@@ -305,7 +305,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                         assert raw_greeks['inputs_asof'] is None and raw_greeks['model_version'] is None
                                         retained = json.loads(raw_greeks['raw_json'])
                                         assert retained['greeks']['delta'] == '0.55' and retained['impliedVolatility'] == '0.25'
-                                        assert retained['response_hash'] and retained['feed'] == 'OPRA'
+                                        assert retained['response_hash'] and retained['feed'] == observed.feed
                                     assert all((q.delta, q.gamma, q.vega_per_vol_point, q.theta_per_day, q.iv_decimal)
                                         == ("0.55", "0.01", "0.2", "-0.1", "0.25")
                                         and q.greeks_source == "PROVIDER_MODEL"
@@ -436,11 +436,12 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             signing_key = Ed25519PrivateKey.generate()
                             verifier = SelectionExchangeVerifier(ExchangeAudience("fixture-tenant", "fixture-instance", "PAPER", "fixture-paper"),
                                 {"fixture-key": TrustedExchangeKey("fixture-studio", signing_key.public_key())})
-                            imports = LocalImportService(local_repository, verifier=verifier, guard=guard, feed="OPRA",
+                            paper_feed = os.getenv('ATI_OPTIONS_TEST_PAPER_FEED') or 'OPRA'
+                            imports = LocalImportService(local_repository, verifier=verifier, guard=guard, feed=paper_feed,
                                 market=OptionMarketClient("http://market", service_token=tokens["options"], client=market.client._client))
                             local = LocalOptionsService(local_repository, risk=entry_client, orders=options, guard=guard,
                                 protection=OptionProtectionClient("http://risk", service_token=tokens["options"], client=risk_http), imports=imports,
-                                market=imports.market, feed="OPRA", market_pubsub=market.bus,
+                                market=imports.market, feed=paper_feed, market_pubsub=market.bus,
                                 account=OptionAccountClient('http://account',service_token=tokens['options'],client=account_http))
                             subject = spec.confirmation.confirmed_by
                             api_local = local
@@ -1173,8 +1174,13 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 # before resuming entry, as the running service does.
                                 await refresh_budget(refresh=True)
                                 local.new_entry_enabled = True
-                                await local.run_once()
-                                daily_grant = await local.grants.get(daily_grant_id)
+                                for _ in range(3):
+                                    await local.run_once()
+                                    daily_grant = await local.grants.get(daily_grant_id)
+                                    if daily_grant['grant']['status'] == 'CONSUMED': break
+                                    assert daily_grant['grant']['status'] == 'AVAILABLE' and daily_grant['round_id'] is None
+                                    assert not market.native.submitted
+                                    await refresh_budget(refresh=True)
                                 assert daily_grant["grant"]["status"] == "CONSUMED", {
                                     "status": daily_grant["grant"]["status"], "reasons": daily_grant["reasons"],
                                     "last_decision": daily_grant["last_decision"]}
@@ -1288,19 +1294,56 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 await local.run_once()
                                 assert (await local.repository.round(round_id))["state"] == "PREPARING"
                                 assert await risk_app.state.option_entry_service.previous(OptionEntryRequest.model_validate(pending_entry["entry_request"])) is None
+                                async def work_and_dispatch(session_id, worker=None, *, opening=False):
+                                    # Production has independent Local, Guardian and
+                                    # Orders workers. Dispatch accepted commands
+                                    # while the producer continues its bookkeeping;
+                                    # waiting for the whole batch and reading results
+                                    # first consumes a real deadline in this fixture.
+                                    async def send():
+                                        async with asyncio.timeout(30):
+                                            while True:
+                                                for pending in await orders_app.state.option_group_service.dispatches.pending():
+                                                    if (pending.order_group.protection_session_id == session_id
+                                                            and (pending.order_group.action == 'OPEN') == opening):
+                                                        return pending, await orders_app.state.option_group_service.dispatch(pending)
+                                                await asyncio.sleep(.01)
+                                    tasks = [asyncio.create_task((worker or guardian.observe_once)()), asyncio.create_task(send())]
+                                    try:
+                                        return (await asyncio.gather(*tasks))[1]
+                                    finally:
+                                        for task in tasks:
+                                            if not task.done(): task.cancel()
+                                        await asyncio.gather(*tasks, return_exceptions=True)
                                 guardian.new_entry_enabled = True
-                                await local.run_once()
+                                async def consume_open_request():
+                                    for _ in range(3):
+                                        await local.run_once()
+                                        advanced = await local.repository.round(round_id)
+                                        if advanced['state'] != 'PREPARING':
+                                            assert advanced['state'] == 'OPEN_ACCEPTED', advanced.get('reasons', advanced)
+                                            return
+                                        assert advanced.get('resolution', {}).get('state') == 'WAITING'
+                                        assert not market.native.submitted
+                                        await refresh_budget(refresh=True)
+                                    raise AssertionError('Opening did not leave its monitoring state.')
+                                # Orders consumes accepted work independently of
+                                # Local's following reconciliation/projection reads.
+                                dispatched_open, opening = await work_and_dispatch(repository.session_id(target, round_id),
+                                    consume_open_request, opening=True)
                                 advanced = await local.repository.round(round_id)
-                                assert advanced["state"] == "OPEN_ACCEPTED", advanced.get("reasons", advanced)
-                                # The real Orders worker consumes accepted work
-                                # immediately. Do that before projection reads,
-                                # idempotence checks and HTTP server teardown.
+                                assert advanced['state'] == 'OPEN_ACCEPTED', advanced.get('reasons', advanced)
                                 command = OptionEntryPrepared.model_validate(advanced['preparation']).protection.entry_authorization.command
-                                opening = await orders_app.state.option_group_service.dispatch(command)
+                                assert dispatched_open == command
                                 assert advanced["grant"]["mode"] == "MANUAL_SINGLE_ROUND"
                                 assert await local.advance(round_id) == advanced
                                 entry_request = OptionEntryRequest.model_validate(advanced["entry_request"])
                                 preparation = OptionEntryPrepared.model_validate(advanced["preparation"]).check(entry_request)
+                                if os.getenv('ATI_OPTIONS_TEST_PAPER_FEED') == 'INDICATIVE':
+                                    pricing = preparation.protection.entry_authorization.risk_evidence.market
+                                    assert pricing.executable and pricing.feed == 'INDICATIVE'
+                                    assert pricing.query.context.environment == 'PAPER'
+                                    assert all(q.feed == 'INDICATIVE' and q.quality == 'RESEARCH_ONLY' for q in pricing.quotes)
                                 if model_flow:
                                     assert preparation.protection.entry_authorization.risk_evidence.model is not None
                                     assert entry_request.model_policy.kind==model_flow_kind
@@ -1349,27 +1392,6 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             async def observe():
                                 current = await guardian.heartbeat(await repository.get(identity, target))
                                 return await guardian.observe(current)
-                            async def work_and_dispatch(session_id, worker=None, *, opening=False):
-                                # Production has independent Local, Guardian and
-                                # Orders workers. Dispatch accepted commands
-                                # while the producer continues its bookkeeping;
-                                # waiting for the whole batch and reading results
-                                # first consumes a real deadline in this fixture.
-                                async def send():
-                                    async with asyncio.timeout(30):
-                                        while True:
-                                            for pending in await orders_app.state.option_group_service.dispatches.pending():
-                                                if (pending.order_group.protection_session_id == session_id
-                                                        and (pending.order_group.action == 'OPEN') == opening):
-                                                    return pending, await orders_app.state.option_group_service.dispatch(pending)
-                                            await asyncio.sleep(.01)
-                                tasks = [asyncio.create_task((worker or guardian.observe_once)()), asyncio.create_task(send())]
-                                try:
-                                    return (await asyncio.gather(*tasks))[1]
-                                finally:
-                                    for task in tasks:
-                                        if not task.done(): task.cancel()
-                                    await asyncio.gather(*tasks, return_exceptions=True)
                             await record(groups, fills, target, command, leg_index=0, quantity=1)
                             actual[spec.legs[0].leg_id] = spec.legs[0].ratio
                             partial = await observe()
