@@ -1985,6 +1985,7 @@ class _SubscriptionHandle:
                         symbol=self.config.symbol,
                         exchange=self.config.exchange,
                         sec_type=self.config.sec_type,
+                        extended_hours=not self.config.resolved_bar_use_rth(self.service.settings),
                     )
                     if paused:
                         LOGGER.info(
@@ -4818,6 +4819,7 @@ class MarketDataService:
                     symbol=getattr(handle.config, "symbol", None),
                     exchange=getattr(handle.config, "exchange", None),
                     sec_type=getattr(handle.config, "sec_type", None),
+                    extended_hours=(stream == "bars" and not handle.config.resolved_bar_use_rth(self.settings)),
                 )
                 if paused:
                     continue
@@ -5025,6 +5027,7 @@ class MarketDataService:
             symbol=handle.config.symbol,
             exchange=handle.config.exchange,
             sec_type=handle.config.sec_type,
+            extended_hours=not handle.config.resolved_bar_use_rth(self.settings),
         )
         if paused:
             return
@@ -8406,11 +8409,18 @@ class MarketDataService:
         symbol: str | None,
         exchange: str | None,
         sec_type: str | None,
+        extended_hours: bool = False,
     ) -> tuple[bool, float]:
         now = datetime.now(UTC)
-        if is_market_open(now, symbol=symbol, exchange=exchange, sec_type=sec_type):
+        if is_market_open(
+            now, symbol=symbol, exchange=exchange, sec_type=sec_type,
+            extended_hours=extended_hours,
+        ):
             return False, 0.0
-        next_open = next_market_open(now, symbol=symbol, exchange=exchange, sec_type=sec_type)
+        next_open = next_market_open(
+            now, symbol=symbol, exchange=exchange, sec_type=sec_type,
+            extended_hours=extended_hours,
+        )
         pause_seconds = max(5.0, (next_open - now).total_seconds())
         return True, pause_seconds
 
@@ -8718,6 +8728,7 @@ class MarketDataService:
                     symbol=getattr(handle.config, "symbol", None),
                     exchange=getattr(handle.config, "exchange", None),
                     sec_type=getattr(handle.config, "sec_type", None),
+                    extended_hours=(stream == "bars" and not handle.config.resolved_bar_use_rth(self.settings)),
                 )
                 if paused:
                     continue
@@ -9959,6 +9970,7 @@ class MarketDataService:
             symbol=getattr(handle.config, "symbol", None),
             exchange=getattr(handle.config, "exchange", None),
             sec_type=getattr(handle.config, "sec_type", None),
+            extended_hours=(stream == "bars" and not handle.config.resolved_bar_use_rth(self.settings)),
         )
         if paused:
             if self._should_log_stream_event(

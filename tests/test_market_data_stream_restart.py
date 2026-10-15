@@ -1260,6 +1260,7 @@ async def test_stream_watchdog_does_not_restart_bar_stream_within_bar_interval()
             enable_ticker=False,
             enable_bars=True,
             resolved_bar_timeframe=lambda _settings: "bar_1m",
+            resolved_bar_use_rth=lambda _settings: False,
         ),
         stream_started_at=lambda stream: monotonic() - 45.0,
     )
@@ -1288,6 +1289,7 @@ async def test_stream_watchdog_restarts_bar_stream_after_interval_grace() -> Non
             enable_ticker=False,
             enable_bars=True,
             resolved_bar_timeframe=lambda _settings: "bar_5m",
+            resolved_bar_use_rth=lambda _settings: False,
         ),
         stream_started_at=lambda stream: monotonic() - 370.0,
     )
@@ -1325,6 +1327,7 @@ async def test_stream_watchdog_respects_bar_restart_backoff_during_persistent_st
             enable_ticker=False,
             enable_bars=True,
             resolved_bar_timeframe=lambda _settings: "bar_1h",
+            resolved_bar_use_rth=lambda _settings: False,
         ),
         stream_started_at=lambda stream: monotonic() - 7200.0,
     )
@@ -1361,6 +1364,7 @@ async def test_stream_watchdog_skips_bar_restart_while_bootstrap_task_is_running
             enable_ticker=False,
             enable_bars=True,
             resolved_bar_timeframe=lambda _settings: "bar_5m",
+            resolved_bar_use_rth=lambda _settings: False,
         ),
         stream_started_at=lambda stream: monotonic() - 900.0,
     )

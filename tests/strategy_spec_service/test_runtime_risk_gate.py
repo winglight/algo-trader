@@ -4823,12 +4823,13 @@ async def test_runtime_loop_does_not_synthesize_missing_next_bar_from_previous_b
         ],
     }
     repository = _RuntimeTriggerRepository(deployment)
+    # Cached timestamps are bar opens; the processed cursor is the bar close.
     redis_manager = _FakeRedisManager(
         {
             history_cache_bar_key("MNQ", "bar_5m"): [
                 {
-                    "timestamp": "2026-05-19T01:05:00+00:00",
-                    "time": "2026-05-19T01:05:00+00:00",
+                    "timestamp": "2026-05-19T01:00:00+00:00",
+                    "time": "2026-05-19T01:00:00+00:00",
                     "open": 1,
                     "high": 2,
                     "low": 1,
@@ -4898,12 +4899,13 @@ async def test_runtime_loop_does_not_process_latest_unclosed_bar() -> None:
         ],
     }
     repository = _RuntimeTriggerRepository(deployment)
+    # Cached timestamps are bar opens; the processed cursor is the bar close.
     redis_manager = _FakeRedisManager(
         {
             history_cache_bar_key("MNQ", "bar_5m"): [
                 {
-                    "timestamp": "2026-05-19T01:05:00+00:00",
-                    "time": "2026-05-19T01:05:00+00:00",
+                    "timestamp": "2026-05-19T01:00:00+00:00",
+                    "time": "2026-05-19T01:00:00+00:00",
                     "open": 1,
                     "high": 2,
                     "low": 1,
@@ -5073,6 +5075,7 @@ async def test_runtime_loop_fails_closed_when_market_bar_cache_has_no_closed_bar
                     "low": 1,
                     "close": 1,
                     "volume": 1,
+                    "is_closed": False,
                 }
             ]
         }

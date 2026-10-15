@@ -4424,16 +4424,9 @@ class StrategySpecService:
             if not isinstance(bar, Mapping):
                 continue
             timestamp_at = self._parse_utc_datetime(bar.get("timestamp") or bar.get("time"))
-            cme_daily_close = (
-                self._cme_daily_provider_bar_close(
-                    {"symbol": bar.get("symbol") or symbol, "timeframe": timeframe},
-                    timestamp_at,
-                )
-                if interval == timedelta(days=1) and timestamp_at is not None
-                else None
-            )
-            if bar.get("is_closed") is not True and cme_daily_close is None:
-                continue
+            # Backfilled cache bars may omit the live-only closed marker.
+            # The shared boundary resolver rejects explicit open/future bars
+            # and can prove closure from the timestamp plus interval.
             end_at = self._closed_workflow_bar_end(
                 {**dict(bar), "symbol": bar.get("symbol") or symbol},
                 timeframe=timeframe,
