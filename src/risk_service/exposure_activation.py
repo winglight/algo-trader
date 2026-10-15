@@ -78,15 +78,18 @@ class AccountAdmissionActivation:
         require(self.orders is not None and self.runner is not None and self.exposure.account is not None,
                 "ADMISSION_WRITERS_INCOMPLETE", "Activation requires independent Orders, Runner and Account clients.")
         orders = OrdersAdmissionEvidence.model_validate((await self.orders.admission_readiness(target)).model_dump(mode="json"))
-        fence = RunnerAdmissionFence.model_validate((await self.runner.admission_fence(target, enforce=True)).model_dump(mode="json"))
+        enforced_before = RunnerAdmissionFence.model_validate((await self.runner.admission_fence(target, enforce=True)).model_dump(mode="json"))
         account = AccountEvidenceSnapshot.model_validate((await self.exposure.account.snapshot(target, refresh=True)).model_dump(mode="json"))
         # Re-read coverage after draining ordinary writes and refreshing Account.
         orders = OrdersAdmissionEvidence.model_validate((await self.orders.admission_readiness(target)).model_dump(mode="json"))
-        self._check(target, orders, fence, account, repo.clock())
+        # Collection may outlast the five-second writer observation. Retain
+        # proof enforcement preceded Account, then read its current state.
+        fence = RunnerAdmissionFence.model_validate((await self.runner.admission_fence(target, enforce=False)).model_dump(mode="json"))
+        self._check(target, orders, fence, account, repo.clock(), enforced_before=enforced_before)
         proof = dict(policy=policy.model_dump(mode="json"), orders=orders.model_dump(mode="json"),
-            runner=fence.model_dump(mode="json"), account=account.model_dump(mode="json"))
+            runner=fence.model_dump(mode="json"), runner_enforced_before=enforced_before.model_dump(mode="json"), account=account.model_dump(mode="json"))
         async def execute(bound):
-            self._check(target, orders, fence, account, bound.clock())
+            self._check(target, orders, fence, account, bound.clock(), enforced_before=enforced_before)
             require(self.policies.resolve(target, bound.clock()) == policy, "ADMISSION_POLICY_UNAVAILABLE", "Policy changed during activation.")
             async with bound.sessions() as session:
                 current = await bound._lock(session, scope.key)
@@ -134,12 +137,16 @@ class AccountAdmissionActivation:
         return AccountAdmissionReceipt.model_validate(await repo.public_command(scope, request.command_id, "ACTIVATE", body, execute))
 
     @staticmethod
-    def _check(target, orders, fence, account, now):
+    def _check(target, orders, fence, account, now, *, enforced_before=None):
+        enforced_before = enforced_before or fence
         require(orders.context == fence.context == account.observation.execution_target == target and fence.required,
                 "EXECUTION_TARGET_CHANGED", "Admission evidence does not cover this enforced account.")
         for proof in (orders, fence):
             require(utc_datetime(proof.checked_at) <= now < utc_datetime(proof.valid_until),
                     "ADMISSION_EVIDENCE_EXPIRED", "Writer evidence expired before activation.")
         account.require_fresh(now)
-        require(account.complete and utc_datetime(account.observation.as_of) >= utc_datetime(fence.checked_at),
+        require(enforced_before.context == target and enforced_before.required
+                and utc_datetime(enforced_before.checked_at) <= utc_datetime(fence.checked_at),
+                "EXECUTION_TARGET_CHANGED", "Initial writer enforcement differs from the current account.")
+        require(account.complete and utc_datetime(account.observation.as_of) >= utc_datetime(enforced_before.checked_at),
                 "ACCOUNT_RECONCILIATION_REQUIRED", "Activation requires complete Account evidence collected after Runner enforcement.")
