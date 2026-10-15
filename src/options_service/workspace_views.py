@@ -1,5 +1,5 @@
 """Visible workspace facts, scoped to the latest owned round of a frozen plan."""
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone, timedelta
 
 from ati_shared_sdk.common.options.canonical import utc_datetime, utc_string
 from ati_shared_sdk.common.options.entry_client import OptionEntryPrepared
@@ -80,6 +80,19 @@ def workspace_view(source, quotes, *, now, feed):
         previous_round=source.get("previous_round"),
         position=None, protection=None, stage="waiting", archive=None, next_action_at=spec.entry_policy.entry_deadline,
         next_action_reason="本轮入场截止" if current else "计划入场截止", display_only=True)
+    if spec.entry_policy.schedule:
+        from ati_shared_sdk.common.options.schedule import entry_day, entry_window
+        day=entry_day(spec,now,review=True)
+        last=spec.entry_policy.schedule.valid_to
+        if day<=last:
+            start,end=entry_window(spec,day)
+            if now>=end and current is None:
+                day=(date.fromisoformat(day)+timedelta(days=1)).isoformat()
+                if day<=last: start,end=entry_window(spec,day)
+            deadline=(current or {}).get('entry_request',{}).get('entry_expires_at')
+            result.update(next_action_at=deadline or utc_string(start if now<start else end) if day<=last else None,
+                next_action_reason='本轮入场截止' if current else '下一开窗（待交易日历核验）' if now<start else '当日开仓截止' if day<=last else '有效期已结束')
+        else: result.update(next_action_at=None,next_action_reason='有效期已结束')
     if evidence is not None:
         result["position"] = position_value(spec, evidence, quotes, now=now, feed=feed)
     if details is not None:
@@ -91,7 +104,7 @@ def workspace_view(source, quotes, *, now, feed):
         if exposed or not evidence.protection.ownership.complete:
             result["stage"] = "position"
         if exposed:
-            result.update(next_action_at=spec.exit_policy.due_at, next_action_reason="必须退出")
+            result.update(next_action_at=details.effective_due_at or spec.exit_policy.due_at, next_action_reason="必须退出")
         leased = bool(session.guardian_owner and session.guardian_epoch > 0 and session.lease_expires_at and now < utc_datetime(session.lease_expires_at))
         active = exposed and agrees and evidence.protection.ownership.complete and leased and session.status in {"ARMED", "EXIT_REQUESTED", "EXIT_WORKING"}
         result["protection"] = dict(status=session.status, active=active,
@@ -99,7 +112,21 @@ def workspace_view(source, quotes, *, now, feed):
             retained_stop_value=session.effective_stop_value, highwater_value=session.highwater_value,
             resource_version=session.resource_version, lease_expires_at=session.lease_expires_at,
             quantities_agree=agrees, health_reasons=details.health_reasons,
-            active_close_group_id=session.active_close_group_id, close_reason=details.close_reason)
+            active_close_group_id=session.active_close_group_id, close_reason=details.close_reason,
+            exit_policy=(details.exit_policy_override or spec.exit_policy).model_dump(mode='json'),
+            leg_stops=details.leg_stops, underlying_stop=details.underlying_stop,
+            effective_due_at=details.effective_due_at or spec.exit_policy.due_at,
+            overnight_review=details.overnight_review, overnight_approval=details.overnight_approval)
+        if exposed and spec.entry_policy.schedule and spec.exit_policy.overnight == 'REVIEW_DAILY':
+            # The native daily due time already includes the configured exit
+            # buffer. Review lead is measured from that session's close.
+            schedule = spec.entry_policy.schedule
+            review_at = utc_datetime(details.effective_due_at or spec.exit_policy.due_at) + timedelta(
+                minutes=schedule.close_buffer_minutes-schedule.overnight_review_minutes)
+            result['protection']['overnight_review_at'] = utc_string(review_at)
+            result['protection']['overnight_review_due'] = now >= review_at
+            if now < review_at:
+                result.update(next_action_at=utc_string(review_at),next_action_reason='隔夜复核')
         if session.status in {"EXIT_REQUESTED", "EXIT_WORKING", "RECOVERING", "RESIDUAL_EXPOSURE"}:
             result.update(next_action_at=None, next_action_reason="退出处理中" if session.status.startswith("EXIT") else "需核对与恢复")
         elif session.status in {"CLOSED", "FLAT_PENDING_RECONCILE"}:

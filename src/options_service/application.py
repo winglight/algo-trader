@@ -16,7 +16,7 @@ from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.http_errors import option_error_response
 from ati_shared_sdk.common.options.models import Consent, CreateProposal, ExecutionTarget, OptionExecutionSpec, StartBasket
 
-from .controls import CloseRound, EmergencyRound, RepriceRound, TightenRound
+from .controls import CarryRound, CloseRound, EmergencyRound, RepriceRound, TightenRound
 from .grants import StopEntries
 from .imports import AcceptImport, ReceiveImport, ReviewImport
 from .proposals import AdoptProposal, SaveDraft, T01, T01_PIN
@@ -593,6 +593,15 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     @app.post("/options-api/v1/rounds/{round_id}/close", status_code=202)
     async def close_round(round_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
         return await service.control(round_id, await body(request, CloseRound), user.username, key, "CLOSE")
+
+    @app.post('/options-api/v1/rounds/{round_id}/overnight-review')
+    async def carry_review(round_id: str, user=Depends(get_current_user)):
+        from .round_views import review_carry
+        return await review_carry(service, round_id, user.username)
+
+    @app.post('/options-api/v1/rounds/{round_id}/carry', status_code=202)
+    async def carry_approve(round_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        return await service.control(round_id, await body(request, CarryRound), user.username, key, 'CARRY')
 
     @app.post("/options-api/v1/rounds/{round_id}/tighten", status_code=202)
     async def tighten_round(round_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):

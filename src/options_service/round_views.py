@@ -35,7 +35,13 @@ def control_view(current):
                         signed_limit=group["signed_limit"], groups=group["groups"],
                         request={**common, "group_id": group["order_group_id"],
                             "expected_group_version": value["resource_version"], "quote_snapshot_hash": quoted}))
-    return {"requests": requests, "reprice_groups": groups,
+    review = protection.get('overnight_review')
+    if active and session.get('status') == 'ARMED' and review and review['allowed']:
+        requests['carry'] = {**common, 'expected_protection_version': session.get('resource_version'), 'review_hash': review['review_hash']}
+    return {'exit_policy': protection.get('exit_policy_override') or (protection.get('spec') or {}).get('exit_policy'),
+        'leg_stops': protection.get('leg_stops', {}), 'underlying_stop': protection.get('underlying_stop'),
+        'overnight_review': review, 'overnight_approval': protection.get('overnight_approval'),
+        'effective_due_at': protection.get('effective_due_at'), "requests": requests, "reprice_groups": groups,
         "writer_available": active and current.get("preparation") is not None,
         "protection_version": session.get("resource_version"), "effective_stop_value": session.get("effective_stop_value"),
         "lease_expires_at": session.get("lease_expires_at"),
@@ -57,3 +63,14 @@ async def read_round(service, round_id, subject, *, fresh=False):
         await service.guard.guard(entry.context)
         current = {**current, "protection": details.model_dump(mode="json")}
     return {**current, "control_context": control_view(current)}
+
+
+async def review_carry(service, round_id, subject):
+    current = await service.repository.round(round_id, subject)
+    entry = OptionEntryRequest.model_validate(current['entry_request'])
+    require(current.get('preparation') is not None, 'ROUND_CONTROL_UNAVAILABLE', 'A protected holding is required.')
+    prepared = OptionEntryPrepared.model_validate(current['preparation']).check(entry)
+    await service.guard.guard(entry.context)
+    details = await service.protection.review_overnight(prepared.protection.session.protection_session_id, entry.context)
+    current = {**current, 'protection': details.model_dump(mode='json')}
+    return {**current, 'control_context': control_view(current)}

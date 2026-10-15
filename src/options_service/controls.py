@@ -1,11 +1,11 @@
 """User-owned, durable controls; service authorities retain all trading writes."""
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_serializer
 
 from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Hash, Identifier
 from ati_shared_sdk.common.options.canonical import decimal_string, decimal_value
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
-from ati_shared_sdk.common.options.models import CommandAccepted, ExecutionTarget
+from ati_shared_sdk.common.options.models import CommandAccepted, ExecutionTarget, OptionExitPolicy
 
 from .repository import checked, row, wire
 
@@ -22,13 +22,25 @@ class CloseRound(RoundControl):
 
 
 class TightenRound(RoundControl):
+    exit_policy: OptionExitPolicy | None = None
     expected_protection_version: int = Field(ge=1)
     new_stop_value: str
+
+    @model_serializer(mode='wrap')
+    def preserve_wire(self, handler):
+        wire = handler(self)
+        if self.exit_policy is None: wire.pop('exit_policy', None)
+        return wire
 
     @field_validator("new_stop_value")
     @classmethod
     def exact_stop(cls, value):
         return decimal_string(decimal_value(value))
+
+
+class CarryRound(RoundControl):
+    expected_protection_version: int = Field(ge=1)
+    review_hash: Hash
 
 
 class RepriceRound(RoundControl):
