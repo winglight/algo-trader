@@ -111,7 +111,10 @@ def _build_broker_runner_client_factory(
     )
 
     def factory() -> BrokerRunnerClient:
-        return BrokerRunnerClient(resolver, redis_manager=redis_manager, options_service_token=options_service_token)
+        # A complete native account read includes retained activities followed
+        # by current funds/positions/orders; the default 20s cuts it off.
+        return BrokerRunnerClient(resolver, redis_manager=redis_manager,
+            options_service_token=options_service_token, timeout=60.0)
 
     return factory
 
