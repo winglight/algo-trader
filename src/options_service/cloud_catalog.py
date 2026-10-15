@@ -48,7 +48,7 @@ class OptionsCloudCatalog:
             raise OptionDomainError(code,message,status=response.status_code)
         return response.json()
 
-    async def listing(self, subject, *, limit=20, cursor=None):
+    async def listing(self, subject, *, limit=20, cursor=None, include_imported=False):
         async with self.client() as client:
             result=self.checked_response(await client.get(self.base+'/strategy-studio/options/v1/local-selections',
                 params={'limit':limit,**({'cursor':cursor} if cursor else {})}))
@@ -65,6 +65,8 @@ class OptionsCloudCatalog:
         for item in result['items']:
             retained=imported.get(item['selection_id'])
             item.update(imported=retained is not None,import_id=retained['import_id'] if retained else None)
+        if not include_imported:
+            result['items'] = [item for item in result['items'] if not item['imported']]
         return result
 
     async def reference(self, import_id, subject):

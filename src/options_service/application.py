@@ -240,9 +240,9 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
         return service.imports
 
     @app.get('/options-api/v1/cloud-selections')
-    async def cloud_selections(request:Request,limit:int=Query(20,ge=1,le=50),cursor:str|None=None,user=Depends(get_current_user)):
+    async def cloud_selections(request:Request,limit:int=Query(20,ge=1,le=50),cursor:str|None=None,include_imported:bool=False,user=Depends(get_current_user)):
         from .cloud_catalog import OptionsCloudCatalog
-        return await OptionsCloudCatalog(service.repository,service.imports,request.headers).listing(user.username,limit=limit,cursor=cursor)
+        return await OptionsCloudCatalog(service.repository,service.imports,request.headers).listing(user.username,limit=limit,cursor=cursor,include_imported=include_imported)
 
     @app.post('/options-api/v1/cloud-selections/{selection_id}/import')
     async def cloud_selection_import(selection_id:Identifier,request:Request,user=Depends(get_current_user)):
