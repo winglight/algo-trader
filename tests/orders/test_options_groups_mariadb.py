@@ -114,7 +114,7 @@ def rehash(value):
 async def prepare(repo, sessions, spec, command):
     await OptionWriterLeaseRepository(sessions).claim(command.order_group.protection_session_id,
         WriterLeaseClaim(context=spec.execution_target, guardian_instance_id="guardian", command_id="lease-" + command.order_group.command_id))
-    return await repo.accept(command, spec, issuer="options", guardian_instance_id="guardian")
+    return await repo.accept(command, spec, adapter_id="alpaca_paper", issuer="options", guardian_instance_id="guardian")
 
 
 def execution(command, leg_index=0, *, fill_id=None, native=None, revision=1, quantity=2, bust=False):
@@ -160,7 +160,7 @@ def permit(command):
 
 
 async def close(repo, spec, command, evidence, owner="guardian"):
-    return await repo.accept(command, spec, issuer="risk", guardian_instance_id=owner, close_permit=evidence)
+    return await repo.accept(command, spec, adapter_id="alpaca_paper", issuer="risk", guardian_instance_id=owner, close_permit=evidence)
 
 
 def test_eight_duplicate_commands_create_one_pending_group_exact_leg_orders_and_saga_event():
@@ -168,7 +168,7 @@ def test_eight_duplicate_commands_create_one_pending_group_exact_leg_orders_and_
         async with database() as (repo, fills, sessions, target):
             spec, command = inputs(target)
             first = await prepare(repo, sessions, spec, command)
-            receipts = await asyncio.gather(*(repo.accept(command, spec, issuer="options", guardian_instance_id="guardian") for _ in range(8)))
+            receipts = await asyncio.gather(*(repo.accept(command, spec, adapter_id="alpaca_paper", issuer="options", guardian_instance_id="guardian") for _ in range(8)))
             assert all(receipt == first for receipt in receipts)
             state = await OptionOrderGroupRepository(sessions).details(target, command.order_group.order_group_id)
             assert state["order_group"]["status"] == "PENDING" and state["admission_phase"] == "PENDING"
@@ -199,7 +199,7 @@ def test_changed_command_or_wrong_authority_never_creates_another_open(case):
                 change["order_group"].update(command_id="other", order_group_id="other")
             if case == "expired": change["expires_at"] = "2000-01-01T00:00:00Z"
             with pytest.raises(OptionDomainError):
-                await repo.accept(rehash(change), spec, issuer="risk" if case == "issuer" else "options",
+                await repo.accept(rehash(change), spec, adapter_id="alpaca_paper", issuer="risk" if case == "issuer" else "options",
                     guardian_instance_id="other" if case == "owner" else "guardian")
             async with sessions() as session:
                 assert (await row(session, "SELECT COUNT(*) AS n FROM option_order_group WHERE account_key=:key", {"key": account_key(target)}))["n"] == 1
@@ -395,10 +395,10 @@ def test_session_cannot_be_reused_for_a_second_round_and_old_receipt_does_not_ex
             wire = command.model_dump(mode="json")
             wire["order_group"].update(order_group_id="different-group", command_id="different-command", round_id="different-round")
             with pytest.raises(OptionDomainError, match="PROTECTION_SESSION_CONFLICT"):
-                await repo.accept(rehash(wire), spec, issuer="options", guardian_instance_id="guardian")
+                await repo.accept(rehash(wire), spec, adapter_id="alpaca_paper", issuer="options", guardian_instance_id="guardian")
             async with sessions() as session:
                 await session.execute("UPDATE option_writer_lease SET expires_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE session_id=:id", {"id": command.order_group.protection_session_id})
-            assert await repo.accept(command, spec, issuer="options", guardian_instance_id="guardian") == first
+            assert await repo.accept(command, spec, adapter_id="alpaca_paper", issuer="options", guardian_instance_id="guardian") == first
             assert (await repo.details(target, command.order_group.order_group_id))["admission_phase"] == "PENDING"
     asyncio.run(scenario())
 

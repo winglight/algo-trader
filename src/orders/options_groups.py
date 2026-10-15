@@ -17,7 +17,6 @@ from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import ClosePermit, CommandAccepted, OptionExecutionSpec, OptionOrderGroupCommand
 from ati_shared_sdk.common.options.semantics import SUPPORTED_STRUCTURES, structure_family, validate_command_for_spec
 
-from .options_fills import ADAPTERS
 from .options_leases import OptionWriterLeaseRepository
 from .options_ownership import group_event, payload, project_ownership, rows
 from .options_store import lock_account, row
@@ -77,7 +76,8 @@ class OptionOrderGroupRepository:
         return command, spec, permit
 
     async def accept(self, command: OptionOrderGroupCommand, spec: OptionExecutionSpec, *, issuer: str,
-                     guardian_instance_id: str, close_permit: ClosePermit | None = None, replacement_receipt=None) -> CommandAccepted:
+                     guardian_instance_id: str, adapter_id: str, close_permit: ClosePermit | None = None, replacement_receipt=None) -> CommandAccepted:
+        require(isinstance(adapter_id, str) and bool(adapter_id.strip()), "ADAPTER_ID_REQUIRED", "Orders needs a Runner-attested adapter identity.")
         command, spec, close_permit = self._validate(command, spec, issuer, close_permit, replacement_receipt)
         require(type(guardian_instance_id) is str and 0 < len(guardian_instance_id) <= 128 and guardian_instance_id == guardian_instance_id.strip(),
                 "WRITER_REQUEST_INVALID", "A verified current Guardian instance is required.")
@@ -196,7 +196,7 @@ class OptionOrderGroupRepository:
                      side,quantity_decimal,order_type,status,position_effect,local_symbol,underlying_symbol,order_source)
                     VALUES (:command,:adapter,:metadata,:contract,'US_OPTION',:key,:account,:symbol,'OPT',:side,:quantity,'LMT',
                      'PendingSubmit',:effect,:local,:symbol,'options')""",
-                    {"command": group.command_id, "adapter": ADAPTERS[target.broker], "metadata": canonical_bytes(metadata).decode(),
+                    {"command": group.command_id, "adapter": adapter_id, "metadata": canonical_bytes(metadata).decode(),
                      "contract": leg.contract_id, "key": key, "account": target.account_id, "symbol": contract.underlying,
                      "side": leg.side, "quantity": Decimal(group.groups * leg.ratio_qty),
                      "effect": "OPEN" if group.action == "OPEN" else "CLOSE", "local": binding.local_symbol})

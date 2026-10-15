@@ -38,13 +38,19 @@ class ConfiguredCashPolicies:
     async def resolve(self, order, submission):
         target = await self.runner.current_option_context()
         require(submission.account in {None, "", target.account_id}, "EXECUTION_TARGET_CHANGED", "Order account differs from the established context.")
-        expected_adapter = {"ALPACA": "alpaca_paper", "IBKR": "ibkr_paper"}[target.broker]
-        require(order.adapter_id == expected_adapter, "EXECUTION_TARGET_CHANGED", "Order adapter differs from the established context.")
         require(submission.sec_type == "STK", "EXPOSURE_ESTIMATE_UNAVAILABLE", "Configured cash policies cover stocks only.")
         matches = [rule for rule in self.rules if (rule.broker, rule.environment, rule.account_id, rule.symbol) ==
                    (target.broker, target.environment, target.account_id, submission.symbol)]
         require(len(matches) == 1, "EXPOSURE_POLICY_UNAVAILABLE", "No cash policy covers this account and instrument.")
         rule = matches[0]
+        from algo_trader_broker_sdk.options import OptionScope
+        from ati_shared_sdk.common.options.account_evidence import account_key
+        scope = OptionScope("options/1.0", account_key(target), target.profile_id,
+            target.expected_generation, target.account_id, target.environment.lower())
+        capabilities = await self.runner.option_capabilities(scope)
+        await self.runner.guard_option_context(scope)
+        expected_adapter = capabilities.adapter_id
+        require(order.adapter_id == expected_adapter, "EXECUTION_TARGET_CHANGED", "Order adapter differs from the established context.")
         now = datetime.now(timezone.utc)
         require(utc_datetime(rule.fees.as_of) <= now < utc_datetime(rule.fees.expires_at),
                 "EXPOSURE_POLICY_UNAVAILABLE", "Configured cash fee policy is not current.")

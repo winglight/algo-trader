@@ -19,9 +19,6 @@ from .options_store import lock_account, row
 from .options_ownership import project_ownership
 
 
-ADAPTERS = {"ALPACA": "alpaca_paper", "IBKR": "ibkr_paper"}
-
-
 def _json(value):
     return strict_json_loads(value) if isinstance(value, (str, bytes)) else value
 
@@ -56,7 +53,7 @@ class OptionFillRepository:
         row = await self._row(session, "SELECT * FROM orders WHERE id=:id FOR UPDATE", {"id": order_id})
         require(row is not None and row["asset_class"] == "US_OPTION" and row["sec_type"] == "OPT",
                 "FILL_UNCORRELATED", "Only an existing, correlated option leg order can own an execution.")
-        require(row["adapter_id"] == ADAPTERS[target.broker] and row["execution_target_id"] == account_key(target) and
+        require(bool(row["adapter_id"]) and row["execution_target_id"] == account_key(target) and
                 row["account"] == target.account_id and row["instrument_id"] == fill.contract_id,
                 "FILL_IDENTITY_CONFLICT", "Order account or economic contract differs from execution.")
         metadata = _json(row["adapter_metadata"])
@@ -83,14 +80,14 @@ class OptionFillRepository:
                 (key, fill.fill_id, fill.order_group_id, fill.leg_id), "FEE_IDENTITY_CONFLICT", "Execution differs from its retained fee attribution.")
         payload = fill.model_dump(mode="json")
         payload_hash = digest(payload)
-        await self._check_leg(session, target, order_id, fill)
+        order = await self._check_leg(session, target, order_id, fill)
         identity = await self._row(session, """SELECT * FROM option_execution_identity
             WHERE account_key=:key AND fill_id=:fill ORDER BY revision DESC LIMIT 1""", {"key": key, "fill": fill.fill_id})
         if identity:
             require((identity["broker_execution_id"], identity["contract_id"]) == (fill.broker_execution_id, fill.contract_id),
                     "FILL_IDENTITY_CONFLICT", "A domain fill ID cannot refer to another native execution.")
         current = await self._row(session, "SELECT * FROM order_fills WHERE adapter_id=:adapter AND adapter_execution_id=:execution FOR UPDATE",
-            {"adapter": ADAPTERS[target.broker], "execution": execution})
+            {"adapter": order["adapter_id"], "execution": execution})
         if current is not None:
             require(current["order_id"] == order_id, "FILL_IDENTITY_CONFLICT", "An execution cannot move to another order.")
             latest = await self._row(session, "SELECT * FROM option_execution_identity WHERE order_fill_id=:id ORDER BY revision DESC LIMIT 1",
@@ -110,7 +107,7 @@ class OptionFillRepository:
                 (order_id,adapter_id,adapter_execution_id,adapter_metadata,fill_time,currency,
                  quantity_decimal,price_decimal,price_multiplier_decimal,source_hash)
                 VALUES (:order,:adapter,:execution,:metadata,:time,'USD',:quantity,:price,:multiplier,:hash)""",
-                {"order": order_id, "adapter": ADAPTERS[target.broker], "execution": execution,
+                {"order": order_id, "adapter": order["adapter_id"], "execution": execution,
                  "metadata": canonical_bytes(metadata).decode(), "time": utc_datetime(fill.effective_at).replace(tzinfo=None),
                  "quantity": Decimal(0 if fill.is_bust else fill.contracts), "price": Decimal(fill.price),
                  "multiplier": Decimal(fill.multiplier), "hash": payload_hash})

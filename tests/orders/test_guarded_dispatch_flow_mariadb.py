@@ -104,6 +104,12 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 connection = await context.establish(replace(selection, profile_id=env.target.profile_id))
                 assert connection.scope.account == env.target.account_id
                 adapter.submission_gate_version = 1
+                from tests.broker_sdk.test_options_contract import capability
+                async def current_capabilities(scope):
+                    now = datetime.now(timezone.utc)
+                    return replace(capability(scope, "IMPLEMENTED"), adapter_id=adapter_id,
+                        observed_at=utc_string(now), expires_at=utc_string(now + timedelta(seconds=30)))
+                adapter.option_capabilities = current_capabilities
                 async def native(request, gate):
                     if request.position_effect == 'CLOSE':
                         await (ib_fixture.validate(request) if broker == "IBKR" else native_adapter._validate_stock_order(request))
@@ -181,6 +187,8 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                             cash_available=str(Decimal(self.values[0].cash_available) - self.spent),
                             option_buying_power=str(Decimal(self.values[0].option_buying_power) - self.spent))
                     async def option_account_capabilities(self, target):
+                        if self.values is None:
+                            await self.option_account_observation(target)
                         return self.values[2]
                 broker_source = FreshBroker()
                 async def ownership(target):
@@ -431,7 +439,15 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 activities.append(dict(id="202610080002::" + closing_execution, activity_type="FILL", type="fill",
                     order_id=close_native_id, symbol="SPY", side="sell", qty="1", price="20",
                     transaction_time=utc_string(datetime.now(timezone.utc))))
-                assert await worker.tick() == [env.other.id]
+                completed = await worker.tick()
+                if not completed:
+                    # Account reads ownership before native positions. Its first
+                    # combined checkpoint can predate the just-created close;
+                    # the worker must retain exposure and collect again.
+                    assert worker.last_errors[env.other.id] == "ACCOUNT_CHECKPOINT_CHANGED"
+                    assert (await env.client.get(closing["reservation_id"], env.target)).status == "COMMITTED"
+                    completed = await worker.tick()
+                assert completed == [env.other.id], worker.last_errors
                 flat_stock = (await remote_account.snapshot(env.target,refresh=True)).observation.stock_inventory
                 assert flat_stock.complete and sum(Decimal(item.signed_quantity) for item in flat_stock.positions) == 0
                 async with env.sessions() as session:

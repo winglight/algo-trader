@@ -19,7 +19,13 @@ class CashReflectionRepository(CashControlRepository):
             {"order": command.original.intent.order_id})
         rows = list(result.mappings().all())
         require(0 < len(rows) <= 10000, "EXPOSURE_FILLS_INCOMPLETE", "Reflection requires all retained executions.")
-        adapter = {"ALPACA": "alpaca_paper", "IBKR": "ibkr_paper"}[command.context.broker]
+        # The original order and its authorized command retain execution identity.
+        original_order = await row(session, "SELECT adapter_id FROM orders WHERE id=:order",
+            {"order": command.original.intent.order_id})
+        require(original_order is not None and original_order["adapter_id"] and
+                command.original.expected_adapter_id in {None, original_order["adapter_id"]},
+                "EXPOSURE_FILLS_INVALID", "Original order adapter identity is required.")
+        adapter = original_order["adapter_id"]
         fills = []
         for item in rows:
             require(item["adapter_id"] == adapter and item["adapter_execution_id"] and

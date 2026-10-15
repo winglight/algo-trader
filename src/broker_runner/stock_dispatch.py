@@ -112,6 +112,10 @@ class GuardedStockDispatch:
         scope = OptionScope(protocol_version="options/1.0", execution_target=account_key(target),
             account=target.account_id, environment=target.environment.lower(), profile_id=target.profile_id,
             expected_generation=target.expected_generation)
+        active, _ = await self.context.guard(scope)
+        expected_adapter = active.manifest().adapter_id
+        require(command.expected_adapter_id == expected_adapter,
+                "EXECUTION_TARGET_CHANGED", "Dispatch command belongs to another adapter implementation.")
         proofs, started, authorized_at, timer_started = {}, False, None, None
         def check():
             require(set(proofs) == {"ORDERS", "RISK"}, "DISPATCH_AUTHORIZATION_INVALID", "Both current authority proofs are required.")
@@ -136,7 +140,7 @@ class GuardedStockDispatch:
             result = await self.context.guarded_stock_order(scope, command.stock.to_broker(target),
                 authorize=authorize, check_authority=check)
             receipt = StockDispatchReceipt.from_broker(command, result)
-            require(receipt.adapter_id == {"ALPACA": "alpaca_paper", "IBKR": "ibkr_paper"}[target.broker],
+            require(receipt.adapter_id == expected_adapter,
                     "DISPATCH_RECEIPT_INVALID", "Native acknowledgement belongs to another adapter.")
             await self.repository.finish(command, receipt)
             return receipt

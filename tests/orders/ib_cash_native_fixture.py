@@ -60,7 +60,7 @@ class IBCashNativeFixture:
             else:
                 ib.wrapper.openOrderEnd()
         def completed(api_only):
-            assert api_only
+            assert api_only is False  # Account-wide reconciliation includes manual orders.
             asyncio.get_running_loop().call_soon(orders, True)
         monkeypatch.setattr(ib.client, "reqAllOpenOrders", lambda: asyncio.get_running_loop().call_soon(orders, False))
         monkeypatch.setattr(ib.client, "reqCompletedOrders", completed)
