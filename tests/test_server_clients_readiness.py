@@ -21,7 +21,7 @@ from ati_shared_sdk.common.strategy_orders_api import (
 
 
 @pytest.mark.asyncio
-async def test_account_client_waits_until_health_ready_before_request() -> None:
+async def test_account_client_reports_degraded_once_then_allows_another_explicit_request() -> None:
     health_attempts = 0
     subscribe_attempts = 0
 
@@ -43,16 +43,19 @@ async def test_account_client_waits_until_health_ready_before_request() -> None:
         readiness_max_wait=1.0,
     )
 
+    with pytest.raises(AccountServiceUnavailable):
+        await client.subscribe()
+    assert health_attempts == 1 and subscribe_attempts == 0
     result = await client.subscribe()
 
     assert result.status == "subscribed"
-    assert health_attempts >= 2
+    assert health_attempts == 2
     assert subscribe_attempts == 1
     await client.aclose()
 
 
 @pytest.mark.asyncio
-async def test_orders_client_waits_until_health_ready_before_request() -> None:
+async def test_orders_client_reports_degraded_once_then_allows_another_explicit_request() -> None:
     health_attempts = 0
     request_attempts = 0
 
@@ -74,10 +77,13 @@ async def test_orders_client_waits_until_health_ready_before_request() -> None:
         readiness_max_wait=1.0,
     )
 
+    with pytest.raises(OrderServiceUnavailable):
+        await client.list_trade_logs()
+    assert health_attempts == 1 and request_attempts == 0
     result = await client.list_trade_logs()
 
     assert isinstance(result, dict)
-    assert health_attempts >= 2
+    assert health_attempts == 2
     assert request_attempts == 1
     await client.aclose()
 
@@ -200,7 +206,7 @@ async def test_account_client_raises_when_health_never_ready() -> None:
 
 
 @pytest.mark.asyncio
-async def test_account_client_retries_when_readiness_temporarily_unavailable() -> None:
+async def test_account_client_does_not_retry_a_degraded_readiness_response() -> None:
     wait_attempts = 0
 
     async def _flaky_wait_until_ready() -> None:
@@ -232,6 +238,9 @@ async def test_account_client_retries_when_readiness_temporarily_unavailable() -
     client._wait_until_ready = _flaky_wait_until_ready  # type: ignore[method-assign]
     client._send_request = _fake_send_request  # type: ignore[method-assign]
 
+    with pytest.raises(AccountServiceUnavailable):
+        await client.subscribe()
+    assert wait_attempts == 1
     result = await client.subscribe()
 
     assert result.status == "subscribed"
