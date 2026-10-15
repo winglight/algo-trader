@@ -5,7 +5,13 @@ from types import SimpleNamespace
 from starlette.requests import Request
 
 from src.server.config import load_app_settings
-from src.server.routes.strategy_spec import _request_timeout, _requires_local_admin
+from src.server.routes.strategy_spec import _filter_headers, _request_timeout, _requires_local_admin
+
+
+def test_current_user_authorization_is_forwarded_to_reports() -> None:
+    assert _filter_headers({"Authorization": "Bearer current-user", "Cookie": "ignored", "X-Request-ID": "r1"}) == {
+        "Authorization": "Bearer current-user", "X-Request-ID": "r1",
+    }
 
 
 def _request(method: str, *, long_timeout: float = 60.0) -> Request:

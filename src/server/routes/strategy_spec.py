@@ -101,7 +101,7 @@ async def _resolve_service_url(request: Request) -> tuple[str | None, float, str
 
 
 def _filter_headers(headers: Mapping[str, str]) -> dict[str, str]:
-    allowed = {"content-type", "accept", "x-request-id", "idempotency-key", "if-match"}
+    allowed = {"authorization", "content-type", "accept", "x-request-id", "idempotency-key", "if-match"}
     return {key: value for key, value in headers.items() if key.lower() in allowed}
 
 

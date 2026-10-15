@@ -17,9 +17,10 @@ def dump(value):
 
 
 class CombinationReports:
-    def __init__(self, repository, service=None, *, screeners_client=None):
+    def __init__(self, repository, service=None, *, screeners_client=None, request_headers=None):
         self.repo, self.service = repository, service
         self._screeners_client = screeners_client
+        self._request_headers = request_headers or {}
 
     async def ensure_schema(self):
         await self.repo.execute("""
@@ -63,7 +64,7 @@ class CombinationReports:
 
     async def _screeners_read(self, method, *args):
         try:
-            return await getattr(self.screeners(), method)(*args)
+            return await getattr(self.screeners(), method)(*args, headers=self._request_headers)
         except ScreenersServiceResponseError as exc:
             if exc.status_code == 404:
                 raise KeyError("screener_definition_not_found") from exc

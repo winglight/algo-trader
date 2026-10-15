@@ -9,17 +9,26 @@ from fastapi import FastAPI, HTTPException
 from ati_shared_sdk.common.orders_api import OrderServiceResponseError
 from ati_shared_sdk.common.screeners_api import ScreenersServiceClient
 from src.strategy_spec_service.reports_api import account_report, router
+from src.screeners.application import ScreenersResources, create_app as create_screeners_app
+from src.screeners.service import ScreenersService
+from src.screeners.settings import ScreenersSettings
 from tests.orders.performance_fixtures import FactsRepository, performance_client, shared_close
 
 
 @pytest.mark.asyncio
-async def test_combinations_use_discovered_screeners_api_and_forward_gateway_secret():
+async def test_combinations_call_screeners_directly_with_current_user_token():
     class Repository:
         async def list_packages(self):
             return [{"id": 4, "name": "Strategy", "latest_version_id": 5, "latest_version_label": "v1"}]
 
         async def get_package(self, identifier):
             raise AssertionError("missing Screeners definition must stop preview first")
+
+        async def list_definitions(self):
+            return [{"screener_id": "scan", "name": "Screener"}]
+
+        async def get_definition(self, identifier):
+            raise KeyError("screener_definition_not_found")
 
         @property
         def session_factory(self):
@@ -28,29 +37,39 @@ async def test_combinations_use_discovered_screeners_api_and_forward_gateway_sec
     async def resolve():
         return "http://discovered-screeners"
 
-    async def serve(request):
-        assert request.url.host == "discovered-screeners"
-        assert request.headers["X-Screeners-Gateway-Secret"] == "test-secret"
-        if request.url.path == "/screeners/definitions":
-            return httpx.Response(200, json={"items": [{"screener_id": "scan", "name": "Screener"}]})
-        return httpx.Response(404, json={"detail": {"code": "screener_definition_not_found"}})
+    screeners = create_screeners_app(
+        settings=ScreenersSettings(admin_preview_enabled=True, gateway_shared_secret="unused-legacy-secret"),
+        resources=ScreenersResources(),
+    )
+    screeners_service = object.__new__(ScreenersService)
+    screeners_service.repository = Repository()
+    screeners.state.screeners_service = screeners_service
+    tokens = []
+
+    @screeners.middleware("http")
+    async def observe(request, call_next):
+        assert request.url.hostname == "discovered-screeners"
+        assert "X-Screeners-Gateway-Secret" not in request.headers
+        tokens.append(request.headers.get("Authorization"))
+        return await call_next(request)
 
     app = FastAPI()
     app.state.strategy_spec_repository = Repository()
     app.state.strategy_spec_service = object()
     app.state.screeners_client = ScreenersServiceClient(
-        base_url_resolver=resolve, gateway_secret="test-secret", transport=httpx.MockTransport(serve),
+        base_url_resolver=resolve, transport=httpx.ASGITransport(app=screeners),
     )
     app.include_router(router)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://spec") as client:
-        result = await client.get("/spec/reports/v2/options")
+        result = await client.get("/spec/reports/v2/options", headers={"Authorization": "Bearer current-user"})
         assert result.status_code == 200
         assert result.json() == {
             "screeners": [{"screenerId": "scan", "name": "Screener"}],
             "strategies": [{"packageId": 4, "name": "Strategy", "versionLabel": "v1"}],
         }
-        missing = await client.post("/spec/reports/v2/combinations/preview", json={"screenerId": "missing", "packageId": 4})
+        missing = await client.post("/spec/reports/v2/combinations/preview", json={"screenerId": "missing", "packageId": 4}, headers={"Authorization": "Bearer refreshed-user-token"})
         assert missing.status_code == 404
+    assert tokens == ["Bearer current-user", "Bearer refreshed-user-token"]
 
 
 @pytest.mark.asyncio
