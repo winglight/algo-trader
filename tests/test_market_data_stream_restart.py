@@ -157,7 +157,7 @@ async def test_latest_price_heartbeat_republishes_without_restarting_stream(
     assert (
         datetime.now(timezone.utc)
         - service._stream_push_marks["MNQ"]["latest_price"]
-    ).total_seconds() < 1
+    ).total_seconds() >= 6  # Cached publication cannot manufacture a native push.
     await service.shutdown()
 
 
@@ -169,7 +169,7 @@ def test_live_bar_stream_duration_uses_small_runtime_window() -> None:
 
 
 @pytest.mark.asyncio
-async def test_stream_watchdog_continues_after_transient_pass_failure(monkeypatch) -> None:
+async def test_stream_deadline_failure_waits_for_actual_source_before_retry(monkeypatch) -> None:
     service = MarketDataService(
         MarketDataServiceSettings(
             stream_watchdog_interval=0.25,
@@ -194,17 +194,23 @@ async def test_stream_watchdog_continues_after_transient_pass_failure(monkeypatc
     monkeypatch.setattr(service, "_publish_latest_price_heartbeats", AsyncMock())
     monkeypatch.setattr(service, "_check_stream_activity", AsyncMock())
     monkeypatch.setattr(service, "_cleanup_passive_records", AsyncMock())
-    monkeypatch.setattr(service, "_watchdog_sleep_interval", lambda _interval: 0.01)
+    monkeypatch.setattr(service._deadlines, 'sync', AsyncMock())
+    service._deadlines.pending[('owner','one','ws:client',0)] = 'expired-source'
 
     task = asyncio.create_task(service._stream_activity_watchdog())
     try:
+        from tests.orders.test_options_journal_push import until
+        await until(lambda: cleanup_calls == 1)
+        await asyncio.sleep(.03)
+        assert cleanup_calls == 1
+        service._deadlines.notify()  # A real subsequent source can recover the failed effect.
         await asyncio.wait_for(resumed.wait(), timeout=0.2)
     finally:
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task
 
-    assert cleanup_calls >= 2
+    assert cleanup_calls == 2
 
 
 def test_broker_runner_read_timeout_is_recoverable_unavailable() -> None:
@@ -3423,7 +3429,7 @@ async def test_stale_latest_price_snapshot_fallback_publishes_and_resets_attempt
         {**payload, 'delivery_kind':'READ'},
     )
     assert 'delivery_kind' not in payload  # Original read evidence is immutable.
-    mark_stream_push.assert_awaited_once_with("MNQ", "latest_price")
+    mark_stream_push.assert_awaited_once_with("MNQ", "latest_price", delivery_kind='READ')
     assert "MNQ" not in service._stream_resubscribe_attempts
 
     deferred = await service._recover_stale_latest_price_from_snapshot(handle)

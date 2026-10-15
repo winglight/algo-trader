@@ -459,6 +459,11 @@ def create_app(
             redis_manager=active_redis_manager,
         )
         resources.market_data_service = market_service
+        market_changes = None
+        if active_redis_manager is not None:
+            from ati_shared_sdk.common.change_signals import ChangeSignals
+            market_changes = ChangeSignals(active_redis_manager)
+            market_service.change_signals = market_changes
         app.state.market_data_service = market_service
         app.state.ib_client_supervisor = resources.ib_client_supervisor
         history_cache_manager = resources.history_cache_manager
@@ -499,6 +504,14 @@ def create_app(
             LOGGER.info("Market data service lifespan cancelled; shutting down")
         finally:
             app.state.option_market_service = None
+            if resources.market_data_service is not None:
+                try:
+                    await resources.market_data_service.shutdown()
+                except Exception:
+                    LOGGER.exception('Failed to shut down market data streaming service')
+            if market_changes is not None:
+                await market_changes.close()
+                market_service.change_signals = None
             if owns_option_runner:
                 await option_runner.close()
             if registrar is not None:
@@ -511,11 +524,6 @@ def create_app(
                     await redis_manager_for_cleanup.close()
                 except Exception:  # pragma: no cover - defensive cleanup
                     LOGGER.exception("Failed to close Redis client manager")
-            if resources.market_data_service is not None:
-                try:
-                    await resources.market_data_service.shutdown()
-                except Exception:  # pragma: no cover - defensive cleanup
-                    LOGGER.exception("Failed to shut down market data streaming service")
             if resources.history_cache_manager is not None:
                 try:
                     await resources.history_cache_manager.shutdown()
