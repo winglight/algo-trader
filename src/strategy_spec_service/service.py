@@ -11322,9 +11322,10 @@ class StrategySpecService:
             if str(deployment.get("status") or "").strip().lower() != "running":
                 continue
             try:
-                projected = await self._ensure_runtime_projection(
-                    dict(deployment), project_events=False
-                )
+                # Risk/EE configuration is authoritative in the persisted
+                # deployment and SPEC. Reading it must not rebuild or write the
+                # runtime projection on every position evaluation.
+                projected = dict(deployment)
                 version_id = self._coerce_int(projected.get("version_id"))
                 if version_id is None:
                     continue

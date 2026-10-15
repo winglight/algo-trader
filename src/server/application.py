@@ -1087,7 +1087,7 @@ def create_app(
                         try:
                             from .license import refresh_cloud_license
 
-                            state = refresh_cloud_license(license_manager)
+                            state = await asyncio.to_thread(refresh_cloud_license, license_manager)
                             await _broadcast_license_snapshot()
                         except ConnectionError:
                             LOGGER.warning("Cloud license monitor could not reach cloud gateway", exc_info=True)

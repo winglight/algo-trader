@@ -5522,7 +5522,7 @@ async def test_active_risk_runtime_records_are_resolved_from_effective_ee_target
     )
 
     async def _ensure_runtime_projection(current: dict, **_kwargs):
-        return current
+        raise AssertionError("Risk snapshot must not rebuild runtime state")
 
     async def _get_bundle(_version_id: int):
         return SimpleNamespace()

@@ -459,7 +459,11 @@ class HistoryCacheManager:
         symbol: str,
     ) -> tuple[str | None, str | None]:
         try:
-            payloads = await client.lrange(key, 0, -1)
+            # The shared list is maintained in timestamp order. Status probes
+            # need its endpoints, never a scan/decode of the complete dataset.
+            first = await client.lrange(key, 0, 0)
+            last = await client.lrange(key, -1, -1)
+            payloads = [*(first or []), *(last or [])]
         except Exception:
             LOGGER.exception("Failed to inspect history cache bar timestamps")
             return None, None
