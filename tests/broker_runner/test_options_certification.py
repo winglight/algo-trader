@@ -8,7 +8,7 @@ import pytest
 from pydantic import ValidationError
 from algo_trader_broker_sdk.errors import BrokerCapabilityError
 
-from algo_trader_broker_sdk.options_capabilities import OptionCapabilities, OptionCapability
+from algo_trader_broker_sdk.options_capabilities import OptionCapabilities, OptionCapability, OptionShapeCapability
 from algo_trader_broker_sdk.options_account import OptionAccountPermissions
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, utc_string
 from src.broker_runner.options_certification import AccountCertificate, OptionCertificates
@@ -22,7 +22,8 @@ def native(scope, *, broker="ALPACA"):
     return OptionCapabilities(scope, "alpaca_paper" if broker == "ALPACA" else "ibkr_paper", "fixture-version",
         "fixture-native-revision", utc_string(now), utc_string(now + timedelta(seconds=30)),
         implemented, implemented, missing, implemented, unsupported, implemented, implemented,
-        unsupported, unsupported, implemented, implemented, ("OPRA",), ())
+        unsupported, unsupported, implemented, implemented, ("OPRA",),
+        (OptionShapeCapability('LONG_CALL','NATIVE',implemented,1,1,'0.01',False,False,False,False),))
 
 
 def certificate(caps, *, broker="ALPACA", **overrides):
@@ -39,6 +40,20 @@ def certificate(caps, *, broker="ALPACA", **overrides):
     return record
 
 
+def test_review_metadata_accepts_independent_provider_and_adapter_id_with_stable_legacy_wire():
+    from algo_trader_broker_sdk.options import OptionScope
+    scope=OptionScope('options/1.0','d'*64,'profile',1,'account','live')
+    caps=replace(native(scope),adapter_id='third-adapter')
+    wire=certificate(caps,broker='provider-v3',environment='LIVE')
+    record=AccountCertificate.model_validate(wire)
+    assert record.model_dump(mode='json')==wire
+    records=OptionCertificates([wire])
+    assert records.select(scope,'provider-v3',caps)==record
+    assert records.select(scope,'other-provider',caps) is None
+    assert records.select(scope,'provider-v3',replace(caps,adapter_id='other-adapter')) is None
+    assert not records.capabilities(replace(caps,shapes=()),record).shapes
+
+
 def test_original_capability_gate_preserves_fixture_level_runtime_gaps_and_scope():
     from algo_trader_broker_sdk.options import OptionScope
     scope = OptionScope("options/1.0", "d" * 64, "profile-a", 1, "fixture-account", "paper")
@@ -46,14 +61,14 @@ def test_original_capability_gate_preserves_fixture_level_runtime_gaps_and_scope
     wire = certificate(caps, broker="IBKR", shapes=[dict(structure="LONG_CALL", net_tick="0.01",
         zero_net_price=False, evidence_refs=["d" * 64])])
     records = OptionCertificates.from_json(canonical_bytes([wire]).decode())
-    record = records.select(scope, "IBKR", caps, ib_server_version=180)
+    record = records.select(scope, "IBKR", caps, server_version=180)
     observed = records.capabilities(caps, record)
     assert observed.quotes.status == observed.shapes[0].capability.status == "FIXTURE_VERIFIED"
     assert observed.greeks == caps.greeks and observed.exercise == caps.exercise
     assert observed.revision == digest([caps.revision, record.certificate_hash])
-    assert records.select(replace(scope, account="another-account"), "IBKR", caps, ib_server_version=180) is None
-    assert records.select(scope, "IBKR", caps, ib_server_version=181) is None
-    assert records.select(scope, "IBKR", replace(caps, revision="new-code"), ib_server_version=180) is None
+    assert records.select(replace(scope, account="another-account"), "IBKR", caps, server_version=180) is None
+    assert records.select(scope, "IBKR", caps, server_version=181) is None
+    assert records.select(scope, "IBKR", replace(caps, revision="new-code"), server_version=180) is None
     assert observed.require_entry(scope=scope, structure="LONG_CALL", route="NATIVE", feed="OPRA",
         now=datetime.now(timezone.utc)) == observed.shapes[0]
     changed = {**wire, "reviewed_by": "changed"}

@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 from pydantic import Field, field_validator, model_validator
 
 from algo_trader_broker_sdk.options_calendar import OptionCalendarSource, calendar_date
-from ati_shared_sdk.common.options.account_evidence import EvidenceModel
+from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Identifier
 from ati_shared_sdk.common.options.canonical import digest, strict_json_loads, utc_datetime, utc_string
 from ati_shared_sdk.common.options.errors import require
 
@@ -16,7 +16,7 @@ NY = ZoneInfo("America/New_York")
 
 class BrokerCalendarRule(EvidenceModel):
     schema_version: Literal["option-broker-calendar-rule/1"]
-    broker: Literal["IBKR"]
+    broker: Identifier
     environment: Literal["PAPER", "LIVE"]
     account_id: str = Field(min_length=1, max_length=128)
     adapter_version: str = Field(min_length=1, max_length=128)
@@ -81,9 +81,12 @@ class BrokerCalendarRules:
         require(type(records) is list and len(records) <= 100, "CALENDAR_RULE_INVALID", "Calendar rules must be a bounded list.")
         return cls(records)
 
-    def apply(self, query, native, capabilities, contracts):
-        require(capabilities.adapter_id == "ibkr_paper" and native.scope == capabilities.scope,
-            "CALENDAR_RULE_INVALID", "Calendar rules require the current IB capability scope.")
+    def has_scope(self, provider_id, account_id, environment):
+        return any((r.broker,r.account_id,r.environment)==(provider_id,account_id,environment) for r in self.records)
+
+    def apply(self, query, native, capabilities, contracts, *, provider_id):
+        require(native.scope == capabilities.scope,
+            "CALENDAR_RULE_INVALID", "Calendar rules require the current adapter capability scope.")
         sessions, applied = [], {}
         observed = utc_datetime(native.observed_at)
         now = datetime.now(timezone.utc)
@@ -93,8 +96,8 @@ class BrokerCalendarRules:
                 continue
             key = contracts[row.canonical_id].key
             matches = [r for r in self.records if
-                (r.account_id, r.environment, r.adapter_version, r.underlying, r.on_expiry) ==
-                (query.account, query.environment.upper(), capabilities.adapter_version, key.underlying, key.expiry == query.trade_date)
+                (r.broker, r.account_id, r.environment, r.adapter_version, r.underlying, r.on_expiry) ==
+                (provider_id, query.account, query.environment.upper(), capabilities.adapter_version, key.underlying, key.expiry == query.trade_date)
                 and key.expiry >= query.trade_date and r.date_from <= query.trade_date <= r.date_until
                 and utc_datetime(r.checked_at) <= observed
                 and utc_datetime(r.valid_from) <= observed < utc_datetime(r.valid_until)
