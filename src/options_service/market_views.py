@@ -179,8 +179,13 @@ def quote_frame(spec, feed, latest, now):
 
 async def quote_events(service, basket_id, subject, plan_id, spec, market, expires_at, *, follow=True, draft_version=None):
     source, pending, underlying_source, underlying_pending = None, None, None, None
+    changes, change_pending = None, None
     try:
         require(service.market_pubsub is not None, "OPTION_STREAM_UNAVAILABLE", "Quote subscriptions require Local Redis transport.")
+        signals = getattr(getattr(service.repository, 'events', None), 'signals', None)
+        require(not follow or signals is not None, 'EVENT_TRANSPORT_UNAVAILABLE', 'Workspace changes require committed notifications.')
+        if signals is not None:
+            changes = await signals.open()
         bindings = await native_bindings(service, market, spec)
         from ati_shared_sdk.common.options.market_reads import select_option_feed
         feed = select_option_feed(await market.capabilities(spec.execution_target), service.proposals.feed)
@@ -197,28 +202,52 @@ async def quote_events(service, basket_id, subject, plan_id, spec, market, expir
         except (OptionDomainError, BrokerError) as exc:
             underlying_error = exc.code
         latest, sequence = {}, 0
-        workspace_source, workspace_error, workspace_refresh_at = None, None, 0
+        workspace_source, workspace_error = None, None
+        async def refresh_workspace():
+            nonlocal workspace_source, workspace_error
+            try:
+                if draft_version is None:
+                    workspace_source = await load_workspace(service, basket_id, subject, plan_id)
+                else:
+                    await frozen_market(service, basket_id, subject, None, draft_version)
+                workspace_error = None
+            except OptionDomainError as exc:
+                if exc.code in {'CHART_PLAN_CHANGED', 'CHART_DRAFT_CHANGED'}:
+                    raise
+                workspace_source, workspace_error = None, dict(code=exc.code, message=str(exc))
+        await refresh_workspace()
         deadline = expires_at if follow else min(expires_at, datetime.now(timezone.utc) + timedelta(seconds=5))
         while datetime.now(timezone.utc) < deadline:
-            await service.guard.guard(spec.execution_target)
-            if asyncio.get_running_loop().time() >= workspace_refresh_at:
-                try:
-                    if draft_version is None:
-                        workspace_source = await load_workspace(service, basket_id, subject, plan_id)
-                    else:
-                        await frozen_market(service, basket_id, subject, None, draft_version)
-                    workspace_error = None
-                except OptionDomainError as exc:
-                    if exc.code in {"CHART_PLAN_CHANGED", "CHART_DRAFT_CHANGED"}:
-                        raise
-                    workspace_source, workspace_error = None, dict(code=exc.code, message=str(exc))
-                workspace_refresh_at = asyncio.get_running_loop().time() + 3
             if pending is None:
                 pending = asyncio.create_task(anext(source))
             if underlying_source is not None and underlying_pending is None:
                 underlying_pending = asyncio.create_task(anext(underlying_source))
+            if changes is not None and change_pending is None:
+                change_pending = asyncio.create_task(changes.wait())
             tasks = {pending} | ({underlying_pending} if underlying_pending is not None else set())
-            done, _ = await asyncio.wait(tasks, timeout=1, return_when=asyncio.FIRST_COMPLETED)
+            if change_pending is not None:
+                tasks.add(change_pending)
+            now = datetime.now(timezone.utc)
+            wake_at = quote_expiry_deadline(latest.values(), underlying, now,
+                max_age_ms=spec.entry_policy.max_quote_age_ms, deadline=deadline)
+            done, _ = await asyncio.wait(tasks, timeout=max(0, (wake_at-now).total_seconds()),
+                                         return_when=asyncio.FIRST_COMPLETED)
+            if datetime.now(timezone.utc) >= deadline:
+                return
+            workspace_changed = False
+            if change_pending is not None and change_pending in done:
+                hints = change_pending.result()
+                change_pending = None
+                workspace_changed = any(topic == 'options.workspace' and owner in {'*', digest([subject, basket_id])}
+                                        for topic, owner in hints)
+                if workspace_changed:
+                    await refresh_workspace()
+                elif pending not in done and (underlying_pending is None or underlying_pending not in done):
+                    continue
+            # Check the execution fence only on pushed inputs. Quote expiration
+            # is a local, one-shot display transition and causes no HTTP/DB read.
+            if workspace_changed or pending in done or underlying_pending is not None and underlying_pending in done:
+                await service.guard.guard(spec.execution_target)
             if underlying_pending is not None and underlying_pending in done:
                 try:
                     underlying = underlying_pending.result()
@@ -251,6 +280,9 @@ async def quote_events(service, basket_id, subject, plan_id, spec, market, expir
         yield "event: market_error\ndata: " + canonical_bytes(dict(code=getattr(exc, "code", "OPTION_STREAM_ENDED"),
             message=str(exc) or "Quote stream ended; restart to refresh.")).decode() + "\n\n"
     finally:
+        if change_pending is not None:
+            change_pending.cancel()
+            await asyncio.gather(change_pending, return_exceptions=True)
         if pending is not None:
             pending.cancel()
             await asyncio.gather(pending, return_exceptions=True)
@@ -261,3 +293,14 @@ async def quote_events(service, basket_id, subject, plan_id, spec, market, expir
             await asyncio.gather(underlying_pending, return_exceptions=True)
         if underlying_source is not None:
             await underlying_source.aclose()
+
+
+def quote_expiry_deadline(quotes, underlying, now, *, max_age_ms, deadline):
+    """Schedule each observed quote's actual expiry once, then block again."""
+    due = [deadline]
+    for value in [*(utc_datetime(quote.as_of) for quote in quotes),
+                  *([utc_datetime(underlying.as_of)] if underlying is not None else [])]:
+        expiry = value + timedelta(milliseconds=max_age_ms, microseconds=1)
+        if expiry > now:
+            due.append(expiry)
+    return min(due)
