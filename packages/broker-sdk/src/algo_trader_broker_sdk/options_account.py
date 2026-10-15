@@ -146,7 +146,7 @@ class NativeAccountFee(OptionDTO):
 
 @dataclass(frozen=True, slots=True)
 class NativeCashExecution(OptionDTO):
-    source: Literal["ALPACA_ACCOUNT_FILL", "IB_ACCOUNT_EXECUTION"]
+    source: str
     activity_id: str
     execution_id: str
     broker_order_id: str
@@ -163,7 +163,7 @@ class NativeCashExecution(OptionDTO):
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)
-        for value in (self.activity_id, self.execution_id, self.broker_order_id, self.instrument_id, self.symbol):
+        for value in (self.source, self.activity_id, self.execution_id, self.broker_order_id, self.instrument_id, self.symbol):
             reference(value)
         for value in (self.activity_ref, self.order_ref):
             check(bool(re.fullmatch(r"[0-9a-f]{64}", value)), "Cash execution needs retained native evidence")
@@ -186,8 +186,9 @@ class NativeStockPosition(OptionDTO):
     def __post_init__(self):
         OptionDTO.__post_init__(self)
         reference(self.symbol)
-        check(bool(re.fullmatch(r"(?:ALPACA:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|IBKR:[1-9][0-9]*)", self.instrument_id)),
-              "Stock inventory needs native asset identity")
+        reference(self.instrument_id)
+        check(all(self.instrument_id.partition(':')[::2]) and not any(char.isspace() for char in self.instrument_id),
+              "Stock inventory needs an opaque namespaced asset identity")
         check(bool(re.fullmatch(r"[0-9a-f]{64}", self.raw_ref)), "Stock inventory needs retained native evidence")
         decimal_wire(self.signed_quantity)
         check(timestamp(self.broker_as_of) <= timestamp(self.received_at), "Stock received before observation")
@@ -195,7 +196,7 @@ class NativeStockPosition(OptionDTO):
 
 @dataclass(frozen=True, slots=True)
 class NativeStockInventory(OptionDTO):
-    source: Literal["ALPACA_POSITIONS", "IB_POSITION_MULTI"]
+    source: str
     positions: tuple[NativeStockPosition, ...]
     complete: bool
     reason_codes: tuple[str, ...]
@@ -212,9 +213,12 @@ class NativeStockInventory(OptionDTO):
               "Unresolved stock inventory cannot claim completeness")
         check(bool(re.fullmatch(r"[0-9a-f]{64}", self.raw_ref)), "Stock inventory needs its native collection")
         check(timestamp(self.as_of) <= timestamp(self.received_at), "Stock inventory received before observation")
-        prefix = "ALPACA:" if self.source == "ALPACA_POSITIONS" else "IBKR:"
+        reference(self.source)
+        if self.provider_id is not None:
+            reference(self.provider_id)
+        check(len({item.instrument_id.partition(":")[0] for item in self.positions}) <= 1, "Inventory cannot mix provider namespaces")
         for item in self.positions:
-            check(item.instrument_id.startswith(prefix) and timestamp(item.received_at) <= timestamp(self.received_at)
+            check((self.provider_id is None or item.instrument_id.startswith(self.provider_id + ":")) and timestamp(item.received_at) <= timestamp(self.received_at)
                   and timestamp(item.broker_as_of) <= timestamp(self.as_of), "Stock position differs from enclosing inventory")
 
 
