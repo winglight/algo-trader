@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from pydantic import Field, model_validator
 from algo_trader_broker_sdk import dataclass_to_payload
 from algo_trader_broker_sdk.errors import BrokerError
-from algo_trader_broker_sdk.options import OptionContract, OptionContractKey, OptionHistoryRequest, QualificationRequest, QuoteSubscription
+from algo_trader_broker_sdk.options import OptionHistoryRequest, QuoteSubscription
 from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Identifier
 from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_string, digest, strict_json_loads, utc_datetime, utc_string
 from ati_shared_sdk.common.options.economics import quote_value
@@ -95,22 +95,10 @@ async def frozen_market(service, basket_id, subject, plan_id, draft_version=None
 
 
 async def native_bindings(service, market, spec):
-    contracts = tuple(OptionContract(canonical_id=leg.contract.contract_id,
-        key=OptionContractKey(**leg.contract.model_dump(exclude={"contract_id"})), last_trade_at=None,
-        exercise_cutoff_at=None, calendar_version=None, status="UNKNOWN") for leg in spec.legs)
-    resolved = await market.resolve(spec.execution_target, QualificationRequest(
-        **dataclass_to_payload(market_scope(spec.execution_target)), contracts=contracts))
-    frozen = {item.contract_id: item for item in spec.bindings}
-    bindings = []
-    for result in resolved.results:
-        require(result.status == "EXACT" and result.binding is not None, "CONTRACT_QUALIFICATION_REQUIRED", "Chart contracts must resolve exactly.")
-        binding, original = result.binding, frozen[result.canonical_id]
-        require((binding.broker_contract_id, binding.local_symbol, binding.exchange) ==
-                (original.provider_contract_id, original.local_symbol, original.exchange),
-                "CONTRACT_BINDING_CHANGED", "Chart qualification differs from the frozen contract.")
-        bindings.append(binding)
+    from ati_shared_sdk.common.options.quote_bindings import frozen_quote_bindings
+    bindings = await frozen_quote_bindings(market, spec)
     await service.guard.guard(spec.execution_target)
-    return tuple(bindings)
+    return bindings
 
 
 async def history_page(service, basket_id, subject, query):

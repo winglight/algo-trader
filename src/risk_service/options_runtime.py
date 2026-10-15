@@ -1,0 +1,420 @@
+"""Guardian driven by committed facts, native quote streams and actual deadlines."""
+
+import asyncio
+import logging
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+from algo_trader_broker_sdk import dataclass_to_payload
+from algo_trader_broker_sdk.options import QuoteSubscription
+from ati_shared_sdk.common.options.account_evidence import account_key
+from ati_shared_sdk.common.options.canonical import utc_datetime
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
+from ati_shared_sdk.common.options.market_reads import market_scope, select_option_feed
+from ati_shared_sdk.common.options.quote_bindings import frozen_quote_bindings
+from ati_shared_sdk.common.options.schedule import entry_window
+from ati_shared_sdk.common.options.underlying_market import UnderlyingSubscription
+
+LOGGER = logging.getLogger(__name__)
+
+
+class GuardianRuntime:
+    def __init__(self, guardian, signals, pubsub):
+        self.guardian, self.signals, self.pubsub = guardian, signals, pubsub
+        self.ready = asyncio.Event()
+        self.details, self.specs, self.warmers = {}, {}, {}
+        self.watchers, self.jobs, self.refreshes = {}, {}, {}
+        self.dirty_accounts, self.pending, self.queued = set(), {}, set()
+        self.queue = asyncio.Queue()
+        self.quote_times, self.spot_times, self.spot_required = {}, {}, {}
+        self.coverage, self.covered = {}, set()
+        self.timers, self.fired, self.tasks = {}, set(), set()
+        self.lease_locks = {}
+        self.stopping = False
+        self.transport_ready = False
+        self.sync_lock = asyncio.Lock()
+        self.stream_errors = {}
+
+    def spawn(self, operation):
+        task = asyncio.create_task(operation)
+        self.tasks.add(task)
+        def finished(completed):
+            self.tasks.discard(completed)
+            if not completed.cancelled() and completed.exception() is not None:
+                error = completed.exception()
+                LOGGER.error('Guardian event task failed', exc_info=(type(error), error, error.__traceback__))
+        task.add_done_callback(finished)
+        return task
+
+    def has_quotes(self, identity):
+        spec = self.specs.get(identity)
+        if spec is None or identity not in self.watchers or self.watchers[identity].done():
+            return False
+        values = self.quote_times.get(identity, {})
+        if set(values) != {leg.contract.contract_id for leg in spec.legs}:
+            return False
+        times = list(values.values())
+        if self.spot_required.get(identity):
+            if identity not in self.spot_times:
+                return False
+            times.append(self.spot_times[identity])
+        now = datetime.now(timezone.utc)
+        return all(0 <= (now-value).total_seconds()*1000 <= spec.entry_policy.max_quote_age_ms for value in times) and (
+            max(values.values())-min(values.values())).total_seconds()*1000 <= spec.entry_policy.max_leg_skew_ms
+
+    async def warm(self, identity, spec, *, model=False):
+        self.warmers[identity] = self.warmers.get(identity, 0)+1
+        self.watch(identity, spec, model=model)
+        if not self.has_quotes(identity):
+            self.coverage[identity].clear()
+        waiting = asyncio.create_task(self.coverage[identity].wait())
+        try:
+            async with asyncio.timeout(30):
+                done, _ = await asyncio.wait({waiting, self.watchers[identity]}, return_when=asyncio.FIRST_COMPLETED)
+                if self.watchers[identity] in done and identity in self.stream_errors:
+                    raise self.stream_errors[identity]
+        finally:
+            waiting.cancel()
+            await asyncio.gather(waiting, return_exceptions=True)
+        require(self.has_quotes(identity), 'GUARDIAN_MARKET_NOT_READY', 'Guardian requires fresh native quote subscriptions.')
+
+    async def release_warm(self, identity, target):
+        remaining = self.warmers.get(identity, 1)-1
+        if remaining:
+            self.warmers[identity] = remaining
+            return
+        self.warmers.pop(identity, None)
+        try:
+            current = await self.guardian.repository.get(identity, target)
+        except OptionDomainError as exc:
+            if exc.code != 'PROTECTION_NOT_FOUND':
+                raise
+            await self.drop(identity)
+        else:
+            await self.track(current)
+
+    def watch(self, identity, spec, *, model=False):
+        policy = (self.details[identity].exit_policy_override or spec.exit_policy) if identity in self.details else spec.exit_policy
+        spot = model or spec.entry_policy.underlying_trigger is not None or policy.rule is not None and policy.rule.mode == 'trailSpot'
+        existing = self.specs.get(identity)
+        require(existing is None or existing == spec, 'PROTECTION_SCOPE_CHANGED', 'Quote subscription cannot change its frozen plan.')
+        task = self.watchers.get(identity)
+        if task is not None and not task.done() and self.spot_required.get(identity) == spot:
+            return
+        if task is not None:
+            task.cancel()
+        self.specs[identity], self.spot_required[identity] = spec, spot
+        self.quote_times[identity] = {}
+        self.stream_errors.pop(identity, None)
+        self.spot_times.pop(identity, None)
+        self.covered.discard(identity)
+        self.coverage.setdefault(identity, asyncio.Event()).clear()
+        self.watchers[identity] = self.spawn(self._watch(identity, spec, spot))
+
+    async def _watch(self, identity, spec, spot):
+        failures = 0
+        while not self.stopping:
+            quotes = underlying = quote_task = spot_task = None
+            try:
+                market = self.guardian.market
+                require(market is not None and self.pubsub is not None, 'OPTION_STREAM_UNAVAILABLE', 'Guardian needs Market quote subscription transport.')
+                bindings = await frozen_quote_bindings(market, spec)
+                feed = select_option_feed(await market.capabilities(spec.execution_target))
+                owner = 'guardian_' + uuid4().hex
+                quotes = await market.stream_quotes(spec.execution_target, QuoteSubscription(
+                    **dataclass_to_payload(market_scope(spec.execution_target)), bindings=bindings, feed=feed,
+                    purpose='PROTECTION', max_age_ms=spec.entry_policy.max_quote_age_ms,
+                    max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms, owner_id=owner, lease_seconds=15), pubsub=self.pubsub)
+                if spot:
+                    underlying = await market.stream_underlying_quotes(UnderlyingSubscription(context=spec.execution_target,
+                        underlying=spec.legs[0].contract.underlying, owner_id=owner+'_spot'), pubsub=self.pubsub)
+                failures = 0
+                while True:
+                    if quote_task is None:
+                        quote_task = asyncio.create_task(anext(quotes))
+                    if underlying is not None and spot_task is None:
+                        spot_task = asyncio.create_task(anext(underlying))
+                    waiting = {quote_task} | ({spot_task} if spot_task is not None else set())
+                    done, _ = await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
+                    if quote_task in done:
+                        value = quote_task.result()
+                        quote_task = None
+                        observed = utc_datetime(value.quote_at)
+                        previous = self.quote_times[identity].get(value.canonical_id)
+                        if previous is None or observed >= previous:
+                            self.quote_times[identity][value.canonical_id] = observed
+                    if spot_task is not None and spot_task in done:
+                        value = spot_task.result()
+                        spot_task = None
+                        observed = utc_datetime(value.as_of)
+                        if observed >= self.spot_times.get(identity, observed):
+                            self.spot_times[identity] = observed
+                    if self.has_quotes(identity):
+                        self.coverage[identity].set()
+                        if identity not in self.covered:
+                            self.covered.add(identity)
+                            self.signals.notify('risk.options.authority', account_key(spec.execution_target))
+                    times = list(self.quote_times[identity].values()) + ([self.spot_times[identity]] if identity in self.spot_times else [])
+                    if times:
+                        expiry = min(times)+timedelta(milliseconds=spec.entry_policy.max_quote_age_ms, microseconds=1)
+                        self.schedule(identity, 'quote_expiry', expiry)
+                    if identity in self.details:
+                        self.enqueue(identity)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.stream_errors[identity] = exc
+                self.covered.discard(identity)
+                self.coverage[identity].clear()
+                await self.failure(identity, getattr(exc, 'code', 'OPTION_STREAM_UNAVAILABLE'))
+                definitive = isinstance(exc, OptionDomainError) and (exc.status < 500 or exc.code in {
+                    'EXECUTION_TARGET_CHANGED', 'OPTION_CONTEXT_REQUIRED', 'DATA_ENTITLEMENT_DENIED'})
+                if definitive:
+                    return
+                LOGGER.warning('Guardian quote subscription disconnected: %s', getattr(exc, 'code', type(exc).__name__))
+            finally:
+                for task in (quote_task, spot_task):
+                    if task is not None:
+                        task.cancel()
+                await asyncio.gather(*(task for task in (quote_task, spot_task) if task is not None), return_exceptions=True)
+                for source in (quotes, underlying):
+                    if source is not None:
+                        await source.aclose()
+            await asyncio.sleep(min(30, 0.5*2**min(failures, 6)))
+            failures += 1
+
+    def schedule(self, identity, kind, at):
+        key, token = (identity, kind), (identity, kind, at)
+        existing = self.timers.get(key)
+        if existing is not None and existing[0] == at:
+            return
+        if existing is not None:
+            existing[1].cancel()
+        if token in self.fired:
+            self.timers.pop(key, None)
+            return
+        def fire():
+            self.timers.pop(key, None)
+            self.fired.add(token)
+            self.spawn(self.deadline(identity, kind))
+        delay = max(0, (at-datetime.now(timezone.utc)).total_seconds())
+        self.timers[key] = (at, asyncio.get_running_loop().call_later(delay, fire))
+
+    async def track(self, details):
+        state = details.session
+        identity = state.protection_session_id
+        if state.status == 'CLOSED':
+            await self.drop(identity)
+            return
+        self.details[identity] = details
+        model = details.entry_authorization is not None and details.entry_authorization.risk_evidence is not None and details.entry_authorization.risk_evidence.model is not None
+        self.watch(identity, details.spec, model=model)
+        if state.lease_expires_at is not None:
+            expiry = utc_datetime(state.lease_expires_at)+timedelta(microseconds=1)
+            self.schedule(identity, 'lease_expiry', expiry)
+            if state.guardian_owner == self.guardian.instance_id:
+                self.schedule(identity, 'lease_renewal', expiry-timedelta(seconds=5))
+        else:
+            self.spawn(self.renew(identity))
+        self.schedule(identity, 'due', utc_datetime(details.effective_due_at or details.spec.exit_policy.due_at))
+        if details.entry_authorization is not None:
+            self.schedule(identity, 'entry_expiry', utc_datetime(details.entry_authorization.command.expires_at))
+            calendar = details.entry_authorization.risk_evidence.calendar if details.entry_authorization.risk_evidence else None
+            day = calendar.query.trade_date if calendar is not None else details.spec.entry_policy.trade_date
+            self.schedule(identity, 'entry_window', entry_window(details.spec, day)[1])
+        if details.close_authorization is not None:
+            self.schedule(identity, 'close_expiry', utc_datetime(details.close_authorization.command.expires_at))
+
+    async def deadline(self, identity, kind):
+        if identity not in self.details:
+            return
+        if kind in {'lease_renewal', 'lease_expiry'}:
+            await self.renew(identity)
+        elif kind == 'quote_expiry':
+            if not self.has_quotes(identity):
+                self.covered.discard(identity)
+                self.coverage[identity].clear()
+                await self.failure(identity, 'QUOTE_EXPIRED')
+        else:
+            details = self.details[identity]
+            state = details.session
+            try:
+                await self.guardian.repository.evaluate(identity, state.execution_target, owner=self.guardian.instance_id,
+                    epoch=state.guardian_epoch, time_only=True)
+            except OptionDomainError as exc:
+                await self.failure(identity, exc.code)
+            self.enqueue(identity, observe=True)
+
+    async def renew(self, identity):
+        async with self.lease_locks.setdefault(identity, asyncio.Lock()):
+            if identity not in self.details:
+                return
+            state = self.details[identity].session
+            ordinary_renewal = state.guardian_owner == self.guardian.instance_id and state.lease_expires_at is not None and (
+                utc_datetime(state.lease_expires_at) > datetime.now(timezone.utc))
+            try:
+                # Renewal is a fenced write command. The cached lease receipt
+                # is sufficient; no periodic state/position/price reads.
+                current = await self.guardian.heartbeat(self.details[identity])
+                await self.track(current)
+                if not ordinary_renewal:
+                    self.enqueue(identity, observe=True)
+            except OptionDomainError as exc:
+                await self.failure(identity, exc.code)
+            except Exception:
+                LOGGER.exception('Guardian lease renewal awaits its expiry deadline or a connection event')
+
+    async def failure(self, identity, reason):
+        details = self.details.get(identity)
+        if details is None:
+            return
+        state = details.session
+        try:
+            await self.guardian.repository.input_failure(identity, state.execution_target, owner=self.guardian.instance_id,
+                epoch=state.guardian_epoch, reason=reason)
+        except OptionDomainError:
+            pass
+
+    def enqueue(self, identity, *, observe=False):
+        self.pending[identity] = self.pending.get(identity, False) or observe
+        if identity not in self.jobs and identity not in self.queued:
+            self.queued.add(identity)
+            self.queue.put_nowait(identity)
+
+    async def inputs(self):
+        while True:
+            identity = await self.queue.get()
+            self.queued.discard(identity)
+            if identity not in self.jobs:
+                self.jobs[identity] = self.spawn(self.process(identity))
+
+    async def process(self, identity):
+        try:
+            while identity in self.pending and identity in self.details:
+                observe = self.pending.pop(identity)
+                state = self.details[identity].session
+                try:
+                    current = await self.guardian.repository.get(identity, state.execution_target)
+                    await self.guardian.advance(current, refresh_account=False, observe=observe, observation_only=True)
+                    current = await self.guardian.repository.get(identity, state.execution_target)
+                    await self.track(current)
+                except OptionDomainError as exc:
+                    await self.failure(identity, exc.code)
+                except Exception:
+                    LOGGER.exception('Guardian input awaits another source event: %s', identity)
+        finally:
+            self.jobs.pop(identity, None)
+
+    def refresh(self, target):
+        key = account_key(target)
+        self.dirty_accounts.add(key)
+        if key not in self.refreshes:
+            async def collect():
+                try:
+                    while key in self.dirty_accounts:
+                        self.dirty_accounts.discard(key)
+                        try:
+                            if self.guardian.account is not None:
+                                await self.guardian.account.snapshot(target, refresh=True)
+                        except Exception as exc:
+                            if isinstance(exc, asyncio.CancelledError):
+                                raise
+                            LOGGER.warning('Guardian account collection awaits new evidence: %s', getattr(exc, 'code', type(exc).__name__))
+                        for identity, details in list(self.details.items()):
+                            if details.session.execution_target == target:
+                                self.enqueue(identity, observe=True)
+                finally:
+                    self.refreshes.pop(key, None)
+            self.refreshes[key] = self.spawn(collect())
+
+    async def sync(self, keys=None, *, refresh=False, recover=False):
+        async with self.sync_lock:
+            await self._sync(keys, refresh=refresh, recover=recover)
+
+    async def _sync(self, keys=None, *, refresh=False, recover=False):
+        if recover:
+            await self.guardian.recover_once()
+        found, targets, after = set(), {}, ''
+        while True:
+            batch = await self.guardian.repository.active(after=after, account_keys=keys)
+            for details in batch:
+                state = details.session
+                identity = state.protection_session_id
+                found.add(identity)
+                targets[account_key(state.execution_target)] = state.execution_target
+                await self.track(details)
+                self.enqueue(identity, observe=True)
+            if len(batch) < 100:
+                break
+            after = batch[-1].session.protection_session_id
+        for identity, details in list(self.details.items()):
+            if identity not in found and (keys is None or account_key(details.session.execution_target) in keys):
+                await self.drop(identity)
+        if refresh:
+            for target in targets.values():
+                self.refresh(target)
+
+    async def sync_notified(self, keys=None, *, refresh=False, recover=False):
+        try:
+            await self.sync(keys, refresh=refresh, recover=recover)
+            self.ready.set()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self.ready.clear()
+            LOGGER.exception('Guardian projection awaits another committed source event or explicit command')
+
+    async def changes(self):
+        failures = 0
+        while True:
+            try:
+                changes = await self.signals.open()
+                self.transport_ready = True
+                await self.sync_notified(refresh=True, recover=True)
+                failures = 0
+                while True:
+                    hints = await changes.wait()
+                    reset = any(topic == 'runtime.resync' or topic == 'service.registry' and subject in {'orders', 'account', 'market-data', 'broker-runner'}
+                                for topic, subject in hints)
+                    relevant = {'risk.options.command', 'risk.options.schedule', 'risk.options.budget',
+                                'orders.options.state', 'orders.options.facts', 'orders.options.context',
+                                'runner.options.journal', 'options.account'}
+                    keys = {subject for topic, subject in hints if topic in relevant}
+                    if reset or keys:
+                        refresh = reset or any(topic == 'orders.options.facts' for topic, _ in hints)
+                        await self.sync_notified(None if reset or '*' in keys else keys, refresh=refresh,
+                            recover=reset or any(topic == 'orders.options.facts' for topic, _ in hints))
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                self.ready.clear()
+                self.transport_ready = False
+                LOGGER.exception('Guardian event subscription awaits transport recovery')
+                await asyncio.sleep(min(30, 0.5*2**min(failures, 6)))
+                failures += 1
+
+    async def drop(self, identity):
+        self.details.pop(identity, None)
+        if self.warmers.get(identity):
+            return
+        task = self.watchers.pop(identity, None)
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        for key, (_, timer) in list(self.timers.items()):
+            if key[0] == identity:
+                timer.cancel()
+                self.timers.pop(key, None)
+        for store in (self.specs, self.quote_times, self.spot_times, self.spot_required, self.coverage, self.pending, self.stream_errors):
+            store.pop(identity, None)
+        self.covered.discard(identity)
+        self.fired = {token for token in self.fired if token[0] != identity}
+
+    async def close(self):
+        self.stopping = True
+        for _, timer in self.timers.values():
+            timer.cancel()
+        self.timers.clear()
+        for task in list(self.tasks):
+            task.cancel()
+        await asyncio.gather(*list(self.tasks), return_exceptions=True)

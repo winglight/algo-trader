@@ -26,6 +26,8 @@ from src.risk_service.options_protection import OptionProtectionRepository
 from src.risk_service.options_guardian import OptionGuardian
 from src.risk_service.routes.options_protection import router as protection_router
 from tests.risk_service.test_exposure_repository_mariadb import database, request
+from ati_shared_sdk.common.change_workers import notifying_sessions
+from tests.options_change_fixture import MemoryChangeSignals
 
 ROOT = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.integration
@@ -56,6 +58,8 @@ def test_prepared_session_renews_independently_and_recovers_original_controls():
                 app.add_exception_handler(OptionDomainError, option_error_response)
             orders_app.state.option_writer_service = OptionWriterLeaseService(OptionWriterLeaseRepository(sessions), SimpleNamespace(guard=AsyncMock()))
             orders_app.include_router(lease_router)
+            signals = MemoryChangeSignals()
+            exposure.sessions = notifying_sessions(sessions, signals)
             protection = OptionProtectionRepository(exposure)
             risk_app.state.option_protection_repository = protection
             risk_app.include_router(protection_router)
@@ -71,6 +75,9 @@ def test_prepared_session_renews_independently_and_recovers_original_controls():
                     assert state.session.status == "PREPARED" and state.session.guardian_epoch == 1
                     assert receipt["reservation"]["status"] == "HELD"
                     assert await guardian.prepare(estimate, spec, orders_checkpoint="orders-0") == receipt
+                    hints = list(signals.events)
+                    await guardian.heartbeat(state)
+                    assert signals.events == hints, 'Lease keepalives must not wake downstream financial reads'
                     original_expiry = state.session.lease_expires_at
                     await guardian.run_once()
                     state = await client.get(identity, target)
@@ -86,6 +93,7 @@ def test_prepared_session_renews_independently_and_recovers_original_controls():
                     await guardian.run_once()
                     close = ProtectionCloseRequest(context=target, command_id="close", expected_version=tightened.session.resource_version, reason="USER")
                     requested = await client.request_close(identity, close)
+                    assert ('risk.options.command', scope.key) in signals.events
                     assert requested.session.status == "EXIT_REQUESTED" and requested.active_close_intent_id
                     assert await client.request_close(identity, close) == requested
                     blocked = await protection.input_failure(identity, target, owner=guardian.instance_id,

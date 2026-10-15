@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from copy import copy
 from datetime import timezone
 from uuid import uuid4
+from ati_shared_sdk.common.change_workers import notify_committed
 
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads, utc_datetime, utc_string
@@ -68,6 +69,19 @@ class OptionProtectionRepository:
                 payload=:payload,payload_hash=:hash,updated_at=UTC_TIMESTAMP(6) WHERE session_id=:id""", params)
         await self.exposure._event(session, params["key"], params["id"], kind,
             {"session_id": params["id"], "resource_version": params["version"], "state": details.model_dump(mode="json")})
+        # Ordinary lease keepalives are writes, not new financial inputs.
+        # Do not turn them into periodic downstream projection reads.
+        if kind != 'GUARDIAN_LEASE_OBSERVED':
+            notify_committed(session, 'risk.options.state', params['key'])
+        if kind in {'PROTECTION_PREPARED', 'TIGHTEN', 'REQUEST_CLOSE', 'OVERNIGHT_APPROVED',
+                    'LATE_EXPOSURE_RESTORED', 'RESIDUAL_EXIT_REQUESTED'}:
+            notify_committed(session, 'risk.options.command', params['key'])
+        if kind in {'PROTECTION_PREPARED', 'CLOSE_PERMIT_ISSUED', 'CLOSE_REPLACEMENT_AUTHORIZED',
+                    'ENTRY_REPLACEMENT_PREPARED'}:
+            notify_committed(session, 'risk.options.authority', params['key'])
+        if kind in {'PROTECTION_CLOSED', 'OVERNIGHT_APPROVED', 'OVERNIGHT_REVOKED', 'OVERNIGHT_REVIEWED',
+                    'CLOSE_PERMIT_ISSUED', 'CLOSE_REPLACEMENT_AUTHORIZED'}:
+            notify_committed(session, 'risk.options.schedule', params['key'])
         return details
 
     @staticmethod
@@ -282,7 +296,10 @@ class OptionProtectionRepository:
             details = self._change(details, session=dict(guardian_owner=lease.guardian_instance_id,
                 guardian_epoch=lease.guardian_epoch, lease_expires_at=lease.expires_at,
                 status="RECOVERING" if changed_owner else state.status), health_reasons=sorted(reasons))
-            return await self._save(session, details, "GUARDIAN_LEASE_OBSERVED")
+            result = await self._save(session, details, "GUARDIAN_LEASE_OBSERVED")
+            if changed_owner:
+                notify_committed(session, 'risk.options.state', account_key(lease.execution_target))
+            return result
 
     async def recovery_targets(self, *, after="", limit=100):
         async with self.sessions() as session:
@@ -321,10 +338,16 @@ class OptionProtectionRepository:
                     "RECOVERY_SCOPE_CONFLICT", "Orders activated another recovery intent.")
             return await self._save(session, self._change(details, recovery=notice.model_dump(mode="json")), "RECOVERY_ACTIVATED")
 
-    async def active(self, *, after="", limit=100):
+    async def active(self, *, after="", limit=100, account_keys=None):
+        params, predicate = {'after': after, 'limit': limit}, ''
+        if account_keys is not None:
+            if not account_keys:
+                return []
+            params.update({f'key_{i}': key for i, key in enumerate(sorted(account_keys))})
+            predicate = ' AND account_key IN (' + ','.join(':'+key for key in params if key.startswith('key_')) + ')'
         async with self.sessions() as session:
             result = await session.execute("""SELECT session_id FROM option_protection_session
-                WHERE status<>'CLOSED' AND session_id>:after ORDER BY session_id LIMIT :limit""", {"after": after, "limit": limit})
+                WHERE status<>'CLOSED' AND session_id>:after""" + predicate + ' ORDER BY session_id LIMIT :limit', params)
             return [await self._read(session, row["session_id"]) for row in result.mappings().all()]
 
     async def _writer(self, session, details, owner, epoch):
@@ -365,14 +388,15 @@ class OptionProtectionRepository:
             await self.exposure._lock(session, account_key(target))
             details = await self._read(session, identity, target)
             await self._writer(session, details, owner, epoch)
-            price_blocked = details.active_close_intent_id is not None and reason in {
-                "EXIT_BLOCKED_PRICE", "PRICE_POLICY_EXCEEDED", "ZERO_NET_PRICE_UNSUPPORTED"}
+            price_only = reason in {'QUOTE_EXPIRED', 'QUOTE_MISSING', 'MARKET_DATA_UNAVAILABLE', 'OPTION_STREAM_UNAVAILABLE'}
+            price_blocked = details.active_close_intent_id is not None and (price_only or reason in {
+                "EXIT_BLOCKED_PRICE", "PRICE_POLICY_EXCEEDED", "ZERO_NET_PRICE_UNSUPPORTED"})
             reasons = set(details.health_reasons + [reason])
             if price_blocked:
                 # Price availability is a health flag, not loss of the known
                 # inventory, exit intent or active closing-order state.
                 reasons.add("EXIT_BLOCKED_PRICE")
-            result = self._change(details, session={} if price_blocked else {"status": "RECOVERING"},
+            result = self._change(details, session={} if price_only or price_blocked else {"status": "RECOVERING"},
                 health_reasons=sorted(reasons))
             return await self._save(session, result, "PROTECTION_INPUTS_UNAVAILABLE")
 
@@ -433,7 +457,7 @@ class OptionProtectionRepository:
                         {"key": account_key(target)})
             return result
 
-    async def evaluate(self, identity, target, *, owner, epoch, market=None, time_only=False, underlying=None):
+    async def evaluate(self, identity, target, *, owner, epoch, market=None, time_only=False, underlying=None, observation_only=False):
         market = OptionMarketEvidence.model_validate(market.model_dump(mode="json")) if market is not None else None
         async with self.sessions() as session:
             budget = await self.exposure._lock(session, account_key(target))
@@ -449,7 +473,8 @@ class OptionProtectionRepository:
                         overnight_approval={**approval,'revoked':True,'revoke_reason':revoke_reason}), 'OVERNIGHT_REVOKED')
             if time_only and now < utc_datetime(details.effective_due_at or details.spec.exit_policy.due_at) and not budget["global_halt"]:
                 return details
-            decision, value, premium, reasons = evaluate_protection(details, market, now=now, global_halt=bool(budget["global_halt"]), underlying=underlying)
+            decision, value, premium, reasons = evaluate_protection(details, market, now=now, global_halt=bool(budget["global_halt"]),
+                underlying=underlying, observation_only=observation_only)
             reason = {"DUE_AT": "TIME", "MANUAL_CLOSE": "USER"}.get(decision.reason, decision.reason)
             payload = details.model_dump(mode="json")
             updates = dict(effective_stop_value=decimal_string(decision.state.effective_stop),
@@ -466,6 +491,8 @@ class OptionProtectionRepository:
                     updates["status"] = "EXIT_REQUESTED"
             old_reasons = set(details.last_evaluation.quality_reasons) if details.last_evaluation else set()
             health = set(details.health_reasons) - old_reasons - {"MARKET_EVALUATION_REQUIRED"}
+            if value is not None:
+                health -= {'QUOTE_EXPIRED', 'QUOTE_MISSING', 'MARKET_DATA_UNAVAILABLE', 'OPTION_STREAM_UNAVAILABLE'}
             health.update(reasons)
             if payload["active_close_intent_id"] and value is None:
                 health.add("EXIT_BLOCKED_PRICE")
@@ -474,7 +501,7 @@ class OptionProtectionRepository:
             evaluation = ProtectionEvaluation(evaluated_at=utc_string(now), action=decision.action, reason=decision.reason,
                 liquidation_value=value, entry_signed_premium=premium, market_snapshot_hash=market.snapshot_hash if market else None,
                 orders_checkpoint=details.session.orders_checkpoint, account_checkpoint=details.session.account_checkpoint,
-                quality_reasons=reasons)
+                quality_reasons=reasons, input_mode='OWNED_FILL_OBSERVATION' if observation_only else None)
             result = self._change(details, session=updates, health_reasons=sorted(health),
                 active_close_intent_id=payload["active_close_intent_id"], close_reason=payload["close_reason"],
                 requested_groups=payload["requested_groups"], trailing_active=decision.state.trailing_active,

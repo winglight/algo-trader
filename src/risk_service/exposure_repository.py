@@ -13,6 +13,7 @@ from typing import Callable, Literal
 from uuid import uuid4
 from contextlib import asynccontextmanager
 from copy import copy
+from ati_shared_sdk.common.change_workers import notify_committed
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator, model_serializer
 
@@ -229,6 +230,8 @@ class ExposureRepository:
             VALUES (:id,:key,:aggregate,:kind,:hash,:payload,:now)""",
             {"id": str(uuid4()), "key": account_key, "aggregate": aggregate_id, "kind": event_type,
              "hash": digest(payload), "payload": canonical_bytes(payload).decode(), "now": self._now()})
+        if event_type == 'ACCOUNT_CHECKPOINT':
+            notify_committed(session, 'risk.options.authority', account_key)
 
     async def authorize_dispatch(self, request, evidence, *, reduction_evidence=None):
         """Fresh read under the budget lock; never replay a claim-command receipt."""
@@ -329,6 +332,10 @@ class ExposureRepository:
                  "snapshot_hash": digest(snapshot.model_dump(mode="json")),
                  "broker_snapshot_id": snapshot.broker_snapshot_id or snapshot.snapshot_id})
             await self._event(session, key, key, "ACCOUNT_CHECKPOINT", {"snapshot_id": snapshot.snapshot_id, "checkpoint": snapshot.checkpoint})
+            if (bool(current['global_halt']) != snapshot.global_halt or bool(current['options_enabled']) != snapshot.options_enabled
+                or any(Decimal(str(current[field])) != decimal_value(getattr(snapshot, field)) for field in
+                       ('max_open_risk_cash', 'bp_limit_cash'))):
+                notify_committed(session, 'risk.options.budget', key)
 
     async def refresh_account(self, evidence: AccountEvidenceSnapshot):
         """Refresh observed funds without changing account activation or limits."""

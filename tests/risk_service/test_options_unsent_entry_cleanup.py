@@ -7,6 +7,7 @@ import pytest
 from src.risk_service.options_guardian import OptionGuardian
 from ati_shared_sdk.common.options.canonical import utc_string
 from ati_shared_sdk.common.options.models import ExecutionTarget
+from ati_shared_sdk.common.options.schedule import ny_date
 
 
 @pytest.mark.asyncio
@@ -19,7 +20,8 @@ async def test_expired_unsent_entry_cancels_then_finalizes_flat_terminal_group()
     current = NS(session=state, orders_evidence=NS(groups=[NS(order_group=group, resource_version=1)],
         ownership=NS(as_of=utc_string(now))), active_close_intent_id=None, close_reason=None,
         entry_authorization=NS(command=NS(expires_at=utc_string(now-timedelta(seconds=1)))),
-        spec=NS(entry_policy=NS(entry_deadline=utc_string(now+timedelta(hours=1)))), residual_exit=False)
+        spec=NS(entry_policy=NS(schedule=None,trade_date=ny_date(now),valid_from=utc_string(now-timedelta(hours=1)),
+            entry_deadline=utc_string(now+timedelta(hours=1)))), residual_exit=False)
     repository = NS(active=AsyncMock(return_value=[current]))
     orders = NS(cancel_group=AsyncMock())
     guardian = OptionGuardian(repository, orders=orders, instance_id='guardian')

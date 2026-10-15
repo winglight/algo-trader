@@ -35,6 +35,11 @@ class OptionEntryService:
         return self.guardian.repository
 
     async def evidence(self, request):
+        runtime = getattr(self.guardian, '_runtime', None)
+        if runtime is not None and runtime.transport_ready and not runtime.ready.is_set():
+            # An explicit assessment may recover a failed startup projection;
+            # no background timer repeatedly reads application state.
+            await runtime.sync_notified(refresh=True, recover=True)
         self.guardian.require_new_entry()
         target, spec = request.context, request.spec
         activation = getattr(self.guardian, "admission_activation", None)
@@ -153,6 +158,10 @@ class OptionEntryService:
         if previous is not None:
             return previous
         self.guardian.require_new_entry()
+        async with self.guardian.preparation_quotes(request):
+            return await self._prepare_current(request)
+
+    async def _prepare_current(self, request):
         target, spec, guardian = request.context, request.spec, self.guardian
         identity = self.repository.session_id(target, request.round_id)
         # Account/activity acquisition can outlast the 15s writer lease. It
