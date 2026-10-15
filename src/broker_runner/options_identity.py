@@ -13,6 +13,15 @@ from ati_shared_sdk.common.options.execution_identity_evidence import NativeIden
 from .options_journal import _payload, _row
 
 
+def check_native_origins(adapter, target, interpretation, source):
+    for execution in interpretation.executions:
+        origin = execution.origin
+        if origin is not None:
+            require(adapter.manifest().provider_id == target.broker == origin.provider_id and
+                    origin.source == source and origin.order_namespace == interpretation.session_key and bool(origin.match_candidate),
+                    "EXECUTION_ALIAS_INVALID", "Decoder must attest its provider, source, order namespace and execution candidate.")
+
+
 async def identity_page(journal, adapter, page):
     """Supplement legacy facts; never rewrite journal payloads or event IDs."""
     interpret = getattr(adapter, "normalize_option_execution_identity", None)

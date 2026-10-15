@@ -46,12 +46,16 @@ async def test_ib_current_account_uses_handshake_identity_without_waiting_for_ba
 
 
 @pytest.mark.asyncio
-async def test_ib_recovery_download_runs_once_per_connection_then_uses_callbacks():
+@pytest.mark.parametrize('broker,environment', [('IBKR','PAPER'),('IBKR','LIVE'),('provider-v3','PAPER'),('provider-v3','LIVE')])
+async def test_declared_recovery_download_runs_once_per_connection_then_uses_callbacks(broker,environment):
     from src.broker_runner.options_activity_worker import RunnerOptionActivityWorker
     from src.broker_runner.options_context import RunnerOptionContext
-    first = ExecutionTarget(broker='IBKR', environment='PAPER', account_id='paper-account',
-        profile_id='ibkr_paper', expected_generation=1)
-    adapter = SimpleNamespace(bind_option_account=lambda _: None, reconcile_options=AsyncMock())
+    from algo_trader_broker_sdk.options_backfill import OptionRecoveryPolicy
+    first = ExecutionTarget(broker=broker, environment=environment, account_id='test-account',
+        profile_id='adapter-profile', expected_generation=1)
+    adapter = SimpleNamespace(bind_option_account=lambda _: None, reconcile_options=AsyncMock(),
+        manifest=lambda: SimpleNamespace(provider_id=broker,environment=environment),
+        option_recovery_policy=lambda: OptionRecoveryPolicy('CALLBACK_RECONCILIATION'))
     context = SimpleNamespace(current_target=AsyncMock(return_value=first),
         scope=RunnerOptionContext.scope, verified_account=AsyncMock(return_value=(adapter, object())),
         guard=AsyncMock(), normalizer=None)

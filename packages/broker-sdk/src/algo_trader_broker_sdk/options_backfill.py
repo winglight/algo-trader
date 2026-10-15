@@ -8,8 +8,27 @@ pagination, but does not certify account reconciliation.
 
 from dataclasses import dataclass, field
 from datetime import timedelta
+from typing import Literal
 
 from .options import OptionDTO, OptionScope, check, timestamp
+
+
+@dataclass(frozen=True, slots=True)
+class OptionRecoveryPolicy(OptionDTO):
+    """Adapter-owned source declarations, independent of account environment."""
+    mode: Literal["NONE", "ACTIVITY_PAGES", "CALLBACK_RECONCILIATION"]
+    activity_source: str | None = None
+    execution_source: str | None = None
+    order_source: str | None = None
+    execution_activity_type: str | None = None
+
+    def __post_init__(self):
+        OptionDTO.__post_init__(self)
+        values = (self.activity_source, self.execution_source, self.order_source, self.execution_activity_type)
+        for value in values:
+            check(value is None or (type(value) is str and 0 < len(value) <= 128 and value.strip() == value),
+                  "Invalid native recovery source")
+        check(all(values) if self.mode == "ACTIVITY_PAGES" else not any(values), "Recovery source declaration is incomplete")
 
 
 @dataclass(frozen=True, slots=True)
