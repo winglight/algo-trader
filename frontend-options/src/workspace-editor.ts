@@ -168,6 +168,7 @@ export function bindWorkspaceEditor(panel:HTMLElement,item:Row,signal:AbortSigna
     if(value!=null){for(const key of ['entry','stop','take_profit'])(card.querySelector(`[name="leg-${key}"]`) as HTMLInputElement).value=String(key==='entry'?value:source==='B'&&layer.b_reference?layer.b_reference[key]:decimal(Number(layer.reference[key])*Number(value)/Number(layer.reference.entry)));}
    }
   }
+  panel.dispatchEvent(new window.CustomEvent('workspace-model-estimate',{detail:result}));
   syncNet();dirty();feedback('建议已更新 · '+nyInput(result.estimated_at)+' ET。人工覆盖已保留；保存、预检、确认后才冻结计划。'+(result.model_source?.reference_provenance?.calibrated_zero_curve===false?' 模型采用 SOFR 平坦研究曲线及当前已公布分红。':''));
  }).catch(onError),{signal});
  syncNet();updateClock();draw();

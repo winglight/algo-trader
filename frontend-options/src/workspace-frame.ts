@@ -1,4 +1,5 @@
 import {workspaceSpec,workspaceName} from './workspace-model';
+import {bindModelReadouts} from './workspace-model-readouts';
 import {bindWorkspaceChrome} from './workspace-chrome';
 import {request} from './api';
 import {marketMarkup,bindMarket} from './market-workspace';
@@ -67,6 +68,7 @@ export function bindWorkspaceFrame(item:Row,signal:AbortSignal,esc:Escape){
   if(!workspace.classList.contains('analysis-workspace')){bindWorkspaceFacts(workspace,item,signal,esc);bindWorkspaceArchive(workspace,item,signal,esc);}
   bindTimeline(workspace,item,signal,esc);
   bindMarket(workspace,item,signal,esc);
+  bindModelReadouts(workspace,item,signal);
 }
 
 function bindTimeline(workspace:HTMLElement,item:Row,signal:AbortSignal,esc:Escape){
