@@ -547,6 +547,7 @@ class OptionQuote(OptionDTO):
     oi: int | None
     oi_date: str | None
     native_greeks: NativeGreekObservation | None = field(default=None, metadata={"omit_if_none": True})
+    reference_pricing_allowed: bool | None = field(default=None, metadata={"omit_if_none": True})
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)

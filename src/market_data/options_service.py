@@ -18,12 +18,9 @@ from ati_shared_sdk.common.options.semantics import execution_status_available
 
 
 class OptionMarketService:
-    def __init__(self, runner, *, model_source=None, alpaca_paper_feed=None):
-        require(alpaca_paper_feed in {None, 'OPRA', 'INDICATIVE'},
-            'OPTION_FEED_REQUIRED', 'Alpaca Paper feed must be OPRA or INDICATIVE.')
+    def __init__(self, runner, *, model_source=None):
         self.runner = runner
         self.model_source = model_source
-        self.alpaca_paper_feed = alpaca_paper_feed
 
     async def model_inputs(self, query):
         require(self.model_source is not None, "MODEL_SOURCE_UNCONFIGURED", "Market model references are not configured.")
@@ -127,17 +124,8 @@ class OptionMarketService:
         scope, target = dataclass_to_payload(guard), query.context
         require(capabilities.quotes.status not in {"UNSUPPORTED", "UNKNOWN", "DENIED", "TEMPORARILY_UNAVAILABLE"},
                 "OPTIONS_QUOTES_UNAVAILABLE", "This connection does not currently supply option quotes.")
-        feeds = [feed for feed in capabilities.feeds if feed.upper() not in {"INDICATIVE", "DELAYED", "FROZEN", "PROVIDER_NATIVE"}]
-        feed = query.feed
-        if feed is None:
-            if target.broker == 'ALPACA' and target.environment == 'PAPER' and self.alpaca_paper_feed:
-                feed = self.alpaca_paper_feed
-            elif query.purpose == "RESEARCH" and "INDICATIVE" in capabilities.feeds:
-                feed = "INDICATIVE"
-            else:
-                require(len(feeds) == 1, "OPTION_FEED_REQUIRED", "Choose one explicit available realtime feed.")
-                feed = feeds[0]
-        require(feed in capabilities.feeds, "DATA_ENTITLEMENT_DENIED", "The connection does not advertise this feed.")
+        from ati_shared_sdk.common.options.market_reads import select_option_feed
+        feed = select_option_feed(capabilities, query.feed)
         native = await self.runner.option_snapshot(SnapshotRequest(**scope, bindings=tuple(bindings), feed=feed,
             purpose=query.purpose, max_age_ms=query.max_age_ms, max_leg_skew_ms=query.max_leg_skew_ms))
         await self.runner.guard_option_context(guard)

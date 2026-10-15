@@ -49,7 +49,6 @@ class AcceptImport(ReviewImport):
 
 class LocalImportService:
     def __init__(self, repository, *, verifier, market, guard, feed):
-        require(bool(feed), "IMPORT_FEED_UNCONFIGURED", "Import review requires an explicit market feed.")
         self.repository, self.sessions = repository, repository.sessions
         self.verifier, self.market, self.guard, self.feed = verifier, market, guard, feed
 
@@ -255,6 +254,8 @@ class LocalImportService:
         bundle = self.verifier.verify(envelope)
         target = ExecutionTarget.model_validate(current["context"])
         await self.guard.guard(target)
+        from ati_shared_sdk.common.options.market_reads import select_option_feed
+        feed = select_option_feed(await self.market.capabilities(target), self.feed)
         items = []
         for selection in bundle.selections:
             qualified = await self.qualify(selection, target)
@@ -265,7 +266,7 @@ class LocalImportService:
             if exact:
                 try:
                     snapshot = await self.market.raw_snapshot(target, SnapshotRequest(**dataclass_to_payload(market_scope(target)),
-                        bindings=tuple(item.binding for item in qualified.results), feed=self.feed, purpose="RESEARCH", max_age_ms=3000, max_leg_skew_ms=1000))
+                        bindings=tuple(item.binding for item in qualified.results), feed=feed, purpose="RESEARCH", max_age_ms=3000, max_leg_skew_ms=1000))
                     if not snapshot.complete:
                         reasons.append("REVIEW_QUOTES_INCOMPLETE")
                 except OptionDomainError as exc:

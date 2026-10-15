@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
 
@@ -63,11 +63,13 @@ class OptionCapabilities(OptionDTO):
     calendar: OptionCapability
     feeds: tuple[str, ...]
     shapes: tuple[OptionShapeCapability, ...]
+    default_feed: str | None = field(default=None, metadata={"omit_if_none": True})
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)
         check(all(value.strip() for value in (self.adapter_id, self.adapter_version, self.revision)), "Capability identity is required")
         check(timestamp(self.observed_at) < timestamp(self.expires_at), "Capability expiry must follow observation")
+        check(self.default_feed is None or self.default_feed in self.feeds, "Default feed must be advertised")
         check(len({(shape.structure, shape.route) for shape in self.shapes}) == len(self.shapes), "Duplicate capability shape/route")
 
     def require_entry(self, *, scope: OptionScope, structure: str, route: str, feed: str, now: datetime) -> OptionShapeCapability:
