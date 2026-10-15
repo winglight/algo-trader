@@ -1821,6 +1821,7 @@ def create_app(
         app.state.broker_switch_orchestrator = BrokerAdapterSwitchOrchestrator(
             store=BrokerSwitchStore(resources.redis_manager),
             control=HttpBrokerSwitchControl(
+                redis_manager=resources.redis_manager,
                 broker_runner_url=broker_runner_url,
                 watchdog_url=settings.service_watchdog_url
                 or "http://service-watchdog:8110",

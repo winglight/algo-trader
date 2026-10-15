@@ -148,11 +148,17 @@ class HttpBrokerSwitchControl:
         timeout: float = 10.0,
         target_probe_timeout: float = 8.0,
         crypto_target_probe_timeout: float = 45.0,
+        redis_manager=None,
+        signals=None,
     ) -> None:
         self.broker_runner_url = broker_runner_url.rstrip("/")
         self.watchdog_url = watchdog_url.rstrip("/")
         self.service_urls = {key: value.rstrip("/") for key, value in service_urls.items() if value}
         self.timeout = max(float(timeout), 1.0)
+        if signals is None and redis_manager is not None:
+            from ati_shared_sdk.common.change_signals import ChangeSignals
+            signals = ChangeSignals(redis_manager)
+        self.signals = signals
         # Target connection probes must fail fast even when ordinary service
         # calls are configured with a longer timeout. In particular, an
         # offline IB Gateway otherwise leaves its adapter retry loop running.
@@ -412,22 +418,10 @@ class HttpBrokerSwitchControl:
             raise RuntimeError(f"watchdog restart failed for {service}")
 
     async def verify_adapter(self, expected: str) -> None:
-        deadline = asyncio.get_running_loop().time() + 60.0
-        while asyncio.get_running_loop().time() < deadline:
-            try:
-                manifest = await self._get(f"{self.broker_runner_url}/broker/manifest")
-                runtime_identity = str(
-                    manifest.get("profile_id") or manifest.get("adapter_id") or ""
-                )
-                # A running adapter with the expected identity is a successful
-                # selection. Provider connectivity is diagnostic and may
-                # recover later; it must not roll back the user's selection.
-                if runtime_identity == expected:
-                    return
-            except Exception:
-                pass
-            await asyncio.sleep(1.0)
-        raise RuntimeError("broker target did not start with the expected manifest")
+        from .dependency_events import wait_for_dependency
+        await wait_for_dependency(lambda:self._get(f"{self.broker_runner_url}/broker/manifest"),
+            lambda manifest:str(manifest.get('profile_id') or manifest.get('adapter_id') or '') == expected,
+            signals=self.signals,services={'broker-runner'})
 
     async def reset_account_risk_state(self, target_adapter_id: str) -> None:
         risk_url = self.service_urls.get("risk")
@@ -446,24 +440,15 @@ class HttpBrokerSwitchControl:
     async def verify_execution_mode(
         self, expected_profile: str, expected_mode: str
     ) -> None:
-        deadline = asyncio.get_running_loop().time() + 60.0
-        while asyncio.get_running_loop().time() < deadline:
-            try:
-                ready = await self._get(f"{self.broker_runner_url}/readyz")
-                manifest = await self._get(f"{self.broker_runner_url}/broker/manifest")
-                if (
-                    ready.get("status") == "ready"
-                    and str(manifest.get("profile_id") or manifest.get("adapter_id") or "")
-                    == expected_profile
-                    and _manifest_execution_mode(manifest) == expected_mode
-                ):
-                    return
-            except Exception:
-                pass
-            await asyncio.sleep(1.0)
-        raise RuntimeError(
-            "broker target did not become ready with the expected execution mode"
-        )
+        from .dependency_events import wait_for_dependency
+        async def read():
+            ready,manifest = await asyncio.gather(self._get(f"{self.broker_runner_url}/readyz"),
+                self._get(f"{self.broker_runner_url}/broker/manifest"))
+            return ready,manifest
+        await wait_for_dependency(read,lambda result:result[0].get('status') == 'ready'
+            and str(result[1].get('profile_id') or result[1].get('adapter_id') or '') == expected_profile
+            and _manifest_execution_mode(result[1]) == expected_mode,
+            signals=self.signals,services={'broker-runner'})
 
     async def refresh_dependents(self) -> None:
         for service in DEPENDENT_SERVICES:
@@ -471,20 +456,9 @@ class HttpBrokerSwitchControl:
             await self._wait_for_healthy(service)
 
     async def _wait_for_healthy(self, service: str) -> None:
-        deadline = asyncio.get_running_loop().time() + 60.0
-        last_error: Exception | None = None
-        while asyncio.get_running_loop().time() < deadline:
-            try:
-                blockers = await self._health_blockers(service)
-                if not blockers:
-                    return
-                last_error = RuntimeError(blockers[0].message)
-            except Exception as exc:
-                last_error = exc
-            await asyncio.sleep(1.0)
-        raise RuntimeError(
-            f"dependent service {service} did not become healthy"
-        ) from last_error
+        from .dependency_events import wait_for_dependency
+        await wait_for_dependency(lambda:self._health_blockers(service),lambda blockers:not blockers,
+            signals=self.signals,services={service,'broker-runner'})
 
 
 class BrokerAdapterSwitchOrchestrator:
