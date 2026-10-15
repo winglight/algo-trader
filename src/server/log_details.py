@@ -59,7 +59,9 @@ def _secret(request: Request) -> bytes:
 
 
 def _signature(body: str, username: str, secret: bytes) -> str:
-    return hmac.new(secret, b"ati-log-detail-v1\0" + username.encode("utf-8") + b"\0" + body.encode("ascii"), hashlib.sha256).hexdigest()
+    # Public domain separator; the signing key comes only from runtime settings.
+    message = b"ati-log-detail-v1\0" + username.encode("utf-8") + b"\0" + body.encode("ascii")
+    return hmac.new(secret, message, hashlib.sha256).hexdigest()
 
 
 def _id_for(entry: LogEntry, module: str, username: str, secret: bytes) -> str:
