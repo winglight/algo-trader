@@ -1,0 +1,57 @@
+type Row=Record<string,any>;
+type Escape=(value:unknown)=>string;
+type Point={time:number,value:number,label:string};
+export type PriceReference={value:unknown,label:string,color?:string,input?:string,legId?:string};
+const timestamp=(value:unknown)=>Date.parse(String(value));
+const finite=(value:unknown)=>value!==null && value!==undefined && String(value).trim()!=='' && Number.isFinite(Number(value));
+const et=(value:unknown)=>new Date(String(value)).toLocaleString('zh-CN',{timeZone:'America/New_York',hour12:false});
+const axisTime=(value:number,seconds=false)=>new Date(value).toLocaleTimeString('zh-CN',{timeZone:'America/New_York',hour12:false,hour:'2-digit',minute:'2-digit',...(seconds?{second:'2-digit' as const}:{})});
+const referenceList=(values:PriceReference[],esc:Escape)=>`<div class="chart-reference-values">${values.filter(r=>finite(r.value)).map(r=>`<span style="color:${r.color||'#4d6cd8'}">${esc(r.label)} <b>${esc(r.value)}</b></span>`).join('')}</div>`;
+
+export function chartReferences(workspace:HTMLElement,spec:Row,item:Row,legId?:string):PriceReference[]{
+  const draftMode=!item.plan?.spec || !!item.draft && item.draft.spec.plan_version!==item.plan.version;
+  const card=legId?Array.from(workspace.querySelectorAll<HTMLElement>('[data-leg]')).find(card=>card.dataset.leg===legId):null;
+  const value=(name:string,saved:unknown)=>draftMode?(card||workspace).querySelector<HTMLInputElement|HTMLSelectElement>(`[name="${name}"]`)?.value??saved:saved;
+  const ref=legId?spec.exit_policy?.rule?.leg_prices?.find((r:Row)=>r.leg_id===legId):null;
+  const entry=legId?item.plan_reference_snapshot?.legs?.find((r:Row)=>r.leg_id===legId)?.entry_reference_price:spec.order_policy?.entry_signed_limit;
+  const mode=draftMode?workspace.querySelector<HTMLSelectElement>('#exit-rule')?.value:spec.exit_policy?.rule?.mode;
+  const keep=draftMode?workspace.querySelector<HTMLInputElement>('[name="keep-tp"]')?.checked:spec.exit_policy?.rule?.keep_take_profit;
+  return [
+    {value:value(legId?'leg-entry':'order_policy.entry_signed_limit',ref?.entry??entry),label:draftMode?'计划入场参考':'确认入场参考',color:'#4d6cd8',input:card&&draftMode?'leg-entry':undefined,legId},
+    {value:value(legId?'leg-stop':'exit_policy.initial_stop_value',legId?ref?.stop:spec.exit_policy?.initial_stop_value),label:'初始 SL 参考',color:'#d45d64',input:card&&draftMode?'leg-stop':undefined,legId},
+    {value:value(legId?'leg-take_profit':'exit_policy.take_profit_value',legId?ref?.take_profit:spec.exit_policy?.take_profit_value),label:mode?.startsWith('trail')&&!keep?'TP 参考（未启用）':'TP 参考',color:'#16816c',input:card&&draftMode?'leg-take_profit':undefined,legId},
+  ];
+}
+
+export function bindReferenceDrag(workspace:HTMLElement,signal:AbortSignal){
+  workspace.addEventListener('pointerdown',event=>{
+    const line=(event.target as Element).closest<SVGPathElement>('[data-price-input]');if(!line)return;
+    const svg=line.closest('svg')!,card=Array.from(workspace.querySelectorAll<HTMLElement>('[data-leg]')).find(card=>card.dataset.leg===line.dataset.priceLeg);
+    const input=card?.querySelector<HTMLInputElement>(`[name="${line.dataset.priceInput}"]`);if(!input)return;
+    event.preventDefault();const rect=svg.getBoundingClientRect(),low=Number(svg.dataset.priceLow),high=Number(svg.dataset.priceHigh);
+    const move=(e:PointerEvent)=>{const y=(e.clientY-rect.top)/rect.height*240;input.value=String(Math.max(.01,low+(210-y)/190*(high-low)).toFixed(2));};
+    const end=()=>{window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',end);window.removeEventListener('pointercancel',end);input.dispatchEvent(new Event('input',{bubbles:true}));};
+    window.addEventListener('pointermove',move,{signal});window.addEventListener('pointerup',end,{once:true,signal});window.addEventListener('pointercancel',end,{once:true,signal});
+  },{signal});
+}
+export function priceChart(series:Point[][],colors:string[],esc:Escape,reference:PriceReference[]=[],bars:Row[]=[],maxGap=10000,viewportWidth=700){
+  series=series.map(set=>[...new Map(set.filter(p=>Number.isFinite(p.time)&&Number.isFinite(p.value)).map(p=>[p.time,p])).values()].sort((a,b)=>a.time-b.time));
+  bars=bars.filter(b=>Number.isFinite(timestamp(b.time))&&['open','high','low','close'].every(key=>finite(b[key]))).sort((a,b)=>timestamp(a.time)-timestamp(b.time));
+  const points=series.flat(),values=[...points.map(p=>p.value),...bars.flatMap(b=>[Number(b.low),Number(b.high)])];
+  if(!values.length)return '<div class="chart-unavailable quote-empty">暂无该序列</div>'+referenceList(reference,esc);
+  const times=[...points.map(p=>p.time),...bars.map(b=>timestamp(b.time))],lo=Math.min(...values),hi=Math.max(...values),padding=Math.max((hi-lo)*.12,.01),min=lo-padding,max=hi+padding;
+  if(!times.length)return '<div class="chart-unavailable quote-empty">等待行情</div>';
+  // Use the card's actual width: a fixed viewBox plus max-height letterboxes wide charts.
+  const width=Math.max(220,viewportWidth),right=width-20,height=240,bottom=height-30;
+  const end=Math.max(...times),begin=Math.min(Math.min(...times),end-60000),x=(t:number)=>54+(t-begin)/(end-begin)*(right-54),y=(v:number)=>bottom-(v-min)/(max-min)*(bottom-20);
+  const grid=Array.from({length:4},(_,i)=>{const v=min+(max-min)*i/3;return `<path d="M54 ${y(v)}H${right}" stroke="#e8edf4" stroke-dasharray="2 4"/><text x="46" y="${y(v)+4}" text-anchor="end">${v.toFixed(2)}</text>`;}).join('');
+  const lines=series.map((set,i)=>{let last:Point|undefined;const path=set.map(p=>{const move=!last || p.time-last.time>maxGap;last=p;return `${move?'M':'L'}${x(p.time)} ${y(p.value)}`;}).join(' ');return `<path class="quote-series" d="${path}" fill="none" stroke="${colors[i]}" stroke-width="1.7"/>`+set.map(p=>`<circle cx="${x(p.time)}" cy="${y(p.value)}" r="2" fill="${colors[i]}"><title>${esc(p.label)}</title></circle>`).join('');}).join('');
+  const candleWidth=Math.min(9,Math.max(2,(right-54)*.8/Math.max(bars.length,1)));
+  const candles=bars.map(b=>{const color=Number(b.close)>=Number(b.open)?'#16816c':'#d45d64';return `<g class="native-candle" data-time="${esc(b.time)}"><title>${esc(et(b.time))} O ${esc(b.open)} H ${esc(b.high)} L ${esc(b.low)} C ${esc(b.close)} · 成交量 ${esc(b.volume)}</title><path d="M${x(timestamp(b.time))} ${y(Number(b.high))}V${y(Number(b.low))}" stroke="${color}"/><rect x="${x(timestamp(b.time))-candleWidth/2}" y="${Math.min(y(Number(b.open)),y(Number(b.close)))}" width="${candleWidth}" height="${Math.max(1,Math.abs(y(Number(b.open))-y(Number(b.close))))}" fill="${color}"/></g>`;}).join('');
+  const refs=reference.filter(r=>finite(r.value)&&Number(r.value)>=min&&Number(r.value)<=max).map(r=>`<path d="M54 ${y(Number(r.value))}H${right}" stroke="${r.color || '#4d6cd8'}" stroke-dasharray="5 4" ${r.input?`data-price-input="${esc(r.input)}" data-price-leg="${esc(r.legId||'')}" style="cursor:ns-resize;touch-action:none" stroke-width="8" stroke-opacity=".45"`:""}/><text x="${right-4}" y="${y(Number(r.value))-4}" text-anchor="end" style="fill:${r.color || '#4d6cd8'}">${esc(r.label)} ${esc(r.value)}</text>`).join('');
+  const offscale=reference.filter(r=>finite(r.value)&&(Number(r.value)<min||Number(r.value)>max)).map(r=>`<span style="color:${r.color||'#4d6cd8'}">${Number(r.value)>max?'↑':'↓'} ${esc(r.label)} ${esc(r.value)}</span>`).join(' · ');
+  const labelCount=Math.max(2,Math.min(5,Math.floor((right-54)/100)));
+  const axis=Array.from({length:labelCount},(_,i)=>{const t=begin+(end-begin)*i/(labelCount-1);return `<text x="${x(t)}" y="${height-6}" text-anchor="${i===0?'start':i===labelCount-1?'end':'middle'}">${esc(axisTime(t,(end-begin)/(labelCount-1)<60000))}${i===labelCount-1?' ET':''}</text>`;}).join('');
+  return `<svg class="market-plot" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="行情价格图" data-price-low="${min}" data-price-high="${max}">${grid}${candles}${lines}${refs}${axis}</svg>${offscale?`<small class="chart-offscale">${offscale}</small>`:''}${referenceList(reference,esc)}`;
+}
+
