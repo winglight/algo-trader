@@ -76,7 +76,7 @@ class OptionNativeLeg(OptionDTO):
 
 @dataclass(frozen=True, slots=True)
 class OptionExecutionOrigin(OptionDTO):
-    source: Literal["ALPACA_TRADE_UPDATES", "ALPACA_ACTIVITY_FILL"]
+    source: str
     order_id: str
     native_contract_id: str
     local_symbol: str
@@ -86,14 +86,11 @@ class OptionExecutionOrigin(OptionDTO):
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)
-        from uuid import UUID
-        for value in (self.order_id, self.native_contract_id):
-            try:
-                check(str(UUID(value)) == value, "Alpaca native identity must be a canonical UUID")
-            except ValueError as exc:
-                from .errors import BrokerContractError
-                raise BrokerContractError("Invalid Alpaca native identity") from exc
-        check(0 < len(self.local_symbol) <= 128 and self.local_symbol.strip() == self.local_symbol, "Invalid execution symbol")
+        for value in (self.source, self.order_id, self.native_contract_id, self.local_symbol):
+            check(type(value) is str and 0 < len(value) <= 128 and value.strip() == value, "Invalid execution origin reference")
+        for value in (self.provider_id, self.order_namespace, self.match_candidate):
+            check(value is None or (type(value) is str and 0 < len(value) <= 128 and value.strip() == value),
+                  "Invalid declared execution identity")
 
 
 @dataclass(frozen=True, slots=True)
