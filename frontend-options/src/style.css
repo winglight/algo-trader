@@ -171,3 +171,6 @@
 .draft-price-card .priceinputs label:has([name="leg-take_profit"]){color:var(--teal)}
 .price-plan-card>.section-note{padding:0 14px;font-size:10px;margin:10px 0 13px}
 .badge.red{background:#fceff2;color:#bb6173}
+.workspace-constraints{margin-top:14px}.workspace-constraints .plan-facts{margin:12px 0 8px}
+.workspace-constraints .plan-facts>div{padding:7px 0}.workspace-constraints .plan-facts dd{font-size:12px;font-weight:600}
+.workspace-constraints .section-note{font-size:10px;margin:10px 0}.workspace-constraints input{width:100%}

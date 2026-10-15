@@ -1,3 +1,4 @@
+import {paintConstraintSummary,signedReference} from './workspace-constraints';
 import {optionLabel} from './contract-labels';
 import {request,ApiError} from './api';
 type Row=Record<string,any>;
@@ -85,9 +86,10 @@ export function bindWorkspaceEditor(panel:HTMLElement,item:Row,signal:AbortSigna
  function syncNet(){
   const cards=Array.from(panel.querySelectorAll<HTMLElement>('[data-leg]'));
   for(const [key,target] of [['entry','order_policy.entry_signed_limit'],['stop','exit_policy.initial_stop_value'],['take_profit','exit_policy.take_profit_value']]){
-   const values=cards.map(c=>{const text=(c.querySelector(`[name="leg-${key}"]`) as HTMLInputElement).value;return text?Number(text)*Number(c.dataset.ratio):NaN;});
-   if(values.every(Number.isFinite) && input(target))input(target).value=decimal(values.reduce((a,b)=>a+b,0));
+   const values=cards.map(c=>({price:(c.querySelector(`[name="leg-${key}"]`) as HTMLInputElement).value,ratio:Number(c.dataset.ratio)}));
+   if(input(target))input(target).value=signedReference(values);
   }
+  paintConstraintSummary(panel,spec);
  }
  function selected(card:HTMLElement,source:string){
   const id=card.dataset.leg!,layer=estimate?.price_layers.find((v:Row)=>v.leg_id===id)||row(item.draft).price_layers?.find((v:Row)=>v.leg_id===id);
@@ -116,7 +118,9 @@ export function bindWorkspaceEditor(panel:HTMLElement,item:Row,signal:AbortSigna
  });
  for(const name of ['order_policy.entry_signed_limit','exit_policy.initial_stop_value','exit_policy.take_profit_value']){const control=input(name) as HTMLInputElement;if(control){control.readOnly=true;control.title='由逐腿价格与签名比例汇总';}}
  const mode=panel.querySelector<HTMLSelectElement>('#exit-rule')!;
- mode.addEventListener('change',()=>{panel.querySelector<HTMLElement>('#trailing-fields')!.hidden=!mode.value.startsWith('trail');panel.querySelector<HTMLElement>('#underlying-trailing')!.hidden=mode.value!=='trailSpot';dirty();},{signal});
+ mode.addEventListener('change',()=>{panel.querySelector<HTMLElement>('#trailing-fields')!.hidden=!mode.value.startsWith('trail');panel.querySelector<HTMLElement>('#underlying-trailing')!.hidden=mode.value!=='trailSpot';paintConstraintSummary(panel,spec);dirty();},{signal});
+ input('keep-tp').addEventListener('change',()=>paintConstraintSummary(panel,spec),{signal});
+ input('groups').addEventListener('input',()=>paintConstraintSummary(panel,spec),{signal});
  const pricing=panel.querySelector<HTMLSelectElement>('#pricing-method')!;
  pricing.value=row(spec.valuation_scenario).algorithm||'quote';
  pricing.addEventListener('change',()=>{if(['trigger','target'].includes(pricing.value)){opinion.checked=true;updateOpinion();}syncConditionalFields();dirty();},{signal});
@@ -165,5 +169,5 @@ export function bindWorkspaceEditor(panel:HTMLElement,item:Row,signal:AbortSigna
   }
   syncNet();dirty();feedback('建议已更新 · '+nyInput(result.estimated_at)+' ET。人工覆盖已保留；保存、预检、确认后才冻结计划。'+(result.model_source?.reference_provenance?.calibrated_zero_curve===false?' 模型采用 SOFR 平坦研究曲线及当前已公布分红。':''));
  }).catch(onError),{signal});
- updateClock();draw();
+ syncNet();updateClock();draw();
 }

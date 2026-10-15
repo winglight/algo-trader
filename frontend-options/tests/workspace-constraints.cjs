@@ -1,0 +1,23 @@
+const assert=require('node:assert/strict');
+const path=require('node:path');
+const esbuild=require(require.resolve('esbuild',{paths:[path.resolve(__dirname,'../node_modules')]}));
+(async()=>{
+ await esbuild.build({entryPoints:[path.resolve(__dirname,'../src/workspace-constraints.ts')],bundle:true,platform:'node',format:'cjs',outfile:'/tmp/options-workspace-constraints.cjs'});
+ const {signedReference,theoreticalMaxLoss}=require('/tmp/options-workspace-constraints.cjs');
+ const leg=(strike,ratio,right='C',extra={})=>({ratio,contract:{underlying:'SPY',expiry:'2026-10-16',currency:'USD',multiplier:100,deliverable_id:'STANDARD_100_SHARES',strike,right,...extra}});
+ assert.equal(signedReference([{price:'0.000000000001',ratio:1},{price:'0.000000000002',ratio:-1}]),'-0.000000000001');
+ assert.equal(signedReference([{price:'2.3',ratio:1},{price:'1.15',ratio:-2}]),'0');
+ assert.equal(signedReference([{price:'',ratio:1}]),'');
+ assert.equal(signedReference([{price:'1e2',ratio:1}]),'');
+ assert.equal(theoreticalMaxLoss([leg('600',1),leg('605',-1)],'1.5',2),'$300.00');
+ assert.equal(theoreticalMaxLoss([leg('600',-1),leg('605',1)],'-1',1),'$400.00');
+ assert.equal(theoreticalMaxLoss([leg('600',1),leg('605',-2),leg('610',1)],'1',1),'$100.00');
+ assert.equal(theoreticalMaxLoss([leg('600',-1,'P')],'-1',1),'$59,900.00');
+ assert.equal(theoreticalMaxLoss([leg('600',-1)],'-1',1),'无上界');
+ assert.equal(theoreticalMaxLoss([leg('600',1),leg('605',-1)],'1.230000000001',1),'$123.01');
+ assert.equal(theoreticalMaxLoss([leg('600',1),leg('605',-1)],'',1),'—');
+ assert.equal(theoreticalMaxLoss([leg('600',1),leg('605',-1,'C',{expiry:'2026-10-23'})],'1',1),'需服务端评估');
+ assert.equal(theoreticalMaxLoss([leg('600',1,'C',{deliverable_id:'ADJUSTED'})],'1',1),'需服务端评估');
+ assert.equal(theoreticalMaxLoss([leg('600',1,'C',{multiplier:50})],'1',1),'需服务端评估');
+ console.log('PASS: exact signed prices, debit/credit/ratio payoff bounds, conservative cents, unknown and unsupported inputs.');
+})().catch(error=>{console.error(error);process.exitCode=1});
