@@ -102,10 +102,22 @@ class LocalOptionsRepository:
         async with self.sessions() as session:
             head = await row(session, "SELECT sequence FROM option_local_event_cursor WHERE subject=:subject", {"subject": subject})
             item = await self.basket(session, basket_id, subject)
+            observed_at = await self.now(session)
+            trade_date = ny_date(observed_at)
+            # Same occupancy predicate as start(): counted entries persist across
+            # plan revisions; an uncounted active attempt reserves one round.
+            occupancy = await row(session, """SELECT
+                COALESCE(SUM(entry_counted=1),0) AS used,
+                COALESCE(SUM(entry_counted=0 AND active_basket_id IS NOT NULL),0) AS reserved,
+                COALESCE(SUM(entry_counted=1 AND trade_date=:day),0) AS daily_used,
+                COALESCE(SUM(entry_counted=0 AND active_basket_id IS NOT NULL AND trade_date=:day),0) AS daily_reserved
+                FROM option_local_round WHERE basket_id=:id""", {"id": basket_id, "day": trade_date})
             result = dict(basket_id=basket_id, status=item["status"], resource_version=item["resource_version"],
                           projection_revision=head["sequence"] if head else 0,
                           execution_target=checked(item["context"], item["context_hash"]), plan=None, origin=None, draft=None,
                           plan_reference_snapshot=None)
+            result["round_occupancy"] = dict(trade_date=trade_date, as_of=utc_string(observed_at),
+                **{key: int(value) for key, value in occupancy.items()})
             draft = await row(session, "SELECT * FROM option_local_draft WHERE basket_id=:id", {"id": basket_id})
             if draft is not None:
                 result["draft"] = checked(draft["payload"], draft["payload_hash"])
@@ -123,7 +135,7 @@ class LocalOptionsRepository:
                         checked(plan["reference_snapshot"], plan["reference_snapshot_hash"])).check(result["plan"]).model_dump(mode="json")
                 spec = result["plan"]["spec"]
                 result["start_request"] = dict(expected_version=item["resource_version"],
-                    plan_hash=content_hash("OptionExecutionSpec", spec), trade_date=entry_day(OptionExecutionSpec.model_validate(spec), await self.now(session)),
+                    plan_hash=content_hash("OptionExecutionSpec", spec), trade_date=entry_day(OptionExecutionSpec.model_validate(spec), observed_at),
                     execution_target=result["execution_target"])
             return result
 
