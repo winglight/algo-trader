@@ -8,7 +8,7 @@ type Row=Record<string,unknown>;
 const row=(value:unknown):Row=>value && typeof value==='object'?value as Row:{};
 const rows=(value:unknown):Row[]=>Array.isArray(value)?value.map(row):[];
 type Escape=(value:unknown)=>string;
-const time=(value:unknown)=>typeof value==='string' && !isNaN(Date.parse(value))?new Date(value).toLocaleString('zh-CN',{timeZone:'America/New_York',hour12:false})+' ET':value;
+const time=(value:unknown)=>{if(typeof value!=='string' || isNaN(Date.parse(value)))return value;const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(value)),get=(type:string)=>parts.find(part=>part.type===type)?.value;return `${get('month')}-${get('day')} ${get('hour')}:${get('minute')} ET`;};
 
 export function panelHead(id:string,title:string,extra=''){
   return `<header class="workspace-panelhead"><div class="pane-heading"><button type="button" class="pane-drag" data-pane-drag="${id}" aria-label="拖动${title}" title="调整布局后可拖动" draggable="false">⠿</button><h3>${title}</h3></div><div class="pane-tools">${extra}<button type="button" data-pane-collapse="${id}" aria-label="收起${title}" aria-expanded="true">−</button><button type="button" data-pane-expand="${id}" aria-label="放大${title}" aria-pressed="false">⛶</button></div></header>`;
@@ -21,14 +21,14 @@ export function workspaceGuide(){
 export function workspaceSummary(item:Row,esc:Escape){
   const plan=row(item.plan),spec=workspaceSpec(item),policy=row(spec.entry_policy),exit=row(spec.exit_policy);
   const selection=row(row(item.origin).selection),legs=rows(spec.legs),draftMode=!plan.spec || !!item.draft && spec.plan_version!==plan.version;
-  const metric=(id:string,label:string,value:unknown,note:string)=>`<div><label>${label}</label><strong data-workspace-${id}>${esc(value)}</strong><small data-workspace-${id}-note>${note}</small></div>`;
+  const metric=(id:string,label:string,value:unknown,note:string)=>`<div><label>${label}</label><strong data-workspace-${id}>${esc(value)}</strong><small data-workspace-${id}-note ${draftMode && ['net','stop'].includes(id)?'hidden':''}>${note}</small></div>`;
   return `<section class="card workspace-overview" aria-label="组合状态摘要"><div class="card-title"><h3>${esc(workspaceName(item))}</h3><span class="badge">${draftMode?'价格待确认':'已确认计划 v'+esc(plan.version)}</span><small>${esc(row(item.execution_target).broker)} · ${esc(row(item.execution_target).environment)}</small></div><div class="workspace-metrics">
-    <div><label>${esc(selection.underlying ?? row(legs[0]?.contract).underlying)} · Bid / Ask / Price</label><strong data-underlying-summary>— / — / —</strong><small data-underlying-summary-time>进入行情区域后更新报价</small></div>
-    ${metric('quantity','实际数量 / 合约张数',draftMode?legs.map(()=>0).join(' / '):'—',`${legs.length} 个固定合约 · ${draftMode?'分析阶段':'读取本轮归属数量'}`)}
+    <div><label>${esc(selection.underlying ?? row(legs[0]?.contract).underlying)} · Bid / Ask / Price</label><strong data-underlying-summary>— / — / —</strong></div>
+    ${metric('quantity','实际数量 / 合约张数',draftMode?legs.map(()=>0).join(' / '):'—',`· ${legs.length} 合约${draftMode?'':' · 读取本轮归属数量'}`)}
     ${metric('net','净浮盈 · 当前清算参考','—','实际现金流与持仓清算参考 · 未计未来平仓费')}
     ${metric('stop','有效 SL · 期权 / 净价',draftMode?'未激活':'—','计划止损不代表已激活保护')}
     ${metric('next','下一必须动作',time(policy.entry_deadline) ?? '待设置','每日开仓窗口截止')}
-    </div><div class="workspace-overview-foot"><span data-workspace-health>${draftMode?'草案分析 · 尚未执行':'正在读取本轮状态'}</span><span>绝对最晚持仓 ${esc(time(exit.due_at) ?? '待设置')}</span></div></section>`;
+    </div><div class="workspace-overview-foot"><div><span data-workspace-health>${draftMode?'尚无持仓':'正在读取本轮状态'}</span><span aria-hidden="true"> · </span><span data-underlying-summary-time>等待本地行情</span></div><span>绝对最晚持仓 ${esc(time(exit.due_at) ?? '待设置')}</span></div></section>`;
 }
 
 export function workspaceFooter(item:Row,esc:Escape){
