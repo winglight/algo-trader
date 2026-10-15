@@ -196,8 +196,16 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
             resumed = int(last_event_id)
             require(cursor in {0, resumed}, "EVENT_CURSOR_INVALID", "Query cursor and Last-Event-ID differ.")
             cursor = resumed
+        streaming = "text/event-stream" in accept.lower()
+        changes = None
+        if streaming and follow:
+            signals = service.repository.events.signals
+            require(signals is not None, 'EVENT_TRANSPORT_UNAVAILABLE', 'Durable change notification transport is required.')
+            # Capture the transport cursor before the SQL read. A commit
+            # during or after that read remains visible to the blocking wait.
+            changes = await signals.open()
         initial = await service.repository.events.feed(user.username, cursor=cursor, limit=limit)
-        if "text/event-stream" not in accept.lower():
+        if not streaming:
             return initial
         async def stream():
             page, position = initial, cursor
@@ -209,8 +217,18 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
                     if len(page["items"]) < limit:
                         return
                 elif len(page["items"]) < limit:
-                    yield ": keepalive\n\n"
-                    await asyncio.sleep(3)
+                    while True:
+                        remaining = (user.expires_at - datetime.now(timezone.utc)).total_seconds()
+                        if remaining <= 0:
+                            return
+                        try:
+                            async with asyncio.timeout(remaining):
+                                hints = await changes.wait()
+                        except asyncio.TimeoutError:
+                            return
+                        if any(topic == 'options.local' and subject in {'*', user.username}
+                               for topic, subject in hints):
+                            break
                 page = await service.repository.events.feed(user.username, cursor=position, limit=limit)
         return StreamingResponse(stream(), media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

@@ -88,6 +88,8 @@ def create_runtime(env=None):
     runner = BrokerRunnerClient(resolver("broker-runner"), redis_manager=redis, options_service_token=token)
     engine = create_async_engine(DatabaseSettings.from_env(env=env))
     repository, guard = LocalOptionsRepository(engine.session_factory()), RunnerGuard(runner)
+    from ati_shared_sdk.common.change_signals import ChangeSignals
+    signals = repository.events.signals = ChangeSignals(redis)
     verifier = exchange_verifier(env)
     imports = LocalImportService(repository, verifier=verifier, market=market, guard=guard,
         feed=None) if verifier is not None else None
@@ -108,6 +110,10 @@ def create_runtime(env=None):
         registry_key=env.get("SERVICE_REGISTRY_KEY", "services:registry"),
         url=env.get("OPTIONS_SERVICE_ADVERTISE_URL", "http://127.0.0.1:8118"),
         metadata={"health_path": "/health", "protocol": "option-execution/1.0"}), retry_attempts=1)
-    return create_app(service, jwt_secret=env["JWT_SECRET"], start_callbacks=(registrar.start,),
-        close_callbacks=(registrar.stop, risk.aclose, orders.aclose, protection.aclose, market.aclose, account.aclose, runner.close, engine.dispose, redis.close)
+    async def announce_recovery():
+        # Replay is from durable SQL cursors. This repairs a producer crash
+        # between its commit and publication without a background DB scan.
+        signals.notify('options.local')
+    return create_app(service, jwt_secret=env["JWT_SECRET"], start_callbacks=(registrar.start, announce_recovery),
+        close_callbacks=(signals.close, registrar.stop, risk.aclose, orders.aclose, protection.aclose, market.aclose, account.aclose, runner.close, engine.dispose, redis.close)
             + ((exchange.aclose,) if exchange is not None else ()))
