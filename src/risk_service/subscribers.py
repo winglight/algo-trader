@@ -26,8 +26,6 @@ __all__ = ["RiskDataMonitor"]
 LOGGER = logging.getLogger(__name__)
 
 _SUBSCRIPTION_RESTART_DELAY_SECONDS = 1.0
-_FILL_POSITION_REFRESH_ATTEMPTS = 3
-_FILL_POSITION_REFRESH_DELAY_SECONDS = 0.5
 
 
 class RiskDataMonitor:
@@ -324,23 +322,13 @@ class RiskDataMonitor:
             if effect
             else reduce_only is False
         )
-        last_result: tuple[PositionState, ...] | None = None
-        for attempt in range(1, _FILL_POSITION_REFRESH_ATTEMPTS + 1):
-            last_result = await self._service.refresh_positions_from_account(
-                reason="orders_fill",
-            )
-            if last_result is not None:
-                matching = [
-                    position
-                    for position in last_result
-                    if not symbol or position.symbol.strip().upper() == symbol
-                ]
-                if matching or not expects_open_position:
-                    await self._evaluate_positions(last_result)
-                    await self._service.publish_exit_summary_snapshot()
-                    return
-            if attempt < _FILL_POSITION_REFRESH_ATTEMPTS:
-                await asyncio.sleep(_FILL_POSITION_REFRESH_DELAY_SECONDS * attempt)
+        last_result = await self._service.refresh_positions_from_account(reason='orders_fill')
+        if last_result is not None:
+            matching = [position for position in last_result if not symbol or position.symbol.strip().upper() == symbol]
+            if matching or not expects_open_position:
+                await self._evaluate_positions(last_result)
+                await self._service.publish_exit_summary_snapshot()
+                return
 
         await self._service.publish_position_sync_alert(
             symbol=symbol or "UNKNOWN",
@@ -349,7 +337,7 @@ class RiskDataMonitor:
                 if last_result is not None and expects_open_position
                 else "account_position_refresh_failed_after_fill"
             ),
-            attempts=_FILL_POSITION_REFRESH_ATTEMPTS,
+            attempts=1,
         )
 
     async def _evaluate_price(self, price: PriceState) -> None:
