@@ -328,7 +328,7 @@ async def flex_coverage(request: Request):
 
 @router.post("/events/query")
 async def journal_events(request: Request):
-    _authorize(request, frozenset({"orders", "account"}))
+    runtime = _authorize(request, frozenset({"orders", "account"}))
     try:
         query = JournalQuery.model_validate(strict_json_loads(await request.body()))
     except ValidationError as exc:
@@ -343,6 +343,8 @@ async def journal_events(request: Request):
         # independently observed scope; reconnecting cannot revoke a read of
         # those immutable facts. Executing operations retain runtime guards.
         result = await journal.page(query)
+        from .options_identity import identity_page
+        result = await identity_page(journal, runtime.active_adapter(), result)
         return result.model_dump(mode="json")
     except BrokerCapabilityError as exc:
         raise OptionDomainError(exc.code, str(exc), status=409) from exc

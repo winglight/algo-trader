@@ -109,7 +109,7 @@ def test_concurrent_repeated_native_ids_are_all_retained_without_duplicate_norma
     asyncio.run(scenario())
 
 
-def test_delayed_old_connection_facts_remain_deliverable_but_old_context_http_is_fenced():
+def test_delayed_old_connection_facts_remain_deliverable_from_retained_verified_scope():
     async def scenario():
         async with database() as (journal, old, _, context, request):
             context.connection_changed()
@@ -119,8 +119,10 @@ def test_delayed_old_connection_facts_remain_deliverable_but_old_context_http_is
             async with runner_http(journal, context) as (client, _, _):
                 page = await client.option_journal_events(query(current))
                 assert page.events[0].raw.observed_target == old
-                with pytest.raises(OptionDomainError, match="EXECUTION_TARGET_CHANGED"):
-                    await client.option_journal_events(query(old))
+                old_page = await client.option_journal_events(query(old))
+                assert old_page.events == page.events and old_page.context == old
+                with pytest.raises(OptionDomainError, match="BROKER_EVIDENCE_SCOPE_UNKNOWN"):
+                    await client.option_journal_events(query(old.model_copy(update={"profile_id": "never-verified"})))
     asyncio.run(scenario())
 
 
@@ -279,7 +281,7 @@ def test_replay_fairness_passes_unresolved_early_receipts_and_wraps_after_new_li
     asyncio.run(scenario())
 
 
-def test_journal_api_authorization_and_context_change_after_read_cannot_return_unguarded_evidence():
+def test_journal_api_authorization_and_connection_change_preserve_verified_historical_evidence():
     async def scenario():
         async with database() as (journal, target, _, context, _):
             await journal.receive(target, source="fixture", raw_payload=b"raw")
@@ -294,8 +296,10 @@ def test_journal_api_authorization_and_context_change_after_read_cannot_return_u
                     context.connection_changed()
                     return result
                 journal.page = changed
-                with pytest.raises(OptionDomainError, match="EXECUTION_TARGET_CHANGED"):
-                    await client.option_journal_events(query(target))
+                page = await client.option_journal_events(query(target))
+                assert len(page.events) == 1 and page.context == target
+                with pytest.raises(OptionDomainError, match="BROKER_EVIDENCE_SCOPE_UNKNOWN"):
+                    await client.option_journal_events(query(target.model_copy(update={"account_id": "unverified-account"})))
     asyncio.run(scenario())
 
 
@@ -314,8 +318,8 @@ def test_connection_change_after_consumption_retains_facts_and_new_generation_re
                     return result
                 client.option_journal_events = changed
                 collector = OptionJournalCollector(sessions, client, RunnerOptionContextGuard(client))
-                with pytest.raises(OptionDomainError, match="EXECUTION_TARGET_CHANGED"):
-                    await collector.collect(target)
+                initial = await collector.collect(target)
+                assert initial["consumed_sequence"] == 2 and initial["unresolved_receipts"] == 0
                 assert len(await lots(sessions, target)) == 1
                 client.option_journal_events = original
                 current = target_of(await context.establish(request))
