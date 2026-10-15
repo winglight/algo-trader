@@ -12,9 +12,10 @@ from urllib.parse import quote
 from uuid import uuid4
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
 
+from src.server.browser_sessions import AUTH_CACHE_HEADERS
 from src.server.license import get_license_manager, screeners_access_allowed
 from src.server.cloud_runtime_config import normalize_pnl_review_credit_estimate
 from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
@@ -566,38 +567,57 @@ async def current_license_environment_compat(request: Request) -> dict[str, Any]
 
 
 @router.get("/license/eula/current", summary="Return current EULA version and content")
-async def get_current_eula(request: Request) -> dict[str, Any]:
+async def get_current_eula(request: Request, response: Response) -> dict[str, Any]:
     manager = get_license_manager(request)
-    return manager.get_current_eula()
+    try:
+        user = await get_current_user(request) if request.headers.get("authorization") else None
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), **AUTH_CACHE_HEADERS}
+        raise
+    result = dict(manager.get_current_eula())
+    accepted = bool(user and manager.is_eula_accepted(user.username))
+    result.update(accepted=accepted, accepted_version=result["version"] if accepted else None)
+    response.headers["Cache-Control"] = "no-store"
+    return result
 
 
 @compat_router.get("/license/eula/current", summary="Return current EULA version and content")
-async def get_current_eula_compat(request: Request) -> dict[str, Any]:
-    return await get_current_eula(request)
+async def get_current_eula_compat(request: Request, response: Response) -> dict[str, Any]:
+    return await get_current_eula(request, response)
 
 
 @router.post("/license/eula/accept", summary="Accept the current EULA")
 async def accept_current_eula(
     payload: EulaAcceptRequest,
     request: Request,
+    response: Response,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     manager = get_license_manager(request)
-    return manager.accept_eula(
-        username=user.username,
-        agreed=payload.agreed,
-        ip=request.client.host if request.client else None,
-        user_agent=request.headers.get("user-agent"),
-    )
+    response.headers.update(AUTH_CACHE_HEADERS)
+    try:
+        result = dict(manager.accept_eula(
+            username=user.username,
+            agreed=payload.agreed,
+            ip=request.client.host if request.client else None,
+            user_agent=request.headers.get("user-agent"),
+        ))
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), **AUTH_CACHE_HEADERS}
+        raise
+    accepted = manager.is_eula_accepted(user.username)
+    result.update(accepted=accepted, accepted_version=result["version"] if accepted else None)
+    return result
 
 
 @compat_router.post("/license/eula/accept", summary="Accept the current EULA")
 async def accept_current_eula_compat(
     payload: EulaAcceptRequest,
     request: Request,
+    response: Response,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
-    return await accept_current_eula(payload, request, user)
+    return await accept_current_eula(payload, request, response, user)
 
 
 @router.post("/license/waiting-list", summary="Join the waiting list and queue notification email")

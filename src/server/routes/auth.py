@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterable
 from datetime import datetime, timedelta
 import hmac
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi import HTTPException, status
 from pydantic import BaseModel, Field
 
 from ati_shared_sdk.common.http_security import AuthenticatedUser, create_access_token, get_current_user
+from src.server.browser_sessions import (
+    AUTH_CACHE_HEADERS, COOKIE_NAME, COOKIE_PATH, RefreshInvalid, SessionUnavailable, cookie_secure,
+    create_browser_access, get_session_store, require_browser_origin, set_refresh_cookie,
+)
 from ati_shared_sdk.common.user_preferences import get_user_preferences_repository
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -61,8 +66,14 @@ def _user_payload(user: AuthenticatedUser) -> dict:
 
 
 @public_router.post("/login", response_model=TokenResponse, summary="Authenticate user")
-async def login(payload: LoginRequest, request: Request) -> TokenResponse:
+async def login(payload: LoginRequest, request: Request, response: Response) -> TokenResponse:
     settings = getattr(request.app.state, "settings", None)
+    browser = request.headers.get("x-ati-client") == "browser"
+    if browser:
+        require_browser_origin(request, csrf=False)
+        cookie_secure(request)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
     expected_username = str(getattr(settings, "admin_username", "admin") or "")
     expected_password = str(getattr(settings, "admin_password", "admin") or "")
     if not (
@@ -72,9 +83,18 @@ async def login(payload: LoginRequest, request: Request) -> TokenResponse:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Invalid username or password",
+            headers=AUTH_CACHE_HEADERS,
         )
+    if browser:
+        try:
+            session = await asyncio.to_thread(lambda: get_session_store(request.app).create(settings))
+            token, expires_in = create_browser_access(settings, session)
+        except SessionUnavailable as exc:
+            raise HTTPException(503, detail={"code": "auth_unavailable"}, headers=AUTH_CACHE_HEADERS) from exc
+        set_refresh_cookie(response, request, session)
+        return TokenResponse(access_token=token, expires_in=expires_in)
     secret = getattr(settings, "jwt_secret", "change-me")
-    expiry_minutes = getattr(settings, "jwt_expiry_minutes", 60)
+    expiry_minutes = getattr(settings, "token_expire_minutes", 60)
     expires_in = int(timedelta(minutes=expiry_minutes).total_seconds())
     token = create_access_token(
         payload.username,
@@ -89,8 +109,8 @@ async def login(payload: LoginRequest, request: Request) -> TokenResponse:
 @compat_public_router.post(
     "/login", response_model=TokenResponse, summary="Authenticate user (compat)"
 )
-async def compat_login(payload: LoginRequest, request: Request) -> TokenResponse:
-    return await login(payload, request)
+async def compat_login(payload: LoginRequest, request: Request, response: Response) -> TokenResponse:
+    return await login(payload, request, response)
 
 
 @router.get("/me", response_model=dict, summary="Return current user details")
@@ -137,3 +157,44 @@ async def compat_update_preferences(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict:
     return await update_preferences(payload, request, user)
+
+
+
+@compat_public_router.post("/auth/refresh", response_model=TokenResponse)
+async def refresh(request: Request, response: Response) -> TokenResponse:
+    require_browser_origin(request)
+    cookie_secure(request)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+    token = request.cookies.get(COOKIE_NAME)
+    if not token:
+        raise HTTPException(401, detail={"code": "refresh_invalid"}, headers=AUTH_CACHE_HEADERS)
+    try:
+        session = await asyncio.to_thread(lambda: get_session_store(request.app).refresh(token, request.app.state.settings))
+        access, seconds = create_browser_access(request.app.state.settings, session)
+    except RefreshInvalid as exc:
+        # Never delete/set a cookie on failed refresh: a newer concurrent login wins.
+        raise HTTPException(401, detail={"code": "refresh_invalid"}, headers=AUTH_CACHE_HEADERS) from exc
+    except SessionUnavailable as exc:
+        raise HTTPException(503, detail={"code": "auth_unavailable"}, headers=AUTH_CACHE_HEADERS) from exc
+    set_refresh_cookie(response, request, session)
+    return TokenResponse(access_token=access, expires_in=seconds)
+
+
+@compat_public_router.post("/auth/logout", status_code=204)
+async def logout(request: Request) -> Response:
+    require_browser_origin(request)
+    secure = cookie_secure(request)
+    try:
+        await asyncio.to_thread(lambda: get_session_store(request.app).revoke(
+            request.cookies.get(COOKIE_NAME), request.app.state.settings,
+            sid=getattr(request.state, "browser_session_id", None)))
+    except SessionUnavailable as exc:
+        raise HTTPException(503, detail={"code": "auth_unavailable"}, headers=AUTH_CACHE_HEADERS) from exc
+    hub = getattr(request.app.state, "websocket_hub", None)
+    close_invalid = getattr(hub, "close_invalid_browser_clients", None)
+    if callable(close_invalid):
+        await close_invalid()
+    response = Response(status_code=204, headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
+    response.delete_cookie(COOKIE_NAME, path=COOKIE_PATH, secure=secure, httponly=True, samesite="lax")
+    return response
