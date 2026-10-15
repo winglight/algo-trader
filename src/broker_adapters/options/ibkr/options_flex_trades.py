@@ -11,7 +11,7 @@ from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.models import ExecutionTarget
 from ati_shared_sdk.common.options.order_events import BROKER_FACT, LegExecutionFact
 
-from .options_journal import RunnerOptionJournal, _payload, _row
+from src.broker_runner.options_journal import RunnerOptionJournal, _payload, _row
 
 SOURCE = "IB_FLEX_TRADE_CANCEL"
 

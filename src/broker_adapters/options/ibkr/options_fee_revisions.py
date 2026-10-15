@@ -9,7 +9,7 @@ from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest
 from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.order_events import BROKER_FACT, BrokerFactBatch, LegFeeFact
-from .options_journal import _payload, _row
+from src.broker_runner.options_journal import _payload, _row
 from .options_flex_trades import family_prefix
 
 

@@ -73,20 +73,18 @@ async def _invoke(request, request_type, response_type, method, *, allowed=READE
         dispatch = getattr(request.app.state, "option_dispatch_service", None)
         lifecycle = getattr(request.app.state, "option_lifecycle_archive", None)
         normalizer = getattr(runtime, "normalizer", None)
-        flex_options = {}
-        if active.adapter_id == "alpaca_paper" and lifecycle is not None:
-            flex_options["lifecycle_state"] = lifecycle.revision_state(scope)
-        if active.adapter_id == "ibkr_paper" and lifecycle is not None and method == "option_lifecycle_events":
-            flex_options["flex_state"] = lifecycle.flex_state(scope)
-            if normalizer is not None:
-                target = ExecutionTarget(broker=verified.broker, environment=scope.environment.upper(), account_id=scope.account,
-                    profile_id=scope.profile_id, expected_generation=scope.expected_generation)
-                async def resolve_contract(native, symbol):
-                    try:
-                        return await normalizer._resolve(target, active.adapter_id, native, symbol)
-                    except OptionDomainError:
-                        raise BrokerContractError("Flex lifecycle needs retained exact qualification") from None
-                flex_options["resolve_contract"] = resolve_contract
+        from src.broker_adapters.options import state_extension
+        extension = state_extension(active)
+        native_options = {}
+        if lifecycle is not None:
+            target = ExecutionTarget(broker=verified.broker, environment=scope.environment.upper(), account_id=scope.account,
+                profile_id=scope.profile_id, expected_generation=scope.expected_generation)
+            async def resolve_contract(native, symbol):
+                try:
+                    return await normalizer._resolve(target, active.adapter_id, native, symbol)
+                except OptionDomainError:
+                    raise BrokerContractError('Native lifecycle needs retained exact qualification') from None
+            native_options = extension.read_kwargs(lifecycle,scope,method,resolve_contract if normalizer is not None else None)
         async def retain_lifecycle(raw):
             return await lifecycle.retain(scope, raw)
         if method in {"option_capabilities", "option_account_permissions"} and isinstance(runtime, RunnerOptionContext):
@@ -98,9 +96,9 @@ async def _invoke(request, request_type, response_type, method, *, allowed=READE
                 return await dispatch.repository.native_request(scope, client_order_id)
             result = await active.reconcile_options(parsed, resolve_order=resolve_order)
         elif method == "option_lifecycle_events" and lifecycle is not None:
-            result = await active.option_lifecycle_events(parsed, retain_evidence=retain_lifecycle, **flex_options)
+            result = await active.option_lifecycle_events(parsed, retain_evidence=retain_lifecycle, **native_options)
         elif method == "option_account_state" and lifecycle is not None:
-            result = await active.option_account_state(parsed, retain_lifecycle=retain_lifecycle, **flex_options)
+            result = await active.option_account_state(parsed, retain_lifecycle=retain_lifecycle, **native_options)
         else:
             result = await getattr(active, method)(parsed)
         checked, _ = await runtime.guard(scope)
@@ -276,7 +274,8 @@ async def import_flex_statement(request: Request):
     scope = RunnerOptionContext.scope(upload.context)
     try:
         active, verified = await runtime.verified_account(scope)
-        require(active.adapter_id == "ibkr_paper" and verified.broker == "IBKR", "FLEX_BROKER_INVALID", "Flex import requires the verified IB adapter.")
+        from src.broker_adapters.options import state_extension
+        extension = state_extension(active)
         archive = getattr(request.app.state, "option_lifecycle_archive", None)
         normalizer = getattr(runtime, "normalizer", None)
         require(archive is not None and normalizer is not None, "FLEX_STORAGE_UNAVAILABLE", "Flex imports require durable source and qualification storage.")
@@ -288,7 +287,7 @@ async def import_flex_statement(request: Request):
                 return await normalizer._resolve(upload.context, active.adapter_id, native, symbol)
             except OptionDomainError:
                 raise BrokerContractError("Flex lifecycle needs retained exact qualification") from None
-        store = archive.flex_state(scope)
+        store = extension.statement_store(archive,scope)
         await active.import_option_flex_statement(scope, upload.raw_bytes(), retain_evidence=retain,
             resolve_contract=resolve, flex_state=store)
         checked, _ = await runtime.guard(scope)
@@ -297,7 +296,7 @@ async def import_flex_statement(request: Request):
     except BrokerContractError as exc:
         raise OptionDomainError("FLEX_FILE_INVALID", str(exc)) from exc
     except BrokerConnectionError as exc:
-        raise OptionDomainError("BROKER_CONNECTION_UNAVAILABLE", "Verified IB connection is unavailable.", status=503) from exc
+        raise OptionDomainError("BROKER_CONNECTION_UNAVAILABLE", "Verified native connection is unavailable.", status=503) from exc
 
 
 @router.post("/lifecycle/flex/coverage")
@@ -308,22 +307,23 @@ async def flex_coverage(request: Request):
     try:
         query = FlexCoverageQuery.model_validate(strict_json_loads(await request.body()))
     except ValidationError as exc:
-        raise OptionDomainError("FLEX_COVERAGE_INVALID", "Use a scoped IB account and bounded native dates.") from exc
+        raise OptionDomainError("FLEX_COVERAGE_INVALID", "Use a scoped native account and bounded report dates.") from exc
     scope = RunnerOptionContext.scope(query.context)
     try:
         active, verified = await runtime.verified_account(scope)
-        require(active.adapter_id == "ibkr_paper" and verified.broker == "IBKR", "FLEX_BROKER_INVALID", "Coverage requires the verified IB adapter.")
+        from src.broker_adapters.options import state_extension
+        extension = state_extension(active)
         archive = getattr(request.app.state, "option_lifecycle_archive", None)
         require(archive is not None, "FLEX_STORAGE_UNAVAILABLE", "Durable statement storage is unavailable.")
         active.bind_option_account(verified)
-        result = await archive.flex_state(scope).coverage(query)
+        result = await extension.statement_store(archive,scope).coverage(query)
         checked, _ = await runtime.guard(scope)
         require(checked is active, "EXECUTION_TARGET_CHANGED", "Adapter changed while reading coverage.")
         return result.model_dump(mode="json")
     except BrokerContractError as exc:
         raise OptionDomainError("FLEX_COVERAGE_INVALID", str(exc)) from exc
     except BrokerConnectionError as exc:
-        raise OptionDomainError("BROKER_CONNECTION_UNAVAILABLE", "Verified IB connection is unavailable.", status=503) from exc
+        raise OptionDomainError("BROKER_CONNECTION_UNAVAILABLE", "Verified native connection is unavailable.", status=503) from exc
 
 
 @router.post("/events/query")

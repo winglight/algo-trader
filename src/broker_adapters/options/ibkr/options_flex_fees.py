@@ -11,7 +11,7 @@ from ati_shared_sdk.common.options.order_events import LegFeeFact
 from .options_fee_revisions import sequence
 from .options_flex import generated_time
 from .options_flex_trades import matching_execution, target_of
-from .options_journal import RunnerOptionJournal, _payload, _row
+from src.broker_runner.options_journal import RunnerOptionJournal, _payload, _row
 
 SOURCE = "IB_FLEX_STATEMENT_FEE"
 
