@@ -47,14 +47,16 @@ class GuardedOptionCancel:
                  "phase": "ACKNOWLEDGED" if wire else "UNKNOWN", "receipt": canonical_bytes(wire).decode() if wire else None,
                  "hash": digest(wire) if wire else None})
 
-    async def retain_native(self, command, request, original, payload):
+    async def retain_native(self, command, request, original, payload, *, proof):
         require(type(payload) is bytes and 0 < len(payload) <= 1024 * 1024,
                 "NATIVE_CANCEL_INVALID", "Native cancellation evidence must be bounded bytes.")
         wire = strict_json_loads(payload)
-        require(type(wire) is dict and wire.get("source") == "IB_OPTION_CANCEL_PREPARATION_V1"
-                and wire.get("command_id") == request.command_id and wire.get("parent_order_ref") == command.parent_order_ref
-                and wire.get("request_fingerprint") == order_fingerprint(request)
-                and wire.get("original_fingerprint") == order_fingerprint(original),
+        from src.broker_adapters.options.base import NativePreparationProof
+        require(type(proof) is NativePreparationProof and proof.provider_id == command.request.context.broker
+                and type(wire) is dict and proof.payload_hash == digest(wire)
+                and proof.command_id == request.command_id and proof.parent_order_ref == command.parent_order_ref
+                and proof.request_fingerprint == order_fingerprint(request)
+                and proof.original_fingerprint == order_fingerprint(original),
                 "NATIVE_CANCEL_INVALID", "Native cancellation differs from its original authorized order.")
         async with self.dispatch.repository.sessions() as session:
             params = dict(key=account_key(command.request.context), id=command.request.command_id)
@@ -84,7 +86,9 @@ class GuardedOptionCancel:
         native_options = {}
         if getattr(active, "option_native_cancel_preparation_version", None) == 1:
             async def retain_native(payload):
-                await self.retain_native(command, native, original, payload)
+                from src.broker_adapters.options import state_extension
+                proof = state_extension(active).preparation(payload,cancel=True)
+                await self.retain_native(command, native, original, payload, proof=proof)
             native_options["retain_native"] = retain_native
         approval, started = None, False
         def check():
