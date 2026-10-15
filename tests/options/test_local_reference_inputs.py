@@ -32,7 +32,9 @@ def documents(q):
 @pytest.mark.asyncio
 async def test_local_provider_guard_and_scope_without_cloud_transport():
     q=query(); collector=SimpleNamespace(collect=AsyncMock(return_value=dict(documents=documents(q),provenance=dict(environment='local'))))
-    runtime=SimpleNamespace(guard=AsyncMock())
+    collector.for_adapter=lambda adapter:collector
+    active=object()
+    runtime=SimpleNamespace(guard=AsyncMock(return_value=(active,'native')))
     # Normalize defaults before hashing the evidence wire.
     from ati_shared_sdk.common.options.reference_inputs import OptionReferenceInput
     collector.collect.return_value['documents']=[OptionReferenceInput.model_validate(d).model_dump(mode='json',by_alias=True) for d in documents(q)]
@@ -46,7 +48,7 @@ async def test_local_provider_guard_and_scope_without_cloud_transport():
     assert records['RATES'][0]['available_at']==evidence.observed_at and provenance['environment']=='local'
     corrupted=evidence.model_dump(mode='json',by_alias=True);corrupted['query']['context']['account_id']='another-account'
     with pytest.raises(ValueError,match='MODEL_INPUT_SOURCE_MISMATCH'):LocalReferenceEvidence.model_validate(corrupted)
-    runtime.guard.side_effect=[None,OptionDomainError('EXECUTION_TARGET_CHANGED','reconnected')]
+    runtime.guard.side_effect=[(active,'native'),OptionDomainError('EXECUTION_TARGET_CHANGED','reconnected')]
     with pytest.raises(OptionDomainError,match='EXECUTION_TARGET_CHANGED'):await read_references(collector,runtime,q)
 
 

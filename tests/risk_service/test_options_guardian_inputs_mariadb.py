@@ -848,6 +848,8 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     market.runner_app.state.option_reference_collector=SimpleNamespace(collect=AsyncMock(return_value=dict(
                                         documents=[OptionReferenceInput.model_validate(d).model_dump(mode='json',by_alias=True) for d in source_documents],
                                         provenance=dict(environment='local',research_only=True))))
+                                    reference_collector=market.runner_app.state.option_reference_collector
+                                    reference_collector.for_adapter=lambda active:reference_collector
                                     market.service.model_source=BrokerModelReferenceSource()
                                     local.proposals.model_source=LocalModelSource()
                                     detail=(await local_http.get(path)).json()
