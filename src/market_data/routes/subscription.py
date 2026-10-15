@@ -9,6 +9,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, model_validator
+from fastapi.responses import StreamingResponse
 from datetime import UTC, datetime
 
 from src.market_data.config import MarketDataSubscription
@@ -48,6 +49,16 @@ def _get_service(request: Request) -> MarketDataService:
             detail="Market data streaming service unavailable",
         )
     return service
+
+
+@router.get('/subscription/events')
+async def subscription_events(subscription_id: str = Query(...,min_length=1,max_length=500),
+                              service: MarketDataService = Depends(_get_service)):
+    if subscription_id not in service._subscriptions:
+        raise HTTPException(404,'Subscription not found')
+    from src.market_data.subscription_events import encoded_subscription_frames
+    return StreamingResponse(encoded_subscription_frames(service,subscription_id),media_type='text/event-stream',headers={
+        'Cache-Control':'no-cache','X-Accel-Buffering':'no'})
 
 
 def _latest_price_payload(latest: Mapping[str, Any]) -> dict[str, Any]:

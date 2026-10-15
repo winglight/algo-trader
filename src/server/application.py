@@ -1583,6 +1583,9 @@ def create_app(
             current_orders_client = getattr(app.state, "orders_client", None)
             if current_orders_client is not None:
                 await current_orders_client.aclose()
+            current_market_streams = getattr(app.state,'market_stream_manager',None)
+            if current_market_streams is not None:
+                await current_market_streams.close()
             current_market_client = getattr(app.state, "market_data_client", None)
             if current_market_client is not None:
                 await current_market_client.aclose()
@@ -2032,6 +2035,7 @@ def create_app(
                 resources.market_subscription_coordinator = subscription_coordinator
                 app.state.market_subscription_coordinator = subscription_coordinator
                 hub.add_disconnect_listener(subscription_coordinator.release_client)
+            subscription_coordinator._client = market_client
             stream_manager = resources.market_stream_manager
             redis_forwarding_available = resources.redis_manager is not None
             poll_enabled = settings.enable_market_data_polling
@@ -2045,6 +2049,7 @@ def create_app(
                     hub,
                     subscription_coordinator,
                     market_client,
+                    redis_manager=resources.redis_manager,
                     poll_interval=settings.market_data_poll_interval,
                     min_poll_interval=settings.market_data_poll_interval_min,
                     max_poll_interval=settings.market_data_poll_interval_max,
@@ -2054,6 +2059,8 @@ def create_app(
                 resources.market_stream_manager = stream_manager
                 app.state.market_stream_manager = stream_manager
                 hub.add_disconnect_listener(stream_manager.release_client)
+            if stream_manager is not None:
+                await stream_manager.resume_sources(client=market_client)
 
         _ensure_runtime_dependencies()
 
@@ -2257,6 +2264,7 @@ def create_app(
                     hub,
                     subscription_coordinator,
                     market_data_client,
+                    redis_manager=resources.redis_manager,
                     poll_interval=settings.market_data_poll_interval,
                     min_poll_interval=settings.market_data_poll_interval_min,
                     max_poll_interval=settings.market_data_poll_interval_max,

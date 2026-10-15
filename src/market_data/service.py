@@ -2369,6 +2369,8 @@ class MarketDataService:
         self._subscriptions_lock = asyncio.Lock()
         self._state_lock = asyncio.Lock()
         self._payload_changed = asyncio.Event()
+        from .subscription_events import SubscriptionPayloadEvents
+        self._subscription_payload_events = SubscriptionPayloadEvents()
         self._latest_dom: dict[str, Mapping[str, Any]] = {}
         self._latest_ticker: dict[str, Mapping[str, Any]] = {}
         self._latest_price: dict[str, Mapping[str, Any]] = {}
@@ -3307,6 +3309,7 @@ class MarketDataService:
 
     def _clear_subscription_stream_tracking(self, subscription_id: str) -> None:
         """Discard runtime-only watchdog state when a subscription lifecycle ends."""
+        self._subscription_payload_events.notify(subscription_id)
 
         for marks in (
             self._stream_resubscribe_attempts,
@@ -7603,6 +7606,7 @@ class MarketDataService:
             LOGGER.exception("Failed to publish market data payload to %s", channel)
 
     async def _mark_stream_push(self, subscription_id: str, stream: str, *, delivery_kind='PUSH') -> None:
+        self._subscription_payload_events.notify(subscription_id)
         changed, self._payload_changed = self._payload_changed, asyncio.Event()
         changed.set()
         if delivery_kind != 'PUSH':
