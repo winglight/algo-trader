@@ -114,7 +114,10 @@ class _FakeRedis:
         self.expirations.append((key, seconds))
 
     async def lrange(self, key: str, start: int, end: int) -> list[Any]:
-        return list(self.lists.get(key, []))
+        values = self.lists.get(key, [])
+        start = start if start >= 0 else max(0, len(values) + start)
+        end = end if end >= 0 else len(values) + end
+        return list(values[start : end + 1])
 
     def pipeline(self) -> _FakePipeline:
         return _FakePipeline(self)
@@ -593,3 +596,20 @@ async def test_calendar_history_cannot_report_ready_after_retention_discards_ses
         assert status["covered_start"] == bars[-1000]["timestamp"]
     else:
         assert status["reason"] is None
+
+
+@pytest.mark.asyncio
+async def test_history_cache_status_never_transfers_full_history() -> None:
+    redis = _FakeRedis()
+    calls = []
+    original = redis.lrange
+
+    async def bounded_range(key, start, end):
+        assert (start, end) in {(0, 0), (-1, -1)}
+        calls.append((start, end))
+        return await original(key, start, end)
+
+    redis.lrange = bounded_range
+    manager = HistoryCacheManager(redis_manager=_FakeRedisManager(redis), provider=_FakeProvider(), fetcher=None)
+    assert await manager._bar_time_bounds(redis, key=redis_bar_key("MNQ", "1m"), symbol="MNQ") == (None, None)
+    assert calls == [(0, 0), (-1, -1)]
