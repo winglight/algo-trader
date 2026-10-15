@@ -90,6 +90,7 @@ export function bindWorkspaceEditor(panel:HTMLElement,item:Row,signal:AbortSigna
    if(input(target))input(target).value=signedReference(values);
   }
   paintConstraintSummary(panel,spec);
+  panel.dispatchEvent(new window.CustomEvent('workspace-reference-changed'));
  }
  function selected(card:HTMLElement,source:string){
   const id=card.dataset.leg!,layer=estimate?.price_layers.find((v:Row)=>v.leg_id===id)||row(item.draft).price_layers?.find((v:Row)=>v.leg_id===id);
