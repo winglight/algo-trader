@@ -367,7 +367,7 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
 
     @app.get("/options-api/v1/baskets/{basket_id}")
     async def read(basket_id: str, user=Depends(get_current_user)):
-        return await service.repository.read(basket_id, user.username)
+        return await service.read(basket_id, user.username)
 
     @app.get("/options-api/v1/performance")
     async def performance(query: PerformanceQuery = Depends(), user=Depends(get_current_user)):

@@ -71,30 +71,27 @@ async def frozen_market(service, basket_id, subject, plan_id, draft_version=None
     else:
         plan = basket["plan"]
         require(plan is not None and plan["plan_id"] == plan_id, "CHART_PLAN_CHANGED", "Refresh the confirmed workspace plan.")
-    if plan is None:
-        origin = basket["origin"]
-        spec = AnalysisMarketContext(execution_target=basket["execution_target"], legs=origin["selection"]["legs"],
-            bindings=[AnalysisBinding(contract_id=binding["canonical_id"], provider_contract_id=binding["broker_contract_id"],
-                local_symbol=binding["local_symbol"], exchange=binding["exchange"], generation=basket["execution_target"]["expected_generation"])
-                for binding in origin["bindings"]],
-            entry_policy=AnalysisQuotePolicy(trade_date=datetime.now(ZoneInfo("America/New_York")).date().isoformat()))
-    else:
-        spec = OptionExecutionSpec.model_validate(plan["spec"])
-    require(service.proposals is not None, "OPTION_MARKET_UNAVAILABLE", "Local Market is unavailable.")
-    try:
-        await service.guard.guard(spec.execution_target)
-    except OptionDomainError as exc:
-        if exc.code not in {'EXECUTION_TARGET_CHANGED', 'OPTION_CONTEXT_REQUIRED'}:
-            raise
-        from .preferences import check_draft_reconnection
-        target = await service.guard.current()
-        check_draft_reconnection(basket, target)
-        await service.guard.guard(target)
-        # Charts use the current connection of the same account. The saved
-        # draft/confirmation and its execution authority remain immutable.
-        spec = spec.model_copy(update={'execution_target': target,
-            'bindings': [binding.model_copy(update={'generation': target.expected_generation}) for binding in spec.bindings]})
-    return spec, service.proposals.market
+    require(service.proposals is not None, 'OPTION_MARKET_UNAVAILABLE', 'Local Market is unavailable.')
+    from .analysis_context import current_analysis_target, resolve_legs
+    if basket.get('status') == 'RUNNING':
+        require(plan is not None,'CHART_CONTEXT_REQUIRED','Active rounds require their frozen plan.')
+        frozen=OptionExecutionSpec.model_validate(plan['spec'])
+        await service.guard.guard(frozen.execution_target)
+        return frozen,service.proposals.market
+    frozen=OptionExecutionSpec.model_validate(plan['spec']) if plan is not None else None
+    legs=list(frozen.legs) if frozen is not None else [EconomicLeg.model_validate(value) for value in basket['origin']['selection']['legs']]
+    target=await current_analysis_target(service)
+    resolved=await resolve_legs(service,legs,target)
+    spec=AnalysisMarketContext(execution_target=target,legs=legs,
+        bindings=[AnalysisBinding(contract_id=leg.contract.contract_id,
+            provider_contract_id=resolved[leg.contract.contract_id].binding.broker_contract_id,
+            local_symbol=resolved[leg.contract.contract_id].binding.local_symbol,
+            exchange=resolved[leg.contract.contract_id].binding.exchange,generation=target.expected_generation) for leg in legs],
+        entry_policy=AnalysisQuotePolicy(trade_date=frozen.entry_policy.trade_date if frozen is not None else datetime.now(ZoneInfo('America/New_York')).date().isoformat(),
+            max_quote_age_ms=frozen.entry_policy.max_quote_age_ms if frozen is not None else 3000,
+            max_leg_skew_ms=frozen.entry_policy.max_leg_skew_ms if frozen is not None else 1000),
+        plan_version=frozen.plan_version if frozen is not None else 0)
+    return spec,service.proposals.market
 
 
 async def native_bindings(service, market, spec):

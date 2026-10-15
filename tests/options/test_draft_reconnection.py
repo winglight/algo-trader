@@ -9,31 +9,27 @@ from src.options_service.imports import check_review_reconnection
 from src.options_service.imports import LocalImportService
 
 
-def test_unconfirmed_draft_reconnects_only_to_the_same_account():
+def test_inactive_draft_can_choose_current_account_but_active_round_cannot():
     old = dict(broker='IBKR', environment='PAPER', account_id='paper-account', profile_id='ibkr_paper', expected_generation=6)
     current = dict(execution_target=old, status='DRAFT', plan=None)
     target = lambda **changes: SimpleNamespace(model_dump=lambda **kwargs: {**old, 'expected_generation': 7, **changes})
     assert check_draft_reconnection(current, target()) == old
-    for changes in ({'account_id': 'other-account'}, {'environment': 'LIVE'}, {'expected_generation': 6}):
-        with pytest.raises(OptionDomainError, match='same broker account'):
-            check_draft_reconnection(current, target(**changes))
-    frozen = {'plan_id':'frozen'}
-    assert check_draft_reconnection({**current, 'status':'CLOSED','plan':frozen}, target()) == old
-    assert frozen == {'plan_id':'frozen'}
-    with pytest.raises(OptionDomainError, match='active round'):
-        check_draft_reconnection({**current, 'status':'RUNNING','plan':frozen}, target())
+    for changes in ({'account_id':'other-account'},{'broker':'ALPACA','profile_id':'alpaca_paper','expected_generation':1},{'environment':'LIVE'}):
+        assert check_draft_reconnection(current,target(**changes))==old
+    with pytest.raises(OptionDomainError,match='active round'):
+        check_draft_reconnection({**current,'status':'RUNNING'},target())
 
 
-def test_pending_import_can_be_reviewed_again_after_same_account_reconnection():
+def test_pending_import_can_be_reviewed_on_another_current_adapter():
     old = dict(broker='IBKR', environment='PAPER', account_id='paper-account', profile_id='ibkr_paper', expected_generation=16)
     new = {**old, 'expected_generation': 17}
     check_review_reconnection(dict(context=old, status='REVIEWED'), new)
     check_review_reconnection(dict(context=None, status='RECEIVED'), new)
-    for changes in ({'account_id':'another-account'}, {'environment':'LIVE'}, {'profile_id':'another-profile'}, {'expected_generation':15}):
-        with pytest.raises(OptionDomainError, match='same broker account'):
-            check_review_reconnection(dict(context=old, status='REVIEWED'), {**new, **changes})
-    with pytest.raises(OptionDomainError, match='accepted drafts retain'):
-        check_review_reconnection(dict(context=old, status='ACCEPTED'), new)
+    for changes in ({'account_id':'another-account'},{'broker':'ALPACA','profile_id':'another-profile','expected_generation':1}):
+        check_review_reconnection(dict(context=old,status='REVIEWED'),{**new,**changes})
+    with pytest.raises(OptionDomainError,match='accepted review remains immutable'):
+        check_review_reconnection(dict(context=old,status='ACCEPTED'),new)
+
 
 
 @pytest.mark.asyncio

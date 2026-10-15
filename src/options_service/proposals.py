@@ -127,15 +127,6 @@ class LocalProposalService:
                     "ROUND_ACTIVE", "A running round keeps its confirmed plan.")
             require(request.spec.plan_version == basket["plan_version"] + 1,
                     "PLAN_VERSION_CONFLICT", "Draft must name the next plan version.")
-            if refresh_context is not None:
-                from .preferences import check_draft_reconnection
-                check_draft_reconnection(dict(execution_target=checked(basket["context"], basket["context_hash"]),
-                    plan=basket["current_plan_id"], status=basket["status"]), request.spec.execution_target)
-                require(checked(basket["context"], basket["context_hash"]) == refresh_context,
-                        "EXECUTION_TARGET_CHANGED", "Draft connection changed during save.")
-                target = request.spec.execution_target.model_dump(mode="json")
-                await session.execute("UPDATE option_local_basket SET context=:context,context_hash=:hash WHERE basket_id=:id",
-                    {"id": basket_id, "context": wire(target), "hash": digest(target)})
             result = {"basket_id": basket_id, "resource_version": request.expected_version + 1, **body}
             from .workspace_estimates import validate_draft_estimate
             layers = await validate_draft_estimate(self.repository, session, basket_id, request)

@@ -21,10 +21,8 @@ def check_review_reconnection(current, target):
     previous = current['context']
     if previous is None or previous == target:
         return
-    require(current['status'] in {'RECEIVED', 'REVIEW_PENDING', 'REVIEWED'}
-            and all(previous[key] == target[key] for key in ('broker', 'environment', 'account_id', 'profile_id'))
-            and target['expected_generation'] > previous['expected_generation'],
-            'EXECUTION_TARGET_CHANGED', 'Re-review requires the same broker account and a newer connection; accepted drafts retain their original binding.')
+    require(current['status'] in {'RECEIVED','REVIEW_PENDING','REVIEWED'},
+        'IMPORT_REVIEW_FINALIZED','An accepted review remains immutable; price the resulting basket through the current Runner.')
 
 
 class ReceiveImport(EvidenceModel):
@@ -202,9 +200,7 @@ class LocalImportService:
                     ON DUPLICATE KEY UPDATE conflict_id=conflict_id""", dict(id=conflict_id, subject=subject, payload=wire(evidence), hash=digest(evidence)))
                 await self.receipt(session, subject, command_id, "RECEIVE", body, result, saved["import_id"])
                 return result
-            if payload:
-                require(body["context"] is None or payload["context"] == body["context"], "IMPORT_SCOPE_CONFLICT", "Import is already bound to another execution target.")
-            else:
+            if not payload:
                 payload = dict(import_id=identity, subject=subject, context=body["context"], envelope=body["envelope"],
                     bundle=bundle.model_dump(mode="json", by_alias=True), resource_version=0, status="RECEIVED",
                     review=None, last_receipt=None, receipt_revision=0, reasons=[])

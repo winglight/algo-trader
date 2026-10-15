@@ -66,7 +66,7 @@ async def accept_import(service, identity, request, subject, command_id):
                     retained = checked(previous["payload"], previous["payload_hash"])
                     if retained["selection"]["content_hash"] != selection.content_hash:
                         result["reason_codes"] = ["ORIGIN_HASH_CONFLICT"]
-                    elif retained["subject"] != subject or retained["context"] != current["context"]:
+                    elif retained["subject"] != subject:
                         result["reason_codes"] = ["ORIGIN_ALREADY_BOUND"]
                     else:
                         result.update(status="ACCEPTED_AS_DRAFT", basket_id=previous["basket_id"])
@@ -77,7 +77,6 @@ async def accept_import(service, identity, request, subject, command_id):
                         ON DUPLICATE KEY UPDATE basket_id=basket_id""", dict(id=basket_id, subject=subject,
                         key=account_key(request.context), context=wire(current["context"]), hash=digest(current["context"])))
                     basket = await service.repository.basket(session, basket_id, subject, lock=True)
-                    require(checked(basket["context"], basket["context_hash"]) == current["context"], "ORIGIN_ALREADY_BOUND", "Source basket binds another target.")
                     origin = dict(issuer=bundle.iss, import_id=identity, bundle_id=bundle.bundle_id, subject=subject,
                         context=current["context"], selection=selection.model_dump(mode="json", by_alias=True),
                         bindings=item["bindings"], review_hash=review["review_hash"])

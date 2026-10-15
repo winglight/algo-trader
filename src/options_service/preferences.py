@@ -19,9 +19,7 @@ def check_draft_reconnection(current, target):
     fresh = target.model_dump(mode="json")
     require(current["status"] in {"DRAFT", "CONFIRMED", "READY", "CLOSED"},
             "PLAN_RECONNECTION_REQUIRED", "An active round must reconcile its original connection first.")
-    require(all(old[key] == fresh[key] for key in ("broker", "environment", "account_id", "profile_id"))
-            and fresh["expected_generation"] > old["expected_generation"],
-            "EXECUTION_TARGET_CHANGED", "Draft reconnection must retain the same broker account and environment.")
+    require(old != fresh, 'EXECUTION_TARGET_CHANGED', 'Select a different current execution context before replacing it.')
     return old
 
 
@@ -61,48 +59,16 @@ async def save_preferences(service, basket_id, request, subject, command_id):
     current = await service.repository.read(basket_id, subject)
     origin = current["origin"]
     require(origin is not None, "PLAN_SOURCE_REQUIRED", "An accepted source selection is required.")
-    # Reuse the same retained draft's immutable bindings when editing. Initial
-    # construction uses the broker's explicit single-contract tick metadata,
-    # never guesses a tick from a combo price or a browser value.
-    prior = current["draft"] or current["plan"]
-    context = current["execution_target"]
-    from ati_shared_sdk.common.options.models import ExecutionTarget
-    target = ExecutionTarget.model_validate(context)
-    refresh_context = None
-    try:
-        await service.guard.guard(target)
-    except OptionDomainError as exc:
-        if exc.code not in {"EXECUTION_TARGET_CHANGED", "OPTION_CONTEXT_REQUIRED"}:
-            raise
-        target = await service.guard.current()
-        refresh_context = check_draft_reconnection(current, target)
-        await service.guard.guard(target)
-        context = target.model_dump(mode="json")
-    if prior:
-        bindings = prior["spec"]["bindings"]
-        if refresh_context is not None:
-            bindings = [{**binding, "generation": target.expected_generation} for binding in bindings]
-        async with service.repository.sessions() as session:
-            now = await service.repository.now(session)
-    else:
-        require(service.proposals is not None, "PROPOSALS_UNCONFIGURED", "Local Market is required for binding metadata.")
-        capabilities = await service.proposals.market.capabilities(target)
-        async with service.repository.sessions() as session:
-            now = await service.repository.now(session)
-        require(utc_datetime(capabilities.observed_at) <= now < utc_datetime(capabilities.expires_at),
-                "CAPABILITY_EXPIRED", "Refresh broker metadata before saving preferences.")
-        native = {value["canonical_id"]: value for value in origin["bindings"]}
-        bindings = []
-        for leg in origin["selection"]["legs"]:
-            contract, raw = leg["contract"], native[leg["contract"]["contract_id"]]
-            tick=single_contract_tick(capabilities,contract,target)
-            require(raw["adapter_id"] == capabilities.adapter_id and raw["adapter_version"] == capabilities.adapter_version,
-                    "CONTRACT_BINDING_CHANGED", "Review source bindings after an adapter change.")
-            bindings.append(dict(leg_id=leg["leg_id"], contract_id=contract["contract_id"], broker=target.broker,
-                environment=target.environment, profile_id=target.profile_id, generation=target.expected_generation,
-                provider_contract_id=raw["broker_contract_id"], local_symbol=raw["local_symbol"], exchange=raw["exchange"],
-                trading_class=None, min_tick=tick, qualified_at=raw["qualified_at"],
-                metadata_hash=digest(contract)))
+    from .analysis_context import current_analysis_target, execution_bindings
+    from ati_shared_sdk.common.options.models import EconomicLeg
+    target = await current_analysis_target(service)
+    context = target.model_dump(mode='json')
+    refresh_context = check_draft_reconnection(current,target) if context != current['execution_target'] else None
+    legs = [EconomicLeg.model_validate(value) for value in origin['selection']['legs']]
+    qualified, _ = await execution_bindings(service,legs,target)
+    bindings = [value.model_dump(mode='json') for value in qualified]
+    async with service.repository.sessions() as session:
+        now = await service.repository.now(session)
     spec_payload = dict(protocol="option-execution/1.0", basket_id=basket_id,
         selection_hash=origin["selection"]["content_hash"], plan_version=(current["plan"]["version"] if current["plan"] else 0)+1,
         execution_target=context, legs=origin["selection"]["legs"], bindings=bindings, groups=request.groups,

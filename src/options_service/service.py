@@ -43,6 +43,21 @@ class LocalOptionsService:
         await self.guard.guard(request.execution_target)
         return await self.repository.create(request, subject, command_id)
 
+    async def read(self,basket_id,subject):
+        current=await self.repository.read(basket_id,subject)
+        from .analysis_context import current_analysis_target
+        from ati_shared_sdk.common.options.errors import OptionDomainError
+        try:
+            target=await current_analysis_target(self)
+            current['analysis_execution_target']=target.model_dump(mode='json')
+            frozen_target=(current.get('plan') or {}).get('spec',{}).get('execution_target',current['execution_target'])
+            current['execution_context_changed']=frozen_target!=current['analysis_execution_target']
+            if current['plan'] is None:
+                current['execution_target']=current['analysis_execution_target']
+        except OptionDomainError as exc:
+            current['analysis_context_error']={'code':exc.code,'message':str(exc)}
+        return current
+
     async def pending_fees(self, basket_id, subject, cursor, limit):
         from ati_shared_sdk.common.options.fee_allocation import PendingFeeQuery
         current = await self.repository.read(basket_id, subject)
@@ -65,17 +80,20 @@ class LocalOptionsService:
         require(spec.confirmation.confirmed_by == subject,
                 "CONFIRMATION_SUBJECT_CHANGED", "The plan must identify the authenticated user.")
         current = await self.repository.read(spec.basket_id, subject)
-        require(current["execution_target"] == (source_context if source_context is not None else spec.execution_target.model_dump(mode="json")),
-                "EXECUTION_TARGET_CHANGED", "Plan context differs from the basket.")
-        if current["origin"] is not None:
-            origin = current["origin"]
-            require(spec.selection_hash == origin["selection"]["content_hash"]
-                    and [leg.model_dump(mode="json") for leg in spec.legs] == origin["selection"]["legs"],
-                    "IMPORTED_SELECTION_CHANGED", "An imported basket keeps its original selection and economic legs.")
-            bindings = {item["canonical_id"]: item for item in origin["bindings"]}
-            require(all((item.provider_contract_id, item.local_symbol, item.exchange) ==
-                (bindings[item.contract_id]["broker_contract_id"], bindings[item.contract_id]["local_symbol"], bindings[item.contract_id]["exchange"])
-                for item in spec.bindings), "CONTRACT_BINDING_CHANGED", "Plan differs from the reviewed local mappings.")
+        if source_context is not None:
+            require(current['execution_target']==source_context,'EXECUTION_TARGET_CHANGED','Execution preferences changed during save.')
+        await self.guard.guard(spec.execution_target)
+        if current['origin'] is not None:
+            origin=current['origin']
+            require(spec.selection_hash==origin['selection']['content_hash']
+                and [leg.model_dump(mode='json') for leg in spec.legs]==origin['selection']['legs'],
+                'IMPORTED_SELECTION_CHANGED','An imported basket keeps its original economic legs.')
+            from .analysis_context import resolve_legs
+            resolved=await resolve_legs(self,spec.legs,spec.execution_target)
+            require(all((binding.provider_contract_id,binding.local_symbol,binding.exchange)==
+                (resolved[binding.contract_id].binding.broker_contract_id,resolved[binding.contract_id].binding.local_symbol,
+                 resolved[binding.contract_id].binding.exchange) for binding in spec.bindings),
+                'CONTRACT_BINDING_CHANGED',"Plan must retain this execution context's fresh exact mappings.")
         from .proposals import T01_PIN
         from .template_installation import installed_definition
         from ati_shared_sdk.common.options.policy_templates import require_execution_template
