@@ -827,6 +827,8 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 option_activity_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await option_activity_task
+            if app.state.option_reference_collector is not None:
+                await asyncio.to_thread(app.state.option_reference_collector.redis.close)
             app.state.stock_dispatch_service = None
             app.state.stock_control_service = None
             app.state.option_dispatch_service = None
@@ -893,6 +895,8 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     app.state.option_activity_backfill = None
     app.state.option_activity_interpreter = None
     app.state.options_service_auth = OptionServiceAuth.from_json(env_map.get("ATI_OPTIONS_SERVICE_TOKENS"))
+    from .options_references import configured_collector
+    app.state.option_reference_collector = configured_collector(env_map)
     app.add_exception_handler(OptionDomainError, option_error_response)
     configure_redoc_docs(
         app,
