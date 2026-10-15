@@ -150,15 +150,26 @@ class RunnerOptionActivityBackfill:
                 return False
             wire = dataclass_to_payload(index)
             for ordinal, item in enumerate(index.items):
+                policy = recovery_policy(adapter, target)
+                raw_hash = sha256(page.raw_payload[item.start:item.end]).hexdigest()
+                seen = None
+                if item.activity_type in policy.financial_activity_types:
+                    seen = await _row(session, """SELECT page_id FROM broker_option_activity_item
+                        WHERE account_key=:key AND activity_id=:id AND activity_type=:type AND raw_hash=:hash LIMIT 1""",
+                        dict(key=account_key(target), id=item.activity_id, type=item.activity_type, hash=raw_hash))
                 await session.execute("""INSERT INTO broker_option_activity_item
                     (page_id,account_key,ordinal,activity_id,activity_type,byte_start,byte_end,raw_hash)
                     VALUES (:page,:key,:ordinal,:id,:type,:start,:end,:hash)""",
                     {"page": record["page_id"], "key": account_key(target), "ordinal": ordinal, "id": item.activity_id,
                      "type": item.activity_type, "start": item.start, "end": item.end,
-                     "hash": sha256(page.raw_payload[item.start:item.end]).hexdigest()})
-                if item.activity_type == recovery_policy(adapter, target).execution_activity_type:
+                     "hash": raw_hash})
+                if item.activity_type in policy.financial_activity_types and seen is None and self.journal.signals is not None:
+                    session.after_commit(lambda: self.journal.signals.notify('runner.options.financial', account_key(target)))
+                if item.activity_type == policy.execution_activity_type:
                     await session.execute("INSERT INTO broker_option_activity_work (page_id,ordinal,account_key) VALUES (:page,:ordinal,:key)",
                         {"page": record["page_id"], "ordinal": ordinal, "key": account_key(target)})
+                    if self.journal.signals is not None:
+                        session.after_commit(lambda: self.journal.signals.notify('runner.options.interpret', account_key(target)))
             await session.execute("""UPDATE broker_option_activity_page SET state='INDEXED',accepted_number=page_number,
                 cursor_out=:cursor,index_payload=:payload,index_hash=:hash,reason='ACTIVITY_NORMALIZATION_PENDING' WHERE page_id=:id""",
                 {"id": record["page_id"], "cursor": index.next_cursor, "payload": canonical_bytes(wire).decode(), "hash": digest(wire)})

@@ -18,6 +18,7 @@ from ati_shared_sdk.common.options.errors import OptionDomainError
 from src.orders.options_collector import OptionJournalCollector
 from src.orders.options_lease_service import RunnerOptionContextGuard
 from src.orders.options_store import row
+from tests.options_change_fixture import MemoryChangeSignals
 from tests.broker_runner.test_options_journal_mariadb import database, query, runner_http, target_of
 from tests.orders.test_options_groups_mariadb import database as orders_database
 
@@ -51,6 +52,7 @@ def test_native_sdk_loop_and_callback_persist_exact_raw_before_orders_consumes_a
     pytest.importorskip("alpaca")
     async def scenario():
         async with database() as (journal, target, _, context, request), orders_database(target) as (_, _, sessions, _):
+            journal.signals = MemoryChangeSignals()
             adapter, backend = native_adapter(context, journal)
             await context.establish(request)
             stream = create_trading_stream(adapter._settings, lambda: backend.raw_handler)
@@ -66,6 +68,7 @@ def test_native_sdk_loop_and_callback_persist_exact_raw_before_orders_consumes_a
             receipt = original.events[0].raw
             assert receipt.native_event_id == "activity::full-native-id"
             assert b64decode(receipt.raw_payload_base64) == RAW
+            assert sum(topic == 'runner.options.native' for topic, _ in journal.signals.events) == 1
             async with runner_http(journal, context) as (client, _, _):
                 collector = OptionJournalCollector(sessions, client, RunnerOptionContextGuard(client))
                 first = await collector.collect(target, limit=10)

@@ -349,12 +349,12 @@ class GuardianRuntime:
                                 for topic, subject in hints)
                     relevant = {'risk.options.command', 'risk.options.schedule', 'risk.options.budget',
                                 'orders.options.state', 'orders.options.facts', 'orders.options.context',
-                                'runner.options.journal', 'runner.options.context', 'options.account'}
+                                'runner.options.journal', 'runner.options.context', 'runner.options.financial', 'options.account'}
                     keys = {subject for topic, subject in hints if topic in relevant}
                     if reset or keys:
                         refresh = reset or any(topic == 'orders.options.facts' for topic, _ in hints)
                         await self.sync_notified(None if reset or '*' in keys else keys, refresh=refresh,
-                            recover=reset or any(topic == 'orders.options.facts' for topic, _ in hints))
+                            recover=reset or any(topic in {'orders.options.facts', 'runner.options.financial'} for topic, _ in hints))
             except asyncio.CancelledError:
                 raise
             except Exception:

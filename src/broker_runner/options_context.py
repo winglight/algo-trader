@@ -35,6 +35,7 @@ class RunnerOptionContext:
         self._lock = asyncio.Lock()
         self.journal = journal
         self.normalizer = normalizer
+        self.activity_calendar_sink = None
         self._event_binding = None
         self.certificates = certificates  # Historical metadata; never trade authority.
         from .options_calendar_rules import BrokerCalendarRules
@@ -151,6 +152,9 @@ class RunnerOptionContext:
             # survive profile switches and asynchronous delivery.
             receipt = await self.journal.receive(target, source=event.source, raw_payload=event.raw_payload,
                                                  native_event_id=event.native_event_id)
+            signals = getattr(self.journal, 'signals', None)
+            if event.delivery == 'PUSH' and signals is not None:
+                signals.notify('runner.options.native', account_key(target))
             if self.normalizer is not None:
                 await self.normalizer.process(active, target, receipt.raw.receipt_id)
 
@@ -243,11 +247,12 @@ class RunnerOptionContext:
         for rule in applied:
             reference = await archive.retain(scope, canonical_bytes(rule.model_dump(mode="json", exclude={"rule_hash"})))
             require(reference == rule.rule_hash, "CALENDAR_RULE_INVALID", "Calendar archive changed rule contents.")
-        if applied:
-            await archive.retain(scope, canonical_bytes(dict(source="REVIEWED_OPTION_CALENDAR", native=dataclass_to_payload(native),
-                result=dataclass_to_payload(calendar), capability_revision=capabilities.revision)))
+        await archive.retain(scope, canonical_bytes(dict(source="REVIEWED_OPTION_CALENDAR", native=dataclass_to_payload(native),
+            result=dataclass_to_payload(calendar), capability_revision=capabilities.revision)))
         checked, _ = await self.guard(scope)
         require(checked is active, "EXECUTION_TARGET_CHANGED", "Connection changed while applying broker calendar rules.")
+        if self.activity_calendar_sink is not None:
+            self.activity_calendar_sink(target, calendar)
         return calendar
 
     async def guarded_stock_order(self, scope, request, *, authorize, check_authority=None):

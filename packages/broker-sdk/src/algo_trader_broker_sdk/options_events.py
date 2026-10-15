@@ -17,8 +17,10 @@ class OptionRawEvent:
     source: str
     raw_payload: bytes = field(repr=False)
     native_event_id: str | None = None
+    delivery: Literal['READ', 'PUSH'] = 'READ'
 
     def __post_init__(self):
+        check(type(self.delivery) is str and self.delivery in {'READ', 'PUSH'}, 'Raw event delivery must identify a read or native push')
         check(type(self.scope) is OptionScope, "Raw evidence requires a verified option scope")
         check(type(self.source) is str and 0 < len(self.source) <= 128 and self.source.strip() == self.source,
               "Raw evidence source is required")

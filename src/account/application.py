@@ -589,6 +589,8 @@ def create_app(
 
         await account_service.startup()
         if option_signals is not None:
+            background_tasks.append(asyncio.create_task(app.state.option_account_service.run_source_updates(option_signals),
+                name='account.option-native-financial-sources'))
             option_signals.notify('options.account')
 
         try:
@@ -596,12 +598,12 @@ def create_app(
         except asyncio.CancelledError:
             LOGGER.info("Account service lifespan cancelled; shutting down")
         finally:
-            if option_signals is not None:
-                await option_signals.close()
             for task in background_tasks:
                 task.cancel()
             if background_tasks:
                 await asyncio.gather(*background_tasks, return_exceptions=True)
+            if option_signals is not None:
+                await option_signals.close()
             if registrar is not None:
                 try:
                     await registrar.stop()

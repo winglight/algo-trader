@@ -19,6 +19,9 @@ class RunnerAccountEvidence:
     def __init__(self, client: BrokerRunnerClient):
         self.client = client
 
+    async def current_target(self):
+        return await self.client.current_option_context()
+
     @staticmethod
     def scope(target: ExecutionTarget) -> OptionScope:
         return OptionScope("options/1.0", account_key(target), target.profile_id, target.expected_generation,

@@ -140,7 +140,7 @@ class RunnerOptionActivityInterpreter:
                 await session.execute("UPDATE broker_option_activity_work SET reason=:reason WHERE work_id=:id AND account_key=:key AND processing_state='PENDING'",
                     {"id": work_id, "key": account_key(target), "reason": reason})
 
-    async def replay(self, request, runtime):
+    async def replay(self, request, runtime, *, through=None, reset=False):
         request = ActivityInterpretRequest.model_validate(request.model_dump(mode="json"))
         target, scope = request.context, scope_of(request.context)
         adapter, _ = await runtime.guard(scope)
@@ -150,10 +150,12 @@ class RunnerOptionActivityInterpreter:
         async with self.sessions() as session:
             await self.journal._lock(session, target)
             await session.execute("INSERT IGNORE INTO broker_option_activity_replay_cursor (account_key) VALUES (:key)", {"key": key})
+            if reset:
+                await session.execute('UPDATE broker_option_activity_replay_cursor SET after_work_id=0 WHERE account_key=:key', {'key':key})
             cursor = await _row(session, "SELECT after_work_id FROM broker_option_activity_replay_cursor WHERE account_key=:key", {"key": key})
             records = (await session.execute("""SELECT work_id FROM broker_option_activity_work WHERE account_key=:key
-                AND processing_state='PENDING' AND work_id>:after ORDER BY work_id LIMIT :limit""",
-                {"key": key, "after": cursor["after_work_id"], "limit": request.limit})).mappings().all()
+                AND processing_state='PENDING' AND work_id>:after AND (:through IS NULL OR work_id<=:through) ORDER BY work_id LIMIT :limit""",
+                {"key": key, "after": cursor["after_work_id"], "limit": request.limit, 'through':through})).mappings().all()
             if not records:
                 await session.execute("UPDATE broker_option_activity_replay_cursor SET after_work_id=0 WHERE account_key=:key", {"key": key})
         for record in records:

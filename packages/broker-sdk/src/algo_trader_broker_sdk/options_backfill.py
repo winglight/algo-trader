@@ -21,6 +21,7 @@ class OptionRecoveryPolicy(OptionDTO):
     execution_source: str | None = None
     order_source: str | None = None
     execution_activity_type: str | None = None
+    financial_activity_types: tuple[str, ...] = ()
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)
@@ -29,6 +30,11 @@ class OptionRecoveryPolicy(OptionDTO):
             check(value is None or (type(value) is str and 0 < len(value) <= 128 and value.strip() == value),
                   "Invalid native recovery source")
         check(all(values) if self.mode == "ACTIVITY_PAGES" else not any(values), "Recovery source declaration is incomplete")
+        check(type(self.financial_activity_types) is tuple and len(self.financial_activity_types) <= 32
+            and all(type(value) is str and 0 < len(value) <= 128 for value in self.financial_activity_types)
+            and len(set(self.financial_activity_types)) == len(self.financial_activity_types),
+            'Invalid financial activity source declarations')
+        check(self.mode == 'ACTIVITY_PAGES' or not self.financial_activity_types, 'Financial activities require an activity-page source')
 
 
 @dataclass(frozen=True, slots=True)
