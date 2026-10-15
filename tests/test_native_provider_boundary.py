@@ -15,6 +15,8 @@ def test_business_services_do_not_import_native_sdk_or_adapter_packages(service)
             names=[node.module or ''] if isinstance(node,ast.ImportFrom) else ([alias.name for alias in node.names] if isinstance(node,ast.Import) else [])
             for name in names:
                 root=name.split('.')[0]
-                if root in {'ib_async','ib_insync','alpaca','ccxt'} or root.startswith('algo_trader_broker_adapter_'):
+                if (root in {'ib_async','ib_insync','alpaca','ccxt'}
+                        or root.startswith('algo_trader_broker_adapter_')
+                        or name.startswith('ati_shared_sdk.broker_adapters')):
                     violations.append(f'{path.relative_to(ROOT)}:{node.lineno}: {name}')
     assert not violations,'Native provider code escaped the adapter boundary:\n'+'\n'.join(violations)
