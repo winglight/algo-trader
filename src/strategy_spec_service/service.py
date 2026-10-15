@@ -3787,7 +3787,9 @@ class StrategySpecService:
                 saw_runtime_contract = True
             raw = candidate.get("runtimeSignals")
             if isinstance(raw, list):
-                signals.extend(dict(item) for item in raw if isinstance(item, dict))
+                for item in raw:
+                    if isinstance(item, dict) and item not in signals:
+                        signals.append(dict(item))
             latest_signal = candidate.get("latestSignal")
             if not signals and isinstance(latest_signal, dict):
                 signals.append(dict(latest_signal))
@@ -6000,7 +6002,7 @@ class StrategySpecService:
                     run_id=run_id,
                     node_id=node_id,
                     event_scope="runtime",
-                    event_type="runtime",
+                    event_type="signal" if node_type == "execution.trade_signal_batch" else "runtime",
                     event_name="workflow.node_completed",
                     trace_type="workflow_node",
                     trace_id=f"{run_id}:{node_id or 'node'}:{trace_token}:completed",
@@ -7929,6 +7931,44 @@ class StrategySpecService:
                 .upper()
             )
             if not side or not symbol:
+                # Workflow exit actions are valid observations, but cannot be
+                # submitted through the BUY/SELL entry-order path. Keep the
+                # rejection visible instead of silently losing the signal.
+                signal_stamp = hashlib.sha1(
+                    json.dumps(signal, sort_keys=True, default=str).encode("utf-8")
+                ).hexdigest()[:12]
+                trace_id = f"signal:ignored:{deployment['deployment_id']}:{signal_stamp}"
+                if not await self.repository.runtime_event_exists(
+                    trace_type="signal", trace_id=trace_id, event_name="signal.ignored"
+                ):
+                    await self.repository.record_event(
+                        package_id=int(deployment["package_id"]),
+                        version_id=int(deployment["version_id"]),
+                        deployment_id=int(deployment["deployment_id"]),
+                        run_id=run_id,
+                        event_scope="runtime",
+                        event_type="signal",
+                        event_name="signal.ignored",
+                        trace_type="signal",
+                        trace_id=trace_id,
+                        node_id=signal_node_id,
+                        severity=(
+                            "info" if symbol and str(signal.get("action") or "").upper()
+                            in {"EXIT_LONG", "EXIT_SHORT"} else "warning"
+                        ),
+                        payload={
+                            "action": signal.get("action"),
+                            "symbol": symbol,
+                            "timestamp": signal.get("timestamp"),
+                            "reason": (
+                                "missing_symbol" if not symbol
+                                else "action_not_supported_by_entry_order_path"
+                            ),
+                            "orderSubmitted": False,
+                            "rawSignal": dict(signal),
+                            "trigger": self._runtime_trigger_payload(trigger),
+                        },
+                    )
                 continue
             contract_identity = self._resolve_runtime_contract_identity(
                 symbol=symbol,
@@ -14354,6 +14394,18 @@ class StrategySpecService:
             risk_rows,
             order_rows,
         ) = await runtime_events_future
+        # Older releases stored trade-signal node outputs only as runtime
+        # events. Surface those existing observations without rewriting history
+        # or promoting them into executable signal.generated events.
+        signal_rows = self._sort_runtime_events_desc([
+            *signal_rows,
+            *[
+                row for row in runtime_rows
+                if str(row.get("event_name") or "") == "workflow.node_completed"
+                and isinstance(row.get("payload"), Mapping)
+                and str(row["payload"].get("nodeType") or "") == "execution.trade_signal_batch"
+            ],
+        ])
         live_subscription_rows = (
             self._build_live_subscription_summaries(
                 deployment,
@@ -14632,6 +14684,7 @@ class StrategySpecService:
                 "confidence",
                 "entryPrice",
                 "latestSignalAction",
+                "orderSubmitted",
                 "signalAction",
                 "signal_action",
             },

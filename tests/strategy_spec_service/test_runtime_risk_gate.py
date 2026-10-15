@@ -2975,7 +2975,7 @@ async def test_emit_runtime_signal_flow_records_not_generated_reason() -> None:
 
 @pytest.mark.asyncio
 async def test_record_workflow_runtime_events_keeps_node_summaries() -> None:
-    repository = _FakeRepository()
+    repository = _RuntimeLogPublishRepository({"deployment_id": 7, "status": "stopped"})
     service = StrategySpecService(repository=repository)
 
     await service._record_workflow_runtime_events(
@@ -3005,9 +3005,93 @@ async def test_record_workflow_runtime_events_keeps_node_summaries() -> None:
     )
 
     event = next(item for item in repository.events if item["event_name"] == "workflow.node_completed")
-    assert event["event_type"] == "runtime"
+    assert event["event_type"] == "signal"
     assert event["payload"]["summary"]["reason"] == "direction_filter_blocked_short"
     assert event["payload"]["decision"]["action"] == "HOLD"
+
+    logs = await service.get_runtime_log_groups(7, limit=4)
+    assert logs.signal[0].payload["action"] == "HOLD"
+    assert not logs.processing
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("compact_payload", [False, True])
+async def test_legacy_custom_named_trade_signal_node_is_visible_in_signal_logs(compact_payload) -> None:
+    repository = _RuntimeLogPublishRepository({"deployment_id": 43, "status": "stopped"})
+    await repository.record_event(
+        deployment_id=43,
+        event_type="runtime",
+        event_scope="runtime",
+        event_name="workflow.node_completed",
+        node_id="spy-trade-signals",
+        severity="info",
+        payload={
+            "nodeType": "execution.trade_signal_batch",
+            "summary": {"action": "EXIT_SHORT", "symbol": "QQQ", "signals": 1},
+        },
+    )
+    # A decision node's vectorized history is not another current signal.
+    await repository.record_event(
+        deployment_id=43,
+        event_type="runtime",
+        event_scope="runtime",
+        event_name="workflow.node_completed",
+        node_id="spy-trend-decision",
+        severity="info",
+        payload={"nodeType": "decision.signal_rule_engine", "stats": {"signals": 5682}},
+    )
+    logs = await StrategySpecService(repository=repository).get_runtime_log_groups(
+        43, limit=4, compact_payload=compact_payload
+    )
+    assert len(logs.signal) == 1
+    assert logs.signal[0].payload["action"] == "EXIT_SHORT"
+    assert logs.signal[0].payload["signalCount"] == 1
+    assert logs.signal[0].event_name == "workflow.node_completed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["EXIT_LONG", "EXIT_SHORT", "UNKNOWN"])
+async def test_runtime_non_entry_signal_is_observable_without_submitting_orders(monkeypatch, action) -> None:
+    repository = _FakeRepository()
+    risk_client = _FakeRiskClient(permitted=True)
+    orders_client = _FakeOrdersClient()
+    service = StrategySpecService(
+        repository=repository, risk_client=risk_client, orders_client=orders_client
+    )
+    signal = {"symbol": "QQQ", "action": action, "timestamp": "2026-10-15T13:45:00+00:00"}
+
+    async def workflow_run(*_args, **_kwargs):
+        return SimpleNamespace(
+            status="completed", error=None, node_runs=[],
+            output={"runtimeSignals": [signal], "data": {"runtimeSignals": [signal]}},
+        )
+
+    monkeypatch.setattr(StrategyStudioWorkflowEngine, "run", workflow_run)
+    monkeypatch.setattr(service, "_resolve_signal_node_id", lambda _bundle: "spy-trade-signals")
+    service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(
+        workflow_id="wf-4bf471bb3b",
+        execution_profile=SimpleNamespace(symbol="QQQ", timeframe="5m"),
+    )
+    deployment = {
+        "deployment_id": 43, "package_id": 3, "version_id": 27,
+        "package_key": "qqq-noise", "runtime_override": {}, "symbol_override": "QQQ",
+    }
+    await service._emit_runtime_signal_flow(deployment=deployment, bundle=_bundle_stub())
+
+    observed = [event for event in repository.events if event["event_type"] == "signal"]
+    assert len(observed) == 1  # Mirrored top-level/data runtimeSignals are one observation.
+    assert observed[0]["event_name"] == "signal.ignored"
+    assert observed[0]["payload"]["action"] == action
+    assert observed[0]["payload"]["orderSubmitted"] is False
+    assert not risk_client.requests
+    assert not orders_client.intents
+
+
+def test_runtime_signal_extraction_deduplicates_mirrored_output_without_losing_distinct_actions() -> None:
+    entry = {"symbol": "QQQ", "action": "BUY", "timestamp": "2026-10-15T14:00:00Z"}
+    exit_signal = {**entry, "action": "EXIT_SHORT"}
+    output = {"runtimeSignals": [entry, exit_signal], "data": {"runtimeSignals": [entry, exit_signal]}}
+    assert StrategySpecService._extract_runtime_signal_list(output) == [entry, exit_signal]
 
 
 @pytest.mark.asyncio
