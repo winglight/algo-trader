@@ -29,6 +29,7 @@ def _payload(value):
 class RunnerOptionJournal:
     def __init__(self, session_factory):
         self.sessions = session_factory
+        self.signals = None
 
     async def _verify_observed_scope(self, session, target):
         # Delayed native facts may belong to a retired connection. They cannot
@@ -69,6 +70,8 @@ class RunnerOptionJournal:
         await session.execute("UPDATE broker_option_journal_account SET event_sequence=:sequence WHERE account_key=:key",
             {"key": account_key(target), "sequence": sequence})
         account["event_sequence"] = sequence
+        if self.signals is not None:
+            session.after_commit(lambda: self.signals.notify('runner.options.journal', account_key(target)))
         return event
 
     async def receive(self, target: ExecutionTarget, *, source: str, raw_payload: bytes, native_event_id: str | None = None):

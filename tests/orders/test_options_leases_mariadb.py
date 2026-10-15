@@ -163,6 +163,8 @@ def test_new_owner_takeover_and_delayed_old_receipts_cannot_restore_old_authorit
 def test_renewal_is_durable_idempotent_and_does_not_change_epoch():
     async def scenario():
         async with database() as (repo, sessions, targets, identity):
+            notifications = []
+            repo.signals = SimpleNamespace(notify=lambda *hint: notifications.append(hint))
             first = await repo.claim(identity, claim(targets[0]))
             results = await asyncio.gather(*(repo.renew(identity, renew(targets[0])) for _ in range(8)))
             assert all(result == results[0] for result in results)
@@ -170,6 +172,7 @@ def test_renewal_is_durable_idempotent_and_does_not_change_epoch():
             assert results[0].resource_version == 2
             assert results[0].expires_at >= first.expires_at
             assert await counts(sessions, targets[0]) == [1, 2, 2]
+            assert notifications == [('orders.options.context', account_key(targets[0]))]
     asyncio.run(scenario())
 
 

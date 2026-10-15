@@ -35,6 +35,7 @@ def _identifier(value):
 class OptionWriterLeaseRepository:
     def __init__(self, session_factory: Callable):
         self.sessions = session_factory
+        self.signals = None
 
     @staticmethod
     async def _now(session):
@@ -70,6 +71,8 @@ class OptionWriterLeaseRepository:
             {"id": digest([state["session_id"], state["row_version"]]), "key": state["account_key"],
              "session": state["session_id"], "version": state["row_version"], "kind": kind,
              "payload": canonical_bytes(payload).decode()})
+        if self.signals is not None and kind == 'CLAIMED':
+            session.after_commit(lambda: self.signals.notify('orders.options.context', state['account_key']))
 
     async def _change(self, session_id, request, kind):
         _identifier(session_id)

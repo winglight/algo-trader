@@ -2,6 +2,8 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -84,6 +86,12 @@ async def runner_http(journal, context, *, role="orders"):
 def test_raw_receipts_and_later_normalization_have_contiguous_separate_delivery_events_after_restart():
     async def scenario():
         async with database() as (journal, target, sessions, _, _):
+            notifications = []
+            class Signals:
+                async def notify(self, topic, key):
+                    head = await journal.page(query(target))
+                    notifications.append((topic, key, head.head_sequence))
+            journal.signals = Signals()
             raw = await journal.receive(target, source="fixture-source", raw_payload=b'{"price":1.123456789012}', native_event_id=None)
             first = await journal.page(query(target))
             assert first.next_sequence == 1 and not first.has_more
@@ -94,6 +102,8 @@ def test_raw_receipts_and_later_normalization_have_contiguous_separate_delivery_
             second = await restarted.page(query(target, after=1))
             assert [event.kind for event in second.events] == ["NORMALIZED"] and second.next_sequence == 2
             assert (await restarted.page(query(target, limit=1))).has_more
+            assert notifications == [('runner.options.journal', account_key(target), 1),
+                                     ('runner.options.journal', account_key(target), 2)]
     asyncio.run(scenario())
 
 
@@ -106,6 +116,38 @@ def test_concurrent_repeated_native_ids_are_all_retained_without_duplicate_norma
             await asyncio.gather(*(journal.normalize(target, receipts[0].raw.receipt_id, execution(target, command)) for _ in range(8)))
             page = await journal.page(query(target))
             assert page.head_sequence == 9 and len(page.events) == 9
+    asyncio.run(scenario())
+
+
+def test_event_catchup_drains_all_journal_pages_and_attempts_each_unresolved_receipt_once():
+    async def scenario():
+        async with database() as (journal, target, _, _, _), orders_database(target) as (groups, _, sessions, _):
+            spec, command = inputs(target)
+            await prepare(groups, sessions, spec, command)
+            async with journal.sessions() as session:
+                account = await journal._lock(session, target)
+                for index in range(103):
+                    raw = await journal.receive_in_transaction(session, target, account,
+                        source='fixture', raw_payload=b'callback-' + str(index).encode())
+                    fact = execution(target, command, broker_execution_id='native-' + str(index))
+                    if index:
+                        fact['correlation']['client_order_ref'] = 'unknown-order'
+                    await journal.normalize_in_transaction(session, target, account, raw.raw.receipt_id, fact)
+            client = SimpleNamespace(option_journal_events=AsyncMock(side_effect=journal.page))
+            collector = OptionJournalCollector(sessions, client, None)
+            applied, apply = [], collector.inbox.apply
+            async def tracked(target, receipt_id):
+                applied.append(receipt_id)
+                return await apply(target, receipt_id)
+            collector.inbox.apply = tracked
+            result = await collector.catch_up(target)
+            assert result['consumed_sequence'] == 206 and client.option_journal_events.await_count == 3
+            assert len(applied) == len(set(applied)) == 103
+            assert len(await lots(sessions, target)) == 1
+            async with sessions() as session:
+                unresolved = await row(session, "SELECT COUNT(*) AS n FROM option_order_raw_inbox WHERE account_key=:key AND processing_state='PENDING'",
+                                       {'key': account_key(target)})
+                assert unresolved['n'] == 102
     asyncio.run(scenario())
 
 

@@ -20,11 +20,12 @@ LOGGER = logging.getLogger(__name__)
 
 
 class OptionJournalCollector:
-    def __init__(self, session_factory, client, guard):
+    def __init__(self, session_factory, client, guard, *, signals=None):
         self.sessions, self.client, self.guard = session_factory, client, guard
         self.inbox = OptionEventInbox(session_factory)
         self._after_account = ""
         self.account_fees = None
+        self.signals = signals
 
     async def _cursor(self, session, target):
         await session.execute("""INSERT INTO option_broker_feed_cursor (account_key) VALUES (:key)
@@ -157,7 +158,7 @@ class OptionJournalCollector:
                 {"key": key, "sequence": candidates[-1]["receive_sequence"] if candidates else 0})
         return results
 
-    async def collect(self, target, *, limit=100):
+    async def collect(self, target, *, limit=100, project=True):
         if self.client is None:
             raise OptionDomainError("BROKER_JOURNAL_UNAVAILABLE", "Scoped Runner transport is required.", status=503)
         async with self.sessions() as session:
@@ -168,8 +169,8 @@ class OptionJournalCollector:
         require(page.context == target and page.after_sequence == query.after_sequence and len(page.events) <= limit,
                 "BROKER_OPTIONS_RESPONSE_INVALID", "Runner changed the requested feed scope or cursor.")
         consumed = await self.ingest(page)
-        applied = await self.replay(target, limit=limit)
-        if self.account_fees is not None:
+        applied = await self.replay(target, limit=limit) if project else []
+        if project and self.account_fees is not None:
             try:
                 await self.account_fees.collect(target, limit=limit)
             except OptionDomainError as exc:
@@ -186,7 +187,7 @@ class OptionJournalCollector:
             "replayed_receipts": len(applied), "unresolved_receipts": pending["n"], "replay_sequence": cursor["replay_sequence"]}
 
 
-    async def run_once(self):
+    async def run_once(self, *, account_keys=None, drain=False):
         """One bounded pass over persisted account scopes, including late facts.
 
         Lease expiry ends write authority, not financial evidence consumption.
@@ -194,6 +195,13 @@ class OptionJournalCollector:
         source bytes. Financial callbacks must still be consumed when that
         connection retires; collection cannot acquire execution authority.
         """
+        params = {'after': self._after_account}
+        predicate = ''
+        if account_keys is not None:
+            if not account_keys:
+                return []
+            params.update({f'key_{i}': key for i, key in enumerate(sorted(account_keys))})
+            predicate = ' AND a.account_key IN (' + ','.join(':'+key for key in params if key != 'after') + ')'
         async with self.sessions() as session:
             accounts = await rows(session, """SELECT a.account_key,a.broker,a.environment,a.account_id,
                 l.profile_id,l.context_generation FROM option_order_account a
@@ -201,14 +209,14 @@ class OptionJournalCollector:
                     SELECT candidate.session_id FROM option_writer_lease candidate
                     WHERE candidate.account_key=a.account_key
                     ORDER BY candidate.context_generation DESC,candidate.updated_at DESC,candidate.session_id LIMIT 1)
-                WHERE a.account_key>:after ORDER BY a.account_key LIMIT 100""", {"after": self._after_account})
+                WHERE a.account_key>:after""" + predicate + ' ORDER BY a.account_key LIMIT 100', params)
         results = []
         for account in accounts:
             target = ExecutionTarget(broker=account["broker"], environment=account["environment"],
                 account_id=account["account_id"], profile_id=account["profile_id"],
                 expected_generation=account["context_generation"])
             try:
-                results.append(await self.collect(target, limit=100))
+                results.append(await self.catch_up(target) if drain else await self.collect(target, limit=100))
             except OptionDomainError as exc:
                 # Unknown source scopes never fall back to another profile.
                 LOGGER.debug("Option journal account %s awaits context/source: %s", account["account_key"], exc.code)
@@ -218,9 +226,69 @@ class OptionJournalCollector:
         return results
 
     async def run(self):
+        require(self.signals is not None, 'EVENT_TRANSPORT_UNAVAILABLE', 'Orders journal collection requires committed change notifications.')
         while True:
             try:
-                await self.run_once()
+                changes = await self.signals.open()
+                await self._notified()
+                while True:
+                    hints = await changes.wait()
+                    keys = {subject for topic, subject in hints if topic in {
+                        'runner.options.journal', 'options.account', 'orders.options.context'}}
+                    if any(topic == 'service.registry' and subject in {'broker-runner', 'account'}
+                           for topic, subject in hints):
+                        keys.add('*')
+                    if keys:
+                        await self._notified(None if '*' in keys else keys)
+            except asyncio.CancelledError:
+                raise
             except Exception:
-                LOGGER.exception("Option journal collection pass failed")
-            await asyncio.sleep(1)
+                LOGGER.exception('Orders journal subscription disconnected; awaiting transport reconnection')
+                await asyncio.sleep(1)
+
+    async def _notified(self, keys=None):
+        self._after_account = ''
+        try:
+            while True:
+                await self.run_once(account_keys=keys, drain=True)
+                if not self._after_account:
+                    return
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            LOGGER.exception('Orders journal projection awaits another committed source notification')
+
+    async def catch_up(self, target):
+        """Drain a captured journal head, then attempt each pending raw row once.
+
+        Failed correlations stay durable until new evidence arrives. Replaying
+        them repeatedly until they succeed would be polling in another form.
+        """
+        result = await self.collect(target, project=False)
+        through = result['observed_runner_head']
+        while result['consumed_sequence'] < through:
+            previous = result['consumed_sequence']
+            result = await self.collect(target, project=False)
+            require(result['consumed_sequence'] > previous, 'JOURNAL_NO_PROGRESS', 'Runner journal did not advance its durable cursor.')
+        async with self.sessions() as session:
+            end = await row(session, 'SELECT MAX(receive_sequence) AS last_sequence FROM option_order_raw_inbox WHERE account_key=:key',
+                            {'key': account_key(target)})
+        after, end = 0, (end or {}).get('last_sequence') or 0
+        while after < end:
+            async with self.sessions() as session:
+                candidates = await rows(session, """SELECT receipt_id,receive_sequence FROM option_order_raw_inbox
+                    WHERE account_key=:key AND processing_state='PENDING' AND receive_sequence>:after
+                    AND receive_sequence<=:through ORDER BY receive_sequence LIMIT 100""",
+                    {'key': account_key(target), 'after': after, 'through': end})
+            if not candidates:
+                break
+            for item in candidates:
+                try:
+                    await self._refresh_identity(target, item['receipt_id'])
+                    await self.inbox.apply(target, item['receipt_id'])
+                except OptionDomainError as exc:
+                    LOGGER.warning('Retained receipt %s awaits independent evidence: %s', item['receipt_id'], exc.code)
+            after = candidates[-1]['receive_sequence']
+        if self.account_fees is not None:
+            await self.account_fees.collect(target, limit=100)
+        return result

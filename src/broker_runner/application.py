@@ -519,6 +519,9 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         option_context = getattr(app.state, "option_context", None)
         if option_context is not None:
             option_context.connection_changed()
+        journal = getattr(app.state, 'option_journal', None)
+        if journal is not None and journal.signals is not None:
+            journal.signals.notify('runner.options.journal')
         identity = {
             key: str(payload.get(key) or "").strip()
             for key in ("executionTargetId", "marketDataTargetId")
@@ -719,6 +722,10 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         app.state.stream_manager = stream_manager
         if database_engine is not None:
             app.state.option_journal = RunnerOptionJournal(create_session_factory(database_engine))
+            if redis_manager is not None:
+                from ati_shared_sdk.common.change_signals import ChangeSignals
+                app.state.option_journal.signals = ChangeSignals(redis_manager)
+                app.state.option_journal.signals.notify('runner.options.journal')
             app.state.option_lifecycle_archive = OptionLifecycleArchive(create_session_factory(database_engine))
             app.state.option_activity_backfill = RunnerOptionActivityBackfill(app.state.option_journal)
             app.state.option_activity_interpreter = RunnerOptionActivityInterpreter(app.state.option_journal)
@@ -827,6 +834,8 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             app.state.option_dispatch_service = None
             app.state.admission_control = None
             await stop_discovered_service_clients(dispatch_bootstrap_task, dispatch_bootstrap)
+            if app.state.option_journal is not None and app.state.option_journal.signals is not None:
+                await app.state.option_journal.signals.close()
             app.state.option_journal = None
             app.state.option_lifecycle_archive = None
             app.state.option_activity_backfill = None
