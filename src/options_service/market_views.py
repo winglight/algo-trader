@@ -138,7 +138,7 @@ async def history_page(service, basket_id, subject, query):
     try:
         bindings = await native_bindings(service, market, spec)
         from ati_shared_sdk.common.options.market_reads import select_option_feed
-        feed = select_option_feed(await market.capabilities(spec.execution_target), service.proposals.feed)
+        feed = select_option_feed(await market.capabilities(spec.execution_target), history=True)
         request = OptionHistoryRequest(**dataclass_to_payload(market_scope(spec.execution_target)), bindings=bindings,
             feed=feed, purpose="RESEARCH", max_age_ms=spec.entry_policy.max_quote_age_ms,
             max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms, data_kind="BAR", time_from=time_from, time_to=time_to,
