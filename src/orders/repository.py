@@ -1287,9 +1287,12 @@ class OrderRepository(BaseRepository):
         if query.rule_id and "rule_id" in available:
             conditions.append("rule_id = ?")
             params.append(query.rule_id)
-        if query.account and "account" in available:
-            conditions.append("account = ?")
-            params.append(query.account)
+        if query.account:
+            if 'account' in available:
+                conditions.append('account = ?')
+                params.append(query.account)
+            else:
+                conditions.append('1=0')  # Missing scope cannot expose another account's orders.
         if query.created_from and "created_at" in available:
             conditions.append("created_at >= ?")
             params.append(self._format_datetime(query.created_from))

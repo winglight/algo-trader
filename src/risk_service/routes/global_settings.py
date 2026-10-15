@@ -45,7 +45,8 @@ def _get_cache(request: Request) -> GlobalRiskCache:
     manager = getattr(request.app.state, "redis_manager", None)
     if manager is None:
         raise RuntimeError("Redis manager unavailable in risk service")
-    return GlobalRiskCache(manager)
+    runtime = getattr(request.app.state, 'global_runtime', None)
+    return GlobalRiskCache(manager, signals=getattr(runtime, 'signals', None))
 
 
 def _get_risk_service(request: Request) -> Any:
