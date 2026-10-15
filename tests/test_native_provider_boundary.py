@@ -1,0 +1,20 @@
+"""Native SDK construction must stay inside the Runner adapter boundary."""
+import ast
+from pathlib import Path
+import pytest
+
+ROOT=Path(__file__).resolve().parents[1]
+SERVICES=('options_service','market_data','orders','risk_service','account','strategy_spec_service')
+
+
+@pytest.mark.parametrize('service',SERVICES)
+def test_business_services_do_not_import_native_sdk_or_adapter_packages(service):
+    violations=[]
+    for path in (ROOT/'src'/service).rglob('*.py'):
+        for node in ast.walk(ast.parse(path.read_text())):
+            names=[node.module or ''] if isinstance(node,ast.ImportFrom) else ([alias.name for alias in node.names] if isinstance(node,ast.Import) else [])
+            for name in names:
+                root=name.split('.')[0]
+                if root in {'ib_async','ib_insync','alpaca','ccxt'} or root.startswith('algo_trader_broker_adapter_'):
+                    violations.append(f'{path.relative_to(ROOT)}:{node.lineno}: {name}')
+    assert not violations,'Native provider code escaped the adapter boundary:\n'+'\n'.join(violations)

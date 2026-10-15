@@ -99,7 +99,6 @@ from ati_shared_sdk.common.strategy_v3_runtime import (
 )
 from ati_shared_sdk.common.broker.contracts import (
     ContractParams,
-    IBContractFactory,
     infer_security_type,
 )
 from ati_shared_sdk.common.broker.asset_capability import (
@@ -333,7 +332,8 @@ class StrategySpecService:
             agent_decision_executor=agent_decision_executor,
         )
         self._agent_provider_status_provider = agent_provider_status_provider
-        self._contract_factory = IBContractFactory()
+        from ati_shared_sdk.common.broker.instrument_factory import BrokerContractFactory
+        self._contract_factory = BrokerContractFactory()
         self._runtime_heartbeat_interval_seconds = max(
             5.0,
             float(runtime_heartbeat_interval_seconds),

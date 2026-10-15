@@ -22,7 +22,8 @@ from typing import Any, Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
 import httpx
-from ib_async import Contract, TagValue, ScannerSubscription
+from ati_shared_sdk.common.broker.instrument_query import BrokerContract as Contract, contract_descriptor
+from ati_shared_sdk.common.broker.instrument_factory import BrokerContractFactory
 
 from ati_shared_sdk.common.runtime_control import invoke_runtime_action
 from ati_shared_sdk.common.broker import (
@@ -41,7 +42,6 @@ from ati_shared_sdk.common.broker.contracts import (
     ContractParams,
     FUTURE_EXCHANGE_FALLBACKS,
     FUTURE_SYMBOL_CODE_PATTERN,
-    IBContractFactory,
     INDEX_FUTURE_DEFAULT_EXCHANGES,
     INDEX_FUTURE_EXCHANGE_OVERRIDES,
     INDEX_FUTURE_ROOTS,
@@ -1203,12 +1203,14 @@ def _build_contract_qualification_candidates(contract: Contract) -> list[Contrac
 
 
 def _select_qualified_contract(payload: Any) -> Contract | None:
-    if isinstance(payload, Contract):
-        return payload
+    value = contract_descriptor(payload)
+    if value is not None:
+        return value
     if isinstance(payload, (list, tuple)):
         for item in payload:
-            if isinstance(item, Contract):
-                return item
+            value = contract_descriptor(item)
+            if value is not None:
+                return value
     return None
 
 __all__ = [
@@ -2647,7 +2649,7 @@ class MarketDataService:
         persistence: ParquetPersistenceWorker | None = None,
         historical_provider: HistoricalDataProvider | None = None,
         contract_resolver: Callable[[MarketDataSubscription], Awaitable[Any] | Any] | None = None,
-        contract_factory: IBContractFactory | None = None,
+        contract_factory: BrokerContractFactory | None = None,
         ib_client_supervisor: BrokerClientSupervisor | None = None,
         redis_manager: RedisClientManager | None = None,
     ) -> None:
@@ -2667,7 +2669,7 @@ class MarketDataService:
             forex_exchange=settings.default_forex_exchange,
             forex_currency=settings.default_forex_currency,
         )
-        self._contract_factory = contract_factory or IBContractFactory(defaults)
+        self._contract_factory = contract_factory or BrokerContractFactory(defaults)
         self._historical_provider = historical_provider
         self._ib_client: Any | None = None
         self._broker_manifest_cache: Mapping[str, Any] | None = None
@@ -2881,14 +2883,7 @@ class MarketDataService:
                 result = await result
             return str(result)
 
-        legacy_method = getattr(client, "reqScannerParameters", None)
-        if callable(legacy_method):
-            result = legacy_method()
-            if inspect.isawaitable(result):
-                result = await result
-            return str(result)
-
-        raise MarketDataServiceError("IB client does not support scanner parameter requests")
+        raise MarketDataServiceError("Broker Runner does not expose scanner parameter requests")
 
     async def run_scanner(
         self,
@@ -2923,27 +2918,7 @@ class MarketDataService:
                 return result
             return list(result or [])
 
-        legacy_method = getattr(client, "reqScannerSubscription", None)
-        if not callable(legacy_method):
-            raise MarketDataServiceError("IB client does not support scanner execution")
-
-        scan_sub = ScannerSubscription()
-        for k, v in subscription.items():
-            if hasattr(scan_sub, k):
-                setattr(scan_sub, k, v)
-
-        scanner_filters = [
-            TagValue(item["tag"], str(item["value"]))
-            for item in normalized_filters
-            if item.get("tag") and item.get("value") is not None
-        ]
-
-        result = legacy_method(scan_sub, [], scanner_filters)
-        if inspect.isawaitable(result):
-            result = await result
-        if isinstance(result, list):
-            return result
-        return list(result or [])
+        raise MarketDataServiceError("Broker Runner does not expose scanner execution")
 
     async def get_option_chain(
         self,
@@ -5633,14 +5608,14 @@ class MarketDataService:
         config.exchange = exchange
         config.currency = currency
         config.local_symbol = local_symbol
-        config.contract = Contract(
+        config.contract = Contract({**qualified, **dict(
             symbol=qualified_symbol,
             secType=sec_type or "",
             exchange=exchange,
             currency=currency,
             localSymbol=local_symbol,
             conId=int(contract_id) if str(contract_id or "").isdigit() else 0,
-        )
+        )})
 
         manifest = self._broker_manifest_cache
         if manifest is None:
@@ -5894,7 +5869,7 @@ class MarketDataService:
             config.contract = None
             config.metadata = _strip_stale_index_future_contract_metadata(config.metadata)
 
-        contract = config.contract
+        contract = contract_descriptor(config.contract)
         metadata = config.metadata if isinstance(config.metadata, Mapping) else {}
         if isinstance(contract, Contract) and metadata.get("adapterQualified") is True:
             return contract
@@ -5903,9 +5878,9 @@ class MarketDataService:
 
         result = self._contract_resolver(config)
         if inspect.isawaitable(result):
-            contract_candidate = await result
+            contract_candidate = contract_descriptor(await result)
         else:
-            contract_candidate = result
+            contract_candidate = contract_descriptor(result)
 
         if contract_candidate is None:
             raise MarketDataServiceError(
