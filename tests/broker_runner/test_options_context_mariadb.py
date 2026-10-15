@@ -112,7 +112,7 @@ def test_broker_and_environment_are_separate_identity_namespaces():
     async def scenario():
         async with database() as (repo, native_hash, sessions):
             targets = [await repo.activate(proof(native_hash, broker=broker, environment=environment))
-                for broker, environment in [("ALPACA", "PAPER"), ("ALPACA", "LIVE"), ("provider-v3", "PAPER")]]
+                for broker, environment in [("ALPACA", "PAPER"), ("ALPACA", "LIVE"), ("provider-"+"x"*119, "PAPER")]]
             assert len({target.account_id for target in targets}) == 3
     asyncio.run(scenario())
 
