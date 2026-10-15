@@ -8,7 +8,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Mapping
 
-from .account_models import EquitySource, FundSnapshot, SnapshotQuality
+from src.broker_adapters.profile_management import augment_profile_settings, account_equity_source
+from .account_models import FundSnapshot, SnapshotQuality
 from .profile_models import AdapterProfileError, AdapterProfileState
 from .profile_registry import AdapterProfileRegistry, BUILTIN_PROFILES, EXTERNAL_PROFILES
 from .plugin_loader import load_adapter
@@ -68,30 +69,7 @@ class DatabaseProfileAdapterFactory:
             **dict(config),
             **dict(secrets),
         }
-        if adapter_type == "ibkr_paper" and "ib_flex_query_id" in config:
-            # Once managed in the credential store, clearing a token must not
-            # silently restore an old deployment environment credential.
-            settings["ib_flex_token"] = secrets.get("ib_flex_token", "")
-        # State paths are derived, never accepted from web configuration.  A
-        # different profile therefore cannot reuse another account's state.
-        if adapter_type == "projectx_topstep":
-            allowed_roots = settings.get("allowed_roots")
-            if isinstance(allowed_roots, str):
-                settings["allowed_roots"] = tuple(
-                    item.strip().upper()
-                    for item in allowed_roots.split(",")
-                    if item.strip()
-                )
-            root = self._state_root / profile_id
-            settings.update(
-                dry_run_state_path=str(root / "dry-run-state.json"),
-                provider_risk_state_path=str(root / "provider-risk-state.json"),
-                provider_pending_state_path=str(root / "provider-pending-state.json"),
-                profile_id=profile_id,
-            )
-            if settings.get("provider_api_activation_enabled"):
-                settings["confirmed_account"] = settings.get("account")
-        return settings
+        return augment_profile_settings(adapter_type, profile_id, config, secrets, settings, self._state_root)
 
     def load(
         self,
@@ -169,7 +147,7 @@ def normalize_account_summary(adapter_type: str, rows: list[Any]) -> FundSnapsho
         currency=currency or "USD",
         broker_observed_at=observed,
         equity_source=(
-            EquitySource.SIMULATED if adapter_type == "sim" else EquitySource.BROKER
+            account_equity_source(adapter_type)
         ),
         source_revision=max(1, int(observed.timestamp() * 1_000_000)),
         cash_balance=values.get("cash_balance"),

@@ -8,6 +8,12 @@ from datetime import date, datetime, timezone
 from typing import Any, Mapping
 from uuid import uuid4
 
+from .account_errors import BrokerAccountManagementError
+from src.broker_adapters.profile_management import (
+    creation_environment, allows_deployment_edits, normalize_update_config,
+    normalize_update_secrets, validate_statement_config, require_statement_profile,
+    apply_statement_configuration,
+)
 from .account_models import (
     BrokerProfile,
     FundSnapshot,
@@ -30,11 +36,6 @@ PROHIBITED_CONFIG_KEYS = re.compile(
 )
 
 
-class BrokerAccountManagementError(ValueError):
-    def __init__(self, code: str, message: str, *, status_code: int = 409) -> None:
-        super().__init__(message)
-        self.code = code
-        self.status_code = status_code
 
 
 class BrokerAccountProfileService:
@@ -153,30 +154,7 @@ class BrokerAccountProfileService:
         config = self._validate_config(adapter_type.config_schema, payload.get("config") or {})
         secrets = self._validate_secrets(adapter_type.config_schema, payload.get("secrets") or {})
         now = datetime.now(timezone.utc)
-        expected_environment = {
-            "sim": "SIMULATED",
-            "projectx_topstep": "PROP_FIRM",
-        }.get(adapter_type.adapter_type, "PAPER")
-        if adapter_type.adapter_type == "alpaca_paper":
-            expected_environment = str(config.get("alpaca_environment", "paper")).upper()
-        requested_environment = str(
-            payload.get("environment") or expected_environment
-        ).strip().upper()
-        if requested_environment != expected_environment:
-            raise BrokerAccountManagementError(
-                "BROKER_PROFILE_ENVIRONMENT_INVALID",
-                f"{adapter_type.adapter_type} requires {expected_environment} environment.",
-                status_code=422,
-            )
-        if adapter_type.adapter_type == "projectx_topstep" and (
-            bool(config.get("provider_api_activation_enabled"))
-            or str(config.get("execution_mode") or "") == "provider_api"
-        ):
-            raise BrokerAccountManagementError(
-                "BROKER_PROVIDER_API_DISARMED",
-                "ProjectX provider_api cannot be armed by profile creation.",
-                status_code=422,
-            )
+        expected_environment = creation_environment(adapter_type, config, payload)
         profile = BrokerProfile(
             id=str(uuid4()),
             profile_id=profile_id,
@@ -307,7 +285,7 @@ class BrokerAccountProfileService:
         expected_revision: int,
         actor: str,
     ) -> dict[str, Any]:
-        if profile.management_mode is ManagementMode.DEPLOYMENT_SINGLETON and profile.adapter_type != "ibkr_paper" and (
+        if profile.management_mode is ManagementMode.DEPLOYMENT_SINGLETON and not allows_deployment_edits(profile.adapter_type) and (
             "config" in payload or "secrets" in payload
         ):
             raise BrokerAccountManagementError(
@@ -322,23 +300,7 @@ class BrokerAccountProfileService:
             if "config" in payload
             else dict(profile.config)
         )
-        if profile.adapter_type == "alpaca_paper" and str(config.get("alpaca_environment", "paper")).upper() != profile.environment:
-            raise BrokerAccountManagementError(
-                "BROKER_PROFILE_ENVIRONMENT_INVALID",
-                "Trading environment is fixed to this account profile; create a separate profile for another environment.",
-                status_code=422,
-            )
-        if profile.adapter_type == "ibkr_paper" and "config" in payload:
-            config = self._validate_flex_config(config)
-        if profile.adapter_type == "projectx_topstep" and (
-            bool(config.get("provider_api_activation_enabled"))
-            or str(config.get("execution_mode") or "") == "provider_api"
-        ):
-            raise BrokerAccountManagementError(
-                "BROKER_PROVIDER_API_DISARMED",
-                "ProjectX provider_api requires its dedicated activation flow.",
-                status_code=422,
-            )
+        config = normalize_update_config(profile, config, changed="config" in payload)
         secret_action = str(payload.get("secret_action") or "keep").lower()
         if secret_action not in {"keep", "replace", "clear"}:
             raise BrokerAccountManagementError(
@@ -350,14 +312,8 @@ class BrokerAccountProfileService:
             if secret_action == "replace"
             else None
         )
-        if profile.adapter_type == "ibkr_paper" and secret_action == "replace":
-            token = (secrets or {}).get("ib_flex_token")
-            if not isinstance(token, str) or not token.strip():
-                raise BrokerAccountManagementError(
-                    "BROKER_PROFILE_SECRET_INVALID", "Flex token must be a nonempty string.",
-                    status_code=422,
-                )
-            secrets = {"ib_flex_token": token.strip()}
+        if secret_action == "replace":
+            secrets = normalize_update_secrets(profile.adapter_type, secrets)
         encrypted = await self.repository.get_encrypted_secrets(profile.id)
         secrets_configured = encrypted is not None
         if secret_action == "replace":
@@ -402,27 +358,7 @@ class BrokerAccountProfileService:
             await self.repository.clear_encrypted_secrets(profile.id)
         return await self.get_profile(profile.profile_id)
 
-    @staticmethod
-    def _validate_flex_config(config: Mapping[str, Any]) -> dict[str, str]:
-        allowed = {"ib_flex_query_id", "ib_flex_accounts"}
-        query = config.get("ib_flex_query_id", "")
-        accounts = config.get("ib_flex_accounts", "")
-        if (set(config) - allowed or not isinstance(query, str)
-                or not isinstance(accounts, str)):
-            raise BrokerAccountManagementError(
-                "BROKER_PROFILE_CONFIG_INVALID", "Only Flex query and account settings are editable.",
-                status_code=422,
-            )
-        query = query.strip()
-        values = [item.strip() for item in accounts.split(",") if item.strip()]
-        if (bool(query) != bool(values) or (query and not re.fullmatch(r"[0-9]{1,32}", query))
-                or len(values) > 100
-                or any(not re.fullmatch(r"[A-Za-z0-9-]{1,64}", value) for value in values)):
-            raise BrokerAccountManagementError(
-                "BROKER_PROFILE_CONFIG_INVALID", "Provide a numeric Flex Query ID and account allowlist together.",
-                status_code=422,
-            )
-        return {"ib_flex_query_id": query, "ib_flex_accounts": ",".join(dict.fromkeys(values))}
+    _validate_flex_config = staticmethod(validate_statement_config)
 
     async def configure_flex(self, profile_id: str, payload: Mapping[str, Any], *,
                              expected_revision: int, actor: str, idempotency_key: str,
@@ -431,8 +367,7 @@ class BrokerAccountProfileService:
         # connection, trading permission, binding or execution mode is changed.
         async with self.flex_configuration_lock:
             profile = await self._require_profile(profile_id)
-            if profile.adapter_type != "ibkr_paper":
-                raise BrokerAccountManagementError("IB_FLEX_PROFILE_REQUIRED", "Flex requires an IB profile.")
+            require_statement_profile(profile.adapter_type)
             config = self._validate_flex_config(payload.get("config") or {})
             result = await self.update_profile(
                 profile_id, {**payload, "config": config}, expected_revision=expected_revision,
@@ -442,7 +377,7 @@ class BrokerAccountProfileService:
                 current = await self._require_profile(profile_id)
                 encrypted = await self.repository.get_encrypted_secrets(current.id)
                 secrets = self.cipher.decrypt(profile_id, encrypted) if encrypted else {}
-                active_adapter.configure_option_flex({**current.config, **secrets})
+                apply_statement_configuration(active_adapter, current.config, secrets)
             return result
 
     async def validate_profile(

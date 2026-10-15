@@ -7,6 +7,14 @@ ROOT=Path(__file__).resolve().parents[1]
 SERVICES=('options_service','market_data','orders','risk_service','account','strategy_spec_service')
 
 
+@pytest.mark.parametrize('module', ['profile_registry','profile_settings','catalog_manifest','account_service','database_registry'])
+def test_core_profile_management_does_not_name_native_providers(module):
+    path=ROOT/'src'/'broker_runner'/(module+'.py')
+    identities={'ibkr_paper','alpaca_paper','ccxt_crypto','projectx_topstep','IBKR','ALPACA'}
+    assert not [node.value for node in ast.walk(ast.parse(path.read_text()))
+        if isinstance(node,ast.Constant) and isinstance(node.value,str) and node.value in identities]
+
+
 @pytest.mark.parametrize('service',SERVICES)
 def test_business_services_do_not_import_native_sdk_or_adapter_packages(service):
     violations=[]
