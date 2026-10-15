@@ -31,7 +31,8 @@ def bound_inputs(target, suffix="main"):
 def fact(target, command, source, **changes):
     return execution(target, command, correlation=correlation(target, command, native=IDS[1], namespace="ALPACA_ORDER_UUID"),
         broker_execution_id=EXEC if source == "ALPACA_TRADE_UPDATES" else "20261005140000::" + EXEC,
-        native_evidence=dict(source=source, order_id=IDS[1], native_contract_id=IDS[3], local_symbol=command.bindings[0].local_symbol), **changes)
+        native_evidence=dict(source=source, order_id=IDS[1], native_contract_id=IDS[3], local_symbol=command.bindings[0].local_symbol,
+            provider_id=target.broker, order_namespace="ALPACA_ORDER_UUID", match_candidate=EXEC), **changes)
 
 
 async def receive(inbox, target, value):

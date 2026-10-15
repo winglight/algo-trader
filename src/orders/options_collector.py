@@ -9,6 +9,7 @@ from ati_shared_sdk.common.options.broker_journal import JournalPage, JournalQue
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import ExecutionTarget
+from ati_shared_sdk.common.options.execution_identity_evidence import NativeIdentityEvidence
 from ati_shared_sdk.common.broker.ib_native_notices import ib_pending_identity
 
 from .options_inbox import OptionEventInbox
@@ -41,6 +42,8 @@ class OptionJournalCollector:
             require(page.after_sequence <= cursor["consumed_sequence"], "JOURNAL_GAP", "Runner page skipped unconsumed events.")
             for event in page.events:
                 wire = event.model_dump(mode="json")
+                if event.kind == "NORMALIZED":
+                    await self._retain_identity(session, page, event)
                 previous = await row(session, "SELECT * FROM option_broker_feed_event WHERE account_key=:key AND source_sequence=:sequence",
                     {"key": key, "sequence": event.sequence})
                 if previous:
@@ -82,6 +85,62 @@ class OptionJournalCollector:
                 {"key": key, "sequence": cursor["consumed_sequence"]})
             return cursor["consumed_sequence"]
 
+    async def _retain_identity(self, session, page, event):
+        proofs = [proof for proof in page.identity_evidence or [] if proof.runner_receipt_id == event.receipt_id]
+        if not proofs:
+            return
+        original = await row(session, """SELECT r.* FROM option_broker_feed_event f
+            JOIN option_order_raw_inbox r ON r.receipt_id=f.local_receipt_id
+            WHERE f.account_key=:key AND f.event_kind='RAW' AND f.runner_receipt_id=:raw""",
+            {"key": account_key(page.context), "raw": event.receipt_id})
+        require(original is not None and original["raw_hash"] == event.raw_hash,
+                "RAW_IDENTITY_CONFLICT", "Native identity proof requires its previously received raw evidence.")
+        retained = payload(original["native_identity_evidence"]) if original["native_identity_evidence"] is not None else []
+        require((not retained and original["native_identity_evidence_hash"] is None) or
+                digest(retained) == original["native_identity_evidence_hash"],
+                "EXECUTION_ALIAS_CONFLICT", "Retained native identity proofs changed.")
+        by_fact = {}
+        for wire in retained:
+            proof = NativeIdentityEvidence.model_validate(wire)
+            require(proof.account_key == account_key(page.context) and proof.raw_hash == event.raw_hash and
+                    proof.runner_receipt_id == event.receipt_id,
+                    "EXECUTION_ALIAS_CONFLICT", "Retained native identity belongs to another receipt.")
+            by_fact[proof.fact_hash] = wire
+        for proof in proofs:
+            wire = proof.model_dump(mode="json")
+            require(proof.fact_hash not in by_fact or by_fact[proof.fact_hash] == wire,
+                    "EXECUTION_ALIAS_CONFLICT", "A retained native identity cannot be reinterpreted.")
+            by_fact[proof.fact_hash] = wire
+        retained = [by_fact[key] for key in sorted(by_fact)]
+        await session.execute("""UPDATE option_order_raw_inbox SET native_identity_evidence=:proof,
+            native_identity_evidence_hash=:hash WHERE receipt_id=:id AND account_key=:key""",
+            {"proof": canonical_bytes(retained).decode(), "hash": digest(retained),
+             "id": original["receipt_id"], "key": account_key(page.context)})
+
+    async def _refresh_identity(self, target, receipt_id):
+        if self.client is None:
+            return
+        async with self.sessions() as session:
+            original = await row(session, """SELECT r.normalized,r.native_identity_evidence,
+                f.source_sequence FROM option_order_raw_inbox r JOIN option_broker_feed_event f
+                ON f.local_receipt_id=r.receipt_id AND f.event_kind='NORMALIZED'
+                WHERE r.account_key=:key AND r.receipt_id=:id""",
+                {"key": account_key(target), "id": receipt_id})
+        if original is None or original["normalized"] is None:
+            return
+        wire = payload(original["normalized"])
+        facts = wire["facts"] if wire["kind"] == "BATCH" else [wire]
+        retained = {p["fact_hash"] for p in payload(original["native_identity_evidence"]) or []} if original["native_identity_evidence"] else set()
+        missing = any(f["kind"] == "EXECUTION" and f.get("native_evidence") and
+                      not all(f["native_evidence"].get(name) for name in ("provider_id", "order_namespace", "match_candidate")) and
+                      digest(f) not in retained for f in facts)
+        if missing:
+            query = JournalQuery(context=target, after_sequence=original["source_sequence"] - 1, limit=1)
+            page = await self.client.option_journal_events(query)
+            require(page.context == target and page.after_sequence == query.after_sequence and len(page.events) == 1,
+                    "BROKER_OPTIONS_RESPONSE_INVALID", "Identity refresh changed its retained journal scope.")
+            await self.ingest(page)
+
     async def replay(self, target, *, limit=100):
         require(type(limit) is int and 1 <= limit <= 100, "PAGE_INVALID", "Replay must use a bounded batch.")
         key = account_key(target)
@@ -95,7 +154,10 @@ class OptionJournalCollector:
             candidates = await batch(cursor["replay_sequence"])
             if not candidates:
                 candidates = await batch(0)
-        results = [await self.inbox.apply(target, item["receipt_id"]) for item in candidates]
+        results = []
+        for item in candidates:
+            await self._refresh_identity(target, item["receipt_id"])
+            results.append(await self.inbox.apply(target, item["receipt_id"]))
         async with self.sessions() as session:
             await lock_account(session, target)
             # This is fairness progress, not proof that earlier events applied.

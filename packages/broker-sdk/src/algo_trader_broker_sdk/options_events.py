@@ -80,6 +80,9 @@ class OptionExecutionOrigin(OptionDTO):
     order_id: str
     native_contract_id: str
     local_symbol: str
+    provider_id: str | None = field(default=None, metadata={"omit_if_none": True})
+    order_namespace: str | None = field(default=None, metadata={"omit_if_none": True})
+    match_candidate: str | None = field(default=None, metadata={"omit_if_none": True})
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)
