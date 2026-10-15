@@ -3,14 +3,17 @@ import asyncio
 import base64
 import csv
 import io
-from datetime import timezone
+import logging
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, localcontext
 from typing import Literal
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from pydantic import Field
-from ati_shared_sdk.common.options.account_evidence import Identifier
+from ati_shared_sdk.common.options.account_evidence import Identifier, account_key
+from ati_shared_sdk.common.change_workers import run_change_worker
+from ati_shared_sdk.common.options.models import ExecutionTarget
 from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_string, decimal_value as D, digest, strict_json_loads, utc_datetime, utc_string
 from ati_shared_sdk.common.options.entry_client import OptionEntryPrepared
 from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
@@ -32,30 +35,86 @@ class PerformanceQuery(ListOptions):
 class LocalPerformance:
     def __init__(self, service):
         self.service, self.repository = service, service.repository
+        self.signals, self.lease_timers, self.lease_deadlines = None, {}, {}
 
-    async def run_once(self):
-        # One bounded read per pass. Lease and backoff survive process loss;
-        # this separate loop never holds up entry/exit or research delivery.
-        token = str(uuid4())
+    async def run(self, signals, *, observed=None):
+        self.signals = signals
+        async def project(keys):
+            await self.run_once(keys=keys)
+            if observed is not None:
+                observed('performance', 'CYCLE_COMPLETED')
+        try:
+            await run_change_worker(signals, project, topics={'options.performance', 'orders.options.facts'},
+                registry_services={'orders', 'options'}, logger=logging.getLogger(__name__))
+        finally:
+            for timer in self.lease_timers.values():
+                timer.cancel()
+            self.lease_timers.clear()
+            self.lease_deadlines.clear()
+            self.signals = None
+
+    def lease_deadline(self, identity, basket, until):
+        if self.signals is None:
+            return
+        if self.lease_deadlines.get(identity) == until:
+            return
+        self.lease_deadlines[identity] = until
+        existing = self.lease_timers.pop(identity, None)
+        if existing is not None:
+            existing.cancel()
+        def expired():
+            self.lease_timers.pop(identity, None)
+            self.signals.notify('options.performance', basket)
+        self.lease_timers[identity] = asyncio.get_running_loop().call_later(
+            max(0, (until.replace(tzinfo=timezone.utc)+timedelta(milliseconds=10)-datetime.now(timezone.utc)).total_seconds()), expired)
+
+    async def run_once(self, *, keys=None):
+        # One finite replay per actual source change, including all pages.
+        # A failed old projection cannot starve later rounds. No periodic
+        # report/native reads, nor backoff that hides a later financial fact.
         async with self.repository.sessions() as session:
-            candidate = await row(session, """SELECT r.round_id,b.subject FROM option_local_round r
-                JOIN option_local_basket b ON b.basket_id=r.basket_id
-                LEFT JOIN option_local_performance p ON p.round_id=r.round_id
-                WHERE JSON_TYPE(JSON_EXTRACT(r.payload,'$.preparation'))='OBJECT'
-                  AND (p.round_id IS NULL OR (p.next_attempt_at<=UTC_TIMESTAMP(6)
-                    AND (p.lease_until IS NULL OR p.lease_until<=UTC_TIMESTAMP(6))))
-                ORDER BY COALESCE(p.next_attempt_at,r.created_at),r.round_id LIMIT 1""", {})
-            if candidate is None:
+            as_of = await self.repository.now(session)
+        after = ''
+        while True:
+            async with self.repository.sessions() as session:
+                candidates = (await session.execute("""SELECT r.round_id,r.basket_id,b.subject,
+                    JSON_EXTRACT(r.payload,'$.entry_request.context') AS context
+                    FROM option_local_round r JOIN option_local_basket b ON b.basket_id=r.basket_id
+                    WHERE JSON_TYPE(JSON_EXTRACT(r.payload,'$.preparation'))='OBJECT'
+                      AND r.round_id>:after AND r.created_at<=:as_of ORDER BY r.round_id LIMIT 100""",
+                    dict(after=after, as_of=as_of.replace(tzinfo=None)))).mappings().all()
+            for candidate in candidates:
+                try:
+                    target = ExecutionTarget.model_validate(strict_json_loads(candidate['context']))
+                    if keys is None or candidate['basket_id'] in keys or account_key(target) in keys:
+                        await self.project(candidate)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logging.getLogger(__name__).exception('Performance round awaits another committed source change: %s', candidate['round_id'])
+            if len(candidates) < 100:
                 return
-            identity = candidate['round_id']
+            after = candidates[-1]['round_id']
+
+    async def project(self, candidate):
+        token = str(uuid4())
+        identity = candidate['round_id']
+        async with self.repository.sessions() as session:
             await session.execute("""INSERT INTO option_local_performance (round_id,basket_id)
                 SELECT round_id,basket_id FROM option_local_round WHERE round_id=:id
                 ON DUPLICATE KEY UPDATE round_id=VALUES(round_id)""", dict(id=identity))
             claim = await session.execute("""UPDATE option_local_performance SET lease_token=:token,
                 lease_until=DATE_ADD(UTC_TIMESTAMP(6),INTERVAL 60 SECOND)
-                WHERE round_id=:id AND next_attempt_at<=UTC_TIMESTAMP(6) AND (lease_until IS NULL OR lease_until<=UTC_TIMESTAMP(6))""", dict(id=identity, token=token))
+                WHERE round_id=:id AND (lease_until IS NULL OR lease_until<=UTC_TIMESTAMP(6))""", dict(id=identity, token=token))
             if claim.rowcount != 1:
+                retained = await row(session, 'SELECT lease_until FROM option_local_performance WHERE round_id=:id', dict(id=identity))
+                if retained is not None and retained['lease_until'] is not None:
+                    self.lease_deadline(identity, candidate['basket_id'], retained['lease_until'])
                 return
+        timer = self.lease_timers.pop(identity, None)
+        if timer is not None:
+            timer.cancel()
+        self.lease_deadlines.pop(identity, None)
         error = None
         try:
             async with asyncio.timeout(25):
@@ -67,7 +126,7 @@ class LocalPerformance:
         finally:
             async with self.repository.sessions() as session:
                 await session.execute("""UPDATE option_local_performance SET lease_token=NULL,lease_until=NULL,
-                    last_error=:error,next_attempt_at=DATE_ADD(UTC_TIMESTAMP(6),INTERVAL 30 SECOND)
+                    last_error=:error,next_attempt_at=UTC_TIMESTAMP(6)
                     WHERE round_id=:id AND lease_token=:token""", dict(id=identity, token=token, error=error))
 
     async def refresh(self, identity, subject, *, token=None):
@@ -140,6 +199,10 @@ class LocalPerformance:
             if saved['payload_hash'] != digest(value):
                 await session.execute("""UPDATE option_local_performance SET payload=:payload,payload_hash=:hash,
                     revision=revision+1 WHERE round_id=:id""", dict(id=identity, payload=wire(value), hash=digest(value)))
+                await self.repository.events.append(session, subject=subject, aggregate_type='Performance',
+                    aggregate_id=identity, aggregate_version=saved['revision']+1, target=entry.context.model_dump(mode='json'),
+                    event_type='performance.updated', command_id=None,
+                    payload=dict(round_id=identity, basket_id=current['basket_id'], revision=saved['revision']+1))
             await session.execute("""UPDATE option_local_performance SET observed_at=UTC_TIMESTAMP(6),source_as_of=:source,
                 last_error=NULL WHERE round_id=:id""", dict(id=identity, source=utc_datetime(protection.ownership.as_of).replace(tzinfo=None)))
         return value
