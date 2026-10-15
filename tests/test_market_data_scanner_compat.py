@@ -247,7 +247,7 @@ async def test_market_data_client_fetch_latest_bar_uses_symbol(
     async def _fake_request(method: str, path: str, **kwargs):  # noqa: ANN202
         assert method == "GET"
         assert path == "/market/bar/latest"
-        assert kwargs.get("params") == {"symbol": "MNQ"}
+        assert kwargs.get("params") == {"symbol": "MNQ", "force_refresh": "false"}
         return {
             "status": "ok",
             "subscription_id": "MNQ",
@@ -273,7 +273,10 @@ async def test_market_data_client_fetch_latest_bar_uses_subscription_id(
     async def _fake_request(method: str, path: str, **kwargs):  # noqa: ANN202
         assert method == "GET"
         assert path == "/market/bar/latest"
-        assert kwargs.get("params") == {"subscription_id": "MNQ|bar_5m"}
+        assert kwargs.get("params") == {
+            "subscription_id": "MNQ|bar_5m",
+            "force_refresh": "false",
+        }
         return {
             "status": "ok",
             "subscription_id": "MNQ|bar_5m",
@@ -309,6 +312,7 @@ async def test_market_data_client_fetch_latest_bar_forwards_timeframe_qualifiers
             "exchange": "SMART",
             "currency": "USD",
             "local_symbol": "SPY",
+            "force_refresh": "false",
         }
         return {
             "status": "ok",
