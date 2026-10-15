@@ -54,9 +54,16 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
     content = await request.body()
     if len(content) > 1024 * 1024:
         raise HTTPException(413, "Request exceeds 1 MiB")
-    # Import acceptance performs scoped guard, contract resolution and a
-    # durable receipt sequentially. Do not cut off its 30-second inner reads.
-    read_timeout = 90 if path.startswith('imports/') and path.endswith('/accept') else 30
+    # These commands perform several bounded native reads in sequence. Give
+    # the service time to return its result instead of abandoning it halfway
+    # through an Account/Market read. Quote freshness is checked by the owner.
+    parts = path.split('/')
+    native_command = request.method == 'POST' and (
+        len(parts) == 3 and parts[0] == 'imports' and parts[2] == 'accept'
+        or len(parts) >= 3 and parts[0] == 'baskets' and '/'.join(parts[2:]) in {
+            'workspace/estimate', 'preferences', 'proposals', 'research-proposals',
+            'server-research-proposals', 'plans/preview', 'plans/confirm'})
+    read_timeout = 90 if native_command else 30
     # Reuse connections and the TLS context. Creating a client on every request
     # blocks the event loop loading trust stores and discards HTTP keep-alive.
     # Identity and per-operation timeouts remain request-scoped, including SSE.
@@ -72,6 +79,8 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
     forwarded.headers.pop("cookie", None)
     try:
         upstream = await client.send(forwarded, stream=True)
+    except httpx.TimeoutException:
+        raise HTTPException(504, detail={"code": "OPTIONS_REQUEST_TIMEOUT", "message": "期权请求超时，请查询当前操作状态后重试"}) from None
     except httpx.HTTPError:
         raise HTTPException(503, detail={"code": "OPTIONS_UNAVAILABLE", "message": "期权服务暂不可用"}) from None
     async def response_body():
