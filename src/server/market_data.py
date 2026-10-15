@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone, timedelta
 import calendar
 import logging
+import json
 import math
 import time
 from pathlib import Path
@@ -4715,6 +4716,26 @@ class MarketDataServiceClient:
             readiness_cache_ttl=self._readiness_cache_ttl,
             unavailable_error_factory=lambda: MarketDataServiceUnavailable("Market data service is not ready"),
         )
+
+    async def stream_subscription_snapshots(self, subscription_id):
+        await self._maybe_refresh_base_url()
+        client = await self._ensure_client()
+        async with client.stream('GET','market/subscription/events',params={'subscription_id':subscription_id},
+                timeout=httpx.Timeout(self._timeout,read=None)) as response:
+            if response.status_code >= 400:
+                raise MarketDataServiceResponseError(response.status_code,'Market subscription event source is unavailable')
+            async for line in response.aiter_lines():
+                if not line.startswith('data:'):
+                    continue
+                if len(line) > 8*1024*1024:
+                    raise MarketDataServiceError('Market event exceeds payload limit')
+                packet = json.loads(line[5:])
+                if not isinstance(packet,Mapping) or packet.get('subscription_id') != subscription_id or not isinstance(packet.get('snapshots'),Mapping):
+                    raise MarketDataServiceError('Market event changed subscription scope')
+                yield packet
+                if packet.get('status') == 'closed':
+                    return
+            raise httpx.ReadError('Market subscription event transport ended')
 
     async def _probe_ready(self) -> bool:
         if not self._base_url:
