@@ -196,7 +196,10 @@ function navigate(path:string){history.pushState(null,'',path);void load();}
 document.addEventListener('click',event=>{const element=(event.target as Element).closest<HTMLElement>('a[data-nav],button');if(!element)return;
   if(element.matches('a[data-nav]')){event.preventDefault();navigate((element as HTMLAnchorElement).getAttribute('href')!);}
   if(element.dataset.calendar)void details(element.dataset.calendar,'calendar',element.dataset.calendarDate);
-  if(element.id==='refresh')void load();if(element.dataset.detail)void details(element.dataset.detail,element.dataset.path!);
+  if(element.id==='refresh')void load();if(element.dataset.detail){
+    if(element.dataset.path==='baskets')navigate('/options/baskets/'+encodeURIComponent(element.dataset.detail));
+    else void details(element.dataset.detail,element.dataset.path!);
+  }
 });
 document.addEventListener('submit',event=>{if((event.target as HTMLElement).id!=='filters')return;event.preventDefault();const data=new FormData(event.target as HTMLFormElement),search=new URLSearchParams();for(const[key,value]of data)if(value)search.set(key,String(value));navigate(`/options/${section}?${search}`);});
 document.addEventListener('change',async event=>{const input=event.target as HTMLInputElement;if(input.id!=='upload' || !input.files?.[0])return;dirty=true;const file=input.files[0],revision=generation;
