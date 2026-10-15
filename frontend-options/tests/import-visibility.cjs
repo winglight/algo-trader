@@ -56,8 +56,12 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
   assert.ok(document.querySelector('.analysis-workspace'));
   assert.ok(document.querySelector('.plan-statusbar'));
   assert.ok(document.querySelector('.plan-schedule'));
-  document.querySelector('[data-open-guide]').click();assert.equal(document.querySelector('#workspace-guide').open,true);
+  document.querySelector('[data-top-guide]').click();assert.equal(document.querySelector('#workspace-guide').open,true);
   document.querySelector('[data-close-guide]').click();assert.equal(document.querySelector('#workspace-guide').open,false);
+  document.querySelector('[data-top-notifications]').click();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(document.querySelector('.workspace-notifications').open,true);assert.ok(calls.some(c=>c.url.includes('/audit?limit=20')));
+  assert.match(document.querySelector('[data-notifications-list]').textContent,/暂无已保留/);document.querySelector('[data-close-notifications]').click();
+  document.querySelector('[data-open-origin]').click();assert.equal(document.querySelector('#workspace-origin-dialog').open,true);document.querySelector('[data-close-origin]').click();
   document.querySelector('#workspace-settings').click();assert.equal(document.querySelector('#trade-settings').open,true);
   document.querySelector('[data-close-settings]').click();assert.equal(document.querySelector('#trade-settings').open,false);
   assert.equal(document.querySelector('#opinion-fields').hidden,true);
@@ -68,6 +72,7 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
   for(let i=0;i<20 && !document.querySelector('.local-basket-card');i++)await new Promise(resolve=>setImmediate(resolve));
   assert.equal(document.querySelector('#content').hidden,false);
   assert.equal(document.querySelector('#detail').hidden,true);
+  assert.equal(document.querySelector('.workspace-top-controls'),null,'Leaving the workspace cleans up controls and their clock');
   dom.window.close();
   process.stdout.write('PASS: imports read only when visible; basket cards open their workspace on demand and return to the library.\n');
 })().catch(error=>{process.stderr.write(String(error.stack)+'\n');process.exitCode=1;});

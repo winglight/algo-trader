@@ -1,4 +1,5 @@
 import {workspaceSpec,workspaceName} from './workspace-model';
+import {bindWorkspaceChrome} from './workspace-chrome';
 import {request} from './api';
 import {marketMarkup,bindMarket} from './market-workspace';
 import {bindWorkspaceLayout} from './workspace-layout';
@@ -44,6 +45,7 @@ export function workspaceOrigin(item:Row,esc:Escape){
 
 export function bindWorkspaceFrame(item:Row,signal:AbortSignal,esc:Escape){
   const workspace=document.querySelector<HTMLElement>('.confirmed-workspace,.analysis-workspace');if(!workspace)return;
+  bindWorkspaceChrome(workspace,signal,esc);
   const guide=workspace.querySelector<HTMLDialogElement>('#workspace-guide');
   const origin=workspace.querySelector<HTMLDialogElement>('#workspace-origin-dialog');
   workspace.querySelector('[data-open-origin]')?.addEventListener('click',()=>origin?.showModal(),{signal});
