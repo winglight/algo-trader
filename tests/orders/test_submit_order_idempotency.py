@@ -176,7 +176,8 @@ async def test_submit_order_allows_index_future_root_without_explicit_contract(
         repository=_SubmitRepository(),  # type: ignore[arg-type]
         settings=OrdersServiceSettings(),
     )
-    service._broker_manifest_cache = {"adapter_id": "ibkr_paper", "environment": "PAPER"}
+    service._broker_manifest_cache = {"adapter_id": "ibkr_paper", "environment": "PAPER",
+        "capabilities": {"asset_classes": ["STK","FUT"],"order_types": ["MKT","LMT","STP","STP LMT"],"time_in_force": ["DAY","GTC"]}}
     pending = OrderRecord(
         adapter_id="ibkr_paper",
         id=101,
@@ -263,8 +264,10 @@ async def test_submit_order_allows_index_future_root_without_explicit_contract(
 
 
 @pytest.mark.asyncio
-async def test_alpaca_capability_gate_rejects_future_before_persistence(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize('adapter_id', ['alpaca_paper','ibkr_paper','fixture-v3'])
+@pytest.mark.parametrize('environment', ['PAPER','LIVE'])
+async def test_declared_capability_rejects_unsupported_asset_before_persistence(
+    monkeypatch: pytest.MonkeyPatch, adapter_id, environment,
 ) -> None:
     class _SubmitRepository:
         async def get_by_command_id(self, _command_id: str) -> OrderRecord | None:
@@ -275,8 +278,8 @@ async def test_alpaca_capability_gate_rejects_future_before_persistence(
         settings=OrdersServiceSettings(),
     )
     service._broker_manifest_cache = {
-        "adapter_id": "alpaca_paper",
-        "environment": "PAPER",
+        "adapter_id": adapter_id,
+        "environment": environment,
         "capabilities": {
             "asset_classes": ["STK", "ETF"],
             "order_types": ["MKT", "LMT", "STP", "STP LMT"],
@@ -307,8 +310,10 @@ async def test_alpaca_capability_gate_rejects_future_before_persistence(
 
 
 @pytest.mark.asyncio
-async def test_alpaca_capability_gate_rejects_missing_asset_class_before_persistence(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize('adapter_id', ['alpaca_paper','ibkr_paper','fixture-v3'])
+@pytest.mark.parametrize('environment', ['PAPER','LIVE'])
+async def test_declared_policy_rejects_missing_asset_class_before_persistence(
+    monkeypatch: pytest.MonkeyPatch, adapter_id, environment,
 ) -> None:
     class _SubmitRepository:
         async def get_by_command_id(self, _command_id: str) -> OrderRecord | None:
@@ -319,9 +324,9 @@ async def test_alpaca_capability_gate_rejects_missing_asset_class_before_persist
         settings=OrdersServiceSettings(),
     )
     service._broker_manifest_cache = {
-        "adapter_id": "alpaca_paper",
-        "environment": "PAPER",
-        "capabilities": {"asset_classes": ["STK", "ETF"]},
+        "adapter_id": adapter_id,
+        "environment": environment,
+        "capabilities": {"asset_classes": ["STK", "ETF"],"requires_explicit_asset_class": True},
     }
 
     async def must_not_persist(*_args: object, **_kwargs: object) -> OrderRecord:

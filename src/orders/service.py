@@ -2196,12 +2196,19 @@ class OrderExecutionService:
                     return existing
 
         active_adapter_id, adapter_environment = await self._active_adapter_identity()
-        if active_adapter_id == "sim" or adapter_environment == "SIMULATED":
+        if adapter_environment == "SIMULATED":
             raise OrderExecutionError(
                 "Sim broker adapter orders are not persisted to the live orders database; "
                 "switch broker_runner to a configured paper/live adapter before submitting orders."
             )
-        if active_adapter_id in {"alpaca_paper", "ccxt_crypto"} and not declared_sec_type:
+        manifest = self._broker_manifest_cache or {}
+        capabilities = manifest.get('capabilities')
+        if not isinstance(capabilities, Mapping):
+            raise OrderExecutionError('Broker capabilities are unavailable; order submission is blocked')
+        explicit_asset = capabilities.get('requires_explicit_asset_class')
+        if explicit_asset is not None and type(explicit_asset) is not bool:
+            raise OrderExecutionError('Broker asset class policy is invalid')
+        if explicit_asset and not declared_sec_type:
             raise OrderExecutionError(
                 "asset class is required for this broker adapter"
             )
@@ -2253,15 +2260,8 @@ class OrderExecutionService:
         submission.tif = tif
 
         normalized_sec_type = (submission.sec_type or "").strip().upper() or "STK"
-        is_crypto_adapter = active_adapter_id == "ccxt_crypto"
-        is_crypto_spot = is_crypto_adapter and normalized_sec_type == "CRYPTO_SPOT"
-        is_crypto_perpetual = (
-            is_crypto_adapter and normalized_sec_type == "CRYPTO_PERPETUAL"
-        )
-        if is_crypto_adapter and not (is_crypto_spot or is_crypto_perpetual):
-            raise OrderExecutionError(
-                "CCXT Crypto requires explicit sec_type=CRYPTO_SPOT or CRYPTO_PERPETUAL"
-            )
+        is_crypto_spot = normalized_sec_type == "CRYPTO_SPOT"
+        is_crypto_perpetual = normalized_sec_type == "CRYPTO_PERPETUAL"
         if normalized_sec_type != "FUT" and _matches_index_future(submission.symbol):
             normalized_sec_type = "FUT"
         submission.sec_type = normalized_sec_type
@@ -2323,22 +2323,11 @@ class OrderExecutionService:
         elif is_crypto_perpetual:
             self._validate_crypto_perpetual_submission(submission, order_type=order_type, tif=tif)
 
-        if active_adapter_id == "alpaca_paper":
-            manifest = self._broker_manifest_cache or {}
-            capabilities = manifest.get("capabilities")
-            if not isinstance(capabilities, Mapping):
-                raise OrderExecutionError(
-                    "Alpaca broker capabilities are unavailable; order submission is blocked"
-                )
-            try:
-                require_broker_capability(
-                    capabilities,
-                    asset_class=normalized_sec_type,
-                    order_type=order_type.value,
-                    time_in_force=tif,
-                )
-            except BrokerCapabilityError as exc:
-                raise OrderExecutionError(str(exc)) from exc
+        try:
+            require_broker_capability(capabilities, asset_class=normalized_sec_type,
+                order_type=order_type.value, time_in_force=tif)
+        except BrokerCapabilityError as exc:
+            raise OrderExecutionError(str(exc)) from exc
 
         command_id = submission.command_id or str(uuid4())
         if not self._normalise_identifier(submission.client_order_id):
@@ -2850,6 +2839,7 @@ class OrderExecutionService:
         exchange: str,
         tif: str,
     ) -> OrderResult:
+        adapter_id, _environment = await self._active_adapter_identity()
         client = await self._ensure_ib_client()
         method = getattr(client, "place_order_v2", None)
         if not callable(method):
@@ -2911,7 +2901,7 @@ class OrderExecutionService:
             else "USDT"
         )
         return OrderResult(
-            adapter_id="ccxt_crypto",
+            adapter_id=adapter_id,
             adapter_order_id=update.identity.broker_order_id,
             status=status_map[update.status],
             filled=float(update.cumulative_filled_decimal),
@@ -2954,6 +2944,7 @@ class OrderExecutionService:
         exchange: str,
         tif: str,
     ) -> OrderResult:
+        adapter_id, _environment = await self._active_adapter_identity()
         client = await self._ensure_ib_client()
         method = getattr(client, "place_order_v2", None)
         if not callable(method):
@@ -3019,7 +3010,7 @@ class OrderExecutionService:
             "EXPIRED": OrderStatus.CANCELLED.value,
         }
         return OrderResult(
-            adapter_id="ccxt_crypto",
+            adapter_id=adapter_id,
             adapter_order_id=update.identity.broker_order_id,
             status=status_map[update.status],
             filled=float(update.cumulative_filled_decimal),
@@ -10360,8 +10351,7 @@ class OrderExecutionService:
         event_time = datetime.now(timezone.utc)
 
         is_crypto_v2 = (
-            order.adapter_id == "ccxt_crypto"
-            or str(order.asset_class or "").upper()
+            str(order.asset_class or "").upper()
             in {"CRYPTO_SPOT", "CRYPTO_PERPETUAL"}
         )
 
@@ -10583,7 +10573,7 @@ class OrderExecutionService:
 
     async def _broker_adapter_is_simulated(self) -> bool:
         adapter_id, environment = await self._active_adapter_identity()
-        return adapter_id.lower() == "sim" or environment == "SIMULATED"
+        return environment == "SIMULATED"
 
     async def _warmup_ib_client(self) -> None:
         try:
