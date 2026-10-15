@@ -45,6 +45,7 @@ EXTERNAL_PROFILES = {
     ),
     "ccxt_crypto": AdapterProfileDefinition(
         profile_id="ccxt_crypto",
+        validation_timeout_seconds=45.0,
         display_name="OKX Demo Spot + USDT Perpetual (CCXT)",
         plugin_name="ccxt_crypto",
         source_kind="package",

@@ -39,9 +39,12 @@ class AdapterProfileDefinition:
     entrypoint: str
     settings_namespace: str
     environment: str | None = None
+    validation_timeout_seconds: float = 8.0
 
     def __post_init__(self) -> None:
         validate_profile_id(self.profile_id)
+        if not 1.0 <= self.validation_timeout_seconds <= 90.0:
+            raise AdapterProfileError("broker_profile_definition_invalid", "Profile validation timeout must be between 1 and 90 seconds")
         if not self.display_name.strip() or not self.plugin_name.strip():
             raise AdapterProfileError(
                 "broker_profile_definition_invalid",
@@ -105,4 +108,5 @@ class AdapterProfileState:
             "execution_mode": execution_mode,
             "dry_run": execution_mode == "dry_run" if execution_mode is not None else None,
             "diagnostic_codes": list(self.diagnostic_codes),
+            "validation_timeout_seconds": self.definition.validation_timeout_seconds,
         }

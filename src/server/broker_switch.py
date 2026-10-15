@@ -35,8 +35,6 @@ ACTIVE_ORDER_STATUSES = (
     "Unknown",
 )
 RUNNING_STATES = {"starting", "running", "stopping"}
-PHASE5_EXECUTION_TARGET = "okx-perpetual-demo-paper-1"
-PHASE5_MARKET_DATA_TARGET = "okx-perpetual-demo-market-1"
 BROKER_PROFILE_FUND_FRESH_SECONDS = 300.0
 
 
@@ -68,6 +66,8 @@ def build_perpetual_safety_summary(
     policy = policy if isinstance(policy, Mapping) else {}
     execution_targets = native.get("executionTargets")
     market_targets = native.get("marketDataTargets")
+    execution_target = execution_targets.get("CRYPTO_PERPETUAL") if isinstance(execution_targets, Mapping) else None
+    market_target = market_targets.get("CRYPTO_PERPETUAL") if isinstance(market_targets, Mapping) else None
     diagnostics = connection.get("diagnostics")
     contexts = diagnostics.get("contexts") if isinstance(diagnostics, Mapping) else None
     context = contexts.get("CRYPTO_PERPETUAL") if isinstance(contexts, Mapping) else None
@@ -76,7 +76,7 @@ def build_perpetual_safety_summary(
     ages: dict[str, float | None] = {"mark": None, "index": None, "funding": None}
     funding_rates: dict[str, Decimal] = {}
     for row in market_rows:
-        if row.get("marketDataTargetId") != PHASE5_MARKET_DATA_TARGET:
+        if not market_target or row.get("marketDataTargetId") != market_target:
             continue
         kind = str(row.get("objectType") or "")
         if kind not in ages:
@@ -94,7 +94,7 @@ def build_perpetual_safety_summary(
     minimum_distance: Decimal | None = None
     funding_exposure = Decimal(0)
     for row in risk_rows:
-        if row.get("executionTargetId") != PHASE5_EXECUTION_TARGET:
+        if not execution_target or row.get("executionTargetId") != execution_target:
             continue
         distance_value = row.get("liquidationDistanceDecimal")
         if distance_value not in (None, ""):
@@ -113,16 +113,6 @@ def build_perpetual_safety_summary(
             )
         )
 
-    execution_target = (
-        execution_targets.get("CRYPTO_PERPETUAL")
-        if isinstance(execution_targets, Mapping)
-        else None
-    )
-    market_target = (
-        market_targets.get("CRYPTO_PERPETUAL")
-        if isinstance(market_targets, Mapping)
-        else None
-    )
     return {
         "paperOnly": native.get("paperOnly") is True,
         "executionTargetId": str(execution_target or ""),
@@ -167,9 +157,8 @@ class HttpBrokerSwitchControl:
         # calls are configured with a longer timeout. In particular, an
         # offline IB Gateway otherwise leaves its adapter retry loop running.
         self.target_probe_timeout = max(float(target_probe_timeout), 1.0)
-        # OKX Demo validation loads markets and verifies private read access.
-        # Its cold probe is slower than lightweight adapters but remains
-        # bounded below the frontend request timeout.
+        # Retained constructor alias for existing callers; native profile
+        # metadata now declares each target's actual read-only probe budget.
         self.crypto_target_probe_timeout = max(
             float(crypto_target_probe_timeout), self.target_probe_timeout
         )
@@ -207,17 +196,17 @@ class HttpBrokerSwitchControl:
         return dict(await self._get(f"{self.broker_runner_url}/broker/provider/status"))
 
     async def perpetual_safety_summary(self) -> dict[str, Any]:
-        manifest, connection, market_rows, risk_rows = await asyncio.gather(
-            self._get(f"{self.broker_runner_url}/broker/manifest"),
+        manifest = await self._get(f"{self.broker_runner_url}/broker/manifest")
+        capabilities = manifest.get("capabilities", {})
+        native = capabilities.get("native", {})
+        execution_target = native.get("executionTargets", {}).get("CRYPTO_PERPETUAL")
+        market_target = native.get("marketDataTargets", {}).get("CRYPTO_PERPETUAL")
+        if not execution_target or not market_target:
+            raise BrokerSwitchConflict("broker_perpetual_scope_unavailable", "Active adapter did not declare perpetual targets")
+        connection, market_rows, risk_rows = await asyncio.gather(
             self._get(f"{self.broker_runner_url}/broker/connection"),
-            self._get(
-                f"{self.broker_runner_url}/broker/v2/market-data-objects",
-                params={"marketDataTargetId": PHASE5_MARKET_DATA_TARGET},
-            ),
-            self._get(
-                f"{self.broker_runner_url}/broker/v2/position-risk",
-                params={"executionTargetId": PHASE5_EXECUTION_TARGET},
-            ),
+            self._get(f"{self.broker_runner_url}/broker/v2/market-data-objects", params={"marketDataTargetId":market_target}),
+            self._get(f"{self.broker_runner_url}/broker/v2/position-risk", params={"executionTargetId":execution_target}),
         )
         return build_perpetual_safety_summary(
             manifest=manifest if isinstance(manifest, Mapping) else {},
@@ -246,17 +235,18 @@ class HttpBrokerSwitchControl:
         return await self._post_json("/broker/provider/flatten", {"confirm": True})
 
     async def validate_target(self, target: str) -> dict[str, Any]:
-        timeout = (
-            self.crypto_target_probe_timeout
-            if target == "ccxt_crypto"
-            else self.target_probe_timeout
-        )
+        timeout = self.target_probe_timeout
         try:
+            profiles = await asyncio.wait_for(self.profiles(), timeout=self.target_probe_timeout)
+            target_state = _profile_state(profiles, target) or {}
+            declared = target_state.get("validation_timeout_seconds")
+            if isinstance(declared, (int,float)) and not isinstance(declared,bool):
+                timeout = min(90.0,max(1.0,float(declared)))
             async with httpx.AsyncClient(timeout=timeout) as client:
                 response = await client.post(
                     f"{self.broker_runner_url}/broker/profiles/{quote(target, safe='')}/validate"
                 )
-        except httpx.TimeoutException:
+        except (httpx.TimeoutException, TimeoutError):
             return {
                 "valid": False,
                 "error": {
@@ -518,10 +508,8 @@ class BrokerAdapterSwitchOrchestrator:
         profile_rows = profiles.get("profiles")
         active_profile = str(profiles.get("active_profile_id") or "")
         active_state = _profile_state(profiles, active_profile)
-        active_adapter_type = str(
-            (active_state or {}).get("adapter_type") or active_profile
-        )
-        if active_adapter_type == "ccxt_crypto" and isinstance(profile_rows, list):
+        capabilities = (active_state or {}).get("capabilities") or {}
+        if "CRYPTO_PERPETUAL" in capabilities.get("asset_classes", ()) and isinstance(profile_rows, list):
             summary_method = getattr(self.control, "perpetual_safety_summary", None)
             summary: dict[str, Any]
             if callable(summary_method):
@@ -529,13 +517,13 @@ class BrokerAdapterSwitchOrchestrator:
                     summary = dict(await summary_method())
                 except Exception:
                     summary = {
-                        "paperOnly": True,
+                        "paperOnly": None,
                         "readiness": "unavailable",
                         "reconciliationReady": False,
                     }
             else:
                 summary = {
-                    "paperOnly": True,
+                    "paperOnly": None,
                     "readiness": "unavailable",
                     "reconciliationReady": False,
                 }
@@ -601,19 +589,18 @@ class BrokerAdapterSwitchOrchestrator:
             if str(profiles.get("active_profile_id") or "") != profile_id:
                 raise BrokerSwitchConflict(
                     "broker_execution_mode_profile_not_active",
-                    "projectx_topstep must be active before its execution mode can change",
+                    "The selected profile must be active before its execution mode can change",
                 )
             state = _profile_state(profiles, profile_id)
             if state is None:
                 raise BrokerSwitchConflict(
                     "broker_execution_mode_profile_not_active",
-                    "Active projectx_topstep profile state is unavailable",
+                    "Active profile state is unavailable",
                 )
-            adapter_type = str(state.get("adapter_type") or profile_id)
-            if adapter_type != "projectx_topstep":
+            if str(state.get("execution_mode") or "") not in {"dry_run", "read_only", "provider_api"}:
                 raise BrokerSwitchConflict(
                     "broker_execution_mode_profile_unsupported",
-                    "Execution-mode settings are supported only for ProjectX profiles",
+                    "The active adapter does not declare execution-mode support",
                 )
             previous_mode = str(state.get("execution_mode") or "").strip()
             if previous_mode not in {"dry_run", "read_only", "provider_api"}:

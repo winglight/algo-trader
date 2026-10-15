@@ -13,6 +13,7 @@ from src.broker_adapters.profile_management import (
     creation_environment, allows_deployment_edits, normalize_update_config,
     normalize_update_secrets, validate_statement_config, require_statement_profile,
     apply_statement_configuration,
+    profile_validation_timeout,
 )
 from .account_models import (
     BrokerProfile,
@@ -67,6 +68,7 @@ class BrokerAccountProfileService:
             )
             view["installed"] = bool(adapter_type and adapter_type.available)
             if adapter_type is not None:
+                view["validation_timeout_seconds"] = profile_validation_timeout(profile.adapter_type, adapter_type.capabilities)
                 configured = self._is_configured(
                     profile, adapter_type.config_schema, encrypted is not None
                 )
@@ -97,6 +99,7 @@ class BrokerAccountProfileService:
         )
         view["installed"] = bool(adapter_type and adapter_type.available)
         if adapter_type is not None:
+            view["validation_timeout_seconds"] = profile_validation_timeout(profile.adapter_type, adapter_type.capabilities)
             configured = self._is_configured(
                 profile, adapter_type.config_schema, encrypted is not None
             )

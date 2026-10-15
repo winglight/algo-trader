@@ -42,3 +42,10 @@ def test_runtime_and_scripts_have_no_legacy_native_client_imports():
                     if name.split('.')[0] in {'ib_async','ib_insync','alpaca','ccxt'} or name=='src.ib' or name.startswith('src.ib.'):
                         violations.append(f'{path.relative_to(ROOT)}:{node.lineno}: {name}')
     assert not violations,violations
+
+
+def test_switch_orchestrator_does_not_name_native_providers():
+    path=ROOT/'src'/'server'/'broker_switch.py'
+    identities={'ibkr_paper','alpaca_paper','ccxt_crypto','projectx_topstep','IBKR','ALPACA'}
+    assert not [node.value for node in ast.walk(ast.parse(path.read_text()))
+        if isinstance(node,ast.Constant) and isinstance(node.value,str) and node.value in identities]
