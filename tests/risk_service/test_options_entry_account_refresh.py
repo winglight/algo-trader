@@ -23,7 +23,7 @@ async def test_first_review_collects_account_instead_of_requiring_warm_cache():
             pytest.raises(RuntimeError, match='current account requested'):
         await service.evidence(request)
     guardian.market.calendar.assert_awaited_once()
-    guardian.market.snapshot.assert_awaited_once()
+    guardian.market.snapshot.assert_not_awaited()
     account.snapshot.assert_awaited_once_with(target, refresh=True)
 
 
