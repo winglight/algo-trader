@@ -75,14 +75,14 @@ class OrderLifecycleEvents:
                 previous[1].cancel()
             def reached(order_id=order.id):
                 self.timers.pop(order_id,None)
-        for order_id in set(self.fired)-candidates:
-            self.fired.pop(order_id,None)
                 self.changed.set()
             self.timers[order.id] = (at,asyncio.get_running_loop().call_later((at-now).total_seconds()+.001,reached))
         for order_id, (_,timer) in list(self.timers.items()):
             if order_id not in wanted:
                 timer.cancel()
                 self.timers.pop(order_id,None)
+        for order_id in set(self.fired)-candidates:
+            self.fired.pop(order_id,None)
 
     async def run(self):
         source_task = None
