@@ -1,5 +1,7 @@
 """Local options namespace through the existing authenticated Gateway."""
 
+from contextlib import asynccontextmanager
+
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -8,6 +10,17 @@ from ati_shared_sdk.common.http_security import get_current_user
 from ati_shared_sdk.shared.service_config import ServiceConfigResolver
 from src.server.license import require_runtime_entitlement
 from .cloud_gateway import cloud_context_headers_from_request, cloud_gateway_url_from_request
+
+@asynccontextmanager
+async def options_proxy_lifespan(app):
+    try:
+        yield
+    finally:
+        client = getattr(app.state, "options_proxy_client", None)
+        if client is not None:
+            await client.aclose()
+            app.state.options_proxy_client = None
+
 
 router = APIRouter(tags=["options"])
 
@@ -44,13 +57,22 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
     # Import acceptance performs scoped guard, contract resolution and a
     # durable receipt sequentially. Do not cut off its 30-second inner reads.
     read_timeout = 90 if path.startswith('imports/') and path.endswith('/accept') else 30
-    client = httpx.AsyncClient(timeout=httpx.Timeout(30, read=None if "text/event-stream" in headers.get("accept", "") else read_timeout),
-        transport=getattr(request.app.state, "options_service_transport", None))
+    # Reuse connections and the TLS context. Creating a client on every request
+    # blocks the event loop loading trust stores and discards HTTP keep-alive.
+    # Identity and per-operation timeouts remain request-scoped, including SSE.
+    client = getattr(request.app.state, "options_proxy_client", None)
+    if client is None:
+        client = httpx.AsyncClient(transport=getattr(request.app.state, "options_service_transport", None))
+        request.app.state.options_proxy_client = client
+    timeout = httpx.Timeout(30, read=None if "text/event-stream" in headers.get("accept", "") else read_timeout)
+    forwarded = client.build_request(request.method, base.rstrip("/") + "/options-api/v1/" + path,
+        params=request.query_params, headers=headers, content=content, timeout=timeout)
+    # The pooled transport must never forward another request's upstream cookie.
+    # Options identity is supplied explicitly in this request's Authorization.
+    forwarded.headers.pop("cookie", None)
     try:
-        upstream = await client.send(client.build_request(request.method, base.rstrip("/") + "/options-api/v1/" + path,
-            params=request.query_params, headers=headers, content=content), stream=True)
+        upstream = await client.send(forwarded, stream=True)
     except httpx.HTTPError:
-        await client.aclose()
         raise HTTPException(503, detail={"code": "OPTIONS_UNAVAILABLE", "message": "期权服务暂不可用"}) from None
     async def response_body():
         try:
@@ -58,7 +80,6 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
                 yield chunk
         finally:
             await upstream.aclose()
-            await client.aclose()
     return StreamingResponse(response_body(), status_code=upstream.status_code,
         headers={key: value for key, value in upstream.headers.items() if key.lower() in
             {"content-type", "content-disposition", "cache-control", "x-accel-buffering", "x-request-id",
