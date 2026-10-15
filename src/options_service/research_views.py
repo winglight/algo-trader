@@ -44,7 +44,7 @@ async def _batch_records(research, subject, query, limit):
         params['state'] = query.state
     for name in ('broker', 'environment', 'account_id'):
         if name in filters:
-            conditions.append(f"JSON_UNQUOTE(JSON_EXTRACT(b.context,'$.{name}'))=:{name}")
+            conditions.append(f"JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.entry_request.context.{name}'))=:{name}")
             params[name] = filters[name]
     for name, column in (('basket_id', 'b.basket_id'), ('round_id', 'o.round_id'), ('plan_id', 'p.plan_id'), ('plan_version', 'p.version')):
         if name in filters:
@@ -73,7 +73,7 @@ async def _batch_records(research, subject, query, limit):
         conditions.append('(o.created_at<:before_time OR (o.created_at=:before_time AND o.batch_id<:before_id))')
     async with research.repository.sessions() as session:
         records = (await session.execute('SELECT o.batch_id,o.round_id,o.revision,o.consent_revision,o.state,o.created_at,o.next_attempt_at,o.last_error,'
-            f'b.basket_id,b.context,b.context_hash,p.plan_id,p.version AS plan_version,{underlying} AS underlying,{pins} AS template_pins '
+            f'b.basket_id,r.payload AS round_payload,r.payload_hash AS round_hash,p.plan_id,p.version AS plan_version,{underlying} AS underlying,{pins} AS template_pins '
             'FROM option_local_research_outbox o JOIN option_local_round r ON r.round_id=o.round_id '
             'JOIN option_local_basket b ON b.basket_id=r.basket_id LEFT JOIN option_local_plan p '
             "ON p.basket_id=b.basket_id AND p.version=JSON_EXTRACT(r.payload,'$.entry_request.spec.plan_version') WHERE "
@@ -85,7 +85,7 @@ async def _batch_records(research, subject, query, limit):
 def _batch_summary(record):
     item = {name:record[name] for name in ('batch_id', 'round_id', 'revision', 'consent_revision', 'state', 'last_error',
         'basket_id', 'plan_id', 'plan_version', 'underlying')}
-    item['execution_target'] = checked(record['context'], record['context_hash'])
+    item['execution_target'] = checked(record['round_payload'], record['round_hash'])['entry_request']['context']
     item['template_pins'] = strict_json_loads(record['template_pins']) if record['template_pins'] is not None else []
     for name in ('created_at', 'next_attempt_at'):
         item[name] = utc_string(record[name].replace(tzinfo=timezone.utc))

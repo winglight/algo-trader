@@ -170,10 +170,10 @@ async def performance_page(repository, subject, query, *, export=False):
     require(query.template_version is None or query.template_id is not None, 'QUERY_TEMPLATE_REQUIRED', 'Template version requires a template ID.')
     filters = query.model_dump(mode='json', exclude={'cursor', 'limit'})
     scope = digest([subject, filters])
-    conditions, params = ['b.subject=:subject', "JSON_UNQUOTE(JSON_EXTRACT(b.context,'$.environment'))=:environment"], dict(subject=subject, environment=query.environment)
+    conditions, params = ['b.subject=:subject', "JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.entry_request.context.environment'))=:environment"], dict(subject=subject, environment=query.environment)
     for name in ('account_id', 'broker'):
         if getattr(query, name) is not None:
-            conditions.append(f"JSON_UNQUOTE(JSON_EXTRACT(b.context,'$.{name}'))=:{name}")
+            conditions.append(f"JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.entry_request.context.{name}'))=:{name}")
             params[name] = getattr(query, name)
     for name, column in (('basket_id','r.basket_id'),('status','r.state'),('plan_id','l.plan_id'),('plan_version','l.version')):
         if getattr(query, name) is not None:
