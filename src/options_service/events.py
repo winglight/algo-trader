@@ -41,6 +41,8 @@ class LocalEvents:
         if self.signals is not None:
             scope = digest([basket['subject'], basket_id])
             session.after_commit(lambda: self.signals.notify('options.workspace', scope))
+            if event_type in {'round.state', 'control.state'}:
+                session.after_commit(lambda: self.signals.notify('options.performance', basket_id))
         return event
 
     async def feed(self, subject, *, cursor=0, limit=100):

@@ -115,16 +115,7 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
             await asyncio.sleep(1)
 
     async def performance_worker():
-        while True:
-            try:
-                await service.performance.run_once()
-                observed("performance", "CYCLE_COMPLETED")
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                observed("performance", "ERROR", getattr(exc, "code", "PERFORMANCE_UNAVAILABLE"))
-                logging.getLogger(__name__).exception("Local performance projection remains pending")
-            await asyncio.sleep(1)
+        await service.performance.run(service.repository.events.signals, observed=observed)
 
     @asynccontextmanager
     async def lifespan(app):
