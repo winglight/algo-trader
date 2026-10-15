@@ -55,12 +55,12 @@ class OptionAccountEvidenceService:
         if refresh:
             if self.orders is None:
                 raise OptionDomainError("ACCOUNT_OWNERSHIP_UNAVAILABLE", "An Orders ownership evidence source is required.", status=503)
-            capabilities = await self.broker.option_account_capabilities(target)
             # Native activity reconciliation can take longer than the short
             # ownership freshness window. Collect Orders after that read so
             # its timestamp reflects the orders retained during collection.
             observation = await self.broker.option_account_observation(target)
-            ownership = await self.orders.option_ownership(target)
+            capabilities, ownership = await asyncio.gather(
+                self.broker.option_account_capabilities(target), self.orders.option_ownership(target))
             require(observation.execution_target == ownership.execution_target == capabilities.execution_target == target,
                     "EXECUTION_TARGET_CHANGED", "Collected evidence differs from the requested scope.")
             await self.guard(target)
