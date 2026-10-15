@@ -1,11 +1,13 @@
 """Durable paired inbox pull. Reception never selects an account or starts a plan."""
 
 import asyncio
+import logging
 from dataclasses import asdict
+from datetime import datetime, timezone
 from uuid import uuid4
 
 from ati_shared_sdk.common.options.canonical import digest, utc_datetime
-from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.options.errors import require, OptionDomainError
 
 from .imports import ReceiveImport
 from .repository import checked, row, wire
@@ -18,74 +20,158 @@ class LocalInboxPuller:
         self.repository, self.imports, self.transport, self.subject = repository, imports, transport, subject
         self.scope = digest([transport.base_url, asdict(imports.verifier.audience), subject])
 
-    async def run_once(self):
-        token = str(uuid4())
+    async def _state(self, session):
+        await session.execute("""INSERT INTO option_local_exchange_pull (scope_hash,subject)
+            VALUES (:scope,:subject) ON DUPLICATE KEY UPDATE scope_hash=scope_hash""",
+            dict(scope=self.scope, subject=self.subject))
+
+    async def failed(self, code):
         async with self.repository.sessions() as session:
-            await session.execute("""INSERT INTO option_local_exchange_pull (scope_hash,subject)
-                VALUES (:scope,:subject) ON DUPLICATE KEY UPDATE scope_hash=scope_hash""",
-                dict(scope=self.scope, subject=self.subject))
-            claimed = await session.execute("""UPDATE option_local_exchange_pull
-                SET lease_token=:token,lease_until=DATE_ADD(UTC_TIMESTAMP(6), INTERVAL 60 SECOND)
-                WHERE scope_hash=:scope AND next_attempt_at<=UTC_TIMESTAMP(6)
-                  AND (lease_until IS NULL OR lease_until<=UTC_TIMESTAMP(6))""", dict(scope=self.scope, token=token))
-            if claimed.rowcount != 1:
-                return
-        error, delay = None, 30
+            await self._state(session)
+            await session.execute('UPDATE option_local_exchange_pull SET last_error=:code WHERE scope_hash=:scope',
+                dict(scope=self.scope, code=code))
+
+    async def failure_notified(self, code):
         try:
-            # Bound work independently of transport/client settings. Network
-            # I/O never holds a transaction or the opening/control worker lock.
-            async with asyncio.timeout(25):
-                delay = await self.pull(token)
+            await self.failed(code)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logging.getLogger(__name__).exception('Inbox diagnostic write awaits another source change')
+
+    async def replay_notified(self, observed):
+        try:
+            deadline = await self.replay()
+            if observed is not None:
+                observed('exchange', 'CYCLE_COMPLETED')
+            return deadline
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            error = getattr(exc, "code", "EXCHANGE_PULL_UNAVAILABLE")
+            # A SQL/catalog failure is not a broken SSE connection. Keep the
+            # live subscription blocked for the next actual source event.
+            code = getattr(exc, 'code', 'EXCHANGE_PULL_UNAVAILABLE')
+            await self.failure_notified(code)
+            if observed is not None:
+                observed('exchange', 'ERROR', code)
+            logging.getLogger(__name__).exception('Inbox replay awaits another committed source change')
+
+    async def replay(self):
+        """Finite normal catalog replay on a pushed change, never on a cadence."""
+        token = str(uuid4())
+        async with self.repository.sessions() as session:
+            await self._state(session)
+            claimed = await session.execute("""UPDATE option_local_exchange_pull SET lease_token=:token,
+                lease_until=DATE_ADD(UTC_TIMESTAMP(6), INTERVAL 60 SECOND) WHERE scope_hash=:scope
+                AND (lease_until IS NULL OR lease_until<=UTC_TIMESTAMP(6))""", dict(scope=self.scope, token=token))
+            if claimed.rowcount != 1:
+                retained = await row(session, 'SELECT lease_until FROM option_local_exchange_pull WHERE scope_hash=:scope', dict(scope=self.scope))
+                return retained['lease_until'].replace(tzinfo=timezone.utc) if retained and retained['lease_until'] else None
+        error = None
+        try:
+            cursor, seen = None, set()
+            while True:
+                page = await self.transport.list_bundles(cursor=cursor, limit=50)
+                wanted = self.imports.verifier.audience
+                require(all((item.instance_id, item.environment) == (wanted.instance_id, wanted.environment) for item in page.items),
+                    'EXCHANGE_AUDIENCE_MISMATCH', 'Bundle page belongs to another installation.')
+                require(page.next_cursor is None or page.next_cursor not in seen | {cursor},
+                    'EXCHANGE_PAGE_INVALID', 'Bundle pagination must advance without cycling.')
+                async with self.repository.sessions() as session:
+                    current = await row(session, 'SELECT * FROM option_local_exchange_pull WHERE scope_hash=:scope FOR UPDATE', dict(scope=self.scope))
+                    require(current['lease_token'] == token, 'EXCHANGE_PULL_LEASE_LOST', 'Reception ownership changed.')
+                    for item in page.items:
+                        summary = item.model_dump(mode='json')
+                        await session.execute("""INSERT INTO option_local_exchange_pull_item
+                            (scope_hash,bundle_id,bundle_hash,summary,summary_hash) VALUES (:scope,:id,:bundle,:summary,:hash)
+                            ON DUPLICATE KEY UPDATE last_error=IF(bundle_hash<>:bundle,'EXCHANGE_REPLAY_CONFLICT',last_error),
+                            state=IF(bundle_hash<>:bundle,'QUARANTINED',state)""",
+                            dict(scope=self.scope, id=item.bundle_id, bundle=item.payload_hash, summary=wire(summary), hash=digest(summary)))
+                    await session.execute("""UPDATE option_local_exchange_pull SET page_cursor=:cursor,
+                        lease_until=DATE_ADD(UTC_TIMESTAMP(6), INTERVAL 60 SECOND) WHERE scope_hash=:scope AND lease_token=:token""",
+                        dict(scope=self.scope, token=token, cursor=page.next_cursor))
+                if page.next_cursor is None:
+                    break
+                seen.add(cursor)
+                cursor = page.next_cursor
+            after = ''
+            while True:
+                async with self.repository.sessions() as session:
+                    items = (await session.execute("""SELECT * FROM option_local_exchange_pull_item
+                        WHERE scope_hash=:scope AND state='DISCOVERED' AND bundle_id>:after ORDER BY bundle_id LIMIT 100""",
+                        dict(scope=self.scope, after=after))).mappings().all()
+                for item in items:
+                    # Each saved identity is attempted once for this source
+                    # event, including failures. A failed old item cannot loop
+                    # forever or hide a later available bundle.
+                    await self.receive(item)
+                    async with self.repository.sessions() as session:
+                        await session.execute("""UPDATE option_local_exchange_pull SET lease_until=DATE_ADD(UTC_TIMESTAMP(6), INTERVAL 60 SECOND)
+                            WHERE scope_hash=:scope AND lease_token=:token""", dict(scope=self.scope, token=token))
+                if len(items) < 100:
+                    break
+                after = items[-1]['bundle_id']
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            error = getattr(exc, 'code', 'EXCHANGE_PULL_UNAVAILABLE')
+            logging.getLogger(__name__).warning('Inbox replay awaits another source change: %s', error)
         finally:
             async with self.repository.sessions() as session:
-                await session.execute("""UPDATE option_local_exchange_pull
-                    SET lease_token=NULL,lease_until=NULL,last_error=:error,
-                        next_attempt_at=TIMESTAMPADD(SECOND,:delay,UTC_TIMESTAMP(6))
-                    WHERE scope_hash=:scope AND lease_token=:token""",
-                    dict(scope=self.scope, token=token, error=error, delay=delay))
+                await session.execute("""UPDATE option_local_exchange_pull SET lease_token=NULL,lease_until=NULL,
+                    last_error=:error,next_attempt_at=UTC_TIMESTAMP(6) WHERE scope_hash=:scope AND lease_token=:token""",
+                    dict(scope=self.scope, token=token, error=error))
 
-    async def pending(self, session):
-        return await row(session, """SELECT * FROM option_local_exchange_pull_item
-            WHERE scope_hash=:scope AND state='DISCOVERED' AND next_attempt_at<=UTC_TIMESTAMP(6)
-            ORDER BY created_at,bundle_id LIMIT 1""", dict(scope=self.scope))
+    async def run(self, *, observed=None):
+        cursor, failures, deadline = None, 0, None
+        while True:
+            source = pending = waiting = None
+            try:
+                audience = self.imports.verifier.audience
+                source = self.transport.exchange_events(cursor=cursor, instance_id=audience.instance_id, environment=audience.environment)
+                while True:
+                    if pending is None:
+                        pending = asyncio.create_task(anext(source))
+                    if deadline is not None and waiting is None:
+                        waiting = asyncio.create_task(asyncio.sleep(max(0, (deadline-datetime.now(timezone.utc)).total_seconds())+.01))
+                    done, _ = await asyncio.wait({pending} | ({waiting} if waiting is not None else set()), return_when=asyncio.FIRST_COMPLETED)
+                    if pending in done:
+                        event = pending.result()
+                        pending = None
+                        cursor = event.cursor
+                        if event.type == 'exchange.closed':
+                            await self.failure_notified(event.code or 'EXCHANGE_PAIRING_REQUIRED')
+                            if observed is not None:
+                                observed('exchange', 'PAIRING_REQUIRED', event.code or 'EXCHANGE_PAIRING_REQUIRED')
+                            return
+                    if waiting is not None:
+                        waiting.cancel()
+                        await asyncio.gather(waiting, return_exceptions=True)
+                        waiting = None
+                    deadline = await self.replay_notified(observed)
+                    failures = 0
+            except asyncio.CancelledError:
+                raise
+            except OptionDomainError as exc:
+                await self.failure_notified(exc.code)
+                if exc.status < 500:
+                    if observed is not None:
+                        observed('exchange', 'ERROR', exc.code)
+                    return
+            except Exception:
+                logging.getLogger(__name__).warning('Inbox push transport disconnected; replay follows reconnect', exc_info=True)
+            finally:
+                for task in (pending, waiting):
+                    if task is not None:
+                        task.cancel()
+                await asyncio.gather(*(task for task in (pending, waiting) if task is not None), return_exceptions=True)
+                if source is not None:
+                    await source.aclose()
+            await asyncio.sleep(min(30, .5*2**min(failures, 6)))
+            failures += 1
 
-    async def pull(self, token):
-        async with self.repository.sessions() as session:
-            state = await row(session, "SELECT * FROM option_local_exchange_pull WHERE scope_hash=:scope", dict(scope=self.scope))
-            item = await self.pending(session)
-        if item is None:
-            page = await self.transport.list_bundles(cursor=state["page_cursor"], limit=50)
-            require(page.next_cursor is None or page.next_cursor != state["page_cursor"],
-                    "EXCHANGE_PAGE_INVALID", "Bundle pagination did not advance.")
-            wanted = self.imports.verifier.audience
-            require(all((entry.instance_id, entry.environment) == (wanted.instance_id, wanted.environment) for entry in page.items),
-                    "EXCHANGE_AUDIENCE_MISMATCH", "Bundle page belongs to another installation.")
-            async with self.repository.sessions() as session:
-                current = await row(session, "SELECT * FROM option_local_exchange_pull WHERE scope_hash=:scope FOR UPDATE", dict(scope=self.scope))
-                require(current["lease_token"] == token, "EXCHANGE_PULL_LEASE_LOST", "Pull ownership changed.")
-                for entry in page.items:
-                    summary = entry.model_dump(mode="json")
-                    await session.execute("""INSERT INTO option_local_exchange_pull_item
-                        (scope_hash,bundle_id,bundle_hash,summary,summary_hash)
-                        VALUES (:scope,:id,:bundle,:summary,:hash)
-                        ON DUPLICATE KEY UPDATE
-                          last_error=IF(bundle_hash<>:bundle,'EXCHANGE_REPLAY_CONFLICT',last_error),
-                          state=IF(bundle_hash<>:bundle,'QUARANTINED',state)""",
-                        dict(scope=self.scope, id=entry.bundle_id, bundle=entry.payload_hash, summary=wire(summary), hash=digest(summary)))
-                # Advance only after all advertised identities are durable.
-                await session.execute("UPDATE option_local_exchange_pull SET page_cursor=:cursor WHERE scope_hash=:scope",
-                    dict(scope=self.scope, cursor=page.next_cursor))
-                state["page_cursor"] = page.next_cursor
-                item = await self.pending(session)
-        if item is not None:
-            await self.receive(item)
-        async with self.repository.sessions() as session:
-            remaining = await self.pending(session)
-        return 1 if remaining is not None or state["page_cursor"] is not None else 30
+    async def run_once(self):
+        return await self.replay()
 
     async def receive(self, item):
         envelope, envelope_hash, result, error, status = None, None, None, None, "DISCOVERED"

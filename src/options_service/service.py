@@ -522,8 +522,8 @@ class LocalOptionsService:
         if include_exchange:
             await self.run_exchange_once()
 
-    async def run_exchange_once(self):
-        if self.inbox_pull is not None:
+    async def run_exchange_once(self, *, include_inbox=True):
+        if include_inbox and self.inbox_pull is not None:
             await self.inbox_pull.run_once()
         if self.delivery is not None:
             await self.delivery.run_once()
