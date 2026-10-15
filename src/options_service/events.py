@@ -76,16 +76,24 @@ class LocalReceiptDelivery:
         self.repository, self.transport = repository, transport
 
     async def run_once(self, *, drain=False):
-        after = ''
+        after = None
         async with self.repository.sessions() as session:
             as_of = await self.repository.now(session)
         while True:
+            # Receipt IDs are hashes, so their lexical order says nothing
+            # about the bundle's receipt revisions. Preserve committed order
+            # (and revision order for identical timestamps) across pages.
+            revision = "CASE WHEN JSON_VALID(o.payload) THEN COALESCE(CAST(JSON_EXTRACT(o.payload,'$.revision') AS UNSIGNED),0) ELSE 0 END"
+            predicate = '' if after is None else f' AND (o.created_at,{revision},o.event_id)>(:after_time,:after_revision,:after_id)'
+            params = dict(as_of=as_of.replace(tzinfo=None))
+            if after is not None:
+                params.update(after_time=after[0], after_revision=after[1], after_id=after[2])
             async with self.repository.sessions() as session:
-                values = (await session.execute("""SELECT o.* FROM option_local_outbox o
+                values = (await session.execute("SELECT o.*, " + revision + " AS receipt_revision FROM option_local_outbox o\n" + """
                     LEFT JOIN option_local_delivery d ON d.event_id=o.event_id WHERE o.kind='IMPORT_RECEIPT'
-                    AND o.event_id>:after AND o.created_at<=:as_of AND (d.event_id IS NULL OR
-                    (d.ack IS NULL AND """ + ('TRUE' if drain else 'd.next_attempt_at<=UTC_TIMESTAMP(6)') + ')) ORDER BY o.event_id LIMIT 100',
-                    dict(after=after, as_of=as_of.replace(tzinfo=None)))).mappings().all()
+                    AND o.created_at<=:as_of AND (d.event_id IS NULL OR
+                    (d.ack IS NULL AND """ + ('TRUE' if drain else 'd.next_attempt_at<=UTC_TIMESTAMP(6)') + '))' + predicate +
+                    ' ORDER BY o.created_at,receipt_revision,o.event_id LIMIT 100', params)).mappings().all()
             for item in values:
                 try:
                     await self.deliver(item)
@@ -99,7 +107,7 @@ class LocalReceiptDelivery:
                             dict(id=item['event_id'], hash=item['payload_hash'], error=getattr(exc, 'code', 'EXCHANGE_RECEIPT_INVALID')))
             if not drain or len(values) < 100:
                 return
-            after = values[-1]['event_id']
+            after = (values[-1]['created_at'], values[-1]['receipt_revision'], values[-1]['event_id'])
 
     async def deliver(self, item):
         from ati_shared_sdk.common.options.models import ImportReceipt
