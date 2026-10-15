@@ -226,7 +226,7 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
                                 hints = await changes.wait()
                         except asyncio.TimeoutError:
                             return
-                        if any(topic == 'options.local' and subject in {'*', user.username}
+                        if any(topic == 'runtime.resync' or topic == 'options.local' and subject in {'*', user.username}
                                for topic, subject in hints):
                             break
                 page = await service.repository.events.feed(user.username, cursor=position, limit=limit)

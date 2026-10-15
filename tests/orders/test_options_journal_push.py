@@ -45,6 +45,9 @@ async def test_journal_worker_blocks_when_idle_and_wakes_only_for_committed_sour
             await until(lambda: collector.run_once.await_count == i)
             collector.run_once.assert_awaited_with(account_keys={'account-key'}, drain=True)
         assert signals.opens == 1
+        signals.queue.put_nowait([('runtime.resync', '*')])
+        await until(lambda: collector.run_once.await_count == 5)
+        collector.run_once.assert_awaited_with(account_keys=None, drain=True)
     finally:
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)

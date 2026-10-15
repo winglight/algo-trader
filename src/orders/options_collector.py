@@ -235,7 +235,7 @@ class OptionJournalCollector:
                     hints = await changes.wait()
                     keys = {subject for topic, subject in hints if topic in {
                         'runner.options.journal', 'options.account', 'orders.options.context'}}
-                    if any(topic == 'service.registry' and subject in {'broker-runner', 'account'}
+                    if any(topic == 'runtime.resync' or topic == 'service.registry' and subject in {'broker-runner', 'account'}
                            for topic, subject in hints):
                         keys.add('*')
                     if keys:
