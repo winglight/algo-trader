@@ -529,7 +529,7 @@ async def test_disabled_sibling_keeps_bare_package_ownership_ambiguous():
 
 
 @pytest.mark.asyncio
-async def test_disabled_rule_throttles_discovery_but_new_enabled_rule_runs_immediately():
+async def test_disabled_rule_waits_for_actual_discovery_or_new_enabled_policy():
     risk, account, orders = await service(enabled=False)
     await risk.enforce_no_overnight_positions(NOW)
     calls = account.calls

@@ -219,6 +219,9 @@ class RiskDataMonitor:
                     LOGGER.exception("Failed to update position cache for payload: %s", payload)
                     continue
                 self._service.request_market_data_refresh_for_positions(positions)
+                notify = getattr(self._service, 'session_positions_changed', None)
+                if callable(notify):
+                    notify(positions)
                 if not positions:
                     continue
                 await self._evaluate_positions(positions)
