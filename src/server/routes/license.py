@@ -230,35 +230,31 @@ async def _wait_for_runtime_service_ready(
     timeout_seconds: float = 90.0,
 ) -> dict[str, Any]:
     health_url = _runtime_service_health_url(request, service_name)
-    deadline = asyncio.get_running_loop().time() + timeout_seconds
-    last_detail = "service readiness check has not completed"
-    async with httpx.AsyncClient(timeout=4.0) as client:
-        while asyncio.get_running_loop().time() < deadline:
-            try:
-                response = await client.get(health_url)
-                try:
-                    body = response.json()
-                except ValueError:
-                    body = {"detail": response.text}
-                if _service_health_is_ready(service_name, response, body):
-                    return {
-                        "succeeded": True,
-                        "health_url": health_url,
-                        "health": body,
-                    }
-                last_detail = (
-                    _watchdog_response_detail(body, response.text)
-                    or f"readiness status {response.status_code}"
-                )
-            except httpx.HTTPError as exc:
-                last_detail = str(exc)
-            await asyncio.sleep(1.0)
-    return {
-        "succeeded": False,
-        "reason": "service_readiness_timeout",
-        "detail": last_detail,
-        "health_url": health_url,
-    }
+    from src.server.dependency_events import wait_for_dependency
+    resources = getattr(getattr(request,'app',None),'state',None)
+    resources = getattr(resources,'resources',None)
+    redis = getattr(resources,'redis_manager',None)
+    signals = None
+    if redis is not None:
+        from ati_shared_sdk.common.change_signals import ChangeSignals
+        signals = ChangeSignals(redis)
+    last_detail = 'service readiness check has not completed'
+    async def read():
+        nonlocal last_detail
+        async with httpx.AsyncClient(timeout=4.0) as client:
+            response = await client.get(health_url)
+        try:
+            body = response.json()
+        except ValueError:
+            body = {'detail':response.text}
+        last_detail = _watchdog_response_detail(body,response.text) or f'readiness status {response.status_code}'
+        return response,body
+    try:
+        response,body = await wait_for_dependency(read,lambda pair:_service_health_is_ready(service_name,*pair),
+            signals=signals,services={service_name,'broker-runner'},timeout=timeout_seconds)
+        return dict(succeeded=True,health_url=health_url,health=body)
+    except (TimeoutError,httpx.HTTPError) as exc:
+        return dict(succeeded=False,reason='service_readiness_unavailable',detail=last_detail or str(exc),health_url=health_url)
 
 
 async def _recover_local_runtime_services_after_cloud_sync(

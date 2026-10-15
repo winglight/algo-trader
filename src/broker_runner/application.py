@@ -295,6 +295,10 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             await publisher.publish(
                 f"{settings.event_channel_prefix}.{channel_name}", event_payload
             )
+            journal = getattr(app.state,'option_journal',None)
+            signals = getattr(journal,'signals',None)
+            if channel_name == 'connection_state' and signals is not None:
+                signals.notify('runner.connection')
 
     def _targeted_trade_payload(update: Any) -> dict[str, Any]:
         payload = trade_update_to_payload(update)

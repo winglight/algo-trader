@@ -839,9 +839,12 @@ async def test_current_position_holdings_do_not_require_an_override() -> None:
 
 @pytest.mark.asyncio
 async def test_dependent_refresh_waits_for_service_startup() -> None:
+    from tests.orders.test_options_journal_push import Signals
+    signals = Signals()
     control = HttpBrokerSwitchControl(
         broker_runner_url="http://runner",
         watchdog_url="http://watchdog",
+        signals=signals,
         service_urls={service: f"http://{service}" for service in (
             "account", "orders", "market-data", "risk", "strategy-spec"
         )},
@@ -855,6 +858,7 @@ async def test_dependent_refresh_waits_for_service_startup() -> None:
     async def health(service: str):
         attempts[service] = attempts.get(service, 0) + 1
         if attempts[service] == 1:
+            signals.queue.put_nowait([('service.registry',service)])
             raise ConnectionError("service is still starting")
         return []
 
