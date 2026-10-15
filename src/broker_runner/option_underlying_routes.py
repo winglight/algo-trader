@@ -54,7 +54,7 @@ async def snapshot(request: Request):
     active, _ = await runtime.guard(market_scope(query.context))
     nonce = runtime._nonce
     try:
-        native = await asyncio.wait_for(active.request_market_snapshot(contract(query.underlying)), timeout=10)
+        native = await asyncio.wait_for(active.request_market_snapshot(contract(query.underlying), snapshot_timeout=8), timeout=10)
     except TimeoutError as exc:
         raise OptionDomainError('UNDERLYING_QUOTE_MISSING', 'Native underlying snapshot timed out.', status=502) from exc
     await checked(runtime, query, active, nonce)
