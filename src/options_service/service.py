@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 from ati_shared_sdk.common.options.canonical import digest, utc_string
 from ati_shared_sdk.common.options.entry_client import OptionEntryOutcome, OptionEntryPrepared
+from ati_shared_sdk.common.options.schedule import entry_window
 from ati_shared_sdk.common.options.entry_risk import OptionEntryDecision, OptionEntryRequest
 from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.models import CommandAccepted
@@ -151,7 +152,7 @@ class LocalOptionsService:
                 return await self.grants.record_check(grant_id, reason="PLAN_CHANGED")
             if not self.new_entry_enabled:
                 return await self.grants.record_check(grant_id, reason="OPTIONS_NEW_ENTRY_DISABLED")
-            if now < utc_datetime(entry.spec.entry_policy.valid_from):
+            if now < entry_window(entry.spec, grant["trade_date"])[0]:
                 return await self.grants.record_check(grant_id, reason="ENTRY_WINDOW_NOT_OPEN")
             await self.guard.guard(entry.context)
             # This preflight is read-only. Blocking capability/price/data does
@@ -194,7 +195,7 @@ class LocalOptionsService:
                 expected_writer_version=lease.resource_version)}
 
     async def control(self, round_id, request, subject, command_id, kind):
-        from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionTighten
+        from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionTighten, ProtectionCarryApproval
         from ati_shared_sdk.common.options.reprice import OptionReplaceRequest
         current = await self.repository.round(round_id, subject)
         require(kind == "EMERGENCY" or self.protection is not None, "PROTECTION_UNAVAILABLE", "Guardian controls are required.")
@@ -228,9 +229,11 @@ class LocalOptionsService:
         if kind == "CLOSE":
             command = ProtectionCloseRequest(**common, expected_version=request.expected_protection_version,
                 reason="USER", requested_groups=request.requested_groups)
+        elif kind == "CARRY":
+            command = ProtectionCarryApproval(**common, expected_version=request.expected_protection_version, review_hash=request.review_hash)
         elif kind == "TIGHTEN":
             command = ProtectionTighten(**common, expected_version=request.expected_protection_version,
-                reason="USER", new_stop_value=request.new_stop_value)
+                reason="USER", new_stop_value=request.new_stop_value, exit_policy=request.exit_policy)
         else:
             require(kind == "REPRICE", "CONTROL_INVALID", "Unknown Local control.")
             details = await self.protection.get(identity, entry.context)
@@ -251,7 +254,7 @@ class LocalOptionsService:
 
     async def process_control(self, control_id):
         from ati_shared_sdk.common.options.models import ExecutionTarget
-        from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionTighten
+        from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionTighten, ProtectionCarryApproval
         from ati_shared_sdk.common.options.reprice import OptionEntryReplacementRequest, OptionReplaceRequest
         async with self.worker_lock:
             current = await self.controls.get(control_id)
@@ -287,9 +290,11 @@ class LocalOptionsService:
                 require_new_entry(self.new_entry_enabled)
                 round_state = await self.repository.round(current["round_id"])
                 require(not round_state.get("cancel_requested"), "ROUND_CANCEL_PENDING", "User cancellation prevents further opening.")
-            if kind in {"CLOSE", "TIGHTEN"}:
+            if kind in {"CLOSE", "TIGHTEN", "CARRY"}:
                 if kind == "CLOSE":
                     result = await self.protection.request_close(backend["session_id"], ProtectionCloseRequest.model_validate(backend["request"]))
+                elif kind == "CARRY":
+                    result = await self.protection.approve_overnight(backend["session_id"], ProtectionCarryApproval.model_validate(backend["request"]))
                 else:
                     result = await self.protection.tighten(backend["session_id"], ProtectionTighten.model_validate(backend["request"]))
                 current.update(phase="SUCCEEDED", result=result.model_dump(mode="json"), reasons=[])
@@ -341,6 +346,13 @@ class LocalOptionsService:
             if current["state"] == "PREPARING":
                 if not current.get("cancel_requested"):
                     require_new_entry(self.new_entry_enabled)
+                    if entry.spec.entry_policy.schedule:
+                        starts,_=entry_window(entry.spec,current['grant']['trade_date'])
+                        if datetime.now(timezone.utc)<starts:
+                            if current.get('reasons')!=['WAITING_ENTRY_WINDOW']:
+                                current.update(reasons=['WAITING_ENTRY_WINDOW'],entry_counted=False)
+                                await self.repository.transition(round_id,'PREPARING',current)
+                            return await self.repository.round(round_id)
                 # Prepare recovers its original receipt before reassessing.
                 # Re-evaluating first could reject a reservation whose response
                 # was lost and incorrectly free this basket for another round.
@@ -359,7 +371,7 @@ class LocalOptionsService:
                     await self.repository.transition(round_id, "PREPARING", current)
                     return await self.repository.round(round_id)
                 preparation = resolution.preparation.check(entry)
-                current.update(state="OPEN_REQUESTED", preparation=preparation.model_dump(mode="json"),entry_counted=True)
+                current.update(state="OPEN_REQUESTED", preparation=preparation.model_dump(mode="json"),entry_counted=False)
                 current["grant"]["status"] = "CONSUMED"
                 await self.repository.transition(round_id, "PREPARING", current)
                 current = await self.repository.round(round_id)
@@ -424,6 +436,8 @@ class LocalOptionsService:
     async def run_once(self, *, include_exchange=True):
         if self.imports is not None:
             await self.imports.run_once()
+        if self.new_entry_enabled:
+            await self.grants.schedule_confirmed()
         for identity in await self.grants.pending():
             try:
                 await self.advance_daily(identity)
@@ -500,13 +514,14 @@ class LocalOptionsService:
                 and details.session.execution_target == entry.context and details.session.protection_session_id == identity,
                 "PROTECTION_SCOPE_CHANGED", "Risk returned another protected round.")
         await self.guard.guard(entry.context)
+        if details.orders_evidence is not None:
+            current["entry_counted"] = any(not fill.is_bust and fill.contracts for fill in details.orders_evidence.opening_fills)
         state = "OPEN_ACCEPTED" if details.session.status == "PREPARED" else details.session.status
         if state == "CLOSED":
             require(details.terminal_receipt is not None and details.session.active_close_group_id is None,
                     "ROUND_TERMINAL_PROOF_REQUIRED", "Closure requires Risk's retained terminal reconciliation.")
             proof = details.terminal_receipt
-            if proof.request.unaccepted_command is not None or (proof.terminal_groups and
-                    all(group.unsent_cancellation is not None for group in proof.terminal_groups)):
+            if not any(not fill.is_bust and fill.contracts for fill in proof.orders.opening_fills):
                 current["entry_counted"] = False
                 current["grant"]["status"] = "REVOKED"
         expected = current["state"]
