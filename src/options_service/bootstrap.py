@@ -87,7 +87,7 @@ def create_runtime(env=None):
     repository, guard = LocalOptionsRepository(engine.session_factory()), RunnerGuard(runner)
     verifier = exchange_verifier(env)
     imports = LocalImportService(repository, verifier=verifier, market=market, guard=guard,
-        feed=env.get("ATI_OPTIONS_IMPORT_FEED")) if verifier is not None else None
+        feed=None) if verifier is not None else None
     from ati_shared_sdk.common.options.exchange_client import OptionExchangeClient
     exchange = None
     if env.get("ATI_OPTIONS_EXCHANGE_URL") or env.get("ATI_OPTIONS_PAIRING_TOKEN"):
@@ -98,7 +98,7 @@ def create_runtime(env=None):
     model_path, model_sha = env.get("ATI_OPTIONS_MODEL_REFERENCE_FILE"), env.get("ATI_OPTIONS_MODEL_REFERENCE_SHA256")
     model_source = LocalModelSource(model_path or None,model_sha or None)
     service = LocalOptionsService(repository, risk=risk, orders=orders, guard=guard, protection=protection, imports=imports,
-        market=market if env.get("ATI_OPTIONS_IMPORT_FEED") else None, feed=env.get("ATI_OPTIONS_IMPORT_FEED"), exchange=exchange,
+        market=market, feed=None, exchange=exchange,
         exchange_subject=env.get("ATI_OPTIONS_EXCHANGE_SUBJECT"), market_pubsub=PubSubChannel(redis), account=account,
         new_entry_enabled=entry_flag == "true",model_source=model_source)
     registrar = ServiceRegistrar(redis, ServiceRegistrationConfig(name="options",

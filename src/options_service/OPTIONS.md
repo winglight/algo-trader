@@ -39,32 +39,23 @@ existing proposal/workspace receipt. Same-key replay does not refresh sources.
 Calculation alone grants no execution authority; current trading checks remain
 independent of displayed model suggestions.
 
-## Alpaca Paper indicative pricing
+## Adapter-declared quote policy
 
-The local Paper environment can explicitly select `INDICATIVE` with
-`ATI_OPTIONS_IMPORT_FEED=INDICATIVE` in Options and
-`ATI_OPTIONS_ALPACA_PAPER_FEED=INDICATIVE` in Market. The latter supplies the
-default for Risk/Guardian reads that do not pin a feed and applies only to
-`ALPACA` + `PAPER`; explicit query feeds remain explicit.
-Persist both choices in the root `.env` as well: the backend launcher can
-regenerate service env files from it. Compose `env_file` values are fixed when
-the container is created, so configuration changes require recreating the
-affected container. The preflight's `--feed DEFAULT` checks Market's actual
-default rather than supplying a feed in the request.
+Market and Options read the selected adapter's `default_feed`; each adapter owns
+its native feed names and configuration. The previous service-specific
+`ATI_OPTIONS_IMPORT_FEED` and `ATI_OPTIONS_ALPACA_PAPER_FEED` defaults are no longer
+used by bootstrap. An explicit quote query may select an advertised feed.
+Alpaca declares INDICATIVE by default and accepts `alpaca_options_feed` as an
+adapter setting; IB declares its native feed.
 
-Shared pricing accepts fresh Alpaca indicative inputs for that Paper context
-through opening, replacement, protection and closing. Native quote quality stays
-`RESEARCH_ONLY`, its feed stays `INDICATIVE`, and the pricing result records
-`PAPER_INDICATIVE_REFERENCE` warnings. No context, a different broker, LIVE,
-delayed/frozen feeds, stale/crossed quotes or missing sizes retain their rejection.
-All account, funding, ownership, order, quote-age and cross-leg checks still run.
-`market.executable` in this context means usable for the selected Paper execution,
-not that the underlying indicative quote is an executable OPRA/NBBO observation.
-
-The read-only `scripts/validation/options_paper_preflight.py` defaults to this
-feed, resolves an existing basket's economic contracts on the selected Alpaca
-Paper account and reads through Local Market/Runner. It does not modify the
-source basket, rebind its account, confirm a plan or submit an order.
+Account environment is retained for identity and audit. PAPER and LIVE use the
+same feature and price validation rules. A native adapter may explicitly set
+`reference_pricing_allowed=true` for a reference quote. Its original quality and
+feed remain visible, and pricing records `INDICATIVE_REFERENCE`. This does not
+alter freshness, size, crossed-market, provider/account, funding or ownership
+checks. DELAYED and FROZEN inputs remain unsuitable for execution pricing.
+The settings belong to the selected adapter; Options and Market contain no
+provider-specific default selection.
 
 Market exposes POST `/internal/options/v1/model-inputs` only to authenticated
 Options and Risk service callers. `OptionModelInputQuery` includes the full
@@ -277,7 +268,7 @@ Production exchange requires `ATI_OPTIONS_EXCHANGE_TRUST`, a JSON mapping from
 `kid` to `{issuer, public_key_pem, revoked?}`, using only Ed25519 public keys.
 Configure `ATI_OPTIONS_TENANT_ID`, `ATI_OPTIONS_INSTANCE_ID`,
 `ATI_OPTIONS_ENVIRONMENT`, `ATI_OPTIONS_EXCHANGE_AUDIENCE` and an explicit
-`ATI_OPTIONS_IMPORT_FEED`. Missing trust disables import endpoints; partial or
+the adapter-declared default feed. Missing trust disables import endpoints; partial or
 invalid trust configuration fails assembly. No private signing key is installed
 in Local. Restart with updated key configuration to rotate/revoke trust; original
 inbox evidence remains available for audit.
@@ -483,7 +474,7 @@ bounded replay; the default follows committed updates with keepalive comments.
 The stream stops when the user's JWT expires or the client disconnects. No
 Redis-only event authority or browser-generated state is introduced.
 
-Configure the existing explicit ATI_OPTIONS_IMPORT_FEED to assemble the Local
+Use the selected adapter’s declared default feed to assemble the Local
 Market proposal port even if exchange trust is absent. New installations and
 upgrades need option_local_draft and option_local_proposal from the synchronized
 LOCAL_ORCHESTRATION SQL block.

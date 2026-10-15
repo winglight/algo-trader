@@ -41,6 +41,13 @@ async def account_capabilities(service):
     account_state, adapter_state = observation(account, account=True), observation(adapter)
     permissions, capabilities = account_state['evidence'] or {}, adapter_state['evidence'] or {}
     account_permissions = account if account_state['evidence'] is not None else None
+    from ati_shared_sdk.common.options.market_reads import select_option_feed
+    selected_feed = None
+    if service.proposals is not None:
+        try:
+            selected_feed = select_option_feed(capabilities, service.proposals.feed)
+        except OptionDomainError:
+            pass
     rows = []
     for shape in capabilities.get('shapes', []):
         reasons = list(permissions.get('readiness_reasons', []))
@@ -61,13 +68,13 @@ async def account_capabilities(service):
             reasons.append('NATIVE_OPERATION_UNAVAILABLE')
         if shape['structure'] not in SUPPORTED_STRUCTURES or shape['route'] != 'NATIVE' or not shape['net_tick'] or (shape['max_legs'] > 1 and not shape['native_combo']):
             reasons.append('STRUCTURE_NOT_RELEASED')
-        if service.proposals is None or service.proposals.feed not in capabilities.get('feeds', []):
+        if selected_feed is None:
             reasons.append('DATA_FEED_UNAVAILABLE')
         rows.append(dict(structure=shape['structure'], route=shape['route'], status=shape['capability']['status'],
             max_legs=shape['max_legs'], max_ratio=shape['max_ratio'], net_tick=shape['net_tick'], native_combo=shape['native_combo'],
             capability_ready=not reasons, reason_codes=sorted(set(reasons))))
     return dict(execution_target=target.model_dump(mode='json'), as_of=utc_string(now),
-        account=account_state, adapter=adapter_state, structures=rows, feed=service.proposals.feed if service.proposals is not None else None,
+        account=account_state, adapter=adapter_state, structures=rows, feed=selected_feed,
         entry_authorized=False, basis='READ_ONLY_CURRENT_CAPABILITIES')
 
 

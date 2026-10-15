@@ -264,7 +264,7 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
             assert actual.greeks.reason_codes == ()
             certified = capability(scope, "PAPER_CERTIFIED")
             single = replace(certified.shapes[0], structure="LONG_CALL", max_legs=1, native_combo=False)
-            return replace(certified, adapter_version=actual.adapter_version, feeds=actual.feeds, shapes=certified.shapes + (single,),
+            return replace(certified, adapter_version=actual.adapter_version, feeds=actual.feeds, default_feed=os.getenv("ATI_OPTIONS_TEST_PAPER_FEED") or actual.default_feed, shapes=certified.shapes + (single,),
                 # Synthetic evidence is already one second old when received.
                 # Host and container DB clocks can differ by milliseconds;
                 # retain the real expiry and all production freshness checks.
@@ -314,8 +314,7 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
         orders_runner._client, orders_runner._base_url = runner_http, "http://runner"
         account_runner = BrokerRunnerClient(resolver, options_service_token=credentials["account"])
         account_runner._client, account_runner._base_url = runner_http, "http://runner"
-        market_app.state.option_market_service = OptionMarketService(runner,
-            alpaca_paper_feed=os.getenv('ATI_OPTIONS_TEST_PAPER_FEED') or None)
+        market_app.state.option_market_service = OptionMarketService(runner)
         market_app.include_router(market_router)
         async with options_http_client(market_app, "http://market") as market_http:
             with patch("alpaca.data.live.websocket.websockets_legacy.connect", connect):
