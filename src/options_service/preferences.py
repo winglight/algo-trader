@@ -5,7 +5,7 @@ from ati_shared_sdk.common.options.account_evidence import EvidenceModel
 from ati_shared_sdk.common.options.canonical import digest, utc_datetime, utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import (
-    OptionEntryPolicy, OptionExitPolicy, OptionOrderPolicy, OptionRiskPolicy, OptionExecutionSpec,
+    OptionEntryPolicy, OptionExitPolicy, OptionOrderPolicy, OptionRiskPolicy, OptionExecutionSpec, OptionValuationScenario,
 )
 from ati_shared_sdk.common.options.semantics import execution_status_available
 from .proposals import LegPriceInput, SaveDraft
@@ -26,6 +26,9 @@ def check_draft_reconnection(current, target):
 
 
 class PlanPreferences(EvidenceModel):
+    workspace_estimate_id: str | None = None
+    workspace_estimate_hash: str | None = None
+    valuation_scenario: OptionValuationScenario | None = None
     expected_version: int = Field(ge=1)
     groups: int = Field(ge=1)
     entry_policy: OptionEntryPolicy
@@ -100,14 +103,16 @@ async def save_preferences(service, basket_id, request, subject, command_id):
                 provider_contract_id=raw["broker_contract_id"], local_symbol=raw["local_symbol"], exchange=raw["exchange"],
                 trading_class=None, min_tick=tick, qualified_at=raw["qualified_at"],
                 metadata_hash=digest(contract)))
-    spec = OptionExecutionSpec.model_validate(dict(protocol="option-execution/1.0", basket_id=basket_id,
+    spec_payload = dict(protocol="option-execution/1.0", basket_id=basket_id,
         selection_hash=origin["selection"]["content_hash"], plan_version=(current["plan"]["version"] if current["plan"] else 0)+1,
         execution_target=context, legs=origin["selection"]["legs"], bindings=bindings, groups=request.groups,
         entry_policy=request.entry_policy, order_policy=request.order_policy, risk_policy=request.risk_policy,
         exit_policy=request.exit_policy, template_pins=[], algorithm_versions=ALGORITHM_VERSIONS,
         confirmation=dict(review_snapshot_hash="0"*64, quote_as_of=utc_string(now), confirmed_by=subject,
-            confirmed_at=utc_string(now), manual_override_reason="; ".join(value.override_reason for value in request.price_inputs if value.override_reason) or None)))
-    draft = SaveDraft(expected_version=request.expected_version, spec=spec, price_inputs=request.price_inputs,
+            confirmed_at=utc_string(now), manual_override_reason="; ".join(value.override_reason for value in request.price_inputs if value.override_reason) or None))
+    if request.valuation_scenario is not None: spec_payload["valuation_scenario"] = request.valuation_scenario
+    spec = OptionExecutionSpec.model_validate(spec_payload)
+    draft = SaveDraft(workspace_estimate_id=request.workspace_estimate_id, workspace_estimate_hash=request.workspace_estimate_hash, expected_version=request.expected_version, spec=spec, price_inputs=request.price_inputs,
         adverse_buffer=request.adverse_buffer, total_fee_bound_cash=request.total_fee_bound_cash)
     require(service.proposals is not None, "PROPOSALS_UNCONFIGURED", "Local Market proposals are required.")
     return await service.proposals.save_draft(draft, subject, command_id, receipt_kind="PREFERENCES", receipt_request=body, refresh_context=refresh_context)

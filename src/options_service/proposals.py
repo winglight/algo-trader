@@ -36,7 +36,7 @@ T01_PIN = {"template_id": "T01", "version": 1, "kind": "PRICING", "content_hash"
 
 class LegPriceInput(EvidenceModel):
     leg_id: Identifier
-    selected_source: Literal["A", "MANUAL"]
+    selected_source: Literal["A", "B", "MANUAL"]
     manual_price: str | None = None
     override_reason: str | None = Field(default=None, max_length=1000)
 
@@ -53,6 +53,8 @@ class LegPriceInput(EvidenceModel):
 
 
 class SaveDraft(ModelPlanInput):
+    workspace_estimate_id: str | None = None
+    workspace_estimate_hash: Hash | None = None
     expected_version: int = Field(ge=1)
     spec: OptionExecutionSpec
     price_inputs: list[LegPriceInput] = Field(min_length=1, max_length=4)
@@ -68,6 +70,17 @@ class SaveDraft(ModelPlanInput):
                 "PRICE_INPUT_INVALID", "Buffer and assumed fee bound must be nonnegative.")
         require(len("; ".join(item.override_reason for item in self.price_inputs if item.override_reason)) <= 1000,
                 "MANUAL_PRICE_REASON_TOO_LONG", "Combined override reasons must fit the frozen confirmation record.")
+        if self.spec.exit_policy.rule:
+            refs = {r.leg_id:r for r in self.spec.exit_policy.rule.leg_prices}
+            for field,key in [('entry_signed_limit','entry'),('initial_stop_value','stop'),('take_profit_value','take_profit')]:
+                policy = self.spec.order_policy if key == 'entry' else self.spec.exit_policy
+                expected = sum(leg.ratio*decimal_value(getattr(refs[leg.leg_id],key)) for leg in self.spec.legs)
+                require(getattr(policy,field) is not None and decimal_value(getattr(policy,field)) == expected,
+                    'LEG_PRICE_TOTAL_MISMATCH', 'Combination references must equal the signed fixed-leg totals.')
+            for source in self.price_inputs:
+                if source.selected_source == 'MANUAL':
+                    require(source.manual_price == refs[source.leg_id].entry,
+                            'PRICE_ESTIMATE_CHANGED', 'Manual entry and its retained reference must agree.')
         return self
 
 
@@ -124,6 +137,9 @@ class LocalProposalService:
                 await session.execute("UPDATE option_local_basket SET context=:context,context_hash=:hash WHERE basket_id=:id",
                     {"id": basket_id, "context": wire(target), "hash": digest(target)})
             result = {"basket_id": basket_id, "resource_version": request.expected_version + 1, **body}
+            from .workspace_estimates import validate_draft_estimate
+            layers = await validate_draft_estimate(self.repository, session, basket_id, request)
+            if layers is not None: result['price_layers'] = layers
             await self._draft(session, basket_id, result)
             await self.repository.receipt(session, basket_id, subject, command_id, receipt_kind, receipt_request, result)
             return result
@@ -203,10 +219,14 @@ class LocalProposalService:
                 reasons.append("PRICE_TICK_UNKNOWN")
             inputs = {item["leg_id"]: item for item in draft["price_inputs"]}
             layers, manual_prices = [], {}
+            retained = {item["leg_id"]: item for item in draft.get("price_layers", [])}
+            frozen_refs = {item.leg_id:item for item in spec.exit_policy.rule.leg_prices} if spec.exit_policy.rule else {}
             for leg in spec.legs:
                 quote, source = quotes.get(leg.contract.contract_id), inputs[leg.leg_id]
                 reference = source["manual_price"] if source["selected_source"] == "MANUAL" else (
-                    (quote.ask if leg.ratio > 0 else quote.bid) if quote else None)
+                    (quote.ask if leg.ratio > 0 else quote.bid) if quote and source["selected_source"] == "A" else None)
+                if leg.leg_id in frozen_refs:
+                    reference = frozen_refs[leg.leg_id].entry
                 if reference is not None:
                     manual_prices[leg.contract.contract_id] = reference
                 layers.append({"leg_id": leg.leg_id, "signed_ratio": leg.ratio,
@@ -216,7 +236,7 @@ class LocalProposalService:
                           "reason_codes": ["IV_INPUT_UNAVAILABLE",
                                            "UNDERLYING_QUOTE_MISSING", "RATE_CURVE_MISSING",
                                            "DIVIDEND_COVERAGE_UNKNOWN", "MODEL_CALENDAR_MISSING"]},
-                    **source, "effective_reference_price": reference})
+                    **retained.get(leg.leg_id, {}), **source, "effective_reference_price": reference})
             variants = []
             for kind in ("T01", "CUSTOM"):
                 missing = list(reasons)
@@ -233,6 +253,17 @@ class LocalProposalService:
                     candidate = spec.model_dump(mode="json")
                     candidate["groups"] = request.groups
                     candidate["order_policy"]["entry_signed_limit"] = limit
+                    if kind == "T01" and spec.exit_policy.rule:
+                        from ati_shared_sdk.common.options.workspace_pricing import workspace_prices
+                        from ati_shared_sdk.common.options.models import OptionValuationScenario
+                        scenario = {**spec.valuation_scenario.model_dump(mode='json'), 'algorithm':'quote'} if spec.valuation_scenario else dict(algorithm='quote',opinion_enabled=False,path='none',entry_spot='0',stop_spot='0',target_spot='0',iv_shift_points='0',target_profit_cash='0',target_at=None,entry_at=None)
+                        quoted_layers = workspace_prices(spec.legs,spec.bindings,market.quotes,OptionValuationScenario.model_validate(scenario),groups=request.groups,buffer=draft['adverse_buffer'],fee_cash=draft['total_fee_bound_cash'])
+                        candidate['valuation_scenario'] = scenario
+                        candidate['exit_policy']['rule']['leg_prices'] = [v['reference'] for v in quoted_layers]
+                        candidate['order_policy']['entry_signed_limit'] = decimal_string(sum(leg.ratio*decimal_value(v['reference']['entry']) for leg,v in zip(spec.legs,quoted_layers)))
+                        limit = candidate['order_policy']['entry_signed_limit']
+                        for key,field in [('stop','initial_stop_value'),('take_profit','take_profit_value')]:
+                            candidate['exit_policy'][field] = decimal_string(sum(leg.ratio*decimal_value(v['reference'][key]) for leg,v in zip(spec.legs,quoted_layers)))
                     if kind == "T01":
                         candidate["order_policy"]["max_adverse_slippage"] = "0"
                         if not any(pin["kind"]=="TIMING" for pin in retained_pins):
@@ -254,7 +285,7 @@ class LocalProposalService:
                     "requires_model": False, "research_only": False,
                     "price_layers": ([{**item, "selected_source": "A", "effective_reference_price":
                         (item["a"]["ask"] if item["signed_ratio"] > 0 else item["a"]["bid"]) if item["a"] else None,
-                        "override_reason": None} for item in layers] if kind == "T01" else layers),
+                        "override_reason": None} for item in layers] if kind == "T01" and not spec.exit_policy.rule else [{**item, "selected_source":"A", "effective_reference_price":item["a_price"], "manual_price":None, "override_reason":None} for item in quoted_layers] if kind == "T01" else layers),
                     "expiry_risk_cash": risk, "available": not missing, "reason_codes": sorted(set(missing))})
             model_evidence, research_variants = model_proposals(current["origin"], clock, layers)
             model_inputs = None
