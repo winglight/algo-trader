@@ -310,6 +310,7 @@ class LocalOptionsService:
                 if not await self.controls.save(current):
                     return await self.controls.get(control_id)
                 current = await self.controls.get(control_id)
+            prepared_command = None
             if current["phase"] == "CANCEL_REQUESTED":
                 details = await self.protection.get(backend["session_id"], target)
                 require(details.session.round_id == current["round_id"] and details.spec.basket_id == current["basket_id"],
@@ -328,9 +329,13 @@ class LocalOptionsService:
                 current.update(phase="REPLACEMENT_PREPARED", preparation=prepared.model_dump(mode="json"), reasons=[])
                 if not await self.controls.save(current):
                     return await self.controls.get(control_id)
-                current = await self.controls.get(control_id)
+                # CAS committed exactly this payload at the next version. Keep
+                # the already validated Risk proof on this path; reading and
+                # parsing it again consumes the short native quote lifetime.
+                current['resource_version'] += 1
+                prepared_command = prepared.protection.entry_authorization.command
             if current["phase"] == "REPLACEMENT_PREPARED":
-                command = OptionEntryPrepared.model_validate(current["preparation"]).protection.entry_authorization.command
+                command = prepared_command or OptionEntryPrepared.model_validate(current["preparation"]).protection.entry_authorization.command
                 result = await self.orders.submit_group(command)
                 require((result.command_id, result.resource_id) == (command.order_group.command_id, command.order_group.order_group_id),
                         "ORDERS_RESPONSE_INVALID", "Orders accepted another successor.")
@@ -343,6 +348,7 @@ class LocalOptionsService:
             current = await self.repository.round(round_id)
             entry = OptionEntryRequest.model_validate(current["entry_request"])
             await self.guard.guard(entry.context)
+            fresh_preparation = None
             if current["state"] == "PREPARING":
                 if not current.get("cancel_requested"):
                     require_new_entry(self.new_entry_enabled)
@@ -358,7 +364,10 @@ class LocalOptionsService:
                 # was lost and incorrectly free this basket for another round.
                 resolution = (await self.risk.cancel_preparation(entry) if current.get("cancel_requested")
                               else await self.risk.prepare_outcome(entry))
-                resolution = OptionEntryOutcome.model_validate(resolution.model_dump(mode="json"))
+                # OptionEntryClient has just independently validated this full
+                # response. Avoid serializing/revalidating its nested model
+                # proof again before consuming the same short-lived command.
+                require(isinstance(resolution, OptionEntryOutcome), "ENTRY_OUTCOME_INVALID", "Risk returned an untyped entry resolution.")
                 require(resolution.request == entry, "ENTRY_OUTCOME_INVALID", "Risk resolved another round.")
                 if resolution.state == "WAITING":
                     current.update(resolution=resolution.model_dump(mode="json"),reasons=resolution.reasons,entry_counted=False)
@@ -371,6 +380,7 @@ class LocalOptionsService:
                     await self.repository.transition(round_id, "PREPARING", current)
                     return await self.repository.round(round_id)
                 preparation = resolution.preparation.check(entry)
+                fresh_preparation = preparation
                 current.update(state="OPEN_REQUESTED", preparation=preparation.model_dump(mode="json"),entry_counted=False)
                 current["grant"]["status"] = "CONSUMED"
                 await self.repository.transition(round_id, "PREPARING", current)
@@ -378,7 +388,9 @@ class LocalOptionsService:
             if current.get("cancel_requested") and current["state"] not in {"CLOSED", "BLOCKED", "CANCELED", "PREPARING"}:
                 return await self._cancel_prepared(current, entry)
             if current["state"] == "OPEN_REQUESTED":
-                preparation = OptionEntryPrepared.model_validate(current["preparation"]).check(entry)
+                preparation = (fresh_preparation if fresh_preparation is not None
+                    and current["preparation"] == fresh_preparation.model_dump(mode="json")
+                    else OptionEntryPrepared.model_validate(current["preparation"]).check(entry))
                 if self.protection is not None:
                     details = await self.protection.get(preparation.protection.session.protection_session_id, entry.context)
                     if details.session.status == "CLOSED" or details.close_reason is not None:
