@@ -5018,6 +5018,45 @@ class MarketDataService:
             name=f"market-bar-close-confirm-{subscription_id}",
         )
 
+    async def _reconcile_closed_bar_history(
+        self,
+        handle: _SubscriptionHandle,
+        fetched: Iterable[HistoricalBar],
+        target_close: datetime,
+    ) -> None:
+        """Refresh recent closed bars when IB settles their final trades late."""
+        timeframe = handle.config.resolved_bar_timeframe(self.settings)
+        interval = _timeframe_interval(timeframe)
+        request_start = target_close - interval * 3
+        records: list[dict[str, Any]] = []
+        for candidate in fetched:
+            record = _bar_to_dict(candidate)
+            stamp = _parse_iso_timestamp(record.get("timestamp"))
+            if stamp is None or not historical_bar_is_complete(
+                stamp, interval, request_start=request_start, request_end=target_close,
+            ):
+                continue
+            normalised, context = self._normalise_bar_values(handle.config, record)
+            payload = self._serialize_bar_update(handle, normalised, context=context)
+            records.append(dict(payload["bar"]))
+        if not records:
+            return
+        by_timestamp = {row["timestamp"]: row for row in records}
+        async with self._state_lock:
+            history = self._historical_bars.get(handle.config.subscription_id)
+            if history is not None:
+                for index, previous in enumerate(history):
+                    if previous.get("timestamp") in by_timestamp:
+                        history[index] = dict(by_timestamp[previous["timestamp"]])
+        # The owner history is authoritative for SPEC and for subscription
+        # bootstrap. Revisions do not move the live watermark or replay old
+        # bars through the streaming handler out of order.
+        manager = getattr(self, "_history_cache_manager", None)
+        if manager is not None and not await self._broker_adapter_is_simulated():
+            await manager.append_bars(
+                symbol=handle.config.symbol, timeframe=timeframe, bars=records,
+            )
+
     async def _confirm_closed_bar_after_close(
         self,
         handle: _SubscriptionHandle,
@@ -5052,7 +5091,9 @@ class MarketDataService:
                     client.get_historical_data(
                         contract,
                         end_datetime=target_close,
-                        duration=_live_bar_stream_duration(timeframe),
+                        duration=_duration_from_bounds(
+                            target_close - _timeframe_interval(timeframe) * 3, target_close,
+                        ),
                         bar_size=handle.config.resolved_bar_size(self.settings),
                         what_to_show=handle.config.resolved_bar_what_to_show(
                             self.settings
@@ -5061,6 +5102,7 @@ class MarketDataService:
                     ),
                     timeout=min(self._bootstrap_history_timeout_seconds(), 3.0),
                 )
+        await self._reconcile_closed_bar_history(handle, fetched, target_close)
         matched: HistoricalBar | None = None
         matched_timestamp: str | None = None
         for candidate in reversed(fetched):
@@ -5347,7 +5389,7 @@ class MarketDataService:
                             fetched = await asyncio.wait_for(
                                 client.get_historical_data(
                                     contract,
-                                    end_datetime="",
+                                    end_datetime=end_time,
                                     duration=handle.config.resolved_bar_duration(self.settings),
                                     bar_size=handle.config.resolved_bar_size(self.settings),
                                     what_to_show=handle.config.resolved_bar_what_to_show(self.settings),
@@ -5399,6 +5441,16 @@ class MarketDataService:
                         new_bars.append(record)
 
         combined_bars = _merge_bar_history(local_bars, new_bars)
+        interval = _timeframe_interval(timeframe)
+        if interval < timedelta(days=1):
+            combined_bars = [
+                row for row in combined_bars
+                if row.get("is_closed") is not False
+                and (stamp := _parse_iso_timestamp(row.get("timestamp"))) is not None
+                and historical_bar_is_complete(
+                    stamp, interval, request_start=stamp, request_end=end_time,
+                )
+            ]
         normalization_context = self._normalization_context(handle.config)
         normalised_combined: list[dict[str, Any]] = []
         for record in combined_bars:
