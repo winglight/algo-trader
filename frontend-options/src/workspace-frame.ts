@@ -38,6 +38,13 @@ export function workspaceFooter(item:Row,esc:Escape){
 export function bindWorkspaceFrame(item:Row,signal:AbortSignal,esc:Escape){
   const workspace=document.querySelector<HTMLElement>('.confirmed-workspace,.analysis-workspace');if(!workspace)return;
   const guide=workspace.querySelector<HTMLDialogElement>('#workspace-guide');
+  workspace.querySelectorAll<HTMLAnchorElement>('a[href^="#workspace-"]').forEach(link=>link.addEventListener('click',event=>{
+    event.preventDefault();
+    const target=workspace.querySelector<HTMLElement>(link.getAttribute('href')!);if(!target)return;
+    if(target.classList.contains('pane-collapsed'))target.querySelector<HTMLButtonElement>('[data-pane-collapse]')?.click();
+    target.style.scrollMarginTop=String((document.querySelector('.topbar')?.getBoundingClientRect().height||0)+15)+'px';
+    target.scrollIntoView({block:'start',behavior:'smooth'});
+  },{signal}));
   workspace.querySelector('[data-open-guide]')?.addEventListener('click',()=>guide?.showModal(),{signal});
   guide?.querySelectorAll('[data-close-guide]').forEach(button=>button.addEventListener('click',()=>guide.close(),{signal}));
   workspace.querySelector<HTMLButtonElement>('[data-stage-collapse]')?.addEventListener('click',event=>{
