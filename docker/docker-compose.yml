@@ -293,6 +293,10 @@ services:
       additional_contexts: *ati-shared-sdk-build-contexts
     env_file:
       - path: ../config/options_service.env
+    # Keep Local's shared contract and Options code in sync with Risk/Orders.
+    volumes:
+      - ../src/options_service:/app/src/options_service:ro
+      - ../../ati-shared-sdk:/app/packages/ati-shared-sdk:ro
     expose: ["8118"]
     ports:
       - "127.0.0.1:8118:8118"
