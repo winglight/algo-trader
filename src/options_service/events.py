@@ -9,6 +9,7 @@ from .repository import checked, row, wire
 class LocalEvents:
     def __init__(self, repository):
         self.repository = repository
+        self.signals = None
 
     async def append(self, session, *, subject, aggregate_type, aggregate_id, aggregate_version,
                      target, event_type, command_id, payload):
@@ -27,6 +28,8 @@ class LocalEvents:
             dict(subject=subject, sequence=sequence, id=event["event_id"], payload=wire(event), hash=digest(event)))
         await session.execute("UPDATE option_local_event_cursor SET sequence=:sequence WHERE subject=:subject",
             dict(subject=subject, sequence=sequence))
+        if self.signals is not None:
+            session.after_commit(lambda: self.signals.notify('options.local', subject))
         return event
 
     async def basket(self, session, basket_id, event_type, command_id, payload, *, aggregate_type="LocalBasket", aggregate_id=None, version=None):
