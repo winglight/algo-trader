@@ -1,10 +1,12 @@
 """Permanent no-preparation fence, serialized with actual Risk preparation."""
 
+from datetime import datetime, timezone
 from ati_shared_sdk.common.options.account_evidence import account_key
-from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads
+from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads, utc_datetime
 from ati_shared_sdk.common.options.entry_client import OptionEntryOutcome, OptionEntryPrepared
 from ati_shared_sdk.common.options.entry_authorization import option_reservation_id
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
+from ati_shared_sdk.common.options.schedule import entry_day, entry_window
 
 
 def prepared(service, request, saved):
@@ -72,11 +74,26 @@ async def outcome(service, request, *, cancel=False):
     except OptionDomainError as exc:
         if exc.status >= 500:
             raise
-        if exc.code in {"ENTRY_TRIGGER_NOT_MET","ENTRY_UNDERLYING_TRIGGER_NOT_MET"}:
+        if exc.code in {"ENTRY_TRIGGER_NOT_MET", "ENTRY_UNDERLYING_TRIGGER_NOT_MET",
+                "ENTRY_QUOTE_INVALID", "MODEL_INPUT_STALE", "MODEL_QUOTE_TIME_SKEW", "QUOTE_MISSING",
+                "UNDERLYING_QUOTE_MISSING", "UNDERLYING_QUOTE_STALE", "ACCOUNT_SNAPSHOT_STALE"}:
             # Recover concurrent preparation/cancellation first; waiting is
             # not a permanent fence and never consumes the command identity.
+            # Invalid current quotes within a confirmed monitoring window wait
+            # for a new observation. Expired windows/targets still reject.
             previous = await resolve(service,request)
-            return previous or OptionEntryOutcome.create(request,"WAITING",reasons=[exc.code])
+            if previous is not None:
+                return previous
+            now = datetime.now(timezone.utc)
+            try:
+                end = entry_window(request.spec, entry_day(request.spec, now))[1]
+                if request.entry_expires_at: end = min(end, utc_datetime(request.entry_expires_at))
+                require(now < end, 'ENTRY_WINDOW_CLOSED', 'The confirmed monitoring window has expired.')
+                require(request.model_policy is None or now < utc_datetime(request.model_policy.target_at),
+                    'TARGET_EXPIRED', 'The frozen model target has expired.')
+            except OptionDomainError as expired:
+                return await resolve(service, request, state='REJECTED', reasons=[expired.code])
+            return OptionEntryOutcome.create(request,"WAITING",reasons=[exc.code])
         # Under the same account lock, a concurrent successful prepare wins;
         # otherwise this fence prevents its delayed transaction from committing.
         return await resolve(service, request, state="REJECTED", reasons=[exc.code])
