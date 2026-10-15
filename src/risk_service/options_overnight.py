@@ -90,7 +90,7 @@ async def review(guardian,details):
         risk_budget_cash=s.stress_budget_cash))
     quoted=quote_value(spec.legs,evidence.market.quotes,now=utc_datetime(evidence.observed_at),purpose='LIQUIDATION',
         max_age_ms=spec.entry_policy.max_quote_age_ms,max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms,
-        allowed_sources=frozenset({(target.broker,evidence.market.feed)}))
+        allowed_sources=frozenset({(target.broker,evidence.market.feed)}), execution_target=target)
     require(quoted.value is not None and not quoted.reasons,'OVERNIGHT_QUOTE_UNAVAILABLE','Carry needs executable liquidation quotes.')
     rows=await asyncio.to_thread(stress_rows,spec,evidence,next_at,quoted.value)
     from ati_shared_sdk.common.options.protection import opening_premium

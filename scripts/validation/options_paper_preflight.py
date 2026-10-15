@@ -72,7 +72,8 @@ async def run(args):
                 qualified_at=binding.qualified_at, metadata_hash=digest(leg['contract'])))
         common = dict(context=target, legs=legs, bindings=bindings)
         today = datetime.now(timezone.utc).astimezone(ZoneInfo('America/New_York')).date().isoformat()
-        query = OptionMarketQuery(**common, purpose='ENTRY', feed='OPRA', max_age_ms=3000, max_leg_skew_ms=1000)
+        query = OptionMarketQuery(**common, purpose='ENTRY', feed=None if args.feed == 'DEFAULT' else args.feed,
+            max_age_ms=3000, max_leg_skew_ms=1000)
         evidence['query'] = query.model_dump(mode='json')
         reads = [
             ('quotes', lambda: market.snapshot(query)),
@@ -86,7 +87,7 @@ async def run(args):
             try:
                 result = await read()
                 evidence[label] = result.model_dump(mode='json') if hasattr(result, 'model_dump') else result
-                print(label, 'received', evidence[label].get('reason_codes', []))
+                print(label, 'received', evidence[label].get('quality_reasons', evidence[label].get('reason_codes', [])))
             except OptionDomainError as exc:
                 evidence[label] = dict(error_code=exc.code, status=exc.status)
                 print(label, exc.code)
@@ -98,4 +99,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--basket-id', required=True)
     parser.add_argument('--output', required=True)
+    parser.add_argument('--feed', choices=['OPRA', 'INDICATIVE', 'DEFAULT'], default='INDICATIVE',
+        help='DEFAULT verifies the running Market preference used by Risk/Guardian.')
     asyncio.run(run(parser.parse_args()))

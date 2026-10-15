@@ -171,7 +171,7 @@ def quote_frame(spec, feed, latest, now):
     quotes = list(latest.values())
     valuation = quote_value(spec.legs, quotes, now=now, purpose="LIQUIDATION",
         max_age_ms=spec.entry_policy.max_quote_age_ms, max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms,
-        allowed_sources=frozenset({(spec.execution_target.broker, feed)}))
+        allowed_sources=frozenset({(spec.execution_target.broker, feed)}), execution_target=spec.execution_target)
     return dict(quotes=[quote.model_dump(mode="json") for quote in quotes], feed=feed,
         observed_at=utc_string(now), quote_as_of=utc_string(valuation.as_of) if valuation.as_of else None,
         net_liquidation=decimal_string(valuation.value) if valuation.value is not None else None,
