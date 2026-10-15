@@ -258,7 +258,9 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
             actual = await super().option_capabilities(scope)
             assert actual.quotes.status == "IMPLEMENTED"
             assert actual.greeks.status == "IMPLEMENTED"
-            assert actual.greeks.reason_codes == ("ACCOUNT_CERTIFICATION_REQUIRED",)
+            # Native read support is IMPLEMENTED without account certification;
+            # the certified execution capability below remains a test fixture.
+            assert actual.greeks.reason_codes == ()
             certified = capability(scope, "PAPER_CERTIFIED")
             single = replace(certified.shapes[0], structure="LONG_CALL", max_legs=1, native_combo=False)
             return replace(certified, adapter_version=actual.adapter_version, shapes=certified.shapes + (single,),
@@ -317,7 +319,7 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
             with patch("alpaca.data.live.websocket.websockets_legacy.connect", connect):
                 try:
                     yield SimpleNamespace(client=OptionMarketClient("http://market", service_token=tokens["risk"], client=market_http), native=native,
-                        service=market_app.state.option_market_service, orders_runner=orders_runner, account_runner=account_runner, market_runner=runner, manager=manager, sockets=sockets, bus=bus, stock_streams=stock_streams)
+                        runner_app=runner_app, service=market_app.state.option_market_service, orders_runner=orders_runner, account_runner=account_runner, market_runner=runner, manager=manager, sockets=sockets, bus=bus, stock_streams=stock_streams)
                 finally:
                     await manager.stop_all()
                     await native._backend.close()

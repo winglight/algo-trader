@@ -7,6 +7,7 @@ import asyncio
 from contextlib import asynccontextmanager, nullcontext
 import os
 import socket
+import time
 
 import httpx
 import uvicorn
@@ -16,6 +17,7 @@ class LoopbackTransport(httpx.AsyncBaseTransport):
     def __init__(self, origin, port):
         self.origin, self.port, self.request_count = httpx.URL(origin), port, 0
         self.network = httpx.AsyncHTTPTransport(retries=0, trust_env=False)
+        self.timings = []
 
     async def handle_async_request(self, request):
         assert request.url.scheme == self.origin.scheme and request.url.host == self.origin.host
@@ -23,7 +25,11 @@ class LoopbackTransport(httpx.AsyncBaseTransport):
         forwarded = httpx.Request(request.method,
             request.url.copy_with(scheme="http", host="127.0.0.1", port=self.port),
             headers=request.headers, stream=request.stream, extensions=request.extensions)
-        return await self.network.handle_async_request(forwarded)
+        started = time.monotonic()
+        try:
+            return await self.network.handle_async_request(forwarded)
+        finally:
+            self.timings.append((request.method, request.url.path, round(time.monotonic()-started, 4)))
 
     async def aclose(self):
         await self.network.aclose()
@@ -71,3 +77,5 @@ async def options_http_client(app, base_url, **kwargs):
         listener.close()
         if transport is not None:
             print(f"LOOPBACK_HTTP {httpx.URL(base_url).host}: {transport.request_count} requests")
+            if os.getenv('ATI_OPTIONS_HTTP_TIMINGS') == 'true':
+                print('LOOPBACK_TIMINGS', httpx.URL(base_url).host, transport.timings[-25:])
