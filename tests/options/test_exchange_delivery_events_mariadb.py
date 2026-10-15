@@ -37,19 +37,19 @@ def test_receipt_and_research_replays_drain_failed_and_later_identities_once_per
             receipts = []
             async with sessions() as session:
                 for index in range(102):
-                    value = dict(schema='option.import-receipt/v1', receipt_id=f'{scope.account_id}-{index:03}', bundle_id='bundle',
+                    value = dict(schema='option.import-receipt/v1', receipt_id=f'{scope.account_id}-{101-index:03}', bundle_id='bundle',
                         instance_id='local', environment='LIVE', revision=index+1, content_hash='0'*64,
                         created_at=utc_string(datetime.now(timezone.utc)), results=[dict(selection_id='selection', selection_hash=digest('selection'),
                             status='RECEIVED', basket_id=None, reason_codes=[], review_hash=None)])
                     value['content_hash'] = content_hash('ImportReceipt', value)
                     receipt = ImportReceipt.model_validate(value)
                     receipts.append(receipt)
-                    await session.execute("INSERT INTO option_local_outbox (event_id,kind,payload,payload_hash) VALUES (:id,'IMPORT_RECEIPT',:payload,:hash)",
+                    await session.execute("INSERT INTO option_local_outbox (event_id,kind,payload,payload_hash,created_at) VALUES (:id,'IMPORT_RECEIPT',:payload,:hash,'2026-10-01 00:00:00')",
                         dict(id=receipt.receipt_id, payload=wire(value), hash='0'*64 if index == 1 else digest(value)))
             attempted = []
             async def deliver(receipt):
                 attempted.append(receipt.receipt_id)
-                if receipt.receipt_id.endswith('-000'):
+                if receipt.revision == 1:
                     raise ConnectionError('First receipt unavailable')
                 return ImportReceiptAck(receipt_id=receipt.receipt_id, revision=receipt.revision, content_hash=receipt.content_hash, status='ACCEPTED')
             transport = N(base_url='http://synthetic-exchange', deliver_receipt=AsyncMock(side_effect=deliver))
@@ -81,7 +81,7 @@ def test_receipt_and_research_replays_drain_failed_and_later_identities_once_per
             try:
                 delivery = LocalReceiptDelivery(repository, transport)
                 await delivery.run_once(drain=True)
-                assert attempted == [receipt.receipt_id for receipt in receipts if not receipt.receipt_id.endswith('-001')]
+                assert attempted == [receipt.receipt_id for receipt in receipts if receipt.revision != 2]
                 attempted.clear()
                 await delivery.run_once(drain=True)
                 assert attempted == [receipts[0].receipt_id]
