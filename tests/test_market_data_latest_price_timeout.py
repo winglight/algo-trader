@@ -137,7 +137,7 @@ async def test_latest_price_reports_503_within_deadline_when_both_sources_block(
 async def test_saturated_history_gate_falls_back_and_releases_request_claim(service, monkeypatch):
     client = SimpleNamespace(get_historical_data=AsyncMock())
     service._historical_gate = service_module._HistoricalRequestGate(1)
-    monkeypatch.setattr(service, "_prepare_ccxt_crypto_snapshot_contract", AsyncMock())
+    monkeypatch.setattr(service, "_prepare_adapter_qualified_contract", AsyncMock())
     monkeypatch.setattr(service, "_resolve_contract", AsyncMock(return_value=object()))
     monkeypatch.setattr(service, "_ensure_ib_client", AsyncMock(return_value=client))
     monkeypatch.setattr(service, "_fetch_ticker_snapshot", AsyncMock(return_value={

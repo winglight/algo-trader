@@ -2687,7 +2687,7 @@ class MarketDataService:
         self._latest_ticker: dict[str, Mapping[str, Any]] = {}
         self._latest_price: dict[str, Mapping[str, Any]] = {}
         self._latest_bar: dict[str, Mapping[str, Any]] = {}
-        self._perpetual_market_data = PerpetualMarketDataCache()
+        self._perpetual_market_data: PerpetualMarketDataCache | None = None
         self._historical_bars: dict[str, deque[Mapping[str, Any]]] = {}
         self._bar_watermarks: dict[str, str] = {}
         self._bar_publish_logged: set[str] = set()
@@ -4083,7 +4083,7 @@ class MarketDataService:
             enable_ticker=False,
             enable_bars=False,
         )
-        await self._prepare_ccxt_crypto_snapshot_contract(snapshot_config)
+        await self._prepare_adapter_qualified_contract(snapshot_config)
         bar_snapshot_config = replace(
             _latest_price_bar_config(snapshot_config),
             keep_up_to_date=False,
@@ -4125,12 +4125,12 @@ class MarketDataService:
                 reason="ib_unavailable",
             )
 
-        if self._is_ccxt_crypto_snapshot_config(snapshot_config):
+        if self._uses_latest_price_snapshot(snapshot_config):
             try:
                 ticker = await client.request_market_snapshot(contract)
             except Exception as exc:
                 LOGGER.exception(
-                    "Failed to fetch CCXT latest price snapshot for symbol lookup: %s",
+                    "Failed to fetch adapter latest price snapshot for symbol lookup: %s",
                     snapshot_config.subscription_id,
                 )
                 raise RealTimeDataUnavailableError(
@@ -5525,9 +5525,8 @@ class MarketDataService:
             except Exception:
                 return False
             self._broker_manifest_cache = manifest
-        adapter_id = str(manifest.get("adapter_id") or "").strip().lower()
         environment = str(manifest.get("environment") or "").strip().upper()
-        return adapter_id == "sim" or environment == "SIMULATED"
+        return environment == "SIMULATED"
 
     async def _active_broker_adapter_id(self, *, refresh: bool = False) -> str | None:
         """Return the active Broker Runner adapter, retaining the last known identity."""
@@ -5671,34 +5670,22 @@ class MarketDataService:
         )
         config.metadata = metadata
 
-    async def _prepare_ccxt_crypto_snapshot_contract(
-        self,
-        config: MarketDataSubscription,
-    ) -> None:
-        """Compatibility alias for the former adapter-specific preparation hook."""
-
-        await self._prepare_adapter_qualified_contract(config)
-
-    # Kept as a compatibility shim for callers and tests written before bar
-    # snapshots shared the same CCXT contract preparation path.
     async def _prepare_latest_price_snapshot_contract(
         self,
         config: MarketDataSubscription,
     ) -> None:
-        await self._prepare_ccxt_crypto_snapshot_contract(config)
+        await self._prepare_adapter_qualified_contract(config)
 
-    def _is_ccxt_crypto_snapshot_config(
+    def _uses_latest_price_snapshot(
         self,
         config: MarketDataSubscription,
     ) -> bool:
         manifest = self._broker_manifest_cache
         if not isinstance(manifest, Mapping):
             return False
-        adapter_id = str(manifest.get("adapter_id") or "").strip().lower()
-        return adapter_id == "ccxt_crypto" and config.sec_type in {
-            "CRYPTO_SPOT",
-            "CRYPTO_PERPETUAL",
-        }
+        capabilities = manifest.get("capabilities")
+        assets = capabilities.get("latest_price_snapshot_assets") if isinstance(capabilities, Mapping) else None
+        return isinstance(assets, (list, tuple, set)) and config.sec_type in assets
 
     async def _broker_cache_source(self) -> str | None:
         """Return a lightweight source marker without changing Redis key layout."""
@@ -6411,7 +6398,7 @@ class MarketDataService:
             bar_timeframe=timeframe,
             keep_up_to_date=False,
         )
-        await self._prepare_ccxt_crypto_snapshot_contract(snapshot_config)
+        await self._prepare_adapter_qualified_contract(snapshot_config)
         contract = await self._resolve_contract(snapshot_config)
         client = await self._ensure_ib_client()
 
@@ -10620,10 +10607,8 @@ class MarketDataService:
         """Refresh and return target-scoped mark/index/funding risk inputs."""
 
         normalized = str(instrument_id or "").strip()
-        if normalized not in PerpetualMarketDataCache.INSTRUMENT_IDS:
-            raise PerpetualMarketDataError(
-                "perpetual instrument is not in the Phase 5 allowlist"
-            )
+        if not normalized:
+            raise PerpetualMarketDataError("perpetual instrument is required")
         client = await self._ensure_ib_client()
         metadata_method = getattr(client, "market_metadata_v2", None)
         objects_method = getattr(client, "market_data_objects_v1", None)
@@ -10638,11 +10623,11 @@ class MarketDataService:
                 raise PerpetualMarketDataError("Broker manifest is unavailable")
             manifest = await getter()
             self._broker_manifest_cache = manifest
-        if str(manifest.get("adapter_id") or "") != "ccxt_crypto":
-            raise PerpetualMarketDataError(
-                "active Broker Runner is not the unified CCXT crypto adapter"
-            )
         capabilities = manifest.get("capabilities")
+        assets = capabilities.get("asset_classes", ()) if isinstance(capabilities, Mapping) else ()
+        streams = capabilities.get("market_data_streams", ()) if isinstance(capabilities, Mapping) else ()
+        if "CRYPTO_PERPETUAL" not in assets or not {"mark", "index", "funding"}.issubset(streams):
+            raise PerpetualMarketDataError("active Broker Runner lacks perpetual market-data capabilities")
         native = capabilities.get("native") if isinstance(capabilities, Mapping) else None
         execution_targets = native.get("executionTargets") if isinstance(native, Mapping) else None
         market_targets = native.get("marketDataTargets") if isinstance(native, Mapping) else None
@@ -10676,8 +10661,20 @@ class MarketDataService:
         instrument = InstrumentRefV1.model_validate(
             {key: value for key, value in metadata.items() if key in aliases}
         )
-        self._perpetual_market_data.ingest(await objects_method(market_target))
-        return self._perpetual_market_data.snapshot(instrument=instrument)
+        if instrument.asset_class != "CRYPTO_PERPETUAL":
+            raise PerpetualMarketDataError("perpetual metadata asset class mismatch")
+        sources = capabilities.get("market_data_sources")
+        source = sources.get("CRYPTO_PERPETUAL") if isinstance(sources, Mapping) else None
+        if not isinstance(source, str) or not source.strip():
+            raise PerpetualMarketDataError("perpetual market-data source is unavailable")
+        instrument_ids = frozenset(str(item["instrumentId"]) for item in metadata_rows
+            if item.get("assetClass") == "CRYPTO_PERPETUAL" and item.get("instrumentId"))
+        cache = self._perpetual_market_data
+        if cache is None or cache.scope != (str(market_target), source, instrument_ids):
+            cache = PerpetualMarketDataCache(target_id=market_target, source=source, instrument_ids=instrument_ids)
+            self._perpetual_market_data = cache
+        cache.ingest(await objects_method(market_target))
+        return cache.snapshot(instrument=instrument)
 
 
 def _dom_level_to_dict(level: DOMLevel) -> dict[str, Any]:
