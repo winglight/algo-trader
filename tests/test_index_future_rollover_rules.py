@@ -10,50 +10,8 @@ if sys.version_info < (3, 10):
     pytest.skip("requires Python 3.10+", allow_module_level=True)
 
 
-def _load_contract_builder_module():
-    class _BaseContract:
-        def __init__(self, *args, **kwargs):
-            for key, value in kwargs.items():
-                setattr(self, key, value)
-
-    fake_ib_async = ModuleType("ib_async")
-    for name in (
-        "Bond",
-        "CFD",
-        "Commodity",
-        "Contract",
-        "Crypto",
-        "Forex",
-        "Future",
-        "FuturesOption",
-        "Index",
-        "Option",
-        "Stock",
-    ):
-        setattr(fake_ib_async, name, type(name, (_BaseContract,), {}))
-    previous_ib_async = sys.modules.get("ib_async")
-    sys.modules["ib_async"] = fake_ib_async
-
-    module_path = Path(__file__).resolve().parents[1] / "src" / "ib" / "contract_builder.py"
-    spec = spec_from_file_location("tests.contract_builder_under_test", module_path)
-    assert spec and spec.loader
-    module = module_from_spec(spec)
-    sys.modules[spec.name] = module
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.modules.pop(spec.name, None)
-        if previous_ib_async is None:
-            sys.modules.pop("ib_async", None)
-        else:
-            sys.modules["ib_async"] = previous_ib_async
-    return module
-
-
-_contract_builder = _load_contract_builder_module()
-ContractParams = _contract_builder.ContractParams
-IBContractFactory = _contract_builder.IBContractFactory
-_nearest_quarterly_expiry = _contract_builder._nearest_quarterly_expiry
+from ati_shared_sdk.common.broker.contract_builder import ContractParams, _nearest_quarterly_expiry
+from ati_shared_sdk.common.broker.instrument_factory import BrokerContractFactory
 
 
 def test_quarterly_expiry_rolls_on_monday_new_york_boundary():
@@ -66,7 +24,7 @@ def test_quarterly_expiry_offset_is_applied_after_rollover():
 
 
 def test_reference_date_uses_new_york_timezone_before_rollover():
-    factory = IBContractFactory()
+    factory = BrokerContractFactory()
     result = factory.build(
         ContractParams(
             symbol="MNQ",
@@ -78,7 +36,7 @@ def test_reference_date_uses_new_york_timezone_before_rollover():
 
 
 def test_reference_date_uses_new_york_timezone_at_rollover():
-    factory = IBContractFactory()
+    factory = BrokerContractFactory()
     result = factory.build(
         ContractParams(
             symbol="MNQ",

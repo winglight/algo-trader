@@ -19,11 +19,9 @@ RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
 
 # Copy only required source code
 COPY src/__init__.py ./src/__init__.py
-COPY src/ib_log_filter.py ./src/ib_log_filter.py
 COPY src/broker_runner ./src/broker_runner
 COPY src/config.py ./src/config.py
 COPY src/orders ./src/orders
-COPY src/ib ./src/ib
 
 RUN mkdir -p ./config
 COPY .env.example ./.env.example

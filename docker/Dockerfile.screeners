@@ -8,7 +8,6 @@ COPY packages/broker-sdk ./packages/broker-sdk
 RUN python -m pip install --no-cache-dir --no-deps ./packages/broker-sdk
 
 COPY src/__init__.py ./src/__init__.py
-COPY src/ib_log_filter.py ./src/ib_log_filter.py
 COPY src/screeners ./src/screeners
 
 RUN mkdir -p ./config

@@ -8,8 +8,8 @@ from typing import Any
 import pytest
 
 from algo_trader_broker_sdk import BrokerHistoricalNewsRequest, ScreenerDiscoveryRequest
-from src.ib.client import IBAsyncClient, _build_scanner_subscription
-from src.ib.exceptions import IBScreenerError
+from algo_trader_broker_adapter_ibkr_paper.client import IBAsyncClient, _build_scanner_subscription
+from algo_trader_broker_adapter_ibkr_paper.exceptions import IBScreenerError
 
 
 class _Event:
@@ -335,7 +335,7 @@ async def test_fundamental_permission_error_is_projected(
 
 
 @pytest.mark.asyncio
-async def test_market_snapshot_competing_session_is_not_masked_as_null_payload(
+async def test_nonstock_market_snapshot_competing_session_is_not_masked_as_null_payload(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ib = _CompetingSessionIB()
@@ -346,7 +346,7 @@ async def test_market_snapshot_competing_session_is_not_masked_as_null_payload(
         return await func(ib)
 
     monkeypatch.setattr(client, "_run_with_ib_async", run_with_ib)
-    contract = SimpleNamespace(conId=1, symbol="AAPL")
+    contract = SimpleNamespace(conId=1, symbol="AAPL", secType="IND")
 
     with pytest.raises(IBScreenerError) as error:
         await client.request_market_snapshot(contract)

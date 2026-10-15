@@ -17,7 +17,6 @@ RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
 
 # Copy only required source code
 COPY src/__init__.py ./src/__init__.py
-COPY src/ib_log_filter.py ./src/ib_log_filter.py
 COPY src/config.py ./src/config.py
 COPY src/indicator_library ./src/indicator_library
 COPY src/server ./src/server

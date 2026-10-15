@@ -1,4 +1,4 @@
-from src.ib.orders import FutureOrderRequest
+from algo_trader_broker_adapter_ibkr_paper.orders import FutureOrderRequest
 
 
 def test_future_order_request_normalizes_local_contract_symbol_to_root():

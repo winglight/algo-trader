@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from ati_shared_sdk.common.ib_gateway import IBGatewaySettings
-from src.ib.client import IBAsyncClient, _build_execution_update, _trade_to_update
+from algo_trader_broker_adapter_ibkr_paper.settings import IBGatewaySettings
+from algo_trader_broker_adapter_ibkr_paper.client import IBAsyncClient, _build_execution_update, _trade_to_update
 
 
 class _PendingTrade:

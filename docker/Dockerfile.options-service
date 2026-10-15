@@ -11,7 +11,6 @@ RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
     && python -m pip install --no-build-isolation --index-url https://pypi.org/simple \
         --constraint /tmp/options-runtime-constraints.txt ./packages/broker-sdk ./packages/ati-shared-sdk
 COPY src/__init__.py ./src/__init__.py
-COPY src/ib_log_filter.py ./src/ib_log_filter.py
 COPY src/options_service ./src/options_service
 ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app/packages/broker-sdk/src:/app:/app/src
 RUN python -c "from src.options_service.bootstrap import create_runtime"

@@ -3,9 +3,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from ati_shared_sdk.common.ib_gateway import IBGatewaySettings
-from src.ib.client import IBAsyncClient
-from src.ib.exceptions import IBConnectionError, IBMarketDataError
+from algo_trader_broker_adapter_ibkr_paper.settings import IBGatewaySettings
+from algo_trader_broker_adapter_ibkr_paper.client import IBAsyncClient
+from algo_trader_broker_adapter_ibkr_paper.exceptions import IBConnectionError, IBMarketDataError
 
 
 class _Event:
@@ -406,7 +406,7 @@ async def test_stream_real_time_price_raises_on_competing_live_session_error() -
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('module_name', ['src.ib.client', 'algo_trader_broker_adapter_ibkr_paper.client'])
+@pytest.mark.parametrize('module_name', ['algo_trader_broker_adapter_ibkr_paper.client'])
 async def test_stock_quote_stream_keeps_error_listener_across_multiple_ticks(monkeypatch, module_name):
     from importlib import import_module
     if module_name.startswith('algo_trader_broker_adapter_'):

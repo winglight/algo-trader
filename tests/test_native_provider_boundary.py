@@ -20,3 +20,17 @@ def test_business_services_do_not_import_native_sdk_or_adapter_packages(service)
                         or name.startswith('ati_shared_sdk.broker_adapters')):
                     violations.append(f'{path.relative_to(ROOT)}:{node.lineno}: {name}')
     assert not violations,'Native provider code escaped the adapter boundary:\n'+'\n'.join(violations)
+
+
+def test_runtime_and_scripts_have_no_legacy_native_client_imports():
+    violations=[]
+    for root in ('src','scripts'):
+        for path in (ROOT/root).rglob('*.py'):
+            if 'broker_adapters' in path.parts:
+                continue
+            for node in ast.walk(ast.parse(path.read_text())):
+                names=[node.module or ''] if isinstance(node,ast.ImportFrom) else ([alias.name for alias in node.names] if isinstance(node,ast.Import) else [])
+                for name in names:
+                    if name.split('.')[0] in {'ib_async','ib_insync','alpaca','ccxt'} or name=='src.ib' or name.startswith('src.ib.'):
+                        violations.append(f'{path.relative_to(ROOT)}:{node.lineno}: {name}')
+    assert not violations,violations

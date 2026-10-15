@@ -11,7 +11,7 @@ from src.account.service import (
     _account_snapshots_from_summary,
 )
 from ati_shared_sdk.common.market_data.bootstrap import SubscriptionEnsureResult
-from src.ib.client import AccountSummaryItem, PositionItem
+from ati_shared_sdk.common.broker.dto import AccountSummaryItem, PositionItem
 from ati_shared_sdk.queue_manager.queue import TaskQueue
 from ati_shared_sdk.queue_manager.settings import QueueSettings
 
