@@ -80,19 +80,26 @@ class LocalResearchService:
                 payload=dict(revision=consent.revision, enabled=consent.enabled, scopes=consent.scopes))
             return result
 
-    async def run_once(self):
+    async def run_once(self, *, drain=False):
         token = str(uuid4())
         async with self.repository.sessions() as session:
             claimed = await session.execute("""UPDATE option_local_research_consent
                 SET lease_token=:token,lease_until=DATE_ADD(UTC_TIMESTAMP(6), INTERVAL 60 SECOND)
-                WHERE scope_hash=:scope AND payload IS NOT NULL AND next_attempt_at<=UTC_TIMESTAMP(6)
-                  AND (lease_until IS NULL OR lease_until<=UTC_TIMESTAMP(6))""", dict(scope=self.scope, token=token))
+                WHERE scope_hash=:scope AND payload IS NOT NULL AND """ + ('TRUE' if drain else 'next_attempt_at<=UTC_TIMESTAMP(6)') +
+                ' AND (lease_until IS NULL OR lease_until<=UTC_TIMESTAMP(6))', dict(scope=self.scope, token=token))
             if claimed.rowcount != 1:
+                current = await self.head(session)
+                if current and current['payload'] and current['lease_until']:
+                    from datetime import timezone
+                    return current['lease_until'].replace(tzinfo=timezone.utc)
                 return
         error = None
         try:
-            async with asyncio.timeout(25):
-                await self.exchange()
+            if drain:
+                await self.exchange(drain=True, lease_token=token)
+            else:
+                async with asyncio.timeout(25):
+                    await self.exchange()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -103,7 +110,16 @@ class LocalResearchService:
                     last_error=:error,next_attempt_at=DATE_ADD(UTC_TIMESTAMP(6), INTERVAL 30 SECOND)
                     WHERE scope_hash=:scope AND lease_token=:token""", dict(scope=self.scope, token=token, error=error))
 
-    async def exchange(self):
+    async def keepalive(self, token):
+        if token is None:
+            return
+        async with self.repository.sessions() as session:
+            result = await session.execute("""UPDATE option_local_research_consent
+                SET lease_until=DATE_ADD(UTC_TIMESTAMP(6), INTERVAL 60 SECOND)
+                WHERE scope_hash=:scope AND lease_token=:token AND lease_until>UTC_TIMESTAMP(6)""", dict(scope=self.scope, token=token))
+            require(result.rowcount == 1, 'RESEARCH_LEASE_LOST', 'Research projection ownership changed.')
+
+    async def exchange(self, *, drain=False, lease_token=None):
         async with self.repository.sessions() as session:
             current = await self.head(session)
         consent = ResearchConsent.model_validate(checked(current["payload"], current["payload_hash"]))
@@ -120,18 +136,43 @@ class LocalResearchService:
         require(ack.status in {"ACCEPTED", "DUPLICATE"}, "RESEARCH_CONSENT_CONFLICT", "Cloud retained another consent payload.")
         if not consent.enabled:
             return
-        await self.collect(consent)
-        await self.deliver(consent)
-
-    async def collect(self, consent):
+        if not drain:
+            await self.collect(consent)
+            await self.deliver(consent)
+            return
         async with self.repository.sessions() as session:
+            as_of = (await self.repository.now(session)).replace(tzinfo=None)
+        # Each saved identity is visited once, including failures. These are
+        # finite keyset pages, never repeated reads waiting for a state change.
+        after = ''
+        while True:
+            await self.keepalive(lease_token)
+            identity = await self.collect(consent, after=after, force=True, as_of=as_of)
+            if identity is None:
+                break
+            after = identity
+        after = ''
+        while True:
+            await self.keepalive(lease_token)
+            identity = await self.deliver(consent, after=after, force=True)
+            if identity is None:
+                break
+            after = identity
+
+    async def collect(self, consent, *, after='', force=False, as_of=None):
+        async with self.repository.sessions() as session:
+            head = await self.head(session)
+            if head is None or head['resource_version'] != consent.revision:
+                return
             candidate = await row(session, """SELECT r.round_id FROM option_local_round r
                 JOIN option_local_basket b ON b.basket_id=r.basket_id
                 JOIN option_local_origin o ON o.basket_id=b.basket_id
                 LEFT JOIN option_local_research_round p ON p.scope_hash=:scope AND p.round_id=r.round_id
                 WHERE b.subject=:subject AND JSON_TYPE(JSON_EXTRACT(r.payload,'$.preparation'))='OBJECT'
-                  AND (p.round_id IS NULL OR p.next_attempt_at<=UTC_TIMESTAMP(6))
-                ORDER BY COALESCE(p.next_attempt_at,r.created_at),r.round_id LIMIT 1""", dict(scope=self.scope, subject=self.subject))
+                  AND r.round_id>:after AND (:as_of IS NULL OR r.created_at<=:as_of)
+                  AND """ + ('TRUE' if force else '(p.round_id IS NULL OR p.next_attempt_at<=UTC_TIMESTAMP(6))') +
+                ' ORDER BY ' + ('r.round_id' if force else 'COALESCE(p.next_attempt_at,r.created_at),r.round_id') + ' LIMIT 1',
+                dict(scope=self.scope, subject=self.subject, after=after, as_of=as_of))
             if candidate is None:
                 return
             identity = candidate["round_id"]
@@ -142,7 +183,7 @@ class LocalResearchService:
         try:
             event, fingerprint = await self.produce(identity, consent)
             if event is None:
-                return
+                return identity
             async with self.repository.sessions() as session:
                 head = await self.head(session, lock=True)
                 if head["resource_version"] != consent.revision:
@@ -150,7 +191,7 @@ class LocalResearchService:
                 previous = await row(session, "SELECT * FROM option_local_research_round WHERE scope_hash=:scope AND round_id=:round FOR UPDATE",
                     dict(scope=self.scope, round=identity))
                 if previous["evidence_hash"] == fingerprint:
-                    return
+                    return identity
                 event["sample"]["revision"] = previous["revision"] + 1
                 event["sample"]["content_hash"] = content_hash("OptionExecutionSampleV2" if event["sample"]["schema"] == "option.execution-sample/v2" else "OptionExecutionSample", event["sample"])
                 event["details"]["sample_ref"] = {key: event["sample"][key] for key in ("instance_id", "source_event_id", "revision", "content_hash")}
@@ -173,6 +214,7 @@ class LocalResearchService:
             async with self.repository.sessions() as session:
                 await session.execute("""UPDATE option_local_research_round SET last_error=:error
                     WHERE scope_hash=:scope AND round_id=:round""", dict(scope=self.scope, round=identity, error=getattr(exc, "code", "RESEARCH_EVIDENCE_UNAVAILABLE")))
+        return identity
 
     async def produce(self, identity, consent):
         current = await self.repository.round(identity, self.subject)
@@ -237,19 +279,21 @@ class LocalResearchService:
         sample_projection(IngestExecutionSample.model_validate(event), selection)
         return event, digest(event)
 
-    async def deliver(self, consent):
+    async def deliver(self, consent, *, after='', force=False):
         async with self.repository.sessions() as session:
             head = await self.head(session, lock=True)
             if head["resource_version"] != consent.revision:
                 return
             item = await row(session, """SELECT * FROM option_local_research_outbox
                 WHERE scope_hash=:scope AND consent_revision=:revision AND state IN ('PENDING','SENDING')
-                  AND next_attempt_at<=UTC_TIMESTAMP(6) ORDER BY created_at,batch_id LIMIT 1 FOR UPDATE""", dict(scope=self.scope, revision=consent.revision))
+                  AND batch_id>:after AND """ + ('TRUE' if force else 'next_attempt_at<=UTC_TIMESTAMP(6)') +
+                ' ORDER BY ' + ('batch_id' if force else 'created_at,batch_id') + ' LIMIT 1 FOR UPDATE',
+                dict(scope=self.scope, revision=consent.revision, after=after))
             if item is None:
                 return
             await session.execute("UPDATE option_local_research_outbox SET state='SENDING' WHERE batch_id=:id", {"id": item["batch_id"]})
-        batch = ResearchBatch.model_validate(checked(item["payload"], item["payload_hash"]))
         try:
+            batch = ResearchBatch.model_validate(checked(item["payload"], item["payload_hash"]))
             ack = (await self.transport.deliver_research(batch)).check(batch)
         except asyncio.CancelledError:
             raise
@@ -260,7 +304,7 @@ class LocalResearchService:
                     next_attempt_at=DATE_ADD(UTC_TIMESTAMP(6), INTERVAL 30 SECOND) WHERE batch_id=:id""",
                     dict(id=item["batch_id"], state="PENDING" if head["resource_version"] == consent.revision else "SUPPRESSED",
                         error=getattr(exc, "code", "RESEARCH_DELIVERY_UNAVAILABLE")))
-            return
+            return item['batch_id']
         states = {result.status for result in ack.results}
         state = "CONFLICT" if "CONFLICT" in states else ("QUARANTINED" if "QUARANTINED" in states else "ACKED")
         payload = ack.model_dump(mode="json", by_alias=True)
@@ -270,3 +314,4 @@ class LocalResearchService:
             await self.repository.events.append(session, subject=self.subject, aggregate_type="ExecutionResearch", aggregate_id=item["round_id"],
                 aggregate_version=item["revision"], target=None, event_type="research.delivery", command_id=None,
                 payload=dict(batch_id=item["batch_id"], state=state, revision=item["revision"]))
+        return item['batch_id']

@@ -103,16 +103,8 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
             await asyncio.sleep(1)
 
     async def exchange_worker():
-        while True:
-            try:
-                await service.run_exchange_once(include_inbox=False)
-                observed("exchange", "CYCLE_COMPLETED")
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                observed("exchange", "ERROR", getattr(exc, "code", "EXCHANGE_WORKER_UNAVAILABLE"))
-                logging.getLogger(__name__).exception("Local exchange remains pending; retained IDs will be recovered")
-            await asyncio.sleep(1)
+        from .exchange_runtime import LocalExchangeRuntime
+        await LocalExchangeRuntime(service, observed=observed).run()
 
     async def performance_worker():
         await service.performance.run(service.repository.events.signals, observed=observed)

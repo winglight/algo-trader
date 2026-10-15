@@ -149,6 +149,9 @@ class LocalInboxPuller:
                         await asyncio.gather(waiting, return_exceptions=True)
                         waiting = None
                     deadline = await self.replay_notified(observed)
+                    signals = self.repository.events.signals
+                    if signals is not None:
+                        signals.notify('options.exchange', self.subject)
                     failures = 0
             except asyncio.CancelledError:
                 raise
