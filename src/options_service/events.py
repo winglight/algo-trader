@@ -34,10 +34,14 @@ class LocalEvents:
 
     async def basket(self, session, basket_id, event_type, command_id, payload, *, aggregate_type="LocalBasket", aggregate_id=None, version=None):
         basket = await row(session, "SELECT * FROM option_local_basket WHERE basket_id=:id", {"id": basket_id})
-        return await self.append(session, subject=basket["subject"], aggregate_type=aggregate_type,
+        event = await self.append(session, subject=basket["subject"], aggregate_type=aggregate_type,
             aggregate_id=aggregate_id or basket_id, aggregate_version=version or basket["resource_version"],
             target=checked(basket["context"], basket["context_hash"]), event_type=event_type,
             command_id=command_id, payload=payload)
+        if self.signals is not None:
+            scope = digest([basket['subject'], basket_id])
+            session.after_commit(lambda: self.signals.notify('options.workspace', scope))
+        return event
 
     async def feed(self, subject, *, cursor=0, limit=100):
         require(type(cursor) is int and cursor >= 0 and type(limit) is int and 1 <= limit <= 200,
