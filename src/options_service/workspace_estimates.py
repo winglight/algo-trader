@@ -61,7 +61,7 @@ async def estimate_workspace(service,basket_id,request,subject,command_id):
             qualified_at=raw['qualified_at'],metadata_hash=digest(leg.contract.model_dump(mode='json'))))
     query=dict(context=target,legs=legs,bindings=bindings,purpose='ENTRY',feed=service.proposals.feed,max_age_ms=3000,max_leg_skew_ms=1000)
     model=None;source=None
-    if request.include_model or request.scenario.algorithm!='quote':
+    if request.include_model or request.scenario.opinion_enabled or request.scenario.algorithm!='quote':
         require(service.proposals.model_source is not None,'MODEL_SOURCE_UNCONFIGURED','Server model reference inputs are not configured.')
         evidence=await market.model_inputs(OptionModelInputQuery(**query,groups=request.groups,risk_budget_cash=request.risk_budget_cash,
             expected_reference_sha256=service.proposals.model_source.content_sha256,threshold=None,profit_cap=None))
