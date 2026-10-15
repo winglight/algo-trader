@@ -30,12 +30,12 @@ class OptionMarketService:
         key = (method, digest(dataclass_to_payload(request)))
         now = lambda: datetime.now(timezone.utc)
         if method == "option_capabilities":
-            ttl = 5
+            ttl = 30
             valid = lambda value: utc_datetime(value.observed_at) <= now() < utc_datetime(value.expires_at)
         elif method == "qualify_option_contracts":
-            ttl = 5
+            ttl = 25
             valid = lambda value: all(item.status == "EXACT" and item.binding is not None
-                and 0 <= (now() - utc_datetime(item.binding.qualified_at)).total_seconds() < 5
+                and 0 <= (now() - utc_datetime(item.binding.qualified_at)).total_seconds() < 25
                 for item in value.results)
         elif method == "option_snapshot":
             ttl = min(1, request.max_age_ms / 1000)
