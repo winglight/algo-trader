@@ -80,7 +80,7 @@ class OptionProtectionRepository:
         if kind != 'GUARDIAN_LEASE_OBSERVED':
             notify_committed(session, 'risk.options.state', params['key'])
         if kind not in {'GUARDIAN_LEASE_OBSERVED', 'PROTECTION_INPUTS_OBSERVED',
-                        'PROTECTION_INPUTS_UNAVAILABLE', 'PROTECTION_EVALUATED'}:
+                        'PROTECTION_INPUTS_UNAVAILABLE', 'PROTECTION_EVALUATED', 'OVERNIGHT_REVIEWED'}:
             notify_committed(session, 'risk.options.progress', params['key'])
         if kind in {'PROTECTION_PREPARED', 'TIGHTEN', 'REQUEST_CLOSE', 'OVERNIGHT_APPROVED',
                     'LATE_EXPOSURE_RESTORED', 'RESIDUAL_EXIT_REQUESTED'}:
@@ -88,7 +88,7 @@ class OptionProtectionRepository:
         if kind in {'PROTECTION_PREPARED', 'CLOSE_PERMIT_ISSUED', 'CLOSE_REPLACEMENT_AUTHORIZED',
                     'ENTRY_REPLACEMENT_PREPARED'}:
             notify_committed(session, 'risk.options.authority', params['key'])
-        if kind in {'PROTECTION_CLOSED', 'OVERNIGHT_APPROVED', 'OVERNIGHT_REVOKED', 'OVERNIGHT_REVIEWED',
+        if kind in {'PROTECTION_CLOSED', 'OVERNIGHT_APPROVED', 'OVERNIGHT_REVOKED',
                     'CLOSE_PERMIT_ISSUED', 'CLOSE_REPLACEMENT_AUTHORIZED'}:
             notify_committed(session, 'risk.options.schedule', params['key'])
         return details
@@ -250,10 +250,12 @@ class OptionProtectionRepository:
             approval = details.overnight_approval
             if approval and not approval.get('revoked') and approval['from_day'] == report['from_day']:
                 if report['allowed']:
-                    updates['overnight_approval'] = {**approval, 'last_checked_at':utc_string(await self._now(session))}
+                    updates['overnight_approval'] = {**approval, 'last_checked_at':report.get('checked_at',
+                        approval.get('last_checked_at', approval['approved_at']))}
                 else:
                     updates.update(overnight_approval={**approval,'revoked':True,'revoke_reason':'OVERNIGHT_STRESS_BUDGET_EXCEEDED'}, effective_due_at=approval['default_due_at'])
-            return await self._save(session, self._change(details, **updates), 'OVERNIGHT_REVIEWED')
+            revoked = updates.get('overnight_approval', {}).get('revoked')
+            return await self._save(session, self._change(details, **updates), 'OVERNIGHT_REVOKED' if revoked else 'OVERNIGHT_REVIEWED')
 
     async def revoke_overnight(self, identity, target, reason):
         async with self.sessions() as session:
@@ -278,7 +280,8 @@ class OptionProtectionRepository:
                 'OVERNIGHT_REVIEW_CHANGED', 'Approve a current successful review of this exact holding and exit policy.')
             require(details.account_evidence is not None and details.account_evidence.complete, 'ACCOUNT_EVIDENCE_UNAVAILABLE', 'Carry needs fresh account reconciliation.')
             details.account_evidence.require_fresh(now)
-            approval = {**report, 'approved': True, 'approved_at': utc_string(now), 'last_checked_at':utc_string(now), 'command_id': request.command_id}
+            approval = {**report, 'approved': True, 'approved_at': utc_string(now),
+                'last_checked_at':report.get('checked_at', utc_string(now)), 'command_id': request.command_id}
             return (await self._save(session, self._change(details, overnight_approval=approval,
                 effective_due_at=report['approved_due_at']), 'OVERNIGHT_APPROVED')).model_dump(mode='json')
         result = await self._command(request.context, request.command_id, 'OVERNIGHT_APPROVE',

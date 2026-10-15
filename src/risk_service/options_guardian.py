@@ -201,17 +201,6 @@ class OptionGuardian:
         current = await self.repository.evaluate(state.protection_session_id, state.execution_target,
             owner=self.instance_id, epoch=state.guardian_epoch, market=market, underlying=await self.underlying_input(details),
             observation_only=observation_only)
-        approval = current.overnight_approval
-        now = datetime.now(timezone.utc)
-        if current.session.status == 'ARMED' and approval and not approval.get('revoked'):
-            from ati_shared_sdk.common.options.schedule import ny_date
-            if ny_date(now) == approval['from_day'] and now < utc_datetime(approval['default_due_at']) and (
-                    now-utc_datetime(approval.get('last_checked_at',approval['approved_at']))).total_seconds() >= 30:
-                from .options_overnight import review
-                try:
-                    current = await review(self,current)
-                except OptionDomainError as exc:
-                    current = await self.repository.revoke_overnight(state.protection_session_id,state.execution_target,exc.code)
         return current
 
     async def exit_inputs(self, details):
