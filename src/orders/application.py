@@ -505,10 +505,18 @@ def create_app(
         writer_repository = resources.option_writer_repository
         if writer_repository is None:
             writer_repository = OptionWriterLeaseRepository(repository_obj.session_factory)
+        option_changes = None
+        if resources.redis_manager is not None:
+            from ati_shared_sdk.common.change_signals import ChangeSignals
+            option_changes = ChangeSignals(resources.redis_manager)
+            if hasattr(writer_repository, 'signals'):
+                writer_repository.signals = option_changes
         app.state.option_writer_service = OptionWriterLeaseService(writer_repository, resources.option_context_guard)
         app.state.option_journal_collector = resources.option_journal_collector or OptionJournalCollector(
             repository_obj.session_factory, option_runner_client or getattr(resources.option_context_guard, "client", None),
             resources.option_context_guard)
+        if resources.option_journal_collector is None and resources.redis_manager is not None:
+            app.state.option_journal_collector.signals = option_changes
         if resources.option_journal_collector is None and option_account is not None:
             app.state.option_journal_collector.account_fees = OptionAccountFeeCollector(
                 repository_obj.session_factory, option_account, resources.option_context_guard)
@@ -627,6 +635,8 @@ def create_app(
             if background_tasks:
                 await asyncio.gather(*background_tasks, return_exceptions=True)
             await service.shutdown()
+            if option_changes is not None:
+                await option_changes.close()
             app.state.option_journal_collector = None
             app.state.option_ownership_service = None
             app.state.option_terminal_service = None
