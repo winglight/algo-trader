@@ -469,10 +469,11 @@ class _SubscriptionScheduler:
         *,
         interval: float,
         publish_callback: Callable[[], Awaitable[None]],
+        runtime_changed: Callable[[], None] | None = None,
     ) -> None:
         self._queue = queue
-        self._interval = max(0.1, interval)
         self._publish = publish_callback
+        self._runtime_changed = runtime_changed
         self._worker = QueueWorker(queue, self._handle_message, poll_interval=0.1)
         self._running = False
         self._stop_event = asyncio.Event()
@@ -540,16 +541,11 @@ class _SubscriptionScheduler:
             LOGGER.exception("Failed to enqueue publish command")
 
     async def _run_loop(self) -> None:
-        try:
-            while not self._stop_event.is_set():
-                try:
-                    await asyncio.wait_for(self._stop_event.wait(), timeout=self._interval)
-                except asyncio.TimeoutError:
-                    await self.enqueue_publish()
-        finally:
-            self._stop_event.clear()
+        await self._stop_event.wait()
 
     def _on_loop_task_done(self, task: asyncio.Task[None]) -> None:
+        if self._running and not self._stop_event.is_set() and self._runtime_changed is not None:
+            self._runtime_changed()
         if task.cancelled():
             return
         exc = task.exception()
@@ -566,7 +562,12 @@ class _SubscriptionScheduler:
         payload = message.payload
         action = payload.get("action")
         if action == "publish":
-            await self._publish()
+            try:
+                await self._publish()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                LOGGER.warning('Account capture awaits an actual source, reconnect or explicit request', exc_info=True)
         else:
             LOGGER.debug("Ignoring scheduler message: %s", payload)
 
@@ -594,6 +595,7 @@ class AccountDataService:
                 command_queue,
                 interval=float(self._settings.subscription_poll_interval),
                 publish_callback=self.publish_once,
+                runtime_changed=self._notify_autonomous_runtime,
             )
         self._cache = _AccountCache()
         self._primary_account_id: str | None = None
@@ -611,6 +613,8 @@ class AccountDataService:
         self._ib_startup_task: asyncio.Task[None] | None = None
         self._publisher_stop = asyncio.Event()
         self._orders_fill_listener_task: asyncio.Task[None] | None = None
+        self._orders_fill_listener_supported = True
+        self._orders_fill_reconnect_timer = None
         self._orders_fill_refresh_task: asyncio.Task[None] | None = None
         self._account_update_publish_task: asyncio.Task[None] | None = None
         self._account_update_publish_event = asyncio.Event()
@@ -639,6 +643,8 @@ class AccountDataService:
         self._market_data_resync_stop = asyncio.Event()
         self._autonomous_watchdog_task: asyncio.Task[None] | None = None
         self._autonomous_watchdog_stop = asyncio.Event()
+        self._autonomous_runtime_changed = asyncio.Event()
+        self._closing = False
         self._last_ticker_publish_at: float = 0.0
         self._ticker_publish_lock = asyncio.Lock()
         self._last_publish_signatures: dict[str, str] = {}
@@ -998,6 +1004,7 @@ class AccountDataService:
         return result
 
     async def startup(self) -> None:
+        self._closing = False
         self._start_autonomous_watchdog()
         await self._ensure_autonomous_runtime(reason="startup")
         # Let the non-blocking broker warmup task enter its first attempt so
@@ -1020,6 +1027,7 @@ class AccountDataService:
         self._ensure_ib_startup_task()
 
     async def shutdown(self) -> None:
+        self._closing = True
         await self._stop_autonomous_watchdog()
         await self._stop_market_data_resync_loop()
         await self._sync_market_data_subscriptions({})
@@ -1769,25 +1777,15 @@ class AccountDataService:
         return metadata
 
     async def _publisher_loop(self) -> None:
-        interval = max(0.1, float(self._settings.subscription_poll_interval))
         try:
-            while not self._publisher_stop.is_set():
-                try:
-                    account, positions = await self._cache.get()
-                    if account is not None:
-                        await self._publish(account, positions)
-                except AccountServiceError:
-                    LOGGER.warning("Account publish failed during publish loop", exc_info=True)
-                except Exception:  # pragma: no cover - defensive logging
-                    LOGGER.exception("Unexpected error in account publish loop")
-                try:
-                    await asyncio.wait_for(
-                        self._publisher_stop.wait(), timeout=interval
-                    )
-                except asyncio.TimeoutError:
-                    continue
-        finally:
-            self._publisher_stop.clear()
+            account, positions = await self._cache.get()
+            if account is not None:
+                await self._publish(account, positions)
+        except AccountServiceError:
+            LOGGER.warning('Account initial publish awaits its next source', exc_info=True)
+        except Exception:
+            LOGGER.exception('Account initial publish awaits its next source')
+        await self._publisher_stop.wait()
 
     async def _publish(
         self,
@@ -1871,6 +1869,8 @@ class AccountDataService:
     def _on_publisher_task_done(self, task: asyncio.Task[None]) -> None:
         if self._publisher_task is task:
             self._publisher_task = None
+            if not self._publisher_stop.is_set():
+                self._notify_autonomous_runtime()
         if task.cancelled():
             return
         exc = task.exception()
@@ -2043,6 +2043,7 @@ class AccountDataService:
         if (
             self._pubsub is None
             or not self._settings.fill_event_refresh_enabled
+            or not self._orders_fill_listener_supported
         ):
             return
         task = self._orders_fill_listener_task
@@ -2057,6 +2058,10 @@ class AccountDataService:
     def _on_orders_fill_listener_done(self, task: asyncio.Task[None]) -> None:
         if self._orders_fill_listener_task is task:
             self._orders_fill_listener_task = None
+            if not self._closing and self._orders_fill_listener_supported:
+                if self._orders_fill_reconnect_timer is not None:
+                    self._orders_fill_reconnect_timer.cancel()
+                self._orders_fill_reconnect_timer = asyncio.get_running_loop().call_later(.5, self._notify_autonomous_runtime)
         if task.cancelled():
             return
         exc = task.exception()
@@ -2066,6 +2071,9 @@ class AccountDataService:
         LOGGER.warning("Account orders fill listener crashed: %s", exc, exc_info=exc)
 
     async def _stop_orders_fill_listener(self) -> None:
+        if self._orders_fill_reconnect_timer is not None:
+            self._orders_fill_reconnect_timer.cancel()
+            self._orders_fill_reconnect_timer = None
         listener_task = self._orders_fill_listener_task
         self._orders_fill_listener_task = None
         refresh_task = self._orders_fill_refresh_task
@@ -2092,6 +2100,7 @@ class AccountDataService:
         except asyncio.CancelledError:
             raise
         except AttributeError:
+            self._orders_fill_listener_supported = False
             LOGGER.warning(
                 "Disabling orders fill listener: Redis client does not support subscriptions",
                 exc_info=True,
@@ -2977,25 +2986,24 @@ class AccountDataService:
         self._autonomous_watchdog_stop.clear()
 
     async def _autonomous_watchdog_loop(self) -> None:
-        interval = max(0.1, float(self._settings.subscription_poll_interval))
         try:
             while not self._autonomous_watchdog_stop.is_set():
-                try:
-                    await asyncio.wait_for(
-                        self._autonomous_watchdog_stop.wait(),
-                        timeout=interval,
-                    )
+                await self._autonomous_runtime_changed.wait()
+                self._autonomous_runtime_changed.clear()
+                if self._autonomous_watchdog_stop.is_set():
                     break
-                except asyncio.TimeoutError:
-                    pass
                 try:
-                    await self._ensure_autonomous_runtime(reason="watchdog")
+                    await self._ensure_autonomous_runtime(reason='task_exit')
                 except asyncio.CancelledError:
                     raise
                 except Exception:
                     LOGGER.exception("Account autonomous watchdog failed to maintain runtime")
         finally:
             self._autonomous_watchdog_stop.clear()
+
+    def _notify_autonomous_runtime(self):
+        if not self._closing:
+            self._autonomous_runtime_changed.set()
 
     async def _ensure_autonomous_runtime(self, *, reason: str) -> None:
         scheduler_to_start: _SubscriptionScheduler | None = None
@@ -3016,9 +3024,7 @@ class AccountDataService:
         self._start_orders_fill_listener()
         self._start_market_data_resync_loop()
 
-        # Re-registering the handlers also gives BrokerRunnerClient a periodic
-        # opportunity to replace any Redis event consumer that exited after a
-        # transient disconnect.
+        # Re-register after a real task exit or connection recovery.
         if self._ib_client is not None:
             self._configure_ib_streams(self._ib_client)
 
