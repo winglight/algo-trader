@@ -49,6 +49,11 @@ class CreateBasket(EvidenceModel):
     execution_target: ExecutionTarget
 
 
+class ArchiveBasket(EvidenceModel):
+    expected_version: int = Field(ge=1)
+    restore: bool = False
+
+
 class ReviewPlan(ModelPlanInput):
     expected_version: int = Field(ge=1)
     spec: OptionExecutionSpec
@@ -350,6 +355,10 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     @app.get("/options-api/v1/baskets")
     async def list_baskets(query: ListOptions = Depends(), user=Depends(get_current_user)):
         return await LocalQueries(service.repository).list(user.username, query)
+
+    @app.post('/options-api/v1/baskets/{basket_id}/archive')
+    async def archive_basket(basket_id: Identifier, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        return await service.repository.archive(basket_id, await body(request, ArchiveBasket), user.username, key)
 
     @app.get("/options-api/v1/rounds")
     async def list_rounds(query: ListOptions = Depends(), user=Depends(get_current_user)):
