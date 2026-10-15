@@ -673,7 +673,7 @@ def create_app(
                 service_name=settings.account_service_name,
                 state_attr="exposure_account_evidence",
                 factory=lambda resolver: OptionAccountClient("", service_token=risk_token,
-                    timeout=max(30.0, settings.account_rest_timeout), base_url_resolver=resolver.endpoint.resolve),
+                    timeout=max(75.0, settings.account_rest_timeout), base_url_resolver=resolver.endpoint.resolve),
                 metadata_keys=("account_base_url", "rest_base_url", "api_url", "url"),
             ),)
         if risk_token and resources.option_guardian_orders is None:
