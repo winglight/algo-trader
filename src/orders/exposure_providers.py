@@ -16,7 +16,7 @@ from .exposure_planner import CashExposurePlanner
 
 class CashPolicyRule(EvidenceModel):
     """Operator-owned coverage, bound to stable account and native instrument."""
-    broker: Literal["ALPACA", "IBKR"]
+    broker: Identifier
     environment: Literal["PAPER", "LIVE"]
     account_id: Identifier
     symbol: Identifier

@@ -26,7 +26,7 @@ async def snapshot(request: Request,
                    account_id: str = Query(min_length=1, max_length=128),
                    profile_id: str = Query(min_length=1, max_length=128),
                    expected_generation: str = Query(pattern=r"^[1-9][0-9]*$", max_length=16),
-                   broker: Literal["ALPACA", "IBKR"] = Query(), environment: Literal["PAPER", "LIVE"] = Query()):
+                   broker: str = Query(min_length=1,max_length=128,pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$"), environment: Literal["PAPER", "LIVE"] = Query()):
     fields = {"execution_target", "account_id", "profile_id", "expected_generation", "broker", "environment"}
     require(set(request.query_params) == fields and all(len(request.query_params.getlist(key)) == 1 for key in fields)
             and not await request.body(), "OWNERSHIP_REQUEST_INVALID", "Only one explicit execution context is accepted.")

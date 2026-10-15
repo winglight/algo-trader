@@ -116,7 +116,7 @@ class OptionScope(OptionDTO):
 class OptionContextRequest(OptionDTO):
     """Explicit control-plane selection used to obtain the current scope."""
     protocol_version: Literal["options/1.0"]
-    broker: Literal["ALPACA", "IBKR"]
+    broker: str
     environment: Literal["paper", "live"]
     profile_id: str
     profile_account_id: str
@@ -124,6 +124,7 @@ class OptionContextRequest(OptionDTO):
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)
+        check(bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}",self.broker)), "Invalid provider identity")
         check(bool(self.profile_id.strip()) and bool(self.profile_account_id.strip()), "Context discovery requires explicit verified profile and account selection")
         positive(self.profile_revision, "profile_revision")
 
@@ -131,7 +132,7 @@ class OptionContextRequest(OptionDTO):
 @dataclass(frozen=True, slots=True)
 class OptionConnectionContext(OptionDTO):
     scope: OptionScope
-    broker: Literal["ALPACA", "IBKR"]
+    broker: str
     profile_account_id: str
     profile_revision: int
     connection_id: str
@@ -139,6 +140,7 @@ class OptionConnectionContext(OptionDTO):
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)
+        check(bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}",self.broker)), "Invalid provider identity")
         positive(self.profile_revision, "profile_revision")
         check(bool(self.profile_account_id.strip()), "Verified profile account is required")
         check(bool(re.fullmatch(r"[0-9a-f]{64}", self.connection_id)), "Connection ID must be a hash")
@@ -149,11 +151,12 @@ class OptionConnectionContext(OptionDTO):
 class OptionVerifiedAccount(OptionDTO):
     """Runner-to-adapter binding only; never accepted as an HTTP request body."""
     scope: OptionScope
-    broker: Literal["ALPACA", "IBKR"]
+    broker: str
     native_account_ref: str = field(repr=False)
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)
+        check(bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}",self.broker)), "Invalid provider identity")
         check(bool(self.native_account_ref.strip()), "Native account must be independently verified by Runner")
 
 

@@ -17,7 +17,7 @@ export function listFilters(section:string,formId='filters'){
     <button>查询</button><button type="button" data-list-export title="导出当前已查询条件的全部结果">导出 CSV</button>
     <details class="filter-advanced"><summary>更多筛选</summary><div class="filters">
       ${input('from_date',date+'起','date')}${input('to_date',date+'止','date')}
-      ${select('broker','券商',[['ALPACA','Alpaca'],['IBKR','IBKR']])}
+      ${input('broker','券商标识','text','执行记录中的标识')}
       ${input('basket_id','交易组合','text','组合 ID')}${input('plan_id','计划 ID')}
       ${input('plan_version','计划版本','number')}${input('template_id','模板 ID','text','例如 T01 或 CUSTOM')}
       ${input('template_version','模板版本','number')}
