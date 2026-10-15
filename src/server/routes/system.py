@@ -14,7 +14,7 @@ from urllib.parse import urljoin
 from anyio import to_thread
 from fastapi import APIRouter, HTTPException, Query, Request, status
 import httpx
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from ati_shared_sdk.common.env_shared import load_env_file
@@ -31,6 +31,7 @@ from ati_shared_sdk.common.notification_localization import (
     build_ib_gateway_restart_content,
 )
 from src.server.license import screeners_access_allowed
+from src.server.log_details import decode_log_id, read_detail, require_log_admin, summary_entries
 
 router = APIRouter(prefix="/system", tags=["system"])
 LOGGER = logging.getLogger(__name__)
@@ -525,7 +526,10 @@ async def read_logs(
     end: datetime | None = Query(None),
     search: str | None = Query(None, min_length=1, max_length=200),
     module: str | None = Query(None, description="Log module name or 'all' for aggregation"),
+    summary_only: bool = Query(False, description="Return lightweight summaries with lazy detail IDs"),
 ) -> dict:
+    if summary_only is True:
+        require_log_admin(request)
     resources = getattr(request.app.state, "resources", None)
     logging_config = getattr(resources, "logging_config", None)
     if logging_config is None:
@@ -550,7 +554,8 @@ async def read_logs(
     if len(readers) == 1:
         reader = readers[0][1]
         result = await to_thread.run_sync(reader.fetch, query)
-        entries = [entry.to_dict() for entry in result.entries]
+        entries = (summary_entries(result.entries, readers, request) if summary_only is True
+                   else [entry.to_dict() for entry in result.entries])
         latest_sequence = result.entries[0].sequence if result.entries else None
         source_path = str(result.source_path)
         updated_at = (
@@ -560,7 +565,8 @@ async def read_logs(
     else:
         aggregate = AggregateLogReader(readers)
         result = await to_thread.run_sync(aggregate.fetch, query)
-        entries = [entry.to_dict() for entry in result.entries]
+        entries = (summary_entries(result.entries, readers, request) if summary_only is True
+                   else [entry.to_dict() for entry in result.entries])
         latest_sequence = result.entries[0].sequence if result.entries else None
         source_paths = [str(path) for path in result.source_paths]
         updated_at = (
@@ -604,7 +610,10 @@ async def stream_logs(
     end: datetime | None = Query(None),
     search: str | None = Query(None, min_length=1, max_length=200),
     module: str | None = Query(None, description="Log module name or 'all' for aggregation"),
+    summary_only: bool = Query(False, description="Return lightweight summaries with lazy detail IDs"),
 ) -> dict:
+    if summary_only is True:
+        require_log_admin(request)
     resources = getattr(request.app.state, "resources", None)
     logging_config = getattr(resources, "logging_config", None)
     if logging_config is None:
@@ -641,7 +650,8 @@ async def stream_logs(
             result.source_updated_at.isoformat() if result.source_updated_at else None
         )
         source_payload = {"path": source_path, "updated_at": updated_at}
-        entries = [entry.to_dict() for entry in result.entries]
+        entries = (summary_entries(result.entries, readers, request) if summary_only is True
+                   else [entry.to_dict() for entry in result.entries])
         latest_sequence = result.latest_sequence
         has_more = result.has_more
         available_levels = list(result.available_levels)
@@ -664,7 +674,8 @@ async def stream_logs(
             "paths": source_paths,
             "updated_at": updated_at,
         }
-        entries = [entry.to_dict() for entry in result.entries]
+        entries = (summary_entries(result.entries, readers, request) if summary_only is True
+                   else [entry.to_dict() for entry in result.entries])
         latest_sequence = result.latest_sequence
         has_more = result.has_more
         available_levels = list(result.available_levels)
@@ -687,6 +698,31 @@ async def stream_logs(
     }
 
 
+@router.get("/logs/details/{log_id}", summary="Read one redacted log detail on demand")
+async def log_detail(request: Request, log_id: str) -> JSONResponse:
+    try:
+        module, digest = decode_log_id(log_id, request)
+        resources = getattr(request.app.state, "resources", None)
+        logging_config = getattr(resources, "logging_config", None)
+        if logging_config is None:
+            raise HTTPException(503, detail={"code": "log_details_not_configured"})
+        try:
+            readers = [(name, reader) for name, reader in _prepare_log_readers(logging_config, "all") if name == module]
+        except HTTPException as exc:
+            if exc.status_code == 404:
+                raise HTTPException(410, detail={"code": "log_detail_expired"}) from None
+            raise
+        if not readers:
+            raise HTTPException(410, detail={"code": "log_detail_expired"})
+        path = readers[0][1].path
+        root = Path(logging_config.log_dir).parent
+        payload = await to_thread.run_sync(read_detail, path, digest, root, log_id)
+        return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), "Cache-Control": "no-store"}
+        raise
+
+
 @router.get("/logs/events", summary="Subscribe to incremental log entries")
 async def log_events(
     request: Request,
@@ -697,9 +733,10 @@ async def log_events(
     end: datetime | None = Query(None),
     search: str | None = Query(None, min_length=1, max_length=200),
     module: str | None = Query(None),
+    summary_only: bool = Query(False),
 ) -> StreamingResponse:
     # Validate before sending SSE headers so configuration errors remain HTTP errors.
-    initial = await stream_logs(request, after_sequence, None, limit, levels, start, end, search, module)
+    initial = await stream_logs(request, after_sequence, None, limit, levels, start, end, search, module, summary_only is True)
 
     async def events():
         payload = initial
@@ -709,7 +746,7 @@ async def log_events(
             cursor = payload.get("latest_sequence") or cursor
             if not payload.get("has_more"):
                 await asyncio.sleep(2)
-            payload = await stream_logs(request, cursor, None, limit, levels, start, end, search, module)
+            payload = await stream_logs(request, cursor, None, limit, levels, start, end, search, module, summary_only is True)
 
     return StreamingResponse(
         events(), media_type="text/event-stream",
