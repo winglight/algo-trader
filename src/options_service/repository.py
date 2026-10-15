@@ -370,6 +370,10 @@ class LocalOptionsRepository:
                 await self.events.basket(session, item["basket_id"], "round.state", result["entry_request"]["command_id"],
                     {**round_summary(result), "resource_version": result["resource_version"]},
                     aggregate_type="ExecutionRound", aggregate_id=round_id, version=result["resource_version"])
+            from .events import financial_round_state
+            if self.events.signals is not None and financial_round_state(previous) != financial_round_state(result):
+                session.after_commit(lambda: self.events.signals.notify('options.performance', item['basket_id']))
+                session.after_commit(lambda: self.events.signals.notify('options.exchange', item['basket_id']))
             return True
 
     async def pending(self):
