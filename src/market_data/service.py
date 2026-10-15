@@ -2686,6 +2686,7 @@ class MarketDataService:
         self._subscription_owners: dict[str, dict[str, SubscriptionFeatureState]] = {}
         self._subscriptions_lock = asyncio.Lock()
         self._state_lock = asyncio.Lock()
+        self._payload_changed = asyncio.Event()
         self._latest_dom: dict[str, Mapping[str, Any]] = {}
         self._latest_ticker: dict[str, Mapping[str, Any]] = {}
         self._latest_price: dict[str, Mapping[str, Any]] = {}
@@ -4936,6 +4937,8 @@ class MarketDataService:
         target_close = floor_timestamp(now, interval_seconds) + interval
         if target_close <= now:
             target_close += interval
+        if target_close <= datetime.now(UTC):
+            return
 
         subscription_id = handle.config.subscription_id
         existing_target = self._bar_close_confirmation_targets.get(subscription_id)
@@ -4986,17 +4989,6 @@ class MarketDataService:
                 ):
                     self._bar_close_confirmation_tasks.pop(subscription_id, None)
                     self._bar_close_confirmation_targets.pop(subscription_id, None)
-                current_handle = self._subscriptions.get(subscription_id)
-                if current_handle is handle:
-                    next_reference = max(
-                        datetime.now(UTC),
-                        expected_close + timedelta(microseconds=1),
-                    )
-                    self._schedule_bar_close_confirmation(
-                        handle,
-                        reference_at=next_reference,
-                    )
-
         self._bar_close_confirmation_targets[subscription_id] = target_close
         self._bar_close_confirmation_tasks[subscription_id] = asyncio.create_task(
             _run(target_close),
@@ -5075,7 +5067,7 @@ class MarketDataService:
         watermark = self._bar_watermarks.get(subscription_id)
         if watermark is not None and matched_timestamp <= watermark:
             return
-        await self._handle_bar_update(handle, matched)
+        await self._handle_bar_update(handle, matched, delivery_kind="READ")
         LOGGER.info(
             "Closed bar confirmed from precise historical fetch",
             extra={
@@ -5167,25 +5159,11 @@ class MarketDataService:
 
         async def _run() -> None:
             try:
-                retry_delay = max(
-                    0.01,
-                    float(
-                        getattr(self.settings, "bootstrap_retry_delay_seconds", 15.0)
-                        or 15.0
-                    ),
-                )
-                # Live bar streaming must not wait on historical bootstrap.
-                # When IB historical requests stall, delaying the stream startup
-                # leaves every bars subscriber with a registered attachment but
-                # no pushed data.
+                # Subscribe immediately, then capture history once for this
+                # actual subscription/reconnection source. Empty history waits
+                # for native push or a new source instead of repeated reads.
                 self._maybe_start_bar_stream_after_bootstrap(handle)
-                while True:
-                    should_retry = await self._bootstrap_subscription(handle)
-                    if not should_retry or self._subscription_has_bar_data(
-                        handle.config.subscription_id
-                    ):
-                        break
-                    await asyncio.sleep(retry_delay)
+                await self._bootstrap_subscription(handle)
             except asyncio.CancelledError:
                 raise
             except Exception:  # pragma: no cover - defensive background logging
@@ -6040,7 +6018,7 @@ class MarketDataService:
         config.contract = contract_candidate
         return contract_candidate
 
-    async def _handle_bar_update(self, handle: _SubscriptionHandle, bar: HistoricalBar) -> None:
+    async def _handle_bar_update(self, handle: _SubscriptionHandle, bar: HistoricalBar, *, delivery_kind="PUSH") -> None:
         received_at = datetime.now(UTC)
         started_at = monotonic()
         throttle = handle.config.bar_throttle(self.settings)
@@ -6051,6 +6029,7 @@ class MarketDataService:
         is_new_bar = watermark is None or (timestamp is not None and timestamp > watermark)
         bar_dict, context = self._normalise_bar_values(handle.config, bar_dict)
         payload = self._serialize_bar_update(handle, bar_dict, context=context)
+        payload['delivery_kind'] = delivery_kind
         cached_bar = dict(bar_dict)
         payload_bar = payload.get("bar")
         if isinstance(payload_bar, Mapping):
@@ -6087,7 +6066,8 @@ class MarketDataService:
             handle.last_bar_monotonic = asyncio.get_running_loop().time()
             should_publish = True
         if not should_publish:
-            self._schedule_bar_close_confirmation(handle)
+            if delivery_kind == 'PUSH':
+                self._schedule_bar_close_confirmation(handle, reference_at=_parse_iso_timestamp(timestamp))
             return
         if is_new_bar and len(history_tail) > 1:
             payload = dict(payload)
@@ -6134,8 +6114,9 @@ class MarketDataService:
                     "published_at": datetime.now(UTC).isoformat(),
                 },
             )
-        self._schedule_bar_close_confirmation(handle)
-        await self._mark_stream_push(handle.config.subscription_id, "bars")
+        if delivery_kind == 'PUSH':
+            self._schedule_bar_close_confirmation(handle, reference_at=_parse_iso_timestamp(timestamp))
+        await self._mark_stream_push(handle.config.subscription_id, "bars", delivery_kind=delivery_kind)
         if is_new_bar:
             log_key = f"{handle.config.subscription_id}:{timeframe}"
             if log_key not in self._bar_publish_logged:
@@ -7962,6 +7943,8 @@ class MarketDataService:
             LOGGER.exception("Failed to publish market data payload to %s", channel)
 
     async def _mark_stream_push(self, subscription_id: str, stream: str, *, delivery_kind='PUSH') -> None:
+        changed, self._payload_changed = self._payload_changed, asyncio.Event()
+        changed.set()
         if delivery_kind != 'PUSH':
             return
         async with self._subscriptions_lock:
@@ -8373,6 +8356,7 @@ class MarketDataService:
     ) -> Mapping[str, Any] | None:
         deadline = monotonic() + max(timeout_seconds, 0.0)
         while True:
+            changed = self._payload_changed
             async with self._state_lock:
                 if payload_kind == "ticker":
                     payload = self._latest_ticker.get(subscription_id)
@@ -8386,9 +8370,13 @@ class MarketDataService:
                     payload = None
                 if payload is not None:
                     return dict(payload)
-            if monotonic() >= deadline:
+            remaining = deadline-monotonic()
+            if remaining <= 0:
                 return None
-            await asyncio.sleep(0.1)
+            try:
+                await asyncio.wait_for(changed.wait(), timeout=remaining)
+            except asyncio.TimeoutError:
+                return None
 
     def _live_market_data_paused(
         self,

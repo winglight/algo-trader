@@ -390,7 +390,7 @@ async def test_closed_bar_confirmation_publishes_only_exact_target_bar(monkeypat
 
     await service._confirm_closed_bar_after_close(handle, target_close)
 
-    publish.assert_awaited_once_with(handle, exact_bar)
+    publish.assert_awaited_once_with(handle, exact_bar, delivery_kind='READ')
 
 
 @pytest.mark.asyncio
@@ -2360,7 +2360,7 @@ def test_subscription_feature_state_removes_matching_bar_timeframe_only() -> Non
 
 
 @pytest.mark.asyncio
-async def test_bootstrap_retries_until_bar_data_is_available(monkeypatch) -> None:
+async def test_empty_bootstrap_waits_for_another_subscription_source(monkeypatch) -> None:
     service = MarketDataService(
         MarketDataServiceSettings(bootstrap_retry_delay_seconds=0.01)
     )
@@ -2393,8 +2393,13 @@ async def test_bootstrap_retries_until_bar_data_is_available(monkeypatch) -> Non
     service._ensure_bootstrap_task(handle, reason="test")
 
     await asyncio.wait_for(service._bootstrap_tasks[subscription_id], timeout=0.2)
-    assert attempts == 3
+    assert attempts == 1
     assert subscription_id not in service._bootstrap_tasks
+    await asyncio.sleep(.04)
+    assert attempts == 1
+    service._ensure_bootstrap_task(handle, reason="actual_reconnect")
+    await service._bootstrap_tasks[subscription_id]
+    assert attempts == 2
 
 
 @pytest.mark.asyncio

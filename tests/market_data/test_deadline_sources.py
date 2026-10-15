@@ -7,6 +7,7 @@ import pytest
 from src.market_data.service import MarketDataService, _SubscriptionHandle, SubscriptionFeatureState
 from src.market_data.config import MarketDataServiceSettings, MarketDataSubscription
 from tests.orders.test_options_journal_push import until
+from src.market_data import service as module
 
 
 @pytest.mark.asyncio
@@ -130,3 +131,24 @@ async def test_native_expiry_emits_owned_loss_once_and_snapshot_echo_never_rearm
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_bar_close_confirmation_never_schedules_another_history_read_by_itself(monkeypatch):
+    at = datetime(2026,10,16,14,30,59,990000,tzinfo=timezone.utc)
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return at
+    monkeypatch.setattr(module,'datetime',Clock)
+    service = MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(symbol='SPY',bar_timeframe='bar_1m',enable_bars=True)
+    handle = _SubscriptionHandle(service,config,object())
+    service._subscriptions[config.subscription_id] = handle
+    service._confirm_closed_bar_after_close = AsyncMock(side_effect=RuntimeError('history unavailable'))
+    service._schedule_bar_close_confirmation(handle,reference_at=at)
+    task = service._bar_close_confirmation_tasks[config.subscription_id]
+    await asyncio.wait_for(task,2)
+    service._confirm_closed_bar_after_close.assert_awaited_once()
+    assert not service._bar_close_confirmation_tasks
+    await service.shutdown()
