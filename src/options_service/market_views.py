@@ -11,13 +11,35 @@ from algo_trader_broker_sdk.errors import BrokerError
 from algo_trader_broker_sdk.options import OptionContract, OptionContractKey, OptionHistoryRequest, QualificationRequest, QuoteSubscription
 from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Identifier
 from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_string, digest, strict_json_loads, utc_datetime, utc_string
-from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.economics import quote_value
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.market_reads import market_scope
-from ati_shared_sdk.common.options.models import OptionExecutionSpec, Quote
+from ati_shared_sdk.common.options.models import EconomicLeg, ExecutionTarget, OptionExecutionSpec, Quote
 from ati_shared_sdk.common.options.underlying_market import UnderlyingHistoryQuery, UnderlyingSubscription
 from .workspace_views import load_workspace, workspace_view
+
+
+class AnalysisBinding(EvidenceModel):
+    contract_id: str
+    provider_contract_id: str
+    local_symbol: str
+    exchange: str | None
+    generation: int
+
+
+class AnalysisQuotePolicy(EvidenceModel):
+    trade_date: str
+    max_quote_age_ms: int = 3000
+    max_leg_skew_ms: int = 1000
+
+
+class AnalysisMarketContext(EvidenceModel):
+    """Read-only accepted contracts. Never fabricate an executable trade plan."""
+    execution_target: ExecutionTarget
+    legs: list[EconomicLeg]
+    bindings: list[AnalysisBinding]
+    entry_policy: AnalysisQuotePolicy
+    plan_version: int = 0
 
 
 class ChartHistoryQuery(EvidenceModel):
@@ -44,12 +66,20 @@ async def frozen_market(service, basket_id, subject, plan_id, draft_version=None
     require((plan_id is None) != (draft_version is None), "CHART_CONTEXT_REQUIRED", "Choose a confirmed plan or the current saved draft.")
     if draft_version is not None:
         plan = basket["draft"]
-        require(plan is not None and basket["resource_version"] == draft_version,
+        require(basket["resource_version"] == draft_version and (plan is not None or basket.get("origin") and not basket["plan"]),
                 "CHART_DRAFT_CHANGED", "Refresh the saved analysis draft.")
     else:
         plan = basket["plan"]
         require(plan is not None and plan["plan_id"] == plan_id, "CHART_PLAN_CHANGED", "Refresh the confirmed workspace plan.")
-    spec = OptionExecutionSpec.model_validate(plan["spec"])
+    if plan is None:
+        origin = basket["origin"]
+        spec = AnalysisMarketContext(execution_target=basket["execution_target"], legs=origin["selection"]["legs"],
+            bindings=[AnalysisBinding(contract_id=binding["canonical_id"], provider_contract_id=binding["broker_contract_id"],
+                local_symbol=binding["local_symbol"], exchange=binding["exchange"], generation=basket["execution_target"]["expected_generation"])
+                for binding in origin["bindings"]],
+            entry_policy=AnalysisQuotePolicy(trade_date=datetime.now(ZoneInfo("America/New_York")).date().isoformat()))
+    else:
+        spec = OptionExecutionSpec.model_validate(plan["spec"])
     require(service.proposals is not None, "OPTION_MARKET_UNAVAILABLE", "Local Market is unavailable.")
     try:
         await service.guard.guard(spec.execution_target)
@@ -96,7 +126,7 @@ async def history_page(service, basket_id, subject, query):
         time_from, time_to = utc_string(start), utc_string(min(start + timedelta(days=1), now))
     else:
         time_from, time_to = query.time_from, query.time_to
-    scope = digest([subject, basket_id, query.plan_id, query.draft_version, content_hash("OptionExecutionSpec", spec.model_dump(mode="json")),
+    scope = digest([subject, basket_id, query.plan_id, query.draft_version, digest(spec.model_dump(mode="json")),
         time_from, time_to, query.timeframe, query.limit])
     native_cursor = None
     if query.cursor is not None:
