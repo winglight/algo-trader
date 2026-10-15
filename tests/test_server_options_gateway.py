@@ -9,14 +9,14 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
-from src.server.routes.options import router
+from src.server.routes.options import router, options_proxy_lifespan
 from tests.license_redis import make_license_manager
 
 
 def test_options_namespace_preserves_commands_events_and_entitlement(monkeypatch):
     monkeypatch.setattr("src.server.routes.options.cloud_context_headers_from_request", lambda request: {"x-ati-cloud-authorization":"Bearer bound-cloud-user"})
     monkeypatch.setattr("src.server.routes.options.cloud_gateway_url_from_request", lambda request: "http://cloud-gateway:8200")
-    app, seen = FastAPI(), []
+    app, seen = FastAPI(lifespan=options_proxy_lifespan), []
     manager = make_license_manager("options-gateway")
     state = manager.load_state()
     state.update(license_state="active", activation_required=False,
@@ -30,6 +30,7 @@ def test_options_namespace_preserves_commands_events_and_entitlement(monkeypatch
     def upstream(request):
         seen.append(request)
         assert request.headers["authorization"] == "Bearer original-local-user"
+        assert "cookie" not in request.headers
         if request.url.path.endswith("/cloud-reference"):
             assert request.headers["x-ati-cloud-authorization"] == "Bearer bound-cloud-user"
             assert request.headers["x-ati-cloud-gateway-url"] == "http://cloud-gateway:8200"
@@ -48,7 +49,7 @@ def test_options_namespace_preserves_commands_events_and_entitlement(monkeypatch
             assert request.headers["idempotency-key"] == "same-command"
             assert request.content == b'{"context":null,"envelope":{}}'
             return httpx.Response(202, json={"status": "RECEIVED"})
-        return httpx.Response(200, json={"items": [], "next_cursor": None})
+        return httpx.Response(200, json={"items": [], "next_cursor": None}, headers={"Set-Cookie":"upstream_identity=previous; Path=/"})
     app.state.options_service_transport = httpx.MockTransport(upstream)
     app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser("member", (), datetime.now(timezone.utc), datetime.now(timezone.utc)+timedelta(hours=1))
     app.include_router(router)
@@ -56,6 +57,8 @@ def test_options_namespace_preserves_commands_events_and_entitlement(monkeypatch
         headers={"Authorization": "Bearer original-local-user"}
         assert client.get("/options-api/v1/baskets?limit=50", headers=headers).json()["items"] == []
         assert seen[-1].url.query == b"limit=50"
+        pooled=app.state.options_proxy_client
+        assert not pooled.is_closed
         response=client.post("/options-api/v1/imports", headers={**headers,"Idempotency-Key":"same-command"},
             content=b'{"context":null,"envelope":{}}')
         assert response.status_code == 202
@@ -72,3 +75,7 @@ def test_options_namespace_preserves_commands_events_and_entitlement(monkeypatch
         manager.save_state(state)
         assert client.post("/options-api/v1/imports",headers=headers,json={}).status_code == 403
         assert len(seen) == 5
+        assert app.state.options_proxy_client is pooled and not pooled.is_closed
+        assert seen[2].extensions["timeout"]["read"] is None
+        assert seen[0].extensions["timeout"]["read"] == 30
+    assert pooled.is_closed and app.state.options_proxy_client is None

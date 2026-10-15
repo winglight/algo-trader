@@ -1619,6 +1619,10 @@ def create_app(
         except asyncio.CancelledError:
             LOGGER.info("API service lifespan cancelled; shutting down")
         finally:
+            options_proxy_client = getattr(app.state, "options_proxy_client", None)
+            if options_proxy_client is not None:
+                await options_proxy_client.aclose()
+                app.state.options_proxy_client = None
             service_status_cache_stop.set()
             if service_status_cache_task is not None:
                 service_status_cache_task.cancel()
