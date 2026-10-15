@@ -1,3 +1,16 @@
+def performance_client(repository):
+    """Exercise the actual Orders API and SDK serialization in SPEC tests."""
+    import httpx
+    from fastapi import FastAPI
+    from ati_shared_sdk.common.orders_api import OrderServiceClient
+    from src.orders.routes.orders import router
+
+    app = FastAPI()
+    app.state.order_repository = repository
+    app.include_router(router)
+    return OrderServiceClient("http://orders", transport=httpx.ASGITransport(app=app))
+
+
 def execution(identifier, order, side, quantity, price, owner, fee, **extra):
     deployment = int(owner.split(":")[-1]) if owner.startswith("spec-deployment:") else None
     return dict(

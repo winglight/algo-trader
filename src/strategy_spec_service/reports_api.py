@@ -9,11 +9,10 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from ati_shared_sdk.common.accounting.performance import MARKET_TZ, period_bounds
-from src.orders.performance_service import (
-    PerformanceScopeError,
-    PerformanceService,
-    public_snapshot,
-)
+from ati_shared_sdk.common.screeners_api import ScreenersServiceClient
+from ati_shared_sdk.shared.service_config import ServiceConfigResolver
+
+from .performance import load_performance_ledger
 
 router = APIRouter(prefix="/spec/reports/v2", tags=["reports"])
 
@@ -28,7 +27,21 @@ def repository(request: Request):
 def combinations(request: Request):
     from .combination_reports import CombinationReports
 
-    return CombinationReports(repository(request), request.app.state.strategy_spec_service)
+    state = request.app.state
+    client = getattr(state, "screeners_client", None)
+    if client is None:
+        async def resolve():
+            discovery = getattr(state, "service_discovery", None)
+            if discovery is None:
+                return None
+            return (await ServiceConfigResolver("screeners", discovery=discovery).resolve()).base_url
+
+        client = ScreenersServiceClient(
+            base_url_resolver=resolve,
+            gateway_secret=getattr(state.settings, "screeners_gateway_shared_secret", None),
+        )
+        state.screeners_client = client
+    return CombinationReports(repository(request), state.strategy_spec_service, screeners_client=client)
 
 
 class PairRequest(BaseModel):
@@ -106,12 +119,9 @@ async def account_report(
     repo = repository(request)
     anchor = anchor_date or datetime.now(MARKET_TZ).date()
     start, end = period_bounds(grain, anchor)
-    try:
-        ledger = await PerformanceService(repo).ledger()
-    except PerformanceScopeError as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
+    ledger = await load_performance_ledger(getattr(request.app.state, "orders_client", None))
     snapshot = ledger.snapshot(start=start, end=end)
-    result = public_snapshot(snapshot)
+    result = {key: value for key, value in snapshot.items() if key not in {"events", "rounds"}}
     result["scope"] = {
         "grain": grain,
         "anchorDate": anchor.isoformat(),

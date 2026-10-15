@@ -49,6 +49,7 @@ class StrategySpecServiceSettings:
     service_discovery_registry_key: str = "services:registry"
     orders_service_url: str | None = None
     orders_request_timeout: float = 10.0
+    screeners_gateway_shared_secret: str | None = None
     risk_service_url: str | None = None
     risk_request_timeout: float = 10.0
     market_data_service_url: str | None = None
@@ -170,6 +171,7 @@ def load_strategy_spec_service_settings(
     env_map.update(_normalize_env(env))
     defaults = StrategySpecServiceSettings()
     return StrategySpecServiceSettings(
+        screeners_gateway_shared_secret=env_map.get("SCREENERS_GATEWAY_SHARED_SECRET") or None,
         app_name=env_map.get("STRATEGY_SPEC_APP_NAME", defaults.app_name),
         version=env_map.get("STRATEGY_SPEC_APP_VERSION", defaults.version),
         debug=_coerce_bool(

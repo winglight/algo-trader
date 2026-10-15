@@ -9,7 +9,7 @@ from src.orders.performance_service import PerformanceService, PerformanceScopeE
 from src.orders.performance_calendar import calendar_snapshot
 from src.strategy_spec_service.service import StrategySpecService
 from src.strategy_spec_service.reports_api import account_report
-from tests.orders.performance_fixtures import FactsRepository, shared_close
+from tests.orders.performance_fixtures import FactsRepository, shared_close, performance_client
 
 
 @pytest.mark.asyncio
@@ -22,7 +22,8 @@ async def test_four_surfaces_use_same_realized_pnl_ownership_and_revision():
         start_at=datetime(2026, 10, 1, tzinfo=timezone.utc),
         end_at=datetime(2026, 10, 2, tzinfo=timezone.utc),
     )
-    service = StrategySpecService(repository=facts)
+    client = performance_client(facts)
+    service = StrategySpecService(repository=facts, orders_client=client)
     modal = await service.list_deployment_performance(
         start_time="2026-10-01T04:00:00Z", end_time="2026-10-02T04:00:00Z", scope_kind="package"
     )
@@ -34,7 +35,7 @@ async def test_four_surfaces_use_same_realized_pnl_ownership_and_revision():
         strategy_filter="spec-deployment:1",
     )
     request = SimpleNamespace(
-        app=SimpleNamespace(state=SimpleNamespace(strategy_spec_repository=facts))
+        app=SimpleNamespace(state=SimpleNamespace(strategy_spec_repository=facts, orders_client=client))
     )
     report = await account_report(request, grain="day", anchor_date=date(2026, 10, 1))
     assert [m["daily_pnl"] for m in daily] == [197.5, 96.5]

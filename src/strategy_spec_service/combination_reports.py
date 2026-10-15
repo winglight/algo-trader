@@ -8,7 +8,8 @@ from dataclasses import asdict
 from uuid import uuid4
 
 from ati_shared_sdk.common.execution_templates import RUN_TEMPLATE_DEFAULT
-from src.screeners.repository import ScreenersRepository
+from fastapi import HTTPException
+from ati_shared_sdk.common.screeners_api import ScreenersServiceResponseError, ScreenersServiceUnavailable
 
 
 def dump(value):
@@ -16,8 +17,9 @@ def dump(value):
 
 
 class CombinationReports:
-    def __init__(self, repository, service=None):
+    def __init__(self, repository, service=None, *, screeners_client=None):
         self.repo, self.service = repository, service
+        self._screeners_client = screeners_client
 
     async def ensure_schema(self):
         await self.repo.execute("""
@@ -55,10 +57,22 @@ class CombinationReports:
         """)
 
     def screeners(self):
-        return ScreenersRepository(self.repo.session_factory)
+        if self._screeners_client is None:
+            raise HTTPException(503, detail="Screeners service unavailable")
+        return self._screeners_client
+
+    async def _screeners_read(self, method, *args):
+        try:
+            return await getattr(self.screeners(), method)(*args)
+        except ScreenersServiceResponseError as exc:
+            if exc.status_code == 404:
+                raise KeyError("screener_definition_not_found") from exc
+            raise HTTPException(exc.status_code, detail="Screeners service request failed") from exc
+        except ScreenersServiceUnavailable as exc:
+            raise HTTPException(503, detail=str(exc)) from exc
 
     async def options(self):
-        screeners = await self.screeners().list_definitions()
+        screeners = await self._screeners_read("list_definitions")
         packages = await self.repo.list_packages()
         return {
             "screeners": [{"screenerId": s["screener_id"], "name": s["name"]} for s in screeners],
@@ -74,7 +88,7 @@ class CombinationReports:
         }
 
     async def preview(self, screener_id, package_id):
-        definition = await self.screeners().get_definition(screener_id)
+        definition = await self._screeners_read("get_definition", screener_id)
         package = await self.repo.get_package(package_id)
         if package is None or not package.get("latest_version_id"):
             raise KeyError("Published strategy not found")

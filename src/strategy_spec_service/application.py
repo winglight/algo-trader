@@ -577,10 +577,6 @@ def create_app(
                     "Strategy Spec service discovery clients were not ready before deployment resume"
                 )
 
-        if repository is not None:
-            from src.orders.performance_service import active_adapter_provider
-            repository.performance_adapter_provider = active_adapter_provider(redis_manager)
-
         if runtime_evaluation_repository is not None:
             app.state.strategy_spec_runtime_evaluation_service = (
                 StrategySpecRuntimeEvaluationService(
