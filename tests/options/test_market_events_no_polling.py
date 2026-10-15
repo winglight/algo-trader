@@ -64,7 +64,8 @@ def native_quote(leg):
 
 
 @pytest.mark.asyncio
-async def test_idle_and_unrelated_workspace_events_never_read_workspace_or_guard():
+@pytest.mark.parametrize('resync', [False, True])
+async def test_idle_and_unrelated_workspace_events_never_read_workspace_or_guard(resync):
     spec, service, market, bindings, signals, quotes, underlying = fixture()
     load = AsyncMock(return_value={})
     with patch('src.options_service.market_views.native_bindings', AsyncMock(return_value=bindings)), \
@@ -82,7 +83,8 @@ async def test_idle_and_unrelated_workspace_events_never_read_workspace_or_guard
             signals.queue.put_nowait([('options.workspace', digest(['alice', 'another-basket']))])
             await until(lambda: signals.reads == 2)
             assert load.await_count == 1 and not waiting.done()
-            signals.queue.put_nowait([('options.workspace', digest(['alice', spec.basket_id]))])
+            signals.queue.put_nowait([('runtime.resync', '*') if resync else
+                                     ('options.workspace', digest(['alice', spec.basket_id]))])
             assert 'event: market_quote' in await asyncio.wait_for(waiting, 1)
             assert load.await_count == 2
             service.guard.guard.assert_awaited_once()

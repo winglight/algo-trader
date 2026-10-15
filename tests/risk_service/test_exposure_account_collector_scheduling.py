@@ -71,6 +71,9 @@ async def test_idle_time_never_refreshes_accounts_and_only_changed_account_is_pr
         await settle_until(lambda: len(calls) == 3)
         assert calls[-1][0].account_id == rows[1]['account_id']
         assert len(reads) == 2 and rows == original
+        signals.queue.put_nowait([('runtime.resync', '*')])
+        await settle_until(lambda: len(calls) == 5)
+        assert all(not refresh for _, refresh in calls)
     finally:
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)

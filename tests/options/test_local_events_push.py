@@ -52,12 +52,13 @@ async def test_idle_and_other_subject_notifications_do_not_query_database():
 
 
 @pytest.mark.asyncio
-async def test_commit_between_initial_read_and_blocking_wait_is_delivered():
+@pytest.mark.parametrize('topic', ['options.local', 'runtime.resync'])
+async def test_commit_between_initial_read_and_blocking_wait_is_delivered(topic):
     signals, reads = Changes(), []
     async def feed(subject, **query):
         reads.append(query['cursor'])
         if len(reads) == 1:
-            signals.queue.put_nowait([('options.local', 'alice')])
+            signals.queue.put_nowait([(topic, 'alice')])
             return {'items': [], 'next_cursor': 0}
         return {'items': [{'sequence': 1, 'event': {'event_type': 'command.start'}}], 'next_cursor': 1}
     response = await endpoint(feed, signals)(cursor=0, limit=100, accept='text/event-stream',

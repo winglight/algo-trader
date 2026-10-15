@@ -76,6 +76,8 @@ class ExposureAccountCollector:
                 while True:
                     hints = await changes.wait()
                     keys = {subject for topic, subject in hints if topic == 'options.account'}
+                    if any(topic == 'runtime.resync' for topic, _ in hints):
+                        keys.add('*')
                     if keys:
                         await self._project_notified(None if '*' in keys else keys)
             except asyncio.CancelledError:

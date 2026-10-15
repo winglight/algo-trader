@@ -238,7 +238,7 @@ async def quote_events(service, basket_id, subject, plan_id, spec, market, expir
             if change_pending is not None and change_pending in done:
                 hints = change_pending.result()
                 change_pending = None
-                workspace_changed = any(topic == 'options.workspace' and owner in {'*', digest([subject, basket_id])}
+                workspace_changed = any(topic == 'runtime.resync' or topic == 'options.workspace' and owner in {'*', digest([subject, basket_id])}
                                         for topic, owner in hints)
                 if workspace_changed:
                     await refresh_workspace()
