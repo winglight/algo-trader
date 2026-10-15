@@ -21,17 +21,18 @@ class CashControlRepository:
     def __init__(self, dispatch):
         self.dispatch, self.sessions = dispatch, dispatch.sessions
 
-    async def pending(self, target, *, after_order_id=0, limit=100):
+    async def pending(self, target, *, after_order_id=0, through_order_id=None, limit=100):
         require(type(after_order_id) is int and after_order_id >= 0 and type(limit) is int and 1 <= limit <= 100,
                 "CASH_CONTROL_INVALID", "Cash reconciliation requires a bounded order page.")
         async with self.sessions() as session:
             result = await session.execute("""SELECT order_id FROM order_exposure_dispatch
                 WHERE account_key=:key AND order_id>:after_id AND phase IN ('SENDING','ACKNOWLEDGED','UNKNOWN')
+                  AND (:through_id IS NULL OR order_id<=:through_id)
                   AND native_dispatch_hash IS NOT NULL AND settlement_receipt IS NULL
                   AND NOT EXISTS (SELECT 1 FROM order_cash_reflection r WHERE r.account_key=order_exposure_dispatch.account_key
                     AND r.order_id=order_exposure_dispatch.order_id AND r.receipt IS NOT NULL)
                 ORDER BY order_id LIMIT :limit""",
-                {"key": account_key(target), "after_id": after_order_id, "limit": limit})
+                {"key": account_key(target), "after_id": after_order_id, "through_id": through_order_id, "limit": limit})
             return [value["order_id"] for value in result.mappings().all()]
 
     async def prepare(self, order_id, target):

@@ -14,13 +14,14 @@ from .options_store import lock_account, row
 
 
 class CashFlatRepository(CashReductionRepository):
-    async def candidates(self, target, after_id=0):
+    async def candidates(self, target, after_id=0, *, through_order_id=None):
         async with self.sessions() as session:
             result = await session.execute("""SELECT DISTINCT l.entry_order_id FROM order_cash_close_lot l
                 JOIN order_cash_reduction r ON r.account_key=l.account_key AND r.order_id=l.order_id
                 WHERE l.account_key=:key AND l.entry_order_id>:after AND l.consumed_quantity>0 AND r.phase='SETTLED'
+                  AND (:through_id IS NULL OR l.entry_order_id<=:through_id)
                   AND NOT EXISTS (SELECT 1 FROM order_cash_risk_release x WHERE x.account_key=l.account_key AND x.order_id=l.entry_order_id)
-                ORDER BY l.entry_order_id LIMIT 100""", {"key": account_key(target), "after": after_id})
+                ORDER BY l.entry_order_id LIMIT 100""", {"key": account_key(target), "after": after_id, "through_id": through_order_id})
             return [item["entry_order_id"] for item in result.mappings().all()]
 
     async def _flat(self, session, query):
