@@ -387,6 +387,11 @@ class OrderExecutionService:
         self._exposure_admission = exposure_admission
         self._guarded_runner_client = guarded_runner_client
         self._change_signals = change_signals
+        from .lifecycle_events import OrderLifecycleEvents
+        self._lifecycle_events = OrderLifecycleEvents(self)
+        register_changes = getattr(repository, 'add_change_listener', None)
+        if callable(register_changes):
+            register_changes(self._lifecycle_events.notify)
         self._settings = settings
         self._ib_client_factory = ib_client_factory
         self._publisher = publisher
@@ -429,7 +434,6 @@ class OrderExecutionService:
         self._market_auto_cancel_delay = max(
             float(configured_market_auto_cancel_delay), 0.0
         )
-        self._market_cancel_identifier_poll_interval = 0.1
         self._market_cancel_identifier_timeout = max(
             self._market_auto_cancel_delay, 0.5
         )
@@ -444,7 +448,6 @@ class OrderExecutionService:
         self._manual_sync_job_id: str | None = None
         self._manual_sync_lock = asyncio.Lock()
         self._ib_connection_listener_client: Any | None = None
-        self._zombie_check_interval = 5.0
         configured_zombie_age_threshold = getattr(
             settings,
             "zombie_order_age_threshold_seconds",
@@ -948,77 +951,7 @@ class OrderExecutionService:
         return None
 
     async def _monitor_zombie_orders(self) -> None:
-        """Periodically check for stuck orders that lack broker identifiers."""
-
-        while True:
-            try:
-                await asyncio.sleep(self._zombie_check_interval)
-
-                open_orders = await self._repository.list_open_orders()
-                if not open_orders:
-                    continue
-
-                now = datetime.now(timezone.utc)
-                threshold = timedelta(seconds=self._zombie_age_threshold)
-
-                for order in open_orders:
-                    # Skip if we have a native ID; the active adapter owns its lifecycle.
-                    if order.adapter_order_id:
-                        continue
-
-                    # A broker-neutral risk preflight can legitimately outlive the
-                    # generic zombie threshold when the venue is slow.  Never race
-                    # the active submit coroutine and terminalize its pending row.
-                    if order.id is not None and order.id in self._inflight_submission_ids:
-                        continue
-
-                    # Skip if not in a submitted/pending state
-                    if order.status not in (
-                        OrderStatus.SUBMITTED,
-                        OrderStatus.PENDING_SUBMIT,
-                    ):
-                        continue
-
-                    created_at = order.created_at
-                    if created_at is None:
-                        continue
-
-                    if created_at.tzinfo is None:
-                        created_at = created_at.replace(tzinfo=timezone.utc)
-                    else:
-                        created_at = created_at.astimezone(timezone.utc)
-
-                    age = now - created_at
-                    if age < threshold:
-                        continue
-
-                    LOGGER.warning(
-                        "Detected zombie order %s (age=%.1fs, no broker ID). Marking as INACTIVE.",
-                        order.id,
-                        age.total_seconds(),
-                    )
-
-                    try:
-                        reason_text = "Auto-inactive: zombie order (no broker ID)"
-                        await self._repository.update_fields(
-                            order.id,  # type: ignore[arg-type]
-                            {
-                                "status": OrderStatus.INACTIVE,
-                                "rejection_reason": reason_text,
-                                "notes": self._merge_notes(order.notes, reason_text),
-                            },
-                        )
-                        self._clear_fill_markers(order.id)  # type: ignore[arg-type]
-                    except Exception:
-                        LOGGER.exception(
-                            "Failed to deactivate zombie order %s", order.id
-                        )
-
-            except asyncio.CancelledError:
-                break
-            except Exception:
-                LOGGER.exception("Error in zombie order monitor")
-                await asyncio.sleep(5.0)
+        await self._lifecycle_events.run()
 
     @staticmethod
     def _merge_notes(existing: str | None, addition: str | None) -> str | None:
@@ -1728,6 +1661,12 @@ class OrderExecutionService:
                 pass
 
         await self._flush_order_updates()
+
+        unmatched_tasks = list(self._unmatched_retry_tasks.values())
+        for pending in unmatched_tasks:
+            pending.cancel()
+        await asyncio.gather(*unmatched_tasks, return_exceptions=True)
+        self._unmatched_retry_tasks.clear()
 
         for timeout in list(self._market_cancel_tasks.values()):
             timeout.cancel()
@@ -3254,7 +3193,6 @@ class OrderExecutionService:
             awaited = await self._await_broker_identifier(
                 order,
                 timeout=self._market_cancel_identifier_timeout,
-                poll_interval=self._market_cancel_identifier_poll_interval,
             )
             if awaited is None:
                 raise OrderIdentifierUnavailableError(
@@ -4399,7 +4337,15 @@ class OrderExecutionService:
                 return dict(value)
         return None
 
-    async def _finalise_submission(
+    async def _finalise_submission(self, order, *args, **kwargs):
+        try:
+            return await self._finalise_submission_impl(order, *args, **kwargs)
+        finally:
+            if order.id is not None:
+                self._inflight_submission_ids.discard(order.id)
+                self._lifecycle_events.notify(order.id)
+
+    async def _finalise_submission_impl(
         self,
         order: OrderRecord,
         submission: OrderSubmission,
@@ -4410,7 +4356,6 @@ class OrderExecutionService:
     ) -> OrderRecord:
         if order.id is None:
             raise OrderExecutionError("order is missing a primary key identifier")
-        self._inflight_submission_ids.discard(order.id)
 
         current = await self._repository.get_by_id(order.id)
         if current is not None:
@@ -4913,7 +4858,15 @@ class OrderExecutionService:
             else:
                 _set_if_absent("pnl", source.pnl)
 
-    async def _mark_submission_failed(
+    async def _mark_submission_failed(self, order, *args, **kwargs):
+        try:
+            return await self._mark_submission_failed_impl(order, *args, **kwargs)
+        finally:
+            if order.id is not None:
+                self._inflight_submission_ids.discard(order.id)
+                self._lifecycle_events.notify(order.id)
+
+    async def _mark_submission_failed_impl(
         self,
         order: OrderRecord,
         error: Exception,
@@ -4922,7 +4875,6 @@ class OrderExecutionService:
     ) -> None:
         if order.id is None:
             return
-        self._inflight_submission_ids.discard(order.id)
 
         event_time = datetime.now(timezone.utc)
 
@@ -8348,25 +8300,22 @@ class OrderExecutionService:
             )
         )
 
-    async def _retry_unmatched_update(
-        self, update: TradeUpdate, attempts: int, delay: float, tag: str
-    ) -> None:
-        for _ in range(max(int(attempts), 0)):
-            await asyncio.sleep(max(float(delay), 0.0))
-            try:
-                order = await self._locate_order(update)
-            except Exception:
-                order = None
-            if order is None:
-                continue
-            try:
-                await self._apply_trade_update(order, update)
-            except Exception:
-                pass
-            break
-        else:
-            self._unmatched_retry_exhausted.add(tag)
-        self._unmatched_retry_tasks.pop(tag, None)
+    async def _retry_unmatched_update(self, update: TradeUpdate, attempts: int, delay: float, tag: str) -> None:
+        try:
+            while True:
+                changed = self._lifecycle_events.any_record
+                try:
+                    order = await self._locate_order(update)
+                    if order is not None:
+                        await self._apply_trade_update(order, update)
+                        return
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    LOGGER.exception('Unmatched native update awaits a committed order change')
+                await changed.wait()
+        finally:
+            self._unmatched_retry_tasks.pop(tag, None)
 
     async def _replay_cached_updates(
         self, order: OrderRecord, identifiers: Iterable[str | None]
@@ -10263,6 +10212,7 @@ class OrderExecutionService:
         predicted = self._copy_order_with_updates(order, updates)
         if order.id is not None:
             self._buffered_order_state[order.id] = predicted
+            self._lifecycle_events.notify(order.id)
         return predicted
 
     def _normalise_identifier(self, identifier: str | int | None) -> str | None:
@@ -10287,34 +10237,24 @@ class OrderExecutionService:
         # live in different namespaces and could cancel the wrong order.
         return self._normalise_identifier(order.adapter_order_id)
 
-    async def _await_broker_identifier(
-        self,
-        order: OrderRecord,
-        *,
-        timeout: float,
-        poll_interval: float,
-    ) -> OrderRecord | None:
+    async def _await_broker_identifier(self, order: OrderRecord, *, timeout: float) -> OrderRecord | None:
         if order.id is None or timeout <= 0:
             return order
-        deadline = time.monotonic() + timeout
-        interval = max(float(poll_interval), 0.05)
-        current = order
+        deadline, current = time.monotonic()+timeout, order
         while True:
-            identifier = self._resolve_broker_identifier(current)
-            if identifier is not None:
+            changed = self._lifecycle_events.waiting(order.id)
+            current = self._buffered_order_state.get(order.id) or await self._repository.get_by_id(order.id)
+            if current is None or self._resolve_broker_identifier(current) is not None:
                 return current
-            if (
-                current.status in _TERMINAL_STATUSES
-                or (current.filled_quantity or 0.0) > 0
-            ):
+            if current.status in _TERMINAL_STATUSES or (current.filled_quantity or 0) > 0:
                 return current
-            if time.monotonic() >= deadline:
+            remaining = deadline-time.monotonic()
+            if remaining <= 0:
                 return current
-            await asyncio.sleep(interval)
-            refreshed = await self._repository.get_by_id(order.id)
-            if refreshed is None:
-                return None
-            current = refreshed
+            try:
+                await asyncio.wait_for(changed.wait(), timeout=remaining)
+            except asyncio.TimeoutError:
+                return current
 
     async def _cancel_record(
         self,
@@ -10392,7 +10332,6 @@ class OrderExecutionService:
             awaited = await self._await_broker_identifier(
                 order,
                 timeout=self._market_cancel_identifier_timeout,
-                poll_interval=self._market_cancel_identifier_poll_interval,
             )
             if awaited is None:
                 raise OrderNotFoundError(
