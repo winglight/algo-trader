@@ -38,10 +38,13 @@ def combinations(request: Request):
 
         client = ScreenersServiceClient(
             base_url_resolver=resolve,
-            gateway_secret=getattr(state.settings, "screeners_gateway_shared_secret", None),
         )
         state.screeners_client = client
-    return CombinationReports(repository(request), state.strategy_spec_service, screeners_client=client)
+    return CombinationReports(
+        repository(request), state.strategy_spec_service, screeners_client=client,
+        request_headers={key: value for key, value in request.headers.items()
+                         if key.lower() in {"authorization", "x-request-id"}},
+    )
 
 
 class PairRequest(BaseModel):
