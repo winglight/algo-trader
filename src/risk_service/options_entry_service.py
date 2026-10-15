@@ -75,6 +75,12 @@ class OptionEntryService:
                 if isinstance(result, BaseException):
                     raise result
             model, account = results
+            if utc_datetime(inputs.expires_at) <= datetime.now(timezone.utc):
+                # A slow Account collection must not make the model's earlier
+                # quote executable. Acquire and calculate fresh complete model
+                # inputs once; never relabel the original source timestamps.
+                inputs = await collect_model_inputs(self, request)
+                model = await calculate_model_evidence(inputs, request, policy)
             market = model.inputs.market
         else:
             # Calendar qualification has already warmed the scoped contract
@@ -87,8 +93,11 @@ class OptionEntryService:
         if spec.entry_policy.underlying_trigger is not None:
             from ati_shared_sdk.common.options.underlying_market import UnderlyingScope
             underlying = await self.guardian.market.underlying_snapshot(UnderlyingScope(context=target, underlying=spec.legs[0].contract.underlying))
-        # Qualification may exceed the account freshness window. Collect the
-        # account after the quote snapshot, immediately before assessment.
+        # A cold calendar read warmed qualification before slow native Account
+        # acquisition. Refresh expired calendar evidence once, in the same day
+        # and scope, before assessing; no timestamp or validity is extended.
+        if utc_datetime(calendar.expires_at) <= datetime.now(timezone.utc):
+            calendar = await self.guardian.market.calendar(calendar.query)
         if account is None:
             account = await self.guardian.account.snapshot(target, refresh=True)
         self.guardian.require_new_entry()
@@ -146,11 +155,12 @@ class OptionEntryService:
         self.guardian.require_new_entry()
         target, spec, guardian = request.context, request.spec, self.guardian
         identity = self.repository.session_id(target, request.round_id)
-        evidence = await self.evidence(request) if request.model_policy is not None else None
+        # Account/activity acquisition can outlast the 15s writer lease. It
+        # creates no order authority: collect inputs first, then claim the
+        # current writer immediately before the atomic preparation boundary.
+        evidence = await self.evidence(request)
         lease = await guardian._orders().claim_writer(identity, WriterLeaseClaim(context=target,
             guardian_instance_id=guardian.instance_id, command_id="prepare-" + str(uuid4())))
-        if evidence is None:
-            evidence = await self.evidence(request)
         metrics, account, market = evidence.metrics, evidence.account, evidence.market
         expires = utc_string(min(utc_datetime(evidence.evaluated_at) + timedelta(seconds=30),
             entry_window(spec, evidence.calendar.query.trade_date)[1], utc_datetime(evidence.expires_at), utc_datetime(evidence.calendar.entry_deadline),

@@ -1,10 +1,15 @@
 import asyncio
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from src.risk_service.options_entry_service import OptionEntryService
+from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
+from ati_shared_sdk.common.options.models import ExecutionTarget
+from ati_shared_sdk.common.options.canonical import utc_string, utc_datetime
+from tests.orders.test_options_groups_mariadb import inputs
 
 
 @pytest.mark.asyncio
@@ -34,7 +39,7 @@ async def test_model_calculation_and_account_refresh_overlap_after_qualification
     observed = object()
     async def inputs(*args):
         qualified.set()
-        return object()
+        return SimpleNamespace(expires_at=utc_string(datetime.now(timezone.utc)+timedelta(minutes=1)))
     async def calculate(*args):
         assert qualified.is_set()
         calculating.set()
@@ -50,7 +55,8 @@ async def test_model_calculation_and_account_refresh_overlap_after_qualification
         completed.append('account')
         return observed
     account = SimpleNamespace(snapshot=AsyncMock(side_effect=refresh))
-    guardian = SimpleNamespace(account=account, market=SimpleNamespace(calendar=AsyncMock(return_value=object())),
+    guardian = SimpleNamespace(account=account, market=SimpleNamespace(calendar=AsyncMock(return_value=SimpleNamespace(
+        expires_at=utc_string(datetime.now(timezone.utc)+timedelta(minutes=1))))),
         require_new_entry=lambda: None)
     service = OptionEntryService(guardian, policies=SimpleNamespace(
         policy=AsyncMock(return_value=SimpleNamespace(model_dump=lambda **kw: {}))))
@@ -71,3 +77,65 @@ async def test_model_calculation_and_account_refresh_overlap_after_qualification
             assess.assert_not_called()
         else:
             assert assess.call_args.args[1] is observed
+
+
+@pytest.mark.asyncio
+async def test_preparation_never_spends_writer_lease_lifetime_on_slow_account_acquisition():
+    target = ExecutionTarget(broker='ALPACA', environment='PAPER', account_id='account', profile_id='profile', expected_generation=1)
+    spec, command = inputs(target)
+    request = OptionEntryRequest(context=target, command_id='prepare', round_id=command.order_group.round_id,
+        order_group_id=command.order_group.order_group_id, intent_id=command.order_group.intent_id, spec=spec)
+    calls = []
+    async def evidence(request):
+        calls.append('account/market evidence')
+        return object()
+    async def claim(*args):
+        calls.append('writer claim')
+        raise RuntimeError('fresh writer claim reached')
+    orders = SimpleNamespace(claim_writer=AsyncMock(side_effect=claim))
+    guardian = SimpleNamespace(repository=SimpleNamespace(session_id=lambda *args: 'session'),
+        _orders=lambda: orders, instance_id='guardian', require_new_entry=lambda: None)
+    service = OptionEntryService(guardian, policies=None)
+    service.previous = AsyncMock(return_value=None)
+    service.evidence = evidence
+    with pytest.raises(RuntimeError, match='fresh writer claim reached'):
+        await service.prepare(request)
+    assert calls == ['account/market evidence', 'writer claim']
+    async def failed(request):
+        raise RuntimeError('account unavailable')
+    service.evidence = failed
+    orders.claim_writer.reset_mock()
+    with pytest.raises(RuntimeError, match='account unavailable'):
+        await service.prepare(request)
+    orders.claim_writer.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_expired_model_inputs_are_reacquired_after_slow_account_without_renewing_old_quotes():
+    original = SimpleNamespace(market=object(), expires_at=utc_string(datetime.now(timezone.utc)+timedelta(milliseconds=50)))
+    fresh = SimpleNamespace(market=object(), expires_at=utc_string(datetime.now(timezone.utc)+timedelta(minutes=1)))
+    acquired = AsyncMock(side_effect=[original, fresh])
+    async def calculate(inputs, *args):
+        return SimpleNamespace(inputs=inputs)
+    async def account(*args, **kwargs):
+        await asyncio.sleep(0.1)
+        return object()
+    calendar = SimpleNamespace(expires_at=utc_string(datetime.now(timezone.utc)+timedelta(minutes=1)))
+    guardian = SimpleNamespace(account=SimpleNamespace(snapshot=AsyncMock(side_effect=account)),
+        market=SimpleNamespace(calendar=AsyncMock(return_value=calendar)), require_new_entry=lambda: None)
+    service = OptionEntryService(guardian, policies=SimpleNamespace(policy=AsyncMock(return_value=SimpleNamespace(model_dump=lambda **kw: {}))))
+    request = SimpleNamespace(context=object(), model_policy=object(), assessment_phase='ENTRY',
+        spec=SimpleNamespace(legs=[], bindings=[], entry_policy=SimpleNamespace(schedule=None, underlying_trigger=None, trade_date='2026-10-16')))
+    with patch('src.risk_service.options_entry_service.OptionEntryPolicyEvidence.model_validate'), \
+         patch('src.risk_service.options_entry_service.OptionMarketCalendarQuery'), \
+         patch('src.risk_service.options_model_entry.collect_model_inputs', acquired), \
+         patch('src.risk_service.options_model_entry.calculate_model_evidence', AsyncMock(side_effect=calculate)) as calculated, \
+         patch('src.risk_service.options_entry_service.assess_entry', side_effect=RuntimeError('fresh assessment')) as assess:
+        with pytest.raises(RuntimeError, match='fresh assessment'):
+            await service.evidence(request)
+        assert acquired.await_count == calculated.await_count == 2
+        assert assess.call_args.args[2] is fresh.market
+        assert assess.call_args.kwargs['model'].inputs is fresh
+        assert original.market is not fresh.market
+        assert utc_datetime(original.expires_at) < datetime.now(timezone.utc)
+        guardian.account.snapshot.assert_awaited_once()
