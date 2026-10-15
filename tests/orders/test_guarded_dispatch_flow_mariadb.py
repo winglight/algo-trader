@@ -127,7 +127,10 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                     "tradable": True, "exchange": "ARCA", "fractionable": True}))
                 adapter.qualify_contract = MethodType(AlpacaPaperAdapter.qualify_contract, adapter)
                 adapter.request_contract_details = MethodType(AlpacaPaperAdapter.request_contract_details, adapter)
+                adapter.qualify_cash_stock = MethodType(AlpacaPaperAdapter.qualify_cash_stock, adapter)
                 if broker == "IBKR":
+                    from algo_trader_broker_adapter_ibkr_paper import IBKRPaperAdapter
+                    adapter.qualify_cash_stock = MethodType(IBKRPaperAdapter.qualify_cash_stock, adapter)
                     adapter.request_contract_details = AsyncMock(return_value=[dict(contract=dict(symbol="SPY",
                         secType="STK", currency="USD", conId=100), minTick="0.01", minSize="1", sizeIncrement="1")])
 
@@ -454,7 +457,13 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                     lot = (await session.execute("SELECT * FROM order_cash_close_lot WHERE account_key=:key", {"key": env.scope.key})).mappings().one()
                     assert lot["active_quantity"] == lot["consumed_quantity"] == 1
                 flat_receipt = await env.client.get(retained["reservation_id"], env.target)
-                assert flat_receipt.status == "RELEASED"
+                if flat_receipt.status == 'REFLECTED' and worker.last_errors.get(env.order.id) == 'ACCOUNT_CHECKPOINT_CHANGED':
+                    # Closing settlement can finish before Account's ownership
+                    # checkpoint advances. Retain entry risk until the next pass.
+                    assert Decimal(flat_receipt.held_risk_cash) > 0
+                    assert await worker.tick() == []
+                    flat_receipt = await env.client.get(retained['reservation_id'],env.target)
+                assert flat_receipt.status == "RELEASED", worker.last_errors
                 assert (await env.client.get(closing["reservation_id"], env.target)).status == "RELEASED"
                 async with env.sessions() as session:
                     release = (await session.execute("SELECT * FROM order_cash_risk_release WHERE account_key=:key", {"key": env.scope.key})).mappings().one()

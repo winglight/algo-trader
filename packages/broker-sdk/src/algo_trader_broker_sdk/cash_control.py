@@ -10,6 +10,27 @@ from .submission_gate import SubmissionGate
 
 
 @dataclass(frozen=True, slots=True)
+class CashStockQualification(OptionDTO):
+    provider_id: str
+    instrument_id: str
+    symbol: str
+    currency: Literal["USD"]
+    quantity_step: str
+    price_step: str
+    raw_hash: str
+
+    def __post_init__(self):
+        OptionDTO.__post_init__(self)
+        for value in (self.provider_id, self.instrument_id, self.symbol):
+            reference(value)
+        check(self.instrument_id.startswith(self.provider_id + ':'), "Instrument belongs to another provider")
+        check(decimal_wire(self.quantity_step) > 0 and decimal_wire(self.price_step) > 0,
+              "Qualified increments must be positive")
+        check(len(self.raw_hash) == 64 and all(c in '0123456789abcdef' for c in self.raw_hash),
+              "Native qualification requires its source hash")
+
+
+@dataclass(frozen=True, slots=True)
 class CashOrderQuery(OptionScope):
     client_order_id: str
     broker_order_id: str | None
