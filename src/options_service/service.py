@@ -463,12 +463,12 @@ class LocalOptionsService:
         # Persisted close request IDs and versions survive response loss.
         return await self.reconcile(current["round_id"])
 
-    async def run_once(self, *, include_exchange=True):
+    async def run_once(self, *, include_exchange=True, keys=None):
         if self.imports is not None:
-            await self.imports.run_once()
+            await self.imports.run_once(keys=keys)
         if self.new_entry_enabled:
-            await self.grants.schedule_confirmed()
-        for identity in await self.grants.pending():
+            await self.grants.schedule_confirmed(keys=keys)
+        for identity in await self.grants.pending(keys=keys):
             try:
                 await self.advance_daily(identity)
             except asyncio.CancelledError:
@@ -477,7 +477,7 @@ class LocalOptionsService:
                 code = getattr(exc, "code", "DAILY_ENTRY_UNAVAILABLE")
                 await self.grants.record_check(identity, reason=code)
                 logging.getLogger(__name__).warning("Daily-first grant %s remains pending: %s", identity, code)
-        for identity in await self.controls.pending():
+        for identity in await self.controls.pending(keys=keys):
             try:
                 await self.process_control(identity)
             except asyncio.CancelledError:
@@ -499,7 +499,7 @@ class LocalOptionsService:
                     current["phase"] = "FAILED"
                 await self.controls.save(current)
                 logging.getLogger(__name__).warning("Local control %s remains %s: %s", identity, current["phase"], code)
-        for identity in await self.repository.pending():
+        for identity in await self.repository.pending(keys=keys):
             try:
                 await self.advance(identity)
                 await self.reconcile(identity)

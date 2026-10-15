@@ -210,7 +210,7 @@ class DailyGrantRepository:
             payload["grant"] = result["grant"]
             await self.save(session, payload)
 
-    async def schedule_confirmed(self):
+    async def schedule_confirmed(self, *, keys=None):
         """Rebuild only today's grant from explicit, frozen multi-day permission.
 
         Basket locks, day gates and deterministic command IDs make concurrent
@@ -225,6 +225,10 @@ class DailyGrantRepository:
                 WHERE b.status IN ('READY','CLOSED','RUNNING')""")).mappings().all()
         for item in candidates:
             plan = PlanVersion.model_validate(checked(item['payload'], item['payload_hash']))
+            if keys is not None and item['basket_id'] not in keys and item['subject'] not in keys:
+                from ati_shared_sdk.common.options.account_evidence import account_key
+                if account_key(plan.spec.execution_target) not in keys:
+                    continue
             spec, day = plan.spec, ny_date(now)
             if spec.entry_policy.schedule is None or spec.entry_policy.mode != 'DAILY_FIRST_APPROVED': continue
             try:
@@ -246,7 +250,9 @@ class DailyGrantRepository:
                 if exc.code not in {'ENTRY_WINDOW_CLOSED','DAILY_OPPORTUNITY_FINISHED','DAILY_GRANT_EXISTS',
                         'DAILY_FIRST_ALREADY_STARTED','ROUND_ACTIVE','VERSION_CONFLICT','RESOURCE_VERSION_CONFLICT','ROUND_LIMIT_REACHED'}: raise
 
-    async def pending(self):
-        async with self.sessions() as session:
-            values = await session.execute("SELECT grant_id FROM option_local_grant WHERE status='AVAILABLE' ORDER BY created_at LIMIT 100")
-            return [item["grant_id"] for item in values.mappings().all()]
+    async def pending(self, *, keys=None):
+        from .pending import pending_ids
+        return await pending_ids(self.sessions, """SELECT g.grant_id AS identity,g.basket_id,b.subject,
+            JSON_EXTRACT(g.payload,'$.evaluation_request.context') AS context FROM option_local_grant g
+            JOIN option_local_basket b ON b.basket_id=g.basket_id WHERE g.status='AVAILABLE' AND g.grant_id>:after AND g.created_at<=:as_of
+            ORDER BY g.grant_id LIMIT 100""", keys=keys)

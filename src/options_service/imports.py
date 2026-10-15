@@ -296,12 +296,12 @@ class LocalImportService:
         from .import_acceptance import accept_import
         return await accept_import(self, identity, request, subject, command_id)
 
-    async def run_once(self):
-        async with self.sessions() as session:
-            values = await session.execute("""SELECT import_id FROM option_local_import
-                WHERE status IN ('RECEIVED','REVIEW_PENDING') AND JSON_TYPE(JSON_EXTRACT(payload,'$.context'))='OBJECT'
-                ORDER BY created_at LIMIT 100""")
-            identities = [item["import_id"] for item in values.mappings().all()]
+    async def run_once(self, *, keys=None):
+        from .pending import pending_ids
+        identities = await pending_ids(self.sessions, """SELECT import_id AS identity,NULL AS basket_id,subject,
+            JSON_EXTRACT(payload,'$.context') AS context FROM option_local_import
+            WHERE status IN ('RECEIVED','REVIEW_PENDING') AND JSON_TYPE(JSON_EXTRACT(payload,'$.context'))='OBJECT'
+            AND import_id>:after AND created_at<=:as_of ORDER BY import_id LIMIT 100""", keys=keys)
         for identity in identities:
             try:
                 await self.review(identity)

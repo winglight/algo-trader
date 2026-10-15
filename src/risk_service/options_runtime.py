@@ -5,15 +5,11 @@ import logging
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
-from algo_trader_broker_sdk import dataclass_to_payload
-from algo_trader_broker_sdk.options import QuoteSubscription
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import utc_datetime
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
-from ati_shared_sdk.common.options.market_reads import market_scope, select_option_feed
-from ati_shared_sdk.common.options.quote_bindings import frozen_quote_bindings
+from ati_shared_sdk.common.options.plan_streams import plan_market_changes, subscription_transport_failed
 from ati_shared_sdk.common.options.schedule import entry_window
-from ati_shared_sdk.common.options.underlying_market import UnderlyingSubscription
 
 LOGGER = logging.getLogger(__name__)
 
@@ -114,38 +110,20 @@ class GuardianRuntime:
     async def _watch(self, identity, spec, spot):
         failures = 0
         while not self.stopping:
-            quotes = underlying = quote_task = spot_task = None
+            source = None
             try:
                 market = self.guardian.market
                 require(market is not None and self.pubsub is not None, 'OPTION_STREAM_UNAVAILABLE', 'Guardian needs Market quote subscription transport.')
-                bindings = await frozen_quote_bindings(market, spec)
-                feed = select_option_feed(await market.capabilities(spec.execution_target))
                 owner = 'guardian_' + uuid4().hex
-                quotes = await market.stream_quotes(spec.execution_target, QuoteSubscription(
-                    **dataclass_to_payload(market_scope(spec.execution_target)), bindings=bindings, feed=feed,
-                    purpose='PROTECTION', max_age_ms=spec.entry_policy.max_quote_age_ms,
-                    max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms, owner_id=owner, lease_seconds=15), pubsub=self.pubsub)
-                if spot:
-                    underlying = await market.stream_underlying_quotes(UnderlyingSubscription(context=spec.execution_target,
-                        underlying=spec.legs[0].contract.underlying, owner_id=owner+'_spot'), pubsub=self.pubsub)
+                source = plan_market_changes(market, spec, self.pubsub, owner_id=owner, underlying=spot)
                 failures = 0
-                while True:
-                    if quote_task is None:
-                        quote_task = asyncio.create_task(anext(quotes))
-                    if underlying is not None and spot_task is None:
-                        spot_task = asyncio.create_task(anext(underlying))
-                    waiting = {quote_task} | ({spot_task} if spot_task is not None else set())
-                    done, _ = await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
-                    if quote_task in done:
-                        value = quote_task.result()
-                        quote_task = None
+                async for kind, value in source:
+                    if kind == 'OPTION':
                         observed = utc_datetime(value.quote_at)
                         previous = self.quote_times[identity].get(value.canonical_id)
                         if previous is None or observed >= previous:
                             self.quote_times[identity][value.canonical_id] = observed
-                    if spot_task is not None and spot_task in done:
-                        value = spot_task.result()
-                        spot_task = None
+                    else:
                         observed = utc_datetime(value.as_of)
                         if observed >= self.spot_times.get(identity, observed):
                             self.spot_times[identity] = observed
@@ -167,19 +145,12 @@ class GuardianRuntime:
                 self.covered.discard(identity)
                 self.coverage[identity].clear()
                 await self.failure(identity, getattr(exc, 'code', 'OPTION_STREAM_UNAVAILABLE'))
-                definitive = isinstance(exc, OptionDomainError) and (exc.status < 500 or exc.code in {
-                    'EXECUTION_TARGET_CHANGED', 'OPTION_CONTEXT_REQUIRED', 'DATA_ENTITLEMENT_DENIED'})
-                if definitive:
+                if not subscription_transport_failed(exc):
                     return
                 LOGGER.warning('Guardian quote subscription disconnected: %s', getattr(exc, 'code', type(exc).__name__))
             finally:
-                for task in (quote_task, spot_task):
-                    if task is not None:
-                        task.cancel()
-                await asyncio.gather(*(task for task in (quote_task, spot_task) if task is not None), return_exceptions=True)
-                for source in (quotes, underlying):
-                    if source is not None:
-                        await source.aclose()
+                if source is not None:
+                    await source.aclose()
             await asyncio.sleep(min(30, 0.5*2**min(failures, 6)))
             failures += 1
 
@@ -378,7 +349,7 @@ class GuardianRuntime:
                                 for topic, subject in hints)
                     relevant = {'risk.options.command', 'risk.options.schedule', 'risk.options.budget',
                                 'orders.options.state', 'orders.options.facts', 'orders.options.context',
-                                'runner.options.journal', 'options.account'}
+                                'runner.options.journal', 'runner.options.context', 'options.account'}
                     keys = {subject for topic, subject in hints if topic in relevant}
                     if reset or keys:
                         refresh = reset or any(topic == 'orders.options.facts' for topic, _ in hints)

@@ -149,7 +149,7 @@ class OptionGroupService:
             await self.run_once(account_keys=keys, drain=True)
         await run_change_worker(self.signals, process, logger=LOGGER,
             topics={'orders.options.dispatch', 'orders.options.facts', 'orders.options.context',
-                    'options.account', 'risk.options.authority'},
+                    'options.account', 'risk.options.authority', 'runner.options.context'},
             registry_services={'broker-runner', 'risk', 'account'})
 
     async def _adapter_identity(self, target):

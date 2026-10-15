@@ -376,7 +376,10 @@ class LocalOptionsRepository:
                 session.after_commit(lambda: self.events.signals.notify('options.exchange', item['basket_id']))
             return True
 
-    async def pending(self):
-        async with self.sessions() as session:
-            result = await session.execute("SELECT round_id FROM option_local_round WHERE state NOT IN ('CLOSED','BLOCKED','CANCELED') ORDER BY created_at LIMIT 100")
-            return [item["round_id"] for item in result.mappings().all()]
+    async def pending(self, *, keys=None):
+        from .pending import pending_ids
+        return await pending_ids(self.sessions, """SELECT r.round_id AS identity,r.basket_id,b.subject,
+            JSON_EXTRACT(r.payload,'$.entry_request.context') AS context FROM option_local_round r
+            JOIN option_local_basket b ON b.basket_id=r.basket_id
+            WHERE r.state NOT IN ('CLOSED','BLOCKED','CANCELED') AND r.round_id>:after AND r.created_at<=:as_of
+            ORDER BY r.round_id LIMIT 100""", keys=keys)

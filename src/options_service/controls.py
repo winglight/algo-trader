@@ -138,8 +138,9 @@ class LocalControlRepository:
                     aggregate_id=payload["control_id"], version=updated["resource_version"])
             return result.rowcount == 1
 
-    async def pending(self):
-        async with self.sessions() as session:
-            items = await session.execute("""SELECT control_id FROM option_local_control
-                WHERE phase NOT IN ('SUCCEEDED','FAILED') ORDER BY created_at LIMIT 100""")
-            return [item["control_id"] for item in items.mappings().all()]
+    async def pending(self, *, keys=None):
+        from .pending import pending_ids
+        return await pending_ids(self.sessions, """SELECT c.control_id AS identity,c.basket_id,b.subject,
+            JSON_EXTRACT(c.payload,'$.request.context') AS context FROM option_local_control c
+            JOIN option_local_basket b ON b.basket_id=c.basket_id WHERE c.phase NOT IN ('SUCCEEDED','FAILED')
+            AND c.control_id>:after AND c.created_at<=:as_of ORDER BY c.control_id LIMIT 100""", keys=keys)
