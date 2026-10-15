@@ -7,7 +7,7 @@ ROOT=Path(__file__).resolve().parents[1]
 SERVICES=('options_service','market_data','orders','risk_service','account','strategy_spec_service')
 
 
-@pytest.mark.parametrize('module', ['profile_registry','profile_settings','catalog_manifest','account_service','database_registry'])
+@pytest.mark.parametrize('module', ['profile_registry','profile_settings','catalog_manifest','account_service','database_registry','application','settings'])
 def test_core_profile_management_does_not_name_native_providers(module):
     path=ROOT/'src'/'broker_runner'/(module+'.py')
     identities={'ibkr_paper','alpaca_paper','ccxt_crypto','projectx_topstep','IBKR','ALPACA'}

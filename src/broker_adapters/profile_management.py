@@ -133,3 +133,43 @@ def augment_profile_settings(adapter_type, profile_id, config, secrets, settings
         if settings.get("provider_api_activation_enabled"):
             settings["confirmed_account"] = settings.get("account")
     return settings
+
+
+def deployment_profile_settings(settings, env):
+    return {"ibkr_paper": settings.profile_settings("ibkr_paper", env)}
+
+
+def execution_mode_environment(profile_id, env, mode):
+    from .registry_catalog import BUILTIN_PROFILES, EXTERNAL_PROFILES
+    from src.broker_runner.profile_models import AdapterProfileError
+    definition = {**BUILTIN_PROFILES, **EXTERNAL_PROFILES}.get(profile_id)
+    if definition is None:
+        raise AdapterProfileError("broker_execution_mode_profile_unsupported", "No native profile namespace is registered for this execution mode.")
+    env[definition.settings_namespace + "EXECUTION_MODE"] = mode
+    return env
+
+
+def validate_mode_activation(adapter, confirmation):
+    from src.broker_runner.profile_models import AdapterProfileError
+    validator = getattr(adapter, "validate_mode_activation", None)
+    if callable(validator):
+        validator(confirmation)
+        return
+    if adapter.manifest().adapter_id != "projectx_topstep":
+        raise AdapterProfileError("broker_provider_activation_scope_invalid", "Native adapter does not expose an activation validator.")
+    status_getter = getattr(adapter, "provider_status", None)
+    if not callable(status_getter):
+        raise AdapterProfileError("broker_provider_activation_scope_invalid", "Native adapter does not expose activation status.")
+    provider_status = dict(status_getter())
+    expected_confirmation = {
+        "account": provider_status.get("account"),
+        "contractId": provider_status.get("contractId"),
+        "templateHash": provider_status.get("templateHash"),
+        "quantity": 1,
+        "localDeviceId": provider_status.get("localDeviceId"),
+        "confirm": True,
+    }
+    if dict(confirmation or {}) != expected_confirmation:
+        raise AdapterProfileError("broker_provider_activation_scope_invalid", "provider_api activation confirmation does not exactly match the configured scope")
+    if provider_status.get("armed") is not False or provider_status.get("killSwitch") is not True:
+        raise AdapterProfileError("broker_provider_activation_state_invalid", "provider_api candidate must start disarmed with its kill switch engaged")
