@@ -1,8 +1,12 @@
-"""Independent Account refresh for already configured shared budgets."""
+"""Project committed Account evidence into configured shared budgets.
+
+Financial refresh is an explicit foreground/native-event action owned by
+Account. This consumer never repeatedly asks Account to create a new native
+observation merely to keep an old budget looking fresh.
+"""
 
 import asyncio
 import logging
-import time
 
 from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
@@ -12,17 +16,10 @@ LOGGER = logging.getLogger(__name__)
 
 
 class ExposureAccountCollector:
-    def __init__(self, service, *, clock=time.monotonic):
+    def __init__(self, service, *, signals=None):
         # Discovery updates service.account in place; never retain an old client.
-        self.service = service
-        self._after = ""
-        self._clock, self._client, self._retries = clock, service.account, {}
-
-    def defer(self, key, identity, *, code=None):
-        previous = self._retries.get(key)
-        attempts = previous[1] + 1 if previous and previous[0] == identity else 1
-        delay = 30 if code in {"EXECUTION_TARGET_CHANGED", "OPTION_CONTEXT_REQUIRED"} else min(30, 2 ** min(attempts - 1, 5))
-        self._retries[key] = (identity, attempts, self._clock() + delay)
+        self.service, self.signals = service, signals
+        self._after = ''
 
     async def collect(self, target, *, refresh=True):
         account = self.service.account
@@ -32,43 +29,70 @@ class ExposureAccountCollector:
         require(evidence.observation.execution_target == target, "EXECUTION_TARGET_CHANGED", "Account returned another context.")
         return await self.service.repository.refresh_account(evidence)
 
-    async def run_once(self):
-        if self.service.account is not self._client:
-            self._client, self._retries = self.service.account, {}
+    async def run_once(self, *, account_keys=None, refresh=True):
+        params = {'after': self._after}
+        predicate = ''
+        if account_keys is not None:
+            if not account_keys:
+                return 0
+            params.update({f'key_{i}': key for i, key in enumerate(sorted(account_keys))})
+            predicate = ' AND account_key IN (' + ','.join(':'+key for key in params if key != 'after') + ')'
         async with self.service.repository.sessions() as session:
             rows = (await session.execute("""SELECT account_key,broker,environment,account_id,profile_id,generation
                 FROM account_exposure_budget WHERE options_enabled=TRUE AND generation>0 AND profile_id IS NOT NULL
-                AND account_key>:after ORDER BY account_key LIMIT 100""", {"after": self._after})).mappings().all()
-        if not rows:
-            self._after = ""
-            return 0
+                AND account_key>:after""" + predicate + ' ORDER BY account_key LIMIT 100', params)).mappings().all()
         collected = 0
         for row in rows:
-            self._after = row["account_key"]
-            identity = tuple(row[field] for field in ("broker", "environment", "account_id", "profile_id", "generation"))
-            retry = self._retries.get(row["account_key"])
-            if retry and retry[0] == identity and self._clock() < retry[2]:
-                continue
+            self._after = row['account_key']
             try:
-                target = ExecutionTarget(broker=row["broker"], environment=row["environment"], account_id=row["account_id"],
-                    profile_id=row["profile_id"], expected_generation=row["generation"])
-                await self.collect(target)
-                self._retries.pop(row["account_key"], None)
+                target = ExecutionTarget(broker=row['broker'], environment=row['environment'], account_id=row['account_id'],
+                    profile_id=row['profile_id'], expected_generation=row['generation'])
+                await self.collect(target, refresh=refresh)
                 collected += 1
             except OptionDomainError as exc:
-                self.defer(row["account_key"], identity, code=exc.code)
-                LOGGER.debug("Account budget refresh waiting: %s", exc)
+                LOGGER.debug('Account budget projection waiting for new evidence: %s', exc)
             except Exception:
-                self.defer(row["account_key"], identity)
-                LOGGER.exception("Unable to refresh independent Account budget")
+                LOGGER.exception('Unable to project independent Account budget')
         if len(rows) < 100:
-            self._after = ""
+            self._after = ''
         return collected
 
+    async def _project(self, account_keys=None):
+        self._after = ''
+        while True:
+            await self.run_once(account_keys=account_keys, refresh=False)
+            if not self._after:
+                return
+
     async def run(self):
+        require(self.signals is not None, 'EVENT_TRANSPORT_UNAVAILABLE', 'Account budget projection requires change notifications.')
+        failures = 0
         while True:
             try:
-                await self.run_once()
+                # Open before replay so a commit during replay cannot be lost.
+                changes = await self.signals.open()
+                await self._project_notified()
+                failures = 0
+                while True:
+                    hints = await changes.wait()
+                    keys = {subject for topic, subject in hints if topic == 'options.account'}
+                    if keys:
+                        await self._project_notified(None if '*' in keys else keys)
+            except asyncio.CancelledError:
+                raise
             except Exception:
-                LOGGER.exception("Unable to collect account budget candidates")
-            await asyncio.sleep(1)
+                LOGGER.exception('Account budget subscription disconnected; durable evidence will be replayed on reconnect')
+                # Reconnect failed transport; successful idle reads remain
+                # blocked and never trigger periodic account/DB calls.
+                await asyncio.sleep(min(30, 0.5 * 2 ** min(failures, 6)))
+                failures += 1
+
+    async def _project_notified(self, keys=None):
+        try:
+            await self._project(keys)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # A failed projection waits for the next source notification or
+            # transport reconnection. Do not turn a DB error into timer scans.
+            LOGGER.exception('Budget projection awaits another committed Account notification')
