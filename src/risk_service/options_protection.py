@@ -4,6 +4,7 @@ Preparation is an internal boundary for verified Risk estimates. HTTP callers
 cannot install balances, positions, a frozen plan, or writer authority here.
 """
 
+from ati_shared_sdk.common.options.schedule import protection_deadline
 from contextlib import asynccontextmanager
 from copy import copy
 from datetime import timezone
@@ -154,7 +155,9 @@ class OptionProtectionRepository:
                 orders_checkpoint=orders_checkpoint, account_checkpoint=estimate.account_checkpoint, resource_version=1),
                 spec=spec, reservation_id=reservation["reservation_id"], health_reasons=["PROTECTION_INPUTS_REQUIRED"],
                 active_close_intent_id=None, close_reason=None, requested_groups=None,
-                entry_authorization=entry_authorization, account_evidence=account_evidence)
+                entry_authorization=entry_authorization, account_evidence=account_evidence,
+                effective_due_at=(utc_string(protection_deadline(
+                    spec, entry_authorization.risk_evidence.calendar)) if entry_authorization and entry_authorization.risk_evidence and spec.entry_policy.schedule else None))
             await self._save(session, details, "PROTECTION_PREPARED", create=True)
             return {"reservation": reservation, "protection": details.model_dump(mode="json")}
         return await self._command(target, estimate.command_id, "PREPARE", body, apply,
@@ -180,6 +183,20 @@ class OptionProtectionRepository:
                     "VERSION_CONFLICT", "Protection version changed.")
             require(state.status != "CLOSED", "PROTECTION_CLOSED", "Closed protection cannot be changed.")
             if model is ProtectionTighten:
+                if request.exit_policy is not None:
+                    from ati_shared_sdk.common.options.exit_evaluator import amend_exit_policy
+                    require(state.status == 'ARMED' and not details.recovery and not details.residual_exit,
+                            'EXIT_AMENDMENT_UNAVAILABLE', 'Amendment requires an open, reconciled holding.')
+                    previous = details.exit_policy_override or details.spec.exit_policy
+                    checkpoint = ExitState(decimal_value(state.effective_stop_value),
+                        decimal_value(state.highwater_value) if state.highwater_value else None, details.trailing_active,
+                        {key: decimal_value(value) for key, value in details.leg_stops.items()},
+                        decimal_value(details.underlying_stop) if details.underlying_stop else None)
+                    policy = amend_exit_policy(previous, request.exit_policy, checkpoint)
+                    require(policy.initial_stop_value == request.new_stop_value, 'EXIT_RULE_INVALID', 'Amended stop differs from the submitted stop.')
+                    details = self._change(details, exit_policy_override=policy.model_dump(mode='json'),
+                        leg_stops={leg.leg_id: leg.stop for leg in policy.rule.leg_prices} if policy.rule else details.leg_stops,
+                        underlying_stop=policy.rule.underlying_stop if policy.rule and policy.rule.mode == 'trailSpot' else details.underlying_stop)
                 stop = tighten_stop(ExitState(decimal_value(state.effective_stop_value)), request.new_stop_value).effective_stop
                 details = self._change(details, session={"effective_stop_value": decimal_string(stop)})
             else:
@@ -196,6 +213,53 @@ class OptionProtectionRepository:
             return (await self._save(session, details, operation)).model_dump(mode="json")
         result = await self._command(request.context, request.command_id, operation,
                                      {"session_id": identity, "request": request.model_dump(mode="json")}, apply)
+        return ProtectionDetails.model_validate(result)
+
+    async def retain_overnight_review(self, observed, report):
+        from .options_overnight import inventory_hash, exit_hash
+        async with self.sessions() as session:
+            await self.exposure._lock(session, account_key(observed.session.execution_target))
+            details = await self._read(session, observed.session.protection_session_id, observed.session.execution_target)
+            require(details.session.status == 'ARMED' and not details.active_close_intent_id
+                and inventory_hash(details) == report['inventory_hash'] and exit_hash(details) == report['exit_policy_hash'],
+                'OVERNIGHT_REVIEW_CHANGED', 'Holding or protection changed while computing stress.')
+            updates = dict(overnight_review=report)
+            approval = details.overnight_approval
+            if approval and not approval.get('revoked') and approval['from_day'] == report['from_day']:
+                if report['allowed']:
+                    updates['overnight_approval'] = {**approval, 'last_checked_at':utc_string(await self._now(session))}
+                else:
+                    updates.update(overnight_approval={**approval,'revoked':True,'revoke_reason':'OVERNIGHT_STRESS_BUDGET_EXCEEDED'}, effective_due_at=approval['default_due_at'])
+            return await self._save(session, self._change(details, **updates), 'OVERNIGHT_REVIEWED')
+
+    async def revoke_overnight(self, identity, target, reason):
+        async with self.sessions() as session:
+            await self.exposure._lock(session, account_key(target))
+            details = await self._read(session, identity, target)
+            approval = details.overnight_approval
+            if not approval or approval.get('revoked'): return details
+            return await self._save(session,self._change(details,
+                overnight_approval={**approval,'revoked':True,'revoke_reason':reason},
+                effective_due_at=approval['default_due_at']), 'OVERNIGHT_REVOKED')
+
+    async def approve_overnight(self, identity, request):
+        from .options_overnight import inventory_hash, exit_hash
+        async def apply(session):
+            details = await self._read(session, identity, request.context)
+            report = details.overnight_review
+            now = await self._now(session)
+            require(report is not None and report['review_hash'] == request.review_hash and report['allowed']
+                and now < utc_datetime(report['expires_at']) and details.session.status == 'ARMED'
+                and not details.active_close_intent_id and request.expected_version <= details.session.resource_version
+                and inventory_hash(details) == report['inventory_hash'] and exit_hash(details) == report['exit_policy_hash'],
+                'OVERNIGHT_REVIEW_CHANGED', 'Approve a current successful review of this exact holding and exit policy.')
+            require(details.account_evidence is not None and details.account_evidence.complete, 'ACCOUNT_EVIDENCE_UNAVAILABLE', 'Carry needs fresh account reconciliation.')
+            details.account_evidence.require_fresh(now)
+            approval = {**report, 'approved': True, 'approved_at': utc_string(now), 'last_checked_at':utc_string(now), 'command_id': request.command_id}
+            return (await self._save(session, self._change(details, overnight_approval=approval,
+                effective_due_at=report['approved_due_at']), 'OVERNIGHT_APPROVED')).model_dump(mode='json')
+        result = await self._command(request.context, request.command_id, 'OVERNIGHT_APPROVE',
+            {'session_id': identity, 'request': request.model_dump(mode='json')}, apply)
         return ProtectionDetails.model_validate(result)
 
     async def record_lease(self, lease: WriterLease):
@@ -353,16 +417,23 @@ class OptionProtectionRepository:
                         {"key": account_key(target)})
             return result
 
-    async def evaluate(self, identity, target, *, owner, epoch, market=None, time_only=False):
+    async def evaluate(self, identity, target, *, owner, epoch, market=None, time_only=False, underlying=None):
         market = OptionMarketEvidence.model_validate(market.model_dump(mode="json")) if market is not None else None
         async with self.sessions() as session:
             budget = await self.exposure._lock(session, account_key(target))
             details = await self._read(session, identity, target)
             await self._writer(session, details, owner, epoch)
             now = await self._now(session)
-            if time_only and now < utc_datetime(details.spec.exit_policy.due_at) and not budget["global_halt"]:
+            if details.overnight_approval:
+                from .options_overnight import carry_revocation_reason
+                approval = details.overnight_approval
+                revoke_reason = carry_revocation_reason(details, now)
+                if revoke_reason:
+                    details = await self._save(session, self._change(details, effective_due_at=approval['default_due_at'],
+                        overnight_approval={**approval,'revoked':True,'revoke_reason':revoke_reason}), 'OVERNIGHT_REVOKED')
+            if time_only and now < utc_datetime(details.effective_due_at or details.spec.exit_policy.due_at) and not budget["global_halt"]:
                 return details
-            decision, value, premium, reasons = evaluate_protection(details, market, now=now, global_halt=bool(budget["global_halt"]))
+            decision, value, premium, reasons = evaluate_protection(details, market, now=now, global_halt=bool(budget["global_halt"]), underlying=underlying)
             reason = {"DUE_AT": "TIME", "MANUAL_CLOSE": "USER"}.get(decision.reason, decision.reason)
             payload = details.model_dump(mode="json")
             updates = dict(effective_stop_value=decimal_string(decision.state.effective_stop),
@@ -391,6 +462,9 @@ class OptionProtectionRepository:
             result = self._change(details, session=updates, health_reasons=sorted(health),
                 active_close_intent_id=payload["active_close_intent_id"], close_reason=payload["close_reason"],
                 requested_groups=payload["requested_groups"], trailing_active=decision.state.trailing_active,
+                leg_stops={key: decimal_string(value) for key, value in decision.state.leg_stops.items()},
+                underlying_stop=decimal_string(decision.state.underlying_stop) if decision.state.underlying_stop is not None else None,
+                underlying_evidence=underlying.model_dump(mode='json') if underlying else None,
                 market_evidence=market.model_dump(mode="json") if market else None, last_evaluation=evaluation.model_dump(mode="json"))
             return await self._save(session, result, "PROTECTION_EVALUATED")
 

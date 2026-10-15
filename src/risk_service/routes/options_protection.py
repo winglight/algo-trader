@@ -72,3 +72,18 @@ async def replace_close(group_id: str, request: Request, session_id: str = Depen
     guardian = getattr(request.app.state, "option_guardian", None)
     require(guardian is not None, "PROTECTION_UNAVAILABLE", "Guardian is unavailable.")
     return await guardian._orders().replace_group(group_id, command)
+
+
+@router.post('/{session_id}/overnight-review')
+async def overnight_review(request: Request, session_id: str = Depends(identity)):
+    target = await body(request, ExecutionTarget)
+    guardian = getattr(request.app.state, 'option_guardian', None)
+    require(guardian is not None, 'PROTECTION_UNAVAILABLE', 'Guardian is unavailable.')
+    from ..options_overnight import review
+    return await review(guardian, await repository(request).get(session_id, target))
+
+
+@router.post('/{session_id}/overnight-approval')
+async def overnight_approval(request: Request, session_id: str = Depends(identity)):
+    from ati_shared_sdk.common.options.protection import ProtectionCarryApproval
+    return await repository(request).approve_overnight(session_id, await body(request, ProtectionCarryApproval))

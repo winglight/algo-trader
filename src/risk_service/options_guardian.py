@@ -5,6 +5,7 @@ import logging
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from ati_shared_sdk.common.options.schedule import within_entry_window
 from ati_shared_sdk.common.options.canonical import utc_datetime
 from ati_shared_sdk.common.options.allocation_reconciliation import ALLOCATION_CHANGED
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
@@ -144,6 +145,18 @@ class OptionGuardian:
         # Account unavailability cannot erase already committed Orders fills.
         return await self.repository.record_inputs(orders, account, owner=self.instance_id, epoch=state.guardian_epoch)
 
+    async def underlying_input(self, details):
+        policy = details.exit_policy_override or details.spec.exit_policy
+        if self.market is None or policy.rule is None or policy.rule.mode != 'trailSpot':
+            return None
+        from ati_shared_sdk.common.options.underlying_market import UnderlyingScope
+        try:
+            return await self.market.underlying_snapshot(UnderlyingScope(context=details.session.execution_target,
+                underlying=details.spec.legs[0].contract.underlying))
+        except OptionDomainError as exc:
+            LOGGER.warning('Guardian underlying observation unavailable: %s', exc.code)
+            return None
+
     async def evaluate(self, details):
         state, spec = details.session, details.spec
         market = None
@@ -154,13 +167,27 @@ class OptionGuardian:
                     max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms))
             except OptionDomainError as exc:
                 LOGGER.warning("Guardian market observation unavailable: %s", exc.code)
-        return await self.repository.evaluate(state.protection_session_id, state.execution_target,
-            owner=self.instance_id, epoch=state.guardian_epoch, market=market)
+        current = await self.repository.evaluate(state.protection_session_id, state.execution_target,
+            owner=self.instance_id, epoch=state.guardian_epoch, market=market, underlying=await self.underlying_input(details))
+        approval = current.overnight_approval
+        now = datetime.now(timezone.utc)
+        if current.session.status == 'ARMED' and approval and not approval.get('revoked'):
+            from ati_shared_sdk.common.options.schedule import ny_date
+            if ny_date(now) == approval['from_day'] and now < utc_datetime(approval['default_due_at']) and (
+                    now-utc_datetime(approval.get('last_checked_at',approval['approved_at']))).total_seconds() >= 30:
+                from .options_overnight import review
+                try:
+                    current = await review(self,current)
+                except OptionDomainError as exc:
+                    current = await self.repository.revoke_overnight(state.protection_session_id,state.execution_target,exc.code)
+        return current
 
     async def exit_inputs(self, details):
         state = details.session
-        require(self.account is not None and self.market is not None,
-                'EXIT_INPUTS_UNAVAILABLE', 'Closing needs native account and limit quotes.')
+        require(self.account is not None,
+                'EXIT_INPUTS_UNAVAILABLE', 'Closing needs native account evidence.')
+        require(self.market is not None,
+                'EXIT_BLOCKED_PRICE', 'Closing is pending executable native limit quotes.')
         query = ProtectionOrdersQuery(context=state.execution_target, protection_session_id=state.protection_session_id,
             basket_id=details.spec.basket_id, round_id=state.round_id, plan_hash=state.plan_hash)
         market_query = OptionMarketQuery(context=state.execution_target, legs=details.spec.legs,
@@ -173,10 +200,15 @@ class OptionGuardian:
         orders = await self._orders().protection_snapshot(query)
         await self.repository.record_inputs(orders, account, owner=self.instance_id, epoch=state.guardian_epoch)
         return await self.repository.evaluate(state.protection_session_id, state.execution_target,
-            owner=self.instance_id, epoch=state.guardian_epoch, market=market)
+            owner=self.instance_id, epoch=state.guardian_epoch, market=market, underlying=await self.underlying_input(details))
 
     async def close(self, details):
-        details = await self.exit_inputs(details)
+        details = await self.repository.get(details.session.protection_session_id,details.session.execution_target)
+        if details.close_authorization is None:
+            details = await self.exit_inputs(details)
+        # Retry the retained command after an ambiguous intake response.
+        # Orders checks an unaccepted command before dispatch and returns the
+        # original receipt for an accepted one; do not create another permit.
         state = details.session
         authority = await self.repository.authorize_close(state.protection_session_id, state.execution_target,
             owner=self.instance_id, epoch=state.guardian_epoch)
@@ -194,10 +226,11 @@ class OptionGuardian:
         receipt = await self._orders().reconcile_protection(ProtectionTerminalRequest(query=query,
             guardian_instance_id=self.instance_id, guardian_epoch=state.guardian_epoch,
             unaccepted_command=details.entry_authorization.command if abort_unaccepted else None))
-        # The terminal receipt already contains independently read native
-        # Account and Orders evidence. Repeating both reads here expires that
-        # exact proof without adding a new terminal fact.
-        return await self.repository.finalize(receipt, receipt.orders, receipt.account,
+        # The receipt captures terminal facts before Orders releases its close
+        # slots. Verify the post-transaction slots without recollecting native
+        # Account evidence or changing the receipt's financial checkpoint.
+        released = await self._orders().protection_snapshot(query)
+        return await self.repository.finalize(receipt, released, receipt.account,
             owner=self.instance_id, epoch=state.guardian_epoch)
 
     async def replace_close(self, details):
@@ -313,7 +346,7 @@ class OptionGuardian:
                     openings = [item for item in current.orders_evidence.groups
                         if item.order_group.action == "OPEN" and item.order_group.status not in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}]
                     if openings and (current.active_close_intent_id is not None
-                            or utc_datetime(current.spec.entry_policy.entry_deadline) <= utc_datetime(current.orders_evidence.ownership.as_of)
+                            or not within_entry_window(current.spec, utc_datetime(current.orders_evidence.ownership.as_of))
                             or (current.entry_authorization is not None and
                                 utc_datetime(current.entry_authorization.command.expires_at) <= utc_datetime(current.orders_evidence.ownership.as_of))):
                         for item in openings:
