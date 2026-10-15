@@ -1,4 +1,4 @@
-import {priceChart as svg,bindReferenceDrag,chartReferences} from './workspace-chart-prices';
+import {priceChart as svg,bindReferenceDrag,chartReferences,actualChartReferences} from './workspace-chart-prices';
 import {bindChartWorkspace} from './workspace-charts';
 import {optionLabel} from './contract-labels';
 import {workspaceSpec} from './workspace-model';
@@ -8,8 +8,8 @@ type Escape=(value:unknown)=>string;
 type Point={time:number,value:number,label:string};
 const timestamp=(value:unknown)=>Date.parse(String(value));
 const et=(value:unknown)=>Number.isFinite(timestamp(value))?new Date(String(value)).toLocaleString('zh-CN',{timeZone:'America/New_York',hour12:false}):'—';
-const axisTime=(value:number,seconds=false)=>new Date(value).toLocaleTimeString('zh-CN',{timeZone:'America/New_York',hour12:false,hour:'2-digit',minute:'2-digit',...(seconds?{second:'2-digit' as const}:{})});
-const finite=(value:unknown)=>value!==null && value!==undefined && Number.isFinite(Number(value));
+const finite=(value:unknown)=>value!==null && value!==undefined && String(value).trim()!=='' && Number.isFinite(Number(value));
+const marketError=(error:unknown)=>error instanceof ApiError && error.code==='EXECUTION_TARGET_CHANGED'?'当前券商账户与本组合绑定不一致，请核对账户与 Adapter；已保存的价格保持不变。':error instanceof Error?error.message:'行情连接已断开';
 
 export function marketMarkup(item:Row,esc:Escape){
   const spec=workspaceSpec(item);
@@ -24,7 +24,7 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
   const base=`/baskets/${encodeURIComponent(item.basket_id)}/market`,spec=workspaceSpec(item);
   const draftMode=!item.plan?.spec || !!item.draft && item.draft.spec.plan_version!==item.plan?.version;
   const marketContext=draftMode?new URLSearchParams({draft_version:String(item.resource_version)}):new URLSearchParams({plan_id:String(item.plan.plan_id)});
-  let dialogVisible=false;
+  let dialogVisible=false,workspaceSnapshot:Row|null=null,protectionObserved=false;
   let visible=false,summaryVisible=false,positionVisible=false,pricesVisible=false,legsVisible=false,controller:AbortController|undefined,loaded=false,cursor:string|null=null,busy=false;
   let bars:Row[]=[],net:Point[]=[],ticks=new Map<string,[Point[],Point[]]>(),historyTask:Promise<void>|undefined;
   let underlyingTicks:Point[][]=[[],[],[]],underlyingBars:Row[]=[];
@@ -44,7 +44,7 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
   const paintBars=()=>workspace.querySelectorAll<HTMLElement>('[data-market-leg]').forEach(host=>{
     const values=bars.filter(bar=>bar.canonical_id===host.dataset.marketLeg).sort((a,b)=>timestamp(a.time)-timestamp(b.time));
     const leg=spec.legs.find((value:Row)=>value.contract.contract_id===host.dataset.marketLeg);
-    const references=chartReferences(workspace,spec,item,leg.leg_id);
+    const references=[...chartReferences(workspace,spec,item,leg.leg_id),...actualChartReferences(workspaceSnapshot,'leg',protectionObserved,leg.leg_id)];
     const chart=host.querySelector<HTMLElement>('[data-leg-chart]')!;
     chart.innerHTML=svg(ticks.get(host.dataset.marketLeg!) || [],['#16816c','#c18a35'],esc,references,values,spec.entry_policy.max_quote_age_ms,chart.clientWidth);
     if(loaded && !cursor && !values.length)chart.insertAdjacentHTML('beforeend','<p class="section-note" role="status">该时段暂无交易数据</p>');
@@ -52,10 +52,10 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
   const paintUnderlying=()=>{const chart=underlyingHost.querySelector<HTMLElement>('[data-underlying-chart]')!;
     const trigger=workspace.querySelector<HTMLSelectElement>('[name="spot-trigger"]')?.value,opinion=workspace.querySelector<HTMLInputElement>('#enable-opinion')?.checked;
     const value=(name:string)=>workspace.querySelector<HTMLInputElement>(`[name="${name}"]`)?.value;
-    const references=[{value:trigger && trigger!=='none'?value('scenario.entry_spot'):null,label:'实际标的触发价'},{value:opinion?value('scenario.target_spot'):null,label:'用户目标假设',color:'#16816c'},{value:opinion?value('scenario.stop_spot'):null,label:'用户压力假设',color:'#d45d64'}];
+    const references=[{value:trigger && trigger!=='none'?value('scenario.entry_spot'):null,label:'实际标的触发价'},{value:opinion?value('scenario.target_spot'):null,label:'用户目标假设',color:'#16816c'},{value:opinion?value('scenario.stop_spot'):null,label:'用户压力假设',color:'#d45d64'},...actualChartReferences(workspaceSnapshot,'underlying',protectionObserved)];
     chart.innerHTML=svg(underlyingTicks,['#16816c','#c18a35','#4d6cd8'],esc,references,underlyingBars,spec.entry_policy.max_quote_age_ms,chart.clientWidth);};
   const paintNet=()=>{const chart=pane.querySelector<HTMLElement>('[data-net-chart]')!;
-    chart.innerHTML=svg([net],['#4d6cd8'],esc,chartReferences(workspace,spec,item),[],spec.entry_policy.max_quote_age_ms,chart.clientWidth);
+    chart.innerHTML=svg([net],['#4d6cd8'],esc,[...chartReferences(workspace,spec,item),...actualChartReferences(workspaceSnapshot,'net',protectionObserved)],[],spec.entry_policy.max_quote_age_ms,chart.clientWidth);
   };
   const chartWidths=new WeakMap<Element,number>();
   let drawFrame:number|undefined;
@@ -71,7 +71,8 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
   workspace.querySelectorAll('.workspace-chart').forEach(chart=>resize.observe(chart));
   bindReferenceDrag(workspace,signal);
   workspace.addEventListener('workspace-reference-changed',draw,{signal});
-  workspace.addEventListener('input',event=>{const target=event.target as HTMLInputElement;if(target.name?.startsWith('scenario.') || target.name==='spot-trigger' || target.id==='enable-opinion')draw();},{signal});
+  workspace.addEventListener('workspace-observation',event=>{const detail=(event as CustomEvent<Row>).detail;if(detail.workspace){workspaceSnapshot=detail.workspace;protectionObserved=true;}else if(detail.error || detail.workspace_error)protectionObserved=false;draw();},{signal});
+  for(const type of ['input','change'])workspace.addEventListener(type,event=>{const target=event.target as HTMLInputElement;if(target.name?.startsWith('scenario.') || target.name==='spot-trigger' || target.id==='enable-opinion')draw();},{signal});
   async function history(morePages:boolean,current:AbortController){
     if(busy)return;busy=true;more.disabled=true;
     try{const query=new URLSearchParams(marketContext);query.set('timeframe',timeframe.value);query.set('limit','200');if(morePages && cursor){query.set('cursor',cursor);if(historyWindow){query.set('time_from',historyWindow.from);query.set('time_to',historyWindow.to);}}
@@ -86,11 +87,11 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
         underlyingBars=underlying?.bars || [];paintUnderlying();
         if(!underlying)underlyingHost.querySelector('[data-underlying-quality]')!.textContent=page.underlying_error?.message || '暂无底层成交数据';
       }
-    }catch(error){if(!current.signal.aborted)status.textContent=error instanceof Error?error.message:'行情读取失败';}
+    }catch(error){if(!current.signal.aborted)status.textContent=marketError(error);}
     finally{busy=false;more.disabled=false;}
   }
   function frame(value:Row,type:string){
-    if(type==='market_error')throw new Error(value.message || '行情连接已断开');
+    if(type==='market_error')throw new ApiError(value.code||'OPTION_STREAM_ENDED',value.message || '行情连接已断开',['EXECUTION_TARGET_CHANGED','CHART_PLAN_CHANGED','CHART_DRAFT_CHANGED','OPTION_CONTEXT_REQUIRED'].includes(value.code)?409:503);
     if(type!=='market_quote' || (draftMode?value.draft_version!==item.resource_version:value.plan_id!==item.plan.plan_id))return;
     workspace.dispatchEvent(new CustomEvent('workspace-observation',{detail:value}));
     status.textContent=`更新 ${et(value.observed_at)} ET`;
@@ -140,7 +141,7 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
       while(!current.signal.aborted && eligible()){
         try{await watchStream(base+'/events?'+new URLSearchParams(marketContext),current.signal,(value,type)=>{if(type==='market_quote')failures=0;frame(value,type);});
           if(!current.signal.aborted)invalidate('行情连接已结束，正在恢复推送');}
-        catch(error){if(current.signal.aborted)break;invalidate(error instanceof Error?error.message:'行情连接已断开');
+        catch(error){if(current.signal.aborted)break;invalidate(marketError(error));
           if(error instanceof ApiError && [401,403,409,422].includes(error.status))break;}
         if(current.signal.aborted || !eligible())break;
         await new Promise<void>(resolve=>{const done=()=>{clearTimeout(timer);current.signal.removeEventListener('abort',done);resolve();};
