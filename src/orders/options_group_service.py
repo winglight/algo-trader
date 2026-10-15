@@ -3,19 +3,22 @@
 import asyncio
 import logging
 
-from ati_shared_sdk.common.options.errors import OptionDomainError, require
+from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.models import OptionOrderGroupCommand
 from .options_dispatch import OptionGroupDispatchRepository
 from .options_cancel import OptionCancelRepository
+from .options_store import row
+from ati_shared_sdk.common.change_workers import run_change_worker
 
 LOGGER = logging.getLogger(__name__)
 
 
 class OptionGroupService:
-    def __init__(self, repository, *, guard, risk, runner=None):
+    def __init__(self, repository, *, guard, risk, runner=None, signals=None):
         self.repository, self.guard, self.risk = repository, guard, risk
         self.runner = runner
         self.emergency = None
+        self.signals = signals
         self.dispatches = OptionGroupDispatchRepository(repository.sessions)
         self.cancels = OptionCancelRepository(repository.sessions)
 
@@ -106,25 +109,48 @@ class OptionGroupService:
                 await self.dispatches.finish(command)
             raise
 
-    async def run_once(self):
-        for command, recover in await self.cancels.pending():
-            try:
-                await self.dispatch_cancel(command, recover=recover)
-            except OptionDomainError as exc:
-                LOGGER.warning("Option cancellation %s awaits reconciliation: %s", command.request.command_id, exc.code)
-        for command in await self.dispatches.pending():
-            try:
-                await self.dispatch(command)
-            except OptionDomainError as exc:
-                LOGGER.warning("Option group %s awaits dispatch/reconciliation: %s", command.order_group.order_group_id, exc.code)
+    async def _pending_batches(self, repository, *, drain, as_of, account_keys):
+        if not drain:
+            yield await repository.pending()
+            return
+        after = None
+        while True:
+            batch, after = await repository.pending_page(after=after, as_of=as_of, account_keys=account_keys)
+            yield batch
+            if after is None:
+                return
+
+    async def run_once(self, *, account_keys=None, drain=False):
+        as_of = None
+        if drain:
+            async with self.repository.sessions() as session:
+                as_of = (await row(session, 'SELECT UTC_TIMESTAMP(6) AS now', {}))['now']
+        async for batch in self._pending_batches(self.cancels, drain=drain, as_of=as_of, account_keys=account_keys):
+            for command, recover in batch:
+                try:
+                    await self.dispatch_cancel(command, recover=recover)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    LOGGER.warning("Option cancellation %s awaits reconciliation: %s", command.request.command_id,
+                                   getattr(exc, 'code', type(exc).__name__))
+        async for batch in self._pending_batches(self.dispatches, drain=drain, as_of=as_of, account_keys=account_keys):
+            for command in batch:
+                try:
+                    await self.dispatch(command)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    LOGGER.warning("Option group %s awaits dispatch/reconciliation: %s", command.order_group.order_group_id,
+                                   getattr(exc, 'code', type(exc).__name__))
 
     async def run(self):
-        while True:
-            try:
-                await self.run_once()
-            except Exception:
-                LOGGER.exception("Option group dispatch pass failed")
-            await asyncio.sleep(1)
+        async def process(keys):
+            await self.run_once(account_keys=keys, drain=True)
+        await run_change_worker(self.signals, process, logger=LOGGER,
+            topics={'orders.options.dispatch', 'orders.options.facts', 'orders.options.context',
+                    'options.account', 'risk.options.authority'},
+            registry_services={'broker-runner', 'risk', 'account'})
 
     async def _adapter_identity(self, target):
         from ati_shared_sdk.common.options.market_reads import market_scope

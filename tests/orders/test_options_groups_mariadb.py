@@ -31,6 +31,8 @@ from src.orders.options_leases import OptionWriterLeaseRepository
 from src.orders.options_ownership import payload, rows
 from src.orders.options_store import row
 from src.orders.models import OrderRecord, OrderSource
+from ati_shared_sdk.common.change_workers import notifying_sessions
+from src.orders.options_group_service import OptionGroupService
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = json.loads((Path(__file__).parent / "fixtures/options-journal.json").read_text())
@@ -181,6 +183,70 @@ def test_eight_duplicate_commands_create_one_pending_group_exact_leg_orders_and_
             assert all(OrderRecord.from_row(record).order_source is OrderSource.OPTIONS for record in records)
             assert all(record["price_decimal"] is None and record["adapter_order_id"] is None for record in records)
             assert await lots(sessions, target) == []
+    asyncio.run(scenario())
+
+
+def test_committed_intake_wakes_background_dispatch_once_without_timer_or_manual_sweep():
+    async def scenario():
+        async with database() as (_, _, sessions, target):
+            spec, command = inputs(target)
+            class Signals:
+                def __init__(self):
+                    self.queue = asyncio.Queue()
+                    self.waiting = asyncio.Event()
+                def notify(self, topic, subject):
+                    self.queue.put_nowait([(topic, subject)])
+                async def open(self):
+                    return self
+                async def wait(self):
+                    self.waiting.set()
+                    return await self.queue.get()
+            signals = Signals()
+            repository = OptionOrderGroupRepository(notifying_sessions(sessions, signals))
+            service = OptionGroupService(repository, guard=None, risk=None, signals=signals)
+            observed, dispatched = asyncio.Event(), []
+            async def dispatch(received):
+                dispatched.append(received)
+                observed.set()
+            service.dispatch = dispatch
+            worker = asyncio.create_task(service.run())
+            try:
+                await asyncio.wait_for(signals.waiting.wait(), 2)
+                assert not dispatched
+                await OptionWriterLeaseRepository(sessions).claim(command.order_group.protection_session_id,
+                    WriterLeaseClaim(context=target, guardian_instance_id='guardian', command_id='lease'))
+                await repository.accept(command, spec, adapter_id='alpaca_paper', issuer='options', guardian_instance_id='guardian')
+                await asyncio.wait_for(observed.wait(), 2)
+                assert dispatched == [command]
+                # Exact command replay has no new transaction effect or hint.
+                await repository.accept(command, spec, adapter_id='alpaca_paper', issuer='options', guardian_instance_id='guardian')
+                for _ in range(30):
+                    await asyncio.sleep(0)
+                assert dispatched == [command]
+            finally:
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
+    asyncio.run(scenario())
+
+
+def test_dispatch_recovery_pages_past_failed_queue_head_in_original_queue_order():
+    async def scenario():
+        async with database() as (repository, _, sessions, target):
+            for index in range(101):
+                spec, command = inputs(target, suffix=f'{index:03}')
+                await prepare(repository, sessions, spec, command)
+            async with sessions() as session:
+                expected = await rows(session, '''SELECT group_id FROM option_order_group
+                    WHERE account_key=:key ORDER BY created_at,group_id''', {'key': account_key(target)})
+            service = OptionGroupService(repository, guard=None, risk=None)
+            attempted = []
+            async def unavailable(command):
+                attempted.append(command.order_group.order_group_id)
+                raise ConnectionError('retain unresolved command')
+            service.dispatch = unavailable
+            await service.run_once(account_keys={account_key(target)}, drain=True)
+            assert attempted == [record['group_id'] for record in expected]
+            assert len(attempted) == len(set(attempted)) == 101
     asyncio.run(scenario())
 
 

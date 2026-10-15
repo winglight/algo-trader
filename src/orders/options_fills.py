@@ -7,6 +7,7 @@ broker calls and no order-submission authority here.
 
 from decimal import Decimal
 from typing import Callable
+from ati_shared_sdk.common.change_workers import notify_committed
 
 from algo_trader_broker_sdk.metadata import empty_adapter_metadata
 from ati_shared_sdk.common.options.account_evidence import account_key
@@ -48,6 +49,7 @@ class OptionFillRepository:
             WHERE account_key=:key""", {"key": account["account_key"], "sequence": sequence})
 
         account["account_sequence"] = sequence
+        notify_committed(session, 'orders.options.facts', account['account_key'])
 
     async def _check_leg(self, session, target, order_id, fill):
         row = await self._row(session, "SELECT * FROM orders WHERE id=:id FOR UPDATE", {"id": order_id})
