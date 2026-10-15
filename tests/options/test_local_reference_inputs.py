@@ -76,7 +76,7 @@ async def test_model_reads_quotes_together_after_runner_references_and_rejects_n
         now = utc_string(datetime.now(timezone.utc))
         return dict(context=q.context.model_dump(mode='json'), underlying=q.underlying,
             bid='600', ask='601', last=None, bid_size='1', ask_size='1', as_of=now, observed_at=now,
-            feed=feed, source=q.context.broker+':native_stock_market', quote_time_basis='PROVIDER_SNAPSHOT')
+            feed=feed, source=q.context.broker+':native_stock_market', price_quality='CURRENT', quote_time_basis='PROVIDER_SNAPSHOT')
     service = SimpleNamespace(snapshot=lambda _: read('options'), underlying_snapshot=lambda _: read('underlying'))
     request = SimpleNamespace(context=q.context, legs=[SimpleNamespace(contract=SimpleNamespace(underlying=q.underlying))], market_query=lambda: None)
     with pytest.raises(OptionDomainError, match='UNDERLYING_QUOTE_MISSING'):
@@ -128,7 +128,7 @@ async def test_expired_model_calculation_is_typed_http_error_without_extending_q
     market = SimpleNamespace(quotes=quotes, snapshot_hash='a'*64, expires_at=utc_string(started+timedelta(seconds=3)))
     native = dict(context=q.context.model_dump(mode='json'), underlying='SPY', bid='600', ask='600.01',
         last=None, bid_size='10', ask_size='10', as_of=at, observed_at=at, feed='SIP',
-        source='ALPACA:native_stock_market', quote_time_basis='PROVIDER_SNAPSHOT')
+        source='ALPACA:native_stock_market', price_quality='CURRENT', quote_time_basis='PROVIDER_SNAPSHOT')
     service = SimpleNamespace(snapshot=AsyncMock(return_value=market), underlying_snapshot=AsyncMock(return_value=native),
         runner=SimpleNamespace(guard_option_context=AsyncMock()))
     service.model_inputs = lambda query: source.read(service, query)
@@ -164,7 +164,7 @@ async def test_model_resamples_older_underlying_once_without_retiming(first_ms, 
     def native(ms, feed='SIP'):
         return dict(context=reference.context.model_dump(mode='json'), underlying='SPY', bid='600', ask='600.01',
             last=None, bid_size='10', ask_size='10', as_of=stamp(ms), observed_at=stamp(ms), feed=feed,
-            source='ALPACA:native_stock_market', quote_time_basis='PROVIDER_SNAPSHOT')
+            source='ALPACA:native_stock_market', price_quality='CURRENT', quote_time_basis='PROVIDER_SNAPSHOT')
     option = SimpleNamespace(contract_id='fixed-leg', bid='1', ask='2', as_of=stamp(1500))
     market = SimpleNamespace(quotes=[option])
     service = SimpleNamespace(snapshot=AsyncMock(return_value=market),

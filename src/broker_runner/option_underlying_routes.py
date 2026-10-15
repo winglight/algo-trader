@@ -74,7 +74,7 @@ async def snapshot(request: Request):
             bid=price(native.get('bid')), ask=price(native.get('ask')), last=price(native.get('last')),
             bid_size=price(native.get('bidSize')), ask_size=price(native.get('askSize')),
             as_of=quote_at, observed_at=utc_string(datetime.now(timezone.utc)),
-            feed=str(native.get('dataFeed') or 'UNKNOWN'),
+            feed=str(native.get('dataFeed') or 'UNKNOWN'), price_quality=native.get('dataQuality') or 'UNKNOWN',
             quote_time_basis='PROVIDER_QUOTE' if native.get('quoteTimestamp') else 'PROVIDER_SNAPSHOT',
             source=query.context.broker+':native_stock_market').model_dump(mode='json')
     except ValidationError as exc:
