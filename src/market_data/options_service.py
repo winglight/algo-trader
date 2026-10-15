@@ -19,8 +19,32 @@ from ati_shared_sdk.common.options.semantics import execution_status_available
 
 class OptionMarketService:
     def __init__(self, runner, *, model_source=None):
+        from .option_read_cache import OptionReadCache
         self.runner = runner
         self.model_source = model_source
+        self.read_cache = OptionReadCache()
+
+    async def _native_cached(self, method, request):
+        # Keys include the entire account/profile/generation, feed, contracts
+        # and requested quality bounds. A hit never renews broker timestamps.
+        key = (method, digest(dataclass_to_payload(request)))
+        now = lambda: datetime.now(timezone.utc)
+        if method == "option_capabilities":
+            ttl = 5
+            valid = lambda value: utc_datetime(value.observed_at) <= now() < utc_datetime(value.expires_at)
+        elif method == "qualify_option_contracts":
+            ttl = 5
+            valid = lambda value: all(item.status == "EXACT" and item.binding is not None
+                and 0 <= (now() - utc_datetime(item.binding.qualified_at)).total_seconds() < 5
+                for item in value.results)
+        elif method == "option_snapshot":
+            ttl = min(1, request.max_age_ms / 1000)
+            valid = lambda value: value.complete and bool(value.quotes) and all(
+                0 <= (now() - utc_datetime(item.quote_at)).total_seconds() <= ttl
+                for item in value.quotes)
+        else:
+            return await getattr(self.runner, method)(request)
+        return await self.read_cache.read(key, lambda: getattr(self.runner, method)(request), ttl=ttl, valid=valid)
 
     async def model_inputs(self, query):
         require(self.model_source is not None, "MODEL_SOURCE_UNCONFIGURED", "Market model references are not configured.")
@@ -54,9 +78,9 @@ class OptionMarketService:
         if method == 'qualify_option_contracts':
             from ati_shared_sdk.common.broker.option_catalog_lock import option_catalog_lock
             async with option_catalog_lock(scope.execution_target, scope.profile_id, scope.expected_generation):
-                result = await getattr(self.runner, method)(request)
+                result = await self._native_cached(method, request)
         else:
-            result = await getattr(self.runner, method)(request)
+            result = await self._native_cached(method, request)
         await self.runner.guard_option_context(scope)
         return result
 
@@ -91,14 +115,14 @@ class OptionMarketService:
             account=target.account_id, environment=target.environment.lower(), expected_generation=target.expected_generation)
         guard = OptionScope(**scope)
         await self.runner.guard_option_context(guard)
-        capabilities = await self.runner.option_capabilities(guard)
+        capabilities = await self._native_cached("option_capabilities", guard)
         now = datetime.now(timezone.utc)
         require(utc_datetime(capabilities.observed_at) <= now < utc_datetime(capabilities.expires_at),
                 "CAPABILITY_EXPIRED", "Market capabilities need refresh.")
         contracts = tuple(OptionContract(canonical_id=leg.contract.contract_id,
             key=OptionContractKey(**leg.contract.model_dump(exclude={"contract_id"})), last_trade_at=None,
             exercise_cutoff_at=None, calendar_version=None, status="UNKNOWN") for leg in query.legs)
-        qualified = await self.runner.qualify_option_contracts(QualificationRequest(**scope, contracts=contracts))
+        qualified = await self._native_cached("qualify_option_contracts", QualificationRequest(**scope, contracts=contracts))
         by_id = {binding.contract_id: binding for binding in query.bindings}
         bindings = []
         for result in qualified.results:
@@ -126,7 +150,7 @@ class OptionMarketService:
                 "OPTIONS_QUOTES_UNAVAILABLE", "This connection does not currently supply option quotes.")
         from ati_shared_sdk.common.options.market_reads import select_option_feed
         feed = select_option_feed(capabilities, query.feed)
-        native = await self.runner.option_snapshot(SnapshotRequest(**scope, bindings=tuple(bindings), feed=feed,
+        native = await self._native_cached("option_snapshot", SnapshotRequest(**scope, bindings=tuple(bindings), feed=feed,
             purpose=query.purpose, max_age_ms=query.max_age_ms, max_leg_skew_ms=query.max_leg_skew_ms))
         await self.runner.guard_option_context(guard)
         now = datetime.now(timezone.utc)
