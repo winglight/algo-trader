@@ -174,8 +174,8 @@ def test_ib_opt_and_bag_retain_native_identity_before_socket_send(monkeypatch):
                 service = GuardedOptionCancel(GuardedOptionDispatch(repository, context,
                     orders=SimpleNamespace(authorize_cancel=authorize)))
                 native_retain = service.retain_native
-                async def persisted(checked, native, retained_original, raw):
-                    await native_retain(checked, native, retained_original, raw)
+                async def persisted(checked, native, retained_original, raw, *, proof):
+                    await native_retain(checked, native, retained_original, raw,proof=proof)
                     async with sessions() as session:
                         row = (await session.execute("""SELECT * FROM broker_option_cancel
                             WHERE account_key=:key AND command_id=:id""",
@@ -248,7 +248,8 @@ def test_ib_opt_and_bag_retain_native_identity_before_socket_send(monkeypatch):
 
                 await repository.begin(command, FixtureApproval(), request)
                 async def retain(payload):
-                    await repository.retain_native(command, request, payload)
+                    from src.broker_adapters.options.ibkr.extension import IBOptionHostExtension
+                    await repository.retain_native(command, request, payload,proof=IBOptionHostExtension().preparation(payload))
                     async with sessions() as session:
                         row = (await session.execute("""SELECT prepared_native_payload,prepared_native_hash,phase
                             FROM broker_option_dispatch WHERE account_key=:key AND group_id=:id""",

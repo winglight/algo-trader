@@ -81,13 +81,15 @@ class OptionDispatchRepository:
                     command_hash=command.payload_hash, phase="ACKNOWLEDGED" if wire is not None else "UNKNOWN",
                     receipt=canonical_bytes(wire).decode() if wire else None, hash=digest(wire) if wire else None))
 
-    async def retain_native(self, command, native, payload):
+    async def retain_native(self, command, native, payload, *, proof):
         require(type(payload) is bytes and 0 < len(payload) <= 1024 * 1024,
                 "NATIVE_PREPARATION_INVALID", "Native preparation must be bounded original bytes.")
         wire = strict_json_loads(payload)
-        require(type(wire) is dict and wire.get("source") == "IB_OPTION_PREPARATION_V1"
-                and wire.get("request_fingerprint") == order_fingerprint(native)
-                and wire.get("command_id") == native.command_id and wire.get("order_ref") == native.client_order_id,
+        from src.broker_adapters.options.base import NativePreparationProof
+        require(type(proof) is NativePreparationProof and proof.provider_id == command.order_group.execution_target.broker
+                and type(wire) is dict and proof.payload_hash == digest(wire)
+                and proof.request_fingerprint == order_fingerprint(native)
+                and proof.command_id == native.command_id and proof.client_order_ref == native.client_order_id,
                 "NATIVE_PREPARATION_INVALID", "Native preparation changed the authorized option request.")
         serialized = canonical_bytes(wire).decode()
         async with self.sessions() as session:
@@ -181,7 +183,9 @@ class GuardedOptionDispatch:
             native_options = {}
             if getattr(active, "option_native_preparation_version", None) == 1:
                 async def retain_native(payload):
-                    await self.repository.retain_native(command, native, payload)
+                    from src.broker_adapters.options import state_extension
+                    proof = state_extension(active).preparation(payload)
+                    await self.repository.retain_native(command, native, payload, proof=proof)
                 native_options = dict(retain_native=retain_native, option_shape=shape)
             result = await self.context.guarded_option_order(scope, native, authorize=authorize, check_authority=check, **native_options)
             require(result.status != "SUBMISSION_UNKNOWN", "OPTION_DISPATCH_UNKNOWN",

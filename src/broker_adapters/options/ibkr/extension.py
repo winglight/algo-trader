@@ -1,9 +1,21 @@
 """IB-specific native source interpretation and durable host state."""
-from ..base import OptionHostExtension
+from ..base import OptionHostExtension, NativePreparationProof
+from ati_shared_sdk.common.options.canonical import digest,strict_json_loads
+from ati_shared_sdk.common.options.errors import require
 
 
 class IBOptionHostExtension(OptionHostExtension):
     provider_id = 'IBKR'
+
+    def preparation(self, payload, *, cancel=False):
+        code='NATIVE_CANCEL_INVALID' if cancel else 'NATIVE_PREPARATION_INVALID'
+        require(type(payload) is bytes and 0 < len(payload) <= 1024*1024,code,'Native preparation must contain bounded original bytes.')
+        wire=strict_json_loads(payload)
+        require(type(wire) is dict and wire.get('source')==('IB_OPTION_CANCEL_PREPARATION_V1' if cancel else 'IB_OPTION_PREPARATION_V1'),
+                code,'Unknown native preparation format.')
+        return NativePreparationProof(self.provider_id,digest(wire),wire.get('command_id'),wire.get('request_fingerprint'),
+            client_order_ref=wire.get('order_ref'),parent_order_ref=wire.get('parent_order_ref'),
+            original_fingerprint=wire.get('original_fingerprint'))
 
     async def process_source(self, sessions, target, raw):
         from .options_flex_trades import SOURCE,FlexTradeCancellations

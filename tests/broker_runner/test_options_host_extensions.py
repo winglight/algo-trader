@@ -34,6 +34,27 @@ def test_installed_adapter_can_supply_its_own_host_extension_without_core_provid
     assert state_extension(adapter) is extension
 
 
+@pytest.mark.parametrize('cancel',[False,True])
+def test_native_preparation_parser_attests_original_payload_and_generic_authority_references(cancel):
+    from src.broker_adapters.options.ibkr.extension import IBOptionHostExtension
+    from ati_shared_sdk.common.options.canonical import canonical_bytes,digest
+    wire=dict(source='IB_OPTION_CANCEL_PREPARATION_V1' if cancel else 'IB_OPTION_PREPARATION_V1',
+        command_id='command',request_fingerprint='a'*64,order_ref='client',parent_order_ref='parent',original_fingerprint='b'*64)
+    proof=IBOptionHostExtension().preparation(canonical_bytes(wire),cancel=cancel)
+    assert proof.provider_id=='IBKR' and proof.payload_hash==digest(wire) and proof.command_id=='command'
+    assert proof.request_fingerprint=='a'*64 and proof.client_order_ref=='client'
+    assert proof.parent_order_ref=='parent' and proof.original_fingerprint=='b'*64
+
+
+@pytest.mark.parametrize('wire',[{},dict(source='other'),dict(source='IB_OPTION_CANCEL_PREPARATION_V1')])
+def test_invalid_native_preparation_does_not_reach_transport(monkeypatch,wire):
+    from src.broker_adapters.options.ibkr import extension as native
+    from ati_shared_sdk.common.options.canonical import canonical_bytes
+    def forbidden(*a,**k):raise AssertionError('Invalid preparation reached transport')
+    monkeypatch.setattr(native,'NativePreparationProof',forbidden)
+    with pytest.raises(OptionDomainError):native.IBOptionHostExtension().preparation(canonical_bytes(wire))
+
+
 @pytest.mark.asyncio
 async def test_native_statement_route_rejects_undeclared_format_after_verifying_account():
     import base64

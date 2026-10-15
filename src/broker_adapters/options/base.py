@@ -1,5 +1,17 @@
 """Optional native persistence hooks; financial ownership remains in Orders."""
 from ati_shared_sdk.common.options.errors import OptionDomainError
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class NativePreparationProof:
+    provider_id: str
+    payload_hash: str
+    command_id: str
+    request_fingerprint: str
+    client_order_ref: str | None = None
+    parent_order_ref: str | None = None
+    original_fingerprint: str | None = None
 
 
 class OptionHostExtension:
@@ -16,3 +28,6 @@ class OptionHostExtension:
 
     def statement_store(self, archive, scope):
         raise OptionDomainError('FLEX_BROKER_INVALID','Active adapter does not declare this native statement format.')
+
+    def preparation(self, payload, *, cancel=False):
+        raise OptionDomainError('NATIVE_PREPARATION_INVALID','Adapter does not declare native preparation decoding.')
