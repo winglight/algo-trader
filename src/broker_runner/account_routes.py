@@ -322,6 +322,11 @@ async def get_fund_state(profile_id: str, request: Request) -> Mapping[str, Any]
     }
 
 
+@router.post("/profiles/{profile_id}/fund-state/refresh")
+async def refresh_fund_state(profile_id: str, request: Request):
+    return await _domain(_service(request).refresh_funds(profile_id))
+
+
 @router.get("/profiles/{profile_id}/equity")
 async def get_equity(
     profile_id: str,
