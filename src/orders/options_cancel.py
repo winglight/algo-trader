@@ -83,11 +83,28 @@ class OptionCancelRepository:
             return accepted
 
     async def pending(self):
+        return (await self.pending_page())[0]
+
+    async def pending_page(self, *, after=None, as_of=None, account_keys=None):
+        params, predicate = {}, ''
+        if after is not None:
+            params.update(after_time=after[0], after_key=after[1], after_id=after[2])
+            predicate += ' AND (c.created_at,c.account_key,c.command_id)>(:after_time,:after_key,:after_id)'
+        if as_of is not None:
+            params['as_of'] = as_of
+            predicate += ' AND c.created_at<=:as_of'
+        if account_keys is not None:
+            if not account_keys:
+                return [], None
+            params.update({f'key_{i}': key for i, key in enumerate(sorted(account_keys))})
+            predicate += ' AND c.account_key IN (' + ','.join(':'+key for key in params if key.startswith('key_')) + ')'
         async with self.sessions() as session:
-            result = await rows(session, """SELECT c.command_payload,c.phase FROM option_cancel_command c
+            result = await rows(session, """SELECT c.command_payload,c.phase,c.created_at,c.account_key,c.command_id FROM option_cancel_command c
                 JOIN option_order_group g ON g.group_id=c.group_id WHERE c.phase IN ('PENDING','SENDING','UNKNOWN')
-                AND g.status NOT IN ('FILLED','CANCELED','REJECTED','EXPIRED') ORDER BY c.created_at LIMIT 100""", {})
-            return [(OptionCancelCommand.model_validate(payload(item["command_payload"])), item["phase"] != "PENDING") for item in result]
+                AND g.status NOT IN ('FILLED','CANCELED','REJECTED','EXPIRED')""" + predicate +
+                ' ORDER BY c.created_at,c.account_key,c.command_id LIMIT 100', params)
+            cursor = (result[-1]['created_at'], result[-1]['account_key'], result[-1]['command_id']) if len(result) == 100 else None
+            return [(OptionCancelCommand.model_validate(payload(item["command_payload"])), item["phase"] != "PENDING") for item in result], cursor
 
     async def authorize(self, command):
         target, group = command.request.context, command.original.order_group

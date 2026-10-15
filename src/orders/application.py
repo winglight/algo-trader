@@ -502,37 +502,39 @@ def create_app(
         else:
             repository_obj = repository
 
-        writer_repository = resources.option_writer_repository
-        if writer_repository is None:
-            writer_repository = OptionWriterLeaseRepository(repository_obj.session_factory)
         option_changes = None
         if resources.redis_manager is not None:
             from ati_shared_sdk.common.change_signals import ChangeSignals
             option_changes = ChangeSignals(resources.redis_manager)
-            if hasattr(writer_repository, 'signals'):
-                writer_repository.signals = option_changes
+        from ati_shared_sdk.common.change_workers import notifying_sessions
+        option_sessions = notifying_sessions(repository_obj.session_factory, option_changes)
+        writer_repository = resources.option_writer_repository
+        if writer_repository is None:
+            writer_repository = OptionWriterLeaseRepository(option_sessions)
+        if option_changes is not None and hasattr(writer_repository, 'signals'):
+            writer_repository.signals = option_changes
         app.state.option_writer_service = OptionWriterLeaseService(writer_repository, resources.option_context_guard)
         app.state.option_journal_collector = resources.option_journal_collector or OptionJournalCollector(
-            repository_obj.session_factory, option_runner_client or getattr(resources.option_context_guard, "client", None),
+            option_sessions, option_runner_client or getattr(resources.option_context_guard, "client", None),
             resources.option_context_guard)
         if resources.option_journal_collector is None and resources.redis_manager is not None:
             app.state.option_journal_collector.signals = option_changes
         if resources.option_journal_collector is None and option_account is not None:
             app.state.option_journal_collector.account_fees = OptionAccountFeeCollector(
-                repository_obj.session_factory, option_account, resources.option_context_guard)
+                option_sessions, option_account, resources.option_context_guard)
         app.state.option_fee_review_service = OptionFeeReviewService(
             getattr(app.state.option_journal_collector, "account_fees", None) or OptionAccountFeeCollector(
-                repository_obj.session_factory, option_account, resources.option_context_guard))
+                option_sessions, option_account, resources.option_context_guard))
         app.state.option_ownership_service = OptionOwnershipService(
-            resources.option_ownership_repository or OptionOwnershipRepository(repository_obj.session_factory),
+            resources.option_ownership_repository or OptionOwnershipRepository(option_sessions),
             resources.option_context_guard, option_runner_client or getattr(resources.option_context_guard, "client", None),
             collector=app.state.option_journal_collector)
         app.state.option_terminal_service = OptionTerminalService(app.state.option_ownership_service, account=option_account)
         app.state.option_lifecycle_service = OptionLifecycleAllocationService(app.state.option_ownership_service, option_account)
         app.state.option_group_service = OptionGroupService(
-            resources.option_group_repository or OptionOrderGroupRepository(repository_obj.session_factory),
+            resources.option_group_repository or OptionOrderGroupRepository(option_sessions),
             guard=resources.option_context_guard, risk=option_risk,
-            runner=option_runner_client or getattr(resources.option_context_guard, "client", None))
+            runner=option_runner_client or getattr(resources.option_context_guard, "client", None), signals=option_changes)
         app.state.option_emergency_service = OptionEmergencyService(app.state.option_group_service,
             ownership=app.state.option_ownership_service, terminal=app.state.option_terminal_service,
             collector=app.state.option_journal_collector, market=option_market)

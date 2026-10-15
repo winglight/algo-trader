@@ -1,6 +1,7 @@
 """Owned lots derived transactionally from exact fills and allocated lifecycle facts."""
 
 from decimal import Decimal
+from ati_shared_sdk.common.change_workers import notify_committed
 
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads
@@ -27,6 +28,14 @@ async def group_event(session, state, kind, value):
         {"id": digest([state["group_id"], state["resource_version"], kind]), "key": state["account_key"],
          "group": state["group_id"], "version": state["resource_version"], "kind": kind,
          "payload": canonical_bytes(value).decode()})
+    notify_committed(session, 'orders.options.state', state['account_key'])
+    # Outputs such as DISPATCH_UNRESOLVED must not wake their own dispatcher.
+    # New commands and independently changed facts have separate input topics.
+    if kind in {'CLAIM_RESERVATION', 'VERIFY_CLOSE_PERMIT', 'CANCEL_REQUESTED'}:
+        notify_committed(session, 'orders.options.dispatch', state['account_key'])
+    if kind in {'OWNERSHIP_UPDATED', 'PROGRESS_UPDATED', 'ALLOCATION_RECONCILED',
+                'CLOSE_RECONCILED', 'TERMINAL_RECONCILED', 'LIFECYCLE_ALLOCATED', 'DELIVERY_STOCK_EXIT_SETTLED'}:
+        notify_committed(session, 'orders.options.facts', state['account_key'])
 
 
 async def ownership_projection(session, target, *, exclude_lifecycle_activity=None):

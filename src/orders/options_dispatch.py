@@ -20,11 +20,27 @@ class OptionGroupDispatchRepository:
         self.sessions, self.leases = sessions, OptionWriterLeaseRepository(sessions)
 
     async def pending(self):
+        return (await self.pending_page())[0]
+
+    async def pending_page(self, *, after=None, as_of=None, account_keys=None):
+        params, predicate = {}, ''
+        if after is not None:
+            params.update(after_time=after[0], after_id=after[1])
+            predicate += ' AND (created_at,group_id)>(:after_time,:after_id)'
+        if as_of is not None:
+            params['as_of'] = as_of
+            predicate += ' AND created_at<=:as_of'
+        if account_keys is not None:
+            if not account_keys:
+                return [], None
+            params.update({f'key_{i}': key for i, key in enumerate(sorted(account_keys))})
+            predicate += ' AND account_key IN (' + ','.join(':'+key for key in params if key.startswith('key_')) + ')'
         async with self.sessions() as session:
-            pending = await rows(session, """SELECT request FROM option_order_group WHERE
+            pending = await rows(session, """SELECT request,created_at,group_id FROM option_order_group WHERE
                 status IN ('PENDING','SENDING','SUBMISSION_UNKNOWN') AND admission_phase<>'ABORTED' AND dispatch_receipt IS NULL
-                ORDER BY created_at,group_id LIMIT 100""", {})
-            return [OptionOrderGroupCommand.model_validate(payload(item["request"])) for item in pending]
+                """ + predicate + ' ORDER BY created_at,group_id LIMIT 100', params)
+            cursor = (pending[-1]['created_at'], pending[-1]['group_id']) if len(pending) == 100 else None
+            return [OptionOrderGroupCommand.model_validate(payload(item["request"])) for item in pending], cursor
 
     async def _current(self, session, command, owner):
         group, target = command.order_group, command.order_group.execution_target
