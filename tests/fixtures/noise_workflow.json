@@ -1,0 +1,688 @@
+{
+  "schemaVersion": "strategy-studio-workflow.v3",
+  "workflowId": "wf-4bf471bb3b",
+  "name": "QQQ Noise 100-share risk-consistent research",
+  "category": "intraday_trend_following",
+  "description": "# Research brief\n\nAdapt the public paper \u201cBeat the Market: An Effective Intraday Momentum Strategy for S&P500 ETF (SPY)\u201d (Zarattini, Aziz, Barbon; Swiss Finance Institute Research Paper 24-97, revised 2025-09-22) to Studio-supported 5-minute bars for SPY and QQQ.\n\n## Source rules to preserve\n- Use regular-session OHLCV only; no tick, DOM/order-book, options, dealer-gamma, or proprietary data.\n- Define time-of-day Noise Area from lagged absolute returns from the 09:30 open; test causal lookbacks 14, 20, 60, and 90 trading days.\n- Gap-aware upper/lower boundaries use current session open and previous session close.\n- Evaluate signals only on completed 5-minute bars at 30-minute decision points (HH:00 / HH:30) to reduce transient triggers.\n- Long above upper boundary; short below lower boundary. Flat by regular-session close; no overnight exposure.\n- Cap total entries/reversals so completed trades remain within 1\u20135 per symbol-day; zero-trade days are allowed, but the aggregate same-strategy daily average must be within [1,5].\n\n## Exit comparison\nPreregister comparable spec, fixed, atr, and trail_atr runs. The SPEC scenario must use an executable eeSpec. Strategy-native opposite-boundary or VWAP-cross exits may participate only through an explicitly enabled reverse_signal.reduce_then_close policy. Keep native exits disabled in the other exit-mode comparisons. Fixed default for SPY/QQQ is 4 points and quantity is 100 shares unless Studio catalog requires a safer supported default.\n\n## Evaluation\nHistorical window must start no later than 2020-01-01 and extend through the latest Studio data available at run time. Use holdout/walk-forward evaluation and realistic commissions/slippage. Sharpe >= 1.5 is a target, not a hard pass condition. Report honestly if no candidate reaches it, including data, execution, regime, trade-frequency, or robustness causes. No live trading, deployment, publishing, or automatic promotion.\n\n## R2 selective-entry revision\nEvaluate entries only once per hour from 10:00 through 15:00 ET and require a 0.75 ATR displacement from session VWAP. This causal OHLCV-only filter is intended to keep average frequency within 1\u20135 trades per day and improve risk-adjusted returns without changing the strategy family.\n\n## R3 hourly 0.5-ATR isolation\nRetain hourly decision points and use a 0.5 ATR displacement from session VWAP.\n\n## R4 seven-point cadence\nUse these deterministic decision points: 10:00:00, 10:30:00, 11:30:00, 12:30:00, 13:30:00, 14:30:00, 15:00:00.\n\n## R6 six-point retained-midday cadence\nUse these deterministic decision points: 10:00:00, 10:30:00, 12:30:00, 13:30:00, 14:30:00, 15:00:00.\n\n## R9 half-hour higher-edge cadence\nUse these deterministic decision points: 10:00:00, 10:30:00, 11:00:00, 11:30:00, 12:00:00, 12:30:00, 13:00:00, 13:30:00, 14:00:00, 14:30:00, 15:00:00.\n\n## Causal paper-faithful noise-area revision\nUse the gap-aware mean absolute move from the open across the prior 14 sessions at the same 5-minute time bucket. Evaluate completed bars every 30 minutes.\n\n## Causal paper-faithful noise-area revision\nUse the gap-aware mean absolute move from the open across the prior 14 sessions at the same 5-minute time bucket. Evaluate completed bars every 30 minutes.\n\n## Causal paper-faithful noise-area revision\nUse the gap-aware mean absolute move from the open across the prior 14 sessions at the same 5-minute time bucket for QQQ. Evaluate completed bars every 30 minutes.",
+  "tags": [
+    "SPY",
+    "QQQ",
+    "5m",
+    "intraday",
+    "trend-following",
+    "OHLCV",
+    "VWAP",
+    "ATR",
+    "research-only"
+  ],
+  "status": "draft",
+  "rate": null,
+  "entryWorkflow": true,
+  "executionProfile": {
+    "mode": "research",
+    "symbol": "QQQ",
+    "timeframe": "5m",
+    "duration": "10y",
+    "timezone": "America/New_York",
+    "maxConcurrency": 1,
+    "subscriptionTargets": [
+      {
+        "subscriptionId": "QQQ|bar_5m",
+        "symbol": "QQQ",
+        "stream": "bars",
+        "timeframe": "5m",
+        "historyLookback": "1000 bars",
+        "realtimeRequired": true,
+        "metadata": {
+          "source": "spy-bars-5m",
+          "assetClass": "ETF"
+        }
+      }
+    ]
+  },
+  "outputContract": {
+    "type": "trade_signal_batch",
+    "publishable": true
+  },
+  "workflowConfig": {
+    "assetFamily": "equity_etf",
+    "runtimeMode": "research",
+    "timezone": "America/New_York",
+    "stateful": false,
+    "evaluationMode": "vectorized",
+    "conditionalRoutingEnabled": false,
+    "positionScope": "symbol",
+    "previewSupported": true,
+    "simulationSupported": true,
+    "liveTradingEnabled": false
+  },
+  "universeSpec": {
+    "symbols": [
+      "QQQ"
+    ],
+    "instrumentType": "ETF",
+    "exchange": "NYSE_ARCA",
+    "currency": "USD",
+    "primaryTimeframe": "5m"
+  },
+  "dataSubscriptionSpec": {
+    "subscriptions": [
+      {
+        "subscriptionId": "QQQ|bar_5m",
+        "symbol": "QQQ",
+        "stream": "bars",
+        "timeframe": "5m",
+        "historyLookback": "1000 bars",
+        "realtimeRequired": true,
+        "metadata": {
+          "source": "spy-bars-5m",
+          "assetClass": "ETF"
+        }
+      }
+    ]
+  },
+  "runtimeSpecs": {
+    "riskSpec": {
+      "rules": [
+        {
+          "action": "block",
+          "hardConstraint": true,
+          "params": {
+            "maxTradesPerDay": 5
+          },
+          "phase": "pre_trade",
+          "ruleId": "daily_trade_limit",
+          "ruleType": "daily_trade_limit",
+          "subjectScope": "strategy_portfolio"
+        },
+        {
+          "action": "block",
+          "hardConstraint": true,
+          "params": {
+            "maxQuantity": 100
+          },
+          "phase": "pre_trade",
+          "ruleId": "max_order_quantity",
+          "ruleType": "max_order_quantity",
+          "subjectScope": "order_intent"
+        },
+        {
+          "action": "block",
+          "hardConstraint": true,
+          "params": {
+            "maxSymbolPosition": 100
+          },
+          "phase": "pre_trade",
+          "ruleId": "max_symbol_position",
+          "ruleType": "max_symbol_position",
+          "subjectScope": "position_group"
+        }
+      ],
+      "schemaVersion": "strategy-risk-overlay.v3"
+    },
+    "eeSpec": {
+      "schemaVersion": "strategy-exit-lifecycle.v3",
+      "rules": [
+        {
+          "ruleId": "hard_stop.fixed_points",
+          "layer": "risk",
+          "semantic": "hard_stop.fixed_points",
+          "enabled": true,
+          "triggerParams": {
+            "mode": "fixed_points",
+            "unit": "points",
+            "value": 2,
+            "orderType": "stop_market",
+            "triggerMode": "realtime_price"
+          }
+        },
+        {
+          "ruleId": "take_profit.rr",
+          "layer": "profit",
+          "semantic": "take_profit.rr",
+          "enabled": true,
+          "triggerParams": {
+            "mode": "risk_reward",
+            "rr": 2,
+            "action": "exit_position",
+            "orderType": "limit",
+            "triggerMode": "realtime_price"
+          }
+        }
+      ]
+    }
+  },
+  "specLayeringMode": "strategy_v3",
+  "runtimeSemanticsSpec": null,
+  "metricsSpec": {
+    "reportBy": [
+      "symbol",
+      "exitType",
+      "holdout"
+    ],
+    "targets": {
+      "averageTradesPerDayMax": 5,
+      "averageTradesPerDayMin": 1,
+      "sharpeRatio": 1.5
+    }
+  },
+  "tradePlan": {
+    "allowDeployment": false,
+    "allowLive": false,
+    "allowPublishing": false,
+    "flatBySessionClose": true,
+    "researchOnly": true
+  },
+  "runtimeBindings": {},
+  "uiLayout": {
+    "spy-bars-5m": {
+      "x": 0,
+      "y": 0
+    },
+    "spy-trade-signals": {
+      "x": 1000,
+      "y": 0
+    },
+    "spy-trend-decision": {
+      "x": 650,
+      "y": 0
+    },
+    "spy-vwap-atr-features": {
+      "x": 300,
+      "y": 0
+    }
+  },
+  "origin": {
+    "sourceType": "imported",
+    "agentId": null
+  },
+  "packageBinding": {
+    "packageKey": null,
+    "versionLabel": null
+  },
+  "nodes": [
+    {
+      "nodeId": "spy-bars-5m",
+      "type": "source.market_bars",
+      "title": "QQQ 5m OHLCV Bars",
+      "description": null,
+      "enabled": true,
+      "config": {
+        "lookbackBars": 1000,
+        "symbol": "QQQ",
+        "timeframe": "5m"
+      }
+    },
+    {
+      "nodeId": "spy-vwap-atr-features",
+      "type": "feature.indicator_pack",
+      "title": "Session VWAP ATR Noise Band",
+      "description": null,
+      "enabled": true,
+      "config": {
+        "computations": [
+          {
+            "condition": {
+              "type": "always"
+            },
+            "id": "atr",
+            "implementation": {
+              "name": "atr",
+              "version": "1.0.0"
+            },
+            "inputs": {
+              "close": {
+                "ref": "bar.close",
+                "type": "series"
+              },
+              "high": {
+                "ref": "bar.high",
+                "type": "series"
+              },
+              "low": {
+                "ref": "bar.low",
+                "type": "series"
+              },
+              "timestamp": {
+                "ref": "bar.timestamp",
+                "type": "series"
+              }
+            },
+            "kind": "indicator",
+            "outputs": {
+              "value": "atr14"
+            },
+            "parameters": {
+              "length": 14
+            }
+          },
+          {
+            "condition": {
+              "type": "always"
+            },
+            "id": "session_vwap",
+            "implementation": {
+              "name": "session_vwap",
+              "version": "1.0.0"
+            },
+            "inputs": {
+              "source": {
+                "ref": "bar.hlc3",
+                "type": "series"
+              },
+              "volume": {
+                "ref": "bar.volume",
+                "type": "series"
+              }
+            },
+            "kind": "indicator",
+            "outputs": {
+              "value": "vwap"
+            },
+            "parameters": {
+              "resetTime": "09:30:00",
+              "sessionTimezone": "America/New_York"
+            }
+          },
+          {
+            "condition": {
+              "type": "always"
+            },
+            "id": "decision_point",
+            "implementation": {
+              "name": "feature_formula",
+              "version": "2.0.0"
+            },
+            "inputs": {
+              "time": {
+                "ref": "bar.time",
+                "type": "series"
+              }
+            },
+            "kind": "formula",
+            "outputs": {
+              "value": "decisionPoint"
+            },
+            "parameters": {
+              "expression": "input.time == '10:00:00' or input.time == '10:30:00' or input.time == '11:00:00' or input.time == '11:30:00' or input.time == '12:00:00' or input.time == '12:30:00' or input.time == '13:00:00' or input.time == '13:30:00' or input.time == '14:00:00' or input.time == '14:30:00' or input.time == '15:00:00' or input.time == '15:30:00'",
+              "language": "feature_formula.v2"
+            }
+          },
+          {
+            "condition": {
+              "type": "always"
+            },
+            "id": "long_breakout",
+            "implementation": {
+              "name": "feature_formula",
+              "version": "2.0.0"
+            },
+            "inputs": {
+              "close": {
+                "ref": "bar.close",
+                "type": "series"
+              },
+              "upper": {
+                "ref": "feature.noiseUpper",
+                "type": "series"
+              }
+            },
+            "kind": "formula",
+            "outputs": {
+              "value": "longBreakout"
+            },
+            "parameters": {
+              "expression": "input.close > input.upper",
+              "language": "feature_formula.v2"
+            }
+          },
+          {
+            "condition": {
+              "type": "always"
+            },
+            "id": "short_breakout",
+            "implementation": {
+              "name": "feature_formula",
+              "version": "2.0.0"
+            },
+            "inputs": {
+              "close": {
+                "ref": "bar.close",
+                "type": "series"
+              },
+              "lower": {
+                "ref": "feature.noiseLower",
+                "type": "series"
+              }
+            },
+            "kind": "formula",
+            "outputs": {
+              "value": "shortBreakout"
+            },
+            "parameters": {
+              "expression": "input.close < input.lower",
+              "language": "feature_formula.v2"
+            }
+          },
+          {
+            "condition": {
+              "type": "always"
+            },
+            "id": "long_invalidation",
+            "implementation": {
+              "name": "feature_formula",
+              "version": "2.0.0"
+            },
+            "inputs": {
+              "close": {
+                "ref": "bar.close",
+                "type": "series"
+              },
+              "vwap": {
+                "ref": "feature.vwap",
+                "type": "series"
+              }
+            },
+            "kind": "formula",
+            "outputs": {
+              "value": "longInvalidation"
+            },
+            "parameters": {
+              "expression": "input.close < input.vwap",
+              "language": "feature_formula.v2"
+            }
+          },
+          {
+            "condition": {
+              "type": "always"
+            },
+            "id": "short_invalidation",
+            "implementation": {
+              "name": "feature_formula",
+              "version": "2.0.0"
+            },
+            "inputs": {
+              "close": {
+                "ref": "bar.close",
+                "type": "series"
+              },
+              "vwap": {
+                "ref": "feature.vwap",
+                "type": "series"
+              }
+            },
+            "kind": "formula",
+            "outputs": {
+              "value": "shortInvalidation"
+            },
+            "parameters": {
+              "expression": "input.close > input.vwap",
+              "language": "feature_formula.v2"
+            }
+          },
+          {
+            "condition": {
+              "type": "always"
+            },
+            "id": "force_flat",
+            "implementation": {
+              "name": "feature_formula",
+              "version": "2.0.0"
+            },
+            "inputs": {
+              "time": {
+                "ref": "bar.time",
+                "type": "series"
+              }
+            },
+            "kind": "formula",
+            "outputs": {
+              "value": "forceFlat"
+            },
+            "parameters": {
+              "expression": "input.time >= '15:55:00' and input.time < '16:00:00'",
+              "language": "feature_formula.v2"
+            }
+          },
+          {
+            "condition": {
+              "type": "always"
+            },
+            "id": "intraday_noise_area",
+            "implementation": {
+              "name": "intraday_noise_area",
+              "version": "1.0.0"
+            },
+            "inputs": {
+              "close": {
+                "ref": "bar.close",
+                "type": "series"
+              },
+              "open": {
+                "ref": "bar.open",
+                "type": "series"
+              },
+              "timestamp": {
+                "ref": "bar.timestamp",
+                "type": "series"
+              }
+            },
+            "kind": "indicator",
+            "outputs": {
+              "averageMove": "noiseAverageMove",
+              "lower": "noiseLower",
+              "previousClose": "noisePreviousClose",
+              "sessionOpen": "noiseSessionOpen",
+              "upper": "noiseUpper"
+            },
+            "parameters": {
+              "bucketMinutes": 5,
+              "minimumPeriods": 14,
+              "sessionCloseTime": "16:00",
+              "sessionOpenTime": "09:30",
+              "sessionTimezone": "America/New_York",
+              "sessions": 14,
+              "volatilityMultiplier": 1
+            }
+          }
+        ],
+        "version": "indicator_pack.v3"
+      }
+    },
+    {
+      "nodeId": "spy-trend-decision",
+      "type": "decision.signal_rule_engine",
+      "title": "Half-Hour Trend Entry and Invalidation",
+      "description": null,
+      "enabled": true,
+      "config": {
+        "anchorInput": "features",
+        "direction": "long_short",
+        "featureSetCombine": {
+          "entry": "all",
+          "exit": "any"
+        },
+        "featureSets": [
+          {
+            "entryCombine": "all",
+            "entryRules": [
+              {
+                "enabled": true,
+                "id": "half-hour-decision-long",
+                "left": {
+                  "ref": "decisionPoint",
+                  "type": "feature"
+                },
+                "operator": "is_true",
+                "required": true,
+                "side": "long"
+              },
+              {
+                "enabled": true,
+                "id": "vwap-atr-breakout-long",
+                "left": {
+                  "ref": "longBreakout",
+                  "type": "feature"
+                },
+                "operator": "is_true",
+                "required": true,
+                "side": "long"
+              },
+              {
+                "enabled": true,
+                "id": "half-hour-decision-short",
+                "left": {
+                  "ref": "decisionPoint",
+                  "type": "feature"
+                },
+                "operator": "is_true",
+                "required": true,
+                "side": "short"
+              },
+              {
+                "enabled": true,
+                "id": "vwap-atr-breakout-short",
+                "left": {
+                  "ref": "shortBreakout",
+                  "type": "feature"
+                },
+                "operator": "is_true",
+                "required": true,
+                "side": "short"
+              }
+            ],
+            "exitCombine": "any",
+            "exitRules": [
+              {
+                "enabled": true,
+                "id": "vwap-invalidation-long",
+                "left": {
+                  "ref": "longInvalidation",
+                  "type": "feature"
+                },
+                "operator": "is_true",
+                "required": true,
+                "side": "long"
+              },
+              {
+                "enabled": true,
+                "id": "vwap-invalidation-short",
+                "left": {
+                  "ref": "shortInvalidation",
+                  "type": "feature"
+                },
+                "operator": "is_true",
+                "required": true,
+                "side": "short"
+              },
+              {
+                "enabled": true,
+                "id": "session-close-flat",
+                "left": {
+                  "ref": "forceFlat",
+                  "type": "feature"
+                },
+                "operator": "is_true",
+                "required": true,
+                "side": "both"
+              }
+            ],
+            "inputAlias": "features"
+          }
+        ],
+        "unknownPolicy": "no_signal",
+        "version": "signal_rule_engine.dsl.v3"
+      }
+    },
+    {
+      "nodeId": "spy-trade-signals",
+      "type": "execution.trade_signal_batch",
+      "title": "Trade Signal Batch",
+      "description": null,
+      "enabled": true,
+      "config": {}
+    }
+  ],
+  "edges": [
+    {
+      "fromNodeId": "spy-bars-5m",
+      "toNodeId": "spy-vwap-atr-features",
+      "toInputKey": "bars",
+      "toInputAlias": null,
+      "toInputHandle": null,
+      "fromPath": "$.data.bars",
+      "when": null
+    },
+    {
+      "fromNodeId": "spy-vwap-atr-features",
+      "toNodeId": "spy-trend-decision",
+      "toInputKey": "features",
+      "toInputAlias": "features",
+      "toInputHandle": null,
+      "fromPath": "$",
+      "when": null
+    },
+    {
+      "fromNodeId": "spy-trend-decision",
+      "toNodeId": "spy-trade-signals",
+      "toInputKey": "decision",
+      "toInputAlias": null,
+      "toInputHandle": null,
+      "fromPath": "$",
+      "when": null
+    }
+  ],
+  "outputNodeId": "spy-trade-signals",
+  "layout": {
+    "spy-bars-5m": {
+      "x": 0,
+      "y": 0
+    },
+    "spy-trade-signals": {
+      "x": 1000,
+      "y": 0
+    },
+    "spy-trend-decision": {
+      "x": 650,
+      "y": 0
+    },
+    "spy-vwap-atr-features": {
+      "x": 300,
+      "y": 0
+    }
+  },
+  "settings": {
+    "researchOnly": true
+  },
+  "metadata": {
+    "adaptation": "VWAP_ATR_NOISE_BAND",
+    "generatedFromResearch": true,
+    "publicEvidenceId": "src_7d3bda651fd24f08",
+    "researchEvaluationId": null,
+    "workflowGenerationContractVersion": "2026-09-30.1",
+    "notes": "",
+    "sourceBaselineProvenance": {
+      "auditId": "project_d59fa5352b104390acbbbb1ee3c114e1",
+      "branchId": "branch_28392759089f4b7b987c11f5f8554cd7",
+      "candidateId": "candidate_580082bedfd206a5c73dfd0c",
+      "strategyRevisionId": "revision_580082bedfd206a5c73dfd0c",
+      "strategyArtifactId": "artifact_5e6ac5c65d404f139715f1a11f131a5b",
+      "strategyArtifactHash": "580082bedfd206a5c73dfd0c15881700552398359ceebb033d11d8e11e5d56b5",
+      "selectedTrialId": null,
+      "candidateWorkflowHash": "580082bedfd206a5c73dfd0c15881700552398359ceebb033d11d8e11e5d56b5",
+      "selectedEESpecHash": null,
+      "selectedBacktestRunId": "sbt_b7c77ecb24ca",
+      "selectedBacktestPnl": 28198.999999999978,
+      "auditPackageHash": null,
+      "direction": "AUDIT_TO_STRATEGY_ONE_WAY_SNAPSHOT"
+    },
+    "researchOnly": true,
+    "technicalBaselineRevision": "100-share request, max order100, max symbol100: explicitly new conservative one-position risk baseline, not claimed identical to legacy runtime",
+    "oldEconomicComparator": {
+      "runId": "ssim_02146ac3f880",
+      "window": "2022-03-01T14:30:00Z/2022-12-30T21:00:00Z",
+      "role": "Historical context only; missing run-version binding and old sizing mismatch prohibit direct performance pairing."
+    },
+    "preparedAt": "2026-10-12T12:05:30Z"
+  }
+}
