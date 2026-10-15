@@ -22,8 +22,7 @@ from ati_shared_sdk.common.options.models import ExecutionTarget
 
 from .options_journal import _payload, _row
 from .options_normalization import scope_of
-
-SOURCE = "ALPACA_ACCOUNT_ACTIVITIES"
+from .options_recovery import recovery_policy
 
 
 def capture_hash(scan, number, cursor, target, request, raw_hash):
@@ -46,16 +45,16 @@ class RunnerOptionActivityBackfill:
         clock = await _row(session, "SELECT UTC_TIMESTAMP(6) AS now", {})
         for dataset in ("EXECUTIONS", "FEES", "LIFECYCLE"):
             await self.journal.watermark_in_transaction(session, target, account, SourceWatermark(
-                source=SOURCE, dataset=dataset, source_ref=ref, query_hash=scan["query_hash"],
+                source=query['source'], dataset=dataset, source_ref=ref, query_hash=scan["query_hash"],
                 range_start=query["range_start"], range_end=query["range_end"], cursor=scan["page_cursor"],
                 source_complete=False, unresolved_refs=list(dict.fromkeys([reason, "ACTIVITY_NORMALIZATION_PENDING"])),
                 reconciled_at=utc_string(clock["now"].replace(tzinfo=timezone.utc))))
 
     async def _prepare(self, request, adapter):
         target = request.context
-        require(target.broker == "ALPACA" and target.environment == "PAPER" and adapter.adapter_id == "alpaca_paper",
-                "ACTIVITY_SOURCE_UNSUPPORTED", "This activity collector requires the verified Alpaca Paper source.")
-        query = dict(source=SOURCE, adapter_id=adapter.adapter_id, range_start=request.range_start,
+        policy = recovery_policy(adapter, target)
+        require(policy.mode == 'ACTIVITY_PAGES', "ACTIVITY_SOURCE_UNSUPPORTED", "Adapter does not declare activity-page recovery.")
+        query = dict(source=policy.activity_source, adapter_id=adapter.adapter_id, range_start=request.range_start,
                      range_end=request.range_end, direction="asc", page_size=100, range_basis="CREATED_AT")
         key = digest([account_key(target), request.scan_id])
         async with self.sessions() as session:
@@ -113,7 +112,7 @@ class RunnerOptionActivityBackfill:
         expected = OptionActivityScanPage(**dataclass_to_payload(scope_of(target)), range_start=query["range_start"],
             range_end=query["range_end"], cursor=record["cursor_in"])
         require(_payload(record["request_payload"]) == dataclass_to_payload(expected), "ACTIVITY_SCAN_CONFLICT", "Native page query changed.")
-        return OptionRawActivityPage(expected, SOURCE, record["raw_payload"])
+        return OptionRawActivityPage(expected, query['source'], record["raw_payload"])
 
     async def _index(self, target, key, record, adapter):
         # Parsing is intentionally outside the account lock, after raw commit.
@@ -157,7 +156,7 @@ class RunnerOptionActivityBackfill:
                     {"page": record["page_id"], "key": account_key(target), "ordinal": ordinal, "id": item.activity_id,
                      "type": item.activity_type, "start": item.start, "end": item.end,
                      "hash": sha256(page.raw_payload[item.start:item.end]).hexdigest()})
-                if item.activity_type == "FILL":
+                if item.activity_type == recovery_policy(adapter, target).execution_activity_type:
                     await session.execute("INSERT INTO broker_option_activity_work (page_id,ordinal,account_key) VALUES (:page,:ordinal,:key)",
                         {"page": record["page_id"], "ordinal": ordinal, "key": account_key(target)})
             await session.execute("""UPDATE broker_option_activity_page SET state='INDEXED',accepted_number=page_number,
@@ -185,7 +184,7 @@ class RunnerOptionActivityBackfill:
                 native_request = OptionActivityScanPage(**dataclass_to_payload(scope), range_start=request.range_start,
                     range_end=request.range_end, cursor=scan["page_cursor"])
                 page = await adapter.read_option_activity_page(native_request)
-                require(type(page) is OptionRawActivityPage and page.request == native_request and page.source == SOURCE,
+                require(type(page) is OptionRawActivityPage and page.request == native_request and page.source == _payload(scan['query_payload'])['source'],
                         "BROKER_EVIDENCE_SCOPE_MISMATCH", "Activity response changed its captured query or source.")
                 record = await self._capture(target, scan, page)
             checked, _ = await runtime.guard(scope)

@@ -32,6 +32,7 @@ async def connect(context, journal, selection, pages):
     active, calls = context.active_adapter(), []
     active.read_option_activity_page = adapter.read_option_activity_page
     active.index_option_activity_page = adapter.index_option_activity_page
+    active.option_recovery_policy = adapter.option_recovery_policy
     async def get(query):
         calls.append(query)
         return pages[query.cursor]

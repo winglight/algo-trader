@@ -110,12 +110,8 @@ class RunnerOptionNormalizer:
             interpretation = await adapter.decode_option_event(event, resolve)
             require(type(interpretation) is OptionNativeInterpretation, "BROKER_OPTIONS_RESPONSE_INVALID", "Decoder returned an invalid interpretation.")
             require(interpretation.scope == event.scope, "BROKER_EVIDENCE_SCOPE_MISMATCH", "Decoder changed historical scope.")
-            for execution in interpretation.executions:
-                origin = execution.origin
-                if origin is not None:
-                    require(adapter.manifest().provider_id == observed.broker == origin.provider_id and
-                            origin.order_namespace == interpretation.session_key and bool(origin.match_candidate),
-                            "EXECUTION_ALIAS_INVALID", "Native decoder must attest its provider, order namespace and execution candidate.")
+            from .options_identity import check_native_origins
+            check_native_origins(adapter, observed, interpretation, raw['source'])
             facts = native_event_facts(interpretation)
             async with self.sessions() as session:
                 account = await self.journal._lock(session, observed)

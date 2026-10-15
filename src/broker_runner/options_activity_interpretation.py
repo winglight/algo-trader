@@ -17,6 +17,7 @@ from pydantic import ValidationError
 from .options_backfill import RunnerOptionActivityBackfill
 from .options_journal import _payload, _row
 from .options_normalization import RunnerOptionNormalizer, scope_of
+from .options_recovery import recovery_policy
 
 
 class RunnerOptionActivityInterpreter:
@@ -24,7 +25,7 @@ class RunnerOptionActivityInterpreter:
         self.journal, self.sessions = journal, journal.sessions
         self.archive, self.normalizer = RunnerOptionActivityBackfill(journal), RunnerOptionNormalizer(journal)
 
-    async def _load(self, session, target, work_id):
+    async def _load(self, session, target, work_id, policy):
         work = await _row(session, "SELECT * FROM broker_option_activity_work WHERE account_key=:key AND work_id=:id",
             {"key": account_key(target), "id": work_id})
         require(work is not None, "ACTIVITY_EVIDENCE_CONFLICT", "Activity work item changed account.")
@@ -34,30 +35,33 @@ class RunnerOptionActivityInterpreter:
         require(item is not None and page is not None and page["state"] == "INDEXED" and
             page["account_key"] == item["account_key"] == account_key(target), "ACTIVITY_EVIDENCE_CONFLICT", "Activity page or index is missing.")
         scan = await self.archive._scan(session, page["scan_key"])
+        require(_payload(scan['query_payload'])['source'] == policy.activity_source,
+                "ACTIVITY_EVIDENCE_CONFLICT", "Retained activity source differs from the adapter declaration.")
         self.archive._retained(page, scan)
         index = _payload(page["index_payload"])
         require(digest(index) == page["index_hash"] and work["ordinal"] < len(index["items"]),
                 "ACTIVITY_EVIDENCE_CONFLICT", "Retained native index changed.")
         proof = index["items"][work["ordinal"]]
         require((item["activity_id"], item["activity_type"], item["byte_start"], item["byte_end"]) ==
-                (proof["activity_id"], proof["activity_type"], proof["start"], proof["end"]) and item["activity_type"] == "FILL",
+                (proof["activity_id"], proof["activity_type"], proof["start"], proof["end"]) and item["activity_type"] == policy.execution_activity_type,
                 "ACTIVITY_EVIDENCE_CONFLICT", "Indexed activity is not the retained FILL item.")
         raw = page["raw_payload"][item["byte_start"]:item["byte_end"]]
         require(sha256(raw).hexdigest() == item["raw_hash"], "RAW_AUTHORITY_CONFLICT", "Original activity bytes changed.")
         observed = ExecutionTarget.model_validate(_payload(page["observed_target"]))
-        return work, observed, OptionRawEvent(scope_of(observed), "ALPACA_ACTIVITY_FILL", raw, item["activity_id"])
+        return work, observed, OptionRawEvent(scope_of(observed), policy.execution_source, raw, item["activity_id"])
 
-    def _order_event(self, record, target, order_id):
+    def _order_event(self, record, target, order_id, policy):
         observed = ExecutionTarget.model_validate(_payload(record["observed_target"]))
         require(account_key(observed) == account_key(target) == record["account_key"] and record["requested_order_id"] == order_id,
                 "NATIVE_ORDER_CONFLICT", "Native order evidence changed account or request.")
         require(sha256(record["raw_payload"]).hexdigest() == record["raw_hash"] and record["evidence_hash"] ==
                 digest([record["account_key"], order_id, observed.model_dump(mode="json"), record["raw_hash"]]),
                 "NATIVE_ORDER_CONFLICT", "Native order evidence changed bytes or scope.")
-        return OptionRawEvent(scope_of(observed), "ALPACA_ORDER_DETAIL", record["raw_payload"], order_id)
+        return OptionRawEvent(scope_of(observed), policy.order_source, record["raw_payload"], order_id)
 
     async def _order(self, runtime, adapter, current, order_id):
         scope = scope_of(current)
+        policy = recovery_policy(adapter, current)
         checked, _ = await runtime.guard(scope)
         require(checked is adapter, "EXECUTION_TARGET_CHANGED", "Adapter changed before native order lookup.")
         async with self.sessions() as session:
@@ -65,10 +69,10 @@ class RunnerOptionActivityInterpreter:
                 WHERE account_key=:key AND requested_order_id=:id AND validated=TRUE ORDER BY created_at DESC,evidence_id LIMIT 1""",
                 {"key": account_key(current), "id": order_id})
         if cached:
-            return cached, self._order_event(cached, current, order_id)
+            return cached, self._order_event(cached, current, order_id, policy)
         query = OptionNativeOrderQuery(**dataclass_to_payload(scope), order_id=order_id)
         event = await adapter.read_option_order_evidence(query)
-        require(type(event) is OptionRawEvent and event.scope == scope and event.source == "ALPACA_ORDER_DETAIL" and event.native_event_id == order_id,
+        require(type(event) is OptionRawEvent and event.scope == scope and event.source == policy.order_source and event.native_event_id == order_id,
                 "BROKER_EVIDENCE_SCOPE_MISMATCH", "Native order response changed its captured query.")
         async with self.sessions() as session:
             await self.journal._lock(session, current)
@@ -81,12 +85,13 @@ class RunnerOptionActivityInterpreter:
             cached = await _row(session, "SELECT * FROM broker_option_native_order_evidence WHERE evidence_id=:id", {"id": identity})
         checked, _ = await runtime.guard(scope)
         require(checked is adapter, "EXECUTION_TARGET_CHANGED", "Adapter changed while reading native order.")
-        return cached, self._order_event(cached, current, order_id)
+        return cached, self._order_event(cached, current, order_id, policy)
 
     async def _process(self, runtime, adapter, target, work_id):
         try:
+            policy = recovery_policy(adapter, target)
             async with self.sessions() as session:
-                work, observed, event = await self._load(session, target, work_id)
+                work, observed, event = await self._load(session, target, work_id, policy)
             if work["processing_state"] != "PENDING": return
             qualifications, orders = {}, {}
             async def qualify(native_id, symbol):
@@ -106,17 +111,19 @@ class RunnerOptionActivityInterpreter:
             require(checked is adapter, "EXECUTION_TARGET_CHANGED", "Adapter changed before activity promotion.")
             async with self.sessions() as session:
                 account = await self.journal._lock(session, target)
-                fresh, retained_target, retained_event = await self._load(session, target, work_id)
+                fresh, retained_target, retained_event = await self._load(session, target, work_id, policy)
                 require(retained_target == observed and retained_event == event, "RAW_AUTHORITY_CONFLICT", "Activity changed during interpretation.")
                 if fresh["processing_state"] != "PENDING": return
                 await self.normalizer.recheck_qualifications(session, observed, adapter.adapter_id, qualifications)
                 for order_id, used in orders.items():
                     stored = await _row(session, "SELECT * FROM broker_option_native_order_evidence WHERE evidence_id=:id", {"id": used["evidence_id"]})
                     require(stored is not None and stored["evidence_hash"] == used["evidence_hash"], "NATIVE_ORDER_CONFLICT", "Used order proof changed.")
-                    self._order_event(stored, target, order_id)
+                    self._order_event(stored, target, order_id, policy)
                     await session.execute("UPDATE broker_option_native_order_evidence SET validated=TRUE WHERE evidence_id=:id", {"id": used["evidence_id"]})
                 receipt_id = None
                 if type(value) is OptionNativeInterpretation:
+                    from .options_identity import check_native_origins
+                    check_native_origins(adapter, observed, value, event.source)
                     facts = native_event_facts(value)
                     received = await self.journal.receive_in_transaction(session, observed, account, source=event.source,
                         raw_payload=event.raw_payload, native_event_id=event.native_event_id)
@@ -137,8 +144,8 @@ class RunnerOptionActivityInterpreter:
         request = ActivityInterpretRequest.model_validate(request.model_dump(mode="json"))
         target, scope = request.context, scope_of(request.context)
         adapter, _ = await runtime.guard(scope)
-        require(target.broker == "ALPACA" and target.environment == "PAPER" and adapter.adapter_id == "alpaca_paper",
-                "ACTIVITY_SOURCE_UNSUPPORTED", "Activity interpreter requires the verified Alpaca Paper source.")
+        require(recovery_policy(adapter, target).mode == 'ACTIVITY_PAGES',
+                "ACTIVITY_SOURCE_UNSUPPORTED", "Adapter does not declare activity-page interpretation.")
         key = account_key(target)
         async with self.sessions() as session:
             await self.journal._lock(session, target)

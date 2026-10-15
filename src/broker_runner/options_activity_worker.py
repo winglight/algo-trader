@@ -13,6 +13,7 @@ from ati_shared_sdk.common.options.canonical import utc_datetime, utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError
 
 from .options_journal import _payload, _row
+from .options_recovery import recovery_policy
 
 LOGGER = logging.getLogger(__name__)
 SCAN_PREFIX = "runner-auto:"
@@ -22,7 +23,7 @@ class RunnerOptionActivityWorker:
     def __init__(self, runtime, backfill, interpreter, dispatch_repository):
         self.runtime, self.backfill, self.interpreter = runtime, backfill, interpreter
         self.dispatch_repository = dispatch_repository
-        self._ib_target = None
+        self._recovered_target = None
 
     async def _activity_request(self, target):
         # Reuse the immutable scan and durable page cursor after a restart.
@@ -59,14 +60,15 @@ class RunnerOptionActivityWorker:
         scope = self.runtime.scope(target)
         adapter, verified = await self.runtime.verified_account(scope)
         adapter.bind_option_account(verified)
+        policy = recovery_policy(adapter, target)
         progress = {}
         try:
-            if target.broker == "ALPACA" and target.environment == "PAPER":
+            if policy.mode == "ACTIVITY_PAGES":
                 request = await self._activity_request(target)
                 if request is not None:
                     progress["backfill"] = await self.backfill.collect(request, self.runtime)
-            elif target.broker == "IBKR" and target.environment == "PAPER":
-                if self._ib_target != target:
+            elif policy.mode == "CALLBACK_RECONCILIATION":
+                if self._recovered_target != target:
                     async def resolve_order(reference):
                         return await self.dispatch_repository.native_request(scope, reference)
                     # Existing native recovery routes each downloaded callback
@@ -79,7 +81,7 @@ class RunnerOptionActivityWorker:
                     # callbacks own subsequent changes; repeatedly downloading
                     # the same completed orders bloats the durable journal and
                     # competes with current account/entry reads.
-                    self._ib_target = target
+                    self._recovered_target = target
         except Exception:
             # Failed acquisition must not strand saved evidence. Cancellation
             # propagates directly so shutdown does not start more broker reads.
@@ -91,7 +93,7 @@ class RunnerOptionActivityWorker:
     async def _replay(self, target, adapter, progress):
         scope = self.runtime.scope(target)
         await self.runtime.guard(scope)
-        if target.broker == "ALPACA" and target.environment == "PAPER":
+        if recovery_policy(adapter, target).mode == "ACTIVITY_PAGES":
             progress["interpretation"] = await self.interpreter.replay(
                 ActivityInterpretRequest(context=target, limit=10), self.runtime)
         if self.runtime.normalizer is not None:
