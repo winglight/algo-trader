@@ -228,6 +228,22 @@ async def test_create_rejects_uninstalled_and_deployment_managed_types() -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('environment', ['PAPER', 'LIVE'])
+async def test_generic_profile_service_accepts_reviewed_third_provider_in_user_selected_environment(environment):
+    catalog = replace(_catalog(), adapter_type='provider_v3', display_name='Third provider')
+    repository = _Repository(catalog)
+    service = BrokerAccountProfileService(repository, BrokerCredentialCipher(b'k'*32))
+    created = await service.create_profile(dict(profile_id='custom_account', adapter_type='provider_v3',
+        environment=environment, config={'data_feed':'current'}, secrets={'api_key':'fixture-key','secret':'fixture-secret'}),
+        actor='admin', validate=False)
+    assert created['environment'] == environment and created['configured'] is True
+    profile = repository.profiles['custom_account']
+    encrypted = repository.secrets[profile.id]
+    assert service.cipher.decrypt('custom_account', encrypted)['api_key'] == 'fixture-key'
+    assert profile.adapter_type == 'provider_v3' and profile.environment == environment
+
+
+@pytest.mark.asyncio
 async def test_create_separates_secrets_and_rejects_install_injection() -> None:
     repository = _Repository(_catalog())
     service = BrokerAccountProfileService(repository, BrokerCredentialCipher(b"k" * 32))
