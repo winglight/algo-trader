@@ -2708,6 +2708,7 @@ class MarketDataService:
         self._stream_watchdog_task: asyncio.Task[None] | None = None
         self._ib_health_task: asyncio.Task[None] | None = None
         self._ib_startup_task: asyncio.Task[None] | None = None
+        self._qualification_recovery_task: asyncio.Task[None] | None = None
         self._bootstrap_tasks: dict[str, asyncio.Task[None]] = {}
         self._ib_health_failures: int = 0
         self._last_ib_alert_at: datetime | None = None
@@ -2783,6 +2784,12 @@ class MarketDataService:
         client = self._ib_client
         self._ib_client = None
         startup_task = self._ib_startup_task
+        recovery_task = self._qualification_recovery_task
+        self._qualification_recovery_task = None
+        if recovery_task is not None and not recovery_task.done():
+            recovery_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await recovery_task
         self._ib_startup_task = None
         if startup_task is not None and not startup_task.done():
             startup_task.cancel()
@@ -5867,6 +5874,21 @@ class MarketDataService:
     async def resubscribe_all(self) -> None:
         await self._resubscribe_active_streams()
 
+    def _schedule_qualification_recovery(self, config, exc):
+        task = self._qualification_recovery_task
+        if task is not None and not task.done():
+            return
+        async def recover():
+            try:
+                await self._request_broker_runner_restart(reason='contract_qualification_unavailable',
+                    details=dict(subscription_id=config.subscription_id,symbol=config.symbol,
+                                 stream=_subscription_stream_label(config),error=str(exc)))
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                LOGGER.exception('Contract qualification recovery failed')
+        self._qualification_recovery_task = asyncio.create_task(recover(),name='market-qualification-recovery')
+
     async def _resolve_contract(self, config: MarketDataSubscription) -> Any:
         if _is_default_index_future_root_config(config):
             config.contract = None
@@ -5962,15 +5984,7 @@ class MarketDataService:
                                     "Unable to qualify contract for "
                                     f"{config.subscription_id}; broker runner unavailable"
                                 )
-                                await self._request_broker_runner_restart(
-                                    reason="contract_qualification_unavailable",
-                                    details={
-                                        "subscription_id": config.subscription_id,
-                                        "symbol": config.symbol,
-                                        "stream": _subscription_stream_label(config),
-                                        "error": str(exc),
-                                    },
-                                )
+                                self._schedule_qualification_recovery(config,exc)
                                 raise ContractQualificationServiceUnavailableError(message) from exc
                             continue
 
@@ -6037,15 +6051,7 @@ class MarketDataService:
                         "Unable to qualify contract for "
                         f"{config.subscription_id}; broker runner unavailable"
                     )
-                    await self._request_broker_runner_restart(
-                        reason="contract_qualification_unavailable",
-                        details={
-                            "subscription_id": config.subscription_id,
-                            "symbol": config.symbol,
-                            "stream": _subscription_stream_label(config),
-                            "error": str(exc),
-                        },
-                    )
+                    self._schedule_qualification_recovery(config,exc)
                     raise ContractQualificationServiceUnavailableError(message) from exc
                 if self.settings.allow_degraded_mode:
                     LOGGER.warning(
