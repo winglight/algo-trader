@@ -96,24 +96,26 @@ class OptionExecutionOrigin(OptionDTO):
 @dataclass(frozen=True, slots=True)
 class OptionExecutionRevision(OptionDTO):
     """Native revision authority; the full delivered execution ID stays intact."""
-    source: Literal["IB_EXECUTION_ID"]
+    source: str
     original_execution_id: str
     revision: int
+    provider_id: str | None = field(default=None, metadata={"omit_if_none": True})
+    order_namespace: str | None = field(default=None, metadata={"omit_if_none": True})
+    native_execution_id: str | None = field(default=None, metadata={"omit_if_none": True})
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)
         positive(self.revision, "revision")
-        self.check_native_id(self.original_execution_id, original=True)
+        for value in (self.source, self.original_execution_id):
+            check(type(value) is str and 0 < len(value) <= 128 and value.strip() == value, "Invalid native revision reference")
+        for value in (self.provider_id, self.order_namespace, self.native_execution_id):
+            check(value is None or (type(value) is str and 0 < len(value) <= 128 and value.strip() == value),
+                  "Invalid declared revision identity")
 
-    def check_native_id(self, native_id, *, original=False):
-        import re
-        check(type(native_id) is str and 0 < len(native_id) <= 128
-              and re.fullmatch(r"[^\s.]+(?:\.[^\s.]+)+\.[0-9]+", native_id) is not None,
-              "Invalid IB execution revision identity")
-        family, _, suffix = native_id.rpartition(".")
-        check(family + ".01" == self.original_execution_id
-              and suffix == f"{1 if original else self.revision:02d}",
-              "IB revision changed its execution family or sequence")
+    def check_native_id(self, native_id):
+        check(bool(self.provider_id and self.order_namespace and self.native_execution_id),
+              "Native revision requires an adapter declaration")
+        check(native_id == self.native_execution_id, "Native revision changed its delivered execution ID")
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,8 +185,8 @@ class OptionNativeInterpretation(OptionDTO):
         check(len({(execution.order_id, execution.execution_id) for execution in self.executions}) == len(self.executions), "Duplicate native execution component")
         check(len(self.fees) <= 4 and all(fee.order_id in ids for fee in self.fees), "Fee lacks a proven native leg")
         check(len({(fee.order_id, fee.execution_id) for fee in self.fees}) == len(self.fees), "Duplicate native fee component")
-        check(not any(item.revision is not None for item in self.executions + self.fees)
-              or self.session_key == "IBKR_PERM_ID", "IB revision authority requires the IB native order namespace")
+        check(all(item.revision is None or item.revision.order_namespace == self.session_key for item in self.executions + self.fees),
+              "Native revision authority requires its declared order namespace")
         # The scoped parent identity is itself a supported LINK fact. A replay
         # need not invent financial status when a completed order omits totals.
         check(self.client_order_ref is not None or self.status is not None or bool(self.executions) or bool(self.fees),
