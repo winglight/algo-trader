@@ -13,7 +13,10 @@ class CreateServerResearchProposal(EvidenceModel):
 
 
 class LocalModelSource:
-    def __init__(self, path, content_sha256):
+    def __init__(self, path=None, content_sha256=None):
+        if path is None and content_sha256 is None:
+            self.content_sha256 = None
+            return
         require(bool(path) and isinstance(content_sha256,str) and len(content_sha256)==64 and
             all(c in '0123456789abcdef' for c in content_sha256),
             'MODEL_SOURCE_CONFIG_INVALID','Model reference file and its SHA256 must be configured together.')

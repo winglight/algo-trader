@@ -13,7 +13,7 @@ from ati_shared_sdk.common.options.errors import require, OptionDomainError
 from ati_shared_sdk.common.options.model_pricing import ModelResearchInputs, UnderlyingThreshold, TargetProfitCap
 from ati_shared_sdk.common.options.model_sources import qualify, request_for, KINDS
 from ati_shared_sdk.common.options.reference_inputs import OptionReferenceInput
-from ati_shared_sdk.common.options.underlying_market import UnderlyingScope
+from ati_shared_sdk.common.options.underlying_market import UnderlyingScope, UnderlyingSnapshot
 from ati_shared_sdk.common.options.valuation import implied_volatility, OptionValuationRequest
 from ati_shared_sdk.common.options.model_market import OptionModelInputQuery, OptionModelInputEvidence
 from ati_shared_sdk.common.options.market_reads import market_scope
@@ -22,6 +22,33 @@ from ati_shared_sdk.common.options.market_reads import market_scope
 class ReferenceFile(EvidenceModel):
     schema_: Literal['ati.option.local-model-references.v1'] = Field(alias='schema')
     documents: list[OptionReferenceInput] = Field(min_length=3, max_length=6)
+
+
+async def read_aligned_quotes(service, query):
+    scope = UnderlyingScope(context=query.context, underlying=query.legs[0].contract.underlying)
+    market, native = await asyncio.gather(service.snapshot(query.market_query()),
+        service.underlying_snapshot(scope))
+
+    def live_snapshot(value):
+        snapshot = UnderlyingSnapshot.model_validate(value)
+        require(snapshot.feed.upper() in {'IBKR_LIVE', 'SIP', 'IEX'},
+            'UNDERLYING_QUOTE_MISSING', 'Current native underlying feed is required; delayed, frozen and unknown feeds are not used.')
+        return snapshot
+
+    native = live_snapshot(native)
+    by_id = {quote.contract_id: quote for quote in market.quotes}
+    quotes = [by_id.get(leg.contract.contract_id) for leg in query.legs]
+    require(all(quote is not None and quote.bid is not None and quote.ask is not None for quote in quotes),
+        'QUOTE_MISSING', 'Model inversion needs every exact fixed leg quote.')
+    skew = timedelta(milliseconds=min(2000, query.max_leg_skew_ms))
+    # First-time option qualification can finish after the parallel stock read.
+    # Resample only the older stock side once, retaining provider timestamps and
+    # the same cross-instrument skew limit. An unchanged stale quote still fails.
+    if max(utc_datetime(quote.as_of) for quote in quotes) - utc_datetime(native.as_of) > skew:
+        native = live_snapshot(await service.underlying_snapshot(scope))
+    require(all(abs(utc_datetime(quote.as_of) - utc_datetime(native.as_of)) <= skew for quote in quotes),
+        'MODEL_QUOTE_TIME_SKEW', 'Option and underlying quotes must use the same pricing window.')
+    return market, native
 
 
 class ModelReferenceSource:
@@ -60,13 +87,12 @@ class ModelReferenceSource:
         return records, pins
 
     async def read(self, service, query: OptionModelInputQuery):
-        market = await service.snapshot(query.market_query())
-        quotes = {quote.contract_id: quote for quote in market.quotes}
+        # Low frequency source acquisition must finish before collecting fresh
+        # option/underlying quotes; a cold cache must not age those quotes.
+        records, pins, provenance = await self.acquire(service, query)
         target, underlying = query.context, query.legs[0].contract.underlying
-        records, pins = await asyncio.to_thread(self.references, target, underlying)
-        native = await service.underlying_snapshot(UnderlyingScope(context=target, underlying=underlying))
-        from ati_shared_sdk.common.options.underlying_market import UnderlyingSnapshot
-        native = UnderlyingSnapshot.model_validate(native)
+        market, native = await read_aligned_quotes(service, query)
+        quotes = {quote.contract_id: quote for quote in market.quotes}
         now = utc_string(datetime.now(timezone.utc))
         source = dict(reference_inputs=pins, underlying_feeds=[native.feed])
         spot = dict(underlying=native.underlying, bid=native.bid, ask=native.ask,
@@ -86,10 +112,6 @@ class ModelReferenceSource:
         valuations = []
         for leg in query.legs:
             quote = quotes.get(leg.contract.contract_id)
-            require(quote is not None and quote.bid is not None and quote.ask is not None,
-                'QUOTE_MISSING', 'Model inversion needs every exact fixed leg quote.')
-            require(abs((utc_datetime(quote.as_of)-utc_datetime(native.as_of)).total_seconds())*1000 <= min(2000,policy['max_cross_leg_skew_ms']),
-                'MODEL_QUOTE_TIME_SKEW', 'Option and underlying quotes must use the same pricing window.')
             request = request_for(context,leg.contract,now,policy,query.risk_budget_cash,abs(leg.ratio)*query.groups)
             iv = await asyncio.to_thread(implied_volatility,request,
                 decimal_string((Decimal(quote.bid)+Decimal(quote.ask))/2),quote_at=quote.as_of,
@@ -105,12 +127,42 @@ class ModelReferenceSource:
             input_basis='SERVER_REFERENCES_AND_NATIVE_QUOTES',underlying_quote_basis=native.quote_time_basis,
             research_only=True,execution_authority=False,
             reason_codes=[])
+        source_evidence['reference_provenance'] = provenance
 
         await service.runner.guard_option_context(market_scope(target))
         observed = datetime.now(timezone.utc)
         expires = min([utc_datetime(market.expires_at), utc_datetime(native.as_of)+timedelta(milliseconds=query.max_age_ms)] +
             [utc_datetime(item.iv_as_of)+timedelta(milliseconds=query.max_age_ms) for item in valuations])
+        # Numerical work can outlive a native quote, especially under load.
+        # Fail as a typed domain error before DTO validation wraps it
+        # in a Pydantic exception (and turns the HTTP response into a 500).
+        if observed >= expires:
+            raise OptionDomainError('MODEL_INPUT_STALE',
+                'Native quotes expired during model calculation; refresh the estimate with current quotes.', status=409)
         wire = dict(query=query.model_dump(mode='json'),market=market.model_dump(mode='json'),
             underlying=native.model_dump(mode='json'),model_inputs=inputs.model_dump(mode='json'),source=source_evidence,
             observed_at=utc_string(observed),expires_at=utc_string(expires),execution_authority=False)
         return OptionModelInputEvidence(evidence_hash=digest(wire),**wire)
+
+    async def acquire(self, service, query):
+        records, pins = await asyncio.to_thread(self.references, query.context, query.legs[0].contract.underlying)
+        return records, pins, dict(input_basis='IMMUTABLE_LOCAL_REFERENCE_FILE')
+
+
+class BrokerModelReferenceSource(ModelReferenceSource):
+    """Use the local Runner's shared collector and its environment-owned cache."""
+    content_sha256 = None
+
+    def __init__(self): pass
+
+    async def acquire(self, service, query):
+        from ati_shared_sdk.common.options.reference_collection import LocalReferenceQuery
+        result = await service.runner.option_reference_inputs(LocalReferenceQuery(context=query.context,
+            underlying=query.legs[0].contract.underlying, through=max(leg.contract.expiry for leg in query.legs)))
+        records, pins = {}, {}
+        for item in result.documents:
+            document = item.model_dump(mode='json', by_alias=True)
+            content_hash = digest(document); input_id = 'local-ref-' + content_hash[:48]
+            records[item.dataset_kind] = [dict(reference=document, source_input_id=input_id, available_at=result.observed_at)]
+            pins[item.dataset_kind] = dict(input_id=input_id, content_hash=content_hash)
+        return records, pins, dict(result.provenance, receipt_hash=result.content_hash)

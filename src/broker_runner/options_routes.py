@@ -27,6 +27,19 @@ READERS = frozenset({"account", "orders", "market"})
 CONTEXT_READERS = READERS | frozenset({"options"})
 
 
+@router.post('/reference-inputs/read')
+async def reference_inputs(request: Request):
+    from ati_shared_sdk.common.options.reference_collection import LocalReferenceQuery
+    from .options_references import read_references
+    runtime = _authorize(request, frozenset({'market'}))
+    require(not request.query_params, 'OPTIONS_CONTRACT_INVALID', 'Reference reads do not accept query overrides.')
+    try:
+        query = LocalReferenceQuery.model_validate(strict_json_loads(await request.body()))
+    except ValidationError as exc:
+        raise OptionDomainError('OPTIONS_CONTRACT_INVALID', 'Reference request requires the local account, symbol and expiry.') from exc
+    return await read_references(getattr(request.app.state, 'option_reference_collector', None), runtime, query)
+
+
 def _authorize(request, allowed):
     auth = getattr(request.app.state, "options_service_auth", None)
     if auth is None:
