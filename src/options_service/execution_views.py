@@ -53,7 +53,7 @@ async def execution_page(service, round_id, subject, query, *, export=False):
             dict(basket=current['basket_id'], version=entry.spec.plan_version))
         as_of = utc_string(await service.repository.now(session))
     metadata = dict(round_id=round_id, basket_id=current['basket_id'], execution_target=entry.context.model_dump(mode='json'),
-        round_state=current['state'], trade_date=entry.spec.entry_policy.trade_date,
+        round_state=current['state'], trade_date=current['grant']['trade_date'],
         plan_id=plan['plan_id'] if plan else None, plan_version=entry.spec.plan_version,
         underlying=entry.spec.legs[0].contract.underlying, template_pins=[pin.model_dump(mode='json') for pin in entry.spec.template_pins])
     values = {**metadata, **metadata['execution_target']}

@@ -105,7 +105,7 @@ class LocalPerformance:
                 execution_target=entry.context.model_dump(mode='json'), underlying=entry.spec.legs[0].contract.underlying,
                 plan_id=plan['plan_id'] if plan else None, plan_version=entry.spec.plan_version, plan_hash=query.plan_hash,
                 template_pins=[pin.model_dump(mode='json') for pin in entry.spec.template_pins],
-                state=current['state'], round_version=current['resource_version'], trade_date=entry.spec.entry_policy.trade_date,
+                state=current['state'], round_version=current['resource_version'], trade_date=current['grant']['trade_date'],
                 realized=realized, opened_at=opened, closed_at=closed,
                 closed_ny_date=closed_day,
                 holding_minutes=decimal_string((Decimal(str((utc_datetime(closed)-utc_datetime(opened)).total_seconds())) / 60).quantize(Decimal('0.000000000001'))) if timeline_valid else None,
