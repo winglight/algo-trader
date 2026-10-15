@@ -18,7 +18,7 @@ async def test_close_window_refreshes_previous_final_trades_without_replaying_ol
     handle=_SubscriptionHandle(service,config,object())
     end=datetime(2026,10,15,15,5,tzinfo=UTC);step=timedelta(minutes=minutes)
     bars=[HistoricalBar(time=end+step*i,open=1,high=2,low=.5,close=1.5,volume=100+i,wap=None,count=None)
-          for i in ([-8,-3,-2,-1,0] if minutes==1 else [-3,-2,-1,0])]
+          for i in ([-20,-8,-3,-2,-1,0] if minutes==1 else [-5,-3,-2,-1,0])]
     old=[{'timestamp':bar.time.isoformat(),'volume':1} for bar in bars[:-1]]
     service._historical_bars[config.subscription_id]=deque(old,maxlen=10)
     service._bar_watermarks[config.subscription_id]=bars[-2].time.isoformat()

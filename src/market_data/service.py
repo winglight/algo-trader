@@ -5027,7 +5027,7 @@ class MarketDataService:
         """Refresh recent closed bars when IB settles their final trades late."""
         timeframe = handle.config.resolved_bar_timeframe(self.settings)
         interval = _timeframe_interval(timeframe)
-        request_start = target_close - max(interval * 3, timedelta(minutes=15))
+        request_start = target_close - max(interval * 3, timedelta(minutes=30))
         records: list[dict[str, Any]] = []
         for candidate in fetched:
             record = _bar_to_dict(candidate)
@@ -5092,7 +5092,7 @@ class MarketDataService:
                         contract,
                         end_datetime=target_close,
                         duration=_duration_from_bounds(
-                            target_close - max(_timeframe_interval(timeframe) * 3, timedelta(minutes=15)), target_close,
+                            target_close - max(_timeframe_interval(timeframe) * 3, timedelta(minutes=30)), target_close,
                         ),
                         bar_size=handle.config.resolved_bar_size(self.settings),
                         what_to_show=handle.config.resolved_bar_what_to_show(
