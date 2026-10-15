@@ -1,4 +1,4 @@
-import {ApiError,request,watch} from './api';
+import {ApiError,StreamTransportError,request,watch} from './api';
 
 type EventView={
   signal:AbortSignal;
@@ -32,6 +32,9 @@ export async function followEvents(view:EventView){let failures=0;
           view.notice('事件已断档，已保留当前输入。请刷新核对最新版本后再保存。',true);
         }catch{if(active())view.notice('无法恢复事件状态，已保留当前输入，请刷新核对。',true);return;}
         continue;
+      }
+      if(!(error instanceof StreamTransportError)){
+        view.notice(error instanceof Error?error.message:'状态推送无法读取，请刷新核对。',true);return;
       }
       view.notice('状态连接已断开，正在从已确认位置恢复。',true);
       await retry(view.signal,Math.min(30000,1000*2**Math.min(failures++,5)));

@@ -2,7 +2,7 @@ import {priceChart as svg,bindReferenceDrag,chartReferences,actualChartReference
 import {bindChartWorkspace} from './workspace-charts';
 import {optionLabel} from './contract-labels';
 import {workspaceSpec} from './workspace-model';
-import {ApiError,request,watchStream} from './api';
+import {ApiError,StreamTransportError,request,watchStream} from './api';
 type Row=Record<string,any>;
 type Escape=(value:unknown)=>string;
 type Point={time:number,value:number,label:string};
@@ -91,7 +91,10 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
     finally{busy=false;more.disabled=false;}
   }
   function frame(value:Row,type:string){
-    if(type==='market_error')throw new ApiError(value.code||'OPTION_STREAM_ENDED',value.message || '行情连接已断开',['EXECUTION_TARGET_CHANGED','CHART_PLAN_CHANGED','CHART_DRAFT_CHANGED','OPTION_CONTEXT_REQUIRED'].includes(value.code)?409:503);
+    if(type==='market_error'){
+      if(value.code==='OPTION_STREAM_ENDED')throw new StreamTransportError(value.message||'行情推送连接已结束。');
+      throw new ApiError(value.code||'MARKET_STREAM_UNAVAILABLE',value.message || '行情暂不可用，请核对当前状态。',['EXECUTION_TARGET_CHANGED','CHART_PLAN_CHANGED','CHART_DRAFT_CHANGED','OPTION_CONTEXT_REQUIRED'].includes(value.code)?409:503);
+    }
     if(type!=='market_quote' || (draftMode?value.draft_version!==item.resource_version:value.plan_id!==item.plan.plan_id))return;
     workspace.dispatchEvent(new CustomEvent('workspace-observation',{detail:value}));
     status.textContent=`更新 ${et(value.observed_at)} ET`;
@@ -142,7 +145,7 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
         try{await watchStream(base+'/events?'+new URLSearchParams(marketContext),current.signal,(value,type)=>{if(type==='market_quote')failures=0;frame(value,type);});
           if(!current.signal.aborted)invalidate('行情连接已结束，正在恢复推送');}
         catch(error){if(current.signal.aborted)break;invalidate(marketError(error));
-          if(error instanceof ApiError && [401,403,409,422].includes(error.status))break;}
+          if(!(error instanceof StreamTransportError))break;}
         if(current.signal.aborted || !eligible())break;
         await new Promise<void>(resolve=>{const done=()=>{clearTimeout(timer);current.signal.removeEventListener('abort',done);resolve();};
           const timer=setTimeout(done,Math.min(8000,1000*2**Math.min(failures++,3)));

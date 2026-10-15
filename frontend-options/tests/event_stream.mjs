@@ -41,3 +41,13 @@ assert.deepEqual(reconnect.calls.map(call=>call.cursor),['0','1']);
 const ahead=await run(false,[()=>Response.json({error:{code:'EVENT_CURSOR_AHEAD',message:'Reset projection'}},{status:422})]);
 assert.equal(ahead.reloads,1);
 console.log(JSON.stringify({original_acceptance:'D18',checks_passed:4,financial_scenarios_added:0,http_writes:0}));
+for(const status of [400,404,500,503]){
+  const rejected=await run(false,[()=>Response.json({error:{code:'FIXTURE_SOURCE_REJECTED',message:'Source rejected the request'}},{status})]);
+  assert.equal(rejected.calls.length,1,'Business rejection must not become a timed event query');
+  assert.ok(rejected.notices.includes('Source rejected the request'));
+}
+const wrongProtocol=await run(false,[()=>Response.json({items:[]})]);
+assert.equal(wrongProtocol.calls.length,1);assert.ok(wrongProtocol.notices.some(value=>value.includes('响应格式')));
+const networkRecovery=await run(false,[()=>{throw new TypeError('synthetic disconnected transport');},()=>stream([1])],1);
+assert.deepEqual(networkRecovery.seen,[1]);assert.equal(networkRecovery.calls.length,2);
+console.log('PASS: business/protocol failures never retry; real transport interruption reconnects from its retained cursor.');
