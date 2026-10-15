@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -94,7 +94,8 @@ from tests.market_data.options_quotes_fixture import market_environment
 from tests.options_http_fixture import options_http_client
 
 ROOT = Path(__file__).resolve().parents[2]
-upgrade_module = importlib.util.spec_from_file_location("options_upgrade_guard", ROOT.parent / "algo-trader-ib/scripts/options_upgrade_guard.py")
+upgrade_module = importlib.util.spec_from_file_location("options_upgrade_guard",
+    os.getenv('ATI_OPTIONS_TEST_UPGRADE_GUARD') or ROOT.parent / "algo-trader-ib/scripts/options_upgrade_guard.py")
 upgrade_guard = importlib.util.module_from_spec(upgrade_module)
 upgrade_module.loader.exec_module(upgrade_guard)
 pytestmark = pytest.mark.integration
@@ -447,7 +448,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             authorization = create_access_token(subject, secret="local-fixture-only", expire_minutes=5)
                             async with options_http_client(app, "http://options",
                                     headers={"Authorization": "Bearer " + authorization}) as local_http:
-                                selection_wire = json.loads((ROOT.parent / "ati-shared-sdk/tests/options/fixtures/golden-lifecycle.json").read_text())["selection"]
+                                selection_wire = json.loads((ROOT / "packages/ati-shared-sdk/tests/options/fixtures/golden-lifecycle.json").read_text())["selection"]
                                 # Existing synthetic fills use a fixed historical effective_at;
                                 # freeze the selection before that fixture execution time.
                                 selection_wire.update(selection_id="selection_" + str(uuid4()), legs=[leg.model_dump(mode="json") for leg in spec.legs],
@@ -706,6 +707,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 template_quote=await local_http.post(path+'/proposals',json=dict(expected_version=3,groups=spec.groups,template_pins=[package.pin()],target_at=None),headers={'Idempotency-Key':'template-quote'})
                                 assert template_quote.status_code==202,template_quote.text
                                 template_result=(await local_http.get(template_quote.json()['status_url'])).json()['result']
+                                assert template_result['variants'][0]['available'], template_result['variants'][0]['reason_codes']
                                 assert template_result['variants'][0]['spec']['template_pins']==[package.pin()]
                                 # Return to the original explicit custom preferences before
                                 # the unchanged open/reprice/close acceptance flow.
@@ -835,6 +837,37 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                         threshold=model_inputs['threshold'],profit_cap=model_inputs['profit_cap']))
                                     assert independent.source['source_pin']['option_snapshot_hash']==independent.market.snapshot_hash
                                     assert not independent.execution_authority
+                                    # Default Local path: Options -> Market ->
+                                    # Runner -> this environment's collector.
+                                    # Synthetic provider facts only; all service
+                                    # auth/HTTP/evidence/model code is real.
+                                    from src.market_data.model_inputs import BrokerModelReferenceSource
+                                    from ati_shared_sdk.common.options.reference_inputs import OptionReferenceInput
+                                    previous_source=market.service.model_source
+                                    market.runner_app.state.option_reference_collector=SimpleNamespace(collect=AsyncMock(return_value=dict(
+                                        documents=[OptionReferenceInput.model_validate(d).model_dump(mode='json',by_alias=True) for d in source_documents],
+                                        provenance=dict(environment='local',research_only=True))))
+                                    market.service.model_source=BrokerModelReferenceSource()
+                                    local.proposals.model_source=LocalModelSource()
+                                    detail=(await local_http.get(path)).json()
+                                    estimated=await local_http.post(path+'/workspace/estimate',headers={'Idempotency-Key':'local-default-model-estimate'},json=dict(
+                                        expected_version=detail['resource_version'],scenario=dict(algorithm='current',opinion_enabled=False,
+                                            path='none',entry_spot='0',stop_spot='0',target_spot='0',iv_shift_points='0',target_profit_cash='0',target_at=None,entry_at=None),
+                                        groups=spec.groups,adverse_buffer='0.03',total_fee_bound_cash='4',risk_budget_cash='1000',include_model=True))
+                                    assert estimated.status_code==200,estimated.text
+                                    estimated_body=estimated.json()
+                                    assert all(layer['b']['model_price'] is not None for layer in estimated_body['price_layers'])
+                                    assert estimated_body['model_source']['reference_provenance']['environment']=='local'
+                                    assert estimated_body['model_source']['reference_file_sha256'] is None
+                                    assert not estimated_body['execution_authority']
+                                    market.runner_app.state.option_reference_collector.collect.assert_awaited_once_with(
+                                        target.profile_id,account_key(target),'SPY',spec.legs[0].contract.expiry)
+                                    market.service.model_source=previous_source
+                                    local.proposals.model_source=LocalModelSource(source_path,sha256(source_body).hexdigest())
+                                    if os.getenv('ATI_OPTIONS_REFERENCE_FLOW_ONLY') == 'true':
+                                        assert not market.native.submitted
+                                        print('LOCAL_REFERENCE_FLOW: scoped Runner references, Market IV inversion, retained workspace A/B; zero native submissions')
+                                        return
                                     # Same fixed model terms, now independently
                                     # assessed by Risk; no new order or grant.
                                     from decimal import Decimal
@@ -939,7 +972,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     spare_round=spare_start.json()['round_id']
                                     await refresh_budget(refresh=True)
                                     waiting=await local.advance(spare_round)
-                                    assert waiting['state']=='PREPARING' and waiting['resolution']['state']=='WAITING'
+                                    assert waiting['state']=='PREPARING' and waiting['resolution']['state']=='WAITING', waiting
                                     assert not waiting['entry_counted'] and waiting['grant']['status']=='CLAIMED'
                                     assert waiting['entry_request']['model_policy']==frozen_policy and not market.native.submitted
                                     recovered_local=type(local)(local.repository,risk=local.risk,orders=local.orders,guard=local.guard,protection=local.protection)
@@ -994,6 +1027,14 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 if model_flow:
                                     await refresh_budget(refresh=True)
                                     adopt_body.update(variant_id=model_flow_kind,model_template_pin=model_packages[model_flow_kind].pin())
+                                chosen = next(v for v in proposal["variants"] if v["variant_id"] == adopt_body["variant_id"])
+                                if model_flow:
+                                    # A calculated research variant is not entry
+                                    # authority. Adoption below must obtain its
+                                    # own successful, fresh Risk review.
+                                    assert chosen['calculation_available'] and not chosen['available'], chosen
+                                else:
+                                    assert chosen['available'], chosen
                                 adopted = await local_http.post(path + "/proposals/" + proposal["proposal_id"] + "/adopt",
                                     headers={"Idempotency-Key": "adopt"}, json=adopt_body)
                                 assert adopted.status_code == 200, adopted.text
@@ -1158,8 +1199,9 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 with pytest.raises(OptionDomainError, match="OPTIONS_NEW_ENTRY_DISABLED"):
                                     await guardian.entry_authority(unsent)
                                 assert (await exposure.get(scope, unsent.order_group.reservation_id))["status"] == "HELD"
-                                if model_flow:
-                                    await refresh_budget(refresh=True)
+                                # These pause/idempotence checks can outlast the
+                                # independent five-second Account sample too.
+                                await refresh_budget(refresh=True)
                                 downgrade = await upgrade_guard.readiness(sessions, account_key=scope.key)
                                 assert not downgrade["ready"] and downgrade["counts"]["reservations"] > 0 and downgrade["counts"]["groups"] > 0
                                 assert not market.native.submitted
@@ -1250,6 +1292,11 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 await local.run_once()
                                 advanced = await local.repository.round(round_id)
                                 assert advanced["state"] == "OPEN_ACCEPTED", advanced.get("reasons", advanced)
+                                # The real Orders worker consumes accepted work
+                                # immediately. Do that before projection reads,
+                                # idempotence checks and HTTP server teardown.
+                                command = OptionEntryPrepared.model_validate(advanced['preparation']).protection.entry_authorization.command
+                                opening = await orders_app.state.option_group_service.dispatch(command)
                                 assert advanced["grant"]["mode"] == "MANUAL_SINGLE_ROUND"
                                 assert await local.advance(round_id) == advanced
                                 entry_request = OptionEntryRequest.model_validate(advanced["entry_request"])
@@ -1257,6 +1304,10 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 if model_flow:
                                     assert preparation.protection.entry_authorization.risk_evidence.model is not None
                                     assert entry_request.model_policy.kind==model_flow_kind
+                                command = preparation.protection.entry_authorization.command
+                                prepared = await repository.get(preparation.protection.session.protection_session_id, target)
+                                assert prepared.session.status == "PREPARED" and prepared.account_evidence.complete
+                                await options.submit_group(command)
                             receipt = preparation.model_dump(mode="json")
                             identity = preparation.protection.session.protection_session_id
                             command = preparation.protection.entry_authorization.command
@@ -1292,16 +1343,33 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     status = await user_http.get(response.json()["status_url"])
                                     assert status.status_code == 200 and status.json()["approved_by"] == subject, status.text
                                     return status.json()
-                            prepared = await repository.get(identity, target)
-                            assert prepared.session.status == "PREPARED" and prepared.account_evidence.complete
-                            await options.submit_group(command)
-                            opening = await orders_app.state.option_group_service.dispatch(command)
                             assert opening.native["status"] == "ACKNOWLEDGED" and len(market.native.submitted) == 1
                             assert (await exposure.get(scope, receipt["reservation"]["reservation_id"]))["status"] == "COMMITTED"
                             await consume_native_orders()
                             async def observe():
                                 current = await guardian.heartbeat(await repository.get(identity, target))
                                 return await guardian.observe(current)
+                            async def work_and_dispatch(session_id, worker=None, *, opening=False):
+                                # Production has independent Local, Guardian and
+                                # Orders workers. Dispatch accepted commands
+                                # while the producer continues its bookkeeping;
+                                # waiting for the whole batch and reading results
+                                # first consumes a real deadline in this fixture.
+                                async def send():
+                                    async with asyncio.timeout(30):
+                                        while True:
+                                            for pending in await orders_app.state.option_group_service.dispatches.pending():
+                                                if (pending.order_group.protection_session_id == session_id
+                                                        and (pending.order_group.action == 'OPEN') == opening):
+                                                    return pending, await orders_app.state.option_group_service.dispatch(pending)
+                                            await asyncio.sleep(.01)
+                                tasks = [asyncio.create_task((worker or guardian.observe_once)()), asyncio.create_task(send())]
+                                try:
+                                    return (await asyncio.gather(*tasks))[1]
+                                finally:
+                                    for task in tasks:
+                                        if not task.done(): task.cancel()
+                                    await asyncio.gather(*tasks, return_exceptions=True)
                             await record(groups, fills, target, command, leg_index=0, quantity=1)
                             actual[spec.legs[0].leg_id] = spec.legs[0].ratio
                             partial = await observe()
@@ -1328,12 +1396,18 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             await observe()
                             local = LocalOptionsService(LocalOptionsRepository(sessions), risk=entry_client, orders=options, guard=guard,
                                 protection=OptionProtectionClient("http://risk", service_token=tokens["options"], client=risk_http))
-                            await local.run_once()
+                            # Drive this accepted control before the unrelated
+                            # round projections in Local.run_once. In production
+                            # Orders dispatches concurrently with those reads.
+                            dispatched_replacement, opening = await work_and_dispatch(identity,
+                                lambda: local.process_control(open_control['control_id']), opening=True)
                             completed_control = await local.controls.get(open_control["control_id"])
                             assert completed_control["phase"] == "SUCCEEDED", completed_control
                             entry_replacement = OptionEntryPrepared.model_validate(completed_control["preparation"])
-                            assert (await local.process_control(open_control["control_id"])) == completed_control
                             command = entry_replacement.protection.entry_authorization.command
+                            assert dispatched_replacement == command
+                            await local.run_once()
+                            assert (await local.process_control(open_control["control_id"])) == completed_control
                             assert command.order_group.groups == 1 and command.order_group.signed_limit == replacement_price
                             if model_flow:
                                 replacement_evidence=entry_replacement.protection.entry_authorization.risk_evidence
@@ -1348,7 +1422,6 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert entry_replacement.reservation.held_bp_cash == ("320" if model_flow else "327.8")
                             assert entry_replacement.reservation.bound_order_group_id == command.order_group.order_group_id
                             await options.submit_group(command)
-                            opening = await orders_app.state.option_group_service.dispatch(command)
                             assert opening.native["status"] == "ACKNOWLEDGED" and len(market.native.submitted) == 2
                             for index in (0, 1):
                                 await record(groups, fills, target, command, leg_index=index, quantity=1, fill_id=f"open-successor-{index}")
@@ -1403,6 +1476,12 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     response = await workspace_http.get(path + "/workspace", params=workspace_query)
                                     assert response.status_code == 200, response.text
                                     return response.json()
+                            # The outage/read-only checks above deliberately do
+                            # not run Guardian. Resume its real observation and
+                            # evaluation before asserting a current liquidation
+                            # value; old quotes must stay unavailable in the UI.
+                            held = await guardian.evaluate(await observe())
+                            await local.reconcile(round_id)
                             owned_workspace = await workspace_facts()
                             assert owned_workspace["round_id"] == round_id and owned_workspace["position"]["matched_groups"] == 2
                             assert [item["signed_contracts"] for item in owned_workspace["position"]["positions"]] == [2,-2]
@@ -1473,13 +1552,27 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert requested_close["result"]["active_close_intent_id"] == triggered.active_close_intent_id
                             # Continue the original Guardian cycle after the UI
                             # control assertions, with fresh executable inputs.
-                            triggered = await guardian.evaluate(await observe())
-                            accepted = await guardian.close(triggered)
+                            accepted = None
+                            async def issue_close():
+                                nonlocal triggered, accepted
+                                for attempt in range(3):
+                                    triggered = await guardian.evaluate(await observe())
+                                    try:
+                                        accepted = await guardian.close(triggered)
+                                        return
+                                    except OptionDomainError as exc:
+                                        if exc.code not in {'ORDERS_EVIDENCE_STALE', 'ACCOUNT_SNAPSHOT_STALE',
+                                                'QUOTE_EXPIRED', 'CLOSE_PERMIT_EXPIRED'} or attempt == 2:
+                                            raise
+                                        await repository.input_failure(identity, target, owner=guardian.instance_id,
+                                            epoch=triggered.session.guardian_epoch, reason=exc.code)
+                            dispatched_close, dispatched = await work_and_dispatch(identity, issue_close)
                             authorized = await repository.get(identity, target)
                             close_command = authorized.close_authorization.command
                             assert accepted.resource_id == close_command.order_group.order_group_id
                             assert close_command.order_group.signed_limit == "-0.2"
-                            dispatched = await orders_app.state.option_group_service.dispatch(close_command)
+                            assert dispatched_close == close_command
+                            assert close_command.order_group.intent_id == requested_close['result']['active_close_intent_id']
                             assert dispatched.native["status"] == "ACKNOWLEDGED" and len(market.native.submitted) == 3
                             assert await guardian.close(authorized) == accepted
                             assert len(market.native.raw_events) == 5
@@ -1890,12 +1983,13 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             # Production renews in its independent heartbeat
                             # loop while these explicit integration steps run.
                             await guardian.heartbeat(recovered)
-                            await guardian.observe_once()
+                            recovery_dispatched, recovery_ack = await work_and_dispatch(identity)
                             recovered = await repository.get(identity, target)
                             assert recovered.close_authorization is not None, recovered.health_reasons
                             recovery_close = recovered.close_authorization.command
                             assert recovery_close.order_group.groups == 2 and recovery_close.order_group.intent_id == recovered.recovery.close_intent_id
                             assert ALLOCATION_CHANGED not in recovered.orders_evidence.ownership.quality_reasons
+                            assert recovery_dispatched == recovery_close
                             async with sessions() as session:
                                 proof_row = (await session.execute("SELECT payload FROM option_allocation_reconciliation WHERE account_key=:key AND session_id=:id",
                                     {"key": scope.key, "id": identity})).mappings().first()
@@ -1907,7 +2001,6 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     {"hash": proof.receipt_hash})).mappings().all()
                                 assert len(changed_allocations) == 2
                                 assert all(item["released_consumed_contracts"] == 1 and item["reconciled_consumed_contracts"] == 0 for item in changed_allocations)
-                            recovery_ack = await orders_app.state.option_group_service.dispatch(recovery_close)
                             for index, leg in enumerate(recovery_close.order_group.legs):
                                 await record(groups, fills, target, recovery_close, leg_index=index, quantity=2,
                                     fill_id=f"late-recovery-close-{index}")
@@ -1951,7 +2044,10 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             await consume_native_orders()
                             await guardian.observe_once()
                             reducing = await repository.get(residual_id, target)
-                            assert reducing.residual_exit and reducing.active_close_intent_id
+                            # Deadline cancellation can precede residual intent
+                            # creation by one worker iteration. In both cases the
+                            # opening must cancel before any reducing order.
+                            assert reducing.session.status == 'RESIDUAL_EXPOSURE', reducing.health_reasons
                             assert (await groups.details(target, residual_open.order_group.order_group_id))["order_group"]["status"] == "CANCEL_PENDING"
                             await orders_app.state.option_group_service.run_once()
                             assert market.native.cancellations[-1] == residual_ack.native["parent_order_ref"]
@@ -1961,15 +2057,16 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             await consume_native_orders()
                             for expected_action in ("CLOSE", "REDUCE_RESIDUAL"):
                                 await guardian.run_once()
-                                await guardian.observe_once()
+                                reduction_dispatched, reduction_ack = await work_and_dispatch(residual_id)
                                 reducing = await repository.get(residual_id, target)
+                                assert reducing.residual_exit and reducing.active_close_intent_id, reducing.health_reasons
                                 assert reducing.close_authorization is not None, reducing.health_reasons
                                 reduction = reducing.close_authorization.command
                                 assert reduction.order_group.action == expected_action and reduction.order_group.groups == 1
                                 if expected_action == "REDUCE_RESIDUAL":
                                     assert [leg.position_intent for leg in reduction.order_group.legs] == ["BUY_TO_CLOSE"]
                                 assert reducing.replacement_receipt.request.purpose == "FLATTEN"
-                                reduction_ack = await orders_app.state.option_group_service.dispatch(reduction)
+                                assert reduction_dispatched == reduction
                                 for index, leg in enumerate(reduction.order_group.legs):
                                     await record(groups, fills, target, reduction, leg_index=index, quantity=1,
                                         fill_id=f"residual-{expected_action}-{index}")
@@ -2044,13 +2141,46 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             inherited_native.update(status="canceled", updated_at=utc_string(datetime.now(timezone.utc)))
                             await market.orders_runner.reconcile_options(reconcile_query)
                             await consume_native_orders()
-                            await emergency.run_once()
+                            # Delay projection past the account TTL, then take
+                            # the real fresh Orders snapshot. The worker must retain a
+                            # typed reason and roll back allocation release, not
+                            # crash with a Pydantic error or issue a stale receipt.
+                            from src.orders import options_terminal as terminal_module
+                            terminal_project = terminal_module.project_ownership
+                            projection_delays = 0
+                            async def delayed_terminal_project(session, context):
+                                nonlocal projection_delays
+                                projection_delays += 1
+                                await asyncio.sleep(5.05)
+                                return await terminal_project(session, context)
+                            async def replacement_state():
+                                async with sessions() as session:
+                                    allocations = (await session.execute('SELECT * FROM option_close_allocation WHERE group_id=:id ORDER BY lot_id',
+                                        {'id': old_authority.command.order_group.order_group_id})).mappings().all()
+                                    receipts = (await session.execute('SELECT receipt_hash FROM option_close_reconciliation WHERE group_id=:id ORDER BY receipt_hash',
+                                        {'id': old_authority.command.order_group.order_group_id})).mappings().all()
+                                    return [dict(row) for row in allocations], [dict(row) for row in receipts]
+                            before_expiry = await replacement_state()
+                            with patch.object(terminal_module, 'project_ownership', delayed_terminal_project):
+                                await emergency.run_once()
+                            assert projection_delays == 1
+                            assert (await options.emergency_status(emergency_id, target)).blocking_reason == 'ACCOUNT_SNAPSHOT_STALE'
+                            assert await replacement_state() == before_expiry
+                            assert len(market.native.submitted) == 10
+                            async def refresh_emergency():
+                                for _ in range(3):
+                                    await emergency.run_once()
+                                    status = await options.emergency_status(emergency_id, target)
+                                    if status.blocking_reason != 'ACCOUNT_SNAPSHOT_STALE':
+                                        return
+                                pytest.fail('Emergency account evidence stayed stale after three fresh observations')
+                            dispatched_emergency, emergency_ack = await work_and_dispatch(emergency_id, refresh_emergency)
                             exiting = await options.emergency_status(emergency_id, target)
                             assert exiting.blocking_reason is None, exiting.blocking_reason
                             emergency_close = exiting.details.close_authorization.command
                             assert emergency_close.order_group.groups == 2
                             assert emergency_close.order_group.intent_id == old_authority.command.order_group.intent_id
-                            emergency_ack = await orders_app.state.option_group_service.dispatch(emergency_close)
+                            assert dispatched_emergency == emergency_close
                             for index, leg in enumerate(emergency_close.order_group.legs):
                                 await record(groups, fills, target, emergency_close, leg_index=index, quantity=2,
                                     fill_id=f"emergency-close-{index}")
