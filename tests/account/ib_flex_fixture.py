@@ -1,3 +1,4 @@
+from src.broker_adapters.options.ibkr.state import FlexRequestState
 """Reuse the native IB XML layout in the existing Account/Orders main flow."""
 
 import importlib.util
@@ -61,8 +62,8 @@ async def assignment(target, short, sessions, observed, *, account_http, broker,
     scope = RunnerAccountEvidence.scope(target)
     archive = OptionLifecycleArchive(sessions)
     source_key = "f" * 64
-    await archive.flex_state(scope).save(source_key, "987")
-    assert await OptionLifecycleArchive(sessions).flex_state(scope).load(source_key) == "987"
+    await FlexRequestState(archive.sessions,scope).save(source_key, "987")
+    assert await FlexRequestState(sessions,scope).load(source_key) == "987"
     ib = SimpleNamespace(isConnected=lambda: True, managedAccounts=lambda: [native_account])
     async def read_options(operation): return await operation(ib)
     native = SimpleNamespace(read_options=read_options,
@@ -101,10 +102,10 @@ async def assignment(target, short, sessions, observed, *, account_http, broker,
             {"key": scope.execution_target})).mappings().first()
         if expected_revision is None:
             assert saved["file_hash"] == request.file_hash
-    await archive.flex_state(scope).save(source_key, None)
-    assert await archive.flex_state(scope).load(source_key) is None
+    await FlexRequestState(archive.sessions,scope).save(source_key, None)
+    assert await FlexRequestState(archive.sessions,scope).load(source_key) is None
     from algo_trader_broker_adapter_ibkr_paper.options_cash_fees import parse as parse_cash_fees
-    stored_raw = await OptionLifecycleArchive(sessions).flex_state(scope).source_statement()
+    stored_raw = await FlexRequestState(sessions,scope).source_statement()
     if expected_revision is None:
         assert stored_raw == raw
     async def retain_evidence(value): return await archive.retain(scope, value)
