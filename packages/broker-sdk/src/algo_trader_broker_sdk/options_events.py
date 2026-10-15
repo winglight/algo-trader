@@ -94,6 +94,22 @@ class OptionExecutionOrigin(OptionDTO):
 
 
 @dataclass(frozen=True, slots=True)
+class OptionNativeOrderIdentity(OptionDTO):
+    """Nonfinancial identity notice; no acknowledged status or quantities."""
+    scope: OptionScope
+    provider_id: str
+    order_id: str
+    session_key: str
+    client_order_ref: str
+
+    def __post_init__(self):
+        OptionDTO.__post_init__(self)
+        check(all(type(value) is str and 0 < len(value) <= 128 and value.strip() == value
+                  for value in (self.provider_id,self.order_id,self.session_key,self.client_order_ref)), "Invalid native identity reference")
+        check(len(self.client_order_ref) <= 48, "Native client order reference is too long")
+
+
+@dataclass(frozen=True, slots=True)
 class OptionExecutionRevision(OptionDTO):
     """Native revision authority; the full delivered execution ID stays intact."""
     source: str

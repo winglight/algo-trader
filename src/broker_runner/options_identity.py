@@ -3,14 +3,29 @@
 from hashlib import sha256
 
 from algo_trader_broker_sdk import dataclass_to_payload
-from algo_trader_broker_sdk.options_events import OptionExecutionOrigin
+from algo_trader_broker_sdk.options_events import OptionExecutionOrigin, OptionNativeOrderIdentity
+from algo_trader_broker_sdk.options import option_from_payload
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.broker_journal import JournalPage
 from ati_shared_sdk.common.options.canonical import digest
 from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.execution_identity_evidence import NativeIdentityEvidence
+from ati_shared_sdk.common.options.order_events import BrokerFactBatch
 
 from .options_journal import _payload, _row
+
+
+def identity_notice(adapter, target, event):
+    decode = getattr(adapter, 'decode_option_identity', None)
+    notice = decode(event) if callable(decode) else None
+    if notice is None:
+        return None
+    require(type(notice) is OptionNativeOrderIdentity, 'BROKER_OPTIONS_RESPONSE_INVALID', 'Invalid native identity notice.')
+    notice = option_from_payload(OptionNativeOrderIdentity, dataclass_to_payload(notice))
+    require(notice.scope == event.scope and notice.provider_id == target.broker == adapter.manifest().provider_id,
+            'BROKER_EVIDENCE_SCOPE_MISMATCH', 'Native identity changed its provider or captured scope.')
+    return BrokerFactBatch(kind='BATCH',facts=[dict(kind='LINK',leg_id=None,correlation=dict(
+        client_order_ref=notice.client_order_ref,broker_order_id=notice.order_id,broker_order_session_key=notice.session_key))])
 
 
 def check_native_origins(adapter, target, interpretation, source):
