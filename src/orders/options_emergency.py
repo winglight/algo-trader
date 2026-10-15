@@ -4,6 +4,7 @@ import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
+from ati_shared_sdk.common.change_workers import notify_committed
 
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.allocation_reconciliation import ALLOCATION_CHANGED
@@ -44,6 +45,15 @@ def retained(state):
     return result
 
 
+def without_lease_keepalive(state):
+    wire = state.model_dump(mode='json')
+    wire.pop('resource_version')
+    for name in ('expires_at','resource_version'):
+        wire['lease'].pop(name)
+    wire['details']['session'].pop('lease_expires_at')
+    return wire
+
+
 async def active(session, target, identity):
     state = await row(session, "SELECT * FROM option_emergency_exit WHERE account_key=:key AND active_session_id=:id",
         {"key": account_key(target), "id": identity})
@@ -51,11 +61,12 @@ async def active(session, target, identity):
 
 
 class OptionEmergencyService:
-    def __init__(self, groups, *, ownership, terminal, collector, market):
+    def __init__(self, groups, *, ownership, terminal, collector, market, signals=None, pubsub=None):
         self.groups, self.ownership, self.terminal = groups, ownership, terminal
         self.collector, self.market = collector, market
         self.sessions = groups.repository.sessions
         self.leases = OptionWriterLeaseRepository(self.sessions)
+        self.signals, self.pubsub = signals, pubsub
 
     async def _write(self, session, state, kind, *, create=False):
         wire = state.model_dump(mode="json")
@@ -73,6 +84,10 @@ class OptionEmergencyService:
         await session.execute("""INSERT INTO option_emergency_event
             (account_key,command_id,resource_version,event_kind,payload,payload_hash,created_at)
             VALUES (:key,:command,:version,:kind,:payload,:hash,UTC_TIMESTAMP(6))""", {**params, "kind": kind})
+        if kind == 'TAKEOVER':
+            notify_committed(session, 'orders.options.emergency.command', params['key'])
+        elif kind == 'CLOSED':
+            notify_committed(session, 'orders.options.emergency.progress', params['key'])
         return state
 
     async def _lease(self, session, target, identity, owner, *, takeover=False):
@@ -147,7 +162,7 @@ class OptionEmergencyService:
             require(result is None or result.request.context == target, "EXECUTION_TARGET_CHANGED", "Emergency belongs to another context.")
             return result
 
-    async def heartbeat(self, state):
+    async def heartbeat(self, state, *, force=False):
         target, identity = state.request.context, state.lease.protection_session_id
         await self.groups.guard.guard(target)
         async with self.sessions() as session:
@@ -155,7 +170,7 @@ class OptionEmergencyService:
             current = await active(session, target, identity)
             require(current is not None, "EMERGENCY_NOT_ACTIVE", "Emergency exit is no longer active.")
             now = (await self.leases._now(session)).replace(tzinfo=timezone.utc)
-            if (utc_datetime(current.lease.expires_at) - now).total_seconds() > LEASE_TTL_SECONDS - 5:
+            if not force and (utc_datetime(current.lease.expires_at) - now).total_seconds() > LEASE_TTL_SECONDS - 5:
                 return current
             lease = await self._lease(session, target, identity, current.lease.guardian_instance_id)
             details = change(current.details, session=dict(guardian_epoch=lease.guardian_epoch, lease_expires_at=lease.expires_at))
@@ -167,8 +182,11 @@ class OptionEmergencyService:
         async with self.sessions() as session:
             await lock_account(session, target)
             current = await active(session, target, identity)
-            require(current is not None and current.resource_version == state.resource_version,
+            require(current is not None and (current.resource_version == state.resource_version or
+                    without_lease_keepalive(current) == without_lease_keepalive(state)),
                     "VERSION_CONFLICT", "Emergency operation changed while collecting evidence.")
+            state = current
+            details = change(details, session=dict(lease_expires_at=current.lease.expires_at))
             await self.leases.assert_writer(session, target, identity, state.lease.guardian_epoch, owner=state.lease.guardian_instance_id)
             if closed:
                 head = await row(session, "SELECT account_sequence,raw_sequence FROM option_order_account WHERE account_key=:key", {"key": account_key(target)})
@@ -208,10 +226,16 @@ class OptionEmergencyService:
             await self.terminal.reconcile_allocations(ProtectionTerminalRequest(query=query,
                 guardian_instance_id=state.lease.guardian_instance_id, guardian_epoch=state.lease.guardian_epoch))
             orders = await self.ownership.protection_snapshot(query)
-        account = await self.terminal.account.snapshot(target, refresh=True)
+        # Observation/cancellation does not need another native account read.
+        # Terminal/replacement reconciliation below collects independent fresh
+        # Account evidence at the actual release/dispatch boundary.
+        try:
+            account = await self.terminal.account.snapshot(target, refresh=False)
+        except OptionDomainError:
+            account = None
         updates, reasons = reconcile_protection(details, orders, account, now=datetime.now(timezone.utc))
         details = change(details, session=updates, health_reasons=reasons,
-            orders_evidence=orders.model_dump(mode="json"), account_evidence=account.model_dump(mode="json"))
+            orders_evidence=orders.model_dump(mode="json"), account_evidence=account.model_dump(mode="json") if account else None)
         working = [item for item in orders.groups if item.order_group.status not in TERMINAL]
         if working:
             state = await self.save(state, details)
@@ -245,7 +269,17 @@ class OptionEmergencyService:
         receipt = await self.terminal.replacement(ProtectionReplacementRequest(query=query, order_group_id=prior,
             purpose="FLATTEN", guardian_instance_id=state.lease.guardian_instance_id, guardian_epoch=state.lease.guardian_epoch))
         orders = await self.ownership.protection_snapshot(query)
-        details = change(details, orders_evidence=orders.model_dump(mode="json"), replacement_receipt=receipt.model_dump(mode="json"))
+        # Lease keepalives may run during a slow native read. They cannot
+        # invalidate the unchanged financial base, nor may an old lease expiry
+        # shorten the newly constructed permit. Epoch/owner changes still fence.
+        renewed = await self.heartbeat(state, force=True)
+        require(renewed.lease.guardian_epoch == state.lease.guardian_epoch,
+            'WRITER_FENCED', 'Reconcile again after emergency writer recovery.')
+        updates, reasons = reconcile_protection(details, orders, receipt.account, now=datetime.now(timezone.utc))
+        updates['lease_expires_at'] = renewed.lease.expires_at
+        details = change(details, session=updates, health_reasons=reasons,
+            orders_evidence=orders.model_dump(mode="json"), account_evidence=receipt.account.model_dump(mode='json'),
+            replacement_receipt=receipt.model_dump(mode="json"))
         legs, _, _ = close_selection(details, residual=True)
         require(self.market is not None, "EXIT_BLOCKED_PRICE", "Emergency closing needs current executable quotes.")
         market = await self.market.snapshot(OptionMarketQuery(context=target, legs=legs,
@@ -281,9 +315,5 @@ class OptionEmergencyService:
             after = batch[-1]["active_session_id"]
 
     async def run(self):
-        while True:
-            try:
-                await self.run_once()
-            except Exception:
-                LOGGER.exception("Emergency exit pass failed")
-            await asyncio.sleep(1)
+        from .options_emergency_runtime import EmergencyRuntime
+        await EmergencyRuntime(self, self.signals, self.pubsub).run()
