@@ -1,6 +1,7 @@
 """Read-only entry assessment and atomic preparation using Risk-owned policies."""
 
-from datetime import datetime, timezone, timedelta
+import asyncio
+from datetime import date, datetime, timezone, timedelta
 from uuid import uuid4
 import logging
 
@@ -18,6 +19,7 @@ from ati_shared_sdk.common.options.market_calendar import OptionMarketCalendarQu
 from ati_shared_sdk.common.options.models import OptionOrderGroupCommand
 from ati_shared_sdk.common.options.orders_control import WriterLeaseClaim
 
+from ati_shared_sdk.common.options.schedule import entry_day, entry_window
 from .exposure_repository import ExposureRequest
 from .exposure_service import ExposureService
 from .options_entry_policies import OptionEntryPolicies
@@ -48,26 +50,51 @@ class OptionEntryService:
         require(self.guardian.account is not None and self.guardian.market is not None,
                 "ENTRY_INPUTS_UNAVAILABLE", "Independent Account and Market services are required.")
         policy = OptionEntryPolicyEvidence.model_validate((await self.policies.policy(request)).model_dump(mode="json"))
-        calendar = await self.guardian.market.calendar(OptionMarketCalendarQuery(context=target, legs=spec.legs,
-            bindings=spec.bindings, trade_date=spec.entry_policy.trade_date))
-        model = None
+        schedule = spec.entry_policy.schedule
+        calendar = await self.guardian.market.calendar(OptionMarketCalendarQuery(
+            **(dict(close_buffer_seconds=schedule.close_buffer_minutes*60, broker_buffer_seconds=schedule.close_buffer_minutes*60, entry_buffer_seconds=60) if schedule else {}), context=target, legs=spec.legs,
+            bindings=spec.bindings, trade_date=entry_day(spec, datetime.now(timezone.utc), review=request.assessment_phase == "PLAN_REVIEW")))
+        if schedule and request.assessment_phase == 'PLAN_REVIEW':
+            # Only authoritative closed days can be skipped. The eventual ENTRY
+            # phase still reads today's calendar and all live evidence anew.
+            while (set(calendar.reason_codes) == {'MARKET_CLOSED'} or not calendar.reason_codes and datetime.now(timezone.utc) >= entry_window(spec,calendar.query.trade_date)[1]) and calendar.query.trade_date < schedule.valid_to:
+                next_day = (date.fromisoformat(calendar.query.trade_date)+timedelta(days=1)).isoformat()
+                calendar = await self.guardian.market.calendar(OptionMarketCalendarQuery(
+                    context=target,legs=spec.legs,bindings=spec.bindings,trade_date=next_day,
+                    close_buffer_seconds=schedule.close_buffer_minutes*60,broker_buffer_seconds=schedule.close_buffer_minutes*60,entry_buffer_seconds=60))
+        model, account = None, None
         if request.model_policy is not None:
-            from .options_model_entry import collect_model_evidence
-            model = await collect_model_evidence(self,request,policy)
+            from .options_model_entry import collect_model_inputs, calculate_model_evidence
+            inputs = await collect_model_inputs(self, request)
+            # Native qualification has finished. Numerical calculation and an
+            # independent fresh Account read need not consume quote TTL serially.
+            # Await both even on failure; no refresh is left running after return.
+            results = await asyncio.gather(calculate_model_evidence(inputs, request, policy),
+                self.guardian.account.snapshot(target, refresh=True), return_exceptions=True)
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
+            model, account = results
             market = model.inputs.market
         else:
             market = await self.guardian.market.snapshot(OptionMarketQuery(context=target, legs=spec.legs, bindings=spec.bindings,
                 purpose="ENTRY", max_age_ms=spec.entry_policy.max_quote_age_ms, max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms))
+        underlying = None
+        if spec.entry_policy.underlying_trigger is not None:
+            from ati_shared_sdk.common.options.underlying_market import UnderlyingScope
+            underlying = await self.guardian.market.underlying_snapshot(UnderlyingScope(context=target, underlying=spec.legs[0].contract.underlying))
         # Qualification may exceed the account freshness window. Collect the
         # account after the quote snapshot, immediately before assessment.
-        account = await self.guardian.account.snapshot(target, refresh=True)
+        if account is None:
+            account = await self.guardian.account.snapshot(target, refresh=True)
         self.guardian.require_new_entry()
         now = datetime.now(timezone.utc)
-        metrics = assess_entry(request, account, market, calendar, policy, now=now,model=model)
-        expiry = entry_evidence_expiry(request, account, market, calendar, policy,model)
+        metrics = assess_entry(request, account, market, calendar, policy, now=now,model=model,underlying=underlying)
+        expiry = entry_evidence_expiry(request, account, market, calendar, policy,model,underlying)
         wire = dict(request=request.model_dump(mode="json"), account=account.model_dump(mode="json"), market=market.model_dump(mode="json"),
             calendar=calendar.model_dump(mode="json"), policy=policy.model_dump(mode="json"), metrics=metrics.model_dump(mode="json"),
             evaluated_at=utc_string(now), expires_at=utc_string(expiry))
+        if underlying is not None: wire["underlying"] = underlying.model_dump(mode="json")
         if model is not None:
             wire["model"]=model.model_dump(mode="json")
         return OptionEntryEvidence.model_validate({**wire, "evidence_hash": digest(wire)})
@@ -122,7 +149,7 @@ class OptionEntryService:
             evidence = await self.evidence(request)
         metrics, account, market = evidence.metrics, evidence.account, evidence.market
         expires = utc_string(min(utc_datetime(evidence.evaluated_at) + timedelta(seconds=30),
-            utc_datetime(spec.entry_policy.entry_deadline), utc_datetime(evidence.calendar.entry_deadline),
+            entry_window(spec, evidence.calendar.query.trade_date)[1], utc_datetime(evidence.expires_at), utc_datetime(evidence.calendar.entry_deadline),
             utc_datetime(evidence.policy.expires_at), utc_datetime(lease.expires_at)))
         group = dict(order_group_id=request.order_group_id, intent_id=request.intent_id, command_id=request.command_id,
             basket_id=spec.basket_id, round_id=request.round_id, plan_hash=content_hash("OptionExecutionSpec", spec.model_dump(mode="json")),

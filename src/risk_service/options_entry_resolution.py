@@ -72,7 +72,7 @@ async def outcome(service, request, *, cancel=False):
     except OptionDomainError as exc:
         if exc.status >= 500:
             raise
-        if request.model_policy is not None and exc.code in {"ENTRY_TRIGGER_NOT_MET","ENTRY_UNDERLYING_TRIGGER_NOT_MET"}:
+        if exc.code in {"ENTRY_TRIGGER_NOT_MET","ENTRY_UNDERLYING_TRIGGER_NOT_MET"}:
             # Recover concurrent preparation/cancellation first; waiting is
             # not a permanent fence and never consumes the command identity.
             previous = await resolve(service,request)
