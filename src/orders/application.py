@@ -537,7 +537,8 @@ def create_app(
             runner=option_runner_client or getattr(resources.option_context_guard, "client", None), signals=option_changes)
         app.state.option_emergency_service = OptionEmergencyService(app.state.option_group_service,
             ownership=app.state.option_ownership_service, terminal=app.state.option_terminal_service,
-            collector=app.state.option_journal_collector, market=option_market)
+            collector=app.state.option_journal_collector, market=option_market, signals=option_changes,
+            pubsub=PubSubChannel(resources.redis_manager) if resources.redis_manager is not None else None)
         app.state.option_group_service.emergency = app.state.option_emergency_service
         if env_map.get("ORDERS_OPTIONS_DISPATCH_ENABLED", "").lower() in _TRUTHY:
             app.state.option_dispatch_tasks = [

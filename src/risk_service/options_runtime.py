@@ -228,7 +228,8 @@ class GuardianRuntime:
                 # is sufficient; no periodic state/position/price reads.
                 current = await self.guardian.heartbeat(self.details[identity])
                 await self.track(current)
-                if not ordinary_renewal:
+                if (not ordinary_renewal or current.session.guardian_epoch != state.guardian_epoch
+                        or current.session.guardian_owner != state.guardian_owner):
                     self.enqueue(identity, observe=True)
             except OptionDomainError as exc:
                 await self.failure(identity, exc.code)
@@ -298,11 +299,11 @@ class GuardianRuntime:
                     self.refreshes.pop(key, None)
             self.refreshes[key] = self.spawn(collect())
 
-    async def sync(self, keys=None, *, refresh=False, recover=False):
+    async def sync(self, keys=None, *, refresh=False, recover=False, renew_fences=False):
         async with self.sync_lock:
-            await self._sync(keys, refresh=refresh, recover=recover)
+            await self._sync(keys, refresh=refresh, recover=recover, renew_fences=renew_fences)
 
-    async def _sync(self, keys=None, *, refresh=False, recover=False):
+    async def _sync(self, keys=None, *, refresh=False, recover=False, renew_fences=False):
         if recover:
             await self.guardian.recover_once()
         found, targets, after = set(), {}, ''
@@ -314,6 +315,8 @@ class GuardianRuntime:
                 found.add(identity)
                 targets[account_key(state.execution_target)] = state.execution_target
                 await self.track(details)
+                if renew_fences:
+                    await self.renew(identity)
                 self.enqueue(identity, observe=True)
             if len(batch) < 100:
                 break
@@ -325,9 +328,9 @@ class GuardianRuntime:
             for target in targets.values():
                 self.refresh(target)
 
-    async def sync_notified(self, keys=None, *, refresh=False, recover=False):
+    async def sync_notified(self, keys=None, *, refresh=False, recover=False, renew_fences=False):
         try:
-            await self.sync(keys, refresh=refresh, recover=recover)
+            await self.sync(keys, refresh=refresh, recover=recover, renew_fences=renew_fences)
             self.ready.set()
         except asyncio.CancelledError:
             raise
@@ -349,12 +352,13 @@ class GuardianRuntime:
                                 for topic, subject in hints)
                     relevant = {'risk.options.command', 'risk.options.schedule', 'risk.options.budget',
                                 'orders.options.state', 'orders.options.facts', 'orders.options.context',
-                                'runner.options.journal', 'runner.options.context', 'runner.options.financial', 'options.account'}
+                                'orders.options.emergency.progress', 'runner.options.journal', 'runner.options.context', 'runner.options.financial', 'options.account'}
                     keys = {subject for topic, subject in hints if topic in relevant}
                     if reset or keys:
                         refresh = reset or any(topic == 'orders.options.facts' for topic, _ in hints)
                         await self.sync_notified(None if reset or '*' in keys else keys, refresh=refresh,
-                            recover=reset or any(topic in {'orders.options.facts', 'runner.options.financial'} for topic, _ in hints))
+                            recover=reset or any(topic in {'orders.options.facts', 'runner.options.financial'} for topic, _ in hints),
+                            renew_fences=any(topic == 'orders.options.emergency.progress' for topic, _ in hints))
             except asyncio.CancelledError:
                 raise
             except Exception:

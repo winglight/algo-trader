@@ -93,7 +93,7 @@ async def test_projection_failure_waits_for_actual_event_without_timer_retries()
 @pytest.mark.asyncio
 async def test_ordinary_lease_keepalive_never_collects_orders_positions_or_market():
     actor = runtime()
-    details = N(session=N(guardian_owner='guardian', lease_expires_at=utc_string(datetime.now(timezone.utc)+timedelta(seconds=15)),
+    details = N(session=N(guardian_owner='guardian', guardian_epoch=1, lease_expires_at=utc_string(datetime.now(timezone.utc)+timedelta(seconds=15)),
                           execution_target=object()))
     actor.details['session'] = details
     actor.guardian.heartbeat.return_value = details
@@ -105,6 +105,20 @@ async def test_ordinary_lease_keepalive_never_collects_orders_positions_or_marke
     actor.guardian.account.snapshot.assert_not_awaited()
     actor.guardian.market.snapshot.assert_not_awaited()
     actor.enqueue.assert_not_called()
+    await actor.close()
+
+
+@pytest.mark.asyncio
+async def test_emergency_completion_recovers_writer_even_when_cached_lease_looks_unexpired():
+    actor = runtime()
+    original = N(session=N(guardian_owner='guardian', guardian_epoch=1,
+        lease_expires_at=utc_string(datetime.now(timezone.utc)+timedelta(seconds=10))))
+    recovered = N(session=N(guardian_owner='guardian', guardian_epoch=3))
+    actor.details['session'] = original
+    actor.guardian.heartbeat.return_value = recovered
+    actor.track, actor.enqueue = AsyncMock(), Mock()
+    await actor.renew('session')
+    actor.enqueue.assert_called_once_with('session', observe=True)
     await actor.close()
 
 
