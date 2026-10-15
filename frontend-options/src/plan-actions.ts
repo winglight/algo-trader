@@ -5,7 +5,7 @@ import {workspaceSpec} from './workspace-model';
 import {request} from './api';
 import {proposalResults,type ProposalSort} from './proposal-results';
 import {researchPlan,bindResearchPlan} from './research-plan';
-import {panelHead,workspaceSummary,workspaceFooter,workspaceGuide} from './workspace-frame';
+import {panelHead,workspaceSummary,workspaceFooter,workspaceGuide,workspaceOrigin} from './workspace-frame';
 type Row=Record<string,unknown>;
 const row=(value:unknown):Row=>value && typeof value==='object'?value as Row:{};
 const rows=(value:unknown):Row[]=>Array.isArray(value)?value.map(row):[];
@@ -72,7 +72,7 @@ ${waiting?'':'</div>'}</${waiting?'details':'section'}>
 
 
     <details class="technical-details"><summary>来源、合约身份与计划信息</summary>${facts([['组合 ID',item.basket_id],['资源版本',item.resource_version],['计划 hash',plan.content_hash],['确认人',at(confirmed,'confirmation.confirmed_by')]])}<ul>${economic.map(leg=>`<li>${esc(row(leg.contract).contract_id)}</li>`).join('')}</ul></details>
-  </div></aside></div>${spec.legs?workspaceFooter(item,esc):''}<dialog id="price-review-dialog" class="proposal-dialog"><header><h2>检查并确认计划价格</h2><button type="button" data-close-review aria-label="关闭价格确认">×</button></header><p class="section-note">确认后冻结本版价格，开始交易需要单独操作。</p><button type="button" class="primary" id="preview-plan" ${savedDraft?'':'disabled'}>预检当前草案</button><div id="plan-review"></div></dialog>${workspaceGuide()}<div id="plan-result" role="status"></div></section>`;
+  </div></aside></div>${spec.legs?workspaceFooter(item,esc):''}<dialog id="price-review-dialog" class="proposal-dialog"><header><h2>检查并确认计划价格</h2><button type="button" data-close-review aria-label="关闭价格确认">×</button></header><p class="section-note">确认后冻结本版价格，开始交易需要单独操作。</p><button type="button" class="primary" id="preview-plan" ${savedDraft?'':'disabled'}>预检当前草案</button><div id="plan-review"></div></dialog>${workspaceGuide()}${workspaceOrigin(item,esc)}<div id="plan-result" role="status"></div></section>`;
 }
 function preferences(form:HTMLFormElement,item:Row){const data=new FormData(form),output:Row={expected_version:item.resource_version};
   for(const fields of Object.values(groups))for(const[path,,type]of fields){const raw=data.get(path),value=type==='boolean'?data.has(path):type==='integer'?Number(raw):type==='datetime-local'?raw?nyUTC(String(raw)):null:type==='optional' && !raw?null:String(raw ?? '');const parts=path.split('.');if(parts.length===1)output[path]=value;else{output[parts[0]]??={};row(output[parts[0]])[parts[1]]=value;}}
