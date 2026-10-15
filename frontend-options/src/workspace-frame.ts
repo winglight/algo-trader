@@ -35,9 +35,19 @@ export function workspaceFooter(item:Row,esc:Escape){
   return `${row(item.plan).spec && !item.draft?archiveMarkup(panelHead,item)+positionMarkup(panelHead):row(item.plan).spec && row(row(item.draft).spec).plan_version===row(item.plan).version?archiveMarkup(panelHead,item)+positionMarkup(panelHead):''}<section id="workspace-market" class="card workspace-pane">${panelHead('workspace-market','行情工作区 · 底层 / 组合')}<div class="workspace-pane-body pad">${marketMarkup(item,esc)}</div></section><section id="workspace-events" class="card workspace-pane">${panelHead('workspace-events','事件与审计')}<div class="workspace-pane-body pad"><div id="workspace-timeline" aria-live="polite"><p class="section-note">进入此区域后加载本组合的保存、确认与轮次事件。</p></div><div class="workspace-event-actions"><button type="button" id="workspace-events-refresh">刷新事件</button><a class="button" data-nav href="/options/audit?basket_id=${encodeURIComponent(String(item.basket_id))}">查看本组合操作事件 →</a></div></div></section>`;
 }
 
+export function workspaceOrigin(item:Row,esc:Escape){
+  const origin=row(item.origin),selection=row(origin.selection);
+  if(!origin.selection)return '';
+  const fact=(label:string,value:unknown)=>`<div><dt>${label}</dt><dd>${esc(value??'—')}</dd></div>`;
+  return `<footer class="workspace-origin"><div>研究来源 ${esc(selection.strategy_id??'—')} v${esc(selection.strategy_version??'—')} · ${esc(selection.selection_id??'—')}<small>本地计划、权限及真实持仓独立；云端参考不是当前执行价。</small></div><button type="button" data-open-origin>查看来源</button></footer><dialog id="workspace-origin-dialog" class="proposal-dialog" aria-labelledby="workspace-origin-title"><header><h2 id="workspace-origin-title">研究来源 · 已接受的合约快照</h2><button type="button" data-close-origin aria-label="关闭研究来源">×</button></header><dl class="plan-facts">${fact('研究策略',selection.strategy_id)}${fact('策略版本',selection.strategy_version)}${fact('选择 ID',selection.selection_id)}${fact('结构',selection.structure)}${fact('发行方',origin.issuer)}${fact('组合包',origin.bundle_id)}${fact('导入 ID',origin.import_id)}${fact('来源 hash',selection.content_hash)}${fact('本地复核 hash',origin.review_hash)}</dl><p class="section-note">这里只展示接受时保留的来源。当前价格、交易设置和执行授权由本地系统独立核对。</p><footer><button type="button" data-close-origin>返回工作区</button></footer></dialog>`;
+}
+
 export function bindWorkspaceFrame(item:Row,signal:AbortSignal,esc:Escape){
   const workspace=document.querySelector<HTMLElement>('.confirmed-workspace,.analysis-workspace');if(!workspace)return;
   const guide=workspace.querySelector<HTMLDialogElement>('#workspace-guide');
+  const origin=workspace.querySelector<HTMLDialogElement>('#workspace-origin-dialog');
+  workspace.querySelector('[data-open-origin]')?.addEventListener('click',()=>origin?.showModal(),{signal});
+  origin?.querySelectorAll('[data-close-origin]').forEach(button=>button.addEventListener('click',()=>origin.close(),{signal}));
   workspace.querySelectorAll<HTMLAnchorElement>('a[href^="#workspace-"]').forEach(link=>link.addEventListener('click',event=>{
     event.preventDefault();
     const target=workspace.querySelector<HTMLElement>(link.getAttribute('href')!);if(!target)return;
