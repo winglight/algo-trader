@@ -77,6 +77,10 @@ class OptionEntryService:
             model, account = results
             market = model.inputs.market
         else:
+            # Calendar qualification has already warmed the scoped contract
+            # metadata. Finish slow Account reconciliation before collecting
+            # the short-lived quote used for the entry decision.
+            account = await self.guardian.account.snapshot(target, refresh=True)
             market = await self.guardian.market.snapshot(OptionMarketQuery(context=target, legs=spec.legs, bindings=spec.bindings,
                 purpose="ENTRY", max_age_ms=spec.entry_policy.max_quote_age_ms, max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms))
         underlying = None
