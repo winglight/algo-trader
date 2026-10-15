@@ -145,6 +145,18 @@ for name in names:
 
 class RecoveryTests(unittest.IsolatedAsyncioTestCase):
 
+    async def test_periodic_coverage_inspection_never_starts_history_warm(self):
+        h = Harness(bars(3))
+        self.assertFalse(await h._ensure_workflow_history_coverage(
+            h.deployment, warm_if_missing=False
+        ))
+        self.assertFalse(h.syncs)
+        h.data = bars(29)
+        self.assertTrue(await h._ensure_workflow_history_coverage(
+            h.deployment, warm_if_missing=False
+        ))
+        self.assertFalse(h.syncs)
+
     async def test_fresh_shallow_real_builder_requests_history_only(self):
         h = Harness(bars(1))
         await h._recover_missing_market_data_subscriptions(44)
