@@ -144,7 +144,15 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
       if(section!=='orders')bindRoundActions(item,detailSignal,esc,error=>notice(error instanceof Error?error.message:'操作未完成',true),()=>{dirty=true;});
     }
     document.querySelector('#close-detail')?.addEventListener('click',()=>{if(section==='baskets'){navigate('/options/baskets');return;}selected='';detailController.abort();panel.hidden=true;document.querySelector<HTMLElement>('#content')!.hidden=false;const libraryActions=document.querySelector<HTMLElement>('.pagehead .actions');if(libraryActions)libraryActions.hidden=false;document.querySelector('h1')!.textContent=labels[section];document.querySelector('.breadcrumb b')!.textContent=labels[section];document.querySelector('.pagehead p')!.textContent=descriptions[section];});
-  }catch(error){if(!detailSignal.aborted){panel.hidden=true;document.querySelector<HTMLElement>('#content')!.hidden=false;notice(error instanceof Error?error.message:'读取失败',true);}}
+  }catch(error){if(!detailSignal.aborted){
+    const message=error instanceof Error?error.message:'读取失败';
+    if(path==='baskets'){
+      panel.hidden=false;document.querySelector<HTMLElement>('#content')!.hidden=true;
+      panel.innerHTML=`<section class="empty"><h2>交易详情暂时无法读取</h2><p>${esc(message)}</p><button type="button" id="retry-workspace">重新读取交易详情</button><a class="button" data-nav href="/options/baskets">返回组合库</a></section>`;
+      panel.querySelector('#retry-workspace')!.addEventListener('click',()=>void load(true),{signal:detailSignal});
+    }else{panel.hidden=true;document.querySelector<HTMLElement>('#content')!.hidden=false;}
+    notice(message,true);
+  }}
 }
 async function load(preserveSelection=false){const previous=preserveSelection?selected:'',previousDate=selectedDate;detailController.abort();controller.abort();controller=new AbortController();const revision=++generation;
   const match=location.pathname.match(/^\/options\/(inbox|baskets|rounds|orders|calendar|accounts|templates|health|audit|performance|settings)(?:\/([^/]+))?\/?$/);section=match?.[1] || 'inbox';selected='';contentRevision=undefined;skeleton();bindInboxImport();
@@ -162,7 +170,7 @@ async function load(preserveSelection=false){const previous=preserveSelection?se
       else if(section==='inbox' && page.items.length)await details(String(page.items[0].import_id),'imports');
     }
     const feedResult=await feedTask;if(revision!==generation)return;
-    if('error' in feedResult){notice('实时状态暂不可用，已显示当前数据。',true);return;}
+    if('error' in feedResult){notice('实时状态暂不可用，请核对页面提示后重试。',true);return;}
     lastCursor=Math.min(feedResult.feed.projection_revision,contentRevision ?? feedResult.feed.projection_revision);
     if(!document.hidden)void followEvents({signal:controller.signal,active:()=>revision===generation&&!document.hidden,
       cursor:()=>lastCursor,dirty:()=>dirty,resetCursor:sequence=>{lastCursor=sequence;},reload:()=>{void load(true);},notice,

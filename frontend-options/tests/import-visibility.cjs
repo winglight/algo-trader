@@ -14,9 +14,10 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
   localStorage.setItem('algoTrader.accessToken','isolated-user');
   dom.window.HTMLDialogElement.prototype.showModal=function(){this.setAttribute('open','');};
   dom.window.HTMLDialogElement.prototype.close=function(){this.removeAttribute('open');this.dispatchEvent(new dom.window.Event('close'));};
-  const calls=[];
+  const calls=[];let failedWorkspaceRead=false;
   global.fetch=async(url,options)=>{
     calls.push({url,signal:options.signal});
+    if(failedWorkspaceRead && String(url).endsWith('/baskets/card-fixture'))return new Response(JSON.stringify({error:{code:'TEMPORARILY_UNAVAILABLE',message:'Fixture service restarting'}}),{status:503,headers:{'Content-Type':'application/json'}});
     let payload={items:[],next_cursor:null};
     if(String(url).includes('/events?'))payload={projection_revision:0};
     else if(String(url).includes('/baskets?'))payload={items:[{basket_id:'card-fixture',underlying:'SPY',status:'DRAFT',structure:'CALL_DEBIT_VERTICAL',execution_target:{broker:'IBKR',environment:'PAPER'},leg_summary:[{ratio:1,strike:'779',right:'C',expiry:'2026-10-16',reference_price:null}]}],counts:{total:1,draft:1,ready:0,running:0},next_cursor:null};
@@ -73,6 +74,16 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
   assert.equal(document.querySelector('#content').hidden,false);
   assert.equal(document.querySelector('#detail').hidden,true);
   assert.equal(document.querySelector('.workspace-top-controls'),null,'Leaving the workspace cleans up controls and their clock');
+  failedWorkspaceRead=true;document.querySelector('[data-detail="card-fixture"]').click();
+  for(let i=0;i<20 && !document.querySelector('#retry-workspace');i++)await new Promise(resolve=>setImmediate(resolve));
+  assert.match(document.querySelector('#detail').textContent,/交易详情暂时无法读取/);assert.ok(!document.querySelector('#detail').textContent.includes('正在读取'));
+  const headsBeforeRetry=calls.filter(c=>c.url.includes('/events?limit=1')).length;
+  failedWorkspaceRead=false;document.querySelector('#retry-workspace').click();
+  for(let i=0;i<20 && !document.querySelector('.analysis-workspace');i++)await new Promise(resolve=>setImmediate(resolve));
+  assert.ok(document.querySelector('.analysis-workspace'));assert.equal(location.pathname,'/options/baskets/card-fixture');
+  assert.equal(document.querySelector('#notice').textContent,'');assert.equal(calls.filter(c=>c.url.includes('/events?limit=1')).length,headsBeforeRetry+1,'Recovery also restores event observation');
+  document.querySelector('#close-detail').click();
+  for(let i=0;i<20 && !document.querySelector('.local-basket-card');i++)await new Promise(resolve=>setImmediate(resolve));
   dom.window.close();
   process.stdout.write('PASS: imports read only when visible; basket cards open their workspace on demand and return to the library.\n');
 })().catch(error=>{process.stderr.write(String(error.stack)+'\n');process.exitCode=1;});
