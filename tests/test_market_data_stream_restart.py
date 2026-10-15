@@ -376,7 +376,7 @@ async def test_closed_bar_confirmation_publishes_only_exact_target_bar(monkeypat
 
     class _FakeClient:
         async def get_historical_data(self, _contract, **_kwargs):
-            assert _kwargs["duration"] == "900 S"
+            assert _kwargs["duration"] == "1800 S"
             return [exact_bar]
 
     if watermark_offset is not None:
