@@ -1,3 +1,4 @@
+import {optionLabel} from './contract-labels';
 import {request} from './api';
 type Row=Record<string,unknown>;
 const object=(v:unknown):Row=>v && typeof v==='object'?v as Row:{};
@@ -14,7 +15,7 @@ export function importReview(item:Row,esc:(v:unknown)=>string){
     const result=rows(review.items).find(value=>value.selection_id===selection.selection_id),quotes=rows(object(result?.quotes).quotes),bindings=rows(result?.bindings);
     return `<article class="import-review-item"><div class="card-title"><div><h2>${esc(selection.underlying)} · ${esc(structures[String(selection.structure)] || selection.structure)}</h2><small>${esc(selection.selection_id)}</small></div><span class="badge">${esc(result?state[String(result.status)] || result.status:'待本地复核')}</span></div><div class="table-wrap"><table aria-label="逐腿独立复核"><thead><tr><th>精确合约身份</th><th>比例</th><th>云端 Bid / Ask</th><th>本地 Bid / Ask</th><th>本地映射</th></tr></thead><tbody>${rows(selection.legs).map(leg=>{
       const contract=object(leg.contract),binding=bindings.find(v=>v.canonical_id===contract.contract_id || v.contract_id===contract.contract_id),quote=quotes.find(v=>v.canonical_id===contract.contract_id || v.contract_id===contract.contract_id);
-      return `<tr><td><b>${esc(contract.underlying)} ${esc(contract.expiry)} ${esc(contract.strike)}${esc(contract.right)}</b><small>${esc(contract.settlement)} · ×${esc(contract.multiplier)} ${esc(contract.currency)}</small></td><td>${esc(leg.ratio)}</td><td data-cloud-leg="${esc(contract.contract_id)}">— / —</td><td>${esc(quote?.bid)} / ${esc(quote?.ask)}</td><td>${binding?'<span class="badge green">精确匹配</span>':'待复核'}</td></tr>`;
+      return `<tr><td><b>${esc(optionLabel(contract))} · ${esc(contract.expiry)}</b><small>${esc(contract.settlement)} · ×${esc(contract.multiplier)} ${esc(contract.currency)}</small></td><td>${esc(leg.ratio)}</td><td data-cloud-leg="${esc(contract.contract_id)}">— / —</td><td>${esc(quote?.bid)} / ${esc(quote?.ask)}</td><td>${binding?'<span class="badge green">精确匹配</span>':'待复核'}</td></tr>`;
     }).join('')}</tbody></table></div><p class="import-target">用户目标 ${esc(date(selection.target_at))}</p>${Array.isArray(result?.reason_codes)&&result.reason_codes.length?`<div class="notice">${result.reason_codes.map(esc).join(' · ')}</div>`:''}</article>`;
   }).join('')}<details class="technical-details"><summary>组合包版本与有效期</summary><dl><div><dt>签发方</dt><dd>${esc(bundle.iss)}</dd></div><div><dt>环境</dt><dd>${esc(bundle.environment)}</dd></div><div><dt>有效期</dt><dd>${esc(typeof bundle.exp==='number'?date(bundle.exp*1000):undefined)}</dd></div><div><dt>复核版本</dt><dd>${esc(review.review_version)}</dd></div></dl></details></div>`;
 }

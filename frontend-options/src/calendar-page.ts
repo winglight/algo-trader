@@ -1,3 +1,4 @@
+import {optionLabel} from './contract-labels';
 type Row = Record<string, unknown>;
 const row = (value: unknown): Row => value && typeof value === 'object' ? value as Row : {};
 const rows = (value: unknown): Row[] => Array.isArray(value) ? value.map(row) : [];
@@ -32,7 +33,7 @@ export function calendarDetail(item: Row, esc: (value: unknown) => string) {
     <div class="workspace-grid"><section class="card pad"><h3>冻结计划与当前日历建议</h3><dl class="plan-facts">${metric('计划入场截止', newYork(policy.entry_deadline))}${metric('计划必须退出', newYork(policy.due_at))}${metric('当前日历入场截止', newYork(evidence.entry_deadline))}${metric('当前日历必须退出', newYork(evidence.due_at))}${metric('隔夜政策', policy.overnight === 'DENY' ? '禁止隔夜' : '每日复核隔夜')}</dl><p class="section-note">本次读取不会修改冻结计划、开始许可或保护时刻。日历建议已包含系统缓冲，原始券商截止见逐腿会话。</p></section>
     <section class="card pad"><h3>逐腿真实会话</h3>${rows(calendar.sessions).map(session => {
       const leg = rows(row(evidence.query).legs).find(leg => row(leg.contract).contract_id === session.canonical_id), contract = row(leg?.contract);
-      return `<article class="calendar-session"><h3>${esc(contract.underlying)} ${esc(contract.strike)} ${contract.right === 'C' ? 'Call' : 'Put'} · ${esc(contract.expiry)}</h3><p class="section-note">${session.is_trading_day ? '交易日' : '非交易日'}</p><dl class="plan-facts">${sessionFields.map(([key, label]) => metric(label, newYork(session[key]))).join('')}</dl>
+      return `<article class="calendar-session"><h3>${esc(optionLabel(contract))} · ${esc(contract.expiry)}</h3><p class="section-note">${session.is_trading_day ? '交易日' : '非交易日'}</p><dl class="plan-facts">${sessionFields.map(([key, label]) => metric(label, newYork(session[key]))).join('')}</dl>
         ${Array.isArray(session.reason_codes) && session.reason_codes.length ? `<p class="notice">${session.reason_codes.map(esc).join('、')}</p>` : ''}</article>`;
     }).join('')}</section></div>
     <div class="editor-toolbar"><button data-calendar="${esc(item.basket_id)}" data-calendar-date="${esc(row(evidence.query).trade_date)}">重新读取券商边界</button><a data-nav href="/options/${item.round_id ? 'rounds/' + encodeURIComponent(String(item.round_id)) : 'baskets/' + encodeURIComponent(String(item.basket_id))}">处理${item.round_id ? '轮次' : '组合'} →</a></div>
