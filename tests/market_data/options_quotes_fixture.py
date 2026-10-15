@@ -264,7 +264,7 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
             assert actual.greeks.reason_codes == ()
             certified = capability(scope, "PAPER_CERTIFIED")
             single = replace(certified.shapes[0], structure="LONG_CALL", max_legs=1, native_combo=False)
-            return replace(certified, adapter_version=actual.adapter_version, feeds=actual.feeds, default_feed=os.getenv("ATI_OPTIONS_TEST_PAPER_FEED") or actual.default_feed, shapes=certified.shapes + (single,),
+            return replace(certified, adapter_version=actual.adapter_version, feeds=actual.feeds, history_feeds=actual.history_feeds, default_history_feed=actual.default_history_feed, default_feed=os.getenv("ATI_OPTIONS_TEST_PAPER_FEED") or actual.default_feed, shapes=certified.shapes + (single,),
                 # Synthetic evidence is already one second old when received.
                 # Host and container DB clocks can differ by milliseconds;
                 # retain the real expiry and all production freshness checks.
