@@ -108,6 +108,15 @@ def account_equity_source(adapter_type):
     return EquitySource.SIMULATED if adapter_type == "sim" else EquitySource.BROKER
 
 
+def profile_validation_timeout(adapter_type, capabilities):
+    from .registry_catalog import BUILTIN_PROFILES, EXTERNAL_PROFILES
+    definition = {**BUILTIN_PROFILES, **EXTERNAL_PROFILES}.get(adapter_type)
+    declared = capabilities.get("validation_timeout_seconds")
+    if declared is None:
+        declared = definition.validation_timeout_seconds if definition else 8.0
+    return min(90.0, max(1.0, float(declared)))
+
+
 def augment_profile_settings(adapter_type, profile_id, config, secrets, settings, state_root):
     if adapter_type == "ibkr_paper" and "ib_flex_query_id" in config:
         # Once managed in the credential store, clearing a token must not

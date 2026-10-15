@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -171,19 +172,20 @@ class _ModeControl(_Control):
         self.mode = expected_mode
 
 
-def test_perpetual_safety_summary_is_small_target_scoped_and_secret_free() -> None:
+@pytest.mark.parametrize('execution_target,market_target,paper_only', [('okx-perpetual-demo-paper-1','okx-perpetual-demo-market-1',True),('third-execution-live','third-market',False)])
+def test_perpetual_safety_summary_is_small_target_scoped_and_secret_free(execution_target,market_target,paper_only) -> None:
     now = datetime(2026, 8, 15, 12, 0, tzinfo=UTC)
     timestamp = now.isoformat().replace("+00:00", "Z")
     summary = build_perpetual_safety_summary(
         manifest={
             "capabilities": {
                 "native": {
-                    "paperOnly": True,
+                    "paperOnly": paper_only,
                     "executionTargets": {
-                        "CRYPTO_PERPETUAL": "okx-perpetual-demo-paper-1"
+                        "CRYPTO_PERPETUAL": execution_target
                     },
                     "marketDataTargets": {
-                        "CRYPTO_PERPETUAL": "okx-perpetual-demo-market-1"
+                        "CRYPTO_PERPETUAL": market_target
                     },
                     "perpetualPolicy": {
                         "positionMode": "ONE_WAY",
@@ -206,7 +208,7 @@ def test_perpetual_safety_summary_is_small_target_scoped_and_secret_free() -> No
         market_rows=[
             {
                 "instrumentId": "crypto-perpetual:BTC-USDT:USDT:OKX",
-                "marketDataTargetId": "okx-perpetual-demo-market-1",
+                "marketDataTargetId": market_target,
                 "objectType": kind,
                 "availableAt": timestamp,
                 "payload": (
@@ -220,7 +222,7 @@ def test_perpetual_safety_summary_is_small_target_scoped_and_secret_free() -> No
         risk_rows=[
             {
                 "instrumentId": "crypto-perpetual:BTC-USDT:USDT:OKX",
-                "executionTargetId": "okx-perpetual-demo-paper-1",
+                "executionTargetId": execution_target,
                 "signedContractsDecimal": "10",
                 "markNotionalDecimal": "600",
                 "liquidationDistanceDecimal": "0.5",
@@ -230,9 +232,9 @@ def test_perpetual_safety_summary_is_small_target_scoped_and_secret_free() -> No
     )
 
     assert summary == {
-        "paperOnly": True,
-        "executionTargetId": "okx-perpetual-demo-paper-1",
-        "marketDataTargetId": "okx-perpetual-demo-market-1",
+        "paperOnly": paper_only,
+        "executionTargetId": execution_target,
+        "marketDataTargetId": market_target,
         "positionMode": "ONE_WAY",
         "marginMode": "ISOLATED",
         "leverageDecimal": "2",
@@ -272,7 +274,8 @@ def test_target_probe_timeout_is_independent_and_fails_fast() -> None:
 
 
 @pytest.mark.asyncio
-async def test_crypto_target_probe_uses_cold_start_budget(monkeypatch) -> None:
+@pytest.mark.parametrize('adapter_id', ['ccxt_crypto','third_provider'])
+async def test_crypto_target_probe_uses_cold_start_budget(monkeypatch, adapter_id) -> None:
     observed: dict[str, float] = {}
 
     class _Response:
@@ -301,7 +304,8 @@ async def test_crypto_target_probe_uses_cold_start_budget(monkeypatch) -> None:
         service_urls={},
     )
 
-    assert await control.validate_target("ccxt_crypto") == {"valid": True}
+    control.profiles = AsyncMock(return_value={'profiles':[dict(profile_id=adapter_id,validation_timeout_seconds=45)]})
+    assert await control.validate_target(adapter_id) == {"valid": True}
     assert observed["timeout"] == 45.0
 
 
@@ -329,6 +333,7 @@ async def test_target_probe_timeout_is_a_structured_validation_blocker(
         service_urls={},
     )
 
+    control.profiles = AsyncMock(return_value={'profiles':[dict(profile_id='ccxt_crypto',validation_timeout_seconds=45)]})
     result = await control.validate_target("ccxt_crypto")
 
     assert result == {
@@ -551,7 +556,8 @@ async def test_projectx_execution_mode_change_is_gated_persisted_and_verified() 
 
 
 @pytest.mark.asyncio
-async def test_database_projectx_profile_instance_can_change_execution_mode() -> None:
+@pytest.mark.parametrize('adapter_type', ['projectx_topstep','third_provider'])
+async def test_database_projectx_profile_instance_can_change_execution_mode(adapter_type) -> None:
     class _DatabaseModeControl(_ModeControl):
         async def profiles(self):
             return {
@@ -559,7 +565,7 @@ async def test_database_projectx_profile_instance_can_change_execution_mode() ->
                 "profiles": [
                     {
                         "profile_id": "projectx_eval_a",
-                        "adapter_type": "projectx_topstep",
+                        "adapter_type": adapter_type,
                         "enabled": True,
                         "installed": True,
                         "configured": True,
@@ -585,7 +591,7 @@ async def test_database_projectx_profile_instance_can_change_execution_mode() ->
 
 
 @pytest.mark.asyncio
-async def test_non_projectx_profile_cannot_change_execution_mode() -> None:
+async def test_adapter_without_execution_mode_capability_cannot_change_mode() -> None:
     class _AlpacaControl(_ModeControl):
         async def profiles(self):
             return {
@@ -597,7 +603,7 @@ async def test_non_projectx_profile_cannot_change_execution_mode() -> None:
                         "enabled": True,
                         "installed": True,
                         "configured": True,
-                        "execution_mode": self.mode,
+                        "execution_mode": None,
                     }
                 ],
             }
@@ -1205,3 +1211,33 @@ async def test_switch_does_not_require_target_validation_or_account_verification
     terminal = await _wait_terminal(store, operation.operation_id, orchestrator)
     assert terminal.status is BrokerSwitchStatus.COMPLETED
     assert store.selection == "alpaca_paper"
+
+
+@pytest.mark.asyncio
+async def test_perpetual_summary_http_queries_only_adapter_declared_targets():
+    control = HttpBrokerSwitchControl(broker_runner_url='http://runner',watchdog_url='http://watchdog',service_urls={})
+    manifest=dict(adapter_id='third_provider',environment='LIVE',capabilities=dict(native=dict(
+        executionTargets={'CRYPTO_PERPETUAL':'custom-execution'},marketDataTargets={'CRYPTO_PERPETUAL':'custom-market'})))
+    async def get(url, **kwargs):
+        if url.endswith('/manifest'):return manifest
+        if url.endswith('/connection'):return {}
+        return []
+    control._get=AsyncMock(side_effect=get)
+    summary=await control.perpetual_safety_summary()
+    assert summary['executionTargetId']=='custom-execution' and summary['marketDataTargetId']=='custom-market'
+    control._get.assert_any_await('http://runner/broker/v2/market-data-objects',params={'marketDataTargetId':'custom-market'})
+    control._get.assert_any_await('http://runner/broker/v2/position-risk',params={'executionTargetId':'custom-execution'})
+
+
+@pytest.mark.asyncio
+async def test_slow_profile_metadata_does_not_escape_target_probe_budget():
+    control=HttpBrokerSwitchControl(broker_runner_url='http://runner',watchdog_url='http://watchdog',service_urls={})
+    control.target_probe_timeout=.01
+    cancelled=[]
+    async def blocked():
+        try: await asyncio.Event().wait()
+        finally: cancelled.append(True)
+    control.profiles=blocked
+    result=await asyncio.wait_for(control.validate_target('third_provider'),.1)
+    assert result['error']['code']=='broker_switch_target_probe_timeout'
+    assert cancelled==[True]
