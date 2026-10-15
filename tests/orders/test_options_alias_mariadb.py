@@ -7,6 +7,8 @@ import pytest
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.models import OptionExecutionSpec
+from ati_shared_sdk.common.options.models import ExecutionTarget
+from uuid import uuid4
 from src.orders.options_inbox import OptionEventInbox
 from src.orders.options_store import row
 from tests.orders.test_options_groups_mariadb import database, inputs, prepare, rehash, lots
@@ -40,6 +42,28 @@ async def receive(inbox, target, value):
     raw = await inbox.receive(target, source=source, raw_payload=b'{"fixture":"original-native"}')
     await inbox.stage(target, raw["receipt_id"], value)
     return raw["receipt_id"]
+
+
+@pytest.mark.parametrize("environment", ["PAPER", "LIVE"])
+def test_generic_provider_sources_use_same_exact_financial_identity_in_each_environment(environment):
+    async def scenario():
+        target = ExecutionTarget(broker="provider-v3", environment=environment,
+            account_id="test-"+str(uuid4()), profile_id="fixture", expected_generation=1)
+        async with database(target) as (groups, _, sessions, _):
+            spec, command = bound_inputs(target)
+            await prepare(groups, sessions, spec, command, adapter_id="fixture-v3")
+            inbox = OptionEventInbox(sessions)
+            for source, execution_id in [("provider.stream", "opaque-exec"), ("provider.history", "full:history:opaque-exec")]:
+                value = fact(target, command, source)
+                value["broker_execution_id"] = execution_id
+                value["correlation"]["broker_order_session_key"] = "provider.order.scope"
+                value["native_evidence"].update(order_namespace="provider.order.scope", match_candidate="opaque-exec")
+                assert (await inbox.apply(target, await receive(inbox, target, value)))["processing_state"] == "APPLIED"
+            assert len(await lots(sessions, target)) == 1
+            async with sessions() as session:
+                count = await row(session, "SELECT COUNT(*) AS n FROM option_execution_identity WHERE account_key=:key", {"key": account_key(target)})
+                assert count["n"] == 1
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("rest_first,legacy", [(True, False), (False, False), (False, True)])

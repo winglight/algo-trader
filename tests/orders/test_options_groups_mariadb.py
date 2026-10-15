@@ -93,7 +93,7 @@ def inputs(target, suffix="main"):
     spec["execution_target"] = target.model_dump(mode="json")
     spec["basket_id"] = target.account_id + suffix
     for binding in spec["bindings"]:
-        binding.update(profile_id=target.profile_id, generation=target.expected_generation, broker=target.broker)
+        binding.update(profile_id=target.profile_id, generation=target.expected_generation, broker=target.broker, environment=target.environment)
     spec = OptionExecutionSpec.model_validate(spec)
     command = deepcopy(FIXTURE["commands"][0])
     command["bindings"] = spec.model_dump(mode="json")["bindings"]
@@ -111,10 +111,10 @@ def rehash(value):
     return OptionOrderGroupCommand.model_validate(value)
 
 
-async def prepare(repo, sessions, spec, command):
+async def prepare(repo, sessions, spec, command, *, adapter_id="alpaca_paper"):
     await OptionWriterLeaseRepository(sessions).claim(command.order_group.protection_session_id,
         WriterLeaseClaim(context=spec.execution_target, guardian_instance_id="guardian", command_id="lease-" + command.order_group.command_id))
-    return await repo.accept(command, spec, adapter_id="alpaca_paper", issuer="options", guardian_instance_id="guardian")
+    return await repo.accept(command, spec, adapter_id=adapter_id, issuer="options", guardian_instance_id="guardian")
 
 
 def execution(command, leg_index=0, *, fill_id=None, native=None, revision=1, quantity=2, bust=False):
