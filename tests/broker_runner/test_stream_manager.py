@@ -4,7 +4,7 @@ from typing import Any, AsyncIterator
 
 import pytest
 
-from ati_shared_sdk.common.broker.errors import BrokerError
+from ati_shared_sdk.common.broker.errors import BrokerError, BrokerConnectionError
 from src.broker_runner.stream_manager import BrokerStreamManager
 
 
@@ -17,7 +17,7 @@ class _Publisher:
 
 
 async def _failing_iterator() -> AsyncIterator[dict[str, Any]]:
-    raise RuntimeError("transient stream failure")
+    raise BrokerConnectionError("transient stream failure")
     yield {}
 
 
@@ -38,6 +38,24 @@ async def _permanent_market_data_error() -> AsyncIterator[dict[str, Any]]:
         details={"nativeCode": 10197},
     )
     yield {}
+
+
+@pytest.mark.asyncio
+async def test_unknown_business_error_never_calls_retry_factory():
+    async def rejected():
+        raise BrokerError('permission or invalid request',code='arbitrary_business_code')
+        yield {}
+    calls = []
+    async def retry():
+        calls.append(True)
+        return _single_item_iterator(1)
+    publisher = _Publisher()
+    manager = BrokerStreamManager(adapter_id='test',channel_prefix='test',publisher=publisher)
+    await manager.start_stream('realtime_price',rejected(),retry_factory=retry,retry_initial_delay=.01)
+    await asyncio.sleep(.15)
+    assert not calls
+    assert publisher.messages[0][1]['payload']['status'] == 'ERROR'
+    await manager.stop_all()
 
 
 @pytest.mark.asyncio
