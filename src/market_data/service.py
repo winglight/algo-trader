@@ -5086,8 +5086,10 @@ class MarketDataService:
             )
             return
         watermark = self._bar_watermarks.get(subscription_id)
-        if watermark is not None and matched_timestamp <= watermark:
+        if watermark is not None and matched_timestamp < watermark:
             return
+        # An already emitted timestamp may still contain an incomplete final
+        # stream update. Reconcile that same bar from the precise close fetch.
         await self._handle_bar_update(handle, matched)
         LOGGER.info(
             "Closed bar confirmed from precise historical fetch",
