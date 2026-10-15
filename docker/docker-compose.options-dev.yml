@@ -1,0 +1,21 @@
+# Source-mounted options UI for local iteration. Production Compose stays unchanged.
+# docker compose -f docker/docker-compose.yml -f docker/docker-compose.options-dev.yml --profile options up -d --no-build --pull never --no-deps frontend frontend-options
+services:
+  frontend:
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+  frontend-options:
+    image: node:22-alpine
+    pull_policy: never
+    build: !reset null
+    working_dir: /app
+    command: ["sh", "-c", "if ! test -x node_modules/.bin/vite; then npm ci --ignore-scripts || exit; fi; exec npm run dev -- --host 0.0.0.0 --port 80"]
+    environment:
+      VITE_DEV_PROXY_TARGET: http://backend:8000
+    volumes:
+      - ../frontend-options:/app
+      - options_frontend_dev_node_modules:/app/node_modules
+      - options_frontend_dev_vite_cache:/app/.vite
+volumes:
+  options_frontend_dev_node_modules:
+  options_frontend_dev_vite_cache:
