@@ -370,23 +370,15 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 await entry_client.prepare(entry_request)
                             assert await exposure.get(scope, option_reservation_id(target, entry_request.command_id)) is None
                             assert not (await risk_http.get('/healthz')).json()['options_guardian_workers_ready']
-                            heartbeat_pass, input_pass = asyncio.Event(), asyncio.Event()
-                            original_heartbeat, original_inputs = guardian.run_once, guardian.observe_once
-                            async def heartbeat_cycle():
-                                await original_heartbeat()
-                                heartbeat_pass.set()
-                            async def input_cycle():
-                                await original_inputs()
-                                input_pass.set()
-                            guardian.run_once, guardian.observe_once = heartbeat_cycle, input_cycle
+                            from tests.options_change_fixture import MemoryChangeSignals
+                            guardian.signals, guardian.pubsub = MemoryChangeSignals(), market.bus
                             guardian.start()
                             try:
-                                await asyncio.wait_for(asyncio.gather(heartbeat_pass.wait(), input_pass.wait()), 5)
+                                await asyncio.wait_for(guardian._runtime.ready.wait(), 5)
                                 assert (await risk_http.get('/healthz')).json()['options_guardian_workers_ready']
                                 decision = await entry_client.evaluate(entry_request)
                             finally:
                                 await guardian.stop()
-                                guardian.run_once, guardian.observe_once = original_heartbeat, original_inputs
                             assert not (await risk_http.get('/healthz')).json()['options_guardian_workers_ready']
                             disabled = await entry_client.evaluate(entry_request)
                             assert not disabled.allowed and disabled.reasons == ["GUARDIAN_NOT_RUNNING"]
@@ -2131,8 +2123,10 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             await consume_native_orders()
                             await guardian.run_once()
                             await guardian.observe_once()
-                            old_authority = (await repository.get(emergency_id, target)).close_authorization
-                            assert old_authority is not None
+                            emergency_details = await repository.get(emergency_id, target)
+                            old_authority = emergency_details.close_authorization
+                            assert old_authority is not None, dict(health=emergency_details.health_reasons,
+                                market=emergency_details.market_evidence.model_dump(mode='json') if emergency_details.market_evidence else None)
                             inherited_ack = await orders_app.state.option_group_service.dispatch(old_authority.command)
                             await consume_native_orders()
                             lease = await orders.writer_lease(emergency_id, target)

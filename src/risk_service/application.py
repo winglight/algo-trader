@@ -517,9 +517,16 @@ def create_app(
 
         risk_service.set_repository(repository)
         resources.repository = repository
+        option_signals = None
+        if resources.redis_manager is not None:
+            from ati_shared_sdk.common.change_signals import ChangeSignals
+            option_signals = ChangeSignals(resources.redis_manager)
+        from ati_shared_sdk.common.change_workers import notifying_sessions
         exposure_repository = resources.exposure_repository
         if exposure_repository is None:
-            exposure_repository = ExposureRepository(repository.session_factory)
+            exposure_repository = ExposureRepository(notifying_sessions(repository.session_factory, option_signals))
+        elif option_signals is not None:
+            exposure_repository.sessions = notifying_sessions(exposure_repository.sessions, option_signals)
         exposure_service = ExposureService(exposure_repository, account=exposure_account,
             certified_sources=resources.exposure_certified_sources)
         exposure_service.terminal_orders = resources.option_guardian_orders
@@ -529,7 +536,8 @@ def create_app(
         if entry_flag not in {"true", "false"}:
             raise ValueError("ATI_OPTIONS_NEW_ENTRY_ENABLED must be true or false.")
         guardian = OptionGuardian(protection_repository, orders=resources.option_guardian_orders, account=exposure_account,
-            market=resources.option_guardian_market, new_entry_enabled=entry_flag == "true", require_worker_readiness=True)
+            market=resources.option_guardian_market, new_entry_enabled=entry_flag == "true", require_worker_readiness=True,
+            signals=option_signals, pubsub=pubsub_channel)
         guardian_enabled = resources.option_guardian_enabled or os.getenv("RISK_OPTIONS_GUARDIAN_ENABLED", "").lower() in _TRUTHY
         app.state.option_protection_repository = protection_repository
         app.state.option_guardian = guardian
@@ -1247,6 +1255,8 @@ def create_app(
             LOGGER.info("Risk service lifespan cancelled; shutting down")
         finally:
             await guardian.stop()
+            if option_signals is not None:
+                await option_signals.close()
             app.state.option_guardian = None
             app.state.option_entry_service = None
             app.state.option_protection_repository = None

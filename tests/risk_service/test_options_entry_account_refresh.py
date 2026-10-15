@@ -10,6 +10,7 @@ from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
 from ati_shared_sdk.common.options.models import ExecutionTarget
 from ati_shared_sdk.common.options.canonical import utc_string, utc_datetime
 from tests.orders.test_options_groups_mariadb import inputs
+from src.risk_service.options_guardian import OptionGuardian
 
 
 @pytest.mark.asyncio
@@ -93,8 +94,7 @@ async def test_preparation_never_spends_writer_lease_lifetime_on_slow_account_ac
         calls.append('writer claim')
         raise RuntimeError('fresh writer claim reached')
     orders = SimpleNamespace(claim_writer=AsyncMock(side_effect=claim))
-    guardian = SimpleNamespace(repository=SimpleNamespace(session_id=lambda *args: 'session'),
-        _orders=lambda: orders, instance_id='guardian', require_new_entry=lambda: None)
+    guardian = OptionGuardian(SimpleNamespace(session_id=lambda *args: 'session'), orders=orders, instance_id='guardian')
     service = OptionEntryService(guardian, policies=None)
     service.previous = AsyncMock(return_value=None)
     service.evidence = evidence

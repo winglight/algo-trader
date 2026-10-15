@@ -4,6 +4,7 @@ import asyncio
 import logging
 from datetime import datetime, timezone
 from uuid import uuid4
+from contextlib import asynccontextmanager
 
 from ati_shared_sdk.common.options.schedule import within_entry_window
 from ati_shared_sdk.common.options.canonical import utc_datetime
@@ -20,7 +21,7 @@ LOGGER = logging.getLogger(__name__)
 
 class OptionGuardian:
     def __init__(self, repository, *, orders=None, account=None, market=None, instance_id=None, new_entry_enabled=True,
-                 require_worker_readiness=False):
+                 require_worker_readiness=False, signals=None, pubsub=None):
         self.repository, self.orders, self.account, self.market = repository, orders, account, market
         self.new_entry_enabled = new_entry_enabled
         # The production application requires both independent workers. Pure
@@ -30,6 +31,7 @@ class OptionGuardian:
         self._task = None
         self._input_task = None
         self.entry_policy_provider = None
+        self.signals, self.pubsub, self._runtime = signals, pubsub, None
 
     def require_new_entry(self):
         if not self.new_entry_enabled:
@@ -40,7 +42,23 @@ class OptionGuardian:
     @property
     def workers_ready(self):
         return all(task is not None and not task.done() and not task.cancelling()
-                   for task in (self._task, self._input_task))
+                   for task in (self._task, self._input_task)) and self._runtime is not None and self._runtime.ready.is_set()
+
+    @asynccontextmanager
+    async def preparation_quotes(self, request):
+        runtime = self._runtime
+        if runtime is None:
+            yield
+            return
+        identity = self.repository.session_id(request.context, request.round_id)
+        try:
+            try:
+                await runtime.warm(identity, request.spec, model=request.model_policy is not None)
+            except asyncio.TimeoutError:
+                raise OptionDomainError('GUARDIAN_MARKET_NOT_READY', 'Waiting for fresh native protection subscriptions.') from None
+            yield
+        finally:
+            await runtime.release_warm(identity, request.context)
 
     def _orders(self):
         require(self.orders is not None, "GUARDIAN_ORDERS_UNAVAILABLE", "Guardian needs the authenticated Orders client.")
@@ -57,6 +75,9 @@ class OptionGuardian:
     async def entry_authority(self, command, *, expected_version=None):
         from .options_entry import entry_authority
         self.require_new_entry()
+        if self.require_worker_readiness:
+            require(self._runtime is not None and self._runtime.has_quotes(command.order_group.protection_session_id),
+                'GUARDIAN_MARKET_NOT_READY', 'Opening requires current native protection quote subscriptions.')
         require(self.account is not None, "ACCOUNT_EVIDENCE_UNAVAILABLE", "Opening needs independent Account evidence.")
         details = await self.repository.get(command.order_group.protection_session_id, command.order_group.execution_target)
         evidence = details.entry_authorization.risk_evidence if details.entry_authorization else None
@@ -78,6 +99,18 @@ class OptionGuardian:
 
     async def heartbeat(self, details):
         state, orders = details.session, self._orders()
+        renewal_failure = None
+        if state.guardian_owner == self.instance_id and state.lease_expires_at is not None and utc_datetime(state.lease_expires_at) > datetime.now(timezone.utc):
+            # Renewal itself checks the current Orders owner/epoch/emergency
+            # fence. Do not poll emergency status before every lease keepalive.
+            try:
+                lease = await orders.renew_writer(state.protection_session_id, WriterLeaseRenew(context=state.execution_target,
+                    guardian_instance_id=self.instance_id, guardian_epoch=state.guardian_epoch, command_id='renew-' + str(uuid4())))
+                return await self.repository.record_lease(lease)
+            except OptionDomainError as exc:
+                if exc.code not in {'WRITER_FENCED', 'WRITER_LEASE_EXPIRED', 'EMERGENCY_WRITER_ACTIVE'}:
+                    raise
+                renewal_failure = exc
         # A returning Guardian must first observe Orders' emergency ownership.
         emergency = await orders.emergency_status(state.protection_session_id, state.execution_target)
         if emergency is not None:
@@ -87,13 +120,11 @@ class OptionGuardian:
                 lease = await orders.claim_writer(state.protection_session_id, WriterLeaseClaim(context=state.execution_target,
                     guardian_instance_id=self.instance_id, expected_epoch=writer.guardian_epoch, command_id="emergency-return-" + str(uuid4())))
                 return await self.repository.record_lease(lease)
-        # Orders DB decides validity. Local time only chooses claim versus renewal.
-        if state.guardian_owner == self.instance_id and state.lease_expires_at is not None and utc_datetime(state.lease_expires_at) > datetime.now(timezone.utc):
-            lease = await orders.renew_writer(state.protection_session_id, WriterLeaseRenew(context=state.execution_target,
-                guardian_instance_id=self.instance_id, guardian_epoch=state.guardian_epoch, command_id="renew-" + str(uuid4())))
-        else:
-            lease = await orders.claim_writer(state.protection_session_id, WriterLeaseClaim(context=state.execution_target,
-                guardian_instance_id=self.instance_id, expected_epoch=state.guardian_epoch, command_id="recover-" + str(uuid4())))
+        if renewal_failure is not None:
+            raise renewal_failure
+        # Orders DB decides validity; a recovery reads the emergency state once.
+        lease = await orders.claim_writer(state.protection_session_id, WriterLeaseClaim(context=state.execution_target,
+            guardian_instance_id=self.instance_id, expected_epoch=state.guardian_epoch, command_id="recover-" + str(uuid4())))
         return await self.repository.record_lease(lease)
 
     async def run_once(self):
@@ -111,7 +142,7 @@ class OptionGuardian:
                 return
             after = batch[-1].session.protection_session_id
 
-    async def observe(self, details):
+    async def observe(self, details, *, refresh_account=True):
         state = details.session
         await self._orders().sync_events(state.execution_target)
         query = ProtectionOrdersQuery(context=state.execution_target, protection_session_id=state.protection_session_id,
@@ -135,7 +166,7 @@ class OptionGuardian:
         account = None
         if self.account is not None:
             try:
-                account = await self.account.snapshot(state.execution_target, refresh=True)
+                account = await self.account.snapshot(state.execution_target, refresh=refresh_account)
                 # Native account reads can take several seconds and deliver
                 # executions. Observe the resulting journal after that read,
                 # rather than submitting an already stale ownership view.
@@ -157,7 +188,7 @@ class OptionGuardian:
             LOGGER.warning('Guardian underlying observation unavailable: %s', exc.code)
             return None
 
-    async def evaluate(self, details):
+    async def evaluate(self, details, *, observation_only=False):
         state, spec = details.session, details.spec
         market = None
         if self.market is not None:
@@ -168,7 +199,8 @@ class OptionGuardian:
             except OptionDomainError as exc:
                 LOGGER.warning("Guardian market observation unavailable: %s", exc.code)
         current = await self.repository.evaluate(state.protection_session_id, state.execution_target,
-            owner=self.instance_id, epoch=state.guardian_epoch, market=market, underlying=await self.underlying_input(details))
+            owner=self.instance_id, epoch=state.guardian_epoch, market=market, underlying=await self.underlying_input(details),
+            observation_only=observation_only)
         approval = current.overnight_approval
         now = datetime.now(timezone.utc)
         if current.session.status == 'ARMED' and approval and not approval.get('revoked'):
@@ -321,97 +353,98 @@ class OptionGuardian:
                 return
             after = targets[-1][0]
 
+    async def advance(self, details, *, refresh_account=True, observe=True, observation_only=False):
+        state = details.session
+        if state.guardian_owner != self.instance_id or state.lease_expires_at is None or utc_datetime(state.lease_expires_at) <= datetime.now(timezone.utc):
+            return
+        try:
+            current = await self.observe(details, refresh_account=refresh_account) if observe else details
+            if current.orders_evidence is None:
+                return await self.evaluate(current, observation_only=observation_only)
+            expired_closes = [item for item in current.orders_evidence.groups
+                if item.order_group.action != 'OPEN' and item.order_group.status == 'PENDING'
+                and current.close_authorization is not None
+                and current.close_authorization.command.order_group.order_group_id == item.order_group.order_group_id
+                and utc_datetime(current.close_authorization.command.expires_at) <= datetime.now(timezone.utc)]
+            if expired_closes:
+                for item in expired_closes:
+                    await self._orders().cancel_group(item.order_group.order_group_id, OptionCancelRequest(
+                        context=state.execution_target, command_id='unsent-close-'+str(uuid4()),
+                        expected_version=item.resource_version, reason='EXPIRED_BEFORE_SEND'))
+                return
+            openings = [item for item in current.orders_evidence.groups
+                if item.order_group.action == "OPEN" and item.order_group.status not in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}]
+            if openings and (current.active_close_intent_id is not None
+                    or not within_entry_window(current.spec, utc_datetime(current.orders_evidence.ownership.as_of))
+                    or (current.entry_authorization is not None and
+                        utc_datetime(current.entry_authorization.command.expires_at) <= utc_datetime(current.orders_evidence.ownership.as_of))):
+                for item in openings:
+                    if item.order_group.status != "CANCEL_PENDING":
+                        await self._orders().cancel_group(item.order_group.order_group_id, OptionCancelRequest(
+                            context=state.execution_target, command_id="entry-cancel-" + str(uuid4()),
+                            expected_version=item.resource_version, reason=current.close_reason or "ENTRY_DEADLINE"))
+                return
+            if (current.orders_evidence.groups and not any(leg.signed_contracts for leg in current.session.actual_legs)
+                    and all(item.order_group.status in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}
+                            for item in current.orders_evidence.groups)):
+                await self.finalize(current)
+                return
+            if (current.entry_authorization is not None and current.orders_evidence is not None
+                    and not current.orders_evidence.groups and not any(leg.signed_contracts for leg in current.session.actual_legs)
+                    and (current.active_close_intent_id is not None
+                        or utc_datetime(current.entry_authorization.command.expires_at) <= utc_datetime(current.orders_evidence.ownership.as_of))):
+                await self.finalize(current, abort_unaccepted=True)
+                return
+            if current.session.status == "FLAT_PENDING_RECONCILE":
+                await self.finalize(current)
+                return
+            if (current.residual_exit or current.session.status == "RESIDUAL_EXPOSURE") and any(
+                    leg.signed_contracts for leg in current.session.actual_legs):
+                await self.reduce_residual(current)
+                return
+            current = await self.evaluate(current, observation_only=observation_only)
+            prior = next((item for item in current.orders_evidence.groups
+                if item.order_group.order_group_id == current.session.active_close_group_id), None) if current.orders_evidence else None
+            if prior is not None and prior.order_group.action == "CLOSE" and prior.order_group.status in {"CANCELED", "REJECTED", "EXPIRED"}:
+                await self.replace_close(current)
+                return
+            if current.active_close_intent_id and current.session.active_close_group_id is None and any(
+                    leg.signed_contracts for leg in current.session.actual_legs):
+                await self.close(current)
+        except OptionDomainError as exc:
+            LOGGER.warning("Guardian inputs for %s unavailable: %s", state.protection_session_id, str(exc))
+            try:
+                await self.repository.input_failure(state.protection_session_id, state.execution_target,
+                    owner=self.instance_id, epoch=state.guardian_epoch, reason=exc.code)
+            except OptionDomainError:
+                # A replaced instance cannot publish a new health state.
+                pass
+
     async def observe_once(self):
         await self.recover_once()
         after = ""
         while True:
             batch = await self.repository.active(after=after)
             for details in batch:
-                state = details.session
-                if state.guardian_owner != self.instance_id or state.lease_expires_at is None or utc_datetime(state.lease_expires_at) <= datetime.now(timezone.utc):
-                    continue
-                try:
-                    current = await self.observe(details)
-                    expired_closes = [item for item in current.orders_evidence.groups
-                        if item.order_group.action != 'OPEN' and item.order_group.status == 'PENDING'
-                        and current.close_authorization is not None
-                        and current.close_authorization.command.order_group.order_group_id == item.order_group.order_group_id
-                        and utc_datetime(current.close_authorization.command.expires_at) <= datetime.now(timezone.utc)]
-                    if expired_closes:
-                        for item in expired_closes:
-                            await self._orders().cancel_group(item.order_group.order_group_id, OptionCancelRequest(
-                                context=state.execution_target, command_id='unsent-close-'+str(uuid4()),
-                                expected_version=item.resource_version, reason='EXPIRED_BEFORE_SEND'))
-                        continue
-                    openings = [item for item in current.orders_evidence.groups
-                        if item.order_group.action == "OPEN" and item.order_group.status not in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}]
-                    if openings and (current.active_close_intent_id is not None
-                            or not within_entry_window(current.spec, utc_datetime(current.orders_evidence.ownership.as_of))
-                            or (current.entry_authorization is not None and
-                                utc_datetime(current.entry_authorization.command.expires_at) <= utc_datetime(current.orders_evidence.ownership.as_of))):
-                        for item in openings:
-                            if item.order_group.status != "CANCEL_PENDING":
-                                await self._orders().cancel_group(item.order_group.order_group_id, OptionCancelRequest(
-                                    context=state.execution_target, command_id="entry-cancel-" + str(uuid4()),
-                                    expected_version=item.resource_version, reason=current.close_reason or "ENTRY_DEADLINE"))
-                        continue
-                    if (current.orders_evidence.groups and not any(leg.signed_contracts for leg in current.session.actual_legs)
-                            and all(item.order_group.status in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}
-                                    for item in current.orders_evidence.groups)):
-                        await self.finalize(current)
-                        continue
-                    if (current.entry_authorization is not None and current.orders_evidence is not None
-                            and not current.orders_evidence.groups and not any(leg.signed_contracts for leg in current.session.actual_legs)
-                            and (current.active_close_intent_id is not None
-                                or utc_datetime(current.entry_authorization.command.expires_at) <= utc_datetime(current.orders_evidence.ownership.as_of))):
-                        await self.finalize(current, abort_unaccepted=True)
-                        continue
-                    if current.session.status == "FLAT_PENDING_RECONCILE":
-                        await self.finalize(current)
-                        continue
-                    if (current.residual_exit or current.session.status == "RESIDUAL_EXPOSURE") and any(
-                            leg.signed_contracts for leg in current.session.actual_legs):
-                        await self.reduce_residual(current)
-                        continue
-                    current = await self.evaluate(current)
-                    prior = next((item for item in current.orders_evidence.groups
-                        if item.order_group.order_group_id == current.session.active_close_group_id), None) if current.orders_evidence else None
-                    if prior is not None and prior.order_group.action == "CLOSE" and prior.order_group.status in {"CANCELED", "REJECTED", "EXPIRED"}:
-                        await self.replace_close(current)
-                        continue
-                    if current.active_close_intent_id and current.session.active_close_group_id is None and any(
-                            leg.signed_contracts for leg in current.session.actual_legs):
-                        await self.close(current)
-                except OptionDomainError as exc:
-                    LOGGER.warning("Guardian inputs for %s unavailable: %s", state.protection_session_id, str(exc))
-                    try:
-                        await self.repository.input_failure(state.protection_session_id, state.execution_target,
-                            owner=self.instance_id, epoch=state.guardian_epoch, reason=exc.code)
-                    except OptionDomainError:
-                        # A replaced instance cannot publish a new health state.
-                        pass
+                await self.advance(details)
             if len(batch) < 100:
                 return
             after = batch[-1].session.protection_session_id
 
-    async def _run(self, operation):
-        while True:
-            started = asyncio.get_running_loop().time()
-            try:
-                await operation()
-            except Exception:
-                LOGGER.exception("Option Guardian recovery pass failed")
-            await asyncio.sleep(max(0, 5 - (asyncio.get_running_loop().time() - started)))
-
     def start(self):
         if self._task is None:
-            self._task = asyncio.create_task(self._run(self.run_once), name="option-guardian")
-            # Broker/Account I/O cannot delay the independent writer heartbeat.
-            self._input_task = asyncio.create_task(self._run(self.observe_once), name="option-guardian-inputs")
+            require(self.signals is not None, 'EVENT_TRANSPORT_UNAVAILABLE', 'Guardian requires committed change notifications.')
+            from .options_runtime import GuardianRuntime
+            self._runtime = GuardianRuntime(self, self.signals, self.pubsub)
+            self._task = asyncio.create_task(self._runtime.changes(), name='option-guardian-events')
+            self._input_task = asyncio.create_task(self._runtime.inputs(), name='option-guardian-inputs')
 
     async def stop(self):
         tasks = [task for task in (self._task, self._input_task) if task is not None]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        if self._runtime is not None:
+            await self._runtime.close()
+        self._runtime = None
         self._task = self._input_task = None
