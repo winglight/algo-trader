@@ -157,6 +157,13 @@ async def share_source(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except OrderServiceResponseError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    if (period_overview.get("quality") or {}).get("status") == "INCOMPLETE":
+        raise HTTPException(status_code=409, detail={
+            "code": "PERFORMANCE_INCOMPLETE",
+            "quality": period_overview["quality"],
+            "ledgerRevision": period_overview.get("ledgerRevision"),
+            "calculationVersion": period_overview.get("calculationVersion"),
+        })
     months = _monthly_pnl(period_overview, recent_months)
     if not months:
         raise HTTPException(status_code=422, detail="pnl_share_has_no_pnl_data")
