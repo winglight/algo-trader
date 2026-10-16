@@ -479,3 +479,41 @@ def test_unknown_browser_audience_does_not_downgrade(app, settings):
     signature = sessions._encode(hmac.new(sessions._key(settings, "access"), body.encode(), hashlib.sha256).digest())
     with pytest.raises(InvalidTokenError):
         sessions.verify_trading_access(app, body + "." + signature, settings.jwt_secret)
+
+
+@pytest.mark.parametrize("strip_api_prefix", [False, True])
+def test_browser_session_through_tls_terminating_proxy(app, strip_api_prefix):
+    """The public cookie URL survives the shipped Nginx /api rewrite."""
+    app.state.settings = replace(app.state.settings, browser_auth_allowed_origins=(ORIGIN,))
+
+    async def proxy(scope, receive, send):
+        scope = dict(scope)
+        if scope["type"] == "http":
+            scope["scheme"] = "http"  # HTTPS terminates before the backend.
+            if strip_api_prefix and scope["path"].startswith("/api/"):
+                scope["path"] = scope["path"][4:]
+                scope["raw_path"] = scope["path"].encode()
+        await app(scope, receive, send)
+
+    with TestClient(proxy, base_url=ORIGIN) as client:
+        missing = client.post("/api/auth/refresh", headers=HEADERS)
+        assert missing.status_code == 401
+        assert missing.json()["detail"]["code"] == "refresh_invalid"
+        signed_in = login(client)
+        assert "Path=/api/auth" in signed_in.headers["set-cookie"]
+        assert "Secure" in signed_in.headers["set-cookie"]
+        for path in ("/api/auth/refresh", "/api/auth/logout"):
+            for headers in ({"Origin": ORIGIN}, {**HEADERS, "Origin": "https://evil.test"}):
+                rejected = client.post(path, headers=headers)
+                assert rejected.status_code == 403
+                assert rejected.json()["detail"]["code"] == "csrf_rejected"
+                assert "set-cookie" not in rejected.headers
+        refreshed = client.post("/api/auth/refresh", headers=HEADERS)
+        assert refreshed.status_code == 200
+        token = refreshed.json()["access_token"]
+        assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"}).status_code == 200
+        logged_out = client.post("/api/auth/logout", headers=HEADERS)
+        assert logged_out.status_code == 204
+        assert "Path=/api/auth" in logged_out.headers["set-cookie"]
+        assert client.post("/api/auth/refresh", headers=HEADERS).status_code == 401
+        assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"}).status_code == 401

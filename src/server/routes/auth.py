@@ -160,6 +160,9 @@ async def compat_update_preferences(
 
 
 
+# The bundled Nginx removes /api before forwarding. Keep the browser-facing
+# /api/auth cookie path while serving both supported upstream route shapes.
+@public_router.post("/auth/refresh", response_model=TokenResponse)
 @compat_public_router.post("/auth/refresh", response_model=TokenResponse)
 async def refresh(request: Request, response: Response) -> TokenResponse:
     require_browser_origin(request)
@@ -181,6 +184,7 @@ async def refresh(request: Request, response: Response) -> TokenResponse:
     return TokenResponse(access_token=access, expires_in=seconds)
 
 
+@public_router.post("/auth/logout", status_code=204)
 @compat_public_router.post("/auth/logout", status_code=204)
 async def logout(request: Request) -> Response:
     require_browser_origin(request)
