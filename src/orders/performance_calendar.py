@@ -389,7 +389,21 @@ def unavailable_calendar(
     Keep scope selectors and actionable evidence available so the caller can
     narrow the query or reconcile the original execution records.
     """
-    issues = list(snap["quality"]["issues"])
+    # Only expose non-secret attribution evidence, never account IDs or raw
+    # broker payloads. This is diagnostic readback, not a lot/link repair.
+    by_fill = {e["id"]: e for e in snap["events"]}
+    issues = []
+    for issue in snap["quality"]["issues"]:
+        event = by_fill.get(issue.get("fillId"), {})
+        issues.append({
+            **issue,
+            "symbol": event.get("symbol"),
+            "entryOrderIds": sorted({
+                str(link.get("order_id") or link.get("orderId"))
+                for link in event.get("links", [])
+                if link.get("order_id") or link.get("orderId")
+            }),
+        })
     if not issues:
         issues.append({"code": "CURRENCY_CONVERSION_REQUIRED"})
     return {
