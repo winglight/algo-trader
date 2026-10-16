@@ -6858,6 +6858,13 @@ class OrderExecutionService:
             # A declared close must never become a phantom opposite-side lot
             # merely because its opening fill is absent from cached history.
             close_only = True
+        if close_only:
+            # This is an executed snapshot, not a submission preview. Its
+            # filled quantity is authoritative: pre-trade position hints may
+            # be stale, zero, or smaller than the actual fill. Letting a hint
+            # cap consumption leaves phantom inventory that a later exit can
+            # freeze into performanceEntryLinks (and even inherit its owner).
+            current_position = None
         return FilledOrderSnapshot(
             order_id=record.id,
             symbol=record.symbol,
