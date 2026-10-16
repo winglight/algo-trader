@@ -323,6 +323,8 @@ class StrategySpecService:
         self._risk_client = risk_client
         self._market_data_client = market_data_client
         self._redis_manager = redis_manager
+        from .deployment_events import DeploymentChanges
+        self._deployment_changes = getattr(repository, "changes", None) or DeploymentChanges()
         self._history_bar_cache = RedisHistoryBarCache(redis_manager)
         self._event_publisher = event_publisher
         self._runtime_evaluation_repository = runtime_evaluation_repository
@@ -2824,40 +2826,60 @@ class StrategySpecService:
     async def _run_deployment_bar_wakeup_loop(self, deployment_id: int) -> None:
         if self._redis_manager is None:
             return
+        from .deployment_events import wait_for_deployment_change, transport_failure
         channel = PubSubChannel(self._redis_manager, heartbeat_interval=0.0)
+        changes = getattr(self.repository, "signals", None) or self._deployment_changes
+        cursor = await changes.open()
         listener = None
+        pending: set[asyncio.Task] = set()
         try:
             while True:
                 try:
-                    channels = await self._bar_wakeup_channels_for_deployment(
-                        deployment_id
-                    )
+                    channels = await self._bar_wakeup_channels_for_deployment(deployment_id)
                     if not channels:
-                        await asyncio.sleep(1.0)
+                        await wait_for_deployment_change(cursor, deployment_id)
                         continue
                     listener = await channel.listen(channels)
-                    async for payload in listener:
-                        if await self._bar_payload_matches_running_deployment(
-                            deployment_id,
-                            payload,
-                        ):
-                            self._log_bar_wakeup_match(deployment_id, payload)
-                            await self._signal_deployment_for_bar_wakeup(deployment_id)
+                    changed = asyncio.create_task(wait_for_deployment_change(cursor, deployment_id))
+                    incoming = asyncio.create_task(anext(listener))
+                    pending = {changed, incoming}
+                    while True:
+                        done, _ = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                        if changed in done:
+                            changed.result()
+                            break
+                        try:
+                            payload = incoming.result()
+                        except StopAsyncIteration as exc:
+                            raise ConnectionError("Strategy bar event transport ended") from exc
+                        try:
+                            if await self._bar_payload_matches_running_deployment(deployment_id, payload):
+                                self._log_bar_wakeup_match(deployment_id, payload)
+                                await self._signal_deployment_for_bar_wakeup(deployment_id)
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:
+                            LOGGER.exception("Rejected Strategy Spec bar event for deployment %s", deployment_id)
+                        incoming = asyncio.create_task(anext(listener))
+                        pending = {changed, incoming}
                 except asyncio.CancelledError:
                     raise
-                except Exception:
-                    LOGGER.exception(
-                        "Strategy spec bar wakeup listener failed for deployment %s",
-                        deployment_id,
-                    )
-                    await asyncio.sleep(1.0)
+                except Exception as exc:
+                    LOGGER.exception("Strategy spec bar event listener failed for deployment %s", deployment_id)
+                    if transport_failure(exc):
+                        await asyncio.sleep(1.0)
+                    else:
+                        await wait_for_deployment_change(cursor, deployment_id)
                 finally:
+                    for task in pending:
+                        task.cancel()
+                    if pending:
+                        await asyncio.gather(*pending, return_exceptions=True)
+                    pending = set()
                     if listener is not None:
                         with contextlib.suppress(Exception):
                             await listener.aclose()
                         listener = None
-        except asyncio.CancelledError:
-            raise
         finally:
             async with self._task_lock:
                 current = self._deployment_bar_wakeup_tasks.get(deployment_id)
@@ -10306,10 +10328,12 @@ class StrategySpecService:
             )
 
     async def _monitor_one_shot(self, deployment_id: int) -> None:
+        from .deployment_events import wait_for_deployment_change
+        changes = getattr(self.repository, "signals", None) or self._deployment_changes
+        cursor = await changes.open()
         observed_position = False
         try:
             while True:
-                await asyncio.sleep(2.0)
                 deployment = await self.repository.get_deployment(deployment_id)
                 if deployment is None:
                     return
@@ -10329,10 +10353,10 @@ class StrategySpecService:
                     abs(float(group.get("net_quantity") or 0)) for group in groups
                 ]
                 has_position = any(quantity > 0 for quantity in quantities)
+                observed_position = observed_position or state in {"IN_POSITION", "COMPLETING"}
                 if has_position and not observed_position:
                     observed_position = True
                     await self.repository.update_one_shot_state(deployment_id, "IN_POSITION")
-                    continue
                 if observed_position and groups and not has_position:
                     await self.repository.update_one_shot_state(deployment_id, "COMPLETING")
                     await self.stop_deployment(deployment_id)
@@ -10355,6 +10379,9 @@ class StrategySpecService:
                         deployment_id, "ENTRY_TIMEOUT", completion_reason="ENTRY_TIMEOUT"
                     )
                     return
+                deadline = (assigned_at + timedelta(seconds=timeout_seconds)
+                            if not observed_position and assigned_at is not None else None)
+                await wait_for_deployment_change(cursor, deployment_id, deadline=deadline)
         finally:
             current = self._one_shot_monitor_tasks.get(deployment_id)
             if current is asyncio.current_task():
