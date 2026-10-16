@@ -1385,3 +1385,31 @@ def test_ib_gateway_watchdog_skips_until_next_attempt(monkeypatch) -> None:
     )
 
     assert result is None
+
+
+def test_missing_license_evidence_never_issues_docker_stop(monkeypatch) -> None:
+    from unittest.mock import Mock
+    class UnavailableManager:
+        def snapshot(self):
+            raise TimeoutError('synthetic Redis timeout')
+    controller = Mock(side_effect=AssertionError('unknown grant must not operate Docker'))
+    monkeypatch.setattr(service_watchdog.LocalLicenseManager, 'default', lambda: UnavailableManager())
+    monkeypatch.setattr(service_watchdog, 'DockerRuntimeController', controller)
+    asyncio.run(service_watchdog._enforce_license_targets([
+        service_watchdog.ServiceTarget(name='broker-runner', health_url='http://isolated.invalid',
+                                      docker_container='synthetic-runner')]))
+    controller.assert_not_called()
+
+
+def test_failed_license_decision_after_snapshot_does_not_stop_running_service(monkeypatch) -> None:
+    from unittest.mock import Mock
+    class UnavailableManager:
+        def snapshot(self): return {'license_state': 'active', 'activation_required': False}
+        def is_service_allowed(self, *args, **kwargs): raise ConnectionError('synthetic Redis lost')
+    controller = Mock(side_effect=AssertionError('unknown decision must not operate Docker'))
+    monkeypatch.setattr(service_watchdog.LocalLicenseManager, 'default', lambda: UnavailableManager())
+    monkeypatch.setattr(service_watchdog, 'DockerRuntimeController', controller)
+    asyncio.run(service_watchdog._enforce_license_targets([
+        service_watchdog.ServiceTarget(name='risk', health_url='http://isolated.invalid',
+                                      docker_container='synthetic-risk')]))
+    controller.assert_not_called()

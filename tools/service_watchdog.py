@@ -2750,25 +2750,21 @@ async def _run_once(
 async def _enforce_license_targets(targets: Sequence[ServiceTarget]) -> None:
     if targets and all(target.name.strip().lower().startswith("cloud-") for target in targets):
         return
-    manager = LocalLicenseManager.default()
     try:
+        manager = LocalLicenseManager.default()
         snapshot = manager.snapshot()
-        redis_unavailable = False
     except Exception as exc:
-        redis_unavailable = True
-        snapshot = {
-            "license_state": "unavailable",
-            "activation_required": True,
-            "error": type(exc).__name__,
-        }
-        _log("local license Redis state unavailable; enforcing bootstrap-only services")
+        # A missing response is not evidence that a grant was revoked. In
+        # particular a transient Redis timeout must never issue Docker stop.
+        _log(f"license evidence unavailable; preserving running services ({type(exc).__name__})")
+        return
     for target in targets:
         normalized = _normalize_license_service_name(target.name)
-        allowed = (
-            normalized in _LICENSE_BOOTSTRAP_SERVICES
-            if redis_unavailable
-            else manager.is_service_allowed(normalized, purpose="runtime")
-        )
+        try:
+            allowed = manager.is_service_allowed(normalized, purpose="runtime")
+        except Exception as exc:
+            _log(f"license decision unavailable for service={target.name}; preserving container ({type(exc).__name__})")
+            continue
         if allowed:
             continue
         if not target.docker_container:
