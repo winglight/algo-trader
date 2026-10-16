@@ -150,3 +150,38 @@ async def test_known_empty_complete_month_remains_a_real_zero():
     assert result["quality"]["status"] == "COMPLETE"
     assert result["stats"]["netPnl"] == 0
     assert result["month_summary"]["netPnl"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("helper_name", [
+    "_fetch_pnl_calendar_calendar",
+    "_fetch_pnl_calendar_performance",
+    "_fetch_pnl_calendar_daily_chart",
+    "_fetch_pnl_calendar_duration_chart",
+    "_fetch_pnl_calendar_time_chart",
+    "_fetch_pnl_calendar_symbols_chart",
+    "_fetch_pnl_calendar_weekly_chart",
+])
+async def test_narrow_calendar_consumers_do_not_strip_incomplete_outcome(helper_name):
+    from src.orders.routes import orders
+    with pytest.raises(HTTPException) as raised:
+        await getattr(orders, helper_name)(
+            FactsRepository([shared_close()[-1]]), start=None, end=None,
+            month_anchor=date(2026, 10, 1),
+        )
+    assert raised.value.status_code == 409
+    assert raised.value.detail["code"] == "PERFORMANCE_INCOMPLETE"
+    assert raised.value.detail["quality"]["status"] == "INCOMPLETE"
+    assert raised.value.detail["quality"]["issues"]
+
+
+@pytest.mark.asyncio
+async def test_trade_detail_never_turns_missing_lots_into_no_trades():
+    from src.orders.routes.orders import _fetch_pnl_calendar_trades
+    with pytest.raises(HTTPException) as raised:
+        await _fetch_pnl_calendar_trades(
+            FactsRepository([shared_close()[-1]]),
+            trade_date=date(2026, 10, 1), symbol="AAPL",
+        )
+    assert raised.value.status_code == 409
+    assert raised.value.detail["quality"]["status"] == "INCOMPLETE"
