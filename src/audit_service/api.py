@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ati_shared_sdk.common.audit_discovery import resolve_audit_endpoint
+
 import asyncio
 import json
 from datetime import datetime, timedelta, timezone
@@ -1609,17 +1611,27 @@ async def get_collector_stats(request: Request) -> AuditCollectorStatsResponse:
         timeout = 2.0
     timeout = max(0.1, timeout)
 
-    if not collector_url:
-        return AuditCollectorStatsResponse(
-            available=False,
-            collector_url=None,
-            detail="AUDIT_COLLECTOR_URL is not configured",
-        )
+    if collector_url:
+        targets = [(collector_url.rstrip("/"),
+                    f"{collector_url.rstrip('/')}/watchdog/collect/stats",
+                    f"{collector_url.rstrip('/')}/watchdog/collect/healthz")]
+    else:
+        discovery = getattr(request.app.state, "audit_collector_discovery", None)
+        try:
+            instance = await asyncio.wait_for(discovery.get_service("audit-collector"), timeout) if discovery else None
+            stats_endpoint = resolve_audit_endpoint(instance, "audit_collector", "stats_path")
+            health_endpoint = resolve_audit_endpoint(instance, "audit_collector", "health_path")
+        except Exception:
+            stats_endpoint = health_endpoint = None
+        if stats_endpoint is None or health_endpoint is None:
+            return AuditCollectorStatsResponse(
+                available=False, collector_url=None,
+                detail="Audit collector discovery unavailable or endpoint metadata missing",
+            )
+        targets = [(instance.url, stats_endpoint.url, health_endpoint.url)]
 
     errors: list[str] = []
-    for base in _candidate_collector_bases(collector_url):
-        stats_url = f"{base}/watchdog/collect/stats"
-        health_url = f"{base}/watchdog/collect/healthz"
+    for base, stats_url, health_url in targets:
         try:
             stats_payload, health_payload = await asyncio.gather(
                 asyncio.to_thread(_fetch_json, stats_url, timeout),
@@ -1712,3 +1724,4 @@ async def health(request: Request) -> dict[str, object]:
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "dependencies": dependencies,
     }
+
