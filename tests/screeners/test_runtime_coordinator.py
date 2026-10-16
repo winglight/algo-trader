@@ -77,7 +77,7 @@ async def test_duplicate_scan_contract_creates_one_result_and_keeps_running() ->
 
 
 @pytest.mark.asyncio
-async def test_failed_cycle_releases_worker_and_next_job_restarts(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_failed_cycle_waits_for_real_source_before_restarting(monkeypatch: pytest.MonkeyPatch) -> None:
     from src.screeners import runtime_coordinator as runtime_module
 
     original = runtime_module._ranked_unique_rows
@@ -134,6 +134,10 @@ async def test_failed_cycle_releases_worker_and_next_job_restarts(monkeypatch: p
             for channel, payload in redis.events
         )
 
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert broker.discovery_calls.get("TOP_PERC_GAIN", 0) == 1
+        coordinator.notify_source_change()
         for _ in range(300):
             if broker.discovery_calls.get("TOP_PERC_GAIN", 0) >= 2:
                 break
@@ -271,7 +275,7 @@ class FakeRuntimeBroker:
         async def stream():
             try:
                 if source in self.discovery_failure_once and call == 1:
-                    raise RuntimeError("screener_stream_sequence_gap")
+                    raise ConnectionError("screener_stream_sequence_gap")
                 yield ScreenerSnapshot(
                     source_key=source,
                     rows=(
@@ -663,7 +667,7 @@ async def test_news_failure_preserves_candidate_quote_and_history_fields() -> No
 
 
 @pytest.mark.asyncio
-async def test_runtime_repeats_unchanged_snapshot_on_configured_cycle() -> None:
+async def test_runtime_requires_actual_snapshot_change_for_next_cycle() -> None:
     repository = MemoryRuntimeRepository()
     broker = FakeRuntimeBroker()
     definition = ScreenerDefinition.model_validate(_definition())
@@ -679,6 +683,19 @@ async def test_runtime_repeats_unchanged_snapshot_on_configured_cycle() -> None:
     await coordinator.start(definition=definition, plan=_plan(definition))
     await asyncio.wait_for(repository.event_created.wait(), timeout=2)
     current[0] += timedelta(seconds=definition.runtime.scanIntervalSeconds)
+    for _ in range(30):
+        await asyncio.sleep(0)
+    original_cycles = {trace["input_payload"].get("cycleId") for trace in repository.traces
+                       if trace["stage_key"] == "RESULTS"}
+    assert len(original_cycles) == 1
+    from src.screeners.runtime_coordinator import _DiscoveryMessage
+    worker = coordinator._workers[definition.id]
+    source_id = definition.discoverySources[0].id
+    original = worker.latest_snapshots[source_id].snapshot
+    assert original is not None
+    await coordinator.discovery_queue(definition.id).put(_DiscoveryMessage(
+        kind='snapshot', source_id=source_id, snapshot=replace(original, received_at=current[0])))
+    assert original.received_at == datetime(2026, 8, 11, 14, 0, tzinfo=timezone.utc)
     for _attempt in range(100):
         cycle_ids = {
             trace["input_payload"].get("cycleId")
@@ -1007,3 +1024,77 @@ async def test_scheduled_pause_is_not_treated_as_manual_pause() -> None:
     assert repository.summary["reason"] == "outside_session"
     await coordinator.stop(definition.id)
     await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_idle_scanner_does_not_retime_or_reevaluate_cached_snapshot(monkeypatch):
+    from src.screeners.runtime import SessionWindow
+    from src.screeners.runtime_coordinator import _Worker, _DiscoveryMessage
+    from unittest.mock import AsyncMock
+    definition = ScreenerDefinition.model_validate(_definition())
+    definition.runtime.scanIntervalSeconds = 1
+    coordinator = RuntimeCoordinator(settings=_settings(), repository=MemoryRuntimeRepository(),
+        broker_runner=FakeRuntimeBroker(), redis=None,
+        clock=lambda: datetime(2026, 8, 11, 14, 0, 20, tzinfo=timezone.utc))
+    worker = _Worker(coordinator, definition, _plan(definition), source_version=0,
+        last_cycle_at=datetime(2026, 8, 11, 14, 0, 0, tzinfo=timezone.utc))
+    snapshot = ScreenerSnapshot(source_key='TOP_PERC_GAIN', rows=(), received_at=worker.last_cycle_at)
+    worker.latest_snapshots['source'] = _DiscoveryMessage(kind='snapshot', source_id='source', snapshot=snapshot)
+    monkeypatch.setattr(_Worker, "_handle_discovery_message", AsyncMock())
+    monkeypatch.setattr(_Worker, "_persist_heartbeat", AsyncMock())
+    window = SessionWindow.from_definition(timezone_name=definition.runtime.timezone,
+        session_start=definition.runtime.sessionStart, session_end=definition.runtime.sessionEnd)
+    task = asyncio.create_task(worker._run_session_tick(window))
+    for _ in range(30): await asyncio.sleep(0)
+    worker._handle_discovery_message.assert_not_awaited()
+    worker._persist_heartbeat.assert_not_awaited()
+    worker.stop_requested.set()
+    await asyncio.wait_for(task, 1)
+    assert snapshot.received_at == worker.last_cycle_at
+    await coordinator.close()
+
+
+def test_session_deadlines_skip_holidays_and_preserve_real_timezone():
+    from src.screeners.runtime import SessionWindow
+    window = SessionWindow.from_definition(timezone_name='America/New_York', session_start='09:30', session_end='16:00')
+    assert window.next_open(datetime(2026, 7, 2, 21, tzinfo=timezone.utc)) == datetime(2026, 7, 6, 13, 30, tzinfo=timezone.utc)
+    assert window.next_open(datetime(2026, 10, 30, 21, tzinfo=timezone.utc)) == datetime(2026, 11, 2, 14, 30, tzinfo=timezone.utc)
+
+
+@pytest.mark.asyncio
+async def test_actual_delayed_snapshot_is_consumed_once_with_original_source_time():
+    class BurstBroker(FakeRuntimeBroker):
+        async def stream_discovery(self, request):
+            self.discovery_calls[request.source_key] = 1
+            async def stream():
+                for second in (0, 1):
+                    yield ScreenerSnapshot(source_key=request.source_key,
+                        rows=(ScreenerSymbolRow(rank=0, symbol='TEST', contract_id=101),),
+                        received_at=datetime(2026, 8, 11, 14, 0, second, tzinfo=timezone.utc))
+                await asyncio.Event().wait()
+            return stream()
+    repository = MemoryRuntimeRepository()
+    broker = BurstBroker()
+    definition = ScreenerDefinition.model_validate(_definition())
+    definition.runtime.scanIntervalSeconds = 5
+    coordinator = RuntimeCoordinator(settings=_settings(), repository=repository,
+        broker_runner=broker, redis=None,
+        clock=lambda: datetime(2026, 8, 11, 14, 0, 6, tzinfo=timezone.utc))
+    await coordinator.start(definition=definition, plan=_plan(definition))
+    try:
+        for _ in range(100):
+            results = [row for row in repository.traces if row['stage_key'] == 'RESULTS']
+            if len({row['input_payload']['cycleId'] for row in results}) >= 2:
+                break
+            await asyncio.sleep(.01)
+        assert {row['input_payload']['cycleAt'] for row in results} == {
+            '2026-08-11T14:00:00+00:00', '2026-08-11T14:00:01+00:00'}
+        worker = coordinator._workers[definition.id]
+        assert not worker.pending_discovery
+        count = len(results)
+        for _ in range(30): await asyncio.sleep(0)
+        assert len([row for row in repository.traces if row['stage_key'] == 'RESULTS']) == count
+        assert broker.discovery_calls['TOP_PERC_GAIN'] == 1
+    finally:
+        await coordinator.stop(definition.id)
+        await coordinator.close()

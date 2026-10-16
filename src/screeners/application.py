@@ -293,6 +293,11 @@ def create_app(
             )
         elif runtime_coordinator is not None:
             runtime_coordinator.action_coordinator = action_coordinator
+        runtime_signals = None
+        if isinstance(runtime_coordinator, RuntimeCoordinator) and resources.redis_manager is not None:
+            from ati_shared_sdk.common.change_signals import ChangeSignals
+            runtime_signals = ChangeSignals(resources.redis_manager)
+            runtime_coordinator.start_source_events(runtime_signals)
         if preview_coordinator is not None:
             try:
                 await preview_coordinator.recover()
@@ -368,6 +373,8 @@ def create_app(
             yield
         finally:
             await service.stop()
+            if runtime_signals is not None:
+                await runtime_signals.close()
             if market_data_client is not None:
                 await market_data_client.aclose()
             if registrar is not None:
