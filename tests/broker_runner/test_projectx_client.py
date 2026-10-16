@@ -285,3 +285,38 @@ async def test_gateway_refreshes_token_before_24_hour_expiry() -> None:
     now[0] += timedelta(hours=23)
     assert await client.authenticate() == "second"
     assert client.call_counts["auth"] == 2
+
+
+@pytest.mark.asyncio
+async def test_authentication_has_one_actual_refresh_deadline_and_change_notification():
+    import asyncio
+    from datetime import datetime, timedelta, timezone
+    now = datetime(2026, 10, 16, tzinfo=timezone.utc)
+    responses = base_responses()
+    responses['/api/Auth/loginKey'] *= 2
+    client = ProjectXGatewayClient(client_settings(), transport=FakeTransport(responses), clock=lambda: now)
+    changed = client.authentication_changed
+    assert client.authentication_refresh_delay is None
+    await client.authenticate()
+    assert changed.is_set()
+    assert client.authentication_refresh_delay == 23 * 3600
+    current = client.authentication_changed
+    await client.authenticate()
+    assert not current.is_set()
+    now += timedelta(hours=23)
+    assert client.authentication_refresh_delay == 0
+    await client.authenticate()
+    assert current.is_set()
+    assert client.call_counts['auth'] == 2
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_signalr_business_refusal_is_not_a_reconnect_timer():
+    from unittest.mock import AsyncMock
+    from ati_shared_sdk.common.broker.errors import BrokerContractError
+    connection = ProjectXSignalRConnection(hub_url='wss://isolated.invalid', token_factory=lambda: 'synthetic',
+        subscriptions=lambda: [], event_handler=AsyncMock(), reconnect_handler=AsyncMock())
+    connection._connect_and_consume = AsyncMock(side_effect=BrokerContractError('not permitted'))
+    await connection._run()
+    connection._connect_and_consume.assert_awaited_once()

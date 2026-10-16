@@ -104,22 +104,12 @@ class ProjectXTopstepReadOnlyAdapter:
         self._reconciliation_history: list[dict[str, Any]] = []
         self._realtime_connections = realtime_connections
         self._token_refresh_task: asyncio.Task[None] | None = None
-        self._reconciliation_task: asyncio.Task[None] | None = None
-        self._reconcile_interval_seconds = float(settings.get("reconcile_interval_seconds") or 60)
-        self._full_reconcile_interval_seconds = float(
-            settings.get("full_reconcile_interval_seconds") or 900
-        )
         self._stream_states = {"user": False, "market": False}
 
     async def start(self) -> None:
         await self.connect()
 
     async def close(self) -> None:
-        if self._reconciliation_task is not None:
-            self._reconciliation_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._reconciliation_task
-            self._reconciliation_task = None
         if self._token_refresh_task is not None:
             self._token_refresh_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -178,14 +168,20 @@ class ProjectXTopstepReadOnlyAdapter:
         self._connected_since = datetime.now(UTC)
         self._reconnect_reason = None
         self._notify_connection("connected")
-        self._token_refresh_task = asyncio.create_task(
-            self._token_refresh_loop(), name="projectx-token-refresh"
-        )
-        self._reconciliation_task = asyncio.create_task(
-            self._reconciliation_loop(), name="projectx-periodic-reconciliation"
-        )
+        self._ensure_token_refresh()
+
+    def _ensure_token_refresh(self) -> None:
+        if self._token_refresh_task is None or self._token_refresh_task.done():
+            self._token_refresh_task = asyncio.create_task(
+                self._token_refresh_loop(), name="projectx-token-refresh"
+            )
 
     async def disconnect(self, reason: str | None = None) -> None:
+        if self._token_refresh_task is not None:
+            self._token_refresh_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._token_refresh_task
+            self._token_refresh_task = None
         for connection in self._realtime_connections or []:
             await connection.close()
         self._connected = False
@@ -201,6 +197,7 @@ class ProjectXTopstepReadOnlyAdapter:
         self._connected = True
         self._connected_since = datetime.now(UTC)
         self._notify_connection("connected", reconnect_reason=reason)
+        self._ensure_token_refresh()
         for factory in list(self._resub_tasks):
             await factory()
 
@@ -684,44 +681,25 @@ class ProjectXTopstepReadOnlyAdapter:
 
     async def _token_refresh_loop(self) -> None:
         while True:
-            await asyncio.sleep(60)
-            await self._client.authenticate()
-
-    async def _reconciliation_loop(self) -> None:
-        elapsed = 0.0
-        while True:
-            await asyncio.sleep(self._reconcile_interval_seconds)
-            elapsed += self._reconcile_interval_seconds
-            full = elapsed >= self._full_reconcile_interval_seconds
+            changed = self._client.authentication_changed
+            delay = self._client.authentication_refresh_delay
+            if delay is None:
+                await changed.wait()
+                continue
             try:
-                if full:
-                    await self._client.select_account()
-                    await self._client.resolve_mnq_contract()
-                    elapsed = 0.0
-                await self._reconcile(reason="periodic_full" if full else "periodic")
+                await asyncio.wait_for(changed.wait(), timeout=delay)
+                continue
+            except TimeoutError:
+                pass
+            try:
+                await self._client.authenticate()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                now = datetime.now(UTC)
-                self._reconciliation_history.append(
-                    {
-                        "sequence": self._reconcile_sequence,
-                        "reason": "periodic_full" if full else "periodic",
-                        "timestamp": now.isoformat(),
-                        "repairedFields": [],
-                        "differenceCount": 1,
-                        "differences": [{
-                            "field": "providerSnapshot",
-                            "classification": "reconciliation_failed",
-                            "action": "fail_closed_and_retry",
-                            "errorType": type(exc).__name__,
-                        }],
-                        "unexplainedDifferenceCount": 1,
-                        "authoritativeSource": "unavailable",
-                    }
-                )
-                self._reconciliation_history = self._reconciliation_history[-100:]
-                await self._on_reconciliation_failure(exc)
+                # No repeated authentication request after a business refusal.
+                # A real request/reconnect can provide a new successful token.
+                self._notify_connection("authentication_refresh_failed", reconnect_reason=type(exc).__name__)
+                await changed.wait()
 
     async def _on_reconciliation_failure(self, exc: Exception) -> None:
         self._reconnect_reason = f"reconciliation_failed:{type(exc).__name__}"

@@ -312,3 +312,42 @@ def test_read_only_manifest_exposes_mode_without_credentials() -> None:
     serialized = repr((manifest, report))
     assert "secret-key" not in serialized
     assert "user-1" not in serialized
+
+
+@pytest.mark.asyncio
+async def test_idle_adapter_does_not_repeat_rest_reconciliation_or_authentication() -> None:
+    import asyncio
+    adapter, transport, realtime = build_adapter()
+    await adapter.start()
+    try:
+        calls = dict(adapter._client.call_counts)
+        sequence = adapter._reconcile_sequence
+        for _ in range(30):
+            await asyncio.sleep(0)
+        assert dict(adapter._client.call_counts) == calls
+        assert adapter._reconcile_sequence == sequence == 1
+        assert not hasattr(adapter, '_reconciliation_task')
+        original_task = adapter._token_refresh_task
+        adapter._ensure_token_refresh()
+        assert adapter._token_refresh_task is original_task
+        await adapter.disconnect()
+        assert adapter._token_refresh_task is None
+    finally:
+        await adapter.close()
+
+
+@pytest.mark.asyncio
+async def test_authentication_failure_does_not_schedule_repeated_requests() -> None:
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    adapter, _, _ = build_adapter()
+    changed = asyncio.Event()
+    adapter._client = SimpleNamespace(authentication_changed=changed,
+        authentication_refresh_delay=0, authenticate=AsyncMock(side_effect=ValueError('rejected')))
+    task = asyncio.create_task(adapter._token_refresh_loop())
+    for _ in range(30):
+        await asyncio.sleep(0)
+    adapter._client.authenticate.assert_awaited_once()
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
