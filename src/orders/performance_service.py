@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from typing import Any
 
@@ -12,6 +13,9 @@ from ati_shared_sdk.common.accounting.performance import (
     timestamp,
     execution_evidence,
 )
+
+
+MANIFEST_TIMEOUT_SECONDS = 2.0
 
 
 class PerformanceScopeError(ValueError):
@@ -26,6 +30,7 @@ class PerformanceService:
         self,
         *,
         as_of: datetime | None = None,
+        matched_reporting: bool = False,
         adapter_id: str | None = None,
         account: str | None = None,
     ) -> PerformanceLedger:
@@ -34,9 +39,10 @@ class PerformanceService:
         provider = getattr(self.repository, "performance_adapter_provider", None)
         if adapter_id is None and provider is not None:
             try:
-                adapter_id = await provider()
+                adapter_id = await asyncio.wait_for(provider(), timeout=MANIFEST_TIMEOUT_SECONDS)
             except Exception as exc:
                 raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE") from exc
+        manifest_before = await self._reporting_manifest() if matched_reporting else None
         cutoff = as_of or datetime.now(timezone.utc)
         sql = (
             "SELECT o.*, f.adapter_execution_id, f.fill_time, "
@@ -109,7 +115,36 @@ class PerformanceService:
             )
         ledger = PerformanceLedger(facts)
         ledger.account_scope = {"adapterId": scope[0], "accountId": scope[1]}
+        manifest_after = await self._reporting_manifest() if matched_reporting else None
+        # Read fresh on both sides of the source query. A profile switch, missing
+        # manifest, or mixed adapter scope must never relax strict accounting.
+        if (
+            manifest_before is not None
+            and manifest_before == manifest_after
+            and manifest_before["environment"] == "PAPER"
+            and scope[0]
+            and manifest_before["profile_id"] == scope[0]
+            and manifest_before["adapter_id"] == scope[0]
+            and all(str(f.get("adapter_id") or "") == scope[0] for f in facts)
+        ):
+            ledger.reporting_policy = "paper_matched_only"
         return ledger
+
+    async def _reporting_manifest(self) -> dict[str, str] | None:
+        provider = getattr(self.repository, "performance_manifest_provider", None)
+        if provider is None:
+            return None
+        try:
+            manifest = await asyncio.wait_for(provider(), timeout=MANIFEST_TIMEOUT_SECONDS)
+            adapter = str(manifest.get("adapter_id") or "").strip()
+            profile = str(manifest.get("profile_id") or adapter).strip()
+            environment = str(manifest.get("environment") or "").strip().upper()
+            if not adapter or not profile or environment not in {"PAPER", "LIVE", "SIMULATED"}:
+                return None
+            return {"adapter_id": adapter, "profile_id": profile, "environment": environment}
+        except Exception:
+            # A report can still be served strictly while broker metadata is down.
+            return None
 
     async def query(
         self,
@@ -153,5 +188,19 @@ def active_adapter_provider(redis_manager):
         from ati_shared_sdk.common.broker_switch import BrokerSwitchStore
 
         return await BrokerSwitchStore(redis_manager).read_selection()
+
+    return read
+
+
+def active_manifest_provider(client_factory):
+    """Read metadata only; never start/connect a broker or retain stale metadata."""
+    async def read():
+        if client_factory is None:
+            return None
+        client = client_factory()
+        try:
+            return await client.get_manifest()
+        finally:
+            await client.close()
 
     return read

@@ -157,10 +157,15 @@ async def share_source(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except OrderServiceResponseError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-    if (period_overview.get("quality") or {}).get("status") == "INCOMPLETE":
+    quality = period_overview.get("quality") or {}
+    if (
+        period_overview.get("reportingScope")
+        or quality.get("status") != "COMPLETE"
+        or quality.get("metricStatus") == "UNAVAILABLE"
+    ):
         raise HTTPException(status_code=409, detail={
             "code": "PERFORMANCE_INCOMPLETE",
-            "quality": period_overview["quality"],
+            "quality": quality,
             "ledgerRevision": period_overview.get("ledgerRevision"),
             "calculationVersion": period_overview.get("calculationVersion"),
         })
