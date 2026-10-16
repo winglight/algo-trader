@@ -147,6 +147,7 @@ services:
     ports:
       - "8110:8110"
     volumes:
+      - ../.env:/app/.env:ro
       - ../data:/app/data
       - ../logs:/app/logs
       - /var/run/docker.sock:/var/run/docker.sock
@@ -195,3 +196,4 @@ networks:
       driver: default
       config:
         - subnet: 172.21.0.0/16
+

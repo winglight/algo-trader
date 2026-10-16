@@ -460,6 +460,19 @@ class StudioWorkerPoolConfig:
     container_concurrency: int = 8
 
 
+def _collector_registry_environment() -> dict[str, str]:
+    """Select existing shared connection/registry settings for the collector."""
+    from scripts.env._env_shared import load_env_file
+
+    try:
+        shared = load_env_file(Path(_PROJECT_ROOT) / ".env")
+    except (OSError, UnicodeError) as exc:
+        _log(f"collector shared connection file unavailable: {type(exc).__name__}")
+        shared = {}
+    keys = ("REDIS_URL", "SERVICE_DISCOVERY_REGISTRY_KEY", "AUDIT_SERVICE_REGISTRY_KEY")
+    return {key: os.environ.get(key, shared.get(key, "")) for key in keys}
+
+
 class EventCollector:
     """HTTP collector embedded in service watchdog."""
 
@@ -483,6 +496,12 @@ class EventCollector:
         self._queue_path = Path(config.queue_path).expanduser()
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
+        self._discovery_manager: Any = None
+        self._audit_discovery: Any = None
+        self._audit_resolver: Any = None
+        self._registrar: Any = None
+        self._registration_task: asyncio.Task[None] | None = None
+        self._refresh_audit_endpoint = False
 
         self._accepted = 0
         self._dropped = 0
@@ -502,9 +521,126 @@ class EventCollector:
 
     @property
     def audit_endpoint(self) -> str:
-        if not self._config.audit_service_url:
+        if self._config.audit_service_url:
+            return self._config.audit_service_url.rstrip("/") + "/audit/events/ingest"
+        return (self._audit_resolver.current() or "") if self._audit_resolver else ""
+
+    def start_discovery(self) -> None:
+        """Schedule registration on the watchdog loop without delaying startup."""
+        if not self.enabled or self._server is None or self._registration_task is not None:
+            return
+        connection = _collector_registry_environment()
+        redis_url = connection["REDIS_URL"].strip()
+        registry_key = connection["SERVICE_DISCOVERY_REGISTRY_KEY"].strip() or "services:registry"
+        audit_registry_key = connection["AUDIT_SERVICE_REGISTRY_KEY"].strip() or registry_key
+        if not redis_url:
+            _log("collector discovery unavailable: REDIS_URL is absent")
+            return
+        try:
+            from ati_shared_sdk.common.discovery import (
+                RedisServiceDiscovery,
+                ServiceEndpointResolver,
+            )
+            from ati_shared_sdk.common.service_config import resolve_service_base_url
+            from ati_shared_sdk.redis_client.manager import RedisClientManager
+            from ati_shared_sdk.redis_client.service_registry import (
+                ServiceRegistrar,
+                ServiceRegistrationConfig,
+            )
+            from ati_shared_sdk.redis_client.settings import RedisSettings
+            from redis import asyncio as redis_asyncio
+            from scripts.env._env_shared import resolve_service_registry_host
+
+            # Match the existing environment generator's Docker/native address
+            # convention. Bind addresses must never be advertised as 0.0.0.0.
+            host = resolve_service_registry_host(self._config.host, "service-watchdog")
+            if host in {"0.0.0.0", "::"}:
+                host = "127.0.0.1"
+            port = self._server.server_address[1]
+            base_url = resolve_service_base_url(None, "http", host, port)
+            timeout = self.forward_timeout
+            manager = RedisClientManager(
+                RedisSettings(retry_retries=1),
+                client_factory=lambda _kwargs: redis_asyncio.from_url(
+                    redis_url, socket_timeout=timeout, socket_connect_timeout=timeout,
+                ),
+            )
+            self._discovery_manager = manager
+            self._audit_discovery = RedisServiceDiscovery(manager, registry_key=audit_registry_key)
+            self._audit_resolver = ServiceEndpointResolver(
+                None, "audit", resolver=self._discover_audit_endpoint, refresh_interval=5.0,
+                retain_last_known=False,
+            )
+            self._registrar = ServiceRegistrar(
+                manager,
+                ServiceRegistrationConfig(
+                    name="audit-collector", url=base_url, registry_key=registry_key,
+                    metadata={
+                        "config": {"rest": {"base_url": base_url}},
+                        "audit_collector": {
+                            "version": 1,
+                            "events_path": "/watchdog/collect/events",
+                            "stats_path": "/watchdog/collect/stats",
+                            "health_path": "/watchdog/collect/healthz",
+                        },
+                    },
+                    heartbeat_interval=5.0,
+                ),
+                retry_attempts=1,
+            )
+            self._registration_task = asyncio.create_task(self._register_collector())
+        except Exception as exc:  # noqa: BLE001 - audit must not stop watchdog
+            _log(f"collector discovery initialization failed: {type(exc).__name__}")
+
+    async def _register_collector(self) -> None:
+        # ServiceRegistrar retries initial failure in its heartbeat loop. Each
+        # attempt is bounded by the Redis connection/command timeouts above.
+        try:
+            await self._registrar.start()
+        except Exception as exc:  # noqa: BLE001 - audit must not stop watchdog
+            _log(f"collector registration failed: {type(exc).__name__}")
+
+    async def _discover_audit_endpoint(self, name: str) -> Any:
+        from ati_shared_sdk.common.audit_discovery import resolve_audit_endpoint
+
+        instance = await self._audit_discovery.get_service(name)
+        return resolve_audit_endpoint(instance, "audit_ingest", "events_path")
+
+    async def resolve_audit_endpoint(self) -> str:
+        if self._config.audit_service_url or self._audit_resolver is None:
+            return self.audit_endpoint
+        force = self._refresh_audit_endpoint
+        self._refresh_audit_endpoint = False
+        try:
+            return await asyncio.wait_for(
+                self._audit_resolver.refresh(force=force), timeout=self.forward_timeout,
+            ) or ""
+        except Exception:  # noqa: BLE001 - discovery outages must not stop watchdog
             return ""
-        return self._config.audit_service_url.rstrip("/") + "/audit/events/ingest"
+
+    async def stop_discovery(self) -> None:
+        task, self._registration_task = self._registration_task, None
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        registrar, self._registrar = self._registrar, None
+        manager, self._discovery_manager = self._discovery_manager, None
+        try:
+            if registrar is not None:
+                await asyncio.wait_for(registrar.stop(), timeout=self.forward_timeout + 1.0)
+        except Exception as exc:  # noqa: BLE001 - audit must not stop watchdog
+            _log(f"collector deregistration failed: {type(exc).__name__}")
+        finally:
+            if manager is not None:
+                try:
+                    await asyncio.wait_for(manager.close(), timeout=self.forward_timeout + 1.0)
+                except Exception as exc:  # noqa: BLE001 - audit must not stop watchdog
+                    _log(f"collector discovery cleanup failed: {type(exc).__name__}")
+            self._audit_discovery = None
+            self._audit_resolver = None
 
     @property
     def auth_token(self) -> str | None:
@@ -2099,10 +2235,10 @@ async def _flush_collector_events(collector: EventCollector) -> None:
     if not events:
         return
 
-    url = collector.audit_endpoint
+    url = await collector.resolve_audit_endpoint()
     if not url:
         collector.mark_forward_failure(
-            reason="audit ingest url is not configured",
+            reason="audit ingest endpoint is unavailable through service discovery",
             batch_size=len(events),
             sample_events=events,
             details={"operation": "forward_audit_events"},
@@ -2133,6 +2269,7 @@ async def _flush_collector_events(collector: EventCollector) -> None:
         await asyncio.to_thread(_forward)
         collector.mark_forward_success(len(events))
     except Exception as exc:
+        collector._refresh_audit_endpoint = True
         failure_details = _forward_failure_metadata(exc, url=url, timeout=timeout)
         collector.mark_forward_failure(
             reason=str(failure_details.get("reason") or str(exc)),
@@ -3479,8 +3616,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 break
             await asyncio.sleep(interval)
 
+    async def _run() -> None:
+        if collector is not None:
+            collector.start_discovery()
+        try:
+            await _loop()
+        finally:
+            if collector is not None:
+                await collector.stop_discovery()
+
     try:
-        asyncio.run(_loop())
+        asyncio.run(_run())
         return 0
     except KeyboardInterrupt:
         return 1
@@ -3491,3 +3637,4 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
