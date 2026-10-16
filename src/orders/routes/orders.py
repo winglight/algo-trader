@@ -769,12 +769,13 @@ def _pnl_query_bounds(start: date | None, end: date | None, month_anchor: date) 
 
 async def _canonical_calendar(
     repository, *, start, end, month_anchor, symbol_filter=None,
-    strategy_filter=None, allow_incomplete=False,
+    strategy_filter=None, allow_incomplete=False, matched_reporting=False,
 ):
     from src.orders.performance_calendar import calendar_snapshot
     result = await calendar_snapshot(
         repository, start=start, end=end, month_anchor=month_anchor,
         symbol_filter=symbol_filter, strategy_filter=strategy_filter,
+        matched_reporting=matched_reporting,
     )
     # Legacy narrow endpoints strip the envelope. Keep them fail-closed rather
     # than turning an unavailable outcome into an apparently valid empty series.
@@ -826,9 +827,18 @@ async def _fetch_pnl_calendar_weekly_chart(repository, **kwargs):
 
 async def _fetch_pnl_calendar_trades(repository, *, trade_date, symbol, strategy_filter=None):
     result = await _canonical_calendar(repository, start=trade_date, end=trade_date,
-                                       month_anchor=trade_date.replace(day=1), symbol_filter=symbol, strategy_filter=strategy_filter)
+                                       month_anchor=trade_date.replace(day=1), symbol_filter=symbol, strategy_filter=strategy_filter,
+                                       matched_reporting=True, allow_incomplete=True)
+    if result["quality"]["status"] == "INCOMPLETE":
+        raise HTTPException(409, detail={
+            "code": "PERFORMANCE_INCOMPLETE", "quality": result["quality"],
+            "ledgerRevision": result["ledgerRevision"],
+            "calculationVersion": result["calculationVersion"],
+        })
     return {"date": trade_date.isoformat(), "symbol": symbol,
             "trades": [t for t in result["trades"] if t["Symbol"] == symbol],
+            "quality": result["quality"],
+            **({"reportingScope": result["reportingScope"]} if "reportingScope" in result else {}),
             "ledgerRevision": result["ledgerRevision"], "calculationVersion": result["calculationVersion"]}
 
 
@@ -1185,7 +1195,7 @@ async def get_pnl_calendar_overview(
     return _strip_pnl_calendar_overview_trades(await _canonical_calendar(
         _get_repository(request), start=start, end=end, symbol_filter=symbol,
         strategy_filter=strategy, month_anchor=_resolve_pnl_month_anchor(month_anchor),
-        allow_incomplete=True,
+        allow_incomplete=True, matched_reporting=True,
     ))
 
 
