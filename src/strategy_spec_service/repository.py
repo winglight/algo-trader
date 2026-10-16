@@ -33,12 +33,28 @@ class StrategySpecRepository(BaseRepository):
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
+        from .deployment_events import DeploymentChanges
+        self.changes = DeploymentChanges()
+        self.signals = None
         self._table_exists_cache: dict[str, bool] = {}
         self._column_cache: dict[str, set[str]] = {}
         self._bundle_encryption_settings_provider = (
             bundle_encryption_settings_provider or StaticWorkflowEncryptionSettingsProvider()
         )
         self._bundle_storage_codec = bundle_storage_codec or UnconfiguredJsonStorageCodec()
+
+    def _deployment_changed(self, deployment_id):
+        self.changes.notify("strategy_spec.deployment", str(deployment_id))
+        if self.signals is not None:
+            self.signals.notify("strategy_spec.deployment", str(deployment_id))
+
+    async def _execute_change(self, sql, parameters=None, *, change_deployment_id=None):
+        async with self.session_factory() as session:
+            result = await session.execute(sql, tuple(parameters or ()))
+            if change_deployment_id is not None and getattr(result, "rowcount", 0):
+                session.after_commit(lambda: self._deployment_changed(change_deployment_id))
+            await session.commit()
+            return result
 
     async def _build_spec_order_filters(
         self,
@@ -1443,22 +1459,24 @@ class StrategySpecRepository(BaseRepository):
 
     async def update_deployment_status(self, deployment_id: int, *, status: str) -> dict[str, Any] | None:
         if status == "running":
-            await self.execute(
+            await self._execute_change(
                 """
                 UPDATE strategy_deployments
                 SET status = 'running', started_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
                 """,
                 (deployment_id,),
+                change_deployment_id=deployment_id,
             )
         else:
-            await self.execute(
+            await self._execute_change(
                 """
                 UPDATE strategy_deployments
                 SET status = ?, stopped_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
                 """,
                 (status, deployment_id),
+                change_deployment_id=deployment_id,
             )
         return await self.get_deployment(deployment_id)
 
@@ -1560,7 +1578,7 @@ class StrategySpecRepository(BaseRepository):
     async def update_one_shot_state(
         self, deployment_id: int, state: str, *, completion_reason: str | None = None
     ) -> dict[str, Any] | None:
-        await self.execute(
+        await self._execute_change(
             """
             UPDATE strategy_deployments
             SET one_shot_state = ?, completion_reason = COALESCE(?, completion_reason),
@@ -1568,6 +1586,7 @@ class StrategySpecRepository(BaseRepository):
             WHERE id = ? AND deployment_type = 'SCREENER_ONE_SHOT'
             """,
             (state, completion_reason, deployment_id),
+            change_deployment_id=deployment_id,
         )
         return await self.get_deployment(deployment_id)
 
@@ -1600,7 +1619,7 @@ class StrategySpecRepository(BaseRepository):
         if expected_deployment_version is not None:
             where += " AND deployment_version = ?"
             parameters.append(expected_deployment_version)
-        affected = await self.execute(
+        affected = await self._execute_change(
             f"""
             UPDATE strategy_deployments
             SET version_id = ?,
@@ -1616,6 +1635,7 @@ class StrategySpecRepository(BaseRepository):
             {where}
             """,
             tuple(parameters),
+            change_deployment_id=deployment_id,
         )
         if int(getattr(affected, "rowcount", 0) or 0) != 1:
             return None
@@ -1705,6 +1725,7 @@ class StrategySpecRepository(BaseRepository):
                     occurred_at,
                 ),
             )
+            session.after_commit(lambda: self._deployment_changed(deployment_id))
             await session.commit()
         return await self.get_deployment(deployment_id)
 
@@ -1738,13 +1759,14 @@ class StrategySpecRepository(BaseRepository):
         if len(assignments) == 1:
             return await self.get_deployment(deployment_id)
         params.append(deployment_id)
-        await self.execute(
+        await self._execute_change(
             f"""
             UPDATE strategy_deployments
             SET {", ".join(assignments)}
             WHERE id = ?
             """,
             tuple(params),
+            change_deployment_id=deployment_id if status is not None or runtime_state is not None or subscription_bindings is not None else None,
         )
         return await self.get_deployment(deployment_id)
 
@@ -2447,7 +2469,7 @@ class StrategySpecRepository(BaseRepository):
         symbol: str,
         metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        result = await self.execute(
+        result = await self._execute_change(
             """
             INSERT INTO position_groups (
                 group_key,
@@ -2466,6 +2488,7 @@ class StrategySpecRepository(BaseRepository):
                 symbol,
                 self._dump_json(metadata or {}),
             ),
+            change_deployment_id=deployment_id,
         )
         position_group_id = int(result.lastrowid or 0)
         row = await self.fetch_one(
@@ -2489,7 +2512,9 @@ class StrategySpecRepository(BaseRepository):
         metadata: dict[str, Any] | None = None,
         close_group: bool = False,
     ) -> dict[str, Any] | None:
-        await self.execute(
+        identity = await self.fetch_one("SELECT deployment_id FROM position_groups WHERE id = ?", (position_group_id,))
+        changed_deployment_id = None if identity is None else int(identity["deployment_id"])
+        await self._execute_change(
             """
             UPDATE position_groups
             SET status = ?,
@@ -2514,6 +2539,7 @@ class StrategySpecRepository(BaseRepository):
                 1 if close_group else 0,
                 position_group_id,
             ),
+            change_deployment_id=changed_deployment_id,
         )
         row = await self.fetch_one(
             "SELECT * FROM position_groups WHERE id = ?",

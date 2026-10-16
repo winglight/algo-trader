@@ -328,6 +328,11 @@ def create_app(
                         "Failed to initialise Strategy Spec Redis client"
                     )
                     app.state.redis_manager = redis_manager
+        deployment_changes = None
+        if redis_manager is not None and repository is not None:
+            from ati_shared_sdk.common.change_signals import ChangeSignals
+            deployment_changes = ChangeSignals(redis_manager)
+            repository.signals = deployment_changes
         if redis_manager is not None and settings.service_registry_enabled:
             registrar = ServiceRegistrar(
                 redis_manager,
@@ -715,6 +720,8 @@ def create_app(
         service = getattr(app.state, "strategy_spec_service", None)
         if isinstance(service, StrategySpecService):
             await service.shutdown()
+        if deployment_changes is not None:
+            await deployment_changes.close()
         if broker_capability_client is not None:
             await broker_capability_client.close()
         if redis_manager is not None:
