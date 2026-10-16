@@ -6183,7 +6183,24 @@ class StrategySpecService:
                 bars = closed_bars
                 if not bars:
                     continue
-                coverage = HistoryCoveragePlanner().evaluate(
+                # Live admission is scoped to this latest causal row. Calendar
+                # features outside their configured session are inactive; their
+                # unchanged history obligation is checked again on every tick.
+                coverage_planner = HistoryCoveragePlanner()
+                evaluate_coverage = getattr(coverage_planner, "evaluate_live", None)
+                if not callable(evaluate_coverage):
+                    # A separately mounted SDK may lag the runtime deployment.
+                    # Retain strict admission until the coordinated SDK update;
+                    # never turn a missing capability into a ready result.
+                    evaluate_coverage = coverage_planner.evaluate
+                    if not getattr(self, "_live_history_sdk_warning_emitted", False):
+                        LOGGER.warning(
+                            "Shared SDK lacks live history admission; using strict coverage. "
+                            "Update the mounted ati-shared-sdk with the runtime to enable "
+                            "inactive-session admission."
+                        )
+                        self._live_history_sdk_warning_emitted = True
+                coverage = evaluate_coverage(
                     tuple(bars),
                     required_history,
                 )
