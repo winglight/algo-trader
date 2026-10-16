@@ -16,6 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from ati_shared_sdk.app_logging.environment import build_logging_config
 from ati_shared_sdk.app_logging.setup import setup_logging
 from ati_shared_sdk.common.audit import build_audit_reporter_from_env
+from ati_shared_sdk.common.discovery import RedisServiceDiscovery
 from ati_shared_sdk.common.audit_middleware import install_audit_http_middleware
 from ati_shared_sdk.common.broker import BrokerClientSupervisor, BrokerRunnerClient
 from ati_shared_sdk.common.service_config import (
@@ -322,7 +323,16 @@ def create_app(
     baseline_env = load_market_data_example_defaults()
     env_map: dict[str, str] = dict(baseline_env)
     env_map.update(os.environ)
-    audit_reporter = build_audit_reporter_from_env(env_map, service="market_data")
+    audit_reporter = build_audit_reporter_from_env(
+        env_map, service="market_data",
+        discovery_provider=lambda: (
+            RedisServiceDiscovery(
+                resources.redis_manager,
+                registry_key=env_map.get("SERVICE_DISCOVERY_REGISTRY_KEY") or settings.service_registry_key,
+            )
+            if resources.redis_manager is not None else None
+        ),
+    )
 
     if settings is None:
         settings = load_market_data_api_settings(env_map)
@@ -552,3 +562,4 @@ def create_app(
     )
 
     return app
+

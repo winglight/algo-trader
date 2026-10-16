@@ -241,7 +241,10 @@ def create_app(
         app_name=settings.app_name,
         fallback_module_name="strategy_spec_service",
     )
-    audit_reporter = build_audit_reporter_from_env(env_map, service="strategy_spec")
+    audit_reporter = build_audit_reporter_from_env(
+        env_map, service="strategy_spec",
+        discovery_provider=lambda: getattr(app.state, "service_discovery", None),
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -751,3 +754,4 @@ def create_app(
 
 
 app = create_app()
+
