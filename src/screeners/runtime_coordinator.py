@@ -56,6 +56,12 @@ LOGGER = logging.getLogger(__name__)
 CANDIDATE_FIELD_RETRY_ATTEMPTS = 3
 
 
+def _stream_transport_failure(error):
+    from algo_trader_broker_sdk.errors import is_transport_failure
+    import httpx
+    return is_transport_failure(error) or isinstance(error, httpx.TransportError)
+
+
 class RuntimeRedis(Protocol):
     async def publish(self, channel: str, message: str) -> Any: ...
 
@@ -132,7 +138,8 @@ class _Worker:
     error_count: int = 0
     last_event: dict[str, Any] | None = None
     last_summary_hash: str | None = None
-    last_adapter_check: datetime | None = None
+    source_version: int = -1
+    state_changed: asyncio.Event = field(default_factory=asyncio.Event)
     last_cycle_at: datetime | None = None
     processing_cycle_id: str | None = None
     last_cycle_result: dict[str, Any] | None = None
@@ -142,6 +149,7 @@ class _Worker:
     projected_result_statuses: dict[tuple[str, str], str] = field(default_factory=dict)
     supplemental_error_count: int = 0
     latest_snapshots: dict[str, _DiscoveryMessage] = field(default_factory=dict)
+    pending_discovery: dict[str, _DiscoveryMessage] = field(default_factory=dict)
 
     @property
     def repository(self) -> ScreenersRepository:
@@ -179,18 +187,19 @@ class _Worker:
                     await self._wait_until_resumed_or_stopped()
                     continue
 
-                if not await self._adapter_matches_binding():
-                    await self._close_session(status="FAILED")
-                    await self._transition(
-                        ScreenerRuntimeState.ADAPTER_UNAVAILABLE,
-                        summary={
-                            **self._summary(),
-                            "reason": "adapter_binding_unavailable",
-                            "bindingAdapterId": self.definition.adapterBinding.adapterId,
-                        },
-                    )
-                    await self._sleep_or_stop(self.settings.runtime_adapter_check_interval_seconds)
-                    continue
+                if self.source_version != self.coordinator._source_revision:
+                    self.source_version = self.coordinator._source_revision
+                    if self.current_session is not None:
+                        await self._close_session(status="COMPLETED")
+                    if not await self._adapter_matches_binding():
+                        await self._close_session(status="FAILED")
+                        await self._transition(
+                            ScreenerRuntimeState.ADAPTER_UNAVAILABLE,
+                            summary={**self._summary(), "reason": "adapter_binding_unavailable",
+                                     "bindingAdapterId": self.definition.adapterBinding.adapterId},
+                        )
+                        await self._wait_for_runtime_event()
+                        continue
 
                 session_date = window.session_date(self.now())
                 if session_date is None:
@@ -199,7 +208,7 @@ class _Worker:
                         ScreenerRuntimeState.PAUSED,
                         summary={**self._summary(), "reason": "outside_session"},
                     )
-                    await self._sleep_or_stop(self.settings.runtime_session_check_interval_seconds)
+                    await self._wait_for_runtime_event(deadline=window.next_open(self.now()))
                     continue
 
                 if self.current_session != session_date:
@@ -216,7 +225,7 @@ class _Worker:
             raise
         except Exception as exc:
             LOGGER.exception(
-                "Screener runtime cycle failed; scheduling the next run",
+                "Screener runtime cycle failed; awaiting source change",
                 extra={"screener_id": self.definition.id},
             )
             self.error_count += 1
@@ -244,7 +253,7 @@ class _Worker:
             with suppress(Exception):
                 await self._publish(
                     "screener.runtime.failed",
-                    {"cycleId": cycle_id, "error": error, "retryScheduled": True},
+                    {"cycleId": cycle_id, "error": error, "retryScheduled": False, "recoveryTrigger": "SOURCE_CHANGE"},
                 )
             with suppress(Exception):
                 await self._notify_cycle_failure(cycle_id, error)
@@ -337,55 +346,52 @@ class _Worker:
             {"sessionDate": session_date.isoformat(), "runId": self.run_id},
         )
 
-    async def _run_session_tick(self, window: SessionWindow) -> None:
-        queue = self.coordinator.discovery_queue(self.definition.id)
+    async def _wait_for_runtime_event(self, *, queue=None, deadline=None):
+        tasks = {
+            asyncio.create_task(self.stop_requested.wait()),
+            asyncio.create_task(self.pause_requested.wait()),
+            asyncio.create_task(self.coordinator.wait_for_source(self.source_version)),
+        }
+        incoming = asyncio.create_task(queue.get()) if queue is not None else None
+        if incoming is not None:
+            tasks.add(incoming)
+        delay = None if deadline is None else max(0, (_as_utc(deadline)-self.now()).total_seconds())
         try:
-            message = await asyncio.wait_for(
-                queue.get(), timeout=self.settings.runtime_heartbeat_interval_seconds
-            )
-        except asyncio.TimeoutError:
-            message = None
+            done, _ = await asyncio.wait(tasks, timeout=delay, return_when=asyncio.FIRST_COMPLETED)
+            if incoming is not None and incoming in done:
+                return incoming.result()
+            return None
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _run_session_tick(self, window: SessionWindow) -> None:
+        deadlines = [window.close_at(self.now())]
+        if self.membership is not None:
+            deadlines.extend(item.expires_at for item in self.membership.candidates.values()
+                             if item.expires_at is not None)
+        if self.pending_discovery and self.last_cycle_at is not None:
+            deadlines.append(self.last_cycle_at + timedelta(seconds=self.definition.runtime.scanIntervalSeconds))
+        message = await self._wait_for_runtime_event(
+            queue=self.coordinator.discovery_queue(self.definition.id), deadline=min(deadlines))
+        if (self.stop_requested.is_set() or self.pause_requested.is_set()
+                or self.source_version != self.coordinator._source_revision):
+            return
         if message is not None:
             await self._handle_discovery_message(message)
-        now = self.now()
-        if (
-            self.last_cycle_at is not None
-            and (now - self.last_cycle_at).total_seconds()
-            >= self.definition.runtime.scanIntervalSeconds
-            and self.latest_snapshots
-        ):
-            # A scanner subscription may stay quiet while its ranked set is unchanged.
-            # Re-evaluate its last complete replace snapshot on the configured cadence.
-            latest = max(
-                self.latest_snapshots.values(),
-                key=lambda item: item.snapshot.received_at if item.snapshot else now,
-            )
-            if latest.snapshot is not None:
-                await self._handle_discovery_message(
-                    replace(
-                        latest,
-                        snapshot=replace(latest.snapshot, received_at=now),
-                    )
-                )
+        if (self.pending_discovery and self.last_cycle_at is not None
+                and self.now() >= self.last_cycle_at + timedelta(seconds=self.definition.runtime.scanIntervalSeconds)):
+            pending, self.pending_discovery = self.pending_discovery, {}
+            for item in pending.values():
+                await self._handle_discovery_message(item, deferred=True)
         await self._expire_candidates()
-        if not window.is_active(now):
+        if not window.is_active(self.now()):
             await self._close_session(status="COMPLETED")
             return
-        if (
-            self.last_adapter_check is None
-            or (now - self.last_adapter_check).total_seconds()
-            >= self.settings.runtime_adapter_check_interval_seconds
-        ):
-            self.last_adapter_check = now
-            if not await self._adapter_matches_binding():
-                await self._close_session(status="FAILED")
-                await self._transition(
-                    ScreenerRuntimeState.ADAPTER_UNAVAILABLE,
-                    summary={**self._summary(), "reason": "active_adapter_changed"},
-                )
-                return
-        await self._persist_heartbeat()
-        await self._publish_summary()
+        if message is not None:
+            await self._persist_heartbeat()
+            await self._publish_summary()
 
     async def _read_discovery(
         self, source_id: str, queue: asyncio.Queue[_DiscoveryMessage]
@@ -415,7 +421,7 @@ class _Worker:
                     )
                     attempt = 0
                     delay = self.settings.runtime_reconnect_initial_seconds
-                raise RuntimeError("screener_runtime_discovery_stream_ended")
+                raise ConnectionError("screener_runtime_discovery_stream_ended")
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -428,6 +434,8 @@ class _Worker:
                         attempt=attempt,
                     )
                 )
+                if not _stream_transport_failure(exc):
+                    return
                 if delay:
                     await asyncio.sleep(delay)
                 delay = min(
@@ -444,7 +452,7 @@ class _Worker:
                         with suppress(Exception):
                             await close()
 
-    async def _handle_discovery_message(self, message: _DiscoveryMessage) -> None:
+    async def _handle_discovery_message(self, message: _DiscoveryMessage, *, deferred: bool = False) -> None:
         source = next(
             item for item in self.definition.discoverySources if item.id == message.source_id
         )
@@ -498,11 +506,13 @@ class _Worker:
         self.latest_snapshots[message.source_id] = message
         cycle_at = _as_utc(message.snapshot.received_at)
         if (
-            self.last_cycle_at is not None
+            not deferred and self.last_cycle_at is not None
             and (cycle_at - self.last_cycle_at).total_seconds()
             < self.definition.runtime.scanIntervalSeconds
         ):
+            self.pending_discovery[message.source_id] = message
             return
+        self.pending_discovery.pop(message.source_id, None)
         self.last_cycle_at = cycle_at
         cycle_id = _cycle_id(self.run_id, cycle_at)
         self.processing_cycle_id = cycle_id
@@ -698,12 +708,13 @@ class _Worker:
                             if candidate.expires_at is not None:
                                 break
                         if candidate.expires_at is None:
-                            raise RuntimeError("screener_runtime_market_stream_ended")
+                            raise ConnectionError("screener_runtime_market_stream_ended")
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:
                         field_retry_attempt += 1
-                        exhausted = field_retry_attempt >= CANDIDATE_FIELD_RETRY_ATTEMPTS
+                        exhausted = (not _stream_transport_failure(exc)
+                                     or field_retry_attempt >= CANDIDATE_FIELD_RETRY_ATTEMPTS)
                         lifecycle = (
                             "FILTERED"
                             if exhausted and candidate.result_status == "FILTERED"
@@ -1414,6 +1425,7 @@ class _Worker:
         self.last_cycle_at = None
         self.processing_cycle_id = None
         self.latest_snapshots.clear()
+        self.pending_discovery.clear()
         self.coordinator.clear_discovery_queue(self.definition.id)
 
     async def _adapter_matches_binding(self) -> bool:
@@ -1462,6 +1474,8 @@ class _Worker:
             enabled=enabled,
         )
         self.state = ScreenerRuntimeState(str(record.get("state") or state.value))
+        changed, self.state_changed = self.state_changed, asyncio.Event()
+        changed.set()
         await self._publish_summary()
 
     async def _persist_heartbeat(self) -> None:
@@ -1607,6 +1621,7 @@ class _Worker:
             with suppress(asyncio.CancelledError):
                 await task
         if resume in done and resume.result():
+            self.source_version = -1
             self.pause_requested.clear()
             self.pause_applied.clear()
             await self._transition(
@@ -1648,6 +1663,32 @@ class RuntimeCoordinator:
         self._discovery_queues: dict[str, asyncio.Queue[_DiscoveryMessage]] = {}
         self._lock = asyncio.Lock()
         self._news_codes: tuple[str, ...] | None = None
+        self._source_revision = 0
+        self._source_changed = asyncio.Event()
+        self._source_task = None
+
+
+    def notify_source_change(self) -> None:
+        self._source_revision += 1
+        changed, self._source_changed = self._source_changed, asyncio.Event()
+        changed.set()
+
+    async def wait_for_source(self, version: int) -> None:
+        while self._source_revision == version:
+            changed = self._source_changed
+            if self._source_revision != version:
+                return
+            await changed.wait()
+
+    def start_source_events(self, signals) -> None:
+        if self._source_task is not None and not self._source_task.done():
+            return
+        from ati_shared_sdk.common.change_workers import run_change_worker
+        async def changed(_subjects):
+            self.notify_source_change()
+        self._source_task = asyncio.create_task(run_change_worker(
+            signals, changed, topics={"runner.options.context", "runner.connection"},
+            registry_services={"broker-runner"}, logger=LOGGER), name="screener-runtime-sources")
 
     async def start(
         self,
@@ -1808,6 +1849,10 @@ class RuntimeCoordinator:
         )
 
     async def close(self) -> None:
+        if self._source_task is not None:
+            self._source_task.cancel()
+            await asyncio.gather(self._source_task, return_exceptions=True)
+            self._source_task = None
         retries = tuple(self._retry_jobs.values())
         self._retry_jobs.clear()
         for retry in retries:
@@ -1849,15 +1894,24 @@ class RuntimeCoordinator:
         *,
         timeout: float = 5.0,
     ) -> None:
-        deadline = asyncio.get_running_loop().time() + timeout
-        while asyncio.get_running_loop().time() < deadline:
-            if worker.state in expected:
-                return
-            if worker.task is not None and worker.task.done():
-                await worker.task
-                raise RuntimeError("screener_runtime_worker_stopped")
-            await asyncio.sleep(0.01)
-        raise RuntimeError("screener_runtime_transition_timeout")
+        try:
+            async with asyncio.timeout(timeout):
+                while worker.state not in expected:
+                    changed = worker.state_changed
+                    if worker.task is not None and worker.task.done():
+                        await worker.task
+                        raise RuntimeError("screener_runtime_worker_stopped")
+                    waiter = asyncio.create_task(changed.wait())
+                    try:
+                        targets = {waiter}
+                        if worker.task is not None:
+                            targets.add(worker.task)
+                        await asyncio.wait(targets, return_when=asyncio.FIRST_COMPLETED)
+                    finally:
+                        waiter.cancel()
+                        await asyncio.gather(waiter, return_exceptions=True)
+        except TimeoutError as exc:
+            raise RuntimeError("screener_runtime_transition_timeout") from exc
 
     async def _wait_for_event(
         self,
@@ -1896,7 +1950,7 @@ class RuntimeCoordinator:
         if worker.retry_after_failure and not worker.explicit_stop:
             retry = asyncio.create_task(
                 self._retry_after_failure(
-                    worker.definition, worker.plan, worker.error_count
+                    worker.definition, worker.plan, worker.error_count, after_source=worker.source_version
                 ),
                 name=f"screener-runtime-retry:{screener_id}",
             )
@@ -1920,10 +1974,12 @@ class RuntimeCoordinator:
         definition: ScreenerDefinition,
         plan: CompiledScreenerPlan,
         error_count: int,
+        *, after_source: int,
     ) -> None:
         screener_id = definition.id
         while True:
-            await asyncio.sleep(definition.runtime.scanIntervalSeconds)
+            await self.wait_for_source(after_source)
+            after_source = self._source_revision
             try:
                 async with self._lock:
                     if screener_id in self._workers:
@@ -1937,7 +1993,7 @@ class RuntimeCoordinator:
                         state=ScreenerRuntimeState.RECOVERING.value,
                         session_date=None,
                         stream_handles={},
-                        summary={**dict(persisted.get("summary") or {}), "reason": "next_cycle_scheduled"},
+                        summary={**dict(persisted.get("summary") or {}), "reason": "runtime_source_changed"},
                     )
                     worker = _Worker(
                         self,

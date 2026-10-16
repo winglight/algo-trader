@@ -84,6 +84,20 @@ class SessionWindow:
     def is_active(self, moment: datetime) -> bool:
         return self.session_date(moment) is not None
 
+    def next_open(self, moment: datetime) -> datetime:
+        local = self.localize(moment)
+        for offset in range(370):
+            day = local.date() + timedelta(days=offset)
+            opening = datetime.combine(day, self.start, tzinfo=ZoneInfo(self.timezone_name))
+            if (day.weekday() in self.active_weekdays and is_us_equity_trading_day(day)
+                    and opening > local):
+                return opening.astimezone(timezone.utc)
+        raise ValueError("screener_runtime_no_next_session")
+
+    def close_at(self, moment: datetime) -> datetime:
+        local = self.localize(moment)
+        return datetime.combine(local.date(), self.end, tzinfo=ZoneInfo(self.timezone_name)).astimezone(timezone.utc)
+
 
 @dataclass(slots=True)
 class RuntimeCandidate:
