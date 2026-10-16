@@ -185,3 +185,29 @@ async def test_trade_detail_never_turns_missing_lots_into_no_trades():
         )
     assert raised.value.status_code == 409
     assert raised.value.detail["quality"]["status"] == "INCOMPLETE"
+
+
+@pytest.mark.asyncio
+async def test_share_source_preserves_quality_instead_of_reporting_empty_month(monkeypatch):
+    from src.server.routes import pnl_shares
+    incomplete = await calendar([shared_close()[-1]])
+
+    async def overview(params):
+        return incomplete
+
+    async def cloud(*args, **kwargs):
+        return SimpleNamespace(json=lambda: {})
+
+    async def equity(*args, **kwargs):
+        return {}
+
+    monkeypatch.setattr(pnl_shares, "require_runtime_entitlement", lambda *args, **kwargs: None)
+    monkeypatch.setattr(pnl_shares, "_cloud", cloud)
+    monkeypatch.setattr(pnl_shares, "_account_equity", equity)
+    monkeypatch.setattr(pnl_shares, "_get_orders_client",
+                        lambda request: SimpleNamespace(get_pnl_calendar_overview=overview))
+    with pytest.raises(HTTPException) as raised:
+        await pnl_shares.share_source(SimpleNamespace(), "test-account", user=None)
+    assert raised.value.status_code == 409
+    assert raised.value.detail["code"] == "PERFORMANCE_INCOMPLETE"
+    assert raised.value.detail["quality"] == incomplete["quality"]
