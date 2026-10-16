@@ -82,11 +82,11 @@ async def calendar_snapshot(
             for d in days
         ]
     if snap["quality"]["status"] != "COMPLETE" or snap["metrics"]["netRealizedPnl"] is None:
-        codes = sorted({i["code"] for i in snap["quality"]["issues"]})
-        raise HTTPException(
-            409,
-            detail="PERFORMANCE_INCOMPLETE: "
-            + ", ".join(codes or ["CURRENCY_CONVERSION_REQUIRED"]),
+        return unavailable_calendar(
+            snap,
+            month_anchor=month_anchor,
+            strategy_options=sorted({e["owner"] for e in ledger.events}),
+            base_symbols=sorted({e["symbol"] for e in ledger.events}),
         )
     return build_calendar(
         snap,
@@ -348,6 +348,7 @@ def build_calendar(
         "weeklyStats": weekly_stats,
     }
     return {
+        "quality": snap["quality"],
         "trades": trades,
         "month_anchor": month_anchor.isoformat(),
         "strategy_options": strategy_options or [],
@@ -373,6 +374,65 @@ def build_calendar(
         "stats": stats,
         "charts": charts,
         "weeklyMetrics": weekly_metrics,
+        "ledgerRevision": snap["ledgerRevision"],
+        "calculationVersion": snap["calculationVersion"],
+    }
+
+
+def unavailable_calendar(
+    snap: dict[str, Any], *, month_anchor: date, strategy_options=None, base_symbols=None
+) -> dict[str, Any]:
+    """Return the read-model outcome without manufacturing a complete PnL.
+
+    A missing lot/link is a data-quality outcome, not a transport failure.
+    Do not render valid-looking partial totals or synthesize opening inventory.
+    Keep scope selectors and actionable evidence available so the caller can
+    narrow the query or reconcile the original execution records.
+    """
+    issues = list(snap["quality"]["issues"])
+    if not issues:
+        issues.append({"code": "CURRENCY_CONVERSION_REQUIRED"})
+    return {
+        "quality": {
+            "status": "INCOMPLETE",
+            "metricStatus": "UNAVAILABLE",
+            "issues": issues,
+        },
+        "trades": [],
+        "month_anchor": month_anchor.isoformat(),
+        "strategy_options": strategy_options or [],
+        "strategy_labels": {e["owner"]: e["name"] for e in snap["events"]},
+        "base_symbol_options": base_symbols or [],
+        "trade_dates": [],
+        "days": [],
+        "month_summary": {
+            key: None for key in ("netPnl", "tradeCount", "symbolCount", "winRate", "roi")
+        },
+        "stats": {
+            key: None for key in (
+                "netPnl", "totalTrades", "winRate", "avgTradePnl", "profitFactor",
+                "avgWinLossRatio", "maxDrawdown", "avgDurationMinutes", "avgDailyPnl",
+                "profitDayRate", "winCount", "lossCount", "flatCount",
+                "dayWinCount", "dayLossCount", "dayFlatCount",
+            )
+        },
+        "charts": {
+            "dailyNet": {"labels": [], "data": []},
+            "dailyCumulative": {"labels": [], "data": []},
+            "drawdown": {"labels": [], "data": []},
+            "durationPerformance": {"labels": [], "net": [], "winRate": []},
+            "timePerformance": {"labels": [], "net": [], "winRate": []},
+            "symbolPerformance": {"labels": [], "data": []},
+            "topProfitableSymbols": [],
+            "mostLossSymbols": [],
+            "weeklyStats": {
+                key: [] for key in (
+                    "labels", "net", "tradeCount", "winRate", "profitAmount",
+                    "lossAmount", "avgWinLossRatio",
+                )
+            },
+        },
+        "weeklyMetrics": [],
         "ledgerRevision": snap["ledgerRevision"],
         "calculationVersion": snap["calculationVersion"],
     }
