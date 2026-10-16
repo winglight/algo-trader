@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time as time_module
 from types import SimpleNamespace
 from typing import Mapping
@@ -22,6 +23,15 @@ LOGGER = logging.getLogger(__name__)
 _GET_CACHE_TTL_SECONDS = 30.0
 _GET_CACHE: dict[tuple[str, str], tuple[float, int, bytes, str | None]] = {}
 _LONG_REQUEST_PATHS = frozenset({"/spec/cloud/workflows/import"})
+
+
+def _transport_failure_path(upstream_path: str) -> str:
+    """Only log known route shapes, never arbitrary path or query data."""
+    if upstream_path in {"/spec/deployments", "/spec/packages"}:
+        return upstream_path
+    if re.fullmatch(r"/spec/deployments/[0-9]+(?:/risk-ee/summary|/detail|/runtime-log-groups)?", upstream_path):
+        return re.sub(r"/[0-9]+", "/{deployment_id}", upstream_path, count=1)
+    return "other"
 
 
 def _normalize_base_url(value: str | None) -> str | None:
@@ -221,6 +231,7 @@ async def _proxy_request(
     elif request.method.upper() != "GET":
         _GET_CACHE.clear()
 
+    started_at = time_module.monotonic()
     try:
         async with httpx.AsyncClient(base_url=base_url, timeout=timeout) as client:
             response = await client.request(
@@ -231,6 +242,25 @@ async def _proxy_request(
                 headers=headers or None,
             )
     except httpx.RequestError as exc:
+        # Exception messages can be empty (e.g. ReadTimeout) or contain secrets
+        # from a URL. Record bounded classifications, not exception text/headers.
+        request_id = getattr(request.state, "request_id", None)
+        safe_request_id = (
+            request_id if isinstance(request_id, str)
+            and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", request_id) else None
+        )
+        LOGGER.warning(
+            "Strategy Spec upstream transport failure",
+            extra={
+                "event": "strategy_spec.proxy.transport_failure",
+                "upstream_route": _transport_failure_path(upstream_path),
+                "method": request.method.upper() if request.method.upper() in {"GET", "POST", "PUT", "PATCH", "DELETE"} else "other",
+                "exception_type": type(exc).__name__,
+                "timeout_seconds": timeout,
+                "elapsed_ms": round((time_module.monotonic() - started_at) * 1000.0, 3),
+                "upstream_request_id": safe_request_id,
+            },
+        )
         detail = str(exc).strip() or f"Strategy Spec service request failed via {base_url}{upstream_path}"
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail) from exc
 
