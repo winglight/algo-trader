@@ -767,10 +767,26 @@ def _pnl_query_bounds(start: date | None, end: date | None, month_anchor: date) 
     return effective_start, effective_end
 
 
-async def _canonical_calendar(repository, *, start, end, month_anchor, symbol_filter=None, strategy_filter=None):
+async def _canonical_calendar(
+    repository, *, start, end, month_anchor, symbol_filter=None,
+    strategy_filter=None, allow_incomplete=False,
+):
     from src.orders.performance_calendar import calendar_snapshot
-    return await calendar_snapshot(repository, start=start, end=end, month_anchor=month_anchor,
-                                   symbol_filter=symbol_filter, strategy_filter=strategy_filter)
+    result = await calendar_snapshot(
+        repository, start=start, end=end, month_anchor=month_anchor,
+        symbol_filter=symbol_filter, strategy_filter=strategy_filter,
+    )
+    # Legacy narrow endpoints strip the envelope. Keep them fail-closed rather
+    # than turning an unavailable outcome into an apparently valid empty series.
+    # The overview's paired frontend understands the explicit quality envelope.
+    if not allow_incomplete and result["quality"]["status"] != "COMPLETE":
+        raise HTTPException(409, detail={
+            "code": "PERFORMANCE_INCOMPLETE",
+            "quality": result["quality"],
+            "ledgerRevision": result["ledgerRevision"],
+            "calculationVersion": result["calculationVersion"],
+        })
+    return result
 
 
 async def _fetch_pnl_calendar_calendar(repository, **kwargs):
@@ -1169,6 +1185,7 @@ async def get_pnl_calendar_overview(
     return _strip_pnl_calendar_overview_trades(await _canonical_calendar(
         _get_repository(request), start=start, end=end, symbol_filter=symbol,
         strategy_filter=strategy, month_anchor=_resolve_pnl_month_anchor(month_anchor),
+        allow_incomplete=True,
     ))
 
 
