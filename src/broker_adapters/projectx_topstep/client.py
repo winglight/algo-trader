@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from typing import Any, Awaitable, Callable, Mapping, Protocol
@@ -17,6 +18,8 @@ from ati_shared_sdk.common.broker.errors import (
     BrokerOrderError,
 )
 
+
+LOGGER = logging.getLogger(__name__)
 
 RECORD_SEPARATOR = "\x1e"
 MNQ_SYMBOL_ID = "F.US.MNQ"
@@ -128,6 +131,7 @@ class ProjectXGatewayClient:
         self._clock = clock or (lambda: datetime.now(UTC))
         self._token: str | None = None
         self._authenticated_at: datetime | None = None
+        self.authentication_changed = asyncio.Event()
         self._account: dict[str, Any] | None = None
         self._contract: dict[str, Any] | None = None
         self.call_counts: dict[str, int] = defaultdict(int)
@@ -151,6 +155,13 @@ class ProjectXGatewayClient:
             raise BrokerContractError("ProjectX MNQ contract has not been resolved")
         return dict(self._contract)
 
+    @property
+    def authentication_refresh_delay(self) -> float | None:
+        if self._authenticated_at is None:
+            return None
+        deadline = self._authenticated_at + timedelta(hours=23)
+        return max(0.0, (deadline - self._now()).total_seconds())
+
     async def authenticate(self, *, force: bool = False) -> str:
         async with self._auth_lock:
             now = self._now()
@@ -173,6 +184,8 @@ class ProjectXGatewayClient:
                 raise BrokerContractError("ProjectX authentication response has no token")
             self._token = token
             self._authenticated_at = now
+            changed, self.authentication_changed = self.authentication_changed, asyncio.Event()
+            changed.set()
             return token
 
     async def search_accounts(self) -> list[dict[str, Any]]:
@@ -433,7 +446,7 @@ class ProjectXGatewayClient:
                     code="provider_operation_rejected",
                     details=details,
                 )
-            raise BrokerConnectionError(
+            raise BrokerContractError(
                 "ProjectX operation was rejected", details=details
             )
 
@@ -511,10 +524,15 @@ class ProjectXSignalRConnection:
                 await asyncio.sleep(min(30.0, 0.5 * (2 ** min(attempt, 6))))
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
                 self._connected.clear()
                 if self._state_handler is not None:
                     await self._state_handler("disconnected")
+                from algo_trader_broker_sdk.errors import is_transport_failure
+                from websockets.exceptions import ConnectionClosed
+                if not (is_transport_failure(exc) or isinstance(exc, (httpx.TransportError, ConnectionClosed))):
+                    LOGGER.warning("ProjectX stream awaits a source change after %s", type(exc).__name__)
+                    return
                 attempt += 1
                 await asyncio.sleep(min(30.0, 0.5 * (2 ** min(attempt, 6))))
 
