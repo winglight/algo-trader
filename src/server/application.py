@@ -632,7 +632,10 @@ def create_app(
     """Create and configure the FastAPI application."""
 
     ensure_server_env_loaded()
-    audit_reporter = build_audit_reporter_from_env(os.environ, service="api")
+    audit_reporter = build_audit_reporter_from_env(
+        os.environ, service="api",
+        discovery_provider=lambda: resources.service_discovery,
+    )
     provided_resources = resources
     resources = resources or AppResources()
     queue_map: dict[str, TaskQueue] = dict(resources.queues)
@@ -2521,3 +2524,4 @@ def create_app(
     )
 
     return app
+
