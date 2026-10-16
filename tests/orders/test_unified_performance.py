@@ -62,13 +62,18 @@ async def test_missing_fills_and_fees_are_errors_not_zero_totals():
     result = await PerformanceService(FactsRepository(rows)).query()
     assert result["quality"]["status"] == "INCOMPLETE"
     assert result["metrics"]["netRealizedPnl"] is None
-    with pytest.raises(HTTPException, match="PERFORMANCE_INCOMPLETE"):
-        await calendar_snapshot(
-            FactsRepository(rows),
-            start=date(2026, 10, 1),
-            end=date(2026, 10, 1),
-            month_anchor=date(2026, 10, 1),
-        )
+    calendar = await calendar_snapshot(
+        FactsRepository(rows),
+        start=date(2026, 10, 1),
+        end=date(2026, 10, 1),
+        month_anchor=date(2026, 10, 1),
+    )
+    assert calendar["quality"]["status"] == "INCOMPLETE"
+    assert calendar["quality"]["metricStatus"] == "UNAVAILABLE"
+    assert calendar["stats"]["netPnl"] is None
+    assert calendar["month_summary"]["netPnl"] is None
+    assert calendar["days"] == []
+    assert {i["code"] for i in calendar["quality"]["issues"]} == {"PENDING_FEES"}
 
 
 @pytest.mark.asyncio
