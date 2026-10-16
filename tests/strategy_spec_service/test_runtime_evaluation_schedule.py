@@ -604,3 +604,47 @@ def test_execution_quality_report_compares_protected_and_unprotected_slippage() 
     assert summary["estimatedSavedPointsVsUnprotected"] == 16.5
     assert report["weeklyTrendReport"]["byTriggerTimeframe"][0]["key"] == "1m"
     assert report["dailyReport"]["byStrategy"][0]["key"] == "TrendTracker · studio-v42"
+
+
+@pytest.mark.asyncio
+async def test_scheduler_business_failure_waits_for_actual_settings_change():
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from src.strategy_spec_service.deployment_events import DeploymentChanges
+    service = SimpleNamespace(settings_changes=DeploymentChanges(),
+        get_settings=AsyncMock(side_effect=ValueError('invalid schedule')))
+    scheduler = StrategySpecRuntimeEvaluationScheduler(service)
+    scheduler.start()
+    try:
+        for _ in range(30): await asyncio.sleep(0)
+        service.get_settings.assert_awaited_once()
+        service.settings_changes.notify('unrelated', 'other')
+        for _ in range(30): await asyncio.sleep(0)
+        service.get_settings.assert_awaited_once()
+        service.settings_changes.notify('strategy_spec.evaluation.settings', 'default')
+        for _ in range(30): await asyncio.sleep(0)
+        assert service.get_settings.await_count == 2
+    finally:
+        await scheduler.stop()
+
+
+@pytest.mark.asyncio
+async def test_scheduled_report_failure_does_not_read_settings_again_on_idle():
+    import asyncio
+    from datetime import time
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from src.strategy_spec_service.deployment_events import DeploymentChanges
+    service = SimpleNamespace(settings_changes=DeploymentChanges(),
+        get_settings=AsyncMock(return_value=(SimpleNamespace(daily_report_time='00:00'), None)),
+        _parse_report_time=lambda _: time(0, 0),
+        run_scheduled_reports_with_log=AsyncMock(side_effect=ValueError('report refused')))
+    scheduler = StrategySpecRuntimeEvaluationScheduler(service)
+    scheduler.start()
+    try:
+        for _ in range(30): await asyncio.sleep(0)
+        service.get_settings.assert_awaited_once()
+        service.run_scheduled_reports_with_log.assert_awaited_once()
+    finally:
+        await scheduler.stop()

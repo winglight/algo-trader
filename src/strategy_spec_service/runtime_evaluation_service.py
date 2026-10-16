@@ -84,6 +84,8 @@ class StrategySpecRuntimeEvaluationService:
         on_report_updated: Callable[[str, str], Awaitable[None]] | None = None,
     ) -> None:
         self._repository = repository
+        from .deployment_events import DeploymentChanges
+        self.settings_changes = getattr(getattr(spec_service, "repository", None), "signals", None) or DeploymentChanges()
         self._spec_service = spec_service
         self._llm_service = llm_service
         self._on_report_updated = on_report_updated
@@ -99,7 +101,9 @@ class StrategySpecRuntimeEvaluationService:
         *,
         updated_by: str | None = None,
     ) -> tuple[StrategySpecRuntimeEvaluationSettings, str | None]:
-        return await self._repository.save_settings(settings, updated_by=updated_by)
+        result = await self._repository.save_settings(settings, updated_by=updated_by)
+        self.settings_changes.notify("strategy_spec.evaluation.settings", "default")
+        return result
 
     async def get_baseline(self, deployment_id: int) -> StrategySpecRuntimeBaselineResponse:
         baseline = await self._repository.get_baseline(deployment_id=deployment_id)

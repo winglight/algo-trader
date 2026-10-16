@@ -21,7 +21,7 @@ class StrategySpecRuntimeEvaluationScheduler:
         poll_interval_seconds: float | None = None,
     ) -> None:
         self._service = service
-        self._poll_interval_seconds = poll_interval_seconds
+        del poll_interval_seconds  # Accepted for existing deployment configuration only.
         self._task: asyncio.Task[None] | None = None
 
     def start(self) -> None:
@@ -45,25 +45,48 @@ class StrategySpecRuntimeEvaluationScheduler:
             pass
 
     async def _run(self) -> None:
+        from .deployment_events import transport_failure
+        failures = 0
         while True:
             try:
-                settings, _ = await self._service.get_settings()
-                now = datetime.now(_REPORT_TZ)
-                due_time = self._service._parse_report_time(settings.daily_report_time)
-                scheduled_at = datetime.combine(now.date(), due_time, tzinfo=_REPORT_TZ)
-                if now >= scheduled_at:
-                    reports = await self._service.run_scheduled_reports_with_log(now=now)
-                    if reports:
-                        LOGGER.info("Generated %s scheduled SPEC Runtime evaluation reports", len(reports))
-                    sleep_seconds = self._seconds_until_next_run(now=now, due_time=due_time)
-                else:
-                    sleep_seconds = max((scheduled_at - now).total_seconds(), 0.0)
-                await asyncio.sleep(sleep_seconds)
+                cursor = await self._service.settings_changes.open()
+                failures = 0
+                while True:
+                    delay = None
+                    try:
+                        settings, _ = await self._service.get_settings()
+                        now = datetime.now(_REPORT_TZ)
+                        due_time = self._service._parse_report_time(settings.daily_report_time)
+                        scheduled_at = datetime.combine(now.date(), due_time, tzinfo=_REPORT_TZ)
+                        if now >= scheduled_at:
+                            delay = self._seconds_until_next_run(now=now, due_time=due_time)
+                            reports = await self._service.run_scheduled_reports_with_log(now=now)
+                            if reports:
+                                LOGGER.info("Generated %s scheduled SPEC Runtime evaluation reports", len(reports))
+                        else:
+                            delay = max((scheduled_at - now).total_seconds(), 0.0)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        LOGGER.exception("SPEC Runtime report awaits settings change or its next daily deadline")
+                    # Failure never creates a 60-second business query/retry.
+                    try:
+                        async with asyncio.timeout(delay):
+                            while True:
+                                hints = await cursor.wait()
+                                if any(topic in {"runtime.resync", "strategy_spec.evaluation.settings"}
+                                       for topic, _ in hints):
+                                    break
+                    except TimeoutError:
+                        pass
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                LOGGER.exception("Failed to generate scheduled SPEC Runtime evaluation reports")
-                await asyncio.sleep(60.0)
+            except Exception as exc:
+                if not transport_failure(exc):
+                    LOGGER.exception("SPEC Runtime schedule source rejected; awaiting explicit restart")
+                    return
+                await asyncio.sleep(min(30, 0.5 * 2 ** min(failures, 6)))
+                failures += 1
 
     @staticmethod
     def _seconds_until_next_run(*, now: datetime, due_time: datetime.time) -> float:
