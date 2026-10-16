@@ -467,6 +467,62 @@ def test_browser_eula_failed_accept_reload_and_version_change(client, app, monke
     assert client.get("/api/synthetic-business", headers={"Authorization": "Bearer " + legacy}).status_code == 200
 
 
+@pytest.mark.parametrize("prefix", ["", "/api"])
+@pytest.mark.parametrize("submitted_version", [None, "synthetic-v2", "synthetic-v1"])
+def test_browser_eula_accept_checks_displayed_version_before_saving(
+    client, app, monkeypatch, prefix, submitted_version
+):
+    from src.server.routes import license as license_routes
+
+    class License:
+        version = "synthetic-v2"
+        accepted_version = None
+        accept_calls = 0
+
+        def is_eula_accepted(self, username):
+            return self.accepted_version == self.version
+
+        def get_current_eula(self):
+            return {"version": self.version, "content": "Updated synthetic terms"}
+
+        def accept_eula(self, **kwargs):
+            assert kwargs["agreed"] is True
+            self.accept_calls += 1
+            self.accepted_version = self.version
+            return self.get_current_eula()
+
+    manager = License()
+    app.state.license_manager = manager
+    monkeypatch.setattr(license_routes, "get_license_manager", lambda request: manager)
+    app.include_router(license_routes.router)
+    app.include_router(license_routes.compat_router)
+    access = login(client).json()["access_token"]
+    headers = {"Authorization": "Bearer " + access}
+    payload = {"agreed": True}
+    if submitted_version is not None:
+        payload["version"] = submitted_version
+
+    result = client.post(f"{prefix}/license/eula/accept", headers=headers, json=payload)
+
+    assert result.headers["cache-control"] == "no-store"
+    assert result.headers["pragma"] == "no-cache"
+    if submitted_version == "synthetic-v1":
+        assert result.status_code == 409
+        assert result.json()["detail"]["code"] == "eula_version_changed"
+        assert result.json()["detail"]["current_version"] == "synthetic-v2"
+        assert manager.accept_calls == 0
+        assert manager.accepted_version is None
+        current = client.get(f"{prefix}/license/eula/current", headers=headers)
+        assert current.status_code == 200
+        assert current.json()["version"] == "synthetic-v2"
+        assert current.json()["accepted"] is False
+    else:
+        assert result.status_code == 200
+        assert result.json()["accepted"] is True
+        assert result.json()["accepted_version"] == "synthetic-v2"
+        assert manager.accept_calls == 1
+
+
 def test_unknown_browser_audience_does_not_downgrade(app, settings):
     import base64
     import hmac
