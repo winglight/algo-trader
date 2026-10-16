@@ -481,6 +481,7 @@ def create_app(
                 fetcher=market_service.fetch_direct_bars,
             )
             resources.history_cache_manager = history_cache_manager
+        history_cache_manager.signals = market_changes
         setattr(market_service, "_history_cache_manager", history_cache_manager)
         app.state.history_cache_manager = history_cache_manager
         app.state.market_data_query = MarketDataQueryService(
@@ -509,6 +510,11 @@ def create_app(
                     await resources.market_data_service.shutdown()
                 except Exception:
                     LOGGER.exception('Failed to shut down market data streaming service')
+            if resources.history_cache_manager is not None:
+                try:
+                    await resources.history_cache_manager.shutdown()
+                except Exception:  # pragma: no cover - defensive cleanup
+                    LOGGER.exception("Failed to shut down history cache manager")
             if market_changes is not None:
                 await market_changes.close()
                 market_service.change_signals = None
@@ -524,11 +530,6 @@ def create_app(
                     await redis_manager_for_cleanup.close()
                 except Exception:  # pragma: no cover - defensive cleanup
                     LOGGER.exception("Failed to close Redis client manager")
-            if resources.history_cache_manager is not None:
-                try:
-                    await resources.history_cache_manager.shutdown()
-                except Exception:  # pragma: no cover - defensive cleanup
-                    LOGGER.exception("Failed to shut down history cache manager")
             if logger_handle is not None:
                 close = getattr(logger_handle, "close", None)
                 if callable(close):

@@ -154,6 +154,8 @@ class HistoryCacheManager:
         # and tests fail safely during rollout; neither is read or written.
         del provider, disk_cache_enabled
         self._redis_manager = redis_manager
+        self.signals = None
+        self._closing = False
         self._max_bars = max(1, int(max_bars or _DEFAULT_MAX_BARS))
         self._ttl_seconds = max(1, int(ttl_seconds or _DEFAULT_TTL_SECONDS))
         self._fetcher = fetcher
@@ -257,7 +259,7 @@ class HistoryCacheManager:
         if existing is not None and not existing.done():
             return
         task = asyncio.create_task(
-            self._warm_target(symbol.strip().upper(), timeframe),
+            self._warm_and_publish(symbol.strip().upper(), timeframe),
             name=f"market-history-cache-warm-{symbol}-{timeframe}",
         )
         self._tasks.add(task)
@@ -269,6 +271,20 @@ class HistoryCacheManager:
                 self._warm_tasks_by_key.pop(key, None)
 
         task.add_done_callback(_discard)
+
+    def _notify_change(self, symbol: str, timeframe: str) -> None:
+        if self.signals is not None and not self._closing:
+            self.signals.notify("market.history", target_key(symbol, timeframe))
+
+    async def _warm_and_publish(self, symbol: str, timeframe: str) -> None:
+        try:
+            await self._warm_target(symbol, timeframe)
+        finally:
+            key = target_key(symbol, timeframe)
+            if self._warm_tasks_by_key.get(key) is asyncio.current_task():
+                self._warm_tasks_by_key.pop(key, None)
+            # Status no longer reports 'warming' before announcing completion.
+            self._notify_change(symbol, timeframe)
 
     async def _should_warm_target(
         self,
@@ -482,6 +498,7 @@ class HistoryCacheManager:
         return timestamps[0], timestamps[-1]
 
     async def shutdown(self) -> None:
+        self._closing = True
         for task in list(self._tasks):
             task.cancel()
         if self._tasks:
@@ -627,15 +644,20 @@ class HistoryCacheManager:
             record["timestamp"]: index for index, record in enumerate(existing)
         }
         updated_payload_by_timestamp = dict(existing_payload_by_timestamp)
+        changed = False
         for timestamp, record in incoming_by_timestamp.items():
             if timestamp not in existing_index:
                 continue
+            if existing[existing_index[timestamp]] == record:
+                continue
+            changed = True
             payload = serialize_message(record)
             pipe.lset(key, existing_index[timestamp], payload)
             updated_payload_by_timestamp[timestamp] = payload
 
         existing_timestamps = sorted(existing_index)
         for timestamp in sorted(set(incoming_by_timestamp) - set(existing_index)):
+            changed = True
             payload = serialize_message(incoming_by_timestamp[timestamp])
             pivot = next((item for item in existing_timestamps if item > timestamp), None)
             if pivot is None:
@@ -654,6 +676,8 @@ class HistoryCacheManager:
             if ttl is not None:
                 pipe.expire(key, ttl)
         await pipe.execute()
+        if changed:
+            self._notify_change(symbol, timeframe)
 
     async def _write_status(
         self,
@@ -682,6 +706,7 @@ class HistoryCacheManager:
             target_key(symbol, timeframe),
             json.dumps(payload, separators=(",", ":")),
         )
+        self._notify_change(symbol, timeframe)
 
     async def _desired_range(
         self,

@@ -193,7 +193,6 @@ _RUNTIME_UPDATE_CHANNEL = "strategy_spec.runtime"
 _NOTIFICATIONS_CHANNEL = "notifications"
 _MARKET_DATA_HISTORY_CACHE_TIMEOUT_SECONDS = 2.0
 _MARKET_DATA_HISTORY_WARM_WAKE_TIMEOUT_SECONDS = 10.0
-_MARKET_DATA_HISTORY_WARM_WAKE_POLL_SECONDS = 0.5
 _DEPLOYMENT_STARTUP_HISTORY_TIMEOUT_SECONDS = 240.0
 _RUNTIME_CONTRACT_IDENTITY_TTL_SECONDS = 2 * 60 * 60.0
 _WORKFLOW_NODE_HISTORY_CACHE_TIMEOUT_SECONDS = 8.0
@@ -2078,10 +2077,6 @@ class StrategySpecService:
         deployment: Mapping[str, Any],
         bundle: StrategyPackageBundle,
     ) -> None:
-        deadline = (
-            asyncio.get_running_loop().time()
-            + _DEPLOYMENT_STARTUP_HISTORY_TIMEOUT_SECONDS
-        )
         status_reader = getattr(self._market_data_client, "list_history_cache_status", None)
         targets = self._build_history_cache_targets(bundle, deployment)
         target_keys = {
@@ -2089,46 +2084,54 @@ class StrategySpecService:
             for target in targets
         }
         if status_reader is not None and target_keys:
-            while True:
-                try:
-                    rows = await asyncio.wait_for(
-                        status_reader(),
-                        timeout=_MARKET_DATA_HISTORY_CACHE_TIMEOUT_SECONDS,
-                    )
-                except Exception as exc:
-                    raise RuntimeError(
-                        f"startup_history_cache_status_unavailable: {exc}"
-                    ) from exc
-                statuses = {
-                    (
-                        str(row.get("symbol") or "").strip().upper(),
-                        _normalize_runtime_timeframe(row.get("timeframe")),
-                    ): row
-                    for row in rows
-                    if isinstance(row, Mapping)
-                }
-                matched = [statuses.get(key) for key in target_keys]
-                failures = [
-                    dict(row)
-                    for row in matched
-                    if isinstance(row, Mapping)
-                    and str(row.get("status") or "").strip().lower()
-                    in {"error", "failed"}
-                ]
-                if failures:
-                    raise RuntimeError(
-                        "startup_history_cache_failed: "
-                        + json.dumps(failures, separators=(",", ":"), default=str)
-                    )
-                if matched and all(
-                    isinstance(row, Mapping)
-                    and str(row.get("status") or "").strip().lower() == "ready"
-                    for row in matched
+            from .history_events import history_checks, history_subject
+            try:
+                async for _ in history_checks(
+                    self._redis_manager,
+                    {history_subject(symbol, timeframe) for symbol, timeframe in target_keys},
+                    _DEPLOYMENT_STARTUP_HISTORY_TIMEOUT_SECONDS,
+                    signals=getattr(self, "_history_change_signals", None),
                 ):
-                    break
-                if asyncio.get_running_loop().time() >= deadline:
-                    raise RuntimeError("startup_history_cache_warm_timeout")
-                await asyncio.sleep(_MARKET_DATA_HISTORY_WARM_WAKE_POLL_SECONDS)
+                    try:
+                        rows = await asyncio.wait_for(
+                            status_reader(),
+                            timeout=_MARKET_DATA_HISTORY_CACHE_TIMEOUT_SECONDS,
+                        )
+                    except Exception as exc:
+                        raise RuntimeError(
+                            f"startup_history_cache_status_unavailable: {exc}"
+                        ) from exc
+                    statuses = {
+                        (
+                            str(row.get("symbol") or "").strip().upper(),
+                            _normalize_runtime_timeframe(row.get("timeframe")),
+                        ): row
+                        for row in rows
+                        if isinstance(row, Mapping)
+                    }
+                    matched = [statuses.get(key) for key in target_keys]
+                    failures = [
+                        dict(row)
+                        for row in matched
+                        if isinstance(row, Mapping)
+                        and str(row.get("status") or "").strip().lower()
+                        in {"error", "failed"}
+                    ]
+                    if failures:
+                        raise RuntimeError(
+                            "startup_history_cache_failed: "
+                            + json.dumps(failures, separators=(",", ":"), default=str)
+                        )
+                    if matched and all(
+                        isinstance(row, Mapping)
+                        and str(row.get("status") or "").strip().lower() == "ready"
+                        for row in matched
+                    ):
+                        break
+                else:
+                    raise RuntimeError("startup_history_cache_change_transport_unavailable")
+            except TimeoutError as exc:
+                raise RuntimeError("startup_history_cache_warm_timeout") from exc
 
         # Validate feature-level coverage once after the cache warmer finishes.
         # Re-running the workflow input builder cannot create missing history
@@ -2995,25 +2998,30 @@ class StrategySpecService:
             for subscription_id in subscription_ids
             if str(subscription_id).strip()
         }
-        deadline = (
-            asyncio.get_running_loop().time()
-            + _MARKET_DATA_HISTORY_WARM_WAKE_TIMEOUT_SECONDS
-        )
-        while True:
-            latest = (
-                await self.repository.get_deployment(
-                    int(deployment.get("deployment_id") or 0)
-                )
-                or deployment
-            )
-            if await self._wake_deployment_runtime_for_pending_cached_bars(
-                latest,
-                subscription_ids=target_ids,
+        from .history_events import history_checks, history_subject
+        subjects = set()
+        for binding in deployment.get("subscription_bindings") or []:
+            if isinstance(binding, Mapping) and binding.get("symbol") and binding.get("timeframe"):
+                subjects.add(history_subject(binding["symbol"], binding["timeframe"]))
+        for subscription_id in target_ids:
+            symbol, separator, timeframe = subscription_id.partition("|")
+            if separator:
+                subjects.add(history_subject(symbol, timeframe))
+        try:
+            async for _ in history_checks(
+                self._redis_manager, subjects, _MARKET_DATA_HISTORY_WARM_WAKE_TIMEOUT_SECONDS,
+                signals=getattr(self, "_history_change_signals", None),
             ):
-                return True
-            if asyncio.get_running_loop().time() >= deadline:
-                return False
-            await asyncio.sleep(_MARKET_DATA_HISTORY_WARM_WAKE_POLL_SECONDS)
+                latest = await self.repository.get_deployment(
+                    int(deployment.get("deployment_id") or 0)
+                ) or deployment
+                if await self._wake_deployment_runtime_for_pending_cached_bars(
+                    latest, subscription_ids=target_ids,
+                ):
+                    return True
+        except TimeoutError:
+            pass
+        return False
 
     def _bar_trigger_already_processed(
         self,

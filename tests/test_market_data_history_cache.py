@@ -546,3 +546,35 @@ async def test_ready_history_status_cannot_claim_missing_bars_are_ready():
     status = (await manager.status())[0]
     assert status["status"] == "empty"
     assert status["bar_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_cache_change_hints_preserve_idle_and_announce_completed_warm():
+    redis = _FakeRedis()
+    manager = HistoryCacheManager(redis_manager=_FakeRedisManager(redis))
+    class Signals:
+        def __init__(self):
+            self.hints = []
+        def notify(self, topic, subject):
+            self.hints.append((topic, subject))
+    signals = Signals()
+    manager.signals = signals
+    bar = {'timestamp': '2026-10-15T12:00:00+00:00', 'open': 1, 'high': 2, 'low': 1, 'close': 2, 'volume': 10}
+    await manager.store_bars(symbol='MNQ', timeframe='5m', bars=[bar])
+    assert signals.hints == [('market.history', 'MNQ:bar_5m')]
+    await manager.store_bars(symbol='MNQ', timeframe='5m', bars=[bar])
+    assert len(signals.hints) == 1
+    observed = []
+    async def warm(symbol, timeframe):
+        assert manager._warm_tasks_by_key
+    manager._warm_target = warm
+    original_notify = signals.notify
+    def notify(topic, subject):
+        observed.append(dict(manager._warm_tasks_by_key))
+        original_notify(topic, subject)
+    signals.notify = notify
+    manager.ensure_warm('MNQ', 'bar_5m')
+    await asyncio.gather(*manager._tasks)
+    assert observed == [{}]
+    assert len(signals.hints) == 2
+    await manager.shutdown()

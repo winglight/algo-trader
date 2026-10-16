@@ -1879,13 +1879,32 @@ async def test_history_warm_recheck_wakes_when_cached_bar_arrives(
         return len(attempts) >= 3
 
     service._wake_deployment_runtime_for_pending_cached_bars = _wake  # type: ignore[method-assign]
-    monkeypatch.setattr(
-        "src.strategy_spec_service.service._MARKET_DATA_HISTORY_WARM_WAKE_POLL_SECONDS",
-        0.0,
-    )
-
-    assert await service._wait_and_wake_deployment_runtime_for_pending_cached_bars(
-        deployment,
-        subscription_ids=["MNQ|bar_5m"],
-    )
+    class Signals:
+        def __init__(self):
+            self.queue = asyncio.Queue()
+            self.opened = False
+        async def open(self):
+            self.opened = True
+            return self
+        async def wait(self):
+            return await self.queue.get()
+    signals = Signals()
+    service._history_change_signals = signals
+    task = asyncio.create_task(service._wait_and_wake_deployment_runtime_for_pending_cached_bars(
+        deployment, subscription_ids=["MNQ|bar_5m"],
+    ))
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert signals.opened
+    assert len(attempts) == 1
+    signals.queue.put_nowait([('market.history', 'AAPL:bar_5m')])
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert len(attempts) == 1
+    signals.queue.put_nowait([('market.history', 'MNQ:bar_5m')])
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert len(attempts) == 2
+    signals.queue.put_nowait([('market.history', 'MNQ:bar_5m')])
+    assert await asyncio.wait_for(task, 1)
     assert len(attempts) == 3
