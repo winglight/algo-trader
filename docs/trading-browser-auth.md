@@ -11,6 +11,7 @@ Source baseline: algo-trader e235a7a4b72a33aaff3d0c1748c838f236a62a27. This is a
 - POST `/api/login` (also `/login`), JSON `{username,password}`, `X-ATI-Client: browser`, browser Origin and credentials included. Returns `{access_token,token_type:"bearer",expires_in}`. Browser access defaults to 900 seconds; keep it only in memory
 - POST `/api/auth/refresh`, empty body, credentials included, `X-ATI-CSRF: 1`, exact trusted Origin. Same access response; no access token is required to refresh
 - POST `/api/auth/logout`, credentials included, `X-ATI-CSRF: 1`, exact trusted Origin. Returns 204 and expires the refresh cookie after revocation commits. A present browser bearer also revokes that family. Repeat logout is safe
+- The backend also registers `/auth/refresh` and `/auth/logout` for proxies such as the bundled Nginx that strip the `/api` prefix. Browsers must continue using `/api/auth/*`; the refresh cookie remains scoped to `/api/auth`. Both backend route shapes enforce identical Origin/CSRF and HTTPS rules
 - Existing `/api/auth/me` and other API calls use `Authorization: Bearer <access>`
 - Refresh is the host-only `ati_trading_refresh` cookie, Path `/api/auth`, HttpOnly, Secure by default, SameSite=Lax. Cookie Max-Age is the remaining minimum of the idle and absolute lifetime. No raw refresh is returned in JSON or written to the server store
 - All authentication responses are no-store. Refresh failures do not set or delete cookies; this prevents a late failed request from overwriting a newer login
