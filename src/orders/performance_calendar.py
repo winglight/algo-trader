@@ -25,6 +25,7 @@ async def calendar_snapshot(
     month_anchor: date,
     symbol_filter: str | None = None,
     strategy_filter: str | None = None,
+    matched_reporting: bool = False,
 ) -> dict[str, Any]:
     from datetime import datetime, timezone
 
@@ -41,7 +42,7 @@ async def calendar_snapshot(
         return datetime.combine(day, datetime.min.time(), MARKET_TZ).astimezone(timezone.utc)
 
     try:
-        ledger = await PerformanceService(repository).ledger()
+        ledger = await PerformanceService(repository).ledger(matched_reporting=matched_reporting)
     except PerformanceScopeError as exc:
         raise HTTPException(409, detail=str(exc)) from exc
     owners = None if strategy_filter in {None, "", "all"} else {strategy_filter}
@@ -55,33 +56,10 @@ async def calendar_snapshot(
         }
         owners = owners if owners is not None else {e["owner"] for e in ledger.events}
     snap = ledger.snapshot(
-        start=boundary(first), end=boundary(last + timedelta(days=1)), owners=owners
+        start=boundary(first), end=boundary(last + timedelta(days=1)), owners=owners,
+        symbols=matching_symbols,
     )
-    if matching_symbols is not None:
-        # Scope by actual contract identity before aggregating; never rewrite costs.
-        snap["events"] = [e for e in snap["events"] if e["symbol"] in matching_symbols]
-        snap["rounds"] = [r for r in snap["rounds"] if r["symbol"] in matching_symbols]
-        snap["metrics"] = aggregate(snap["events"], snap["rounds"])
-        days = sorted({e["at"].astimezone(MARKET_TZ).date().isoformat() for e in snap["events"]})
-        snap["byDay"] = [
-            {
-                "date": d,
-                **aggregate(
-                    [
-                        e
-                        for e in snap["events"]
-                        if e["at"].astimezone(MARKET_TZ).date().isoformat() == d
-                    ],
-                    [
-                        r
-                        for r in snap["rounds"]
-                        if r["at"].astimezone(MARKET_TZ).date().isoformat() == d
-                    ],
-                ),
-            }
-            for d in days
-        ]
-    if snap["quality"]["status"] != "COMPLETE" or snap["metrics"]["netRealizedPnl"] is None:
+    if snap["quality"]["status"] not in {"COMPLETE", "PARTIAL"} or snap["metrics"]["netRealizedPnl"] is None:
         return unavailable_calendar(
             snap,
             month_anchor=month_anchor,
@@ -349,6 +327,7 @@ def build_calendar(
     }
     return {
         "quality": snap["quality"],
+        **({"reportingScope": snap["reportingScope"]} if "reportingScope" in snap else {}),
         "trades": trades,
         "month_anchor": month_anchor.isoformat(),
         "strategy_options": strategy_options or [],
@@ -404,14 +383,16 @@ def unavailable_calendar(
                 if link.get("order_id") or link.get("orderId")
             }),
         })
-    if not issues:
+    if not issues and snap["quality"]["status"] != "EMPTY":
         issues.append({"code": "CURRENCY_CONVERSION_REQUIRED"})
     return {
         "quality": {
-            "status": "INCOMPLETE",
+            **snap["quality"],
+            "status": "EMPTY" if snap["quality"]["status"] == "EMPTY" else "INCOMPLETE",
             "metricStatus": "UNAVAILABLE",
             "issues": issues,
         },
+        **({"reportingScope": snap["reportingScope"]} if "reportingScope" in snap else {}),
         "trades": [],
         "month_anchor": month_anchor.isoformat(),
         "strategy_options": strategy_options or [],
