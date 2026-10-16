@@ -59,6 +59,7 @@ class BillingIntervalRequest(BaseModel):
 
 class EulaAcceptRequest(BaseModel):
     agreed: bool = Field(...)
+    version: str | None = Field(default=None, min_length=1, max_length=255)
 
 
 class WaitingListRequest(BaseModel):
@@ -596,6 +597,17 @@ async def accept_current_eula(
     manager = get_license_manager(request)
     response.headers.update(AUTH_CACHE_HEADERS)
     try:
+        if payload.version is not None:
+            current_version = manager.get_current_eula()["version"]
+            if payload.version != current_version:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "code": "eula_version_changed",
+                        "message": "The agreement has changed. Review the current version before accepting.",
+                        "current_version": current_version,
+                    },
+                )
         result = dict(manager.accept_eula(
             username=user.username,
             agreed=payload.agreed,
