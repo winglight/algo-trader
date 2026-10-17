@@ -111,3 +111,36 @@ async def test_future_and_unaligned_sessions_do_not_start_read():
     with pytest.raises(ReportInputsUnavailable, match='ALIGNMENT_UNSUPPORTED'):
         await provider.prepare(symbol='ABC', timeframe='15m', selected_at=SELECTED,
                                session=SESSION.payload(), requirement=HistoryRequirement())
+
+@pytest.mark.parametrize("days", [3, 400])
+@pytest.mark.asyncio
+async def test_stateful_fixed_source_start_does_not_slide_with_report_day(days):
+    first_rows = bars()
+    second_rows = [{**row, **{key: row[key] + timedelta(days=days) for key in ('timestamp','start','end')}} for row in first_rows]
+    second_open, second_close = OPEN + timedelta(days=days), CLOSE + timedelta(days=days)
+    second = CashSession(DAY + timedelta(days=days), second_open, second_close, 'test', 'next')
+    client = SimpleNamespace(fetch_historical=AsyncMock(return_value=MarketDataRangeResponse(
+        symbol='ABC', timeframe='5m', count=len(first_rows+second_rows), items=first_rows+second_rows)))
+    async def calendar(day):
+        return SESSION if day == DAY else second if day == second.session_date else CashSession(day,None,None,'test',str(day))
+    provider = CachedReportHistoryProvider(client,calendar=SimpleNamespace(session=calendar),clock=lambda:second_close+timedelta(minutes=5))
+    common = {'symbol':'ABC','timeframe':'5m','requirement':HistoryRequirement.bars(3),'history_anchor':OPEN,'require_contiguous_context':True}
+    initial = await provider.prepare(**common,selected_at=SELECTED,session=SESSION.payload())
+    later = await provider.prepare(**common,selected_at=second_open+timedelta(minutes=20),session=second.payload())
+    assert initial.manifest['stateSourceStart'] == later.manifest['stateSourceStart']
+    assert later.warmup_bars[:len(first_rows)] == initial.warmup_bars + initial.bars
+    assert len(later.warmup_bars) == 82
+    # Losing an old state-bearing bar must not pass merely because the latest
+    # finite warmup is present.
+    incomplete = first_rows[:10] + first_rows[11:] + second_rows
+    client.fetch_historical.return_value = MarketDataRangeResponse(symbol='ABC',timeframe='5m',count=len(incomplete),items=incomplete)
+    with pytest.raises(ReportInputsUnavailable,match='WARMUP_BARS_INCOMPLETE'):
+        await provider.prepare(**common,selected_at=second_open+timedelta(minutes=20),session=second.payload())
+
+
+@pytest.mark.asyncio
+async def test_state_machine_requires_fixed_anchor_instead_of_rolling_warmup():
+    provider, _ = setup()
+    with pytest.raises(ReportInputsUnavailable,match='STATE_SOURCE_ANCHOR_REQUIRED'):
+        await provider.prepare(symbol='ABC',timeframe='5m',selected_at=SELECTED,session=SESSION.payload(),
+            requirement=HistoryRequirement.bars(3),require_contiguous_context=True)

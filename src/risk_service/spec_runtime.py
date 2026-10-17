@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ati_shared_sdk.common.pretrade_risk import bind_pretrade_risk_rule
+
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
@@ -691,12 +693,9 @@ def evaluate_order_v2(
             rule_id = str(rule.get("ruleId") or rule.get("rule_id") or "").strip()
             if rule_type in {"max_position_age", "max_unrealized_loss", "no_overnight_positions"}:
                 continue
-            runtime_rule = dict(rule)
-            if scope == "order" and rule_type == "max_risk_per_trade" and _float_param(params, "atrMultiple", "atr_multiple") is None:
-                atr_multiple = _risk_stop_atr_multiple(record)
-                if atr_multiple is not None:
-                    params = {**params, "atrMultiple": atr_multiple}
-                    runtime_rule["params"] = params
+            runtime_rule = bind_pretrade_risk_rule(
+                rule, scope=scope, exit_engine_spec=record.exit_engine_spec,
+            )
             result = evaluate_runtime_risk_rule(
                 runtime_rule,
                 scope=scope,
@@ -1128,5 +1127,6 @@ def _runtime_metrics(record: SpecRuntimeRecord, *, shadowed_asset_rules: int) ->
         "shadowedAssetRules": shadowed_asset_rules,
         "sourcePackageKey": record.source_package_key,
     }
+
 
 
