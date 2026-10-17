@@ -5466,6 +5466,26 @@ class RiskService:
         self,
         position: PositionState,
     ) -> tuple[set[str], datetime | None]:
+        registry = self._spec_runtime_registry
+        if registry is not None and callable(getattr(self._orders_client, "get_order_for_spec_exit", None)):
+            from .strategy_signal_bridge import reverse_rules
+            records = [record for record in registry.records_for_symbol(position.symbol)
+                       if record.metadata.get("runtimeKind") == "non_ml" and reverse_rules(record)]
+            if records:
+                from .spec_exit_scope import scoped_orders
+                try:
+                    verified = {}
+                    for record in records:
+                        for item in await scoped_orders(self, record, position):
+                            verified[item["id"]] = item
+                except Exception:
+                    pass  # Existing quote protection retains baseline behavior.
+                else:
+                    identities, _quantity, opened_at = self._collect_current_position_strategy_identities(
+                        items=list(verified.values()), side="BUY" if position.quantity > 0 else "SELL",
+                        remaining=abs(position.quantity), account=position.account,
+                    )
+                    return identities, opened_at
         client = self._orders_client
         if client is None:
             return set(), None
@@ -6415,7 +6435,7 @@ class RiskService:
         )
 
     async def _restore_spec_ee_state(
-        self, *, record: Any, context: PositionRiskContext
+        self, *, record: Any, context: PositionRiskContext, strict: bool = False
     ) -> None:
         store = self._spec_ee_state_store
         manager = self._redis_manager
@@ -6427,6 +6447,13 @@ class RiskService:
             if raw is None:
                 return
             payload = json.loads(raw.decode() if isinstance(raw, bytes) else raw)
+            if strict:
+                from ati_shared_sdk.common.ee_engine import EEContext
+                validated = EEContext.model_validate(payload)
+                receipts = validated.orders.get("strategySignalReceipts")
+                if receipts is not None and (not isinstance(receipts, list)
+                        or any(not isinstance(item, str) for item in receipts)):
+                    raise ValueError("invalid strategy signal receipts")
             if isinstance(payload, Mapping):
                 store.restore(
                     record=record,
@@ -6439,11 +6466,13 @@ class RiskService:
                     local_symbol=context.local_symbol,
                     contract_id=context.contract_id,
                 )
-        except Exception:
+        except Exception as exc:
             LOGGER.exception("Failed to restore durable Strategy EE state | symbol=%s", context.symbol)
+            if strict:
+                raise RuntimeError("strategy_signal_state_restore_failed") from exc
 
     async def _persist_spec_ee_state(
-        self, *, record: Any, context: PositionRiskContext
+        self, *, record: Any, context: PositionRiskContext, strict: bool = False
     ) -> None:
         store = self._spec_ee_state_store
         manager = self._redis_manager
@@ -6460,15 +6489,19 @@ class RiskService:
                 contract_id=context.contract_id,
             )
             client = await manager.get_client()
-            await client.set(
+            acknowledged = await client.set(
                 self._spec_ee_state_redis_key(record, context),
                 json.dumps(ee_context.model_dump(by_alias=True, mode="json")),
-                # EE state is only a short recovery aid for a live position.
-                # Every successful evaluation refreshes this one-hour TTL.
-                ex=60 * 60,
+                # Receipts protect the whole opening lifecycle, including delayed
+                # replay after restart. Flat-position cleanup owns their deletion.
+                ex=None if ee_context.orders.get("strategySignalReceipts") else 60 * 60,
             )
-        except Exception:
+            if strict and acknowledged is not True:
+                raise RuntimeError("EE state write was not acknowledged")
+        except Exception as exc:
             LOGGER.exception("Failed to persist Strategy EE state | symbol=%s", context.symbol)
+            if strict:
+                raise RuntimeError("strategy_signal_receipt_persistence_failed") from exc
 
     async def clear_spec_ee_state_for_flat_symbols(self, symbols: Iterable[str]) -> None:
         """Clear durable EE state only after the position subscription reports flat."""
@@ -6529,7 +6562,8 @@ class RiskService:
         decision_trace_id = f"spec-ee:{record.strategy_id}:{uuid4().hex[:12]}"
         opened_at = self._spec_position_opened_at(context)
         market_bar_relation = self._spec_market_bar_relation(context, opened_at)
-        if context.is_bar_close and market_bar_relation in {"pre_entry", "overlap"}:
+        if (context.is_bar_close and market_bar_relation in {"pre_entry", "overlap"}
+                and context.signal_batch_id is None):
             # A completed aggregate bar that was already in progress when the
             # position opened cannot prove that its stop crossing happened
             # after entry.  This matters for low-latency 5s latest-price
@@ -6567,13 +6601,99 @@ class RiskService:
                 },
             )
             return record, None, decision_trace_id
-        await self._restore_spec_ee_state(record=record, context=context)
+        from .spec_exit_receipts import (
+            admission_supported, boundary_id, find_order, prepare_receipt, read_receipt,
+            replay_decision, stored_order_receipt,
+        )
+        signal_requested = context.signal_batch_id is not None
+        quote_attribution = None
+        # Completed quote bars and signal batches share one selected boundary
+        # intent. A later quote boundary remains a distinct EE evaluation.
+        if (context.signal_batch_id is None
+                and context.is_bar_close and context.market_bar_end is not None
+                and opened_at is not None and context.market_bar_end > opened_at
+                and context.account and (context.contract_id or context.local_symbol)
+                and record.metadata.get("runtimeKind") == "non_ml"
+                and self._resolve_spec_exit_record_for_position(context, require_attribution=True) is record):
+            from .strategy_signal_bridge import reverse_rules
+            if reverse_rules(record) and await admission_supported(self):
+                from .strategy_signal_bridge import _opening_route
+                try:
+                    opening = await _opening_route(self, context, opened_at, record)
+                except Exception:
+                    opening = None
+                if opening is not None and len(opening[3]) <= 1:
+                    quote_attribution = opening
+                    context.signal_batch_id = boundary_id(record, context, opened_at)
+                    context.signal_spec_key = record.key
+        await self._restore_spec_ee_state(
+            record=record, context=context, strict=signal_requested,
+        )
+        if context.signal_batch_id is not None:
+            try:
+                receipt = await read_receipt(self, context.signal_batch_id)
+            except RuntimeError:
+                if signal_requested:
+                    raise
+                receipt = None
+            if receipt is None:
+                try:
+                    receipt = stored_order_receipt(self, await find_order(self, context.signal_batch_id, record=record, context=context))
+                except RuntimeError:
+                    if signal_requested:
+                        raise
+                    # Read outage is not proof of dispatch uncertainty. Reuse
+                    # the same durable Orders key, never a fresh legacy key.
+                    receipt = None
+            if receipt is not None:
+                return record, await replay_decision(self, record, context, receipt,
+                    attribution=quote_attribution, allow_lookup_failure=not signal_requested), decision_trace_id
+
+        before_signal_evaluation = None
+        if context.signal_batch_id is not None:
+            before_signal_evaluation = self._spec_ee_state_store.get_or_create(
+                record=record, symbol=context.symbol, quantity=context.quantity,
+                avg_cost=context.avg_cost, side=side, position_opened_at=opened_at,
+                local_symbol=context.local_symbol, contract_id=context.contract_id,
+            ).model_dump(by_alias=True, mode="json")
+
+        async def admit_signal_close(decision: Mapping[str, Any]) -> Mapping[str, Any] | None:
+            if context.signal_batch_id is None:
+                return decision
+            try:
+                receipt = await prepare_receipt(self, record, context, decision, durable=signal_requested,
+                                                attribution=quote_attribution)
+            except Exception:
+                # A failed intent write must not consume a partial-TP marker.
+                self._spec_ee_state_store.restore(
+                    record=record, symbol=context.symbol, quantity=context.quantity,
+                    avg_cost=context.avg_cost, side=side, position_opened_at=opened_at,
+                    local_symbol=context.local_symbol, contract_id=context.contract_id,
+                    snapshot=before_signal_evaluation,
+                )
+                raise
+            if receipt is None:
+                await self._persist_spec_ee_state(record=record, context=context, strict=signal_requested)
+                return decision
+            ee_context = self._spec_ee_state_store.get_or_create(
+                record=record, symbol=context.symbol, quantity=context.quantity,
+                avg_cost=context.avg_cost, side=side, position_opened_at=opened_at,
+                local_symbol=context.local_symbol, contract_id=context.contract_id,
+            )
+            receipts = list(ee_context.orders.get("strategySignalReceipts") or [])
+            if context.signal_batch_id not in receipts:
+                ee_context.orders["strategySignalReceipts"] = receipts + [context.signal_batch_id]
+            await self._persist_spec_ee_state(record=record, context=context, strict=signal_requested)
+            return await replay_decision(self, record, context, receipt,
+                    attribution=quote_attribution, allow_lookup_failure=not signal_requested)
+
         virtual_take_profit_breach = await self._virtual_futures_take_profit_breach_decision(
             record=record,
             context=context,
         )
         if virtual_take_profit_breach is not None:
-            return record, virtual_take_profit_breach, decision_trace_id
+            admitted = await admit_signal_close(virtual_take_profit_breach)
+            return record, admitted, decision_trace_id
         market_high = context.market_high
         market_low = context.market_low
         if market_bar_relation in {"pre_entry", "overlap"}:
@@ -6600,7 +6720,8 @@ class RiskService:
             include_session_risk=False,
         )
         if position_risk_decision is not None:
-            return record, position_risk_decision, decision_trace_id
+            admitted = await admit_signal_close(position_risk_decision)
+            return record, admitted, decision_trace_id
         if not _record_has_strategy_ee(record):
             return record, None, decision_trace_id
         try:
@@ -6626,10 +6747,17 @@ class RiskService:
                 market_timeframe=context.market_timeframe,
                 is_bar_close=context.is_bar_close,
                 confirmed_timeframes=context.confirmed_timeframes,
+                signal_action=context.signal_action,
+                signal_side=context.signal_side,
+                signal_route_key=context.signal_route_key,
+                signal_route_episode_id=context.signal_route_episode_id,
+                owner_route_key=context.owner_route_key,
+                entry_route_episode_id=context.entry_route_episode_id,
                 local_symbol=context.local_symbol,
                 contract_id=context.contract_id,
             )
-            await self._persist_spec_ee_state(record=record, context=context)
+            if context.signal_batch_id is None:
+                await self._persist_spec_ee_state(record=record, context=context)
         except Exception:
             LOGGER.exception(
                 "Strategy spec EE evaluation failed | symbol=%s strategy_id=%s",
@@ -6637,7 +6765,8 @@ class RiskService:
                 record.strategy_id,
             )
             return record, None, decision_trace_id
-        return record, decision, decision_trace_id
+        admitted = await admit_signal_close(decision)
+        return record, admitted, decision_trace_id
 
     def _spec_exit_event_from_decision(
         self,
@@ -6732,6 +6861,10 @@ class RiskService:
             "ee_rule_id": ee_rule_id,
             "ee_action_type": action_type,
             "ee_reason": reason,
+            **dict(decision.get("_specExitIntent") or {}),
+            "account": context.account,
+            "contract_id": context.contract_id,
+            "local_symbol": context.local_symbol,
             "market_price": context.market_price,
             "avg_cost": context.avg_cost,
             "position": context.quantity,
@@ -7706,6 +7839,10 @@ class RiskService:
 
         return tuple(disabled)
 
+    async def evaluate_strategy_signals(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        from .strategy_signal_bridge import evaluate_strategy_signals
+        return await evaluate_strategy_signals(self, payload)
+
     async def evaluate_position(self, context: PositionRiskContext) -> Sequence[RiskEvent]:
         if abs(context.quantity) <= self.engine.settings.position_epsilon:
             if context.symbol:
@@ -7715,6 +7852,10 @@ class RiskService:
         matched_rules: Sequence[str] = ()
         events: Sequence[RiskEvent] = ()
         async with self._lock:
+            if context.signal_spec_key is not None:
+                signal_owner = self._resolve_spec_exit_record_for_position(context, require_attribution=True)
+                if signal_owner is None or signal_owner.key != context.signal_spec_key:
+                    return ()
             template_settings_by_id = {
                 str(candidate.id): self._extract_exit_config_from_notes(candidate.notes)
                 for candidate in self.engine.list_rules()
@@ -7781,6 +7922,9 @@ class RiskService:
                     record=spec_record, context=context, reason="spec_ee_exit_position",
                 )
                 if not target_released:
+                    # The durable selected intent remains PREPARED. Retry uses
+                    # the same bounded target and Orders identity, including a
+                    # partial-TP decision whose evaluator marker was consumed.
                     self._append_exit_log(
                         symbol=context.symbol, event="exit.order.blocked", level="WARN",
                         details={"reason": "protective_exit_handoff_unconfirmed"},
@@ -8559,6 +8703,9 @@ class RiskService:
         event: RiskEvent,
         action: RiskAction,
     ) -> tuple[str, str]:
+        identity = (event.metrics or {}).get("spec_exit_key")
+        if (event.metrics or {}).get("spec_exit_admission") == "v1" and identity:
+            return f"risk-spec-ee:{identity}", f"rsee-{str(identity)[:32]}"
         seed = "|".join(
             (
                 str(event.rule_id or "").strip(),
@@ -8869,6 +9016,11 @@ class RiskService:
                 value = self._to_float(metrics.get(key))
                 if value is not None:
                     metadata[key] = value
+            if metrics.get("spec_exit_admission") == "v1":
+                for key in ("spec_exit_admission", "spec_exit_key", "spec_exit_target_remaining",
+                            "spec_exit_max_close_quantity", "spec_exit_initial_quantity",
+                            "spec_exit_entry_order_ids", "spec_exit_entry_adapter_id", "spec_exit_receipt"):
+                    metadata[key] = metrics.get(key)
             for lifecycle_key in ("expected_position_opened_at", "expected_position_side"):
                 lifecycle_value = self._to_text(metrics.get(lifecycle_key))
                 if lifecycle_value:
@@ -8897,6 +9049,12 @@ class RiskService:
                 metadata["strategy_id"] = metrics_owner_id
         if metadata:
             extra_kwargs["raw_payload"] = {"metadata": metadata}
+        if metadata.get("spec_exit_admission") == "v1":
+            extra_kwargs["account"] = metrics.get("account")
+            extra_kwargs["local_symbol"] = metrics.get("local_symbol")
+            if metrics.get("contract_id") is not None:
+                extra_kwargs["contract_fingerprint"] = f"conid:{int(metrics['contract_id'])}"
+                extra_kwargs["raw_payload"]["contract_id"] = int(metrics["contract_id"])
 
         submission = OrderSubmissionRequest(
             symbol=action.symbol,

@@ -225,15 +225,22 @@ def _normalize_runtime_timeframe(value: Any) -> str | None:
 
 def _resolve_spec_primary_timeframe(bundle: StrategyPackageBundle) -> str | None:
     """Keep the exported decision clock; never infer it from subscription order."""
-    spec = bundle.normalized_spec
+    manifest = getattr(bundle, "manifest", None)
+    return _resolve_exit_primary_timeframe(
+        bundle.normalized_spec, universe=getattr(manifest, "universe_spec", None)
+    )
+
+
+def _resolve_exit_primary_timeframe(
+    spec: StrategySpecDocument, *, universe: Mapping[str, Any] | None = None,
+) -> str | None:
+    """Use the same declared decision clock for live execution and EE compilation."""
     bars = [item for item in spec.data_subscription_spec.subscriptions if item.stream == "bars"]
     available = set()
     for item in bars:
         require_fixed_bar_timeframe_seconds(item.timeframe)
         available.add(normalize_workflow_timeframe_token(item.timeframe))
     explicit = getattr(spec, "primary_timeframe", None)
-    manifest = getattr(bundle, "manifest", None)
-    universe = getattr(manifest, "universe_spec", None)
     if explicit is None and isinstance(universe, Mapping):
         explicit = universe.get("primaryTimeframe")
     if explicit is not None:
@@ -1645,7 +1652,9 @@ class StrategySpecService:
         version_id: int,
     ) -> StrategySpecRiskEEEditablePayload:
         bundle = await self._get_version_bundle_or_raise(version_id)
-        effective = self._runtime_rule_payload_from_spec(bundle.normalized_spec)
+        effective = self._runtime_rule_payload_from_spec(
+            bundle.normalized_spec, universe=bundle.manifest.universe_spec
+        )
         return self._runtime_rule_editable(effective)
 
     async def resolve_version_risk_ee_editable(
@@ -1654,7 +1663,9 @@ class StrategySpecService:
         editable: StrategySpecRiskEEEditablePayload,
     ) -> StrategySpecRiskEESpecPayload:
         bundle = await self._get_version_bundle_or_raise(version_id)
-        base = self._runtime_rule_payload_from_spec(bundle.normalized_spec)
+        base = self._runtime_rule_payload_from_spec(
+            bundle.normalized_spec, universe=bundle.manifest.universe_spec
+        )
         resolved = self._apply_editable_runtime_rules(base, editable)
         validation = self._validate_runtime_rule_payload(
             bundle.normalized_spec,
@@ -7352,6 +7363,291 @@ class StrategySpecService:
             await self.stop_deployment(deployment_id)
             return True
 
+    @classmethod
+    def _runtime_uses_ml_authority(
+        cls, deployment: Mapping[str, Any], effective_spec: Any,
+    ) -> bool:
+        override = cls._normalize_runtime_override(deployment.get("runtime_override"))
+        extensions = cls._mapping_or_attr(effective_spec, "extensions")
+        return (
+            str(deployment.get("package_type") or "").strip().upper() == "ML_STRATEGY_PACKAGE"
+            or "mlRuntime" in override
+            or isinstance(extensions, Mapping) and "mlRuntime" in extensions
+        )
+
+    @classmethod
+    def _runtime_reverse_signal_enabled(cls, effective_spec: Any) -> bool:
+        """Gate on the executable effective EE, never a template or rule ID."""
+        ee = cls._mapping_or_attr(effective_spec, "exit_engine_spec", "exitEngineSpec")
+        if cls._mapping_or_attr(ee, "enabled") is not True:
+            return False
+        strategy_ee = cls._mapping_or_attr(ee, "strategy_ee_spec", "strategyEESpec")
+        layers = cls._mapping_or_attr(strategy_ee, "layers")
+        for rule in cls._mapping_or_attr(layers, "state") or []:
+            if cls._mapping_or_attr(rule, "enabled") is not True:
+                continue
+            params = cls._mapping_or_attr(rule, "params")
+            if resolve_ee_rule_semantic(
+                cls._mapping_or_attr(rule, "type"),
+                params if isinstance(params, Mapping) else None,
+            ) == "reverse_signal.reduce_then_close":
+                return True
+        return False
+
+    @classmethod
+    def _runtime_signal_market_bar(
+        cls, *, symbol: str, trigger: Mapping[str, Any], workflow: Any,
+        workflow_inputs: Mapping[str, Any] | None,
+        source_timeframe: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Select an actual closed source row, never a signal price or later quote."""
+        if trigger.get("isClosed") is not True or workflow is None or not workflow_inputs:
+            return None
+        timeframe = _normalize_runtime_timeframe(source_timeframe or trigger.get("timeframe"))
+        end_at = cls._parse_utc_datetime(trigger.get("timestamp"))
+        if not timeframe or end_at is None:
+            return None
+        profile = getattr(workflow, "execution_profile", None)
+        matches: list[dict[str, Any]] = []
+        for node in list(getattr(workflow, "nodes", []) or []):
+            if str(node.type or "").strip().lower() not in {"source.market_bars", "input.market_bars"}:
+                continue
+            config = dict(node.config or {})
+            node_symbol = str(config.get("symbol") or getattr(profile, "symbol", None) or "").strip().upper()
+            node_timeframe = _normalize_runtime_timeframe(config.get("timeframe") or getattr(profile, "timeframe", None))
+            if node_symbol != symbol or node_timeframe != timeframe:
+                continue
+            rows = workflow_inputs.get(node.node_id)
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                if not isinstance(row, Mapping) or row.get("is_closed") is not True:
+                    continue
+                if str(row.get("symbol") or node_symbol).strip().upper() != symbol:
+                    continue
+                if _normalize_runtime_timeframe(row.get("timeframe") or node_timeframe) != timeframe:
+                    continue
+                row_end = cls._parse_utc_datetime(row.get("end"))
+                row_start = cls._parse_utc_datetime(row.get("start") or row.get("timestamp"))
+                if row_end != end_at or row_start is None:
+                    continue
+                candidate = {
+                    "symbol": symbol, "timeframe": timeframe,
+                    "start": row_start.isoformat(), "end": row_end.isoformat(), "is_closed": True,
+                    **{key: row.get(key) for key in ("open", "high", "low", "close")},
+                    **{key: row[key] for key in ("volume", "averageVolume") if key in row},
+                }
+                if candidate not in matches:
+                    matches.append(candidate)
+        # Conflicting provider rows cannot establish one authoritative close.
+        return matches[0] if len(matches) == 1 else None
+
+    @classmethod
+    def _runtime_signal_confirmed_bars(
+        cls, *, symbol: str, trigger: Mapping[str, Any], workflow: Any,
+        workflow_inputs: Mapping[str, Any] | None,
+    ) -> list[dict[str, Any]]:
+        """Carry source evidence for simultaneous closes, not cached stale frames."""
+        if workflow is None or not workflow_inputs or trigger.get("isClosed") is not True:
+            return []
+        profile = getattr(workflow, "execution_profile", None)
+        source_timeframes: set[str] = set()
+        for node in list(getattr(workflow, "nodes", []) or []):
+            if str(node.type or "").strip().lower() not in {"source.market_bars", "input.market_bars"}:
+                continue
+            config = dict(node.config or {})
+            node_symbol = str(config.get("symbol") or getattr(profile, "symbol", None) or "").strip().upper()
+            timeframe = _normalize_runtime_timeframe(config.get("timeframe") or getattr(profile, "timeframe", None))
+            if node_symbol == symbol and timeframe:
+                source_timeframes.add(timeframe)
+        confirmed: list[dict[str, Any]] = []
+        for timeframe in sorted(source_timeframes):
+            bar = cls._runtime_signal_market_bar(
+                symbol=symbol, trigger=trigger, workflow=workflow, workflow_inputs=workflow_inputs,
+                source_timeframe=timeframe,
+            )
+            if bar is not None:
+                confirmed.append(bar)
+        return confirmed
+
+    async def _route_runtime_signals_to_risk(
+        self,
+        *,
+        signals: list[dict[str, Any]],
+        deployment: Mapping[str, Any],
+        effective_spec: Any,
+        ml_runtime_spec: Any,
+        runtime_symbol: str,
+        signal_node_id: str,
+        trigger: Mapping[str, Any] | None,
+        workflow_summary: Mapping[str, Any] | None,
+        workflow_trace: Mapping[str, Any] | None,
+        workflow: Any = None,
+        workflow_inputs: Mapping[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Let Risk consume complete contract batches before any entry is attempted.
+
+        This transport owns neither positions nor EE decisions. Only an explicit,
+        unambiguous allow_entry receipt may rejoin the existing entry pipeline.
+        """
+        if (
+            ml_runtime_spec is not None
+            or self._runtime_uses_ml_authority(deployment, effective_spec)
+            or not self._runtime_reverse_signal_enabled(effective_spec)
+            or not signals
+        ):
+            return signals
+
+        scope = {
+            "workflowId": effective_spec.metadata.workflow_id,
+            "strategyId": str(deployment.get("package_key") or ""),
+            # Registration hashes the effective document, including overlays.
+            "specHash": compute_strategy_spec_hash(effective_spec),
+            "deploymentId": int(deployment.get("deployment_id") or 0),
+        }
+        trigger = trigger or {}
+        batches: dict[tuple[str, str | None], dict[str, Any]] = {}
+        indexed_signals: list[tuple[str, dict[str, Any]]] = []
+
+        def digest(value: Any) -> str:
+            return hashlib.sha256(json.dumps(
+                value, sort_keys=True, ensure_ascii=False, default=str, separators=(",", ":"),
+            ).encode("utf-8")).hexdigest()
+
+        for signal in signals:
+            symbol = str(signal.get("symbol") or runtime_symbol or "").strip().upper()
+            identity = self._resolve_runtime_contract_identity(
+                symbol=symbol, signal=signal, trigger=trigger,
+                workflow_summary=workflow_summary, workflow_trace=workflow_trace,
+            )
+            contract_token = self._contract_identity_token(identity)
+            key = (symbol, contract_token)
+            batch = batches.setdefault(key, {
+                **scope,
+                "symbol": symbol,
+                "contractId": self._coerce_int(identity.get("contract_id")),
+                "localSymbol": self._string_or_none(identity.get("local_symbol")),
+                "marketTimestamp": trigger.get("timestamp"),
+                "marketTimeframe": _normalize_runtime_timeframe(trigger.get("timeframe")),
+                "marketBar": self._runtime_signal_market_bar(
+                    symbol=symbol, trigger=trigger, workflow=workflow, workflow_inputs=workflow_inputs,
+                ),
+                "confirmedBars": self._runtime_signal_confirmed_bars(
+                    symbol=symbol, trigger=trigger, workflow=workflow, workflow_inputs=workflow_inputs,
+                ),
+                **{key: trigger[source] for key, source in (
+                    ("marketBarTimestamp", "barTimestamp"),
+                    ("marketBarStart", "barStart"),
+                    ("marketBarEnd", "barEnd"),
+                ) if trigger.get(source) is not None},
+                # A timeframe alone is not evidence of a completed bar.
+                "isBarClose": trigger.get("isClosed") is True,
+                "signals": {},
+            })
+            wire_signal = {
+                "action": str(signal.get("action") or "").strip().upper(),
+                "routeKey": signal.get("routeKey"),
+                "routeEpisodeId": signal.get("routeEpisodeId"),
+                "producerNodeId": signal.get("producerNodeId"),
+                "timestamp": signal.get("timestamp"),
+            }
+            signal_id = "strategy-signal-" + digest({
+                **scope, "symbol": symbol, "contract": contract_token, **wire_signal,
+            })
+            if signal_id in batch["signals"]:
+                continue
+            batch["signals"][signal_id] = {"signalId": signal_id, **wire_signal}
+            indexed_signals.append((signal_id, signal))
+
+        allowed: set[str] = set()
+        original_signals = dict(indexed_signals)
+        evaluate = getattr(self._risk_client, "evaluate_strategy_signals", None)
+        for batch in batches.values():
+            wire_signals = batch.pop("signals")
+            request = {**batch, "signals": [wire_signals[key] for key in sorted(wire_signals)]}
+            request_id = "strategy-signal-batch-" + digest(request)
+            request["requestId"] = request_id
+            events: list[Any] = []
+            results: dict[str, Mapping[str, Any]] = {}
+            failure: str | None = None
+            error_detail: str | None = None
+            if not callable(evaluate):
+                failure = "strategy_signal_evaluation_unavailable"
+            else:
+                try:
+                    response = await evaluate(request)
+                except Exception as exc:
+                    failure = "strategy_signal_evaluation_unavailable"
+                    error_detail = str(exc)
+                else:
+                    rows = response.get("results") if isinstance(response, Mapping) else None
+                    raw_events = response.get("events", []) if isinstance(response, Mapping) else None
+                    if not isinstance(rows, list) or not isinstance(raw_events, list):
+                        failure = "strategy_signal_response_invalid"
+                    else:
+                        events = raw_events
+                        for row in rows:
+                            result_id = row.get("signalId") if isinstance(row, Mapping) else None
+                            if (
+                                not isinstance(result_id, str)
+                                or result_id not in wire_signals
+                                or result_id in results
+                                or not isinstance(row.get("disposition"), str)
+                                or row.get("disposition") not in {"allow_entry", "consumed", "rejected"}
+                            ):
+                                failure = "strategy_signal_response_invalid"
+                                break
+                            results[result_id] = row
+                        if set(results) != set(wire_signals):
+                            failure = "strategy_signal_response_invalid"
+
+            await self.repository.record_event(
+                package_id=int(deployment["package_id"]),
+                version_id=int(deployment["version_id"]),
+                deployment_id=int(deployment["deployment_id"]),
+                run_id=str(deployment.get("run_id") or ""),
+                event_scope="runtime", event_type="risk", event_name="risk.exit_evaluated",
+                trace_type="risk", trace_id=request_id, node_id=signal_node_id,
+                severity="error" if failure else "info",
+                payload={
+                    **request, "results": list(results.values()), "events": events,
+                    "reason": failure, "error": error_detail, "authority": "RISK_EXIT_ENGINE",
+                },
+            )
+            for result_id, wire_signal in wire_signals.items():
+                row = results.get(result_id) or {}
+                disposition = "rejected" if failure else row.get("disposition")
+                original_signal = original_signals[result_id]
+                is_entry = (
+                    wire_signal["action"] in {"BUY", "SELL"}
+                    and str(original_signal.get("intentType") or "ENTRY").strip().upper() == "ENTRY"
+                    and str(original_signal.get("positionEffect") or "OPEN").strip().upper()
+                    in {"OPEN", "INCREASE"}
+                )
+                if disposition == "allow_entry" and is_entry:
+                    allowed.add(result_id)
+                    continue
+                reason = failure or row.get("reason") or "strategy_signal_not_allowed_as_entry"
+                if disposition == "allow_entry":
+                    disposition = "rejected"
+                    reason = "strategy_signal_not_allowed_as_entry"
+                await self.repository.record_event(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=int(deployment["deployment_id"]),
+                    run_id=str(deployment.get("run_id") or ""),
+                    event_scope="runtime", event_type="signal", event_name="signal.ignored",
+                    trace_type="signal", trace_id=f"{request_id}:{result_id}",
+                    node_id=wire_signal.get("producerNodeId") or signal_node_id,
+                    severity="info" if disposition == "consumed" else "warning",
+                    payload={
+                        **wire_signal, "symbol": batch["symbol"], "requestId": request_id,
+                        "disposition": disposition, "reason": reason, "orderSubmitted": False,
+                        "authority": "RISK_EXIT_ENGINE", "trigger": self._runtime_trigger_payload(trigger),
+                    },
+                )
+        return [signal for signal_id, signal in indexed_signals if signal_id in allowed]
+
     async def _emit_runtime_signal_flow(
         self,
         *,
@@ -7934,6 +8230,20 @@ class StrategySpecService:
             if effective_spec is not None
             else None
         )
+        signals = await self._route_runtime_signals_to_risk(
+            signals=signals,
+            deployment=deployment,
+            effective_spec=effective_spec,
+            ml_runtime_spec=ml_runtime_spec,
+            runtime_symbol=runtime_symbol,
+            signal_node_id=signal_node_id,
+            trigger=trigger,
+            workflow_summary=workflow_summary,
+            workflow_trace=workflow_trace,
+            workflow=workflow,
+            workflow_inputs=workflow_inputs,
+        )
+        mark_stage("route_strategy_signals_to_risk")
         for signal in signals:
             side = self._normalize_signal_action(signal.get("action"))
             symbol = (
@@ -10931,19 +11241,14 @@ class StrategySpecService:
     @staticmethod
     def _runtime_rule_payload_from_spec(
         spec: StrategySpecDocument,
+        *,
+        universe: Mapping[str, Any] | None = None,
     ) -> StrategySpecRiskEESpecPayload:
         if spec.spec_layering_mode == "strategy_v3":
             projection = spec.strategy_v3_projection
             if not isinstance(projection, Mapping):
                 raise ValueError("strategy_v3 StrategySpec is missing strategyV3Projection.")
-            timeframe = next(
-                (
-                    item.timeframe
-                    for item in spec.data_subscription_spec.subscriptions
-                    if item.stream == "bars" and item.timeframe
-                ),
-                None,
-            )
+            timeframe = _resolve_exit_primary_timeframe(spec, universe=universe)
             if not timeframe:
                 raise ValueError(
                     "strategy_v3 StrategySpec requires a bars subscription timeframe "
@@ -11195,7 +11500,9 @@ class StrategySpecService:
         bundle: StrategyPackageBundle,
         deployment: Mapping[str, Any],
     ) -> StrategySpecDocument:
-        base = self._runtime_rule_payload_from_spec(bundle.normalized_spec)
+        base = self._runtime_rule_payload_from_spec(
+            bundle.normalized_spec, universe=bundle.manifest.universe_spec
+        )
         overlay = self._runtime_rule_overlay_from_runtime_override(deployment.get("runtime_override"))
         effective = self._merge_runtime_rule_payload(base, overlay)
         effective = self._apply_screener_quantity_to_runtime_rules(
@@ -11265,6 +11572,7 @@ class StrategySpecService:
                 "symbolOverride": deployment.get("symbol_override"),
                 "symbol": symbol,
                 "symbols": list(symbols),
+                "runtimeKind": "ml" if self._runtime_uses_ml_authority(deployment, spec) else "non_ml",
                 **self._risk_runtime_session_metadata(spec, deployment=deployment),
             },
         }
@@ -11881,7 +12189,9 @@ class StrategySpecService:
         bundle: StrategyPackageBundle,
     ) -> StrategySpecRiskEESummaryResponse:
         deployment_id = int(deployment["deployment_id"])
-        base = self._runtime_rule_payload_from_spec(bundle.normalized_spec)
+        base = self._runtime_rule_payload_from_spec(
+            bundle.normalized_spec, universe=bundle.manifest.universe_spec
+        )
         overlay = self._runtime_rule_overlay_from_runtime_override(deployment.get("runtime_override"))
         effective = self._merge_runtime_rule_payload(base, overlay)
         effective = self._apply_symbol_override_to_runtime_rules(
@@ -11914,7 +12224,9 @@ class StrategySpecService:
         if deployment is None:
             raise KeyError("deployment not found")
         bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
-        base = self._runtime_rule_payload_from_spec(bundle.normalized_spec)
+        base = self._runtime_rule_payload_from_spec(
+            bundle.normalized_spec, universe=bundle.manifest.universe_spec
+        )
         overlay = StrategySpecRiskEESpecPayload(
             riskManagementSpec=request.risk_management_spec,
             exitEngineSpec=request.exit_engine_spec,
@@ -11980,7 +12292,9 @@ class StrategySpecService:
         if deployment is None:
             raise KeyError("deployment not found")
         bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
-        base = self._runtime_rule_payload_from_spec(bundle.normalized_spec)
+        base = self._runtime_rule_payload_from_spec(
+            bundle.normalized_spec, universe=bundle.manifest.universe_spec
+        )
         overlay = self._runtime_rule_overlay_from_runtime_override(deployment.get("runtime_override"))
         effective = self._merge_runtime_rule_payload(base, overlay)
         effective = self._apply_symbol_override_to_runtime_rules(effective, deployment.get("symbol_override"))
@@ -15904,6 +16218,7 @@ class StrategySpecService:
         if not isinstance(payload, dict):
             raise RuntimeError(f"{error_prefix}: payload must be a JSON object")
         return payload
+
 
 
 
