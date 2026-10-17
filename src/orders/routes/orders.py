@@ -5,6 +5,7 @@ from typing import Any, List, Mapping
 
 from datetime import date, datetime, timezone, timedelta
 import logging
+import json
 import re
 from zoneinfo import ZoneInfo
 
@@ -267,6 +268,8 @@ def _record_list_payload(record: OrderRecord) -> dict[str, Any]:
             "id",
             "order_id",
             "client_order_id",
+            "spec_exit_key",
+            "spec_exit_dispatch_state",
             "adapter_id",
             "adapter_order_id",
             "adapter_order_ref",
@@ -854,9 +857,18 @@ def _strip_pnl_calendar_overview_trades(overview: dict[str, Any]) -> dict[str, A
     return overview
 
 
+async def _spec_exit_admission_capability(repository: OrderRepository) -> dict[str, Any]:
+    try:
+        await repository.validate_spec_exit_admission_schema()
+    except Exception:
+        return {"supported": False, "version": "v1", "reason": "schema_or_unique_index_unavailable"}
+    return {"supported": True, "version": "v1"}
+
+
 @router.get("/orders", summary="List orders with optional filters")
 async def list_orders(
     request: Request,
+    include_spec_exit_capability: bool = Query(False, description="Include durable spec exit admission capability"),
     command_id: str | None = Query(None, description="Filter by command id"),
     symbol: str | None = Query(None, description="Filter by symbol"),
     adapter_id: str | None = Query(None, description="Filter by broker adapter"),
@@ -927,13 +939,16 @@ async def list_orders(
     list_for_api = getattr(repository, "list_for_api", None)
     records = await list_for_api(query) if callable(list_for_api) else await repository.list(query)
     total = await repository.count(query)
-    return {
+    response = {
         "items": [_record_list_payload(record) for record in records],
         "total": total,
         "page": page,
         "page_size": page_size,
         "has_next": page * page_size < total,
     }
+    if include_spec_exit_capability:
+        response["specExitAdmission"] = await _spec_exit_admission_capability(repository)
+    return response
 
 
 @router.get(
@@ -994,7 +1009,50 @@ async def get_order(order_id: int, request: Request) -> dict[str, Any]:
     record = await repository.get_by_id(order_id)
     if record is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"order {order_id} not found")
-    return {"order": _record_payload(record)}
+    scope_header = request.headers.get("X-Spec-Exit-Scope")
+    scoped = scope_header is not None
+    if scoped:
+        # The expected account is deliberately kept out of URLs and audit query
+        # metadata. This header verifies identity; it is not an auth credential.
+        required = {"expected_account", "expected_deployment_id", "expected_workflow_id", "expected_spec_hash"}
+        optional = {"expected_contract_id", "expected_local_symbol", "expected_adapter_id", "expected_opened_at"}
+        try:
+            scope = json.loads(scope_header)
+            if not isinstance(scope, dict) or set(scope) - required - optional or not required <= set(scope):
+                raise ValueError
+            if any(not isinstance(scope[key], str) or not scope[key].strip()
+                   for key in required - {"expected_deployment_id"}):
+                raise ValueError
+            for key in ("expected_deployment_id", "expected_contract_id"):
+                if key in scope and (type(scope[key]) is not int or scope[key] <= 0):
+                    raise ValueError
+            for key in ("expected_local_symbol", "expected_adapter_id"):
+                if key in scope and (not isinstance(scope[key], str) or not scope[key].strip()):
+                    raise ValueError
+            if "expected_contract_id" not in scope and "expected_local_symbol" not in scope:
+                raise ValueError
+            if "expected_opened_at" in scope and (
+                not isinstance(scope["expected_opened_at"], str)
+                or _normalize_utc_datetime(scope["expected_opened_at"]) is None
+            ):
+                raise ValueError
+        except (TypeError, ValueError):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="invalid spec exit scope") from None
+        try:
+            service = _get_service(request)
+            await service._ensure_broker_switch_allows_submission()
+            active_adapter_id, _ = await service._active_adapter_identity()
+            if not active_adapter_id:
+                raise ValueError("active adapter unavailable")
+        except Exception:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="order scope verification unavailable") from None
+        if (record.adapter_id != active_adapter_id
+                or not OrderExecutionService.spec_exit_record_matches_scope(record, scope)):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"order {order_id} not found")
+    response = {"order": _record_payload(record)}
+    if scoped:
+        response["scopeVerified"] = "spec-exit.v1"
+    return response
 
 
 @router.get("/orders/performance/v2/ledger")

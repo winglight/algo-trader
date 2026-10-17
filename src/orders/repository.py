@@ -1,5 +1,6 @@
 
 import json
+import sqlite3
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
@@ -47,6 +48,8 @@ class OrderRepository(BaseRepository):
         "created_at",
         "updated_at",
         "command_id",
+        "spec_exit_key",
+        "spec_exit_dispatch_state",
         "order_id",
         "client_order_id",
         "adapter_id",
@@ -227,6 +230,7 @@ class OrderRepository(BaseRepository):
         super().__init__(session_factory, retry_policy)
         self._orders_columns: set[str] | None = None
         self._columns_lock = asyncio.Lock()
+        self._spec_exit_unique_indexes: set[str] = set()
 
     async def upsert_funding_entry(
         self, entry: FundingLedgerEntryV1 | Mapping[str, Any]
@@ -403,6 +407,10 @@ class OrderRepository(BaseRepository):
             setattr(order, field_name, fields.get(field_name))
 
     async def create(self, order: OrderRecord) -> OrderRecord:
+        if order.spec_exit_key is not None:
+            await self.validate_spec_exit_admission_schema()
+            if order.spec_exit_dispatch_state != "PREPARED":
+                raise ValueError("spec exit rows must be created PREPARED")
         order.adapter_id = self._normalise_identifier(order.adapter_id) or ""
         if not order.adapter_id:
             raise ValueError("adapter_id is required for order persistence")
@@ -410,6 +418,8 @@ class OrderRepository(BaseRepository):
         self._hydrate_broker_neutral_order(order)
         columns, values = self._build_order_insert_columns(order)
         available = await self._get_available_columns()
+        if order.spec_exit_key and not {"spec_exit_key", "spec_exit_dispatch_state"}.issubset(available):
+            raise RuntimeError("spec_exit_admission_schema_unavailable")
 
         if "symbol" not in available:
             raise ValueError("orders table is missing required column 'symbol'")
@@ -449,7 +459,12 @@ class OrderRepository(BaseRepository):
                     await session.execute(sql, filtered_values)
                     row = await self._fetch_inserted_row(session)
                 break
-            except Exception:
+            except Exception as exc:
+                if order.spec_exit_key and self._is_spec_exit_key_conflict(exc):
+                    existing = await self.get_by_spec_exit_key(order.spec_exit_key)
+                    if existing is not None:
+                        return existing
+                    raise
                 delay = delays[min(attempt, len(delays) - 1)]
                 attempt += 1
                 if attempt >= len(delays):
@@ -513,6 +528,124 @@ class OrderRepository(BaseRepository):
         if row is None:
             return None
         return OrderRecord.from_row(row)
+
+    async def validate_spec_exit_admission_schema(self) -> None:
+        """Fail closed only for spec exits unless their durable admission exists.
+
+        Do not use the generic column-introspection fallback: inferred columns
+        cannot establish either nullable legacy compatibility or uniqueness.
+        """
+        required = {"spec_exit_key", "spec_exit_dispatch_state"}
+        try:
+            columns = await self.fetch_all("PRAGMA table_info(orders)")
+        except Exception:
+            columns = []
+        if columns:
+            by_name = {row.get("name"): row for row in columns}
+            if not required.issubset(by_name) or any(
+                by_name[name].get("notnull") for name in required
+            ):
+                raise RuntimeError("spec_exit_admission_schema_unavailable")
+            indexes = await self.fetch_all("PRAGMA index_list(orders)")
+            for index in indexes:
+                if not index.get("unique") or index.get("partial"):
+                    continue
+                name = str(index.get("name") or "").replace("'", "''")
+                details = await self.fetch_all(f"PRAGMA index_info('{name}')")
+                if len(details) == 1 and details[0].get("name") == "spec_exit_key":
+                    self._orders_columns = set(by_name)
+                    self._spec_exit_unique_indexes = {str(index["name"])}
+                    return
+        else:
+            columns = await self.fetch_all("SHOW COLUMNS FROM orders")
+            by_name = {row.get("Field", row.get("field")): row for row in columns}
+            if not required.issubset(by_name) or any(
+                str(by_name[name].get("Null", by_name[name].get("null"))).upper() != "YES"
+                for name in required
+            ):
+                raise RuntimeError("spec_exit_admission_schema_unavailable")
+            indexes = await self.fetch_all("SHOW INDEX FROM orders")
+            grouped: dict[str, list[Mapping[str, Any]]] = {}
+            for index in indexes:
+                grouped.setdefault(str(index.get("Key_name")), []).append(index)
+            for details in grouped.values():
+                if (len(details) == 1 and int(details[0].get("Non_unique", 1)) == 0
+                        and details[0].get("Column_name") == "spec_exit_key"
+                        and details[0].get("Sub_part") is None):
+                    self._orders_columns = set(by_name)
+                    self._spec_exit_unique_indexes = {str(details[0]["Key_name"])}
+                    return
+        raise RuntimeError("spec_exit_admission_unique_index_unavailable")
+
+    def _is_spec_exit_key_conflict(self, exc: BaseException) -> bool:
+        if not isinstance(exc, (IntegrityError, sqlite3.IntegrityError)):
+            return False
+        message = str(getattr(exc, "orig", exc)).lower()
+        verified_index = any(
+            f"'{name.lower()}'" in message or f".{name.lower()}'" in message
+            for name in self._spec_exit_unique_indexes
+        )
+        return (verified_index and "duplicate" in message) or (
+            "unique constraint failed: orders.spec_exit_key" in message
+        )
+
+    async def get_by_spec_exit_key(self, key: str) -> OrderRecord | None:
+        row = await self.fetch_one("SELECT * FROM orders WHERE spec_exit_key = ?", (key,))
+        return OrderRecord.from_row(row) if row is not None else None
+
+    async def claim_spec_exit_dispatch(self, order: OrderRecord) -> bool:
+        """Commit admitted quantity and dispatch ownership in one CAS.
+
+        An unacknowledged commit must never be treated as permission to send.
+        The caller can read the same durable row, but cannot blindly redispatch.
+        """
+        async with self.session_factory() as session:
+            result = await session.execute(
+                "UPDATE orders SET spec_exit_dispatch_state = 'DISPATCHING', "
+                "status = ?, rejection_reason = NULL, "
+                "quantity = ?, quantity_decimal = ?, remaining_quantity = ?, updated_at = ? "
+                "WHERE id = ? AND spec_exit_key = ? AND spec_exit_dispatch_state = 'PREPARED' "
+                "AND status IN (?, ?) AND COALESCE(filled_quantity, 0) = 0 "
+                "AND adapter_order_id IS NULL AND adapter_order_ref IS NULL "
+                "AND broker_order_id IS NULL AND broker_permanent_id IS NULL "
+                "AND executed_at IS NULL AND is_deleted = 0",
+                (OrderStatus.PENDING_SUBMIT.value, order.quantity, order.quantity_decimal, order.quantity,
+                 self._format_datetime(datetime.now(timezone.utc)), order.id,
+                 order.spec_exit_key, OrderStatus.PENDING_SUBMIT.value, OrderStatus.REJECTED.value),
+            )
+            won = result.rowcount == 1
+            await session.commit()
+        return won
+
+    async def reject_prepared_spec_exit(self, order: OrderRecord, reason: str) -> None:
+        """A losing admission check cannot reject another worker's dispatch."""
+        await self.execute(
+            "UPDATE orders SET status = ?, rejection_reason = ?, updated_at = ? "
+            "WHERE id = ? AND spec_exit_key = ? AND spec_exit_dispatch_state = 'PREPARED' "
+            "AND status IN (?, ?) AND COALESCE(filled_quantity, 0) = 0 "
+            "AND adapter_order_id IS NULL AND adapter_order_ref IS NULL "
+            "AND broker_order_id IS NULL AND broker_permanent_id IS NULL "
+            "AND executed_at IS NULL AND is_deleted = 0",
+            (OrderStatus.REJECTED.value, reason,
+             self._format_datetime(datetime.now(timezone.utc)), order.id,
+             order.spec_exit_key, OrderStatus.PENDING_SUBMIT.value, OrderStatus.REJECTED.value),
+        )
+
+    async def mark_spec_exit_order_known(self, order: OrderRecord) -> OrderRecord:
+        """Expose known broker identity/outcome without changing broker lifecycle state."""
+        await self.execute(
+            "UPDATE orders SET spec_exit_dispatch_state = 'ORDER_KNOWN', updated_at = ? "
+            "WHERE id = ? AND spec_exit_key = ? AND spec_exit_dispatch_state = 'DISPATCHING' "
+            "AND (adapter_order_id IS NOT NULL OR adapter_order_ref IS NOT NULL "
+            "OR broker_order_id IS NOT NULL OR broker_permanent_id IS NOT NULL "
+            "OR executed_at IS NOT NULL OR COALESCE(filled_quantity, 0) > 0 OR status = ?)",
+            (self._format_datetime(datetime.now(timezone.utc)), order.id, order.spec_exit_key,
+             OrderStatus.REJECTED.value),
+        )
+        refreshed = await self.get_by_id(order.id)
+        if refreshed is None:
+            raise RuntimeError("spec_exit_admission_record_unavailable")
+        return refreshed
 
     async def get_by_adapter_order_id(
         self, adapter_id: str, adapter_order_id: str
@@ -677,6 +810,8 @@ class OrderRepository(BaseRepository):
 
     async def update_fields(self, order_id: int, fields: Mapping[str, Any]) -> OrderRecord | None:
         fields = dict(fields)
+        if "spec_exit_key" in fields or "spec_exit_dispatch_state" in fields:
+            raise ValueError("spec exit identity and dispatch phase require their dedicated CAS methods")
         if "adapter_id" in fields:
             current = await self.get_by_id(order_id)
             incoming_adapter = self._normalise_identifier(fields.get("adapter_id"))

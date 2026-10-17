@@ -358,6 +358,8 @@ CREATE TABLE IF NOT EXISTS spec_runtime_events (
 CREATE TABLE IF NOT EXISTS orders (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     command_id VARCHAR(191) NULL,
+    spec_exit_key CHAR(64) NULL,
+    spec_exit_dispatch_state VARCHAR(16) NULL,
     client_order_id VARCHAR(191) NULL,
     adapter_id VARCHAR(64) NOT NULL,
     adapter_order_id VARCHAR(191) NULL,
@@ -446,6 +448,7 @@ CREATE TABLE IF NOT EXISTS orders (
     correlation_id VARCHAR(191) NULL,
     pricing_policy VARCHAR(64) NULL,
     is_deleted TINYINT(1) NOT NULL DEFAULT 0,
+    CONSTRAINT uq_orders_spec_exit_key UNIQUE KEY (spec_exit_key),
     CONSTRAINT uq_orders_adapter_ref UNIQUE KEY (adapter_id, adapter_order_ref),
     CONSTRAINT uq_orders_adapter_order UNIQUE KEY (adapter_id, adapter_order_id),
     CONSTRAINT uq_orders_execution_target_broker_order UNIQUE KEY (execution_target_id, broker_order_id),
@@ -1312,3 +1315,4 @@ CREATE TABLE IF NOT EXISTS screeners_runtime_state (
     CONSTRAINT fk_screeners_runtime_revision FOREIGN KEY (revision_id)
         REFERENCES screeners_definition_revisions(id) ON DELETE RESTRICT ON UPDATE CASCADE
 );
+
