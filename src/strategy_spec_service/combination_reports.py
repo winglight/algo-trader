@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import asdict
+from decimal import Decimal
 from uuid import uuid4
 
 from ati_shared_sdk.common.execution_templates import RUN_TEMPLATE_DEFAULT
@@ -17,10 +18,11 @@ def dump(value):
 
 
 class CombinationReports:
-    def __init__(self, repository, service=None, *, screeners_client=None, request_headers=None):
+    def __init__(self, repository, service=None, *, screeners_client=None, request_headers=None, refresh_service=None):
         self.repo, self.service = repository, service
         self._screeners_client = screeners_client
         self._request_headers = request_headers or {}
+        self._refresh_service = refresh_service
 
     async def ensure_schema(self):
         await self.repo.execute("""
@@ -72,20 +74,32 @@ class CombinationReports:
         except ScreenersServiceUnavailable as exc:
             raise HTTPException(503, detail=str(exc)) from exc
 
+    async def _availability(self, *, bundle=None, row=None):
+        if self._refresh_service is None:
+            return {"autoUpdateAvailable": False,
+                    "autoUpdateUnavailableReason": "REPORT_HISTORICAL_ENGINE_UNAVAILABLE"}
+        if row is not None:
+            capability = await self._refresh_service.capability_for_combination(row)
+        else:
+            capability = await self._refresh_service.capability(bundle)
+        return {"autoUpdateAvailable": capability.available,
+                "autoUpdateUnavailableReason": None if capability.available else capability.reason}
+
     async def options(self):
         screeners = await self._screeners_read("list_definitions")
         packages = await self.repo.list_packages()
+        strategies = []
+        for package in packages:
+            if not package.get("latest_version_id"):
+                continue
+            bundle = (await self.repo.get_version_bundle(int(package["latest_version_id"]))
+                      if self._refresh_service is not None and self._refresh_service.engine is not None else None)
+            strategies.append({"packageId": int(package["id"]), "name": package["name"],
+                               "versionLabel": package["latest_version_label"],
+                               **await self._availability(bundle=bundle)})
         return {
             "screeners": [{"screenerId": s["screener_id"], "name": s["name"]} for s in screeners],
-            "strategies": [
-                {
-                    "packageId": int(p["id"]),
-                    "name": p["name"],
-                    "versionLabel": p["latest_version_label"],
-                }
-                for p in packages
-                if p.get("latest_version_id")
-            ],
+            "strategies": strategies,
         }
 
     async def preview(self, screener_id, package_id):
@@ -129,9 +143,9 @@ class CombinationReports:
         )
         if existing:
             return await self.get(existing["combo_id"]), False
-        if auto_update:
-            raise ValueError("AUTO_UPDATE_UNAVAILABLE")
         snapshot, digest, bundle = await self.preview(screener_id, package_id)
+        if auto_update and not (await self._availability(bundle=bundle))["autoUpdateAvailable"]:
+            raise ValueError("AUTO_UPDATE_UNAVAILABLE")
         if token != digest:
             raise ValueError("INPUT_CHANGED")
         identity = f"combo-{uuid4().hex}"
@@ -166,25 +180,38 @@ class CombinationReports:
             "SELECT combo_id FROM report_combinations WHERE local_scope = 'local' AND screener_id = ? AND package_id = ?",
             (screener_id, package_id),
         )
+        if auto_update and self._refresh_service is not None:
+            self._refresh_service.wake()
         return await self.get(row["combo_id"]), row["combo_id"] == identity
 
     async def get(self, identity):
-        row = await self.repo.fetch_one(
-            "SELECT * FROM report_combinations WHERE combo_id = ? AND local_scope = 'local'",
-            (identity,),
-        )
-        if row is None:
-            raise KeyError("Combination not found")
-        days = await self.repo.fetch_all(
-            "SELECT * FROM report_combination_days WHERE combo_id = ? ORDER BY session_date",
-            (identity,),
-        )
+        # Keep identity/revision and active immutable facts in one short DB
+        # snapshot. Never hold this lock while decoding or compiling a bundle.
+        async with self.repo.session_factory() as session:
+            row = (await session.execute(
+                "SELECT * FROM report_combinations WHERE combo_id = ? AND local_scope = 'local' FOR UPDATE",
+                (identity,),
+            )).mappings().first()
+            if row is None:
+                raise KeyError("Combination not found")
+            row = dict(row)
+            days = [dict(day) for day in (await session.execute("""
+                SELECT d.*,r.gross_pnl,r.fees,r.price_view FROM report_combination_days d
+                LEFT JOIN report_combination_day_results r ON r.combo_id=d.combo_id
+                    AND r.session_date=d.session_date AND r.revision=d.active_revision
+                WHERE d.combo_id=? ORDER BY d.session_date
+            """, (identity,))).mappings().all()]
         valid = [
             d
             for d in days
             if d["state"] in {"COMPLETE", "COMPLETE_NO_SELECTION", "COMPLETE_NO_TRADES"}
         ]
         values = [d["net_pnl"] for d in valid]
+        priced_days = [day for day in valid if day["state"] != "COMPLETE_NO_SELECTION"]
+        def total_fact(name):
+            if not valid or any(day.get(name) is None for day in valid):
+                return None
+            return str(sum((Decimal(str(day[name])) for day in valid), Decimal(0)))
         return {
             "comboId": identity,
             "screenerId": row["screener_id"],
@@ -193,7 +220,7 @@ class CombinationReports:
             "strategyName": row["strategy_name"],
             "versionLabel": row["version_label"],
             "autoUpdate": bool(row["auto_update"]),
-            "autoUpdateAvailable": False,
+            **await self._availability(row=row),
             "revision": row["revision"],
             "dataState": "NEW"
             if not days
@@ -201,8 +228,10 @@ class CombinationReports:
             if len(valid) == len(days)
             else "WAITING_DATA",
             "netRealizedPnl": str(sum(values)) if valid else None,
-            "grossRealizedPnl": None,
-            "fees": None,
+            "grossRealizedPnl": total_fact("gross_pnl"),
+            "fees": total_fact("fees"),
+            "priceView": "provider-unspecified" if priced_days and all(
+                day.get("price_view") == "provider-unspecified" for day in priced_days) else None,
             "currency": "USD",
             "tradeCount": sum(d["trade_count"] or 0 for d in valid),
             "winRate": None,
@@ -229,11 +258,24 @@ class CombinationReports:
 
     async def set_auto_update(self, identity, enabled, expected_revision):
         if enabled:
-            raise ValueError("AUTO_UPDATE_UNAVAILABLE")
-        result = await self.repo.execute(
-            "UPDATE report_combinations SET auto_update=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP(6) WHERE combo_id=? AND local_scope='local' AND revision=?",
-            (enabled, identity, expected_revision),
-        )
-        if result.rowcount != 1:
-            raise ValueError("OPERATION_CONFLICT")
+            row = await self.repo.fetch_one(
+                "SELECT * FROM report_combinations WHERE combo_id=? AND local_scope='local'",
+                (identity,),
+            )
+            if row is None:
+                raise KeyError("Combination not found")
+            if not (await self._availability(row=row))["autoUpdateAvailable"]:
+                raise ValueError("AUTO_UPDATE_UNAVAILABLE")
+        atomic_toggle = getattr(self._refresh_service, "set_auto_update", None)
+        if atomic_toggle is not None:
+            await atomic_toggle(identity, enabled, expected_revision)
+        else:
+            result = await self.repo.execute(
+                "UPDATE report_combinations SET auto_update=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP(6) WHERE combo_id=? AND local_scope='local' AND revision=?",
+                (enabled, identity, expected_revision),
+            )
+            if result.rowcount != 1:
+                raise ValueError("OPERATION_CONFLICT")
+            if enabled and self._refresh_service is not None:
+                self._refresh_service.wake()
         return await self.get(identity)

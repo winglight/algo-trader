@@ -233,6 +233,8 @@ def _build_registration_metadata(
 
 def create_app(
     settings: StrategySpecServiceSettings | None = None,
+    *,
+    report_replay_engine=None,
 ) -> FastAPI:
     env_map = _load_strategy_spec_env()
     settings = settings or load_strategy_spec_service_settings(env_map)
@@ -261,6 +263,7 @@ def create_app(
         app.state.strategy_spec_service = None
         app.state.strategy_spec_repository = None
         app.state.strategy_spec_runtime_evaluation_service = None
+        app.state.combination_refresh_service = None
         app.state.resume_pending_llm_evaluations_task = None
         app.state.llm_service = None
         app.state.local_llm_service = None
@@ -590,6 +593,28 @@ def create_app(
                 )
             )
         if repository is not None:
+            from ati_shared_sdk.common.screeners_api import ScreenersServiceClient
+            from .combination_refresh import CombinationRefreshService
+            from .combination_engine import create_report_replay_engine
+
+            async def _resolve_report_screeners():
+                discovery = getattr(app.state, "service_discovery", None)
+                if discovery is None:
+                    return None
+                return (await ServiceConfigResolver("screeners", discovery=discovery).resolve()).base_url
+
+            app.state.screeners_client = ScreenersServiceClient(base_url_resolver=_resolve_report_screeners)
+            engine = report_replay_engine or create_report_replay_engine(
+                workflow_builder=app.state.strategy_spec_service._build_workflow_definition,
+                market_data_client_provider=lambda: getattr(app.state, "market_data_client", None),
+            )
+            report_refresh = CombinationRefreshService(
+                repository, screeners_client=app.state.screeners_client, engine=engine,
+                on_updated=app.state.strategy_spec_service.publish_report_update,
+            )
+            await report_refresh.jobs.ensure_schema()
+            app.state.combination_refresh_service = report_refresh
+            report_refresh.start()
             app.state.strategy_spec_service.start_one_shot_candidate_consumer()
 
             async def _warm_package_list_cache() -> None:
@@ -644,6 +669,9 @@ def create_app(
             )
         yield
 
+        report_refresh = getattr(app.state, "combination_refresh_service", None)
+        if report_refresh is not None:
+            await report_refresh.stop()
         warm_task = getattr(app.state, "strategy_spec_package_cache_warm_task", None)
         if isinstance(warm_task, asyncio.Task):
             if not warm_task.done():

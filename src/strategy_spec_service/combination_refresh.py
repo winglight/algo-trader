@@ -1,0 +1,419 @@
+"""Local, asynchronous, isolated report refresh orchestration.
+
+HTTP/DB preparation is async; the injected pure historical runner executes in a
+worker thread. No live deployment, broker, risk service or orders client is used.
+Only a concrete parity-verified runner can enable the UI capability.
+"""
+from __future__ import annotations
+
+import asyncio
+from contextlib import suppress
+from dataclasses import dataclass, asdict
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+import json
+import logging
+import threading
+from typing import Any, Mapping
+from urllib.parse import quote
+from zoneinfo import ZoneInfo
+
+from ati_shared_sdk.common.schemas import StrategyPackageBundle
+from ati_shared_sdk.common.screeners_api import ScreenersServiceUnavailable
+from ati_shared_sdk.common.screener_report_replay import (
+    ARCHIVE_VERSION, DaySelection, ScanEvidenceError, ReportScanPlan,
+    scan_revision_from_payload, select_report_instances, validate_scan_plan,
+)
+from .combination_calendar import CashEquityCalendar, CashSession
+from .combination_jobs import CombinationJobRepository, LostReportLease, ReportDayResult, input_digest
+
+LOGGER = logging.getLogger(__name__)
+MARKET_TZ = ZoneInfo("America/New_York")
+
+
+@dataclass(frozen=True)
+class ReportReplayCapability:
+    available: bool
+    reason: str | None = None
+    engine_digest: str | None = None
+
+
+class ReportInputsUnavailable(ValueError):
+    def __init__(self, code: str):
+        self.code = code
+        super().__init__(code)
+
+
+@dataclass(frozen=True)
+class PreparedReportDay:
+    combination: Mapping[str, Any]
+    session: CashSession
+    selection: DaySelection
+    instances: tuple[Any, ...]
+    manifest: Mapping[str, Any]
+
+
+class CombinationRefreshService:
+    """The engine must implement capability, prepare_instance and run_prepared.
+
+    prepare_instance is async and returns an object with a JSON-safe ``manifest``.
+    run_prepared is synchronous, has no I/O clients, accepts a threading.Event for
+    cancellation and returns complete normalized accounting facts. Creating this
+    coordinator with no engine leaves the feature unavailable and starts no tasks.
+    """
+
+    def __init__(self, repository, *, screeners_client, engine=None, calendar=None,
+                 clock=None, on_updated=None):
+        self.repo = repository
+        self.jobs = CombinationJobRepository(repository.session_factory, on_updated=on_updated)
+        self.screeners = screeners_client
+        self.engine = engine
+        self.calendar = calendar or CashEquityCalendar()
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.on_updated = on_updated
+        self._wake = asyncio.Event()
+        self._tasks: list[asyncio.Task] = []
+        self._stopping = False
+        self._running: dict[str, tuple[str, threading.Event]] = {}
+
+    async def capability(self, bundle, execution=None) -> ReportReplayCapability:
+        if self.engine is None:
+            return ReportReplayCapability(False, "REPORT_HISTORICAL_ENGINE_UNAVAILABLE")
+        if bundle is None:
+            return ReportReplayCapability(False, "REPORT_FROZEN_BUNDLE_UNAVAILABLE")
+        from ati_shared_sdk.common.execution_templates import RUN_TEMPLATE_DEFAULT
+        execution = execution or RUN_TEMPLATE_DEFAULT.defaults_by_run_type["backtest"]["execution"]
+        if execution.get("flattenAtEnd") is not True:
+            return ReportReplayCapability(False, "REPORT_CONTINUOUS_POSITION_UNSUPPORTED")
+        try:
+            # Capability compilation can be CPU work too; never do it on the API loop.
+            result = await asyncio.to_thread(self.engine.capability, bundle, execution)
+            if result.available and not result.engine_digest:
+                return ReportReplayCapability(False, "REPORT_ENGINE_PROVENANCE_MISSING")
+            return ReportReplayCapability(bool(result.available), result.reason, result.engine_digest)
+        except Exception:
+            LOGGER.exception("Combination historical capability check failed")
+            return ReportReplayCapability(False, "REPORT_CAPABILITY_CHECK_FAILED")
+
+    async def frozen_bundle(self, row):
+        stored = json.loads(row["bundle_storage_json"])
+        # payload_json holds either plaintext JSON or the authenticated encrypted
+        # envelope. encrypted_ref is an identity URI, never the encrypted bytes.
+        payload = await self.repo._bundle_storage_codec.decode_json_for_internal_use(stored, payload_field="payload_json")
+        bundle = StrategyPackageBundle.model_validate(payload)
+        snapshot = json.loads(row["snapshot_json"])
+        actual_hash = bundle.normalized_spec.spec_hash or bundle.release_metadata.spec_hash
+        if actual_hash != snapshot["specHash"]:
+            raise ReportInputsUnavailable("REPORT_FROZEN_BUNDLE_HASH_MISMATCH")
+        return bundle
+
+    async def capability_for_combination(self, row):
+        if self.engine is None:
+            return ReportReplayCapability(False, "REPORT_HISTORICAL_ENGINE_UNAVAILABLE")
+        try:
+            return await self.capability(await self.frozen_bundle(row), json.loads(row["snapshot_json"])["execution"])
+        except Exception:
+            return ReportReplayCapability(False, "REPORT_FROZEN_BUNDLE_UNAVAILABLE")
+
+    def wake(self):
+        self._wake.set()
+
+    async def set_auto_update(self, combo_id, enabled, expected_revision):
+        await self.jobs.set_auto_update(combo_id, enabled, expected_revision)
+        if enabled:
+            self.wake()
+
+    async def request_replan(self, combo_id, session_date, *, expected_revision, request_id):
+        prior = await self.jobs.request_result(combo_id, request_id)
+        if prior:
+            if str(prior["session_date"]) != session_date.isoformat():
+                raise ValueError("REPORT_REPLAN_REQUEST_CONFLICT")
+            return {"jobId": prior["job_id"], "state": prior["state"], "reused": True,
+                    "comboId": combo_id, "sessionDate": session_date.isoformat()}
+        row = await self.repo.fetch_one(
+            "SELECT * FROM report_combinations WHERE combo_id=? AND local_scope='local'", (combo_id,),
+        )
+        if row is None:
+            raise KeyError("Combination not found")
+        capability = await self.capability_for_combination(row)
+        if not capability.available:
+            raise ReportInputsUnavailable(capability.reason or "REPORT_REPLAY_UNSUPPORTED")
+        session = await self.calendar.session(session_date)
+        if session.closed or self.clock().astimezone(timezone.utc) < session.session_close + timedelta(minutes=5):
+            raise ReportInputsUnavailable("REPORT_SESSION_NOT_FINAL")
+        manifest = {"schemaVersion": "report-day-input.v1", "phase": "REPLAN_REQUEST",
+                    "comboId": combo_id, "sessionDate": session_date.isoformat(),
+                    "snapshotHash": row["snapshot_hash"], "engineDigest": capability.engine_digest,
+                    "requestId": request_id}
+        job = await self.jobs.enqueue(combo_id=combo_id, session_date=session_date,
+            snapshot_hash=row["snapshot_hash"], manifest=manifest,
+            manual_request_id=request_id, expected_revision=expected_revision)
+        self.wake()
+        return {"jobId": job["job_id"], "state": job["state"], "reused": job["reused"],
+                "comboId": combo_id, "sessionDate": session_date.isoformat()}
+
+    def start(self):
+        if self.engine is None or self._tasks:
+            return
+        self._stopping = False
+        self._tasks = [asyncio.create_task(self._schedule_loop(), name="report-combination-scheduler")]
+        self._tasks.extend(asyncio.create_task(self._worker_loop(), name=f"report-combination-worker-{index}")
+                           for index in range(2))
+
+    async def stop(self):
+        self._stopping = True
+        self._wake.set()
+        for task in self._tasks:
+            task.cancel()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+        self._tasks.clear()
+
+    async def _read_archive(self, row, day):
+        snapshot = json.loads(row["snapshot_json"])
+        try:
+            response = await self.screeners.request(
+                "GET", f"/screeners/definitions/{quote(row['screener_id'], safe='')}/report-scans",
+                params={"sessionDate": day.isoformat(), "definitionHash": snapshot["definitionHash"]},
+            )
+        except ScreenersServiceUnavailable as exc:
+            raise ReportInputsUnavailable("REPORT_SCREENERS_UNAVAILABLE") from exc
+        if response.status_code == 404:
+            raise ReportInputsUnavailable("REPORT_SCAN_ARCHIVE_UNAVAILABLE")
+        if response.status_code >= 400:
+            raise ReportInputsUnavailable("REPORT_SCREENERS_UNAVAILABLE")
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise ReportInputsUnavailable("REPORT_SCAN_PAYLOAD_INVALID") from exc
+        if not isinstance(payload, dict):
+            raise ReportInputsUnavailable("REPORT_SCAN_PAYLOAD_INVALID")
+        if (payload.get("archiveVersion") != ARCHIVE_VERSION
+                or payload.get("sessionDate") != day.isoformat()
+                or payload.get("screenerId") != row["screener_id"]
+                or payload.get("definitionHash") != snapshot["definitionHash"]):
+            raise ReportInputsUnavailable("REPORT_SCAN_IDENTITY_MISMATCH")
+        return payload
+
+    @staticmethod
+    def _selection(row, session, archive):
+        snapshot = json.loads(row["snapshot_json"])
+        if snapshot["selection"] != {"cadenceMinutes": 20, "minAppearances": 3, "dailyLimit": 3}:
+            raise ReportInputsUnavailable("REPORT_SELECTION_VERSION_UNSUPPORTED")
+        if snapshot.get("ruleVersion") != "screener-combination.v1":
+            raise ReportInputsUnavailable("REPORT_SELECTION_VERSION_UNSUPPORTED")
+        frozen_plan = ReportScanPlan.from_payload(archive["plan"])
+        if (frozen_plan.content_hash != archive["planHash"]
+                or frozen_plan.screener_id != row["screener_id"]
+                or frozen_plan.definition_hash != snapshot["definitionHash"]
+                or frozen_plan.session_date != session.session_date):
+            raise ReportInputsUnavailable("REPORT_SCAN_PLAN_MISMATCH")
+        scans = tuple(scan_revision_from_payload(value) for value in archive["scans"])
+        for scan in scans:
+            validate_scan_plan(frozen_plan, scan)
+        # The Screener's scan window may extend beyond an early cash close.
+        # Those later observations can never influence the RTH report.
+        scans = tuple(scan for scan in scans if scan.scheduled_at < session.session_close)
+        selection = select_report_instances(scans=scans, plan=frozen_plan.schedule, screener_id=row["screener_id"],
+                                            definition_hash=snapshot["definitionHash"],
+                                            session_open=session.session_open, session_close=session.session_close)
+        if len(selection.selections) == 3:
+            cutoff = selection.selections[-1].selected_at
+        else:
+            cutoff = session.session_open
+            while cutoff + timedelta(minutes=20) < session.session_close:
+                cutoff += timedelta(minutes=20)
+        consumed = sorted(scan.content_hash for scan in scans if scan.available_at <= cutoff)
+        return selection, consumed
+
+    async def prepare_day(self, row, session: CashSession) -> PreparedReportDay:
+        if session.closed or self.clock().astimezone(timezone.utc) < session.session_close + timedelta(minutes=5):
+            raise ReportInputsUnavailable("REPORT_SESSION_NOT_FINAL")
+        bundle = await self.frozen_bundle(row)
+        snapshot = json.loads(row["snapshot_json"])
+        capability = await self.capability(bundle, snapshot["execution"])
+        if not capability.available:
+            raise ReportInputsUnavailable(capability.reason or "REPORT_REPLAY_UNSUPPORTED")
+        archive = await self._read_archive(row, session.session_date)
+        selection, consumed = await asyncio.to_thread(self._selection, row, session, archive)
+        instances = []
+        for item in selection.selections:
+            selected_scan = next(scan for scan in archive["scans"] if scan["contentHash"] == item.scan_hash)
+            selected_row = next(row for row in selected_scan["rows"] if row["instrumentId"] == item.instrument_id)
+            prepared = await self.engine.prepare_instance(
+                bundle=bundle, execution=snapshot["execution"],
+                instrument=json.loads(item.contract_json), symbol=item.symbol,
+                instrument_id=item.instrument_id,
+                instrument_spec=selected_row["fields"].get("reportInstrumentSpec"),
+                selected_at=item.selected_at, calendar=session.payload(),
+            )
+            instances.append(prepared)
+        manifest = {
+            "schemaVersion": "report-day-input.v1", "phase": "READY",
+            "comboId": row["combo_id"], "snapshotHash": row["snapshot_hash"],
+            "sessionDate": session.session_date.isoformat(), "calendar": session.payload(),
+            "scanPlanHash": archive["planHash"], "consumedScanHashes": consumed,
+            "selection": [{**asdict(item), "selected_at": item.selected_at.isoformat()}
+                          for item in selection.selections],
+            "engineDigest": capability.engine_digest,
+            "instances": [prepared.manifest for prepared in instances],
+        }
+        return PreparedReportDay(row, session, selection, tuple(instances), manifest)
+
+    async def schedule_once(self):
+        if self.engine is None:
+            return
+        rows = await self.repo.fetch_all(
+            "SELECT * FROM report_combinations WHERE local_scope='local' AND auto_update=1 ORDER BY combo_id"
+        )
+        now = self.clock().astimezone(timezone.utc)
+        for row in rows:
+            capability = await self.capability_for_combination(row)
+            if not capability.available:
+                continue
+            current = await self.jobs.current_inputs(row["combo_id"])
+            start = row.get("history_start")
+            if start is None:
+                created = row["created_at"]
+                if isinstance(created, str):
+                    created = datetime.fromisoformat(created)
+                if created.tzinfo is None:
+                    created = created.replace(tzinfo=timezone.utc)
+                start = created.astimezone(MARKET_TZ).date()
+            if isinstance(start, str):
+                start = date.fromisoformat(start)
+            day = start
+            while day <= now.astimezone(MARKET_TZ).date():
+                previous = current.get(day.isoformat())
+                if (previous and previous["state"] != "CANCELLED"
+                        and json.loads(previous["input_json"]).get("engineDigest") == capability.engine_digest):
+                    # Workers own pending retries. Completed immutable inputs do
+                    # not trigger full historical downloads every scheduler tick.
+                    day += timedelta(days=1)
+                    continue
+                try:
+                    session = await self.calendar.session(day)
+                except Exception:
+                    LOGGER.exception("Combination calendar unavailable", extra={"combo_id": row["combo_id"]})
+                    day += timedelta(days=1)
+                    continue
+                if not session.closed and now >= session.session_close + timedelta(minutes=5):
+                    try:
+                        prepared = await self.prepare_day(row, session)
+                        manifest = prepared.manifest
+                    except Exception as exc:
+                        if not isinstance(exc, (ReportInputsUnavailable, ScanEvidenceError)):
+                            LOGGER.exception("Combination input preparation failed", extra={"combo_id": row["combo_id"]})
+                        manifest = {"schemaVersion": "report-day-input.v1", "phase": "WAITING_INPUT",
+                                    "comboId": row["combo_id"], "snapshotHash": row["snapshot_hash"],
+                                    "engineDigest": capability.engine_digest,
+                                    "sessionDate": day.isoformat(), "calendar": session.payload(),
+                                    "reason": exc.code if isinstance(exc, (ReportInputsUnavailable, ScanEvidenceError))
+                                    else "REPORT_INPUT_PREPARATION_FAILED"}
+                    try:
+                        await self.jobs.enqueue(combo_id=row["combo_id"], session_date=day,
+                                                snapshot_hash=row["snapshot_hash"], manifest=manifest,
+                                                expected_head_job_id=previous["job_id"] if previous else None)
+                    except Exception:
+                        LOGGER.exception("Combination job enqueue failed", extra={"combo_id": row["combo_id"]})
+                day += timedelta(days=1)
+
+    def _execute_prepared(self, prepared: PreparedReportDay, cancelled: threading.Event):
+        outputs = []
+        for instance in prepared.instances:
+            if cancelled.is_set():
+                raise ReportInputsUnavailable("REPORT_CANCELLED")
+            output = self.engine.run_prepared(instance, cancelled=cancelled)
+            if (output.get("complete") is not True
+                    or output.get("engineDigest") != prepared.manifest["engineDigest"]
+                    or not isinstance(output.get("tradeCount"), int)
+                    or isinstance(output.get("tradeCount"), bool)
+                    or output["tradeCount"] < 0):
+                raise ReportInputsUnavailable("REPORT_INSTANCE_INCOMPLETE")
+            outputs.append(output)
+        if cancelled.is_set():
+            raise ReportInputsUnavailable("REPORT_CANCELLED")
+        net = sum((Decimal(str(value["netRealizedPnl"])) for value in outputs), Decimal(0))
+        gross = sum((Decimal(str(value["grossRealizedPnl"])) for value in outputs), Decimal(0))
+        fees = sum((Decimal(str(value["fees"])) for value in outputs), Decimal(0))
+        trades = sum(value["tradeCount"] for value in outputs)
+        state = "COMPLETE_NO_SELECTION" if not outputs else "COMPLETE_NO_TRADES" if not trades else "COMPLETE"
+        price_view = "provider-unspecified" if outputs and all(
+            value.get("priceView") == "provider-unspecified" for value in outputs) else None
+        return ReportDayResult(state, net, trades, {"inputHash": input_digest(prepared.manifest),
+                              "engineDigest": prepared.manifest["engineDigest"],
+                              "manifest": prepared.manifest, "instances": outputs}, gross, fees, price_view)
+
+    async def run_claimed(self, job):
+        cancelled = threading.Event()
+        self._running[job["job_id"]] = (job["combo_id"], cancelled)
+        async def heartbeat():
+            while True:
+                await asyncio.sleep(30)
+                try:
+                    await self.jobs.heartbeat(job["job_id"], job["lease_token"])
+                except Exception:
+                    cancelled.set()
+                    raise
+        pulse = asyncio.create_task(heartbeat())
+        try:
+            row = await self.repo.fetch_one(
+                "SELECT * FROM report_combinations WHERE combo_id=? AND local_scope='local'", (job["combo_id"],)
+            )
+            if row is None:
+                raise ReportInputsUnavailable("REPORT_SOURCE_UNAVAILABLE")
+            day = job["session_date"]
+            if isinstance(day, str):
+                day = date.fromisoformat(day)
+            session = await self.calendar.session(day)
+            prepared = await self.prepare_day(row, session)
+            if input_digest(prepared.manifest) != job["input_hash"]:
+                await self.jobs.enqueue(combo_id=row["combo_id"], session_date=day,
+                                        snapshot_hash=row["snapshot_hash"], manifest=prepared.manifest, continuation_job=job)
+                return
+            result = await asyncio.to_thread(self._execute_prepared, prepared, cancelled)
+            await self.jobs.complete(job, result)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        except LostReportLease:
+            cancelled.set()
+        except (ReportInputsUnavailable, ScanEvidenceError) as exc:
+            with suppress(LostReportLease):
+                await self.jobs.fail(job, reason=exc.code, retryable=exc.code not in {
+                    "REPORT_SOURCE_UNAVAILABLE", "REPORT_REPLAY_UNSUPPORTED", "REPORT_CANCELLED"})
+        except Exception:
+            LOGGER.exception("Combination report job failed", extra={"job_id": job["job_id"]})
+            with suppress(LostReportLease):
+                await self.jobs.fail(job, reason="REPORT_EXECUTION_FAILED")
+        finally:
+            cancelled.set()
+            self._running.pop(job["job_id"], None)
+            pulse.cancel()
+            await asyncio.gather(pulse, return_exceptions=True)
+
+    async def _schedule_loop(self):
+        while not self._stopping:
+            self._wake.clear()
+            try:
+                await self.schedule_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                LOGGER.exception("Combination report planning failed")
+            try:
+                await asyncio.wait_for(self._wake.wait(), timeout=60)
+            except asyncio.TimeoutError:
+                pass
+
+    async def _worker_loop(self):
+        while not self._stopping:
+            try:
+                job = await self.jobs.claim()
+                if job is not None:
+                    await self.run_claimed(job)
+                    continue
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                LOGGER.exception("Combination report worker failed")
+            await asyncio.sleep(1)
