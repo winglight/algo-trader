@@ -1110,6 +1110,9 @@ async def test_spec_strategy_ee_notes_use_stored_stop_instead_of_current_snapsho
         spec_ee_state_store=SpecEEStateStore(),
     )
     monkeypatch.setattr(service, "_is_submission_market_open", lambda _submission: (True, None))
+    async def refreshed_positions(**_kwargs):
+        return (await store.get_position("MNQ"),)
+    monkeypatch.setattr(service, "refresh_positions_from_account", refreshed_positions)
 
     await service.evaluate_position(
         PositionRiskContext(
@@ -1248,6 +1251,9 @@ async def test_spec_profit_giveback_exit_notes_include_threshold_and_percent(mon
         spec_ee_state_store=SpecEEStateStore(),
     )
     monkeypatch.setattr(service, "_is_submission_market_open", lambda _submission: (True, None))
+    async def refreshed_positions(**_kwargs):
+        return (await store.get_position("MNQ"),)
+    monkeypatch.setattr(service, "refresh_positions_from_account", refreshed_positions)
 
     await service.evaluate_position(
         PositionRiskContext(
@@ -2583,3 +2589,97 @@ def test_spec_protective_order_carries_shadow_runtime_exit_trigger() -> None:
     trigger_metadata = submission.raw_payload["metadata"]
     assert trigger_metadata["runtime_exit_trigger_type"] == "protective_order"
     assert trigger_metadata["runtime_exit_trigger_id"] == "hard_stop.fixed_points"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["stop", "take_profit"])
+async def test_protective_submission_timeout_keeps_identity_and_does_not_duplicate(kind):
+    from ati_shared_sdk.common.strategy_orders_api import OrdersClientUnavailable
+    class LostResponseOrders(_OrdersClient):
+        async def submit_order(self, submission):
+            self.submissions.append(submission)
+            raise OrdersClientUnavailable("accepted but response lost")
+    orders = LostResponseOrders()
+    store = RiskStateStore(position_epsilon=1e-6)
+    await store.update_positions({"positions": [{"symbol": "MNQ", "position": 1,
+        "avg_cost": 100, "account": "DU123", "sec_type": "STK"}]})
+    service = RiskService(RiskServiceSettings(), orders_client=orders, state_store=store,
+                          spec_ee_state_store=SpecEEStateStore())
+    record = _registry().records_for_symbol("MNQ")[0]
+    context = PositionRiskContext(symbol="MNQ", account="DU123", quantity=1,
+                                  avg_cost=100, market_price=100)
+    decision = {"action": {"type": "PLACE_STOP" if kind == "stop" else "PLACE_TAKE_PROFIT",
+                           "targetPrice": 95 if kind == "stop" else 105},
+                "source": {"ruleId": "protective.test"}}
+    handler = service._handle_spec_stop_decision if kind == "stop" else service._handle_spec_take_profit_decision
+    for _ in range(2):
+        await handler(record=record, context=context, decision=decision, decision_trace_id="trace")
+    assert len(orders.submissions) == 1
+    states = service._protective_stops if kind == "stop" else service._take_profit_targets
+    state = next(iter(states.values()))
+    assert state.client_order_id == orders.submissions[0].client_order_id
+    assert state.order_id is None
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("side", [-1, 1])
+async def test_full_broker_stop_fill_and_concurrent_partial_exit_never_reverse(monkeypatch, side):
+    import asyncio
+    class FilledStopOrders(_OrdersClient):
+        async def cancel_order(self, **payload):
+            self.cancellations.append(payload)
+            await asyncio.sleep(0)
+            return {"id": 418, "status": "Filled", "filled_quantity": 100, "remaining_quantity": 0}
+    orders = FilledStopOrders()
+    store = RiskStateStore(position_epsilon=1e-6)
+    async def snapshot(quantity):
+        await store.update_positions({"positions": [{"symbol": "MNQ", "position": quantity,
+            "avg_cost": 100, "account": "DU123", "sec_type": "STK"}]})
+    await snapshot(side * 100)
+    service = RiskService(RiskServiceSettings(), orders_client=orders, state_store=store,
+                          spec_runtime_registry=_registry(), spec_ee_state_store=SpecEEStateStore())
+    monkeypatch.setattr(service, "_is_submission_market_open", lambda _: (True, None))
+    async def refreshed_positions(**_kwargs):
+        return (await store.get_position("MNQ"),)
+    monkeypatch.setattr(service, "refresh_positions_from_account", refreshed_positions)
+    def context(quantity, price):
+        return PositionRiskContext(symbol="MNQ", account="DU123", quantity=quantity,
+                                   avg_cost=100, market_price=price, atr_value=1)
+    await service.evaluate_position(context(side * 100, 100))
+    assert len(orders.submissions) == 1
+    assert orders.submissions[0].quantity == 100
+    await snapshot(side * 20)  # Broker stop already fully filled; projection lags at partial fill.
+    stale_exit = context(side * 20, 100 - side * 2)
+    results = await asyncio.gather(service.evaluate_position(stale_exit), service.evaluate_position(stale_exit))
+    assert results == [(), ()]
+    assert len(orders.submissions) == 1
+    assert service._protective_stops
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["stop", "take_profit"])
+@pytest.mark.parametrize("status, quantity", [("Rejected", 100), ("Submitted", 20)])
+async def test_protective_ack_respects_rejection_and_admitted_quantity(kind, status, quantity):
+    class AdmissionOrders(_OrdersClient):
+        async def submit_order(self, submission):
+            self.submissions.append(submission)
+            return {"id": 418, "status": status, "quantity": quantity, "filled_quantity": 0}
+    orders = AdmissionOrders()
+    store = RiskStateStore(position_epsilon=1e-6)
+    await store.update_positions({"positions": [{"symbol": "MNQ", "position": 100,
+        "avg_cost": 100, "account": "DU123", "sec_type": "STK"}]})
+    service = RiskService(RiskServiceSettings(), orders_client=orders, state_store=store,
+                          spec_ee_state_store=SpecEEStateStore())
+    record = _registry().records_for_symbol("MNQ")[0]
+    context = PositionRiskContext(symbol="MNQ", account="DU123", quantity=100,
+                                  avg_cost=100, market_price=100)
+    decision = {"action": {"type": "PLACE_STOP" if kind == "stop" else "PLACE_TAKE_PROFIT",
+                           "targetPrice": 95 if kind == "stop" else 105},
+                "source": {"ruleId": "protective.test"}}
+    handler = service._handle_spec_stop_decision if kind == "stop" else service._handle_spec_take_profit_decision
+    await handler(record=record, context=context, decision=decision, decision_trace_id="trace")
+    states = service._protective_stops if kind == "stop" else service._take_profit_targets
+    if status == "Rejected":
+        assert not states
+        await handler(record=record, context=context, decision=decision, decision_trace_id="trace2")
+        assert len(orders.submissions) == 2
+    else:
+        assert next(iter(states.values())).quantity == 20

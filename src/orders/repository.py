@@ -780,6 +780,24 @@ class OrderRepository(BaseRepository):
             params,
         )
 
+    async def list_close_admission_orders(
+        self, *, symbol: str, adapter_id: str, account: str | None
+    ) -> List[OrderRecord]:
+        """Read durable reservations and fills, including cancelled partial fills.
+
+        Do not use the performance/report query: it excludes non-FILLED orders.
+        Account and adapter isolation are mandatory for execution admission.
+        """
+        rows = await self.fetch_all(
+            "SELECT * FROM orders WHERE is_deleted = 0 AND symbol = ? "
+            "AND adapter_id = ? AND UPPER(TRIM(COALESCE(account, ''))) = ? "
+            "AND (parent_order_id IS NULL OR parent_order_id = '' "
+            "OR COALESCE(filled_quantity, 0) = 0 "
+            "OR status NOT IN ('Filled', 'Cancelled', 'ApiCancelled', 'Inactive', 'Rejected'))",
+            [symbol, adapter_id, str(account or "").strip().upper()],
+        )
+        return [OrderRecord.from_row(row) for row in rows]
+
     async def list_open_orders(self) -> List[OrderRecord]:
         active_statuses = [
             OrderStatus.PENDING_SUBMIT.value,
@@ -2269,3 +2287,4 @@ class TradeLogRepository(BaseRepository):
 
 
 __all__ = ["OrderRepository", "TradeLogRepository"]
+
