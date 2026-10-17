@@ -92,6 +92,7 @@ from ati_shared_sdk.common.risk_ee_spec import (
     validate_strategy_spec_risk_ee,
 )
 from ati_shared_sdk.common.risk_runtime import evaluate_runtime_risk_rule
+from ati_shared_sdk.common.pretrade_risk import resolve_pretrade_risk_distance
 from ati_shared_sdk.common.strategy_v3_runtime import (
     compile_strategy_v3_exit,
     compile_strategy_v3_risk,
@@ -4028,30 +4029,11 @@ class StrategySpecService:
         effective_spec: StrategySpecDocument | None,
         atr: float | None,
     ) -> float | None:
-        declared = cls._resolve_signal_price(signal, "riskDistance")
-        if declared is not None:
-            return declared
-        if effective_spec is None or effective_spec.exit_engine_spec is None:
-            return None
-        ee = effective_spec.exit_engine_spec.model_dump(
-            by_alias=True,
-            exclude_none=True,
-            mode="json",
+        return resolve_pretrade_risk_distance(
+            signal,
+            effective_spec.exit_engine_spec if effective_spec is not None else None,
+            atr,
         )
-        fixed_stop = cls._ee_rule_params(ee, "risk", "hard_stop.fixed_points")
-        fixed_value = cls._number_or_none(fixed_stop.get("value"))
-        if fixed_value is not None and fixed_value > 0:
-            return fixed_value
-        atr_stop = cls._ee_rule_params(ee, "risk", "hard_stop.atr_multiple")
-        atr_multiple = cls._number_or_none(atr_stop.get("value"))
-        if (
-            atr is not None
-            and atr > 0
-            and atr_multiple is not None
-            and atr_multiple > 0
-        ):
-            return atr * atr_multiple
-        return None
 
     @staticmethod
     def _resolve_signal_atr(
@@ -16218,6 +16200,7 @@ class StrategySpecService:
         if not isinstance(payload, dict):
             raise RuntimeError(f"{error_prefix}: payload must be a JSON object")
         return payload
+
 
 
 

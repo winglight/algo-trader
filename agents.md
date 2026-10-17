@@ -16,3 +16,7 @@
 - 共用枚举、协议、算法和工具放在同级 `ati-shared-sdk/src/ati_shared_sdk/common/`，不得通过 Docker COPY 其他服务目录来补齐依赖。
 - 原路径的兼容导入仅供迁移使用；新消费者直接引用 SDK common。
 - 涉及服务依赖或镜像源码布局的修改，执行 `python3 scripts/deploy/check_service_imports.py` 和 `python -m pytest tests/test_service_import_boundaries.py`。
+
+## 单一策略运行时约束
+
+Studio Backtest/Simulation、Report、Trading 的节点、特征、状态机、Risk、EE 必须复用 ati-shared-sdk 同一实现。服务适配仅负责输入上下文、执行/成交与持久化，不得复制策略算法；Report 能力判断应与共享语义和 adapter 可提供的上下文相交。状态回放应冻结明确源起点或恢复同源 checkpoint，不能每天滑动 warmup 重置状态。新增支持需真实原图、因果前缀、跨日/分片和直接消费者验证；源码共享与已部署 SDK 版本一致性分别报告。

@@ -101,7 +101,7 @@ class LocalCombinationReplayEngine:
             return ReportReplayCapability(False, 'REPORT_BUNDLE_REPLAY_UNSUPPORTED')
 
     async def prepare_instance(self, *, bundle, execution, instrument, instrument_id, instrument_spec,
-                               symbol, selected_at, calendar):
+                               symbol, selected_at, calendar, history_anchor=None):
         capability = await asyncio.to_thread(self.capability, bundle, execution)
         if not capability.available:
             raise ReportInputsUnavailable(capability.reason or 'REPORT_REPLAY_UNSUPPORTED')
@@ -133,7 +133,8 @@ class LocalCombinationReplayEngine:
             raise ReportInputsUnavailable('REPORT_HISTORY_PROVIDER_UNAVAILABLE')
         history = await CachedReportHistoryProvider(client, calendar=self.calendar, clock=self.clock).prepare(
             symbol=symbol, timeframe=workflow.execution_profile.timeframe, selected_at=selected_at,
-            session=calendar, requirement=requirement)
+            session=calendar, requirement=requirement, history_anchor=history_anchor,
+            require_contiguous_context=any(n.type == "feature.state_machine" for n in workflow.nodes))
         payload = {'workflow': workflow.model_dump(mode='json', by_alias=True), 'execution': execution,
                    'instrument': normalized_instrument, 'bars': list(history.bars),
                    'warmup_bars': list(history.warmup_bars), 'session': calendar,
@@ -181,3 +182,4 @@ def create_report_replay_engine(*, workflow_builder, market_data_client_provider
         prepared = None
     return LocalCombinationReplayEngine(workflow_builder=workflow_builder,
         market_data_client_provider=market_data_client_provider, kernel=prepared)
+
