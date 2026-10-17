@@ -1224,6 +1224,7 @@ class OrderRepository(BaseRepository):
         realized_total = 0.0
         has_commission = False
         has_realized_pnl = False
+        has_nonzero_realized_evidence = False
         last_fill: datetime | None = None
         last_fill_price: float | None = None
 
@@ -1272,7 +1273,9 @@ class OrderRepository(BaseRepository):
             ]
             if realized_candidates:
                 has_realized_pnl = True
-                realized_total += _f(realized_candidates[-1].realized_pnl)
+                contribution = _f(realized_candidates[-1].realized_pnl)
+                realized_total += contribution
+                has_nonzero_realized_evidence |= abs(contribution) > 1e-9
             group_times = [
                 candidate.fill_time
                 for candidate in group
@@ -1304,7 +1307,11 @@ class OrderRepository(BaseRepository):
         ):
             commission_total_value = None
         realized_total_value = self._round_currency(realized_total) if has_realized_pnl else None
-        if realized_total_value is not None and abs(float(realized_total_value)) <= 1e-9:
+        realized_authoritative_zero = bool(
+            has_nonzero_realized_evidence and abs(realized_total) <= 1e-9
+        )
+        if (realized_total_value is not None and abs(float(realized_total_value)) <= 1e-9
+                and not realized_authoritative_zero):
             realized_total_value = None
 
         return {
@@ -1314,6 +1321,7 @@ class OrderRepository(BaseRepository):
             "costs_total": commission_total_value,
             "commission_authoritative_zero": commission_authoritative_zero,
             "realized_pnl": realized_total_value,
+            "realized_authoritative_zero": realized_authoritative_zero,
             "last_fill_time": last_fill,
             "last_fill_price": last_fill_price,
         }
@@ -2422,4 +2430,5 @@ class TradeLogRepository(BaseRepository):
 
 
 __all__ = ["OrderRepository", "TradeLogRepository"]
+
 
