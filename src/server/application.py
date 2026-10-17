@@ -581,6 +581,10 @@ def _merge_settings_with_discovery(
         risk_service_url=_pick(
             settings.risk_service_url, discovered_settings.risk_service_url
         ),
+        strategy_spec_service_url=_pick(
+            settings.strategy_spec_service_url,
+            discovered_settings.strategy_spec_service_url,
+        ),
         audit_service_url=_pick(
             settings.audit_service_url, discovered_settings.audit_service_url
         ),
@@ -2524,4 +2528,5 @@ def create_app(
     )
 
     return app
+
 
