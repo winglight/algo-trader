@@ -14778,16 +14778,18 @@ class StrategySpecService:
         packages = await self.repository.list_packages()
         deployments = await self.repository.list_deployments()
         versions = await asyncio.gather(*[self.repository.list_versions_for_package(int(p["id"])) for p in packages])
-        ledger = await load_performance_ledger(self._orders_client)
+        ledger = await load_performance_ledger(self._orders_client, matched_reporting=True)
         owner_ids = {f"spec-deployment:{int(d['deployment_id'])}" for d in deployments}
         # Persisted opening owners survive deployment deletion.
         owner_ids.update(e["owner"] for e in ledger.events if e["owner"].startswith("spec-deployment:"))
-        m = ledger.snapshot(owners=owner_ids)["metrics"]
+        snapshot = ledger.snapshot(owners=owner_ids)
+        m = snapshot["metrics"]
         return StrategySpecPerformanceSummaryResponse(
             packageCount=len(packages), versionCount=sum(map(len, versions)),
             deploymentCount=len(deployments), activeDeploymentCount=sum(d["status"] == "running" for d in deployments),
             totalRealizedPnl=float(m["grossRealizedPnl"]) if m["grossRealizedPnl"] is not None else None,
             totalUnrealizedPnl=None, totalTradeCount=m["tradeCount"],
+            quality=snapshot["quality"], reportingScope=snapshot.get("reportingScope"),
         )
 
     async def list_deployment_performance(self, *, start_time: str | None = None,
@@ -14795,7 +14797,7 @@ class StrategySpecService:
         from .performance import load_performance_ledger
         from ati_shared_sdk.common.accounting.performance import timestamp
         deployments = await self.repository.list_deployments()
-        ledger = await load_performance_ledger(self._orders_client)
+        ledger = await load_performance_ledger(self._orders_client, matched_reporting=True)
         if scope_kind == "package":
             packages = await self.repository.list_packages()
             entities = [(p, None) for p in packages]
@@ -14821,15 +14823,18 @@ class StrategySpecService:
                 openPositionGroupCount=0, closedPositionGroupCount=detail.trade_count,
                 updatedAt=detail.updated_at, ledgerRevision=detail.ledger_revision,
                 calculationVersion=detail.calculation_version, quality=detail.quality,
+                reportingScope=detail.reporting_scope,
             ))
         owners = {e["owner"] for e in ledger.events if e["owner"].startswith("spec-deployment:")}
-        metrics = ledger.snapshot(start=timestamp(start_time), end=timestamp(end_time), owners=owners)["metrics"]
+        snapshot = ledger.snapshot(start=timestamp(start_time), end=timestamp(end_time), owners=owners)
+        metrics = snapshot["metrics"]
         def money(key):
             return float(metrics[key]) if metrics[key] is not None else None
         return StrategySpecDeploymentPerformanceListResponse(items=items, summary=StrategySpecDeploymentPerformanceRangeSummary(
             deploymentCount=len(deployments), activeDeploymentCount=sum(d["status"] == "running" for d in deployments),
             totalNetPnl=money("netRealizedPnl"), totalRealizedPnl=money("grossRealizedPnl"), totalUnrealizedPnl=None,
             totalCommission=money("fees"), totalTradeCount=metrics["tradeCount"], totalFilledOrderCount=metrics["filledOrderCount"],
+            quality=snapshot["quality"], reportingScope=snapshot.get("reportingScope"),
         ))
 
     async def get_package_performance(
@@ -15194,7 +15199,7 @@ class StrategySpecService:
         # Historical versions remain attributed to their opening lots, even when
         # a running deployment has since switched to a newer strategy version.
         from ati_shared_sdk.common.accounting.performance import timestamp
-        ledger = performance_ledger or await load_performance_ledger(self._orders_client)
+        ledger = performance_ledger or await load_performance_ledger(self._orders_client, matched_reporting=True)
         snapshot = ledger.snapshot(start=timestamp(start_time), end=timestamp(end_time),
                                    owners={f"spec-deployment:{deployment_id}"} if deployment_id else None,
                                    package_id=None if deployment_id else package_id)
@@ -15249,7 +15254,7 @@ class StrategySpecService:
             rangeStart=start_time, rangeEnd=end_time, ordersPage=page, ordersPageSize=page_size,
             ordersTotal=len(order_ids), updatedAt=snapshot["scope"]["asOf"],
             ledgerRevision=snapshot["ledgerRevision"], calculationVersion=snapshot["calculationVersion"],
-            quality=snapshot["quality"],
+            quality=snapshot["quality"], reportingScope=snapshot.get("reportingScope"),
         )
 
     @classmethod

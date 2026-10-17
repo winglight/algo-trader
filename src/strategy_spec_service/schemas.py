@@ -797,6 +797,8 @@ class StrategySpecPerformanceSummaryResponse(BaseModel):
     total_realized_pnl: float | None = Field(default=None, alias="totalRealizedPnl")
     total_unrealized_pnl: float | None = Field(default=None, alias="totalUnrealizedPnl")
     total_trade_count: int = Field(default=0, alias="totalTradeCount")
+    quality: dict[str, Any] = Field(default_factory=dict)
+    reporting_scope: dict[str, Any] | None = Field(default=None, alias="reportingScope")
 
 
 class StrategySpecDeploymentPerformanceSummary(BaseModel):
@@ -828,6 +830,7 @@ class StrategySpecDeploymentPerformanceSummary(BaseModel):
     calculation_version: str | None = Field(default=None, alias="calculationVersion")
     quality: dict[str, Any] = Field(default_factory=dict)
     updated_at: str | None = Field(default=None, alias="updatedAt")
+    reporting_scope: dict[str, Any] | None = Field(default=None, alias="reportingScope")
 
 
 class StrategySpecDeploymentPerformanceRangeSummary(BaseModel):
@@ -841,6 +844,8 @@ class StrategySpecDeploymentPerformanceRangeSummary(BaseModel):
     total_commission: float | None = Field(default=None, alias="totalCommission")
     total_trade_count: int = Field(default=0, alias="totalTradeCount")
     total_filled_order_count: int = Field(default=0, alias="totalFilledOrderCount")
+    quality: dict[str, Any] = Field(default_factory=dict)
+    reporting_scope: dict[str, Any] | None = Field(default=None, alias="reportingScope")
 
 
 class StrategySpecDeploymentPerformanceListResponse(BaseModel):
@@ -939,6 +944,7 @@ class StrategySpecPerformanceDetailResponse(BaseModel):
     calculation_version: str | None = Field(default=None, alias="calculationVersion")
     quality: dict[str, Any] = Field(default_factory=dict)
     updated_at: str | None = Field(default=None, alias="updatedAt")
+    reporting_scope: dict[str, Any] | None = Field(default=None, alias="reportingScope")
 
 
 class StrategySpecDeploymentDetailResponse(BaseModel):
