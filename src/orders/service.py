@@ -6848,6 +6848,8 @@ class OrderExecutionService:
         order: OrderRecord,
         update: TradeUpdate,
     ) -> tuple[bool, datetime | None]:
+        # The boolean means a persisted execution was matched, even if its
+        # metrics were already identical. Replays must not be accumulated again.
         if order.id is None:
             return False, None
 
@@ -6892,13 +6894,19 @@ class OrderExecutionService:
             updates["fill_time"] = fill.fill_time
 
         if not updates:
-            return False, self._ensure_aware_datetime(existing.fill_time)
+            return True, self._ensure_aware_datetime(existing.fill_time)
 
-        refreshed = await self._repository.update_fill_fields(
-            fill.adapter_id, fill.adapter_execution_id, **updates
-        )
+        try:
+            refreshed = await self._repository.update_fill_fields(
+                fill.adapter_id, fill.adapter_execution_id, **updates
+            )
+        except Exception:
+            LOGGER.exception("Failed to persist metrics for an existing execution")
+            # Matching the execution remains true even if its correction failed.
+            # Reconcile only persisted values and permit the next callback retry.
+            return True, self._ensure_aware_datetime(existing.fill_time)
         if refreshed is None:
-            return False, self._ensure_aware_datetime(existing.fill_time)
+            return True, self._ensure_aware_datetime(existing.fill_time)
         return True, self._ensure_aware_datetime(refreshed.fill_time)
 
     async def _spawn_child_order_from_fill(
@@ -7868,19 +7876,16 @@ class OrderExecutionService:
         if allow_trade_metrics and allow_pnl_metrics and realized_total is not None:
             realized_rounded = self._round_currency(realized_total)
             realized_value = self._safe_float(realized_rounded)
-            zero_realized_placeholder = (
-                realized_value is not None and abs(realized_value) <= tolerance
-            )
-            if (
-                not zero_realized_placeholder
-                and _should_apply_metric(realized_rounded, order.realized_pnl)
+            # A persisted aggregate can legitimately net to zero (for example
+            # two opposite-profit partial fills). Missing evidence is None.
+            if realized_value is not None and (
+                abs(realized_value) > tolerance
+                or aggregated_metrics.get("realized_authoritative_zero") is True
             ):
-                updates["realized_pnl"] = realized_rounded
-            if (
-                not zero_realized_placeholder
-                and _should_apply_metric(realized_rounded, order.pnl)
-            ):
-                updates["pnl"] = realized_rounded
+                if _should_apply_metric(realized_rounded, order.realized_pnl):
+                    updates["realized_pnl"] = realized_rounded
+                if _should_apply_metric(realized_rounded, order.pnl):
+                    updates["pnl"] = realized_rounded
 
         agg_fill_time = aggregated_metrics.get("last_fill_time")
         if isinstance(agg_fill_time, datetime):
@@ -9574,6 +9579,9 @@ class OrderExecutionService:
     async def _apply_trade_update(
         self, order: OrderRecord, update: TradeUpdate
     ) -> OrderRecord:
+        # Aggregated snapshots below may mutate `order` before buffering. Keep
+        # the true pre-callback state for change detection and fill deltas.
+        previous_record = self._snapshot_order(order)
         updates: dict[str, Any] = {}
         incoming_metadata = validate_adapter_metadata(update.adapter_metadata)
         incoming_extensions = incoming_metadata.get("extensions")
@@ -9973,19 +9981,20 @@ class OrderExecutionService:
         elif order_pk is not None:
             try:
                 (
-                    fill_metrics_updated,
+                    persisted_fill_matched,
                     last_fill_time,
                 ) = await self._backfill_existing_fill_metrics_from_update(
                     order,
                     update,
                 )
             except Exception:
-                fill_metrics_updated = False
+                persisted_fill_matched = False
                 LOGGER.exception(
                     "Failed to backfill existing fill metrics",
                     extra={"orders.id": order_pk, "adapter_order_id": order.adapter_order_id},
                 )
-            if fill_metrics_updated:
+            if persisted_fill_matched:
+                fill_tracked = True
                 try:
                     aggregated_metrics = await self._repository.aggregate_fill_metrics(
                         order_pk
@@ -10035,18 +10044,24 @@ class OrderExecutionService:
                 allow_trade_metrics=allow_trade_metrics_initial,
             )
             updates.update(metric_updates)
-            epsilon = 1e-9
-            aggregated_metric_fields = {
-                key
-                for key, value in metric_updates.items()
-                if (
-                    value is not None
-                    and (
-                        not isinstance(value, (int, float))
-                        or abs(float(value)) > epsilon
-                    )
+            # Authority comes from persisted fills, not from whether the value
+            # differed from the order snapshot. An equal aggregate still blocks
+            # fallback addition of the same execution's callback.
+            if allow_trade_metrics_initial:
+                aggregate_commission = self._normalise_commission_value(
+                    aggregated_metrics.get("costs_total"),
+                    allow_zero=bool(aggregated_metrics.get("commission_authoritative_zero")),
                 )
-            }
+                if aggregate_commission is not None:
+                    aggregated_metric_fields.add("commission")
+                aggregate_realized = self._safe_float(aggregated_metrics.get("realized_pnl"))
+                if (
+                    self._allow_order_pnl_metric_updates(order)
+                    and aggregate_realized is not None
+                    and (abs(aggregate_realized) > 1e-9
+                         or aggregated_metrics.get("realized_authoritative_zero") is True)
+                ):
+                    aggregated_metric_fields.update({"realized_pnl", "pnl"})
             if any(field in metric_updates for field in trade_metric_fields):
                 trade_metrics_applied = True
             if metric_updates and order.id is not None:
@@ -10689,7 +10704,7 @@ class OrderExecutionService:
         if not updates:
             return order
 
-        await self._buffer_order_update(order, updates, event_time, update)
+        await self._buffer_order_update(previous_record, updates, event_time, update)
 
         if order.id is not None:
             for key in self._extract_execution_identifiers(update):
@@ -11157,6 +11172,18 @@ class OrderExecutionService:
         payload = self._serialise_record(record, event_time)
         if update and update.message:
             payload["event"] = _strip_account_fields(dict(update.message))
+        # Consumers may refresh their read model asynchronously. Never replay
+        # the full performance ledger on the order execution callback path.
+        accounting_fields = (
+            "filled_quantity", "avg_fill_price", "commission", "realized_pnl",
+            "entry_order_links", "position_effect", "parent_order_id",
+            "adapter_id", "account", "deployment_id", "package_version_id",
+        )
+        payload["pnl_invalidated"] = (
+            previous_record is None
+            or any(getattr(previous_record, key, None) != getattr(record, key, None)
+                   for key in accounting_fields)
+        )
         payload["status_changed"] = status_changed
         await self._publisher.publish(
             self._channel(self._settings.redis_status_channel), payload
@@ -11471,4 +11498,5 @@ class OrderExecutionService:
         if self._settings.redis_channel_prefix:
             return f"{self._settings.redis_channel_prefix}{name}"
         return name
+
 

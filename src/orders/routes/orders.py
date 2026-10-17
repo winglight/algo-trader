@@ -25,6 +25,7 @@ from src.orders.display_semantics import (
 from ati_shared_sdk.common.strategy_performance import StrategyPerformanceQuery
 from src.orders.strategy_performance import OrdersStrategyPerformanceRepository
 from src.orders.repository import OrderRepository
+from src.orders.order_performance import enrich_order_payloads
 from src.orders.service import (
     BrokerExitCleanupResult,
     BulkCancelResult,
@@ -946,6 +947,7 @@ async def list_orders(
         "page_size": page_size,
         "has_next": page * page_size < total,
     }
+    await enrich_order_payloads(repository, records, response["items"])
     if include_spec_exit_capability:
         response["specExitAdmission"] = await _spec_exit_admission_capability(repository)
     return response
@@ -1050,6 +1052,7 @@ async def get_order(order_id: int, request: Request) -> dict[str, Any]:
                 or not OrderExecutionService.spec_exit_record_matches_scope(record, scope)):
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"order {order_id} not found")
     response = {"order": _record_payload(record)}
+    await enrich_order_payloads(repository, [record], [response["order"]])
     if scoped:
         response["scopeVerified"] = "spec-exit.v1"
     return response
@@ -1493,4 +1496,5 @@ async def sync_orders(request: Request) -> dict[str, Any]:
         "status": sync_state,
         "received_at": datetime.now(timezone.utc).isoformat(),
     }
+
 
