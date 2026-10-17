@@ -998,11 +998,15 @@ async def get_order(order_id: int, request: Request) -> dict[str, Any]:
 
 
 @router.get("/orders/performance/v2/ledger")
-async def get_performance_ledger(request: Request) -> dict[str, Any]:
+async def get_performance_ledger(
+    request: Request, matched_reporting: bool = False,
+) -> dict[str, Any]:
     from src.orders.performance_service import PerformanceService, PerformanceScopeError
 
     try:
-        ledger = await PerformanceService(_get_repository(request)).ledger()
+        ledger = await PerformanceService(_get_repository(request)).ledger(
+            matched_reporting=matched_reporting,
+        )
     except PerformanceScopeError as exc:
         raise HTTPException(409, detail=str(exc)) from exc
     return ledger.to_read_model()
@@ -1431,3 +1435,4 @@ async def sync_orders(request: Request) -> dict[str, Any]:
         "status": sync_state,
         "received_at": datetime.now(timezone.utc).isoformat(),
     }
+

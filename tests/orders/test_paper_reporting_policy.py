@@ -122,7 +122,7 @@ async def test_paper_hard_error_blocks_and_live_orphan_is_strict():
 
 
 @pytest.mark.asyncio
-async def test_other_consumers_keep_strict_policy_even_on_paper():
+async def test_account_report_opts_in_but_raw_ledger_remains_strict():
     from datetime import date
     from types import SimpleNamespace
     from src.strategy_spec_service.reports_api import account_report
@@ -131,14 +131,26 @@ async def test_other_consumers_keep_strict_policy_even_on_paper():
     client = performance_client(repository)
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
         strategy_spec_repository=repository, orders_client=client)))
-    result = await account_report(request, grain='day', anchor_date=date(2026, 10, 1))
-    assert not result.get('reportingScope')
-    assert float(result['metrics']['netRealizedPnl']) == 294
-    repository.rows = [shared_close()[-1]]
-    result = await account_report(request, grain='day', anchor_date=date(2026, 10, 1))
-    assert result['quality']['status'] == 'INCOMPLETE'
-    assert result['metrics']['netRealizedPnl'] is None
-    assert not result.get('reportingScope')
+    try:
+        result = await account_report(request, grain='day', anchor_date=date(2026, 10, 1))
+        assert result['reportingScope']['policy'] == 'paper_matched_only'
+        assert result['quality']['status'] == 'PARTIAL'
+        assert float(result['metrics']['netRealizedPnl']) == 295
+        assert result['reportingScope']['excludedExecutionCount'] == 1
+        assert all(s['reportingScope']['policy'] == 'paper_matched_only' for s in result['strategies'])
+        assert result['reconciliation']['reportingScope'] == result['reportingScope']
+        strict = await client.get_performance_ledger()
+        assert strict.reporting_policy is None
+        assert float(strict.snapshot()['metrics']['netRealizedPnl']) == 294
+        repository.rows = [shared_close()[-1]]
+        result = await account_report(request, grain='day', anchor_date=date(2026, 10, 1))
+        assert result['quality']['status'] == 'EMPTY'
+        assert result['metrics']['netRealizedPnl'] is None
+        assert result['reportingScope']['hasMatchedTrades'] is False
+        strict = await client.get_performance_ledger()
+        assert strict.snapshot()['quality']['status'] == 'INCOMPLETE'
+    finally:
+        await client.aclose()
 
 
 @pytest.mark.asyncio
@@ -226,3 +238,46 @@ async def test_unavailable_calendar_discards_numeric_daily_values_under_hard_err
             return all(no_numbers(item) for item in value.values())
         return value == []
     assert no_numbers(result['charts'])
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('environment', ['LIVE', 'SIMULATED', 'unknown', None])
+async def test_account_report_keeps_orphan_strict_without_verified_paper(environment):
+    from datetime import date
+    from types import SimpleNamespace
+    from src.strategy_spec_service.reports_api import account_report
+    from tests.orders.performance_fixtures import performance_client
+    repository = paper_repository([shared_close()[-1]])
+    repository.performance_manifest_provider = AsyncMock(return_value=manifest(environment) if environment else None)
+    client = performance_client(repository)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+        strategy_spec_repository=repository, orders_client=client)))
+    try:
+        result = await account_report(request, grain='day', anchor_date=date(2026, 10, 1))
+        assert not result.get('reportingScope')
+        assert result['quality']['status'] == 'INCOMPLETE'
+        assert result['metrics']['netRealizedPnl'] is None
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_report_independent_metadata_and_ledger_reads_overlap():
+    import asyncio
+    from datetime import date
+    from types import SimpleNamespace
+    from src.strategy_spec_service.reports_api import account_report
+    from ati_shared_sdk.common.accounting.performance import PerformanceLedger
+    started = asyncio.Event()
+    async def ledger(**kwargs):
+        assert kwargs == {'matched_reporting': True}
+        await asyncio.wait_for(started.wait(), 0.5)
+        return PerformanceLedger([])
+    async def packages():
+        started.set()
+        return []
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+        strategy_spec_repository=SimpleNamespace(list_packages=packages),
+        orders_client=SimpleNamespace(get_performance_ledger=ledger))))
+    await account_report(request, grain='day', anchor_date=date(2026, 10, 1))
