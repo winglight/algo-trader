@@ -105,6 +105,8 @@ class OrderRecord(BaseModel):
 
     command_id: str | None = None
     client_order_id: str | None = None
+    spec_exit_key: str | None = None
+    spec_exit_dispatch_state: str | None = None
     adapter_id: str = ""
     adapter_order_id: str | None = None
     adapter_order_ref: str | None = None
@@ -194,6 +196,8 @@ class OrderRecord(BaseModel):
     _COLUMN_MAP: ClassVar[dict[str, str]] = {
         "command_id": "command_id",
         "client_order_id": "client_order_id",
+        "spec_exit_key": "spec_exit_key",
+        "spec_exit_dispatch_state": "spec_exit_dispatch_state",
         "adapter_id": "adapter_id",
         "adapter_order_id": "adapter_order_id",
         "adapter_order_ref": "adapter_order_ref",
