@@ -35,7 +35,7 @@ def _utc(value):
     return value.astimezone(timezone.utc)
 
 
-def _validate_rows(payload, *, symbol, timeframe, interval, selected_at, session, requirement, request_start, sessions):
+def _validate_rows(payload, *, symbol, timeframe, interval, selected_at, session, requirement, request_start, sessions, require_contiguous_context=False):
     if (payload.symbol != symbol or normalize_workflow_timeframe_token(payload.timeframe) != timeframe
             or payload.count != len(payload.items)):
         raise ReportInputsUnavailable('REPORT_HISTORY_IDENTITY_MISMATCH')
@@ -94,7 +94,8 @@ def _validate_rows(payload, *, symbol, timeframe, interval, selected_at, session
             if stamp >= request_start:
                 required_warmup.append(stamp)
             stamp += interval
-    required_warmup = required_warmup[-requirement.bar_warmup:] if requirement.bar_warmup else []
+    if not require_contiguous_context:
+        required_warmup = required_warmup[-requirement.bar_warmup:] if requirement.bar_warmup else []
     observed_warmup = {_utc(bar['timestamp']) for bar in warmup}
     if len(required_warmup) < requirement.bar_warmup or any(stamp not in observed_warmup for stamp in required_warmup):
         raise ReportInputsUnavailable('REPORT_WARMUP_BARS_INCOMPLETE')
@@ -106,6 +107,8 @@ def _validate_rows(payload, *, symbol, timeframe, interval, selected_at, session
                 'request': {'start': request_start.isoformat(), 'end': close.isoformat(), 'scheduleBackfill': False},
                 'normalizationVersion': 'explicit-interval-start.v1', 'closureEvidence': sorted(closures),
                 'sourceSessionPolicy': 'preserve-returned-causal-context',
+                'initialStatePolicy': 'canonical-initial-state-at-fixed-source-start' if require_contiguous_context else 'canonical-initial-state-at-source-start',
+                'stateSourceStart': request_start.isoformat(),
                 'scoredSessionPolicy': 'XNYS-cash-RTH',
                 'adjustmentView': 'provider-unspecified',
                 'rawContentHash': input_digest({'rows': raw}),
@@ -122,7 +125,7 @@ class CachedReportHistoryProvider:
         self.calendar = calendar or CashEquityCalendar()
         self.clock = clock or (lambda: datetime.now(timezone.utc))
 
-    async def prepare(self, *, symbol, timeframe, selected_at, session, requirement):
+    async def prepare(self, *, symbol, timeframe, selected_at, session, requirement, history_anchor=None, require_contiguous_context=False):
         selected_at = _utc(selected_at)
         timeframe = normalize_workflow_timeframe_token(timeframe)
         seconds = require_fixed_bar_timeframe_seconds(timeframe)
@@ -132,10 +135,15 @@ class CachedReportHistoryProvider:
         if _utc(self.clock()) < close + timedelta(minutes=5):
             raise ReportInputsUnavailable('REPORT_SESSION_NOT_FINAL')
         requirement = HistoryRequirement.coerce(requirement)
-        start = min(HistoryCoveragePlanner.conservative_start(selected_at, requirement, bar_interval_seconds=seconds),
-                    selected_at - timedelta(days=14))
+        anchor = _utc(history_anchor) if history_anchor is not None else selected_at
+        if anchor > selected_at:
+            raise ReportInputsUnavailable('REPORT_HISTORY_ANCHOR_AFTER_SELECTION')
+        if require_contiguous_context and history_anchor is None:
+            raise ReportInputsUnavailable('REPORT_STATE_SOURCE_ANCHOR_REQUIRED')
+        start = min(HistoryCoveragePlanner.conservative_start(anchor, requirement, bar_interval_seconds=seconds),
+                    anchor - timedelta(days=14))
         # This is an acquisition bound, never a substitute for exact readiness.
-        if selected_at - start > timedelta(days=366):
+        if anchor - start > timedelta(days=366):
             raise ReportInputsUnavailable('REPORT_HISTORY_REQUIREMENT_TOO_LARGE')
         start -= timedelta(seconds=start.timestamp() % seconds)
         try:
@@ -150,4 +158,6 @@ class CachedReportHistoryProvider:
             day += timedelta(days=1)
         return await asyncio.to_thread(_validate_rows, payload, symbol=symbol, timeframe=timeframe,
             interval=timedelta(seconds=seconds), selected_at=selected_at, session=session,
-            requirement=requirement, request_start=start, sessions=tuple(sessions))
+            requirement=requirement, request_start=start, sessions=tuple(sessions),
+            require_contiguous_context=require_contiguous_context)
+
