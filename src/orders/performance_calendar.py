@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, Mapping
 
 from fastapi import HTTPException
 
-from ati_shared_sdk.common.accounting.performance import MARKET_TZ, aggregate
+from ati_shared_sdk.common.accounting.performance import MARKET_TZ, Round, aggregate
 from .performance_service import PerformanceScopeError, PerformanceService
 
 
@@ -71,17 +72,49 @@ async def calendar_snapshot(
         month_anchor=month_anchor,
         strategy_options=sorted({e["owner"] for e in ledger.events}),
         base_symbols=sorted({e["symbol"] for e in ledger.events}),
+        rounds_by_id=ledger.rounds,
     )
 
 
 def build_calendar(
-    snap: dict[str, Any], *, month_anchor: date, strategy_options=None, base_symbols=None
+    snap: dict[str, Any], *, month_anchor: date, strategy_options=None, base_symbols=None,
+    rounds_by_id: Mapping[str, Round] | None = None,
 ) -> dict[str, Any]:
     events, rounds, m = snap["events"], snap["rounds"], snap["metrics"]
+    # A time-filtered snapshot only includes rounds completed inside its window.
+    # Use the full replay's metadata so earlier partial exits retain the same
+    # identity, including when the final close is outside the selected period.
+    round_dates = {r["id"]: (r["openedAt"], r["at"]) for r in rounds}
+    if rounds_by_id is not None:
+        round_dates.update({
+            identifier: (cycle.opened_at, cycle.closed_at)
+            for identifier, cycle in rounds_by_id.items()
+        })
+
+    def round_trip_fields(event):
+        identifier = event.get("roundId") if event.get("entryId") else None
+        opened_at, closed_at = round_dates.get(identifier, (None, None))
+        return {
+            # Canonical IDs contain account scope. Only expose an opaque,
+            # deterministic identity; never infer one from symbol or entry ID.
+            "RoundTripID": (
+                "round-" + hashlib.sha256(identifier.encode("utf-8")).hexdigest()
+                if identifier else None
+            ),
+            "RoundTripOpenDateTime": opened_at.isoformat() if opened_at else None,
+            "RoundTripCloseDateTime": closed_at.isoformat() if closed_at else None,
+            "RoundTripCompleted": bool(
+                closed_at
+                and closed_at.astimezone(MARKET_TZ).date()
+                == event["at"].astimezone(MARKET_TZ).date()
+            ),
+        }
+
     trades = [
         {
             "TransactionID": e["id"],
             "EntryTransactionID": e["entryId"],
+            **round_trip_fields(e),
             "Symbol": e["symbol"],
             "TradeDate": e["at"].astimezone(MARKET_TZ).date().isoformat(),
             "DateTime": e["at"].isoformat(),
