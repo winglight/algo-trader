@@ -61,7 +61,7 @@ def setup_registry(monkeypatch):
 
 def test_collector_registration_heartbeat_cleanup(monkeypatch, tmp_path):
     registry = setup_registry(monkeypatch)
-    monkeypatch.setattr("scripts.env._env_shared._is_docker_runtime", lambda: True)
+    monkeypatch.setattr("tools.service_watchdog._collector_docker_runtime", lambda: True)
     item = collector(tmp_path)
 
     async def run():
@@ -107,7 +107,7 @@ def test_collector_addresses_follow_runtime_convention(monkeypatch, tmp_path):
 
     async def run():
         for docker, host, expected in [(False, "0.0.0.0", "127.0.0.1"), (True, "10.1.2.3", "10.1.2.3")]:
-            monkeypatch.setattr("scripts.env._env_shared._is_docker_runtime", lambda docker=docker: docker)
+            monkeypatch.setattr("tools.service_watchdog._collector_docker_runtime", lambda docker=docker: docker)
             item = collector(tmp_path, host=host)
             item.start_discovery()
             await item._registration_task
@@ -176,7 +176,7 @@ def test_real_http_listener_is_advertised_and_resolvable(monkeypatch, tmp_path):
 
     from ati_shared_sdk.common.audit_discovery import resolve_audit_endpoint
     registry = setup_registry(monkeypatch)
-    monkeypatch.setattr("scripts.env._env_shared._is_docker_runtime", lambda: False)
+    monkeypatch.setattr("tools.service_watchdog._collector_docker_runtime", lambda: False)
     item = collector(tmp_path, host="127.0.0.1", port=0)
     item._server = None
     item.start()
@@ -379,6 +379,38 @@ def test_unreadable_shared_file_preserves_explicit_connection(monkeypatch):
 
     def unavailable(*args):
         raise PermissionError("unreadable")
-    monkeypatch.setattr("scripts.env._env_shared.load_env_file", unavailable)
+    monkeypatch.setattr("ati_shared_sdk.common.env_shared.load_env_file", unavailable)
     monkeypatch.setenv("REDIS_URL", "redis://explicit:6379")
     assert _collector_registry_environment()["REDIS_URL"] == "redis://explicit:6379"
+
+
+
+def test_packaged_watchdog_discovery_never_imports_source_scripts(monkeypatch, tmp_path):
+    """Cloud image ships tools + SDK, not the Runtime scripts package."""
+    import builtins
+    original_import = builtins.__import__
+    def packaged_import(name, *args, **kwargs):
+        if name == "scripts" or name.startswith("scripts."):
+            raise ModuleNotFoundError("No module named 'scripts'")
+        return original_import(name, *args, **kwargs)
+    registry = setup_registry(monkeypatch)
+    monkeypatch.setattr(builtins, "__import__", packaged_import)
+    async def run():
+        item = collector(tmp_path)
+        item.start_discovery()
+        assert item._registration_task is not None
+        await item._registration_task
+        assert registry.writes > 0
+        await item.stop_discovery()
+        assert registry.closed
+    asyncio.run(run())
+
+
+def test_collector_environment_failure_does_not_abort_watchdog(monkeypatch, tmp_path, capsys):
+    def unavailable():
+        raise ModuleNotFoundError("unexpected optional dependency")
+    monkeypatch.setattr("tools.service_watchdog._collector_registry_environment", unavailable)
+    item = collector(tmp_path)
+    item.start_discovery()
+    assert item._registration_task is None
+    assert "collector discovery initialization failed: ModuleNotFoundError" in capsys.readouterr().out

@@ -462,7 +462,7 @@ class StudioWorkerPoolConfig:
 
 def _collector_registry_environment() -> dict[str, str]:
     """Select existing shared connection/registry settings for the collector."""
-    from scripts.env._env_shared import load_env_file
+    from ati_shared_sdk.common.env_shared import load_env_file
 
     try:
         shared = load_env_file(Path(_PROJECT_ROOT) / ".env")
@@ -471,6 +471,10 @@ def _collector_registry_environment() -> dict[str, str]:
         shared = {}
     keys = ("REDIS_URL", "SERVICE_DISCOVERY_REGISTRY_KEY", "AUDIT_SERVICE_REGISTRY_KEY")
     return {key: os.environ.get(key, shared.get(key, "")) for key in keys}
+
+
+def _collector_docker_runtime() -> bool:
+    return bool(os.getenv("DOCKER_CONTAINER")) or Path("/.dockerenv").exists()
 
 
 class EventCollector:
@@ -529,14 +533,14 @@ class EventCollector:
         """Schedule registration on the watchdog loop without delaying startup."""
         if not self.enabled or self._server is None or self._registration_task is not None:
             return
-        connection = _collector_registry_environment()
-        redis_url = connection["REDIS_URL"].strip()
-        registry_key = connection["SERVICE_DISCOVERY_REGISTRY_KEY"].strip() or "services:registry"
-        audit_registry_key = connection["AUDIT_SERVICE_REGISTRY_KEY"].strip() or registry_key
-        if not redis_url:
-            _log("collector discovery unavailable: REDIS_URL is absent")
-            return
         try:
+            connection = _collector_registry_environment()
+            redis_url = connection["REDIS_URL"].strip()
+            registry_key = connection["SERVICE_DISCOVERY_REGISTRY_KEY"].strip() or "services:registry"
+            audit_registry_key = connection["AUDIT_SERVICE_REGISTRY_KEY"].strip() or registry_key
+            if not redis_url:
+                _log("collector discovery unavailable: REDIS_URL is absent")
+                return
             from ati_shared_sdk.common.discovery import (
                 RedisServiceDiscovery,
                 ServiceEndpointResolver,
@@ -549,11 +553,12 @@ class EventCollector:
             )
             from ati_shared_sdk.redis_client.settings import RedisSettings
             from redis import asyncio as redis_asyncio
-            from scripts.env._env_shared import resolve_service_registry_host
 
             # Match the existing environment generator's Docker/native address
             # convention. Bind addresses must never be advertised as 0.0.0.0.
-            host = resolve_service_registry_host(self._config.host, "service-watchdog")
+            host = self._config.host
+            if _collector_docker_runtime() and host in {"127.0.0.1", "localhost", "0.0.0.0"}:
+                host = "service-watchdog"
             if host in {"0.0.0.0", "::"}:
                 host = "127.0.0.1"
             port = self._server.server_address[1]
@@ -3637,4 +3642,5 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
 
