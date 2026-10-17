@@ -44,6 +44,7 @@ def combinations(request: Request):
         state.screeners_client = client
     return CombinationReports(
         repository(request), state.strategy_spec_service, screeners_client=client,
+        refresh_service=getattr(state, "combination_refresh_service", None),
         request_headers={key: value for key, value in request.headers.items()
                          if key.lower() in {"authorization", "x-request-id"}},
     )
@@ -105,12 +106,33 @@ class AutoUpdateRequest(BaseModel):
     expectedRevision: int = Field(gt=0)
 
 
+class ReplanDayRequest(BaseModel):
+    expectedRevision: int = Field(gt=0)
+    requestId: str = Field(min_length=16, max_length=64, pattern=r"^[a-zA-Z0-9-]+$")
+
+
+@router.post("/combinations/{combo_id}/days/{session_date}/replan")
+async def combination_replan(combo_id: str, session_date: date, payload: ReplanDayRequest, request: Request):
+    refresh = getattr(request.app.state, "combination_refresh_service", None)
+    if refresh is None:
+        raise HTTPException(409, detail="REPORT_HISTORICAL_ENGINE_UNAVAILABLE")
+    try:
+        return await refresh.request_replan(combo_id, session_date,
+            expected_revision=payload.expectedRevision, request_id=payload.requestId)
+    except KeyError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+
+
 @router.patch("/combinations/{combo_id}")
 async def combination_auto_update(combo_id: str, payload: AutoUpdateRequest, request: Request):
     try:
         return await combinations(request).set_auto_update(
             combo_id, payload.autoUpdate, payload.expectedRevision
         )
+    except KeyError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(409, detail=str(exc)) from exc
 
