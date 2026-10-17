@@ -1,0 +1,89 @@
+# Local combination report refresh
+
+## Execution boundary
+
+SPEC owns durable report jobs and immutable daily results. Screeners owns the
+append-only scan archive. Shared SDK owns the causal selector and the same
+historical replay loop, economic accounting and vector workflow adapters used by
+Cloud. No report job creates an order, deployment, research session or broker
+subscription. Only frozen JSON enters the CPU runner, through `asyncio.to_thread`.
+
+The supported capability is evaluated per frozen strategy bundle. The initial
+subset is deterministic single-asset, single-timeframe Strategy V3 workflows for
+USD cash equities, with supported Risk/EE/fill/fee policies and `flattenAtEnd=true`.
+Stateful, multi-asset, unsupported instrument/universe and explicitly requested
+but unattested price-view requirements fail closed. Missing shared runtime or
+history provider also leaves `autoUpdateAvailable=false`.
+
+## Frozen inputs and results
+
+- Published bundle, execution defaults, Screener definition, selector version and
+  snapshot hash freeze when the combination is created
+- Versioned XNYS calendar includes holidays, half-days and daylight-saving time
+- Every twenty minutes, selection requires three distinct logical scan
+  appearances and admits at most three independent instances per day
+- Scan evidence distinguishes complete empty results from partial/failed/missing
+  scans. Source observation time, original snapshot identity, expiry, plan and
+  complete revision hashes remain immutable; cached receipt time is not freshness
+- Instrument tick size and identity come from matching existing contract-detail
+  evidence frozen into the scan archive, never a guessed price grid
+- Each instance scores from its selected time to the actual cash-session close.
+  Earlier bars warm indicators only. Warmup preserves the provider's entire
+  returned causal context, including extended hours, while proving required RTH
+  slots. It cannot contribute trades, fees or PnL
+- Cached history requires explicit valid interval boundaries and complete score
+  coverage. Provider-null closure flags are accepted only with elapsed explicit
+  interval evidence after close plus five minutes. Explicit `false` remains
+  unavailable. History requests disable backfill
+- The existing history API does not attest split/dividend adjustment. For bundles
+  with no explicit view requirement, the result says `priceView=provider-unspecified`.
+  This does not establish raw or Cloud-adjusted-price equivalence
+- Net PnL, gross realized PnL and fees come from verified engine facts. Trade count
+  counts fully closed entry groups; partial-close slices are not additional
+  rounds. Unknown values stay null; proven zero-selection days are zero.
+  Win rate, profit factor and Sharpe remain unavailable in this endpoint
+
+## Scheduling, transactions and revisions
+
+One scheduler and two bounded workers run in the SPEC application. Scheduling
+starts only after real close plus five minutes. Lease renewal, cooperative stop,
+retry backoff and desired-head generations fence stale/superseded workers.
+Result insertion, day activation and combination revision advancement commit
+atomically. Published state-change notifications occur after commit; notification
+failure does not roll back persisted facts.
+
+Pausing auto update blocks future automatic submissions. Already submitted queued
+or running work can finish or continue under its exact valid lease. Disabling is
+always allowed even if the current strategy capability has become unavailable.
+
+Existing durable heads avoid downloading all historical inputs each minute.
+Known engine changes trigger re-preparation. Unannounced historical source
+corrections are not discovered automatically. The report's explicit single-day
+"重新检查输入" action rechecks a known corrected/failed day:
+
+`POST /spec/reports/v2/combinations/{comboId}/days/{YYYY-MM-DD}/replan`
+
+Body: `{"expectedRevision": 12, "requestId": "unique-client-request-id"}`.
+The existing date and revision are checked transactionally; a fresh conflict
+returns 409 without enqueueing. The request key is idempotent per combination,
+and a same-key/same-date retry returns its original submission before fetching
+inputs, regardless of later data/engine changes. A different date conflicts.
+Response fields are `jobId`, `state`, `reused`, `comboId`, `sessionDate`. The job is
+the original request receipt and can later be superseded by a prepared generation;
+clients refresh the combination/day to display current progress.
+
+## Storage and verification
+
+Schema sources are `data/algo_trader.sql` plus the two 20261017 migrations for scan
+archives and report jobs. No production migration is performed by this change's
+offline verification. Screeners archive history starts when capture is installed;
+pre-existing unarchived days stay unavailable rather than being reconstructed
+from current scanner membership.
+
+Tests cover the real `StrategyPackageBundle` through SPEC model conversion into
+the shared Workflow/Risk/EE engine, causal scans, final bar and warmup gaps,
+calendar boundaries, actual fees, independent rounds, immutable results,
+generation/lease fencing, pause, idempotent replan, notifications and shutdown.
+Repository transaction tests use SQLite with a serialized lock adapter; separate
+probes exercise the real SDK session commit/rollback wrapper. They do not replace
+a MariaDB integration test of production row locks or DDL.
