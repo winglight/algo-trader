@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 from dataclasses import dataclass, asdict
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 import json
 import logging
@@ -225,6 +225,22 @@ class CombinationRefreshService:
         consumed = sorted(scan.content_hash for scan in scans if scan.available_at <= cutoff)
         return selection, consumed
 
+    @staticmethod
+    def _history_anchor(row):
+        # The combination's selected historical range defines one canonical
+        # initial state. Do not move it forward with each report session.
+        start = row.get("history_start")
+        if start is None:
+            created = row["created_at"]
+            if isinstance(created, str):
+                created = datetime.fromisoformat(created)
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=UTC)
+            start = created.astimezone(MARKET_TZ).date()
+        if isinstance(start, str):
+            start = date.fromisoformat(start)
+        return datetime.combine(start, datetime.min.time(), MARKET_TZ).astimezone(UTC)
+
     async def prepare_day(self, row, session: CashSession) -> PreparedReportDay:
         if session.closed or self.clock().astimezone(timezone.utc) < session.session_close + timedelta(minutes=5):
             raise ReportInputsUnavailable("REPORT_SESSION_NOT_FINAL")
@@ -245,6 +261,7 @@ class CombinationRefreshService:
                 instrument_id=item.instrument_id,
                 instrument_spec=selected_row["fields"].get("reportInstrumentSpec"),
                 selected_at=item.selected_at, calendar=session.payload(),
+                history_anchor=self._history_anchor(row),
             )
             instances.append(prepared)
         manifest = {
@@ -417,3 +434,4 @@ class CombinationRefreshService:
             except Exception:
                 LOGGER.exception("Combination report worker failed")
             await asyncio.sleep(1)
+
