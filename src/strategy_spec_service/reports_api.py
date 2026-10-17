@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from datetime import date, datetime
 from typing import Any
 
@@ -122,7 +124,16 @@ async def account_report(
     repo = repository(request)
     anchor = anchor_date or datetime.now(MARKET_TZ).date()
     start, end = period_bounds(grain, anchor)
-    ledger = await load_performance_ledger(getattr(request.app.state, "orders_client", None))
+    orders_client = getattr(request.app.state, "orders_client", None)
+    if orders_client is None:
+        await load_performance_ledger(None)
+    # Independent reads should not add their latencies. The ledger remains
+    # request-scoped; never cache financial results across fills/profile switches.
+    ledger, packages = await asyncio.gather(
+        load_performance_ledger(orders_client,
+                                matched_reporting=True),
+        repo.list_packages(),
+    )
     snapshot = ledger.snapshot(start=start, end=end)
     result = {key: value for key, value in snapshot.items() if key not in {"events", "rounds"}}
     result["scope"] = {
@@ -132,7 +143,7 @@ async def account_report(
         "toExclusive": end.astimezone(MARKET_TZ).date().isoformat(),
         "asOf": datetime.now(MARKET_TZ).isoformat(),
     }
-    names = {int(p["id"]): p["name"] for p in await repo.list_packages()}
+    names = {int(p["id"]): p["name"] for p in packages}
     strategies = []
     ids = sorted({e["packageId"] for e in snapshot["events"] if e["packageId"] is not None})
     for identifier in ids:
@@ -145,6 +156,7 @@ async def account_report(
                 "name": names.get(identifier, first["name"]),
                 "versions": [c for c in scoped["contributions"]],
                 "quality": scoped["quality"],
+                **({"reportingScope": scoped["reportingScope"]} if "reportingScope" in scoped else {}),
                 **scoped["metrics"],
             }
         )
@@ -165,6 +177,7 @@ async def account_report(
                 "name": first["name"],
                 "versions": scoped["contributions"],
                 "quality": scoped["quality"],
+                **({"reportingScope": scoped["reportingScope"]} if "reportingScope" in scoped else {}),
                 **scoped["metrics"],
             }
         )
@@ -174,5 +187,7 @@ async def account_report(
         "manualAndUnattributed": other["metrics"]["netRealizedPnl"],
         "status": snapshot["quality"]["status"],
         "brokerDelta": None,
+        **({"reportingScope": snapshot["reportingScope"]} if "reportingScope" in snapshot else {}),
     }
     return result
+
