@@ -3376,13 +3376,13 @@ class RiskService:
         side: OrderSide,
         position: PositionState | None,
         rule_id: str | None,
-    ) -> None:
+    ) -> bool:
         client = self._orders_client
         if client is None:
-            return
+            return True
         cancel_matching = getattr(client, "cancel_matching_exit_orders", None)
         if not callable(cancel_matching):
-            return
+            return True
         contract_id = position.contract_id if position is not None else None
         local_symbol = position.local_symbol if position is not None else None
         try:
@@ -3408,7 +3408,9 @@ class RiskService:
                 },
                 exc_info=True,
             )
-            return
+            return False
+        if not isinstance(result, Mapping):
+            return False
         cancelled = result.get("cancelled") if isinstance(result, Mapping) else None
         failed = result.get("failed") if isinstance(result, Mapping) else None
         if cancelled or failed:
@@ -3426,6 +3428,7 @@ class RiskService:
                     "failed": failed,
                 },
             )
+        return not bool(failed)
 
     def _resolve_reduce_target_abs(
         self,
@@ -4087,13 +4090,15 @@ class RiskService:
             sec_type=position.sec_type,
             exchange=position.exchange,
         )
-        await self._cancel_conflicting_broker_exit_orders(
+        cleanup_confirmed = await self._cancel_conflicting_broker_exit_orders(
             symbol=symbol,
             account=resolved_account,
             side=expected_side,
             position=position,
             rule_id=pending.event.rule_id,
         )
+        if not cleanup_confirmed:
+            return False, "broker_exit_cleanup_unconfirmed", resolved_account
         pending.action = RiskAction(
             action=pending.action.action,
             symbol=pending.action.symbol,
@@ -6968,8 +6973,7 @@ class RiskService:
                 return
             try:
                 response = await modify_stop_order(
-                    id=existing.order_id,
-                    client_order_id=existing.client_order_id,
+                    **self._order_identifier(existing.order_id, existing.client_order_id),
                     stop_price=float(target_price),
                     reason="spec_ee_move_stop",
                 )
@@ -7014,9 +7018,19 @@ class RiskService:
             target_price=target_price,
             position_state=position_state,
         )
+        # Reserve the stable client identity before the transport await. A lost
+        # response must not create a new protective order on the next quote.
+        self._protective_stops[key] = _ProtectiveStopState(
+            symbol=submission.symbol, account=submission.account, side=submission.side,
+            quantity=float(submission.quantity), stop_price=float(target_price),
+            client_order_id=submission.client_order_id, order_id=None,
+            submitted_at=now, updated_at=now,
+        )
         try:
             response = await client.submit_order(submission)
-        except OrdersClientError:
+        except OrdersClientError as exc:
+            if isinstance(exc, OrdersClientResponseError) and 400 <= exc.status_code < 500 and exc.status_code not in {408, 409, 429}:
+                self._protective_stops.pop(key, None)
             LOGGER.exception(
                 "Failed to submit protective stop | symbol=%s rule_id=%s target=%s",
                 context.symbol,
@@ -7028,11 +7042,19 @@ class RiskService:
             return
         order_id = self._to_int(response.get("id")) if isinstance(response, Mapping) else None
         status = self._to_text(response.get("status")) if isinstance(response, Mapping) else None
+        if isinstance(response, Mapping) and self._is_unfilled_terminal_exit_order(response):
+            self._protective_stops.pop(key, None)
+            self._append_exit_log(symbol=context.symbol, event="exit.protection.rejected",
+                                  level="ERROR", details={"order_id": order_id, "status": status})
+            return
+        accepted_quantity = self._to_float(response.get("quantity")) if isinstance(response, Mapping) else None
+        if accepted_quantity is None or not math.isfinite(accepted_quantity) or accepted_quantity <= 0:
+            accepted_quantity = float(submission.quantity)
         self._protective_stops[key] = _ProtectiveStopState(
             symbol=submission.symbol,
             account=submission.account,
             side=submission.side,
-            quantity=float(submission.quantity),
+            quantity=accepted_quantity,
             stop_price=float(target_price),
             client_order_id=submission.client_order_id,
             order_id=order_id,
@@ -7210,24 +7232,18 @@ class RiskService:
                 )
                 self._sync_spec_ee_take_profit_state(record=record, context=context, target_price=existing.target_price)
                 return
-            try:
-                await client.cancel_order(
-                    id=existing.order_id,
-                    client_order_id=existing.client_order_id,
-                    reason="spec_ee_move_take_profit",
-                )
-            except OrdersClientError:
-                LOGGER.warning(
-                    "Failed to cancel previous take-profit target before replacement | symbol=%s order_id=%s client_order_id=%s",
-                    existing.symbol,
-                    existing.order_id,
-                    existing.client_order_id,
-                    exc_info=True,
-                )
+            if not await self._cancel_tracked_take_profit_target(
+                record=record, context=context, reason="spec_ee_move_take_profit",
+            ):
                 self._sync_spec_ee_take_profit_state(record=record, context=context, target_price=existing.target_price)
                 return
             existing_cancelled = True
-            self._take_profit_targets.pop(key, None)
+            position_state = await self._state_store.get_position(
+                context.symbol, contract_id=context.contract_id, local_symbol=context.local_symbol,
+            )
+            if position_state is None or position_state.quantity * context.quantity <= 0:
+                return
+            context = replace(context, quantity=position_state.quantity)
         submission = self._build_spec_take_profit_submission(
             record=record,
             context=context,
@@ -7236,9 +7252,19 @@ class RiskService:
             target_price=target_price,
             position_state=position_state,
         )
+        # Reserve the stable client identity before the transport await. A lost
+        # response must not create a new protective order on the next quote.
+        self._take_profit_targets[key] = _TakeProfitTargetState(
+            symbol=submission.symbol, account=submission.account, side=submission.side,
+            quantity=float(submission.quantity), target_price=float(target_price),
+            client_order_id=submission.client_order_id, order_id=None,
+            submitted_at=now, updated_at=now,
+        )
         try:
             response = await client.submit_order(submission)
-        except OrdersClientError:
+        except OrdersClientError as exc:
+            if isinstance(exc, OrdersClientResponseError) and 400 <= exc.status_code < 500 and exc.status_code not in {408, 409, 429}:
+                self._take_profit_targets.pop(key, None)
             LOGGER.exception(
                 "Failed to submit take-profit target | symbol=%s rule_id=%s target=%s",
                 context.symbol,
@@ -7250,11 +7276,19 @@ class RiskService:
             return
         order_id = self._to_int(response.get("id")) if isinstance(response, Mapping) else None
         status = self._to_text(response.get("status")) if isinstance(response, Mapping) else None
+        if isinstance(response, Mapping) and self._is_unfilled_terminal_exit_order(response):
+            self._take_profit_targets.pop(key, None)
+            self._append_exit_log(symbol=context.symbol, event="exit.protection.rejected",
+                                  level="ERROR", details={"order_id": order_id, "status": status})
+            return
+        accepted_quantity = self._to_float(response.get("quantity")) if isinstance(response, Mapping) else None
+        if accepted_quantity is None or not math.isfinite(accepted_quantity) or accepted_quantity <= 0:
+            accepted_quantity = float(submission.quantity)
         self._take_profit_targets[key] = _TakeProfitTargetState(
             symbol=submission.symbol,
             account=submission.account,
             side=submission.side,
-            quantity=float(submission.quantity),
+            quantity=accepted_quantity,
             target_price=float(target_price),
             client_order_id=submission.client_order_id,
             order_id=order_id,
@@ -7274,94 +7308,120 @@ class RiskService:
             },
         )
 
-    async def _cancel_protective_stop(
-        self,
-        client: OrdersClient,
-        state: _ProtectiveStopState,
-    ) -> None:
-        if state.order_id is None and not state.client_order_id:
-            return
-        cancel_order = getattr(client, "cancel_order", None)
-        if not callable(cancel_order):
-            return
+    @staticmethod
+    def _order_identifier(order_id: int | None, client_order_id: str | None) -> dict[str, Any]:
+        # Orders accepts exactly one identifier, even when both refer to the same order.
+        return {"id": order_id} if order_id is not None else {"client_order_id": client_order_id}
+
+    async def _read_tracked_exit_order(self, state: Any) -> Mapping[str, Any] | None:
+        """Recover a terminal response by its exact ID; absence never releases a reservation."""
+        list_orders = getattr(self._orders_client, "list_orders", None)
+        if not callable(list_orders):
+            return None
+        page = 1
         try:
-            await cancel_order(
-                id=state.order_id,
-                client_order_id=state.client_order_id,
-                reason="spec_ee_move_stop",
-            )
+            while True:
+                payload = await list_orders({"symbol": state.symbol, "include_deleted": True,
+                                             "page": page, "page_size": 100})
+                items = payload.get("items") if isinstance(payload, Mapping) else None
+                if not isinstance(items, list):
+                    return None
+                for item in items:
+                    if not isinstance(item, Mapping):
+                        continue
+                    matched = (self._to_int(item.get("id")) == state.order_id
+                               if state.order_id is not None else
+                               item.get("client_order_id") == state.client_order_id)
+                    if matched:
+                        return item
+                total = self._to_int(payload.get("total"))
+                if len(items) < 100 or total is None or page * 100 >= total:
+                    return None
+                page += 1
         except OrdersClientError:
-            LOGGER.warning(
-                "Failed to cancel previous protective stop before replacement | symbol=%s order_id=%s client_order_id=%s",
-                state.symbol,
-                state.order_id,
-                state.client_order_id,
-                exc_info=True,
-            )
+            return None
 
-    async def _cancel_tracked_protective_stop(
+    async def _cancel_tracked_exit_order(
         self,
         *,
-        record: Any,
+        states: MutableMapping[str, Any],
+        key: str,
         context: PositionRiskContext,
         reason: str,
-    ) -> None:
-        key = self._protective_stop_key(record=record, context=context)
-        state = self._protective_stops.pop(key, None)
+    ) -> bool:
+        state = states.get(key)
         if state is None:
-            return
-        LOGGER.info(
-            "Cancelling tracked protective stop | symbol=%s order_id=%s reason=%s",
-            state.symbol,
-            state.order_id,
-            reason,
-        )
+            return True
         if state.order_id is None and not state.client_order_id:
-            return
+            states.pop(key, None)  # Virtual stops have no broker quantity reservation.
+            return True
         client = self._orders_client
-        if client is None:
-            return
-        await self._cancel_protective_stop(client, state)
-
-    async def _cancel_tracked_take_profit_target(
-        self,
-        *,
-        record: Any,
-        context: PositionRiskContext,
-        reason: str,
-    ) -> None:
-        key = self._take_profit_target_key(record=record, context=context)
-        state = self._take_profit_targets.pop(key, None)
-        if state is None:
-            return
-        LOGGER.info(
-            "Cancelling tracked take-profit target | symbol=%s order_id=%s reason=%s",
-            state.symbol,
-            state.order_id,
-            reason,
-        )
-        if state.order_id is None and not state.client_order_id:
-            return
-        client = self._orders_client
-        if client is None:
-            return
         cancel_order = getattr(client, "cancel_order", None)
         if not callable(cancel_order):
-            return
+            return False
         try:
-            await cancel_order(
-                id=state.order_id,
-                client_order_id=state.client_order_id,
+            result = await cancel_order(
+                **self._order_identifier(state.order_id, state.client_order_id),
                 reason=reason,
             )
         except OrdersClientError:
+            # Keep the known broker order. A timeout/rejection is not cancellation.
             LOGGER.warning(
-                "Failed to cancel tracked take-profit target | symbol=%s order_id=%s client_order_id=%s",
-                state.symbol,
-                state.order_id,
-                state.client_order_id,
-                exc_info=True,
+                "Protective exit handoff blocked; cancellation unconfirmed | symbol=%s order_id=%s",
+                state.symbol, state.order_id, exc_info=True,
             )
+            result = await self._read_tracked_exit_order(state)
+        if not isinstance(result, Mapping):
+            return False
+        status = str(result.get("status") or "")
+        filled = self._to_float(result.get("filled_quantity", result.get("filledQuantity", result.get("filled", 0))))
+        if filled is None or not math.isfinite(filled) or filled < 0:
+            return False
+        terminal = status in {
+            OrderStatus.CANCELLED.value, OrderStatus.API_CANCELLED.value,
+            OrderStatus.FILLED.value, OrderStatus.INACTIVE.value, OrderStatus.REJECTED.value,
+        }
+        if not terminal:
+            return False
+        # Read after cancellation, rather than reusing the event's partial-fill snapshot.
+        positions = await self.refresh_positions_from_account(reason="protective_exit_handoff")
+        if positions is None:
+            return False
+        matching = [p for p in positions
+                    if self._normalize_symbol(p.symbol) == self._normalize_symbol(context.symbol)
+                    and self._normalize_account(p.account) == self._normalize_account(context.account)
+                    and (context.contract_id is None or p.contract_id == context.contract_id)
+                    and (context.contract_id is not None or not context.local_symbol or p.local_symbol == context.local_symbol)]
+        if len(matching) > 1:
+            return False
+        quantity = float(matching[0].quantity) if matching else 0.0
+        epsilon = self._exit_position_epsilon
+        if abs(quantity) <= epsilon or quantity * context.quantity <= 0:
+            states.pop(key, None)
+            return False  # This event belongs to the old position, never reverse it.
+        remaining_capacity = max(0.0, float(state.quantity) - filled)
+        if status == OrderStatus.FILLED.value or abs(quantity) > remaining_capacity + epsilon:
+            return False  # Filled stop and account projection have not converged.
+        states.pop(key, None)
+        return True
+
+    async def _cancel_tracked_protective_stop(
+        self, *, record: Any, context: PositionRiskContext, reason: str,
+    ) -> bool:
+        return await self._cancel_tracked_exit_order(
+            states=self._protective_stops,
+            key=self._protective_stop_key(record=record, context=context),
+            context=context, reason=reason,
+        )
+
+    async def _cancel_tracked_take_profit_target(
+        self, *, record: Any, context: PositionRiskContext, reason: str,
+    ) -> bool:
+        return await self._cancel_tracked_exit_order(
+            states=self._take_profit_targets,
+            key=self._take_profit_target_key(record=record, context=context),
+            context=context, reason=reason,
+        )
 
     def _build_spec_stop_submission(
         self,
@@ -7701,17 +7761,35 @@ class RiskService:
             )
 
         if events:
+            # Bind queued exits to the evaluated lifecycle before any cancellation
+            # or position refresh can replace the cached position with a new lot.
+            opened_at = self._spec_position_opened_at(context)
+            if opened_at is not None:
+                events = tuple(replace(event, metrics={
+                    **(event.metrics or {}),
+                    "expected_position_opened_at": opened_at.isoformat(),
+                    "expected_position_side": "LONG" if context.quantity > 0 else "SHORT",
+                }) for event in events)
             if spec_record is not None and spec_exit_event is not None:
-                await self._cancel_tracked_protective_stop(
-                    record=spec_record,
-                    context=context,
-                    reason="spec_ee_exit_position",
+                predecessor = self._protective_stops.get(
+                    self._protective_stop_key(record=spec_record, context=context)
                 )
-                await self._cancel_tracked_take_profit_target(
-                    record=spec_record,
-                    context=context,
-                    reason="spec_ee_exit_position",
+                stop_released = await self._cancel_tracked_protective_stop(
+                    record=spec_record, context=context, reason="spec_ee_exit_position",
                 )
+                target_released = stop_released and await self._cancel_tracked_take_profit_target(
+                    record=spec_record, context=context, reason="spec_ee_exit_position",
+                )
+                if not target_released:
+                    self._append_exit_log(
+                        symbol=context.symbol, event="exit.order.blocked", level="WARN",
+                        details={"reason": "protective_exit_handoff_unconfirmed"},
+                    )
+                    return ()  # Suppress legacy closes in this same position batch too.
+                if predecessor is not None and predecessor.order_id is not None:
+                    events = tuple(replace(event, metrics={
+                        **(event.metrics or {}), "protective_order_id": predecessor.order_id,
+                    }) for event in events)
             for event in events:
                 LOGGER.info(
                     "Position rule triggered | symbol=%s rule_id=%s message=%s metrics=%s checked_rules=%s",
@@ -8791,6 +8869,13 @@ class RiskService:
                 value = self._to_float(metrics.get(key))
                 if value is not None:
                     metadata[key] = value
+            for lifecycle_key in ("expected_position_opened_at", "expected_position_side"):
+                lifecycle_value = self._to_text(metrics.get(lifecycle_key))
+                if lifecycle_value:
+                    metadata[lifecycle_key] = lifecycle_value
+            predecessor_id = self._to_int(metrics.get("protective_order_id"))
+            if predecessor_id is not None:
+                metadata["protective_order_id"] = predecessor_id
             ee_rule_id = self._to_text(metrics.get("ee_rule_id"))
             ee_action_type = self._to_text(metrics.get("ee_action_type"))
             if ee_rule_id and ee_action_type:
@@ -9804,9 +9889,8 @@ class RiskService:
         if previous_order_id is None and not previous_client_order_id:
             return True
         try:
-            await client.cancel_order(
-                id=previous_order_id,
-                client_order_id=previous_client_order_id,
+            result = await client.cancel_order(
+                **self._order_identifier(previous_order_id, previous_client_order_id),
                 reason="order_runner_replace",
             )
         except OrdersClientError:
@@ -9826,6 +9910,12 @@ class RiskService:
                 previous_order_id,
                 previous_client_order_id,
                 exc_info=True,
+            )
+            return False
+        if not isinstance(result, Mapping) or not self._is_unfilled_terminal_exit_order(result):
+            self._append_exit_log(
+                symbol=pending.submission.symbol, event="order_runner.exit.replace_cancel_unconfirmed",
+                level="WARN", details={"previous_order_id": previous_order_id},
             )
             return False
         self._append_exit_log(
@@ -9917,4 +10007,5 @@ class _CloseOrderGuard:
     submitted_at: datetime
     submitted_quantity: float = 0.0
     account: str | None = None
+
 
