@@ -889,6 +889,10 @@ def evaluate_exit_v2(
     position_opened_at: str | datetime | None = None,
     signal_action: str | None = None,
     signal_side: str | None = None,
+    signal_route_key: str | None = None,
+    signal_route_episode_id: str | None = None,
+    owner_route_key: str | None = None,
+    entry_route_episode_id: str | None = None,
     market_timeframe: str | None = None,
     is_bar_close: bool = False,
     confirmed_timeframes: Sequence[str] = (),
@@ -950,6 +954,10 @@ def evaluate_exit_v2(
             context.state_metrics.holding_seconds = 0
     if holding_seconds is not None:
         context.state_metrics.holding_seconds = max(0, int(holding_seconds))
+    if owner_route_key is not None:
+        context.position.owner_route_key = owner_route_key
+    if entry_route_episode_id is not None:
+        context.position.entry_route_episode_id = entry_route_episode_id
     snapshot_signal_action, snapshot_signal_side = ee_signal_context_from_action(signal_action, signal_side)
     decision = evaluate_ee(
         ee_spec,
@@ -968,6 +976,8 @@ def evaluate_exit_v2(
             confirmedTimeframes=list(confirmed_timeframes),
             signalAction=snapshot_signal_action,
             signalSide=snapshot_signal_side,
+            signalRouteKey=signal_route_key,
+            signalRouteEpisodeId=signal_route_episode_id,
         ),
     )
     payload = decision.model_dump(by_alias=True, mode="json")
@@ -1118,4 +1128,5 @@ def _runtime_metrics(record: SpecRuntimeRecord, *, shadowed_asset_rules: int) ->
         "shadowedAssetRules": shadowed_asset_rules,
         "sourcePackageKey": record.source_package_key,
     }
+
 
