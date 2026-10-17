@@ -72,6 +72,7 @@ def test_collector_registration_heartbeat_cleanup(monkeypatch, tmp_path):
         registration = json.loads(registry.rows["audit-collector"])
         assert registration["url"] == "http://service-watchdog:8110"
         assert registration["metadata"]["config"]["rest"]["base_url"] == registration["url"]
+        assert registration["metadata"]["health_path"] == registration["metadata"]["audit_collector"]["health_path"] == "/watchdog/collect/healthz"
         assert registration["metadata"]["audit_collector"] == {
             "version": 1, "events_path": "/watchdog/collect/events",
             "stats_path": "/watchdog/collect/stats", "health_path": "/watchdog/collect/healthz",
@@ -414,3 +415,52 @@ def test_collector_environment_failure_does_not_abort_watchdog(monkeypatch, tmp_
     item.start_discovery()
     assert item._registration_task is None
     assert "collector discovery initialization failed: ModuleNotFoundError" in capsys.readouterr().out
+
+
+def test_top_level_registry_health_path_reaches_real_collector_listener(monkeypatch, tmp_path):
+    """The generic health probe must use the route the collector actually serves."""
+    from urllib.error import HTTPError
+    from urllib.request import urlopen
+
+    import pytest
+    from tools.service_watchdog import COLLECTOR_HEALTH_PATH
+
+    registry = setup_registry(monkeypatch)
+    monkeypatch.setattr("tools.service_watchdog._collector_docker_runtime", lambda: False)
+    monkeypatch.setattr(
+        "tools.service_watchdog._collector_registry_environment",
+        lambda: {
+            "REDIS_URL": "redis://synthetic:6379/0",
+            "SERVICE_DISCOVERY_REGISTRY_KEY": "review:registry",
+            "AUDIT_SERVICE_REGISTRY_KEY": "review:registry",
+        },
+    )
+    item = collector(tmp_path, host="127.0.0.1", port=0)
+    item._server = None
+    item.start()
+
+    async def run():
+        item.start_discovery()
+        try:
+            await item._registration_task
+            registration = json.loads(registry.rows["audit-collector"])
+            metadata = registration["metadata"]
+            assert metadata["health_path"] == metadata["audit_collector"]["health_path"] == COLLECTOR_HEALTH_PATH
+
+            def verify_health_paths():
+                with urlopen(registration["url"] + metadata["health_path"], timeout=1) as response:
+                    assert response.status == 200
+                    assert json.load(response)["collector_enabled"] is True
+                with pytest.raises(HTTPError) as rejected:
+                    urlopen(registration["url"] + "/healthz", timeout=1)
+                assert rejected.value.code == 404
+
+            await asyncio.to_thread(verify_health_paths)
+        finally:
+            await item.stop_discovery()
+
+    try:
+        asyncio.run(run())
+    finally:
+        item.stop()
+    assert registry.closed
