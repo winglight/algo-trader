@@ -104,6 +104,11 @@ def build_calendar(
         }
         for e in events
     ]
+    def matched_segment_count(items):
+        # Detail rows are lot allocations; completed position rounds are a
+        # separate metric and must not be replaced by execution/row counts.
+        return sum(e["entryId"] is not None for e in items)
+
     day_items = []
     cumulative = peak = Decimal(0)
     max_drawdown = Decimal(0)
@@ -125,14 +130,16 @@ def build_calendar(
             ]
             totals = aggregate(items, cycles)
             group_trades = [t for t in day_trades if t["Symbol"] == symbol]
+            sides = {t["PositionSide"] for t in group_trades}
             groups.append(
                 {
                     "key": point["date"] + "__" + symbol,
                     "date": point["date"],
                     "symbol": symbol,
                     "instrument": group_trades[0]["Instrument"],
-                    "side": group_trades[0]["PositionSide"],
+                    "side": next(iter(sides)) if len(sides) == 1 else "Mixed",
                     "tradeTimes": totals["tradeCount"],
+                    "matchedSegmentCount": matched_segment_count(items),
                     "netPnl": numeric(totals["netRealizedPnl"]),
                     "winCount": totals["winCount"],
                     "absPnl": float(sum(abs(e["net"]) for e in items)),
@@ -150,6 +157,7 @@ def build_calendar(
                 "date": point["date"],
                 "netPnl": numeric(point["netRealizedPnl"]),
                 "tradeCount": point["tradeCount"],
+                "matchedSegmentCount": sum(t["EntryTransactionID"] is not None for t in day_trades),
                 "symbolCount": len(groups),
                 "winRate": point["winRate"],
                 "roi": None,
@@ -166,6 +174,7 @@ def build_calendar(
     stats = {
         "netPnl": numeric(m["netRealizedPnl"]),
         "totalTrades": m["tradeCount"],
+        "matchedSegmentCount": matched_segment_count(events),
         "winRate": m["winRate"],
         "avgTradePnl": float(sum(net_rounds) / len(net_rounds)) if net_rounds else None,
         "profitFactor": m["profitFactor"],
@@ -338,6 +347,10 @@ def build_calendar(
         "month_summary": {
             "netPnl": sum(d["netPnl"] for d in month_points),
             "tradeCount": len(month_rounds),
+            "matchedSegmentCount": matched_segment_count([
+                e for e in events
+                if e["at"].astimezone(MARKET_TZ).strftime("%Y-%m") == month_anchor.strftime("%Y-%m")
+            ]),
             "symbolCount": len(
                 {
                     t["Symbol"]
@@ -401,11 +414,11 @@ def unavailable_calendar(
         "trade_dates": [],
         "days": [],
         "month_summary": {
-            key: None for key in ("netPnl", "tradeCount", "symbolCount", "winRate", "roi")
+            key: None for key in ("netPnl", "tradeCount", "matchedSegmentCount", "symbolCount", "winRate", "roi")
         },
         "stats": {
             key: None for key in (
-                "netPnl", "totalTrades", "winRate", "avgTradePnl", "profitFactor",
+                "netPnl", "totalTrades", "matchedSegmentCount", "winRate", "avgTradePnl", "profitFactor",
                 "avgWinLossRatio", "maxDrawdown", "avgDurationMinutes", "avgDailyPnl",
                 "profitDayRate", "winCount", "lossCount", "flatCount",
                 "dayWinCount", "dayLossCount", "dayFlatCount",
@@ -431,3 +444,4 @@ def unavailable_calendar(
         "ledgerRevision": snap["ledgerRevision"],
         "calculationVersion": snap["calculationVersion"],
     }
+
