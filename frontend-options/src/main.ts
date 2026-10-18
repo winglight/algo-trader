@@ -18,7 +18,8 @@ import {calendarList,calendarDetail} from './calendar-page';
 import {healthPage,auditList,auditDetail} from './operations-page';
 import {performancePage,bindPerformanceSort,bindPerformanceDrill} from './performance-page';
 import {settingsPage,settingsUnavailable,bindSettings,researchBatchDetail} from './settings-page';
-import {downloadPerformance,downloadDiagnostics} from './api';
+import {downloadDiagnostics} from './api';
+import {bindPerformanceExport} from './performance-export';
 import {listFilters,bindListFilters} from './list-filters';
 import {accountPage} from './account-page';
 import {installedTemplates,bindInstalledTemplates} from './installed-templates';
@@ -80,7 +81,7 @@ function list(page:Page){contentRevision=page.projection_revision;const path=sec
   bindListFilters(section,controller.signal,error=>notice(error instanceof Error?error.message:'导出失败',true));
   const search=new URLSearchParams(location.search);
   for(const name of ['underlying','account_id','status','from_date','to_date','plan_version','kind','event_type','aggregate_id']){const field=document.querySelector<HTMLInputElement|HTMLSelectElement>(`[name="${name}"]`);if(field) field.value=search.get(name) || '';}
-  document.querySelector<HTMLButtonElement>('#performance-export')?.addEventListener('click',async event=>{const button=event.currentTarget as HTMLButtonElement;button.disabled=true;const search=new URLSearchParams(location.search);search.delete('cursor');try{await downloadPerformance(search,controller.signal);}catch(error){if(!controller.signal.aborted)notice(error instanceof Error?error.message:'导出失败',true);}finally{button.disabled=false;}});
+  bindPerformanceExport(controller.signal,notice);
   document.querySelector('#next')?.addEventListener('click',()=>{search.set('cursor',String(section==='health'?object(page.rounds).next_cursor:page.next_cursor));navigate(`/options/${section}?${search}`);});
 }
 function bindInboxImport(){

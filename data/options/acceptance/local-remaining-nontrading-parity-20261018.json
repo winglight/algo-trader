@@ -314,7 +314,70 @@
         "broker_stream_channel_count": 0,
         "options_single_channel_listener_count": 0
       },
-      "actual_performance_page_followup": "Root will read existing real PAPER one-round/four-fill results; no mixed financial fixture injected."
+      "actual_performance_page_followup": {
+        "operator": "root actual browser",
+        "environment": "PAPER",
+        "closed_rounds": 1,
+        "fills": 4,
+        "templates_as_of": "2026-10-18T08:19:43.424937Z",
+        "days_as_of": "2026-10-18T08:21:28.501194Z",
+        "date_filter": "2026-10-13 inclusive",
+        "fees_status": "PROVISIONAL",
+        "net_pnl": "0.357592",
+        "fees_cash": "3.642408",
+        "winning_rounds": null,
+        "profit_factor": null,
+        "pending_projection_rounds": 0,
+        "source_error_rounds": 0,
+        "mixed_missing_or_stale_state_created": false
+      }
     }
+  },
+  "performance_export_followup": {
+    "actual_initial_failure": {
+      "observed_at": "2026-10-18T08:22:27Z",
+      "code": "OPTIONS_REQUEST_TIMEOUT",
+      "message": "Gateway upstream read timeout; no trade or projection refresh."
+    },
+    "readonly_diagnostics": {
+      "direct_export_at": "2026-10-18T08:24:29.136427Z",
+      "same_owner_date_days_direct_function_seconds": 0.2411,
+      "csv_data_rows": 1,
+      "database_lock_wait_seen": false,
+      "active_database_waits": "Only diagnostic query itself, seconds0",
+      "health_read_at": "2026-10-18T08:26:13.478443Z",
+      "health_status": 200,
+      "health_seconds": 0.9218,
+      "cpu_samples": {
+        "options_percent": [
+          49.47,
+          63.59,
+          213.5
+        ],
+        "redis_percent": [
+          105.79,
+          95.44
+        ]
+      },
+      "causality": "Transient load/scheduling suspected, not established by single-time CPU projections. Export function itself completed quickly; no timeout increased."
+    },
+    "actual_retry": {
+      "operator": "root browser CSV GET",
+      "status": "DOWNLOADED_AND_READ_PASS",
+      "path": "data/options/acceptance/ui-followup-20261018/options-performance-days.csv",
+      "sha256": "37188fd3ddf05ec9de6b41cf9fe41d7bd8f9003c7ec2d509a068e1df57c2e4bb",
+      "report_as_of": "2026-10-18T08:26:24.622303Z",
+      "data_rows": 1,
+      "coverage": "COMPLETE",
+      "pending_closed_rounds": 0,
+      "winning_rounds_blank": true,
+      "profit_factor_blank": true,
+      "aggregate_request_latency_not_claimed": "33s tool total included waiting for browser download event; not used as exact HTTP duration."
+    },
+    "ui_defect": "Old failed-export banner remained after successful retry.",
+    "ui_fix": "Explicit readonly export starts with non-error progress, clears stale error, reports success, retains failures, guards busy duplicate events and uses captured page signal on abort.",
+    "verification": "PASS performance-export.cjs failure→retry→success/busy duplicate/abort; PASS readonly-error-recovery.cjs actual bundled main; PASS tsc+Vite48 modules. Root actual new success-banner verification pending; actual CSV download previously passed.",
+    "timeouts_changed": false,
+    "backend_changed_for_export_timeout": false
   }
 }
