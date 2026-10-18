@@ -8,6 +8,7 @@ from ati_shared_sdk.common.options.models import ContractBinding, EconomicLeg, O
 from ati_shared_sdk.common.options.market import OptionMarketQuery
 from ati_shared_sdk.common.options.model_market import OptionModelInputQuery
 from ati_shared_sdk.common.options.workspace_pricing import workspace_prices
+from ati_shared_sdk.common.options.economics import quote_value
 from .repository import checked, row
 
 class WorkspaceEstimate(EvidenceModel):
@@ -26,6 +27,34 @@ class WorkspaceEstimate(EvidenceModel):
         require(number > 0 if info.field_name == 'risk_budget_cash' else number >= 0,
             'MODEL_TOLERANCE_INVALID', 'Estimate requires a positive risk budget and nonnegative buffer/fees.')
         return value
+
+def estimate_quote_check(snapshot, query, now):
+    """Keep explicit research references; never refresh their source clock."""
+    quoted=quote_value(query.legs,snapshot.quotes,now=now,purpose='ENTRY',
+        max_age_ms=query.max_age_ms,max_leg_skew_ms=query.max_leg_skew_ms,
+        allowed_sources=frozenset({(query.context.broker,snapshot.feed)}),execution_target=query.context)
+    by_id={quote.contract_id:quote for quote in snapshot.quotes}
+    references={leg.leg_id for leg in query.legs if leg.contract.contract_id in by_id
+        and by_id[leg.contract.contract_id].quality=='RESEARCH_ONLY'
+        and by_id[leg.contract.contract_id].reference_pricing_allowed is True
+        and by_id[leg.contract.contract_id].provider==query.context.broker}
+    all_reference=len(references)==len(query.legs)
+    reasons=set(quoted.reasons)
+    for reason in snapshot.quality_reasons:
+        code,_,leg_id=reason.partition(':')
+        if code=='QUOTE_NOT_EXECUTABLE' and (leg_id in references or not leg_id and all_reference):
+            continue
+        reasons.add(reason)
+    if not snapshot.executable and not all_reference:reasons.add('QUOTE_NOT_EXECUTABLE')
+    if utc_datetime(snapshot.observed_at)>now:reasons.add('MARKET_SNAPSHOT_TIME_INVALID')
+    if now>=utc_datetime(snapshot.expires_at):reasons.add('QUOTE_STALE')
+    if reasons:
+        codes={reason.split(':',1)[0] for reason in reasons}
+        primary=next((code for code in ('QUOTE_FUTURE','QUOTE_STALE','QUOTE_LEG_SKEW') if code in codes),sorted(codes)[0])
+        raise OptionDomainError(primary,'Current A/B reference unavailable: '+', '.join(sorted(reasons))+
+            '; observed_at='+snapshot.observed_at+'; expires_at='+snapshot.expires_at,'market_evidence')
+    return dict(quote_basis='AUTHORIZED_REFERENCE' if all_reference else 'EXECUTABLE',quote_warnings=list(quoted.warnings))
+
 
 async def estimate_workspace(service,basket_id,request,subject,command_id):
     body=request.model_dump(mode='json')
@@ -50,18 +79,26 @@ async def estimate_workspace(service,basket_id,request,subject,command_id):
             expected_reference_sha256=service.proposals.model_source.content_sha256,threshold=None,profit_cap=None))
         model,source,snapshot=evidence.model_inputs,evidence.source,evidence.market
     else: snapshot=await market.snapshot(OptionMarketQuery(**query))
+    market_query=OptionMarketQuery(**query)
+    async with service.repository.sessions() as session:
+        now=await service.repository.now(session)
+    estimate_quote_check(snapshot,market_query,now)
     layers=await asyncio.to_thread(workspace_prices,legs,bindings,snapshot.quotes,request.scenario,groups=request.groups,
         buffer=request.adverse_buffer,fee_cash=request.total_fee_bound_cash,model_inputs=model)
     await service.guard.guard(target)
+    require(await service.guard.current()==target,'EXECUTION_TARGET_CHANGED','Current account changed during estimation.')
     async with service.repository.sessions() as session:
         basket=await service.repository.basket(session,basket_id,subject,lock=True)
+        prior=await service.repository.previous(session,basket_id,subject,command_id,'WORKSPACE_ESTIMATE',body)
+        if prior is not None:return prior
         service.repository.version(basket,request.expected_version)
         now=await service.repository.now(session)
         require(utc_datetime(capabilities.observed_at)<=now<utc_datetime(capabilities.expires_at),'CAPABILITY_EXPIRED','Refresh broker tick metadata.')
+        quote_status=estimate_quote_check(snapshot,market_query,now)
         if request.scenario.opinion_enabled:require(now<utc_datetime(request.scenario.target_at),'TARGET_EXPIRED','Opinion target has expired.')
         result=dict(estimate_id=service.repository.operation_id(basket_id,subject,command_id),request=body,
             execution_target=target.model_dump(mode='json'),price_layers=layers,market_evidence=snapshot.model_dump(mode='json'),
-            model_source=source,model_inputs=model.model_dump(mode='json') if model else None,estimated_at=utc_string(now),execution_authority=False)
+            model_source=source,model_inputs=model.model_dump(mode='json') if model else None,estimated_at=utc_string(now),execution_authority=False,**quote_status)
         result['estimate_hash']=digest(result)
         await service.repository.receipt(session,basket_id,subject,command_id,'WORKSPACE_ESTIMATE',body,result)
         return result
