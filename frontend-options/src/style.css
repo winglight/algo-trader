@@ -189,3 +189,6 @@
 .notification-toolbar{display:flex;justify-content:space-between;align-items:center;color:var(--muted);margin-bottom:15px}.notification-toolbar label{display:flex;align-items:center;gap:7px}.notification-list{display:grid;gap:12px}.notification-item{padding:16px;border:1px solid var(--line);border-radius:7px;background:#f7f9ff}.notification-item.read{background:#fff}.notification-item>div:first-child{display:flex;justify-content:space-between;gap:12px}.notification-item time{font-size:10px;color:var(--muted)}.notification-item p{font-size:11px;color:var(--muted);margin:8px 0}.notification-item .actions{display:flex;align-items:center;gap:10px}@media(max-width:760px){.notification-item>div:first-child{flex-direction:column;gap:5px}}
 
 .import-price-diff{display:flex;gap:20px;flex-wrap:wrap;color:var(--muted);font-size:10px;margin:10px 0}.import-price-diff b{font-size:13px;color:#4c6893;margin-left:5px}.import-price-diff>small{flex-basis:100%}
+
+/* Independent workspace shortcuts share the visible, scrollable navigation rail. */
+.sidelist{display:grid;gap:3px}.sideworkspace .navlabel{min-width:0;overflow-wrap:anywhere}.sideworkspace small{display:block;margin-top:4px;font-size:9px;font-weight:400;color:var(--muted)}.sidelist>.section-note{margin:8px 12px;font-size:10px}

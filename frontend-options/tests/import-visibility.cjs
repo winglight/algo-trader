@@ -28,6 +28,12 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
   require('/tmp/options-import-visibility.cjs');
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(calls.filter(c=>c.url.includes('/cloud-selections')).length,0,'Hidden import dialog must not fetch Cloud cards');
+  assert.equal(document.querySelectorAll('.workspace-top-controls').length,1);
+  assert.equal(calls.filter(c=>c.url.endsWith('/baskets/card-fixture')).length,0);
+  assert.match(document.querySelector('[data-workspace-navigation]').textContent,/SPY/);
+  document.querySelector('[data-top-guide]').click();assert.equal(document.querySelector('#workspace-guide').open,true);
+  document.querySelector('[data-close-guide]').click();
+  assert.equal(calls.filter(c=>c.url.includes('/audit?')).length,0,'Global notification popup stays lazy');
   document.querySelector('#open-cloud-import').click();
   await new Promise(resolve=>setImmediate(resolve));
   const first=calls.find(c=>c.url.includes('/cloud-selections'));
@@ -73,7 +79,8 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
   for(let i=0;i<20 && !document.querySelector('.local-basket-card');i++)await new Promise(resolve=>setImmediate(resolve));
   assert.equal(document.querySelector('#content').hidden,false);
   assert.equal(document.querySelector('#detail').hidden,true);
-  assert.equal(document.querySelector('.workspace-top-controls'),null,'Leaving the workspace cleans up controls and their clock');
+  assert.equal(document.querySelectorAll('.workspace-top-controls').length,1,'Each route owns exactly one global clock and controls');
+  assert.equal(document.querySelectorAll('#workspace-guide').length,1);
   failedWorkspaceRead=true;document.querySelector('[data-detail="card-fixture"]').click();
   for(let i=0;i<20 && !document.querySelector('#retry-workspace');i++)await new Promise(resolve=>setImmediate(resolve));
   assert.match(document.querySelector('#detail').textContent,/交易详情暂时无法读取/);assert.ok(!document.querySelector('#detail').textContent.includes('正在读取'));

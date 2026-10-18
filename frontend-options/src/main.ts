@@ -7,7 +7,9 @@ import {ApiError,request,sessionToken} from './api';
 import {followEvents} from './event-sync';
 import {importActions,bindImportActions} from './import-actions';
 import {planActions,bindPlanActions} from './plan-actions';
-import {bindWorkspaceFrame} from './workspace-frame';
+import {bindWorkspaceFrame,workspaceGuide} from './workspace-frame';
+import {bindWorkspaceChrome} from './workspace-chrome';
+import {bindWorkspaceNavigation,invalidateWorkspaceNavigation} from './workspace-navigation';
 import {roundActions,bindRoundActions} from './round-actions';
 import {executionPanel,bindExecutionPanel} from './execution-panel';
 import {calendarList,calendarDetail} from './calendar-page';
@@ -49,9 +51,9 @@ const descriptions:Record<string,string>={inbox:'接收 Studio 方案，逐腿�
 const icons:Record<string,string>={inbox:'↧',baskets:'▣',rounds:'≋',orders:'≡',calendar:'▦',accounts:'⇆',templates:'◇',health:'◌',audit:'≣',performance:'▥',settings:'⚙',notifications:'♧'};
 function navigation(){
   const groups:[string,string[]][]=[['第二阶段 · 本地独立执行',['inbox','baskets','performance','notifications','settings','templates']],['服务查询与运行',['rounds','accounts','orders','calendar','health','audit']]];
-  return groups.map(([title,keys])=>`<div class="navgroup">${title}</div>${keys.map(key=>`<a href="/options/${key}" aria-label="${labels[key]}" title="${labels[key]}" data-nav class="${key===section?'active':''}"><span class="navicon" aria-hidden="true">${icons[key]}</span><span class="navlabel">${labels[key]}</span></a>`).join('')}`).join('');
+  return groups.map(([title,keys],index)=>`<div class="navgroup">${title}</div>${keys.map(key=>`<a href="/options/${key}" aria-label="${labels[key]}" title="${labels[key]}" data-nav class="${key===section?'active':''}"><span class="navicon" aria-hidden="true">${icons[key]}</span><span class="navlabel">${labels[key]}</span></a>`).join('')}${index===0?'<div class="navgroup">独立工作区</div><div class="sidelist" data-workspace-navigation aria-label="独立工作区">正在读取组合目录…</div>':''}`).join('');
 }
-function skeleton(){root.innerHTML=`<div class="layout"><aside class="sidebar"><a class="brand" href="/">ATI <span>LOCAL<br>EXECUTION DESK</span></a><nav aria-label="本地期权导航">${navigation()}</nav><div class="sidebarfoot"><span class="badge">LOCAL</span><p>交易状态来自本地服务。关闭页面后，已有保护继续运行。</p><a href="/">返回主界面 ↗</a></div></aside><div class="shell"><header class="topbar"><span class="local-label">LOCAL · 本地执行</span><div class="breadcrumb">期权 / <b>${labels[section]}</b></div><a href="/">返回主界面 ↗</a></header><main><div class="heading pagehead"><div><small>LOCAL / OPTIONS EXECUTION</small><h1>${labels[section]}</h1><p>${descriptions[section]}</p></div>${section==='inbox'?'<button id="open-cloud-import" class="primary">导入组合包</button>':section==='baskets'?'<div class="actions"><a class="button" data-nav href="/options/performance">方案绩效 ↗</a><a class="button primary" data-nav href="/options/inbox">＋ 导入云端组合</a></div>':section==='notifications'?'<div class="actions"><button id="refresh">刷新</button><button id="notifications-read-all">全部标为已读</button></div>':'<button id="refresh">刷新</button>'}</div><div id="notice" role="status"></div>${section==='inbox'?importStages()+'<dialog id="cloud-import-dialog" class="cloud-import-dialog"><header><h2>导入 Studio 研究组合</h2><button id="close-cloud-import" aria-label="关闭导入组合包">×</button></header><section id="cloud-catalog-host"></section><div class="upload"><label class="button">导入 Studio 签名文件<input type="file" id="upload" accept="application/json,.json" hidden></label></div></dialog><div class="inbox-layout">':''}<section id="content" class="panel" aria-busy="true">正在读取…</section><section id="detail" class="panel" hidden></section>${section==='inbox'?'</div>':''}</main></div></div>`;}
+function skeleton(){root.innerHTML=`<div class="layout"><aside class="sidebar"><a class="brand" href="/">ATI <span>LOCAL<br>EXECUTION DESK</span></a><nav aria-label="本地期权导航">${navigation()}</nav><div class="sidebarfoot"><span class="badge">LOCAL</span><p>交易状态来自本地服务。关闭页面后，已有保护继续运行。</p><a href="/">返回主界面 ↗</a></div></aside><div class="shell"><header class="topbar"><span class="local-label">LOCAL · 本地执行</span><div class="breadcrumb">期权 / <b>${labels[section]}</b></div><a href="/">返回主界面 ↗</a></header><main><div class="heading pagehead"><div><small>LOCAL / OPTIONS EXECUTION</small><h1>${labels[section]}</h1><p>${descriptions[section]}</p></div>${section==='inbox'?'<button id="open-cloud-import" class="primary">导入组合包</button>':section==='baskets'?'<div class="actions"><a class="button" data-nav href="/options/performance">方案绩效 ↗</a><a class="button primary" data-nav href="/options/inbox">＋ 导入云端组合</a></div>':section==='notifications'?'<div class="actions"><button id="refresh">刷新</button><button id="notifications-read-all">全部标为已读</button></div>':'<button id="refresh">刷新</button>'}</div><div id="notice" role="status"></div>${section==='inbox'?importStages()+'<dialog id="cloud-import-dialog" class="cloud-import-dialog"><header><h2>导入 Studio 研究组合</h2><button id="close-cloud-import" aria-label="关闭导入组合包">×</button></header><section id="cloud-catalog-host"></section><div class="upload"><label class="button">导入 Studio 签名文件<input type="file" id="upload" accept="application/json,.json" hidden></label></div></dialog><div class="inbox-layout">':''}<section id="content" class="panel" aria-busy="true">正在读取…</section><section id="detail" class="panel" hidden></section>${section==='inbox'?'</div>':''}</main></div></div>${workspaceGuide()}`;}
 function filters(){return listFilters(section);}
 function list(page:Page){contentRevision=page.projection_revision;const path=section==='inbox'?'imports':section==='orders'?'rounds':section, idField=section==='inbox'?'import_id':section==='baskets'?'basket_id':'round_id';
   const upload=section==='inbox'?`<div class="upload"><label class="button">导入 Studio 签名文件<input type="file" id="upload" accept="application/json,.json" hidden></label><span>自动接收的方案也显示在此处</span></div>`:'';
@@ -159,6 +161,9 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
 async function load(preserveSelection=false){const previous=preserveSelection?selected:'',previousDate=selectedDate;detailController.abort();controller.abort();controller=new AbortController();const revision=++generation;
   const match=location.pathname.match(/^\/options\/(inbox|baskets|rounds|orders|calendar|accounts|templates|health|audit|performance|settings|notifications)(?:\/([^/]+))?\/?$/);section=match?.[1] || 'inbox';selected='';contentRevision=undefined;skeleton();bindInboxImport();
   if(!sessionToken()){document.querySelector('#content')!.innerHTML='<div class="empty"><h2>请先登录</h2><p>使用主界面的现有本地账户登录后返回。</p><a class="button" href="/">前往登录</a></div>';return;}
+  bindWorkspaceChrome(root,controller.signal,esc);
+  const unfilteredLibrary=section==='baskets' && !match?.[2] && !previous && !location.search;
+  if(!unfilteredLibrary)void bindWorkspaceNavigation(controller.signal,esc);
   try{const path=section==='inbox'?'imports':section==='orders'?'rounds':section==='health'?'operations/health':section==='accounts'?'accounts/current':section==='templates'?'templates/installed':section==='settings'?'consent':section,search=new URLSearchParams(location.search);search.set('limit','50');
     // Capture the event head concurrently; slow feed reads never block visible content.
     const feedTask=request<{projection_revision:number}>('/events?limit=1',controller.signal).then(feed=>({feed}),error=>({error}));
@@ -168,6 +173,7 @@ async function load(preserveSelection=false){const previous=preserveSelection?se
       await details(detailId,path);
     }else{
       const page=await request<Page>(`/${path}${section==='settings'?'':'?'+search}`,controller.signal);if(revision!==generation)return;list(page);
+      if(unfilteredLibrary)void bindWorkspaceNavigation(controller.signal,esc,page);
       if(detailId)await details(detailId,section==='health'?'rounds':section==='settings'?'research/batches':path,previousDate);
       else if(section==='inbox' && page.items.length)await details(String(page.items[0].import_id),'imports');
     }
@@ -178,6 +184,7 @@ async function load(preserveSelection=false){const previous=preserveSelection?se
       cursor:()=>lastCursor,dirty:()=>dirty,resetCursor:sequence=>{lastCursor=sequence;},reload:()=>{void load(true);},notice,
       event:(event,sequence)=>{lastCursor=sequence;
         const update=object(event.payload),panel=document.querySelector<HTMLElement>('#detail');
+        if(['basket.state','import.state','round.state'].includes(String(event.event_type))){invalidateWorkspaceNavigation();void bindWorkspaceNavigation(controller.signal,esc);}
         if(event.event_type==='import.state' && section==='inbox'){
           const card=Array.from(document.querySelectorAll<HTMLElement>('.received-packet')).find(node=>node.dataset.detail===update.import_id);
           const label=card?.querySelector('span');if(label)label.textContent=importStateLabel(update.status);
@@ -207,7 +214,7 @@ function navigate(path:string){history.pushState(null,'',path);void load();}
 document.addEventListener('click',event=>{const element=(event.target as Element).closest<HTMLElement>('a[data-nav],button');if(!element)return;
   if(element.matches('a[data-nav]')){event.preventDefault();navigate((element as HTMLAnchorElement).getAttribute('href')!);}
   if(element.dataset.calendar)void details(element.dataset.calendar,'calendar',element.dataset.calendarDate);
-  if(element.id==='refresh')void load();if(element.dataset.detail){
+  if(element.id==='refresh'){invalidateWorkspaceNavigation();void load();}if(element.dataset.detail){
     if(element.dataset.path==='baskets')navigate('/options/baskets/'+encodeURIComponent(element.dataset.detail));
     else void details(element.dataset.detail,element.dataset.path!);
   }
