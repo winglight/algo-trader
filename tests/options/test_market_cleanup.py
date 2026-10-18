@@ -31,3 +31,10 @@ async def test_cancelled_scope_and_slow_source_close_are_bounded_and_independent
             scope.cancel()
             await _close_market_resources([('option',None,N(aclose=stuck)),('underlying',None,N(aclose=finishes))])
             assert closed==['underlying']
+
+
+@pytest.mark.asyncio
+async def test_stateless_change_cursor_needs_pending_cancel_but_no_global_publisher_close():
+    pending=asyncio.create_task(asyncio.Event().wait())
+    await _close_market_resources([('changes',pending,N())])
+    assert pending.cancelled()
