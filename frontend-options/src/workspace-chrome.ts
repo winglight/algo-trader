@@ -11,7 +11,9 @@ export function bindWorkspaceChrome(workspace:HTMLElement,signal:AbortSignal,esc
   topbar.querySelector('a[href="/"]')?.setAttribute('hidden','');topbar.append(controls);
   const clock=controls.querySelector('time')!;
   const tick=()=>{const now=new Date().toISOString();clock.dateTime=now;clock.textContent=nyTime(now);};tick();
-  const timer=setInterval(tick,1000);
+  const timer=window.setInterval(tick,1000);
+  const guide=workspace.querySelector<HTMLDialogElement>('#workspace-guide');
+  guide?.querySelectorAll('[data-close-guide]').forEach(button=>button.addEventListener('click',()=>guide.close(),{signal}));
   controls.querySelector('[data-top-guide]')!.addEventListener('click',()=>workspace.querySelector<HTMLDialogElement>('#workspace-guide')?.showModal(),{signal});
   const dialog=document.createElement('dialog');dialog.className='workspace-notifications proposal-dialog';dialog.setAttribute('aria-labelledby','workspace-notifications-title');
   dialog.innerHTML='<header><h2 id="workspace-notifications-title">交易通知</h2><button type="button" data-close-notifications aria-label="关闭交易通知">×</button></header><p class="section-note">当前用户全部组合的本地持久事件；请求受理和实际成交分别记录。</p><div data-notifications-list aria-live="polite"></div><footer><a class="button" href="/options/notifications" data-nav>查看全部通知</a><button type="button" data-refresh-notifications>刷新通知</button><button type="button" data-more-notifications hidden>更早通知</button><button type="button" data-close-notifications>返回工作区</button></footer>';
@@ -33,5 +35,5 @@ export function bindWorkspaceChrome(workspace:HTMLElement,signal:AbortSignal,esc
   dialog.querySelectorAll('[data-close-notifications]').forEach(button=>button.addEventListener('click',()=>dialog.close(),{signal}));
   dialog.addEventListener('close',()=>reading?.abort(),{signal});
   refresh.addEventListener('click',()=>void load(),{signal});more.addEventListener('click',()=>void load(true),{signal});
-  signal.addEventListener('abort',()=>{clearInterval(timer);reading?.abort();dialog.close();dialog.remove();controls.remove();topbar.querySelector('a[href="/"]')?.removeAttribute('hidden');},{once:true});
+  signal.addEventListener('abort',()=>{window.clearInterval(timer);reading?.abort();guide?.close();dialog.close();dialog.remove();controls.remove();topbar.querySelector('a[href="/"]')?.removeAttribute('hidden');},{once:true});
 }

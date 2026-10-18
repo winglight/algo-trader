@@ -1,6 +1,5 @@
 import {workspaceSpec,workspaceName} from './workspace-model';
 import {bindModelReadouts} from './workspace-model-readouts';
-import {bindWorkspaceChrome} from './workspace-chrome';
 import {request} from './api';
 import {marketMarkup,bindMarket} from './market-workspace';
 import {bindWorkspaceLayout} from './workspace-layout';
@@ -46,8 +45,7 @@ export function workspaceOrigin(item:Row,esc:Escape){
 
 export function bindWorkspaceFrame(item:Row,signal:AbortSignal,esc:Escape){
   const workspace=document.querySelector<HTMLElement>('.confirmed-workspace,.analysis-workspace');if(!workspace)return;
-  bindWorkspaceChrome(workspace,signal,esc);
-  const guide=workspace.querySelector<HTMLDialogElement>('#workspace-guide');
+  const guide=document.querySelector<HTMLDialogElement>('#workspace-guide');
   const origin=workspace.querySelector<HTMLDialogElement>('#workspace-origin-dialog');
   workspace.querySelector('[data-open-origin]')?.addEventListener('click',()=>origin?.showModal(),{signal});
   origin?.querySelectorAll('[data-close-origin]').forEach(button=>button.addEventListener('click',()=>origin.close(),{signal}));
@@ -59,7 +57,6 @@ export function bindWorkspaceFrame(item:Row,signal:AbortSignal,esc:Escape){
     target.scrollIntoView({block:'start',behavior:'smooth'});
   },{signal}));
   workspace.querySelector('[data-open-guide]')?.addEventListener('click',()=>guide?.showModal(),{signal});
-  guide?.querySelectorAll('[data-close-guide]').forEach(button=>button.addEventListener('click',()=>guide.close(),{signal}));
   workspace.querySelector<HTMLButtonElement>('[data-stage-collapse]')?.addEventListener('click',event=>{
     const button=event.currentTarget as HTMLButtonElement,description=workspace.querySelector<HTMLElement>('.workspace-stage-notice p')!;
     description.hidden=!description.hidden;button.setAttribute('aria-expanded',String(!description.hidden));button.textContent=description.hidden?'+':'−';
