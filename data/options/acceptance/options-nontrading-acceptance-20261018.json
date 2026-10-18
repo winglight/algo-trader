@@ -1,6 +1,6 @@
 {
   "schema": "ati.options.nontrading-acceptance/v1",
-  "updated_at": "2026-10-18T04:59:58.815562+00:00",
+  "updated_at": "2026-10-18T05:17:25.265626+00:00",
   "overall_status": "PARTIAL_ACTUAL_ACCEPTANCE",
   "scope": {
     "real_trading_authorized": false,
@@ -929,10 +929,6 @@
       "reason": "New actual basket is imported; actual current-market plan confirmation still needs fresh native quotes and complete declared execution preferences."
     },
     {
-      "id": "CONNECTED_MCP",
-      "reason": "Actual local Gateway OAuth MCP exposes and validates all 13 options tools, including native RV and idempotent replay. Current connected ATI app still exposes another service catalog; no option tools available in this session."
-    },
-    {
       "id": "PROFILE_INPUTS",
       "profiles": [
         "S15",
@@ -1079,5 +1075,25 @@
       "sha": "0fbb22263",
       "subject": "chore(options): keep acceptance and test data under data"
     }
-  ]
+  ],
+  "connected_mcp": {
+    "status": "PASS",
+    "connector": "mcp__ati_studio_local",
+    "options_tools_exposed": 13,
+    "actual_reads": [
+      "get_session_context",
+      "list_options_research_snapshots",
+      "get_options_advisor_context"
+    ],
+    "page_sizes": [
+      10,
+      10,
+      1
+    ],
+    "eligible_templates": 21,
+    "unique_templates": 21,
+    "catalog_revision_consistent": true,
+    "real_orders": false,
+    "raw_evidence": "cloud/data/options/acceptance/options-mcp-connected-pagination-20261018.json"
+  }
 }
