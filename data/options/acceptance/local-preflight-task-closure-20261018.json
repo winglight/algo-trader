@@ -1,0 +1,342 @@
+{
+  "schema": "ati.options.local-preflight-task-closure/v1",
+  "as_of": "2026-10-18T10:30:59.075195+00:00",
+  "based_on": "data/options/acceptance/local-preflight-chain-20261018.json",
+  "scope": "仅main合并后隔离回归/只读源码核对；代码guard闭合不等于真实非下单主链完成",
+  "branches": {
+    "local_merge": "ca821adc5",
+    "sdk_merge": "ae7cff6",
+    "lpc_source_fix": "42d486b99"
+  },
+  "merge_impact": {
+    "local_options_account_source_changed_by_merge": false,
+    "sdk_shared_database_engine_changed": true,
+    "verification": "本轮Local直接消费者73项、SDK直接消费者39项、catalog域错误4项均通过；使用合并后SDK源。",
+    "runtime_after_merge_verified": false,
+    "runtime_note": "本轮未重启业务服务或调用真实账户/Risk/报价。先前10:12:45Z Options health200是merge前加载事实，不能当合并后完整运行验收。"
+  },
+  "no_runtime_actions": {
+    "business_restart": true,
+    "risk_activate_or_migrate": true,
+    "account_activate": true,
+    "budget_write": true,
+    "real_risk_evaluate": true,
+    "new_estimate_or_proposal_on_business_db": true,
+    "final_plan_confirm": true,
+    "grant_start_order": true,
+    "new_stream": true
+  },
+  "tasks": [
+    {
+      "id": "LPC01",
+      "name": "Runner/Risk上下文代次与profile",
+      "code_guard_regression_closed": true,
+      "closed_boundaries": [
+        "generation单独错配与profile单独错配均精确EXECUTION_TARGET_CHANGED，完全匹配纯函数通过",
+        "当前Runner上下文变化后拒绝估价留存；历史已确认/活动轮次仍固定原上下文，不偷偷重绑"
+      ],
+      "test_evidence": [
+        "data/options/acceptance/local-preflight-task-tests-20261018/risk-context-guard.json",
+        "tests/options/test_workspace_estimate_freshness.py::test_recheck_after_slow_calculation_before_committing[generation-EXECUTION_TARGET_CHANGED]",
+        "tests/options/test_draft_market_context.py"
+      ],
+      "last_actual_evidence": {
+        "as_of": "2026-10-18T10:01:11.629270Z",
+        "current_generation": 18,
+        "runner_guard_pass": true,
+        "risk_budget_present": true,
+        "risk_generation": 0,
+        "same_profile": false,
+        "same_generation": false,
+        "limits_error_code": "EXECUTION_TARGET_CHANGED"
+      },
+      "real_non_order_flow_complete": false,
+      "remaining_tasks": [
+        {
+          "id": "LPC01-R1",
+          "required_result": "以当前真实Runner上下文重新读取Risk预算归属并证明profile/generation一致",
+          "acceptance_evidence": "安全投影仅代次/布尔；限额读取不再因上下文错配拒绝，不输出金融值",
+          "dependency": "需要独立明确授权的账户/Risk管理流程；本轮禁止迁移或激活。旧18/0仅为10:01观测，不是现在状态。",
+          "performed_this_round": false
+        }
+      ]
+    },
+    {
+      "id": "LPC02",
+      "name": "Account传输、能力及资金证据",
+      "code_guard_regression_closed": true,
+      "closed_boundaries": [
+        "传输失败或过期保持UNKNOWN/STALE与原始错误码，不制造权限DENIED",
+        "真实CURRENT显式拒绝仍拒绝；capability_ready不等于entry_authorized",
+        "Account完整性/检查点/上下文与独立5秒资金证据时效合同通过",
+        "并发读取共享一次capture，调用者各自保留时效界限；取消等待者不取消共享源；按profile/generation隔离"
+      ],
+      "test_evidence": [
+        "tests/options/test_account_capability_unknown.py",
+        "tests/account/test_options_collection_budget.py",
+        "tests/account/test_options_collection_concurrency.py",
+        "tests/account/test_options_projection.py",
+        "ati-shared-sdk/tests/options/test_account_client.py"
+      ],
+      "last_actual_evidence": {
+        "account_state": "CURRENT",
+        "account_observed_at": "2026-10-18T10:01:16.878243Z",
+        "account_expires_at": "2026-10-18T10:01:46.878243Z",
+        "adapter_state": "CURRENT",
+        "adapter_observed_at": "2026-10-18T10:01:13.570665Z",
+        "adapter_expires_at": "2026-10-18T10:01:43.570665Z",
+        "capability_ready_structures": 12,
+        "entry_authorized": false,
+        "snapshot_read_at": "2026-10-18T10:03:02.269989Z",
+        "snapshot_refresh_requested": false,
+        "snapshot_error_code": "EXECUTION_TARGET_CHANGED"
+      },
+      "real_non_order_flow_complete": false,
+      "remaining_tasks": [
+        {
+          "id": "LPC02-R1",
+          "required_result": "当前上下文的Account snapshot能合法读取且complete/fresh通过",
+          "acceptance_evidence": "保留observation/ownership/capability各自时点与错误码，仅报告布尔及安全范围",
+          "dependency": "依赖LPC01-R1及真实Account/Orders来源；旧capability30秒窗口不可当现在仍有效。",
+          "performed_this_round": false
+        },
+        {
+          "id": "LPC02-R2",
+          "required_result": "同一非下单预检期间Account能力/资金证据不在慢采集后过期",
+          "acceptance_evidence": "真实预检返回对应账户范围的完整新鲜证据，未更写原source_at",
+          "dependency": "原10:03 snapshot因EXECUTION_TARGET_CHANGED拒绝；完整资金链尚无真实成功证据。",
+          "performed_this_round": false
+        }
+      ]
+    },
+    {
+      "id": "LPC03",
+      "name": "A/B估价报价新鲜度、同步及研究参考",
+      "code_guard_regression_closed": true,
+      "closed_boundaries": [
+        "调用共享quote_value拒绝stale/future/skew/missing/来源不符与未授权indicative",
+        "显式reference_pricing_allowed研究参考保留RESEARCH_ONLY、原quote_at、警告与execution_authority=false",
+        "计算前/后均检验报价与snapshot独立expiry，能力expiry保留，不用计算时刻刷新源时钟",
+        "HTTP错误信封保留精确QUOTE_STALE及original observed_at/expires_at"
+      ],
+      "test_evidence": [
+        "tests/options/test_workspace_estimate_freshness.py",
+        "tests/options/test_workspace_estimate_proof.py",
+        "ati-shared-sdk/tests/options/test_model_entry_freshness.py"
+      ],
+      "last_actual_evidence": {
+        "as_of": "2026-10-18T10:03:02.269989Z",
+        "legs": 2,
+        "quotes": 2,
+        "missing": 0,
+        "observed_at": "2026-10-18T10:03:08.023713Z",
+        "expires_at": "2026-10-16T20:15:02.050745Z",
+        "quote_times": [
+          "2026-10-16T20:14:59.053657Z",
+          "2026-10-16T20:14:59.050745Z"
+        ],
+        "executable": false,
+        "quality_reasons": [
+          "QUOTE_NOT_EXECUTABLE:L1",
+          "QUOTE_NOT_EXECUTABLE:L2",
+          "QUOTE_STALE:L1",
+          "QUOTE_STALE:L2"
+        ],
+        "fresh": false
+      },
+      "real_non_order_flow_complete": false,
+      "remaining_tasks": [
+        {
+          "id": "LPC03-R1",
+          "required_result": "使用已有owned草案真实输入取得完整、同步、新鲜且合格的A/B参考",
+          "acceptance_evidence": "来源时点、逐腿覆盖、价差/时效检查与保留estimate receipt；明确研究参考和可执行报价差别",
+          "dependency": "当前留存实际为10/16旧报价或missing；需要券商新源，通常依赖开市推送，不能休市伪造成功。",
+          "performed_this_round": false
+        },
+        {
+          "id": "LPC03-R2",
+          "required_result": "合并后实际页面复验休市精确阻断，不出现新估价成功伪象",
+          "acceptance_evidence": "根浏览器更新逐腿A/B建议后的精确错误与实际可见截图/AX",
+          "dependency": "本轮无业务重启；源修复曾于10:12加载health200，但merge后实际API/UI复验未完成。",
+          "performed_this_round": false
+        }
+      ]
+    },
+    {
+      "id": "LPC04",
+      "name": "目录协调锁、资源版本及幂等留存",
+      "code_guard_regression_closed": true,
+      "closed_boundaries": [
+        "远端Market等待不跨SQL事务；最终basket锁内保留resource version拒绝",
+        "同key并发结果在最终锁内重查receipt，不写重复estimate",
+        "catalog忙/连接不可用/锁丢失使用有界域错误，原业务错误不被release错误替换",
+        "合并SDK事务commit失败/取消回滚关闭、成功后after_commit通知且不重复发的23项合同均被39项SDK直接消费者套件覆盖"
+      ],
+      "test_evidence": [
+        "tests/options/test_workspace_estimate_freshness.py::test_same_key_concurrent_result_replays_after_remote_wait",
+        "tests/options/test_workspace_estimate_freshness.py::test_recheck_after_slow_calculation_before_committing[version-RESOURCE_VERSION_CONFLICT]",
+        "data/options/acceptance/local-preflight-task-tests-20261018/catalog-domain-guards.xml",
+        "ati-shared-sdk/tests/test_database_session_cleanup.py",
+        "ati-shared-sdk/tests/test_database_commit_notifications.py"
+      ],
+      "last_actual_evidence": {
+        "as_of": "2026-10-18T10:08:41.648513Z",
+        "current_catalog_lock_held": false,
+        "catalog_lock_ttl_ms": -2
+      },
+      "real_non_order_flow_complete": false,
+      "remaining_tasks": [
+        {
+          "id": "LPC04-R1",
+          "required_result": "真实连续非下单估价/复核可完成且无目录锁误升级或版本写穿",
+          "acceptance_evidence": "真实请求结果、精确错误、原版本/receipt安全核对；不以单次lock不存在当全链无竞争",
+          "dependency": "依赖LPC01-03；本轮只做隔离冲突与事务合同，不操作业务锁，不做生产并发负载。",
+          "performed_this_round": false
+        }
+      ],
+      "prior_scope_note": "此前5项SDK锁验证含随机独立Redis真实串行/释放通过；本轮只重跑4个mock域合同，真实Redis用例明确未选择，无生产Redis访问。"
+    },
+    {
+      "id": "LPC05",
+      "name": "现有草案估价→比较→非下单复核",
+      "code_guard_regression_closed": true,
+      "closed_boundaries": [
+        "合约与模板固定、原确认计划与当前研究上下文分离",
+        "源码真实调用复用已保存参数，在QUOTE_MISSING/EXECUTION_TARGET_CHANGED阻断时不改草案/plan/资源版本/轮次数",
+        "模型慢计算后重新读取输入/Account不重标旧报价时间；许可过期与身份变化仍严格终止"
+      ],
+      "test_evidence": [
+        "tests/options/test_draft_reconnection.py",
+        "tests/options/test_draft_market_context.py",
+        "tests/options/test_workspace_estimate_proof.py",
+        "tests/risk_service/test_options_entry_account_refresh.py",
+        "tests/risk_service/test_options_entry_waiting.py",
+        "tests/risk_service/test_admission_collection_freshness.py"
+      ],
+      "last_actual_evidence": {
+        "as_of": "2026-10-18T10:08:41.648513Z",
+        "basket_id": "basket_8b5f1ddf51e89b8fd2cd149dd1fcddcb450954723421b55550f6c3e6d4a11b65",
+        "resource_version": 5,
+        "saved_generation": 7,
+        "current_generation": 18,
+        "estimate_error_code": "QUOTE_MISSING",
+        "estimate_reasons": [
+          "QUOTE_MISSING:L1",
+          "QUOTE_MISSING:L2",
+          "QUOTE_NOT_EXECUTABLE",
+          "QUOTE_SNAPSHOT_INCOMPLETE"
+        ],
+        "market_observed_at": "2026-10-18T10:08:50.115906Z",
+        "market_expires_at": "2026-10-18T10:08:53.115906Z",
+        "review_error_code": "EXECUTION_TARGET_CHANGED",
+        "draft_plan_and_version_unchanged": true,
+        "local_round_count_unchanged": true
+      },
+      "real_non_order_flow_complete": false,
+      "remaining_tasks": [
+        {
+          "id": "LPC05-R1",
+          "required_result": "在当前合法owned草案上完成有来源的估价与方案比较，得到可复核候选",
+          "acceptance_evidence": "真实estimate/proposal结果、来源时点、固定合约/参数/version/hash；不确认最终计划",
+          "dependency": "依赖LPC01-03；旧S04草案保存gen7、当时Runner18，不能跳过独立上下文选择/校验。",
+          "performed_this_round": false
+        },
+        {
+          "id": "LPC05-R2",
+          "required_result": "独立非下单Plan Review返回allowed与完整短时证据，达到可确认但不确认",
+          "acceptance_evidence": "真实review_id/hash/期限及安全allowed/原因投影，无grant/start/订单/新轮次",
+          "dependency": "Risk.evidence在已配置admission_activation时可能调用activate（既有代码非merge新增）；必须先符合禁止Risk变更边界或取得独立授权，本轮不为验收调用真实evaluate。",
+          "performed_this_round": false
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "local_direct_consumers": {
+      "junit": "data/options/acceptance/local-preflight-task-tests-20261018/local-direct-consumers.xml",
+      "log": "data/options/acceptance/local-preflight-task-tests-20261018/local-direct-consumers.log",
+      "tests": 73,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 7.748
+    },
+    "sdk_direct_consumers": {
+      "junit": "data/options/acceptance/local-preflight-task-tests-20261018/sdk-direct-consumers.xml",
+      "log": "data/options/acceptance/local-preflight-task-tests-20261018/sdk-direct-consumers.log",
+      "tests": 39,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 3.245
+    },
+    "catalog_domain_guards": {
+      "junit": "data/options/acceptance/local-preflight-task-tests-20261018/catalog-domain-guards.xml",
+      "log": "data/options/acceptance/local-preflight-task-tests-20261018/catalog-domain-guards.log",
+      "tests": 4,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 0.877,
+      "deselected": 1,
+      "real_redis_test_not_run": true
+    },
+    "risk_context_pure_assertions": {
+      "path": "data/options/acceptance/local-preflight-task-tests-20261018/risk-context-guard.json",
+      "passed": 3,
+      "synthetic_pure_function_no_client_or_db": true
+    },
+    "commands": {
+      "common": "docker run --rm --network none --volumes-from docker-options-service-1:ro --mount type=bind,source=/Users/chenyu/work/algo-trader-intelligence,target=/workspace,readonly --mount type=bind,source=/Users/chenyu/work/algo-trader-intelligence/algo-trader/data/options/acceptance/local-preflight-task-tests-20261018,target=/evidence",
+      "local": "-w /workspace/algo-trader -e PYTHONPATH=/workspace/algo-trader docker-options-service python -m pytest -q tests/options/test_workspace_estimate_freshness.py tests/options/test_account_capability_unknown.py tests/options/test_workspace_estimate_proof.py tests/options/test_draft_market_context.py tests/options/test_draft_reconnection.py tests/account/test_options_collection_budget.py tests/account/test_options_collection_concurrency.py tests/account/test_options_projection.py tests/risk_service/test_admission_collection_freshness.py tests/risk_service/test_options_entry_account_refresh.py tests/risk_service/test_options_entry_waiting.py --junitxml=/evidence/local-direct-consumers.xml -p no:cacheprovider",
+      "sdk": "-w /workspace/ati-shared-sdk -e PYTHONPATH=/workspace/ati-shared-sdk/src docker-options-service python -m pytest -q tests/test_database_session_cleanup.py tests/test_database_commit_notifications.py tests/options/test_account_client.py tests/options/test_model_entry_freshness.py tests/test_workspace_pricing_references.py --junitxml=/evidence/sdk-direct-consumers.xml -p no:cacheprovider",
+      "catalog": "-w /workspace/ati-shared-sdk -e PYTHONPATH=/workspace/ati-shared-sdk/src docker-options-service python -m pytest -q tests/options/test_option_catalog_lock.py -k contention_and_connection --junitxml=/evidence/catalog-domain-guards.xml -p no:cacheprovider"
+    }
+  },
+  "artifacts": [
+    {
+      "path": "data/options/acceptance/local-preflight-task-tests-20261018/catalog-domain-guards.log",
+      "sha256": "5c81adec0b67fcf46712adcb2034538d010f84d19ff589a4f1c4b31c6f6050cd"
+    },
+    {
+      "path": "data/options/acceptance/local-preflight-task-tests-20261018/catalog-domain-guards.xml",
+      "sha256": "554cb727d4962c17d14e1228187f02a7f12e4e26812a9805152462e9d245be6f"
+    },
+    {
+      "path": "data/options/acceptance/local-preflight-task-tests-20261018/local-direct-consumers.log",
+      "sha256": "a10f8b01f8de5a7c54ffc95e1b63a09d442b0362aad94d621ed56406f5275fd5"
+    },
+    {
+      "path": "data/options/acceptance/local-preflight-task-tests-20261018/local-direct-consumers.xml",
+      "sha256": "6b686ef8b51139a7fdc94cbc1a37e18aaf2aefbc70a719f1b91d470ee4bfd8ad"
+    },
+    {
+      "path": "data/options/acceptance/local-preflight-task-tests-20261018/risk-context-guard.json",
+      "sha256": "7971bd41cc9454ffc94e2e0e3143a3692a4c09125e58b39e5046ce857f00c1a4"
+    },
+    {
+      "path": "data/options/acceptance/local-preflight-task-tests-20261018/sdk-direct-consumers.log",
+      "sha256": "17351d1642284ac645fc1e0af6766d966a9ad13003c33837bd48ae2e847727d6"
+    },
+    {
+      "path": "data/options/acceptance/local-preflight-task-tests-20261018/sdk-direct-consumers.xml",
+      "sha256": "920419153a9092b45232fadeb896b2e2316320de1f18370db53eb4fa8670c423"
+    }
+  ],
+  "remaining_summary": {
+    "code_guard_tasks_passed": 5,
+    "real_non_order_task_chains_completed": 0,
+    "actual_business_blockers_retained": [
+      "最后实测Runner18/Risk0且profile不一致",
+      "完整当前Account资金snapshot scope尚未通过",
+      "真实报价旧/缺失，未证明新鲜同步",
+      "无可确认计划真实成功证据"
+    ],
+    "not_claimed": [
+      "没有运行或成交验收",
+      "没有把隔离合成样本放真实页面",
+      "没有把旧capability时点复用为当前成功",
+      "没有把代码guard PASS冒充所有业务前置已满足"
+    ]
+  }
+}
