@@ -170,7 +170,7 @@
         "远端Market等待不跨SQL事务；最终basket锁内保留resource version拒绝",
         "同key并发结果在最终锁内重查receipt，不写重复estimate",
         "catalog忙/连接不可用/锁丢失使用有界域错误，原业务错误不被release错误替换",
-        "合并SDK事务commit失败/取消回滚关闭、成功后after_commit通知且不重复发的23项合同均被39项SDK直接消费者套件覆盖"
+        "合并SDK事务commit失败/取消回滚关闭、成功后after_commit通知且不重复发的18项合同均被39项SDK直接消费者套件覆盖"
       ],
       "test_evidence": [
         "tests/options/test_workspace_estimate_freshness.py::test_same_key_concurrent_result_replays_after_remote_wait",
@@ -254,7 +254,7 @@
   "verification": {
     "local_direct_consumers": {
       "junit": "data/options/acceptance/local-preflight-task-tests-20261018/local-direct-consumers.xml",
-      "log": "data/options/acceptance/local-preflight-task-tests-20261018/local-direct-consumers.log",
+      "log": "data/options/acceptance/local-preflight-task-tests-20261018/local-direct-consumers.pytest.txt",
       "tests": 73,
       "failures": 0,
       "errors": 0,
@@ -263,7 +263,7 @@
     },
     "sdk_direct_consumers": {
       "junit": "data/options/acceptance/local-preflight-task-tests-20261018/sdk-direct-consumers.xml",
-      "log": "data/options/acceptance/local-preflight-task-tests-20261018/sdk-direct-consumers.log",
+      "log": "data/options/acceptance/local-preflight-task-tests-20261018/sdk-direct-consumers.pytest.txt",
       "tests": 39,
       "failures": 0,
       "errors": 0,
@@ -272,7 +272,7 @@
     },
     "catalog_domain_guards": {
       "junit": "data/options/acceptance/local-preflight-task-tests-20261018/catalog-domain-guards.xml",
-      "log": "data/options/acceptance/local-preflight-task-tests-20261018/catalog-domain-guards.log",
+      "log": "data/options/acceptance/local-preflight-task-tests-20261018/catalog-domain-guards.pytest.txt",
       "tests": 4,
       "failures": 0,
       "errors": 0,
@@ -295,7 +295,7 @@
   },
   "artifacts": [
     {
-      "path": "data/options/acceptance/local-preflight-task-tests-20261018/catalog-domain-guards.log",
+      "path": "data/options/acceptance/local-preflight-task-tests-20261018/catalog-domain-guards.pytest.txt",
       "sha256": "5c81adec0b67fcf46712adcb2034538d010f84d19ff589a4f1c4b31c6f6050cd"
     },
     {
@@ -303,7 +303,7 @@
       "sha256": "554cb727d4962c17d14e1228187f02a7f12e4e26812a9805152462e9d245be6f"
     },
     {
-      "path": "data/options/acceptance/local-preflight-task-tests-20261018/local-direct-consumers.log",
+      "path": "data/options/acceptance/local-preflight-task-tests-20261018/local-direct-consumers.pytest.txt",
       "sha256": "a10f8b01f8de5a7c54ffc95e1b63a09d442b0362aad94d621ed56406f5275fd5"
     },
     {
@@ -315,7 +315,7 @@
       "sha256": "7971bd41cc9454ffc94e2e0e3143a3692a4c09125e58b39e5046ce857f00c1a4"
     },
     {
-      "path": "data/options/acceptance/local-preflight-task-tests-20261018/sdk-direct-consumers.log",
+      "path": "data/options/acceptance/local-preflight-task-tests-20261018/sdk-direct-consumers.pytest.txt",
       "sha256": "17351d1642284ac645fc1e0af6766d966a9ad13003c33837bd48ae2e847727d6"
     },
     {
