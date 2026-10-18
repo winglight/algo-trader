@@ -975,20 +975,29 @@ class ScreenersService:
         return DependencyStatus(required=True, ready=ready, code=None if ready else code)
 
     async def _retention_loop(self) -> None:
+        cleanup_due = True
         while not self._retention_stop.is_set():
+            changed = self.repository.retention_changes
+            deadline = None
             try:
-                await self.retention(dry_run=False)
+                if cleanup_due:
+                    await self.retention(dry_run=False)
+                    cleanup_due = False
+                deadline = await self.repository.next_retention_deadline(self.settings.retention_days)
             except asyncio.CancelledError:
                 raise
             except Exception:
-                LOGGER.exception("Screeners retention cleanup failed")
+                LOGGER.exception("Screeners retention awaits another committed source change")
+            waiters = {asyncio.create_task(changed.wait()), asyncio.create_task(self._retention_stop.wait())}
             try:
-                await asyncio.wait_for(
-                    self._retention_stop.wait(),
-                    timeout=self.settings.retention_cleanup_interval_seconds,
-                )
-            except asyncio.TimeoutError:
-                continue
+                delay = None if deadline is None else max(0, (deadline-datetime.now(timezone.utc)).total_seconds())
+                await asyncio.wait(waiters, timeout=delay, return_when=asyncio.FIRST_COMPLETED)
+                cleanup_due = cleanup_due or deadline is not None and datetime.now(timezone.utc) >= deadline
+            finally:
+                for waiter in waiters:
+                    if not waiter.done():
+                        waiter.cancel()
+                await asyncio.gather(*waiters, return_exceptions=True)
 
 
 __all__ = ["ScreenersService"]
