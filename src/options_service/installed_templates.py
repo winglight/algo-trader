@@ -13,6 +13,7 @@ from ati_shared_sdk.common.options.plan_profiles import PLAN_PROFILES,profile_pi
 from .repository import row,wire,checked
 from .queries import ListOptions, validate_filters
 from .list_exports import csv_cell
+from .runtime_components import runtime_components
 
 
 class TemplateQuery(ListOptions):
@@ -107,7 +108,7 @@ async def template_records(repository, subject, query, *, export=False):
     items=items[:page_size]
     anchor=dict(id=items[-1]['template_id'],version=items[-1]['version']) if more else dict(id='',version=0)
     next_cursor=base64.urlsafe_b64encode(canonical_bytes(dict(**anchor,scope=scope))).decode() if more else None
-    return dict(items=items,as_of=now,next_cursor=next_cursor,projection_revision=head['sequence'] if head else 0,filters=filters)
+    return dict(items=items,runtime_components=runtime_components(),as_of=now,next_cursor=next_cursor,projection_revision=head['sequence'] if head else 0,filters=filters)
 
 async def references(session,subject,pin):
     return await row(session,"""SELECT COUNT(*) AS confirmed_versions,

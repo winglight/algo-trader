@@ -1,7 +1,8 @@
 const assert=require('node:assert/strict');
 const path=require('node:path');
-const {JSDOM}=require(require.resolve('jsdom',{paths:[path.resolve(__dirname,'../../frontend/node_modules')]}));
-const esbuild=require(require.resolve('esbuild',{paths:[path.resolve(__dirname,'../node_modules')]}));
+const modules=process.env.ATI_NODE_MODULES;
+const {JSDOM}=require(modules?path.join(modules,'jsdom'):require.resolve('jsdom',{paths:[path.resolve(__dirname,'../../frontend/node_modules')]}));
+const esbuild=require(modules?path.join(modules,'esbuild'):require.resolve('esbuild',{paths:[path.resolve(__dirname,'../node_modules')]}));
 (async()=>{
  await esbuild.build({entryPoints:[path.resolve(__dirname,'../src/workspace-charts.ts')],bundle:true,platform:'node',format:'cjs',outfile:'/tmp/options-workspace-charts.cjs'});
  const dom=new JSDOM('<section id="workspace"><div class="workspace-overview"><div class="card-title"><small>ALPACA · PAPER</small></div></div><button data-open-contract="C1">L1</button><div id="workspace-market"><select data-chart-layout><option value="columns">双列</option><option value="stack">纵排</option></select><div class="workspace-charts"><article class="workspace-chart" id="one" data-market-leg="C1"><h3>L1 合约</h3><div data-leg-chart></div></article><article id="net"></article></div></div><div id="position"></div></section>',{url:'http://localhost'});

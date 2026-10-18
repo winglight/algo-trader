@@ -1,5 +1,7 @@
 import {optionLabel} from './contract-labels';
 import {request} from './api';
+import {contractChartDialog} from './workspace-charts';
+import {priceChart} from './workspace-chart-prices';
 type Row=Record<string,unknown>;
 const object=(v:unknown):Row=>v && typeof v==='object'?v as Row:{};
 const rows=(v:unknown):Row[]=>Array.isArray(v)?v.map(object):[];
@@ -15,7 +17,7 @@ export function importReview(item:Row,esc:(v:unknown)=>string){
     const result=rows(review.items).find(value=>value.selection_id===selection.selection_id),quotes=rows(object(result?.quotes).quotes),bindings=rows(result?.bindings);
     return `<article class="import-review-item"><div class="card-title"><div><h2>${esc(selection.underlying)} · ${esc(structures[String(selection.structure)] || selection.structure)}</h2><small>${esc(selection.selection_id)}</small></div><span class="badge">${esc(result?state[String(result.status)] || result.status:'待本地复核')}</span></div><div class="table-wrap"><table aria-label="逐腿独立复核"><thead><tr><th>精确合约身份</th><th>比例</th><th>云端 Bid / Ask</th><th>本地 Bid / Ask</th><th>本地映射</th></tr></thead><tbody>${rows(selection.legs).map(leg=>{
       const contract=object(leg.contract),binding=bindings.find(v=>v.canonical_id===contract.contract_id || v.contract_id===contract.contract_id),quote=quotes.find(v=>v.canonical_id===contract.contract_id || v.contract_id===contract.contract_id);
-      return `<tr><td><b>${esc(optionLabel(contract))} · ${esc(contract.expiry)}</b><small>${esc(contract.settlement)} · ×${esc(contract.multiplier)} ${esc(contract.currency)}</small></td><td>${esc(leg.ratio)}</td><td data-cloud-leg="${esc(contract.contract_id)}">— / —</td><td>${esc(quote?.bid)} / ${esc(quote?.ask)}</td><td>${binding?'<span class="badge green">精确匹配</span>':'待复核'}</td></tr>`;
+      return `<tr><td>${binding&&result?.status==='REVIEWED'?`<button type="button" class="chart-title-link" data-import-chart="${esc(contract.contract_id)}" data-selection="${esc(selection.selection_id)}">${esc(optionLabel(contract))} · ${esc(contract.expiry)}</button>`:`<b>${esc(optionLabel(contract))} · ${esc(contract.expiry)}</b><small>本地精确复核后可查看原生 K 线</small>`}<small>${esc(contract.settlement)} · ×${esc(contract.multiplier)} ${esc(contract.currency)}</small></td><td>${esc(leg.ratio)}</td><td data-cloud-leg="${esc(contract.contract_id)}">— / —</td><td>${esc(quote?.bid)} / ${esc(quote?.ask)}</td><td>${binding?'<span class="badge green">精确匹配</span>':'待复核'}</td></tr>`;
     }).join('')}</tbody></table></div><div class="import-price-diff" data-import-prices="${esc(selection.selection_id)}"><span>云端净参考价 <b>—</b></span><span>本地复核净参考价 <b>—</b></span><span>差异 <b>—</b></span></div><p class="import-target">用户目标 ${esc(date(selection.target_at))}</p>${Array.isArray(result?.reason_codes)&&result.reason_codes.length?`<div class="notice">${result.reason_codes.map(esc).join(' · ')}</div>`:''}</article>`;
   }).join('')}<details class="technical-details"><summary>组合包版本与有效期</summary><dl><div><dt>签发方</dt><dd>${esc(bundle.iss)}</dd></div><div><dt>环境</dt><dd>${esc(bundle.environment)}</dd></div><div><dt>有效期</dt><dd>${esc(typeof bundle.exp==='number'?date(bundle.exp*1000):undefined)}</dd></div><div><dt>复核版本</dt><dd>${esc(review.review_version)}</dd></div></dl></details></div>`;
 }
@@ -35,4 +37,31 @@ export async function loadCloudReference(item:Row,signal:AbortSignal,esc:(v:unkn
   }catch(error){if(!signal.aborted && document.querySelector('#detail')?.getAttribute('data-object')===item.import_id){
     const note=document.createElement('p');note.className='notice';note.textContent='云端冻结报价暂未读取：'+(error instanceof Error?error.message:'读取失败');document.querySelector('.import-review-body')?.append(note);
   }}
+}
+
+export function bindImportCharts(item:Row,signal:AbortSignal,esc:(v:unknown)=>string){
+ const panel=document.querySelector<HTMLElement>('#detail');if(!panel)return;
+ const dialog=contractChartDialog();panel.append(dialog);
+ dialog.querySelector('[data-chart-note]')!.textContent='原生历史成交 K 线；按已复核合约和当前账户读取，不创建实时订阅，不提供执行报价。';
+ const host=dialog.querySelector<HTMLElement>('.contract-chart-host')!;
+ let requestController:AbortController|undefined,selected='',contract='',cursor:string|null=null,bars:Row[]=[],opener:HTMLElement|undefined;
+ const initialDate=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(Number.isFinite(Date.parse(String(object(item.review).reviewed_at)))?String(object(item.review).reviewed_at):new Date().toISOString()));
+ const form=document.createElement('form');form.className='market-toolbar';form.innerHTML=`<label>纽约历史日期<input type="date" name="history_date" value="${esc(initialDate())}" required></label><label>成交周期<select name="timeframe"><option value="1Min">1 分钟</option><option value="5Min">5 分钟</option><option value="15Min">15 分钟</option><option value="30Min">30 分钟</option></select></label><button>读取历史</button>`;
+ const chart=document.createElement('div'),status=document.createElement('p'),more=document.createElement('button');status.setAttribute('role','status');more.type='button';more.textContent='下一页原生成交 K 线';more.hidden=true;host.append(form,status,chart,more);
+ async function load(append=false){
+  requestController?.abort();const reading=requestController=new AbortController();status.textContent='正在读取原生历史 K 线…';more.disabled=true;
+  if(!append){bars=[];cursor=null;chart.replaceChildren();more.hidden=true;}
+  const search=new URLSearchParams({selection_id:selected,contract_id:contract,history_date:(form.elements.namedItem('history_date') as HTMLInputElement).value,timeframe:(form.elements.namedItem('timeframe') as HTMLSelectElement).value});if(append&&cursor)search.set('cursor',cursor);
+  try{const page=await request<Row>('/imports/'+encodeURIComponent(String(item.import_id))+'/market/history?'+search,reading.signal);if(reading.signal.aborted||signal.aborted||!dialog.open||panel?.dataset.object!==item.import_id)return;
+   bars=append?[...bars,...rows(page.bars)]:rows(page.bars);cursor=typeof page.next_cursor==='string'?page.next_cursor:null;
+   chart.innerHTML=priceChart([],[],esc,[],bars,3000,chart.clientWidth);status.textContent=page.coverage==='UNAVAILABLE'?'原生历史不可用；数据权限或覆盖范围尚未满足':bars.length?`原生成交 ${bars.length} 根 · ${String(page.time_from)} — ${String(page.time_to)}`:'该时段暂无原生成交数据';more.hidden=!cursor;
+  }catch(error){if(!reading.signal.aborted&&!signal.aborted)status.textContent=error instanceof Error?error.message:'历史暂时无法读取，请点击读取历史重试。';}
+  finally{if(requestController===reading)more.disabled=false;}
+ }
+ form.addEventListener('submit',event=>{event.preventDefault();void load();},{signal});more.addEventListener('click',()=>void load(true),{signal});
+ panel.querySelectorAll<HTMLButtonElement>('[data-import-chart]').forEach(button=>button.addEventListener('click',()=>{
+  opener=button;selected=button.dataset.selection!;contract=button.dataset.importChart!;dialog.querySelector('h2')!.textContent=button.textContent+' · 原生 K 线';dialog.querySelector('.contract-chart-context')!.textContent='已复核精确合约 · 历史数据仅供研究';dialog.showModal();void load();
+ },{signal}));
+ const stop=()=>{requestController?.abort();opener?.focus();};dialog.querySelectorAll('[data-close-contract-chart]').forEach(button=>button.addEventListener('click',()=>{dialog.close();stop();},{signal}));dialog.addEventListener('close',stop,{signal});
+ signal.addEventListener('abort',()=>{requestController?.abort();dialog.close();dialog.remove();},{once:true});
 }

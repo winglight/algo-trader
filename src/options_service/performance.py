@@ -30,7 +30,7 @@ class PerformanceQuery(ListOptions):
     view: Literal['templates', 'rounds', 'days'] = 'templates'
     template_id: Identifier | None = None
     template_version: int | None = Field(default=None, ge=1)
-    sort: Literal['closed_rounds','winning_rounds','net_pnl','fees_cash','average_net','profit_factor','max_round_loss','average_holding_minutes','overnight_rounds','manual_rounds'] | None = None
+    sort: Literal['closed_rounds','winning_rounds','win_rate','net_pnl','fees_cash','average_net','profit_factor','max_round_loss','average_holding_minutes','overnight_rounds','manual_rounds'] | None = None
     direction: Literal['asc','desc'] = 'asc'
 
 
