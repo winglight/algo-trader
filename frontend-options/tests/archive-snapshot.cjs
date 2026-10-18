@@ -1,0 +1,23 @@
+const assert=require('node:assert/strict'),path=require('node:path');
+const modules=process.env.ATI_NODE_MODULES||'/app/node_modules';
+const {JSDOM}=require(path.join(modules,'jsdom')),esbuild=require(path.join(modules,'esbuild'));
+(async()=>{
+ const dom=new JSDOM('<section id="workspace"><details class="plan-editor"></details><button id="edit-plan">编辑</button></section>',{url:'http://localhost:5173/options/performance',pretendToBeVisual:true});
+ Object.assign(global,{window:dom.window,document:dom.window.document,HTMLElement:dom.window.HTMLElement,AbortController:dom.window.AbortController,MutationObserver:dom.window.MutationObserver});
+ let intersection;global.IntersectionObserver=class{constructor(callback){intersection=callback;}observe(){}disconnect(){}};
+ dom.window.HTMLDialogElement.prototype.showModal=function(){this.open=true;};dom.window.HTMLDialogElement.prototype.close=function(){this.open=false;};
+ const source=path.resolve(__dirname,'../src');
+ await esbuild.build({stdin:{contents:`export * from '${source}/workspace-archive';export {calls} from 'archive-api';`,loader:'ts',resolveDir:source},bundle:true,platform:'node',format:'cjs',outfile:'/tmp/options-archive-snapshot.cjs',plugins:[{name:'api',setup(build){build.onResolve({filter:/^(\.\/api|archive-api)$/},()=>({path:'api',namespace:'fixture'}));build.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:`export const calls=[];export async function downloadCsv(){};export async function request(path){calls.push(path);return {items:[],summary:{net_pnl:'0.35',closed_rounds:1,winning_rounds:null,known_net_rounds:0,fees_cash:'3.64',provisional_rounds:1},pending_projection_rounds:0,source_error_rounds:0,environment:'PAPER',as_of:'2026-10-18T06:00:00Z'};}`,loader:'js'}));}}]});
+ const {archiveMarkup,bindWorkspaceArchive,calls}=require('/tmp/options-archive-snapshot.cjs');
+ const item={basket_id:'retained',execution_target:{environment:'PAPER'},plan:{version:2,content_hash:'abc',spec:{groups:1,retained:'<script>bad()</script>'}},draft:{spec:{groups:99}},plan_reference_snapshot:{price:'0.81'}};
+ const workspace=document.querySelector('#workspace');workspace.insertAdjacentHTML('beforeend',archiveMarkup((id,title)=>`<h3>${title}</h3>`,item));
+ let edits=0;document.querySelector('#edit-plan').addEventListener('click',()=>edits++);
+ const signal=new AbortController(),esc=value=>String(value??'—').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+ bindWorkspaceArchive(workspace,item,signal.signal,esc);assert.equal(calls.length,0);
+ document.querySelector('#archive-snapshot').click();const dialog=document.querySelector('dialog');assert.equal(dialog.open,true);assert.match(dialog.textContent,/v2/);assert.match(dialog.textContent,/原参考价格/);assert.doesNotMatch(dialog.textContent,/99/);assert.equal(dialog.querySelector('script'),null);assert.equal(edits,0);assert.equal(document.querySelector('.plan-editor').open,false);assert.equal(calls.length,0,'Snapshot never requests native market or hidden details');
+ dialog.querySelector('[data-close-archive-snapshot]').click();assert.equal(dialog.open,false);assert.equal(document.activeElement.id,'archive-snapshot');
+ const pane=document.querySelector('#workspace-results');pane.hidden=false;intersection([{isIntersecting:true}]);
+ for(let i=0;i<30&&!calls.length;i++)await new Promise(resolve=>setImmediate(resolve));await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(calls.length,1);assert.match(pane.textContent,/盈利 \/ 最终费用轮次未知/);assert.doesNotMatch(pane.textContent,/null \/ 0/);assert.match(pane.textContent,/含暂计费用/);
+ signal.abort();assert.equal(document.querySelector('dialog'),null);dom.window.close();console.log('PASS archive snapshot is frozen, escaped, read only and modal; provisional winner summary remains unknown.');
+})().catch(error=>{console.error(error);process.exitCode=1;});
