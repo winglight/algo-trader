@@ -13,7 +13,7 @@ const esbuild=require('/app/node_modules/esbuild');
     build.onResolve({filter:/^(\.\/api|proposal-api)$/},()=>({path:'api',namespace:'proposal'}));
     build.onLoad({filter:/.*/,namespace:'proposal'},()=>({loader:'js',contents:`
       export const calls=[];export class ApiError extends Error {};export class StreamTransportError extends Error {};export function watchStream(){};export function downloadCsv(){};
-      export async function request(path,signal,body){calls.push({path,body});if(path.endsWith('/proposals'))return {resource_id:'quote'};
+      export async function request(path,signal,body){calls.push({path,body});if(path==='/templates/installed')return {items:[{template_id:'local-release:T02',version:1,name:'T02 本地被动限价',kind:'PRICING',source:'LOCAL_RELEASE'},{template_id:'signed',version:1,name:'签名规则',kind:'TIMING',source:'SIGNED_PACKAGE'}]};if(path.startsWith('/templates/installed/'))return {template_id:'local-release:T02',version:1,name:'T02 本地被动限价',definition:{algorithm:'passive-midpoint/1'}};if(path.endsWith('/proposals'))return {resource_id:'quote'};
         return {proposal_id:'quote',proposal_hash:'quote-hash',groups:1,valuation_at:'2026-10-13T13:30:00Z',price_layers:[],variants:[{variant_id:'T01',entry_signed_limit:'0.99',expiry_risk_cash:{max_loss_cash:'101.6'},available:true,reason_codes:[]},{variant_id:'CUSTOM',entry_signed_limit:'1.01',expiry_risk_cash:{max_loss_cash:'103.6'},available:true,reason_codes:[]},{variant_id:'T03',available:false,reason_codes:['TARGET_AT_MISSING']}]};}
     `}));
   }}]});
@@ -45,6 +45,15 @@ const esbuild=require('/app/node_modules/esbuild');
   assert.equal(document.querySelector('#preferences').hidden,false);
   assert.ok(document.querySelector('.workspace-overview'));assert.ok(document.querySelector('#workspace-market'));
   bindPlanActions(analysis,new AbortController().signal,esc,async()=>{},error=>{failure=error;},()=>{},()=>{});
+  document.querySelector('#show-installed-templates').click();
+  for(let i=0;i<20 && !document.querySelector('[data-template-help]');i++)await new Promise(resolve=>setImmediate(resolve));
+  if(failure)throw failure;
+  assert.equal(document.querySelectorAll('#draft-template-list [data-template-help]').length,2,'Local release and signed templates both expose help');
+  assert.equal(document.querySelectorAll('#draft-template-list [data-apply-installed]').length,1,'Built in rules still require the existing proposal adoption flow');
+  document.querySelector('[data-template-help]').click();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(document.querySelector('#template-help-dialog').open,true);assert.ok(document.querySelector('#template-help-dialog').textContent.includes('被动限价'));
+  document.querySelector('[data-close-template-help]').click();
+  assert.equal(calls.some(call=>call.path.includes('/templates/apply')),false,'Reading help never applies a template');calls.length=0;
   document.querySelectorAll('#preferences input[type="datetime-local"]').forEach(field=>field.value='2026-10-13T22:30');
   const card=document.querySelector('#workspace-plan [data-leg="buy"]');card.querySelector('[name="price-source"]').value='MANUAL';card.querySelector('[name="manual-price"]').value='2.75';card.querySelector('[name="override-reason"]').value='Paper quoted spread';
   document.querySelector('#preferences').dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true}));

@@ -19,6 +19,7 @@ const esbuild=require(path.join(modules,'esbuild'));
  const lifetime=new AbortController();bindInstalledTemplates(lifetime.signal,esc,error=>{throw error;});
  assert.equal(calls.length,0,'Opening catalog never fetches hidden definitions');
  const opener=root.querySelector('[data-template-help]');opener.focus();opener.click();
+ assert.equal(root.querySelector('#template-help-title').textContent,'local-release:T02 · v1','Loading a new template never retains the previous template title');
  await new Promise(resolve=>setImmediate(resolve));
  const dialog=root.querySelector('dialog');assert.equal(dialog.open,true);assert.equal(calls.length,1);assert.equal(calls[0].body,undefined,'Help uses a read only request');
  assert.match(dialog.textContent,/适用方式/);assert.match(dialog.textContent,/等待可能没有成交/);assert.match(dialog.textContent,/可执行 Bid/);assert.equal(dialog.querySelector('script'),null);
