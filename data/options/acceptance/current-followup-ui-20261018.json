@@ -1,6 +1,6 @@
 {
   "schema": "ati.options.followup-ui/v1",
-  "updated_at": "2026-10-18T08:32:01.917494+00:00",
+  "updated_at": "2026-10-18T09:32:45.221669+00:00",
   "mode": "READONLY_AND_RESEARCH_DRAFT_ONLY",
   "no_real_or_paper_orders": true,
   "actual_cases": {
@@ -128,6 +128,39 @@
         "busy_button": "ACTUAL_DISABLED_THEN_RESTORED",
         "success_message": "已导出当前筛选的实际绩效 CSV。"
       }
+    },
+    "prototype_three_gap_followup": {
+      "status": "SOURCE_TEST_BUILD_AND_ACTUAL_BROWSER_PASS",
+      "source_commit": "aa4a3afcb",
+      "actual_audit_commit": "dca49f92e",
+      "audit": "algo-trader/data/options/acceptance/local-three-prototype-gaps-20261018.json",
+      "actual_archived_count": 17,
+      "current_catalog_unchanged": {
+        "drafts": 18,
+        "confirmed": 0,
+        "running": 0
+      },
+      "actual_cases": [
+        "Archived catalog settings disabled; existing confirmed v2 reached by card then returned to status=ARCHIVED",
+        "ARCHIVED guide context, glossary expanded, locate only focused archive-preview-open with no open dialog",
+        "Draft stage guide dynamically shows DRAFT and restores focus to stage opener on close",
+        "Existing fixed research target displays2026-10-19T15:00 NY ET, readonly=true step0.001; no input generation/save/submit",
+        "Round list guide is neutral; existing closed round has independent CLOSED guide rather than archived-basket context"
+      ],
+      "checks": {
+        "dom_suites": 7,
+        "device_timezone_regression": [
+          "UTC",
+          "Asia/Shanghai",
+          "America/New_York"
+        ],
+        "dst_and_utc_precision": "PASS automated; not browser fault injection",
+        "frontend_build_modules": 50,
+        "frontend_build": "PASS"
+      },
+      "known_source_gaps_remaining_in_this_finite_audit": 0,
+      "coverage_limit": "Finite available nonmarket routes and retained states; not a certification of every pixel, viewport, permission failure or transaction state.",
+      "new_real_or_paper_orders": 0
     }
   },
   "proofs": {
@@ -226,6 +259,58 @@
     "options-performance-days-after-recovery.csv": {
       "bytes": 304,
       "sha256": "3e9e8ad3eee02fcd3b7a38dca6b5b0c362c2f37e19195b5f53d317c2ebc48847"
+    },
+    "local-archived-directory.ax.txt": {
+      "bytes": 23379,
+      "sha256": "f3e1adad798e07617b918bfd17f134882edd3be61914968b3ee4003946ad96c6"
+    },
+    "local-archived-directory.png": {
+      "bytes": 76017,
+      "sha256": "085248f22c142878d21bae97a52a4867095118be94265ffc319b58d62cb99d83"
+    },
+    "local-archive-context-guide.ax.txt": {
+      "bytes": 2024,
+      "sha256": "f175c0439d4344d3a46640467358a77bb8162f21f6c517b63b228488be839df4"
+    },
+    "local-archive-context-guide.png": {
+      "bytes": 51821,
+      "sha256": "f5c68edd86bd2ddf23c8ae5065d204f1b545928a354d10f39f9ce35799d39864"
+    },
+    "local-archive-directory-to-snapshot.ax.txt": {
+      "bytes": 1293,
+      "sha256": "ead7f2474e1303255836e93a904a7e8d781ce1d2f58ff711f8229cbd82eb41fa"
+    },
+    "local-archive-directory-to-snapshot.png": {
+      "bytes": 40781,
+      "sha256": "2c12774cee88882123428ad6f56925541720611e7aba20525f3e6fab6dbf20f7"
+    },
+    "local-draft-stage-guide.ax.txt": {
+      "bytes": 1912,
+      "sha256": "3272b45ceda5dba1978d9d09ffb557690539c139d002a835e7d33812657360a2"
+    },
+    "local-draft-stage-guide.png": {
+      "bytes": 51527,
+      "sha256": "ba7822d82bee69c17e4a9ae0413122314b0a17a010491d2b82438dd8d90954cb"
+    },
+    "local-research-ny-time.ax.txt": {
+      "bytes": 22289,
+      "sha256": "6784dfb4f73ad42d1d3466030822cf5be643d3ba822b862c9facf7036b5e4a8f"
+    },
+    "local-research-ny-time.png": {
+      "bytes": 83422,
+      "sha256": "f4a5ea15e2371a5a2f433bddce2089b031976743ac771261e62b2612ffd7a143"
+    },
+    "local-rounds-list-guide.ax.txt": {
+      "bytes": 1663,
+      "sha256": "9d5383c2752078f23ec6ee828aa03268b6e1f7503aa67b3324dfb271c8563535"
+    },
+    "local-closed-round-guide.ax.txt": {
+      "bytes": 1819,
+      "sha256": "1f6febb824c86213313bf13a294348e7ae252b0959bfb388221543f9be7ec49f"
+    },
+    "local-closed-round-guide.png": {
+      "bytes": 50566,
+      "sha256": "73ec3ee839d8f0207bf0fa16512c4332e20fc5e285092a9d48a5f0bcc4bf4d28"
     }
   }
 }
