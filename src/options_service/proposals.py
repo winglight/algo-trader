@@ -87,7 +87,7 @@ class SaveDraft(ModelPlanInput):
 class AdoptProposal(EvidenceModel):
     expected_version: int = Field(ge=1)
     proposal_hash: Hash
-    variant_id: Literal["T01", "CUSTOM","T03","T05"]
+    variant_id: Literal["T01", "CUSTOM","T03","T05","T02","T04","T06","T07","T08","T09","T10"]
     model_template_pin: TemplatePin | None = None
 
     @model_serializer(mode="wrap")
@@ -162,9 +162,11 @@ class LocalProposalService:
         require(not selected_pins or selected_pins==draft_pins or selected_pins==[T01_PIN] and not draft_pins,
             'TEMPLATE_NOT_APPLIED','Apply installed templates to the draft before generating proposals.')
         from .template_installation import installed_definition
+        from ati_shared_sdk.common.options.plan_profiles import is_release_pin
         for pin in draft_pins:
-            if pin!=T01_PIN:await installed_definition(self.repository,subject,pin)
+            if pin!=T01_PIN and not is_release_pin(pin):await installed_definition(self.repository,subject,pin)
         pricing_pin=next((pin for pin in draft_pins if pin['kind']=='PRICING'),T01_PIN)
+        if is_release_pin(pricing_pin):pricing_pin=T01_PIN
         retained_pins=[pin for pin in draft_pins if pin['kind']!='PRICING']
         spec = OptionExecutionSpec.model_validate(draft["spec"])
         from ati_shared_sdk.common.options.model_entry import OptionModelEntryPolicy
@@ -242,6 +244,7 @@ class LocalProposalService:
                 risk = None
                 if limit is not None:
                     candidate = spec.model_dump(mode="json")
+                    candidate.pop('plan_profile',None)
                     candidate["groups"] = request.groups
                     candidate["order_policy"]["entry_signed_limit"] = limit
                     if kind == "T01" and spec.exit_policy.rule:
@@ -278,6 +281,7 @@ class LocalProposalService:
                         (item["a"]["ask"] if item["signed_ratio"] > 0 else item["a"]["bid"]) if item["a"] else None,
                         "override_reason": None} for item in layers] if kind == "T01" and not spec.exit_policy.rule else [{**item, "selected_source":"A", "effective_reference_price":item["a_price"], "manual_price":None, "override_reason":None} for item in quoted_layers] if kind == "T01" else layers),
                     "expiry_risk_cash": risk, "available": not missing, "reason_codes": sorted(set(missing))})
+            from .quote_plan_profiles import alternatives
             model_evidence, research_variants = model_proposals(current["origin"], clock, layers)
             model_inputs = None
             if research_inputs is not None:
@@ -304,7 +308,10 @@ class LocalProposalService:
                     research_variants = [{**variant, "price_layers": layers, "model_evidence": model_evidence} for variant in calculated["variants"]]
             if server_evidence is not None:
                 model_evidence.update(server_evidence)
-            variants.extend(research_variants)
+            variants.extend(alternatives(variants[0], draft, market, now=now,
+                threshold_variant=next((v for v in research_variants if v['variant_id']=='T03'),None),
+                stress_variant=next((v for v in research_variants if v['variant_id']=='T06'),None)))
+            variants.extend(v for v in research_variants if v['variant_id']!='T06')
             result = {"proposal_id": self.repository.operation_id(basket_id, subject, command_id),
                 "basket_id": basket_id, "resource_version": request.expected_version, "basket_hash": digest(draft), "groups":request.groups,
                 **clock,
@@ -330,7 +337,7 @@ class LocalProposalService:
             prior=await self.repository.previous(session,basket_id,subject,command_id,"ADOPT",body)
             if prior:return prior
         model_candidate=None
-        if request.variant_id in {"T03","T05"}:
+        if request.variant_id in {"T03","T04","T05","T06"}:
             from .model_adoption import candidate
             model_candidate=await candidate(self.service,basket_id,proposal_id,request,subject,command_id)
         else:

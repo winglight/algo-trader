@@ -41,7 +41,8 @@ async def install_template(service,request,subject,command_id):
     # The distribution remains bound to the configured environment and signing
     # audience; it does not inherit broker execution or certification authority.
     pin=package.pin();payload=package.model_dump(mode='json',by_alias=True)
-    require(pin['template_id']!='T01','TEMPLATE_ID_RESERVED','Built-in release identities cannot be replaced.')
+    require(pin['template_id']!='T01' and not pin['template_id'].startswith('local-release:'),
+        'TEMPLATE_ID_RESERVED','Built-in release identities cannot be replaced.')
     async with repository.sessions() as session:
         await session.execute('''INSERT INTO option_local_template_install
             (operation_id,request_hash,jti,subject) VALUES (:id,:hash,:jti,:subject)

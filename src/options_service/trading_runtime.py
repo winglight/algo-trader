@@ -127,7 +127,7 @@ class LocalTradingRuntime:
 
     async def watch(self, basket, request):
         spec = request.spec
-        spot_required = request.model_policy is not None or spec.entry_policy.underlying_trigger is not None
+        spot_required = request.model_policy is not None or spec.entry_policy.underlying_trigger is not None or spec.entry_policy.closed_bar_trigger is not None
         failures = 0
         while not self.stopping:
             source = None

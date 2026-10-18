@@ -9,6 +9,7 @@ from ati_shared_sdk.common.options.template_exchange import TemplatePackage
 from ati_shared_sdk.common.options.policy_templates import SCHEMA_KINDS
 from ati_shared_sdk.common.options.errors import OptionDomainError,require
 from .proposals import T01,T01_PIN
+from ati_shared_sdk.common.options.plan_profiles import PLAN_PROFILES,profile_pin
 from .repository import row,wire,checked
 from .queries import ListOptions, validate_filters
 from .list_exports import csv_cell
@@ -47,10 +48,13 @@ async def template_records(repository, subject, query, *, export=False):
                 'TEMPLATE_CURSOR_INVALID', 'Use the current owner and filter template cursor.')
         except (ValueError, TypeError, KeyError) as exc:
             raise OptionDomainError('TEMPLATE_CURSOR_INVALID', 'Use the current owner and filter template cursor.') from exc
-    builtin = not query.cursor and query.template_id in {None, 'T01'} and query.template_version in {None, 1}
-    builtin = builtin and query.kind in {None, 'PRICING'} and query.status in {None, 'INSTALLED'}
-    # The release has no recorded installation date. Never invent one.
-    builtin = builtin and query.from_date is None and query.to_date is None
+    releases = [(T01_PIN, '报价边界定价', T01)] + [(profile_pin(key), key+' · '+value['name'], value) for key,value in PLAN_PROFILES.items()]
+    releases = [(pin,name,definition) for pin,name,definition in releases
+        if (pin['template_id'],pin['version']) > (position['id'],position['version'])
+        and query.template_id in {None,pin['template_id']} and query.template_version in {None,pin['version']}
+        and query.kind in {None,pin['kind']} and query.status in {None,'INSTALLED'}
+        and query.underlying in {None,'SPY','QQQ'}
+        and query.from_date is None and query.to_date is None]
     params = dict(subject=subject, id=position['id'], version=position['version'])
     conditions = ['t.subject=:subject', '(t.template_id>:id OR t.template_id=:id AND t.version>:version)']
     for name, column in (('template_id', 't.template_id'), ('template_version', 't.version')):
@@ -73,19 +77,20 @@ async def template_records(repository, subject, query, *, export=False):
     if linked:
         conditions.append(reference_conditions(query, "JSON_OBJECT('template_id',t.template_id,'version',t.version)", params))
     async with repository.sessions() as session:
-        if builtin and linked:
-            params['builtin_pin'] = wire(T01_PIN)
-            match = await row(session, 'SELECT '+reference_conditions(query, ':builtin_pin', params)+' AS matched', params)
-            builtin = bool(match['matched'])
-        page_size = (10000 if export else query.limit) - int(builtin)
-        params['limit'] = page_size + 1
-        packages = (await session.execute('SELECT t.template_id,t.version,t.payload,t.payload_hash,t.installed_at AS created_at FROM option_local_template t WHERE '
-            +' AND '.join(conditions)+' ORDER BY t.template_id,t.version LIMIT :limit', params)).mappings().all()
-        require(not export or len(packages)<=page_size, 'EXPORT_TOO_LARGE', 'Narrow the export to at most 10000 records.')
-        items = []
-        if builtin:
-            items.append(dict(**T01_PIN,name='报价边界定价',algorithm=T01['algorithm'],source='LOCAL_RELEASE',
-                status='INSTALLED',created_at=None,references=await references(session,subject,T01_PIN)))
+        builtin_items=[]
+        for pin,name,definition in releases:
+            if linked:
+                params['builtin_pin']=wire(pin)
+                match=await row(session,'SELECT '+reference_conditions(query,':builtin_pin',params)+' AS matched',params)
+                if not match['matched']:continue
+            builtin_items.append(dict(**pin,name=name,algorithm=definition['algorithm'],source='LOCAL_RELEASE',
+                execution_available=True,reason_codes=[],status='INSTALLED',created_at=None,
+                references=await references(session,subject,pin)))
+        page_size=10000 if export else query.limit
+        params['limit']=page_size+1
+        packages=(await session.execute('SELECT t.template_id,t.version,t.payload,t.payload_hash,t.installed_at AS created_at FROM option_local_template t WHERE '
+            +' AND '.join(conditions)+' ORDER BY t.template_id,t.version LIMIT :limit',params)).mappings().all()
+        items=builtin_items
         for saved in packages[:page_size]:
             package=TemplatePackage.model_validate(checked(saved['payload'],saved['payload_hash']));pin=package.pin()
             items.append(dict(**pin,name=package.name,algorithm=package.definition.algorithm_version,source='SIGNED_PACKAGE',
@@ -96,8 +101,12 @@ async def template_records(repository, subject, query, *, export=False):
                 certification=package.certification,references=await references(session,subject,pin)))
         now=utc_string(await repository.now(session))
         head=await row(session,'SELECT sequence FROM option_local_event_cursor WHERE subject=:subject',dict(subject=subject))
-    anchor=dict(id=packages[page_size-1]['template_id'],version=packages[page_size-1]['version']) if len(packages)>page_size and page_size else dict(id='',version=0)
-    next_cursor=base64.urlsafe_b64encode(canonical_bytes(dict(**anchor,scope=scope))).decode() if len(packages)>page_size else None
+    items.sort(key=lambda item:(item['template_id'],item['version']))
+    require(not export or len(items)<=page_size and len(packages)<=page_size,'EXPORT_TOO_LARGE','Narrow the export to at most 10000 records.')
+    more=len(items)>page_size or len(packages)>page_size
+    items=items[:page_size]
+    anchor=dict(id=items[-1]['template_id'],version=items[-1]['version']) if more else dict(id='',version=0)
+    next_cursor=base64.urlsafe_b64encode(canonical_bytes(dict(**anchor,scope=scope))).decode() if more else None
     return dict(items=items,as_of=now,next_cursor=next_cursor,projection_revision=head['sequence'] if head else 0,filters=filters)
 
 async def references(session,subject,pin):
@@ -127,6 +136,11 @@ async def template_export(repository,subject,query):
 async def template_detail(repository,subject,template_id,version):
     if (template_id,version)==(T01_PIN['template_id'],T01_PIN['version']):
         return dict(**T01_PIN,name='报价边界定价',definition=T01,source='LOCAL_RELEASE',status='INSTALLED',
+            required_inputs=['EXACT_CONTRACTS','EXECUTABLE_BID_ASK','NATIVE_NET_TICK','ACCOUNT_PERMISSIONS','RISK_AND_CALENDAR'],changes_confirmed_plans=False)
+    release=next(((key,value) for key,value in PLAN_PROFILES.items() if profile_pin(key)['template_id']==template_id and version==1),None)
+    if release:
+        key,value=release
+        return dict(**profile_pin(key),name=key+' · '+value['name'],definition=value,source='LOCAL_RELEASE',status='INSTALLED',
             required_inputs=['EXACT_CONTRACTS','EXECUTABLE_BID_ASK','NATIVE_NET_TICK','ACCOUNT_PERMISSIONS','RISK_AND_CALENDAR'],changes_confirmed_plans=False)
     async with repository.sessions() as session:
         saved=await row(session,'SELECT payload,payload_hash FROM option_local_template WHERE subject=:subject AND template_id=:id AND version=:version',dict(subject=subject,id=template_id,version=version))

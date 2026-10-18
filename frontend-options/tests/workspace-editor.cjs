@@ -115,5 +115,19 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
  assert.equal(panel.querySelector('#workspace-estimate-status').dataset.estimateId,'fresh-estimate');
  assert.equal(panel.querySelector('[data-leg="L1"] [name="leg-entry"]').value,'3');
  freshSignal.abort();
+ // Optional T08 terms must survive the same editor payload as all other exits.
+ await esbuild.build({entryPoints:[require('node:path').resolve(__dirname,'../src/workspace-editor.ts')],bundle:true,platform:'node',format:'cjs',outfile:'/tmp/options-profit-stage-editor.cjs'});
+ const {editorValues}=require('/tmp/options-profit-stage-editor.cjs');
+ panel.innerHTML=planActions(item,escape);
+ panel.querySelector('#exit-rule').value='net';
+ panel.querySelector('[name="profit-gate-enabled"]').checked=true;
+ panel.querySelector('[name="profit-stage-enabled"]').checked=true;
+ for(const [key,value] of Object.entries({activation_profit_cash_per_group:'20',retained_profit_cash_per_group:'0',closing_fee_bound_cash_per_group:'2',exit_slippage_bound_cash_per_group:'1',stage_close_groups:'1',stage_profit_cash_per_group:'50'}))panel.querySelector(`[name="profit-gate-${key}"]`).value=value;
+ const staged=structuredClone(spec);editorValues(panel,item,staged);
+ assert.equal(staged.exit_policy.profit_gate.stage_close_groups,1);
+ assert.equal(staged.exit_policy.profit_gate.stage_profit_cash_per_group,'50');
+ assert.equal(staged.exit_policy.profit_gate.activation_profit_cash_per_group,'20');
+ assert.equal(staged.exit_policy.rule,null);
+ assert.equal(staged.entry_policy.mode,'MANUAL_START');
  dom.window.close();console.log('PASS: five exits, four pricing methods, NY multi-day dates, fixed target, A/B/manual, exact saved payload, no trading side effects.');
 })().catch(e=>{console.error(e);process.exitCode=1});

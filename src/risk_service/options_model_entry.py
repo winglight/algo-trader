@@ -22,7 +22,7 @@ async def collect_model_inputs(service, request):
     return await service.guardian.market.model_inputs(OptionModelInputQuery(context=request.context,
         legs=spec.legs,bindings=spec.bindings,purpose='ENTRY',max_age_ms=spec.entry_policy.max_quote_age_ms,
         max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms,groups=spec.groups,risk_budget_cash=spec.risk_policy.max_loss_cash,
-        expected_reference_sha256=None,threshold=terms.threshold,profit_cap=terms.profit_cap))
+        expected_reference_sha256=None,threshold=terms.threshold,profit_cap=terms.profit_cap,stress_cap=terms.stress_cap))
 
 
 async def calculate_model_evidence(inputs, request, fee_policy):

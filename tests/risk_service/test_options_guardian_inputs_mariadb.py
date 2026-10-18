@@ -102,6 +102,7 @@ pytestmark = pytest.mark.integration
 
 
 def test_guardian_tracks_owned_open_and_close_quantities_through_independent_account_http():
+    stage_flow = os.getenv('ATI_OPTIONS_T08_STAGE_FLOW_TEST') == 'true'
     model_flow = os.getenv('ATI_OPTIONS_MODEL_ENTRY_FLOW_TEST') == 'true'
     model_flow_kind = os.getenv('ATI_OPTIONS_MODEL_ENTRY_FLOW_KIND', 'T05')
     assert model_flow_kind in {'T03', 'T05'}
@@ -157,6 +158,12 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                     exit_policy=copy(spec.exit_policy, due_at=utc_string(now + timedelta(hours=1))).model_dump(mode="json"))
                 spec = copy(spec, bindings=[copy(item, provider_contract_id=str(uuid4())).model_dump(mode="json") for item in spec.bindings],
                     exit_policy=copy(spec.exit_policy, due_at=utc_string(datetime.now(timezone.utc) + timedelta(hours=1))).model_dump(mode="json"))
+                if stage_flow:
+                    spec = copy(spec, exit_policy=copy(spec.exit_policy, rule=None, trailing_enabled=False,
+                        trailing_distance=None,trailing_activation_profit=None,
+                        profit_gate=dict(activation_profit_cash_per_group='20',retained_profit_cash_per_group='0',
+                            closing_fee_bound_cash_per_group='10',exit_slippage_bound_cash_per_group='10',
+                            stage_close_groups=1,stage_profit_cash_per_group='80')).model_dump(mode='json'))
                 command_wire = command.model_dump(mode="json")
                 command_wire["bindings"] = spec.model_dump(mode="json")["bindings"]
                 command_wire["order_group"]["plan_hash"] = content_hash("OptionExecutionSpec", spec.model_dump(mode="json"))
@@ -633,10 +640,17 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 first_rules=await local_http.get('/options-api/v1/templates/installed',params={'limit':1})
                                 assert first_rules.status_code==200,first_rules.text
                                 assert [item['template_id'] for item in first_rules.json()['items']]==['T01']
-                                next_rules=await local_http.get('/options-api/v1/templates/installed',params={'limit':1,'cursor':first_rules.json()['next_cursor']})
-                                assert next_rules.status_code==200,next_rules.text
-                                assert [item['template_id'] for item in next_rules.json()['items']]==[package.template_id]
-                                assert next_rules.json()['next_cursor'] is None and not market.native.submitted
+                                from ati_shared_sdk.common.options.plan_profiles import PLAN_PROFILES,profile_pin
+                                all_rules=list(first_rules.json()['items']);rule_cursor=first_rules.json()['next_cursor'];seen_cursors=set()
+                                while rule_cursor:
+                                    assert rule_cursor not in seen_cursors
+                                    seen_cursors.add(rule_cursor)
+                                    next_rules=await local_http.get('/options-api/v1/templates/installed',params={'limit':1,'cursor':rule_cursor})
+                                    assert next_rules.status_code==200 and len(next_rules.json()['items'])==1,next_rules.text
+                                    all_rules.extend(next_rules.json()['items']);rule_cursor=next_rules.json()['next_cursor']
+                                expected_rules={'T01',package.template_id,*(profile_pin(key)['template_id'] for key in PLAN_PROFILES)}
+                                assert {item['template_id'] for item in all_rules}==expected_rules and len(all_rules)==len(expected_rules)
+                                assert not market.native.submitted
                                 template_filters={'template_id':package.template_id,'template_version':1,'kind':'PRICING','underlying':'SPY','status':'INSTALLED'}
                                 filtered_rules=await local_http.get('/options-api/v1/templates/installed',params=template_filters)
                                 assert filtered_rules.status_code==200,filtered_rules.text
@@ -1451,6 +1465,71 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             held = await guardian.evaluate(armed)
                             assert held.last_evaluation.action == "HOLD" and held.last_evaluation.liquidation_value == "1.3"
                             assert held.last_evaluation.entry_signed_premium == "0"
+                            if stage_flow:
+                                # Original fake native provider, HTTP services and independent
+                                # Account/Orders evidence; no real brokerage submission.
+                                from ati_shared_sdk.common.options.models import FeeRevision
+                                from ati_shared_sdk.common.options.protection import ProtectionReplacementRequest
+                                assert not held.profit_stage_completed and held.active_close_intent_id is None
+                                for fill in held.orders_evidence.opening_fills:
+                                    await fills.record_fee(target,fee=FeeRevision(fill_id=fill.fill_id,revision=1,
+                                        fee_cash='0.65',currency='USD',status='FINAL',effective_at=fill.effective_at),
+                                        raw_ref='synthetic-t08-final-fee')
+                                staged = await guardian.evaluate(await observe())
+                                assert staged.last_evaluation.reason == 'PROFIT_STAGE', staged
+                                assert staged.requested_groups == 1 and staged.profit_stage_intent_id == staged.active_close_intent_id
+                                async def issue_stage():
+                                    await guardian.close(await guardian.evaluate(await observe()))
+                                staged_command, staged_dispatch = await work_and_dispatch(identity,issue_stage)
+                                assert staged_command.order_group.groups == 1 and staged_command.order_group.signed_limit == '-1.2'
+                                await consume_native_orders()
+                                for index in (0,1):
+                                    await record(groups,fills,target,staged_command,leg_index=index,quantity=1,fill_id=f'stage-{index}')
+                                    actual[spec.legs[index].leg_id] = spec.legs[index].ratio
+                                native_stage=market.native.order_records[staged_dispatch.native['parent_order_ref']]
+                                native_stage.update(status='filled',updated_at=utc_string(datetime.now(timezone.utc)))
+                                for leg in native_stage['legs']: leg['filled_qty']=leg['qty']
+                                await market.orders_runner.reconcile_options(ReconcileOptionsRequest(**dataclass_to_payload(native_scope),since=None,cursor=None))
+                                await consume_native_orders()
+                                after_stage=await observe()
+                                assert after_stage.session.active_close_group_id==staged_command.order_group.order_group_id
+                                # Simulate interruption after Orders frees the native terminal
+                                # slot but before Risk persists its completed stage marker.
+                                query=after_stage.orders_evidence.query
+                                await guardian._orders().reconcile_replacement(ProtectionReplacementRequest(query=query,
+                                    order_group_id=staged_command.order_group.order_group_id,purpose='PARTIAL_CLOSE',
+                                    guardian_instance_id=guardian.instance_id,guardian_epoch=after_stage.session.guardian_epoch))
+                                resumed=await guardian.complete_partial_close(after_stage,staged_command.order_group.order_group_id)
+                                assert resumed.session.status=='ARMED' and resumed.profit_stage_completed
+                                assert resumed.active_close_intent_id is None and resumed.session.active_close_group_id is None
+                                assert [leg.signed_contracts for leg in resumed.session.actual_legs]==[1,-1]
+                                assert (await exposure.get(scope,receipt['reservation']['reservation_id']))['status']=='COMMITTED'
+                                replay=await guardian.complete_partial_close(resumed,staged_command.order_group.order_group_id)
+                                assert replay.profit_stage_completed and replay.completed_partial_close_groups==[staged_command.order_group.order_group_id]
+                                again=await guardian.evaluate(await observe())
+                                assert again.last_evaluation.action=='HOLD' and again.active_close_intent_id is None
+                                # The remaining whole group retains its stop and can close.
+                                market.native.long_bid='1.4'
+                                stopped=await guardian.evaluate(await observe())
+                                assert stopped.close_reason=='STOP' and stopped.requested_groups is None
+                                async def issue_remainder():
+                                    await guardian.close(await guardian.evaluate(await observe()))
+                                remainder, remainder_dispatch=await work_and_dispatch(identity,issue_remainder)
+                                assert remainder.order_group.groups==1 and remainder.order_group.order_group_id!=staged_command.order_group.order_group_id
+                                for index in (0,1):
+                                    await record(groups,fills,target,remainder,leg_index=index,quantity=1,fill_id=f'remainder-{index}')
+                                    actual[spec.legs[index].leg_id]=0
+                                native_remainder=market.native.order_records[remainder_dispatch.native['parent_order_ref']]
+                                native_remainder.update(status='filled',updated_at=utc_string(datetime.now(timezone.utc)))
+                                for leg in native_remainder['legs']:leg['filled_qty']=leg['qty']
+                                await market.orders_runner.reconcile_options(ReconcileOptionsRequest(**dataclass_to_payload(native_scope),since=None,cursor=None))
+                                await consume_native_orders()
+                                closed=await guardian.finalize(await observe())
+                                assert closed.session.status=='CLOSED'
+                                print('T08_STAGE_FLOW '+json.dumps(dict(stage_groups=1,remaining_protected_groups=1,
+                                    interrupted_reconciliation_recovered=True,stage_repeated=False,remainder_stop_closed=True,
+                                    real_orders=False)))
+                                return
                             # The original active round retains Risk's facts when
                             # the Local observation fails; no extra trade is sent.
                             await local.reconcile(round_id)

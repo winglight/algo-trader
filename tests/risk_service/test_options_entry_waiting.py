@@ -31,7 +31,7 @@ def request():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('code', ['ENTRY_QUOTE_INVALID', 'MODEL_INPUT_STALE', 'MODEL_QUOTE_TIME_SKEW',
-    'QUOTE_MISSING', 'UNDERLYING_QUOTE_MISSING', 'ACCOUNT_SNAPSHOT_STALE'])
+    'QUOTE_MISSING', 'UNDERLYING_QUOTE_MISSING', 'ACCOUNT_SNAPSHOT_STALE', 'SESSION_QUOTE_REQUIRED'])
 async def test_transient_quote_observation_waits_without_a_terminal_fence(code):
     entry = request()
     service = SimpleNamespace(prepare=AsyncMock(side_effect=OptionDomainError(code, 'Observation unavailable')))

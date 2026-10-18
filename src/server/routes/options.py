@@ -1,6 +1,7 @@
 """Local options namespace through the existing authenticated Gateway."""
 
 from contextlib import asynccontextmanager
+import logging
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -10,6 +11,8 @@ from ati_shared_sdk.common.http_security import get_current_user
 from ati_shared_sdk.shared.service_config import ServiceConfigResolver
 from src.server.license import require_runtime_entitlement
 from .cloud_gateway import cloud_context_headers_from_request, cloud_gateway_url_from_request
+
+LOGGER = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def options_proxy_lifespan(app):
@@ -35,11 +38,15 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
     if resolver is None:
         discovery = getattr(request.app.state, "service_discovery", None)
         if discovery is None:
+            LOGGER.warning('Options proxy has no service discovery binding')
             raise HTTPException(503, detail={"code": "OPTIONS_UNAVAILABLE", "message": "期权服务尚未注册"})
         resolver = ServiceConfigResolver("options", discovery=discovery)
         request.app.state.options_service_resolver = resolver
     base = (await resolver.resolve()).base_url
     if not base:
+        LOGGER.warning('Options endpoint absent from discovery (registry=%s, discovery=%s)',
+            getattr(getattr(resolver, '_discovery', None), '_registry_key', None),
+            type(getattr(resolver, '_discovery', None)).__name__)
         raise HTTPException(503, detail={"code": "OPTIONS_UNAVAILABLE", "message": "期权服务尚未注册"})
     headers = {key: value for key, value in request.headers.items() if key.lower() in
         {"authorization", "accept", "content-type", "idempotency-key", "last-event-id", "x-request-id"}}

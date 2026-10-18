@@ -6,7 +6,7 @@ from uuid import uuid4
 import logging
 
 from ati_shared_sdk.common.options.account_evidence import account_key
-from ati_shared_sdk.common.options.canonical import digest, strict_json_loads, utc_datetime, utc_string
+from ati_shared_sdk.common.options.canonical import decimal_string, digest, strict_json_loads, utc_datetime, utc_string
 from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.entry_authorization import ProtectionEntryAuthorization, option_reservation_id
 from ati_shared_sdk.common.options.entry_risk import (
@@ -67,6 +67,14 @@ class OptionEntryService:
                 calendar = await self.guardian.market.calendar(OptionMarketCalendarQuery(
                     context=target,legs=spec.legs,bindings=spec.bindings,trade_date=next_day,
                     close_buffer_seconds=schedule.close_buffer_minutes*60,broker_buffer_seconds=schedule.close_buffer_minutes*60,entry_buffer_seconds=60))
+        closed_bars=None
+        if spec.entry_policy.closed_bar_trigger is not None and request.assessment_phase=='ENTRY':
+            from ati_shared_sdk.common.options.underlying_market import UnderlyingHistoryQuery
+            trigger=spec.entry_policy.closed_bar_trigger
+            end=datetime.now(timezone.utc)
+            window=timedelta(minutes=int(trigger.timeframe.removesuffix('Min'))*(trigger.confirmation_bars+2))
+            closed_bars=await self.guardian.market.underlying_history(UnderlyingHistoryQuery(context=target,
+                underlying=spec.legs[0].contract.underlying,time_from=utc_string(end-window),time_to=utc_string(end),timeframe=trigger.timeframe))
         model, account = None, None
         if request.model_policy is not None:
             from .options_model_entry import collect_model_inputs, calculate_model_evidence
@@ -95,7 +103,7 @@ class OptionEntryService:
             market = await self.guardian.market.snapshot(OptionMarketQuery(context=target, legs=spec.legs, bindings=spec.bindings,
                 purpose="ENTRY", max_age_ms=spec.entry_policy.max_quote_age_ms, max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms))
         underlying = None
-        if spec.entry_policy.underlying_trigger is not None:
+        if spec.entry_policy.underlying_trigger is not None or spec.entry_policy.closed_bar_trigger is not None:
             from ati_shared_sdk.common.options.underlying_market import UnderlyingScope
             underlying = await self.guardian.market.underlying_snapshot(UnderlyingScope(context=target, underlying=spec.legs[0].contract.underlying))
         # A cold calendar read warmed qualification before slow native Account
@@ -107,12 +115,13 @@ class OptionEntryService:
             account = await self.guardian.account.snapshot(target, refresh=True)
         self.guardian.require_new_entry()
         now = datetime.now(timezone.utc)
-        metrics = assess_entry(request, account, market, calendar, policy, now=now,model=model,underlying=underlying)
-        expiry = entry_evidence_expiry(request, account, market, calendar, policy,model,underlying)
+        metrics = assess_entry(request, account, market, calendar, policy, now=now,model=model,underlying=underlying,closed_bars=closed_bars)
+        expiry = entry_evidence_expiry(request, account, market, calendar, policy,model,underlying,closed_bars)
         wire = dict(request=request.model_dump(mode="json"), account=account.model_dump(mode="json"), market=market.model_dump(mode="json"),
             calendar=calendar.model_dump(mode="json"), policy=policy.model_dump(mode="json"), metrics=metrics.model_dump(mode="json"),
             evaluated_at=utc_string(now), expires_at=utc_string(expiry))
         if underlying is not None: wire["underlying"] = underlying.model_dump(mode="json")
+        if closed_bars is not None:wire['closed_bars']=closed_bars.model_dump(mode='json')
         if model is not None:
             wire["model"]=model.model_dump(mode="json")
         return OptionEntryEvidence.model_validate({**wire, "evidence_hash": digest(wire)})
@@ -186,12 +195,15 @@ class OptionEntryService:
             quote_snapshot_hash=market.snapshot_hash, expires_at=expires, closing_lot_allocations=[], payload_hash="0" * 64)
         wire["payload_hash"] = content_hash("OptionOrderGroupCommand", wire)
         command = OptionOrderGroupCommand.model_validate(wire)
+        from ati_shared_sdk.common.options.premium_income import cash_secured_put_collateral
+        collateral = cash_secured_put_collateral(spec.legs, spec.groups)
         claim = AccountExposureClaim(execution_target=target, owner_domain="OPTIONS", owner_id=request.round_id,
             command_id=request.command_id, opening_or_reducing="OPENING", required_cash=metrics.required_cash,
             required_buying_power=metrics.required_buying_power, incremental_max_loss_cash=metrics.incremental_max_loss_cash,
             contract_deltas=[dict(instrument_id=leg.contract.contract_id, asset_class="US_OPTION", signed_quantity=str(spec.groups * leg.ratio))
                 for leg in spec.legs], estimation_source="option-entry-bounds-v1", estimation_as_of=evidence.evaluated_at,
-            broker_snapshot_id=account.observation.snapshot_id, expires_at=expires)
+            broker_snapshot_id=account.observation.snapshot_id, expires_at=expires,
+            cash_collateral=decimal_string(collateral) if collateral else None)
         estimate = ExposureRequest(account=ExposureService.scope(target), profile_id=target.profile_id, expected_generation=target.expected_generation,
             command_id=request.command_id, owner_domain="OPTIONS", owner_id=request.round_id, order_payload_hash=command.payload_hash,
             required_bp_cash=metrics.required_buying_power, required_cash=metrics.required_cash, incremental_risk_cash=metrics.incremental_max_loss_cash,

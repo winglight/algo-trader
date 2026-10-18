@@ -265,6 +265,15 @@ class OptionGuardian:
             epoch=state.guardian_epoch, market=current.market_evidence)
         return await self._orders().submit_group(authority.command)
 
+    async def complete_partial_close(self,details,group_id):
+        state=details.session
+        query=ProtectionOrdersQuery(context=state.execution_target,protection_session_id=state.protection_session_id,
+            basket_id=details.spec.basket_id,round_id=state.round_id,plan_hash=state.plan_hash)
+        receipt=await self._orders().reconcile_replacement(ProtectionReplacementRequest(query=query,
+            order_group_id=group_id,purpose='PARTIAL_CLOSE',guardian_instance_id=self.instance_id,guardian_epoch=state.guardian_epoch))
+        released=await self._orders().protection_snapshot(query)
+        return await self.repository.complete_partial_close(receipt,released,owner=self.instance_id,epoch=state.guardian_epoch)
+
     async def reduce_residual(self, details):
         state = details.session
         current = await self.repository.begin_residual(state.protection_session_id, state.execution_target,
@@ -392,8 +401,13 @@ class OptionGuardian:
                 await self.reduce_residual(current)
                 return
             current = await self.evaluate(current, observation_only=observation_only)
+            previous_id=current.session.active_close_group_id or (current.close_authorization.command.order_group.order_group_id
+                if current.close_authorization is not None else None)
             prior = next((item for item in current.orders_evidence.groups
-                if item.order_group.order_group_id == current.session.active_close_group_id), None) if current.orders_evidence else None
+                if item.order_group.order_group_id == previous_id), None) if current.orders_evidence else None
+            if prior is not None and prior.order_group.action=='CLOSE' and prior.order_group.status=='FILLED':
+                await self.complete_partial_close(current,previous_id)
+                return
             if prior is not None and prior.order_group.action == "CLOSE" and prior.order_group.status in {"CANCELED", "REJECTED", "EXPIRED"}:
                 await self.replace_close(current)
                 return

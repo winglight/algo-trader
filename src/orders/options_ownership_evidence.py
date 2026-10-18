@@ -221,12 +221,6 @@ class OptionOwnershipRepository:
             opening = [payload(fact["payload"]) for fact in facts.values() if fact["linked_group"] in selected_groups]
             if opening:
                 evidence["opening_fills"] = sorted(opening, key=lambda item: item["fill_id"])
-            protection = ProtectionOrdersEvidence(checkpoint=digest(evidence), **evidence)
-            if not research:
-                return protection
-            from ati_shared_sdk.common.options.research_evidence import ResearchRoundEvidence
-            selected_groups = {item["order_group"]["order_group_id"] for item in selected}
-            fills = [payload(fact["payload"]) for fact in facts.values() if fact["linked_group"] in selected_groups]
             fees = await rows(session, """SELECT f.payload,f.payload_hash FROM option_fee_revision f
                 JOIN order_fills financial ON financial.id=f.order_fill_id
                 JOIN option_order_leg l ON l.order_id=financial.order_id
@@ -239,6 +233,15 @@ class OptionOwnershipRepository:
             fee_payloads = [payload(item["payload"]) for item in fees]
             require(all(digest(value) == item["payload_hash"] for item, value in zip(fees, fee_payloads)),
                     "RESEARCH_EVIDENCE_CHANGED", "Retained fee evidence changed.")
+            opening_ids={fill['fill_id'] for fill in opening}
+            opening_fees=[fee for fee in fee_payloads if fee['fill_id'] in opening_ids]
+            if opening_fees:evidence['opening_fee_revisions']=opening_fees
+            protection = ProtectionOrdersEvidence(checkpoint=digest(evidence), **evidence)
+            if not research:
+                return protection
+            from ati_shared_sdk.common.options.research_evidence import ResearchRoundEvidence
+            selected_groups = {item["order_group"]["order_group_id"] for item in selected}
+            fills = [payload(fact["payload"]) for fact in facts.values() if fact["linked_group"] in selected_groups]
             body = dict(protection=protection.model_dump(mode="json"), fills=sorted(fills, key=lambda item: item["fill_id"]), fee_revisions=fee_payloads)
             from .options_round_financials import round_financial_facts
             body.update(await round_financial_facts(session, query))

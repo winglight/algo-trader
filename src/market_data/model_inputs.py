@@ -121,7 +121,7 @@ class ModelReferenceSource:
             valuations.append(OptionValuationRequest.model_validate(dict(request.model_dump(mode='json'),sigma=iv.sigma,
                 iv_source='BOUNDED_QUOTE_INVERSION:'+quote.provider+':'+quote.feed,iv_as_of=quote.as_of,compute_greeks=False)))
         inputs = ModelResearchInputs(underlying_quote=dict(underlying=native.underlying,bid=native.bid,ask=native.ask,
-            as_of=native.as_of,source=native.source),valuations=valuations,threshold=query.threshold,profit_cap=query.profit_cap)
+            as_of=native.as_of,source=native.source),valuations=valuations,threshold=query.threshold,profit_cap=query.profit_cap,stress_cap=query.stress_cap)
         context['pin']['option_snapshot_hash'] = market.snapshot_hash
         source_evidence = dict(source_pin=context['pin'],reference_file_sha256=self.content_sha256,
             input_basis='SERVER_REFERENCES_AND_NATIVE_QUOTES',underlying_quote_basis=native.quote_time_basis,

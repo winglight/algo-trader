@@ -455,7 +455,8 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
 
     @app.get("/options-api/v1/proposal-templates")
     async def proposal_templates(user=Depends(get_current_user)):
-        return {"items": [{"pin": T01_PIN, "content": T01}],
+        from ati_shared_sdk.common.options.plan_profiles import PLAN_PROFILES, profile_pin
+        return {"items": [{"pin": T01_PIN, "content": T01}]+[dict(pin=profile_pin(key),content=value) for key,value in PLAN_PROFILES.items()],
                 "model_reason_codes": ["MODEL_INPUT_MISSING"]}
 
     @app.post("/options-api/v1/baskets/{basket_id}/draft")
