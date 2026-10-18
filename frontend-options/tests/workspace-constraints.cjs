@@ -1,6 +1,6 @@
 const assert=require('node:assert/strict');
 const path=require('node:path');
-const esbuild=require(require.resolve('esbuild',{paths:[path.resolve(__dirname,'../node_modules')]}));
+const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MODULES||'/app/node_modules',path.resolve(__dirname,'../node_modules')]}));
 (async()=>{
  await esbuild.build({entryPoints:[path.resolve(__dirname,'../src/workspace-constraints.ts')],bundle:true,platform:'node',format:'cjs',outfile:'/tmp/options-workspace-constraints.cjs'});
  const {signedReference,theoreticalMaxLoss}=require('/tmp/options-workspace-constraints.cjs');
