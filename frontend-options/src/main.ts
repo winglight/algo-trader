@@ -22,7 +22,7 @@ import {accountPage} from './account-page';
 import {installedTemplates,bindInstalledTemplates} from './installed-templates';
 import './style.css';
 import {cloudSelectionCards} from './cloud-catalog';
-import {basketLibrary} from './basket-library';
+import {basketLibrary,bindBasketLibrary} from './basket-library';
 import {importStages,receivedCards,importReview,loadCloudReference,importStateLabel} from './import-review';
 
 type Row=Record<string,unknown>;
@@ -66,6 +66,7 @@ function list(page:Page){contentRevision=page.projection_revision;const path=sec
   }
   document.querySelector('#content')!.setAttribute('aria-busy','false');
   if(section==='notifications')bindNotifications(page,controller.signal,()=>void load(true),error=>notice(error instanceof Error?error.message:'通知未更新',true),navigate);
+  if(section==='baskets')bindBasketLibrary(controller.signal);
   if(section==='performance')bindPerformanceSort(controller.signal,navigate);
   if(section==='templates')bindInstalledTemplates(controller.signal,esc,error=>notice(error instanceof Error?error.message:'定义读取失败',true),load);
   if(section==='settings')bindSettings(page,controller.signal,esc,load,error=>notice(error instanceof Error?error.message:'设置未保存',true),()=>{dirty=true;});

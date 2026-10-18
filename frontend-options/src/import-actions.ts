@@ -7,7 +7,7 @@ export function importActions(item:Row,esc:(value:unknown)=>string){
   const canAccept=item.status==='REVIEWED' && available.length>0 && Date.parse(String(review.expires_at))>Date.now();
   return `<section class="actions"><h3>本地账户与独立复核</h3><button type="button" id="read-context">读取当前已连接账户</button><div id="review-context"></div><button type="button" id="review-import" disabled>重新获取本地数据并复核</button>
     ${item.status==='REVIEW_PENDING'?'<p role="status">正在复核，完成后自动更新。</p>':''}
-    ${item.review?`<div>${available.map(value=>`<input type="checkbox" name="selection_id" value="${esc(value.selection_id)}" checked hidden>`).join('')}</div><label class="check"><input type="checkbox" id="accept-ack" ${canAccept?'':'disabled'}>我已检查逐腿身份、数据差异及观点期限；只创建本地草案，所有新组合默认需人工开始。</label><button id="accept-import" disabled>接受符合项并创建本地草案</button><p>复核有效期：${esc(review.expires_at)}</p>`:''}<div id="import-result" role="status"></div></section>`;
+    ${item.review?`<div>${available.map(value=>`<input type="checkbox" name="selection_id" value="${esc(value.selection_id)}" checked hidden>`).join('')}</div><label class="check"><input type="checkbox" id="accept-ack" ${canAccept?'':'disabled'}>我已检查逐腿身份、数据差异及观点期限；只创建本地草案，所有新组合默认需人工开始。</label><button id="accept-import" disabled>接受符合项并创建本地草案</button><p>复核有效期：${esc(review.expires_at)}</p>`:''}<div id="import-result" role="status"></div>${row(item.last_receipt).receipt_id?`<section class="import-receipt"><h3>本地留存回执</h3><p>回执版本 ${esc(row(item.last_receipt).revision)} · ${esc(row(item.last_receipt).receipt_id)}</p><button type="button" id="export-import-receipt">导出接受回执 JSON</button><p class="section-note">保存当前留存的复核 / 接受结果；不重新接受组合，也不改变 Studio 的接收确认。</p></section>`:''}</section>`;
 }
 export function bindImportActions(item:Row,signal:AbortSignal,esc:(value:unknown)=>string,onRefresh:()=>Promise<void>,onError:(error:unknown)=>void){
   let context:unknown=item.context, busy=false;
@@ -16,6 +16,12 @@ export function bindImportActions(item:Row,signal:AbortSignal,esc:(value:unknown
   const showContext=()=>{const value=row(context);document.querySelector('#review-context')!.textContent=`${value.broker} · ${value.environment} · ${value.account_id} · ${value.profile_id} / ${value.expected_generation}`;document.querySelector<HTMLButtonElement>('#review-import')!.disabled=false;};
   const execute=async(action:()=>Promise<void>)=>{if(busy)return;busy=true;const prior=controls().map(button=>[button,button.disabled] as const);prior.forEach(([button])=>button.disabled=true);
     try{await action();}catch(error){if(active())onError(error);}finally{busy=false;if(active()){prior.forEach(([button,disabled])=>button.disabled=disabled);if(context)document.querySelector<HTMLButtonElement>('#review-import')!.disabled=false;}}};
+  document.querySelector('#export-import-receipt')?.addEventListener('click',()=>{
+    if(!active())return;
+    const receipt=row(item.last_receipt);if(!receipt.receipt_id)return;
+    const link=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify(receipt,null,2)+'\n'],{type:'application/json'}));
+    link.href=url;link.download=String(receipt.receipt_id).replace(/[^a-zA-Z0-9_-]/g,'_')+'.json';link.click();URL.revokeObjectURL(url);
+  },{signal});
   if(context)showContext();
   document.querySelector('#read-context')?.addEventListener('click',()=>void execute(async()=>{
     const current=await request<Row>('/execution-context',signal);if(!active())return;

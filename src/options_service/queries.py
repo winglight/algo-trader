@@ -118,6 +118,9 @@ class LocalQueries:
                 counts = await row(session, "SELECT COUNT(*) AS total,SUM(b.status='DRAFT') AS draft,SUM(b.status='READY') AS ready,SUM(b.status='RUNNING') AS running FROM option_local_basket b" + join + " LEFT JOIN option_local_plan p ON " + plan_join + " WHERE " + " AND ".join(count_conditions), params)
             head = await row(session, "SELECT sequence FROM option_local_event_cursor WHERE subject=:subject", params)
             as_of = utc_string(await self.repository.now(session))
+            if not rounds:
+                from .basket_summaries import load_basket_summaries
+                basket_summaries = await load_basket_summaries(session, subject, [record['basket_id'] for record in records[:query.limit]])
         items = []
         for record in records[:query.limit]:
             item = {name: record[name] for name in ("basket_id", "resource_version", "plan_id", "plan_version", "underlying")}
@@ -137,6 +140,9 @@ class LocalQueries:
                 item.update(structure=record['structure'], groups=record['groups'], entry_signed_limit=record['entry_signed_limit'],
                     leg_summary=[dict(ratio=leg['ratio'],strike=leg['contract']['strike'],right=leg['contract']['right'],expiry=leg['contract']['expiry'],
                         reference_price=next((ref['entry_reference_price'] for ref in refs if ref['leg_id']==leg['leg_id']),None)) for leg in legs])
+            if not rounds:
+                from .basket_summaries import decorate_basket
+                decorate_basket(item, retained, basket_summaries.get(item['basket_id'], []), as_of)
             items.append(item)
         next_cursor = None
         if len(records) > query.limit:
