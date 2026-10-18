@@ -25,6 +25,11 @@ export function bindAccountLimits(signal:AbortSignal,esc:(value:unknown)=>string
   };
   open.addEventListener('click',async()=>{if(signal.aborted)return;active.abort();active=new AbortController();const localSignal=active.signal;open.disabled=true;panel.hidden=false;panel.innerHTML='<p>正在读取账户限额…</p>';
     try{const value=await request<Row>('/accounts/current/limits',localSignal);if(!localSignal.aborted&&!signal.aborted)render(value);}
-    catch(error){if(!localSignal.aborted&&!signal.aborted){panel.hidden=true;open.disabled=false;onError(error);}}
+    catch(error){if(!localSignal.aborted&&!signal.aborted){panel.hidden=true;open.disabled=false;
+      onError(error instanceof ApiError && error.code==='EXECUTION_TARGET_CHANGED'
+        ?new Error('当前账户连接与风险服务保留的准入版本不一致。请核对当前账户及准入配置后重试；账户限额未更改。')
+        :error instanceof ApiError && error.code==='ACCOUNT_ADMISSION_UNAVAILABLE'
+          ?new Error('风险服务尚无当前账户已核对的风险预算。请先核对账户准入配置；账户限额未更改。'):error);
+    }}
   });
 }

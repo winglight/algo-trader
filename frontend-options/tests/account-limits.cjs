@@ -1,0 +1,31 @@
+const assert=require('node:assert/strict');
+const path=require('node:path');
+const modules=process.env.ATI_NODE_MODULES||'/app/node_modules';
+const {JSDOM}=require(require.resolve('jsdom',{paths:[modules]}));
+const esbuild=require(require.resolve('esbuild',{paths:[modules]}));
+(async()=>{
+ const dom=new JSDOM('<div id="app"></div>',{url:'http://localhost/options/accounts'});
+ for(const key of ['window','document','localStorage','sessionStorage','AbortController'])global[key]=dom.window[key];
+ localStorage.setItem('algoTrader.accessToken','isolated-user');
+ await esbuild.build({entryPoints:[path.resolve(__dirname,'../src/account-limits.ts')],bundle:true,platform:'node',format:'cjs',outfile:'/tmp/options-account-limits.cjs'});
+ const {accountLimitsPanel,bindAccountLimits}=require('/tmp/options-account-limits.cjs');
+ document.querySelector('#app').innerHTML=accountLimitsPanel();
+ const calls=[],errors=[];let conflict=true;
+ global.fetch=async(url,options)=>{
+  calls.push({url,method:options.method||'GET'});
+  assert.equal(String(url).endsWith('/accounts/current/limits'),true);
+  assert.equal(options.method||'GET','GET','Opening a limit view never activates admission or changes limits');
+  return new Response(JSON.stringify(conflict?{error:{code:'EXECUTION_TARGET_CHANGED',message:'stale risk context'}}:{context:{broker:'ALPACA',environment:'PAPER',account_id:'isolated'},resource_version:4,can_edit:false,configured:true,max_open_risk_cash:'100',bp_limit_cash:'200',server_max_open_risk_cash:'100',server_bp_limit_cash:'200',claimed_risk_cash:'0',claimed_bp_cash:'0',open_risk_cash:'0'}),{status:conflict?409:200,headers:{'Content-Type':'application/json'}});
+ };
+ const controller=new AbortController();bindAccountLimits(controller.signal,String,e=>errors.push(e.message),()=>assert.fail('Read-only opening must not dirty a plan'));
+ assert.equal(calls.length,0,'Hidden limit details stay lazy');
+ document.querySelector('#account-limits-open').click();await new Promise(r=>setImmediate(r));
+ assert.match(errors[0],/准入版本不一致/);assert.equal(document.querySelector('#account-limits-open').disabled,false);
+ assert.equal(document.querySelector('#account-limits-form'),null);
+ conflict=false;document.querySelector('#account-limits-open').click();await new Promise(r=>setImmediate(r));
+ assert.ok(document.querySelector('#account-limits-form'));assert.equal(document.querySelector('input').readOnly,true);
+ assert.equal(document.querySelector('#account-limits-form button'),null);
+ document.querySelector('#account-limits-close').click();assert.equal(document.querySelector('#account-limits-panel').hidden,true);
+ controller.abort();document.querySelector('#account-limits-open').click();assert.equal(calls.length,2);
+ dom.window.close();process.stdout.write('PASS account limits: lazy read, stale context denied with actionable text, explicit retry, readonly form, cleanup, no admission commands.\n');
+})().catch(e=>{process.stderr.write(e.stack+'\n');process.exitCode=1;});
