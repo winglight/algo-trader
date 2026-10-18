@@ -38,7 +38,7 @@ class ScreenerNotificationBridge:
         self._task: asyncio.Task[None] | None = None
 
     def start(self) -> None:
-        if self._task is None:
+        if self._task is None or self._task.done():
             self._task = asyncio.create_task(
                 self._run(), name="screener-notification-bridge"
             )
@@ -51,14 +51,11 @@ class ScreenerNotificationBridge:
             self._task = None
 
     async def _run(self) -> None:
-        listener = await self._channel.listen(REQUEST_CHANNEL)
-        try:
-            async for message in listener:
-                if not isinstance(message, Mapping):
-                    continue
+        from ati_shared_sdk.common.event_consumers import consume_events
+        async def handle(message):
+            if isinstance(message, Mapping):
                 await self._handle(message)
-        finally:
-            await listener.aclose()
+        await consume_events(self._channel, REQUEST_CHANNEL, handle, logger=LOGGER)
 
     async def _handle(self, request: Mapping[str, Any]) -> None:
         action_id = str(request.get("actionId") or "")

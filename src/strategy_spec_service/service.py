@@ -685,29 +685,15 @@ class StrategySpecService:
     async def _run_one_shot_candidate_consumer(self) -> None:
         assert self._redis_manager is not None
         channel = PubSubChannel(self._redis_manager, heartbeat_interval=0.0)
-        while True:
-            listener = None
-            try:
-                listener = await channel.listen("screeners:one-shot:candidates")
-                async for raw in listener:
-                    payload: Any = raw
-                    if isinstance(payload, (bytes, bytearray)):
-                        payload = payload.decode("utf-8")
-                    if isinstance(payload, str):
-                        payload = json.loads(payload)
-                    if not isinstance(payload, Mapping):
-                        continue
-                    event = StrategySpecOneShotCandidateEvent.model_validate(payload)
-                    await self.deliver_one_shot_candidate(event)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                LOGGER.exception("One-shot candidate consumer failed; retrying")
-                await asyncio.sleep(1.0)
-            finally:
-                if listener is not None:
-                    with contextlib.suppress(Exception):
-                        await listener.aclose()
+        from ati_shared_sdk.common.event_consumers import consume_events
+        async def handle(payload):
+            if isinstance(payload, (bytes, bytearray)):
+                payload = payload.decode("utf-8")
+            if isinstance(payload, str):
+                payload = json.loads(payload)
+            if isinstance(payload, Mapping):
+                await self.deliver_one_shot_candidate(StrategySpecOneShotCandidateEvent.model_validate(payload))
+        await consume_events(channel, "screeners:one-shot:candidates", handle, logger=LOGGER)
 
     async def publish_report_update(self, report_id: str, report_type: str) -> None:
         if self._event_publisher is None:
