@@ -116,6 +116,34 @@ class CombinationJobRepository(BaseRepository):
             "SELECT * FROM report_combination_jobs WHERE combo_id=? AND request_id=?", (combo_id, request_id),
         )
 
+    async def latest_feature_checkpoints(self, combo_id, before_date, snapshot_hash, engine_digest):
+        """Use only a prior published revision of this local frozen combination.
+
+        Checkpoints are derived accelerators inside the already fenced result;
+        incomplete, failed or unpublished jobs never become continuation state.
+        The SDK additionally verifies the full source prefix before adopting one.
+        """
+        row = await self.fetch_one("""
+            SELECT r.evidence_json FROM report_combination_day_results r
+            JOIN report_combination_days d ON d.combo_id=r.combo_id
+                AND d.session_date=r.session_date AND d.active_revision=r.revision
+            JOIN report_combination_jobs j ON j.job_id=r.job_id
+            JOIN report_combinations c ON c.combo_id=r.combo_id AND c.local_scope='local'
+            WHERE r.combo_id=? AND r.session_date<? AND j.snapshot_hash=?
+                AND j.state='COMPLETE'
+            ORDER BY r.session_date DESC LIMIT 1
+        """, (combo_id, before_date, snapshot_hash))
+        if row is None:
+            return {}
+        evidence = json.loads(row["evidence_json"])
+        if evidence.get("engineDigest") != engine_digest:
+            return {}
+        return {
+            instance["inputManifest"]["instrument"]["instrumentId"]: instance["featureCheckpoint"]
+            for instance in evidence.get("instances", [])
+            if instance.get("featureCheckpoint") is not None
+        }
+
     async def ensure_schema(self):
         await self.execute("""
             CREATE TABLE IF NOT EXISTS report_combination_jobs (

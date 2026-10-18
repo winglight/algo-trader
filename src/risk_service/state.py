@@ -164,6 +164,20 @@ class PriceState:
         ticker_stale_seconds: float | None,
         account_stale_seconds: float | None,
     ) -> float | None:
+        return self.best_live_price_with_source(
+            now=now,
+            ticker_stale_seconds=ticker_stale_seconds,
+            account_stale_seconds=account_stale_seconds,
+        )[0]
+
+    def best_live_price_with_source(
+        self,
+        *,
+        now: datetime,
+        ticker_stale_seconds: float | None,
+        account_stale_seconds: float | None,
+    ) -> tuple[float | None, str | None]:
+        """Select a fresh price together with the owner of its event clock."""
         ticker_price = self.best_price()
         ticker_ts = self.timestamp
         account_price = self.account_price
@@ -178,13 +192,54 @@ class PriceState:
         )
         if ticker_fresh and account_fresh:
             if ticker_ts is not None and account_ts is not None:
-                return account_price if account_ts > ticker_ts else ticker_price
-            return ticker_price if ticker_price is not None else account_price
+                return (account_price, "account") if account_ts > ticker_ts else (ticker_price, "ticker")
+            return (ticker_price, "ticker") if ticker_price is not None else (account_price, "account")
         if ticker_fresh:
-            return ticker_price
+            return ticker_price, "ticker"
         if account_fresh:
-            return account_price
-        return None
+            return account_price, "account"
+        return None, None
+
+    def risk_market_context_fields(self, source: str | None, *, price_factor: float = 1.0) -> dict[str, object]:
+        """Keep the selected price's clock and completed-bar metadata atomic."""
+        completed_bar = source == "ticker" and self.is_bar_close
+
+        def bar_price(value: float | None) -> float | None:
+            return value * price_factor if completed_bar and value is not None else None
+
+        return {
+            "market_timestamp": (self.account_timestamp if source == "account" else
+                (self.bar_end_timestamp or self.bar_timestamp or self.timestamp) if completed_bar
+                else self.timestamp if source == "ticker" else None),
+            "market_high": bar_price(self.high), "market_open": bar_price(self.open),
+            "market_low": bar_price(self.low),
+            "market_volume": self.volume if completed_bar else None,
+            "market_average_volume": self.average_volume if completed_bar else None,
+            "market_bar_start": self.bar_start_timestamp if completed_bar else None,
+            "market_bar_end": self.bar_end_timestamp if completed_bar else None,
+            "market_timeframe": self.timeframe if completed_bar else None,
+            "is_bar_close": completed_bar,
+            "confirmed_timeframes": (self.timeframe,) if completed_bar and self.timeframe else (),
+        }
+
+
+def normalize_position_market_price(
+    market_price: float, *, avg_cost: float, price_scale: float | None,
+) -> tuple[float, float]:
+    """Apply the existing position-scale recovery equally to price and bar OHLC."""
+    if price_scale is None or price_scale <= 0 or not math.isfinite(avg_cost) or not math.isfinite(market_price):
+        return market_price, 1.0
+    scale = float(price_scale)
+    candidates = [(1.0, market_price)]
+    for factor in (scale, 1.0 / scale):
+        candidate = market_price * factor
+        if math.isfinite(candidate):
+            candidates.append((factor, candidate))
+    raw_distance = abs(market_price - avg_cost)
+    factor, candidate = min(candidates, key=lambda item: abs(item[1] - avg_cost))
+    if factor != 1.0 and (raw_distance <= 0 or abs(candidate - avg_cost) < raw_distance * 0.5):
+        return candidate, factor
+    return market_price, 1.0
 
 
 def compute_unrealized_pnl(

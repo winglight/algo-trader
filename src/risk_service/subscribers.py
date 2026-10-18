@@ -20,7 +20,7 @@ from ati_shared_sdk.common.risk.engine import PositionRiskContext
 from ati_shared_sdk.common.risk.models import RiskRule
 from .config import RiskServiceSettings
 from .service import RiskService
-from .state import PositionState, PriceState, RiskStateStore, compute_unrealized_pnl
+from .state import PositionState, PriceState, RiskStateStore, compute_unrealized_pnl, normalize_position_market_price
 
 __all__ = ["RiskDataMonitor"]
 
@@ -463,7 +463,7 @@ class RiskDataMonitor:
                 extra={"event": "risk.symbol.disabled", "symbol": position.symbol},
             )
             return
-        market_price = self._resolve_market_price(price)
+        market_price, price_source = self._resolve_market_price_with_source(price)
         price_diagnostics = self._describe_price_diagnostics(price)
         if self._service.is_position_snapshot_stale(position) and market_price is None:
             recovered = await self._service.recover_stale_position_snapshot(
@@ -478,7 +478,7 @@ class RiskDataMonitor:
                 )
                 position = recovered
                 price = refreshed_price
-                market_price = self._resolve_market_price(price)
+                market_price, price_source = self._resolve_market_price_with_source(price)
                 price_diagnostics = self._describe_price_diagnostics(price)
                 if market_price is not None:
                     LOGGER.info(
@@ -523,7 +523,7 @@ class RiskDataMonitor:
                 )
                 if recovered_price is not None:
                     price = recovered_price
-                    market_price = self._resolve_market_price(price)
+                    market_price, price_source = self._resolve_market_price_with_source(price)
                     price_diagnostics = self._describe_price_diagnostics(price)
                 if market_price is None:
                     return
@@ -567,7 +567,7 @@ class RiskDataMonitor:
             )
             if recovered_price is not None:
                 price = recovered_price
-                market_price = self._resolve_market_price(price)
+                market_price, price_source = self._resolve_market_price_with_source(price)
                 price_diagnostics = self._describe_price_diagnostics(price)
                 if market_price is not None:
                     LOGGER.info(
@@ -597,13 +597,6 @@ class RiskDataMonitor:
                 price.contract_id if price is not None else None,
                 position.contract_id,
             )
-        unrealized = compute_unrealized_pnl(
-            position.quantity,
-            position.avg_cost,
-            market_price,
-            symbol=position.symbol,
-            price_scale=position.price_scale,
-        )
         atr_timeframe = self._service.active_atr_timeframe_for_symbol(position.symbol)
         atr_value = (
             await self._state.get_atr(position.symbol, atr_timeframe)
@@ -615,30 +608,13 @@ class RiskDataMonitor:
             daily_atr = position.daily_atr
             if daily_atr is None and price is not None:
                 daily_atr = price.daily_atr
-        if (
-            market_price is not None
-            and position.price_scale is not None
-            and position.price_scale > 0
-            and math.isfinite(position.avg_cost)
-            and math.isfinite(market_price)
-        ):
-            scale = float(position.price_scale)
-            candidates = [(1.0, market_price)]
-            scaled_price = market_price * scale
-            if math.isfinite(scaled_price):
-                candidates.append((scale, scaled_price))
-            inverse_scale = 1.0 / scale if scale > 0 else None
-            if inverse_scale is not None:
-                inverse_price = market_price * inverse_scale
-                if math.isfinite(inverse_price):
-                    candidates.append((inverse_scale, inverse_price))
-            raw_distance = abs(market_price - position.avg_cost)
-            best_factor, best_price = min(
-                candidates, key=lambda item: abs(item[1] - position.avg_cost)
-            )
-            best_distance = abs(best_price - position.avg_cost)
-            if best_factor != 1.0 and (raw_distance <= 0 or best_distance < raw_distance * 0.5):
-                market_price = best_price
+        market_price, price_factor = normalize_position_market_price(
+            market_price, avg_cost=position.avg_cost, price_scale=position.price_scale,
+        )
+        unrealized = compute_unrealized_pnl(
+            position.quantity, position.avg_cost, market_price,
+            symbol=position.symbol, price_scale=position.price_scale,
+        )
         session_progress = position.session_progress
         if session_progress is None and price is not None:
             session_progress = price.session_progress
@@ -650,14 +626,8 @@ class RiskDataMonitor:
             local_symbol=position.local_symbol,
             contract_id=position.contract_id,
             market_price=market_price,
-            market_high=price.high if price is not None else None,
-            market_open=price.open if price is not None else None,
-            market_volume=price.volume if price is not None else None,
-            market_average_volume=price.average_volume if price is not None else None,
-            market_low=price.low if price is not None else None,
-            market_timestamp=(price.bar_timestamp or price.timestamp) if price is not None else None,
-            market_bar_start=price.bar_start_timestamp if price is not None else None,
-            market_bar_end=price.bar_end_timestamp if price is not None else None,
+            **(price.risk_market_context_fields(price_source, price_factor=price_factor)
+               if price is not None else {}),
             unrealized_pnl=unrealized,
             atr_value=atr_value,
             adx=position.adx,
@@ -666,13 +636,6 @@ class RiskDataMonitor:
             bearish_fractal_count=position.bearish_fractal_count,
             daily_atr=daily_atr,
             session_progress=session_progress,
-            market_timeframe=price.timeframe if price is not None else None,
-            is_bar_close=price.is_bar_close if price is not None else False,
-            confirmed_timeframes=(
-                (price.timeframe,)
-                if price is not None and price.is_bar_close and price.timeframe
-                else ()
-            ),
         )
         if market_price is not None:
             spread_value = None
@@ -697,11 +660,15 @@ class RiskDataMonitor:
             LOGGER.exception("Risk evaluation failed for position %s", position.symbol)
 
     def _resolve_market_price(self, price: PriceState | None) -> float | None:
+        return self._resolve_market_price_with_source(price)[0]
+
+    def _resolve_market_price_with_source(
+        self, price: PriceState | None,
+    ) -> tuple[float | None, str | None]:
         if price is None:
-            return None
-        now = datetime.now(timezone.utc)
-        return price.best_live_price(
-            now=now,
+            return None, None
+        return price.best_live_price_with_source(
+            now=datetime.now(timezone.utc),
             ticker_stale_seconds=self._settings.price_ticker_stale_seconds,
             account_stale_seconds=self._settings.price_account_stale_seconds,
         )

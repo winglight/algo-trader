@@ -1069,7 +1069,7 @@ async def test_partial_tp_marker_does_not_lose_known_no_effect_retry(monkeypatch
     spec = f.record.exit_engine_spec.strategy_ee_spec
     spec.layers.profit = [spec.layers.state[0].model_copy(update={
         "rule_id": "partial_take_profit.rr_ladder", "type": "partialTakeProfit", "layer": "profit",
-        "params": {"mode": "rr_ladder", "levels": [{"atRR": 1, "closePercent": 50}]}})]
+        "params": {"mode": "rr_ladder", "levels": [{"atRR": 1, "closePercent": 0.5}]}})]
     handoff = AsyncMock(side_effect=[False, True])
     monkeypatch.setattr(f.service, "_cancel_tracked_protective_stop", handoff)
     end = datetime.fromisoformat(f.payload["marketTimestamp"])
@@ -1090,7 +1090,7 @@ async def test_same_completed_quote_bar_and_signal_share_selected_partial_intent
     spec = f.record.exit_engine_spec.strategy_ee_spec
     spec.layers.profit = [spec.layers.state[0].model_copy(update={
         "rule_id": "partial_take_profit.rr_ladder", "type": "partialTakeProfit", "layer": "profit",
-        "params": {"mode": "rr_ladder", "levels": [{"atRR": 1, "closePercent": 50}]}})]
+        "params": {"mode": "rr_ladder", "levels": [{"atRR": 1, "closePercent": 0.5}]}})]
     end = datetime.fromisoformat(f.payload["marketTimestamp"])
     context = PositionRiskContext(symbol="MNQ", quantity=4, avg_cost=100, market_price=106,
         market_open=100, market_high=107, market_low=99, account="DU123", contract_id=987,
@@ -1187,7 +1187,7 @@ async def test_redis_outage_preserves_quote_partial_and_same_boundary_signal_ide
     spec = f.record.exit_engine_spec.strategy_ee_spec
     spec.layers.profit = [spec.layers.state[0].model_copy(update={
         "rule_id": "partial_take_profit.rr_ladder", "type": "partialTakeProfit", "layer": "profit",
-        "params": {"mode": "rr_ladder", "levels": [{"atRR": 1, "closePercent": 50}]}})]
+        "params": {"mode": "rr_ladder", "levels": [{"atRR": 1, "closePercent": 0.5}]}})]
     if redis_mode == "absent":
         f.service._redis_manager = None
     else:
@@ -1247,7 +1247,7 @@ async def test_two_risk_instances_reach_real_sqlite_orders_unique_admission(tmp_
         spec_ee = f.record.exit_engine_spec.strategy_ee_spec
         spec_ee.layers.profit = [spec_ee.layers.state[0].model_copy(update={
             "rule_id": "partial_take_profit.rr_ladder", "type": "partialTakeProfit", "layer": "profit",
-            "params": {"mode": "rr_ladder", "levels": [{"atRR": 1, "closePercent": 50}]}})]
+            "params": {"mode": "rr_ladder", "levels": [{"atRR": 1, "closePercent": 0.5}]}})]
         spec_ee.layers.risk = _runtime(protection=True).exit_engine_spec.strategy_ee_spec.layers.risk
     f.opened_at = f.opened_at.replace(microsecond=0)
     await repo.create(OrderRecord(adapter_id="ibkr_paper", account="DU123", symbol="MNQ",
@@ -1345,7 +1345,7 @@ async def test_failed_selected_intent_write_does_not_consume_partial_tp_marker(m
     spec = f.record.exit_engine_spec.strategy_ee_spec
     spec.layers.profit = [spec.layers.state[0].model_copy(update={
         "rule_id": "partial_take_profit.rr_ladder", "type": "partialTakeProfit", "layer": "profit",
-        "params": {"mode": "rr_ladder", "levels": [{"atRR": 1, "closePercent": 50}]}})]
+        "params": {"mode": "rr_ladder", "levels": [{"atRR": 1, "closePercent": 0.5}]}})]
     end = datetime.fromisoformat(f.payload["marketTimestamp"])
     context = PositionRiskContext(symbol="MNQ", quantity=4, avg_cost=100, market_price=106,
         account="DU123", contract_id=987, local_symbol="MNQZ6", market_timestamp=end,
@@ -1429,3 +1429,53 @@ async def test_quote_reuses_verified_opening_without_second_attribution_read(mon
     assert calls == 1
     assert f.orders.submissions[0].quantity == 4
     assert f.orders.submissions[0].command_id.startswith("risk-spec-ee:")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('fraction,expected_quantity', [(0.5, 2), (1, 4)])
+async def test_canonical_partial_fraction_preserves_selected_and_submitted_quantity(monkeypatch, fraction, expected_quantity):
+    """The shared compiler, receipt and real RiskService must use one fraction unit."""
+    from ati_shared_sdk.common.strategy_v3_runtime import compile_strategy_v3_exit
+    f = await _fixture(monkeypatch, protection=True, price=106)
+    compiled = compile_strategy_v3_exit({
+        'schemaVersion': 'strategy-exit-lifecycle.v3', 'rules': [{
+            'ruleId': 'partial_take_profit.rr_ladder', 'layer': 'profit',
+            'semantic': 'partial_take_profit.rr_ladder',
+            'triggerParams': {'levels': [{'atRR': 1, 'closePercent': fraction}]},
+        }],
+    }, timeframe='5m')
+    f.record.exit_engine_spec.strategy_ee_spec.layers.profit = compiled.strategy_ee_spec.layers.profit
+    end = datetime.fromisoformat(f.payload['marketTimestamp'])
+    context = PositionRiskContext(symbol='MNQ', quantity=4, avg_cost=100, market_price=106,
+        account='DU123', contract_id=987, local_symbol='MNQZ6', market_timestamp=end,
+        market_bar_start=end-timedelta(minutes=5), market_bar_end=end, market_timeframe='5m',
+        is_bar_close=True, confirmed_timeframes=('5m',))
+    events = await f.service.evaluate_position(context)
+    assert len(events) == 1
+    submission = f.orders.submissions[0]
+    assert submission.quantity == expected_quantity
+    receipt = submission.raw_payload['metadata']['spec_exit_receipt']
+    assert receipt['maximumCloseQuantity'] == expected_quantity
+    assert receipt['targetRemaining'] == 4 - expected_quantity
+    assert receipt['decision']['action']['closePercent'] == fraction
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('invalid_fraction', [50, 100, 0, -1, True, None, 'NaN', 'Infinity'])
+async def test_invalid_partial_fraction_cannot_create_risk_exit_order(monkeypatch, invalid_fraction):
+    f = await _fixture(monkeypatch, protection=True, price=106)
+    spec = f.record.exit_engine_spec.strategy_ee_spec
+    spec.layers.profit = [spec.layers.state[0].model_copy(update={
+        'rule_id': 'partial_take_profit.rr_ladder', 'type': 'partialTakeProfit', 'layer': 'profit',
+        'params': {'levels': [{'atRR': 1, 'closePercent': invalid_fraction}]}})]
+    end = datetime.fromisoformat(f.payload['marketTimestamp'])
+    context = PositionRiskContext(symbol='MNQ', quantity=4, avg_cost=100, market_price=106,
+        account='DU123', contract_id=987, local_symbol='MNQZ6', market_timestamp=end,
+        market_bar_start=end-timedelta(minutes=5), market_bar_end=end, market_timeframe='5m',
+        is_bar_close=True, confirmed_timeframes=('5m',))
+    assert await f.service.evaluate_position(context) == ()
+    # A malformed adapter decision that bypassed the evaluator is also rejected.
+    assert f.service._spec_exit_event_from_decision(record=f.record, context=context,
+        decision={'action': {'type': 'PARTIAL_EXIT', 'closePercent': invalid_fraction}},
+        decision_trace_id='invalid-partial') is None
+    assert not f.orders.submissions
