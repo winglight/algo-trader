@@ -1,5 +1,4 @@
 """Owned retained facts for portfolio cards; no remote reads or inferred quotes."""
-from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from ati_shared_sdk.common.options.canonical import utc_datetime
@@ -13,7 +12,7 @@ async def load_basket_summaries(session, subject, basket_ids):
     params={'subject':subject,**{f'basket_{i}':identity for i,identity in enumerate(basket_ids)}}
     slots=','.join(':'+f'basket_{i}' for i in range(len(basket_ids)))
     records=(await session.execute("""SELECT r.basket_id,r.round_id,r.entry_counted,r.trade_date,
-        r.active_basket_id,r.resource_version,p.payload,p.payload_hash,p.last_error
+        r.active_basket_id,r.state,r.resource_version,r.payload AS round_payload,r.payload_hash AS round_hash,p.payload,p.payload_hash,p.last_error
         FROM option_local_round r JOIN option_local_basket b ON b.basket_id=r.basket_id
         LEFT JOIN option_local_performance p ON p.round_id=r.round_id
         WHERE b.subject=:subject AND r.basket_id IN ("""+slots+") ORDER BY r.round_id",params)).mappings().all()
@@ -46,24 +45,38 @@ def decorate_basket(item, retained, records, as_of):
     item['round_occupancy']=dict(used=sum(used(r) for r in records),reserved=sum(reserved(r) for r in records),
         daily_used=sum(used(r) and on_day(r) for r in records),daily_reserved=sum(reserved(r) and on_day(r) for r in records),trade_date=day,as_of=as_of)
     environment=(item.get('execution_target') or {}).get('environment')
-    projections=[];pending=0;errors=0
+    projections=[];pending=0;pending_closed=0;errors=0
+    def missing_projection(record):
+        nonlocal pending,pending_closed
+        pending+=1
+        if record['state']=='CLOSED':
+            frozen=checked(record['round_payload'],record['round_hash']) if record.get('round_payload') is not None else {}
+            frozen_environment=frozen.get('entry_request',{}).get('context',{}).get('environment')
+            if frozen_environment is None or frozen_environment==environment:
+                pending_closed+=1
     for record in records:
         if record['payload'] is None:
-            pending+=1;continue
+            missing_projection(record);continue
         value=checked(record['payload'],record['payload_hash'])
         if value.get('realized'):
             require(value.get('round_id')==record['round_id'] and value.get('basket_id')==item['basket_id'],
                 'PERFORMANCE_SCOPE_INVALID','Portfolio performance identity differs from its retained round.')
         if value.get('round_version')!=record['resource_version']:
-            pending+=1;continue
+            missing_projection(record);continue
         errors+=bool(record['last_error'])
         if environment is not None and value.get('execution_target',{}).get('environment')==environment:
             projections.append(value)
     # Imported lazily because the existing performance query uses ListOptions.
     from .performance import metrics
     totals=metrics(projections)
+    if pending_closed:
+        # A known part is not the cumulative realized cash total. Open pending
+        # attempts do not contaminate already-realized retained cash, but an
+        # omitted closed round must keep both cash headlines unknown.
+        totals.update(net_pnl=None,fees_cash=None)
     item['performance_summary']={key:totals[key] for key in ('closed_rounds','known_net_rounds','winning_rounds','net_pnl','fees_cash','provisional_rounds')}
-    item['performance_summary'].update(environment=environment,pending_projection_rounds=pending,source_error_rounds=errors,
+    item['performance_summary'].update(environment=environment,pending_projection_rounds=pending,source_error_rounds=errors,pending_closed_rounds=pending_closed,summary_complete=not pending_closed,
+        incomplete_reason='CLOSED_ROUND_PROJECTION_PENDING' if pending_closed else None,
         unrealized_pnl=None,unrealized_reason='VISIBLE_WORKSPACE_OBSERVATION_REQUIRED',as_of=as_of)
     active=item['status']=='RUNNING' or any(r['active_basket_id'] is not None for r in records)
     expiry=min((leg.get('expiry') for leg in item.get('leg_summary',[]) if leg.get('expiry')),default=None)
