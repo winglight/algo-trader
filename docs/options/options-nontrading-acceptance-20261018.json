@@ -1,0 +1,372 @@
+{
+  "schema": "ati.options.nontrading-acceptance/v1",
+  "updated_at": "2026-10-18T02:28:03.359397+00:00",
+  "overall_status": "PARTIAL_ACTUAL_ACCEPTANCE",
+  "scope": {
+    "real_trading_authorized": false,
+    "new_real_orders": 0,
+    "production_released": false,
+    "committed": true,
+    "pushed": false
+  },
+  "implemented": {
+    "selection_profiles": [
+      "S14",
+      "S15",
+      "S16",
+      "S17"
+    ],
+    "local_plan_profiles": [
+      "T02",
+      "T04",
+      "T06",
+      "T07",
+      "T08",
+      "T09",
+      "T10"
+    ],
+    "pricing_guards": [
+      "NO_POSITIVE_EXPIRY_PAYOFF for debit exceeding spread payoff",
+      "native net tick passive pricing",
+      "independent fee bounds and finite T06 scenario cap"
+    ],
+    "recovery": [
+      "native stream connection-limit rejection preserved",
+      "experiment stop/completion races and frozen retry anchor",
+      "upstream restart notification recovery",
+      "separate indefinite Redis change-read pool",
+      "UTC-aware comparison of retained SQL performance projection leases"
+    ],
+    "ui": [
+      "NY historical chart date and native bar pagination",
+      "T04/T06/T08 input controls",
+      "AI input retained during snapshot replacement",
+      "Explicit native broker daily-history realized-volatility preparation and provenance autofill"
+    ],
+    "historical_performance": "Retained preparation hashes and immutable scope validated without re-running current entry admission; current execution admission remains unchanged."
+  },
+  "controlled_evidence": [
+    {
+      "name": "shared SDK complete options regression",
+      "passed": 622,
+      "skipped": 1,
+      "seconds": 20.08
+    },
+    {
+      "name": "profit gate and stage constraints",
+      "passed": 4
+    },
+    {
+      "name": "Cloud selection/research/income profiles",
+      "passed": 24
+    },
+    {
+      "name": "Alpaca native stream and feed policy",
+      "passed": 13
+    },
+    {
+      "name": "local quote context/no-polling/template pagination/profiles",
+      "passed": 15
+    },
+    {
+      "name": "local plan profiles including T08",
+      "passed": 5
+    },
+    {
+      "name": "historical reporting hashes and performance events",
+      "passed": 9
+    },
+    {
+      "name": "real isolated Redis signals including ordinary socket timeout",
+      "passed": 8
+    },
+    {
+      "name": "Redis pool lifecycle and event consumers",
+      "passed": 11
+    },
+    {
+      "name": "paired exchange transport status classification",
+      "passed": 12
+    },
+    {
+      "name": "Cloud HTTP plus ten options MCP tool handlers",
+      "passed": 1,
+      "seconds": 34.81,
+      "isolated": true
+    },
+    {
+      "name": "Local import to confirmed plan",
+      "passed": 1,
+      "seconds": 44.97,
+      "isolated": true,
+      "receipt_stages": [
+        "RECEIVED",
+        "REVIEWED",
+        "ACCEPTED_AS_DRAFT"
+      ],
+      "plan_id": "plan_bd1dab1a-afd1-4db8-a48d-8dfd93872676",
+      "native_submissions": 0
+    },
+    {
+      "name": "original full Local synthetic native lifecycle",
+      "passed": 1,
+      "seconds": 138.42,
+      "isolated": true,
+      "fake_broker_only": true
+    },
+    {
+      "name": "T08 native synthetic partial reduction",
+      "passed": 1,
+      "seconds": 60.38,
+      "isolated": true,
+      "stage_groups": 1,
+      "remaining_protected_groups": 1,
+      "interrupted_reconciliation_recovered": true,
+      "stage_repeated": false,
+      "remainder_stop_closed": true
+    },
+    {
+      "name": "Local formal frontend build",
+      "status": "PASS"
+    },
+    {
+      "name": "Studio formal frontend build",
+      "status": "PASS"
+    },
+    {
+      "name": "Local editor DOM including T08 saved payload",
+      "status": "PASS"
+    },
+    {
+      "name": "Studio optional AI demand and snapshot replacement DOM",
+      "status": "PASS"
+    },
+    {
+      "name": "generated SDK contracts check",
+      "status": "PASS"
+    },
+    {
+      "name": "final original Local lifecycle after historical reporting and Redis fix",
+      "passed": 1,
+      "seconds": 136.59,
+      "isolated": true,
+      "fake_broker_only": true
+    },
+    {
+      "name": "native daily realized volatility, sourced input and original profile regression",
+      "passed": 30
+    },
+    {
+      "name": "Broker RV explicit preparation, pushed completion and provenance DOM",
+      "status": "PASS"
+    },
+    {
+      "name": "Local income preference adoption",
+      "passed": 1
+    },
+    {
+      "name": "cash-secured put retained cash against isolated MariaDB",
+      "passed": 1,
+      "seconds": 1.52
+    },
+    {
+      "name": "Alpaca account permission levels and IBKR native option read flow",
+      "passed": 10,
+      "seconds": 15.4
+    },
+    {
+      "name": "UTC lease expiry, writer fencing, historical reporting and event projection",
+      "passed": 17,
+      "seconds": 1.34
+    },
+    {
+      "name": "income frontend demand and frozen submission DOM",
+      "status": "PASS"
+    }
+  ],
+  "actual_evidence": {
+    "cloud_selection_count": 12,
+    "expired_selections": 11,
+    "new_selection": {
+      "id": "option-selection-745f1a1c82678d84837c93c962812365f8d50733",
+      "contract": "SPY 778C",
+      "expiry": "2026-10-19",
+      "selection_profile": "S01 v4"
+    },
+    "signed_bundle_id": "option-bundle-cc05ee48a6fc4073965839334e54f544",
+    "local_basket_id": "basket_180d2ed0e458e2095e2024cc032babb0fdf805d033183c89d4b0d76e8f37fd60",
+    "local_status": "DRAFT",
+    "new_actual_plan_confirmed": false,
+    "native_history": {
+      "date_ny": "2026-10-16",
+      "window_ny": [
+        "09:30",
+        "16:15"
+      ],
+      "underlying_chart": true,
+      "option_chart": true,
+      "second_page_read": true,
+      "provider_coverage": "PARTIAL",
+      "window_acquisition_complete": true,
+      "screenshot": "/private/tmp/options-local-history-20261018.png"
+    },
+    "historical_performance_refresh": {
+      "round_id": "round_5e5f1ea0-6b5c-4956-a0b9-a4e712b33028",
+      "status": "PASS",
+      "realized": true,
+      "fees_status": "PROVISIONAL",
+      "fill_count": 4,
+      "source_read_errors": 0,
+      "pending_projections": 0,
+      "screenshot": "/private/tmp/options-local-performance-20261018.png",
+      "exit_cashflow_breakdown_verified": true,
+      "as_of": "2026-10-18T02:26:29.325049Z",
+      "post_restart_background_projection_verified": true,
+      "root_cause": "SQL UTC DATETIME lease was compared with UTC-aware repository clock; now normalized before expiry and writer checks."
+    },
+    "catalog_ui": {
+      "S14_to_S17": "PUBLISHED",
+      "T01_to_T10": "LOCAL_IMPLEMENTED"
+    },
+    "temporary_local_stream_priority": {
+      "user_approved": true,
+      "cloud_native_streams_paused": false,
+      "restored": true
+    },
+    "broker_realized_volatility": {
+      "underlying": "SPY",
+      "provider": "ALPACA",
+      "feed": "IEX",
+      "sample_returns": 20,
+      "annualized_decimal": "0.104681673706",
+      "chart_id": "option-chart-a7bf7e4acf594d71890fd5fe684eefae",
+      "measurement_hash": "486ba337ce365bc861745f7645471754749015bafe500658d93aeee821d8009a",
+      "source_autofilled": true,
+      "event_or_forecast_autoapproved": false,
+      "research_only": true,
+      "adjustment": "raw",
+      "screenshot": "/private/tmp/options-broker-rv-20261018.png"
+    },
+    "workers_after_reload": {
+      "as_of": "2026-10-18T02:26:57.1335Z",
+      "trading": "CYCLE_COMPLETED",
+      "exchange": "CYCLE_COMPLETED",
+      "performance": "CYCLE_COMPLETED",
+      "pending_controls": 0,
+      "pending_research_ack": 0,
+      "dependency_connectivity": "NOT_PROBED"
+    }
+  },
+  "open_acceptance": [
+    {
+      "id": "LIVE_QUOTES",
+      "reason": "No fresh native option tick observed during NY weekend; Bid/Ask and synchronized liquidation recovery remain unverified."
+    },
+    {
+      "id": "ACTUAL_PLAN",
+      "reason": "New actual basket is imported; actual current-market plan confirmation still needs fresh native quotes and complete declared execution preferences."
+    },
+    {
+      "id": "CONNECTED_MCP",
+      "reason": "Current connected ATI connector exposes no option-specific tools. Local server MCP handlers pass controlled HTTP acceptance; connected-client deployment is not verified."
+    },
+    {
+      "id": "PROFILE_INPUTS",
+      "profiles": [
+        "S15",
+        "S16",
+        "S17"
+      ],
+      "reason": "Native broker RV is implemented and verified for SPY. Event identity/timing and future expected move remain distinct research inputs; S17 still requires a versioned independent contract IV reference. Current adapter trading calendars do not supply event calendars. No manual data-file request is pending."
+    },
+    {
+      "id": "CANDIDATE_COVERAGE",
+      "profiles": [
+        "S03",
+        "S08",
+        "S09",
+        "S13"
+      ],
+      "reason": "Last real SPY/QQQ screen had no qualifying candidate; separate from implementation."
+    },
+    {
+      "id": "S18_CURRENT",
+      "reason": "Invalid price cannot be executed; new valid 0DTE coverage requires an eligible live trading-day candidate."
+    },
+    {
+      "id": "FULL_UI_PARITY",
+      "reason": "Whole-site page/dialog/button one-to-one acceptance remains incomplete; selected real pages and DOM interactions verified only."
+    }
+  ],
+  "cleanup": {
+    "isolated_test_containers_removed": true,
+    "cloud_stream_setting_restored": true
+  },
+  "local_commits": [
+    {
+      "repository": "ati-shared-sdk",
+      "sha": "8dc7b03",
+      "subject": "fix(options): preserve native quote stream rejection reasons"
+    },
+    {
+      "repository": "ati-shared-sdk",
+      "sha": "aa925d1",
+      "subject": "feat(options): implement sourced research and guarded execution profiles"
+    },
+    {
+      "repository": "ati-shared-sdk",
+      "sha": "98e002e",
+      "subject": "fix(events): isolate indefinite stream reads from command timeouts"
+    },
+    {
+      "repository": "algo-trader/adapters",
+      "sha": "78c656a",
+      "subject": "fix(alpaca): expose native stream rejection without endless retry"
+    },
+    {
+      "repository": "algo-trader/adapters",
+      "sha": "ecca0ba",
+      "subject": "feat(options): expose cash secured put capabilities with native permissions"
+    },
+    {
+      "repository": "algo-trader",
+      "sha": "f1e246efc",
+      "subject": "fix(options): read historical performance from retained hashed evidence"
+    },
+    {
+      "repository": "algo-trader",
+      "sha": "a14a3ad36",
+      "subject": "fix(options-ui): select a New York date for native chart history"
+    },
+    {
+      "repository": "algo-trader",
+      "sha": "b1c6f2461",
+      "subject": "feat(options): complete guarded local execution plan profiles"
+    },
+    {
+      "repository": "algo-trader",
+      "sha": "61cc0c101",
+      "subject": "fix(options): retain cash secured put collateral and explicit income terms"
+    },
+    {
+      "repository": "algo-trader",
+      "sha": "6a61e16aa",
+      "subject": "fix(options): compare retained performance leases in UTC"
+    },
+    {
+      "repository": "cloud",
+      "sha": "74133c42",
+      "subject": "feat(options): complete sourced research profiles and flow recovery"
+    },
+    {
+      "repository": "cloud",
+      "sha": "276f6a3f",
+      "subject": "fix(options-data): allow temporary native stream priority without stale quote refresh"
+    },
+    {
+      "repository": "cloud",
+      "sha": "9b5c3dd2",
+      "subject": "feat(options): derive sourced realized volatility from native broker history"
+    }
+  ]
+}
