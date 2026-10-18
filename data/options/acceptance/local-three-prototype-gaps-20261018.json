@@ -20,7 +20,7 @@
         "frontend-options/src/basket-library.ts",
         "frontend-options/src/main.ts"
       ],
-      "status": "SOURCE_AND_CONTAINER_DOM_PASS",
+      "status": "SOURCE_CONTAINER_DOM_AND_ACTUAL_BROWSER_PASS",
       "acceptance_path": "/options/baskets → 已归档组合 · 只读 → 查看原始快照 → 查看原分析与确认快照",
       "evidence": [
         "Keeps filters, drops previous cursor on view switch",
@@ -28,7 +28,18 @@
         "Existing archive intent uses frozen source, skips editor/market/events",
         "Closing detail returns to status=ARCHIVED; expired DRAFT remains separate"
       ],
-      "actual_browser": "PENDING_ROOT_VERIFICATION"
+      "actual_browser": "PASS_ROOT_VISIBLE_READONLY_ACCEPTANCE",
+      "browser_observations": [
+        "Actual archived directory contains 17 retained records; all settings controls disabled",
+        "Opened owned legacy basket97c card through 查看原始快照 → intent=archive; actual original confirmed version v2 visible",
+        "Returned to status=ARCHIVED directory without generating or saving a plan"
+      ],
+      "browser_evidence": [
+        "data/options/acceptance/ui-followup-20261018/local-archived-directory.ax.txt",
+        "data/options/acceptance/ui-followup-20261018/local-archived-directory.png",
+        "data/options/acceptance/ui-followup-20261018/local-archive-directory-to-snapshot.ax.txt",
+        "data/options/acceptance/ui-followup-20261018/local-archive-directory-to-snapshot.png"
+      ]
     },
     {
       "id": "RESEARCH_NEW_YORK_TIME",
@@ -40,7 +51,7 @@
         "frontend-options/src/research-time.ts",
         "frontend-options/src/research-plan.ts"
       ],
-      "status": "SOURCE_AND_THREE_TIMEZONE_REGRESSION_PASS",
+      "status": "SOURCE_THREE_TIMEZONE_REGRESSION_AND_VISIBLE_BROWSER_PASS",
       "acceptance_path": "Existing basket advanced research → 目标时刻（纽约 ET） / 触发有效期开始、结束（纽约 ET）; visual inspection only",
       "evidence": [
         "Device TZ UTC, Asia/Shanghai and America/New_York yield identical NY display and UTC payload",
@@ -48,7 +59,17 @@
         "Unchanged retained exact UTC/offset and sub-millisecond precision preserved, including known fold occurrence",
         "Imported fixed UTC target is used directly even if readonly display is programmatically altered"
       ],
-      "actual_browser": "PENDING_ROOT_VERIFICATION"
+      "actual_browser": "PASS_ROOT_VISIBLE_READONLY_ACCEPTANCE",
+      "browser_observations": [
+        "Existing S14 BULLish draft advanced research shows fixed target 2026-10-19T15:00 in New York ET",
+        "Target input readOnly=true and step=0.001 observed",
+        "Panel opened for visible inspection only: no submit, generate or save"
+      ],
+      "browser_limit": "Device timezone conversion, DST gap/fold rejection and original precision retention remain automated regression results, not browser fault injection.",
+      "browser_evidence": [
+        "data/options/acceptance/ui-followup-20261018/local-research-ny-time.ax.txt",
+        "data/options/acceptance/ui-followup-20261018/local-research-ny-time.png"
+      ]
     },
     {
       "id": "CONTEXTUAL_OPERATION_GUIDE",
@@ -64,7 +85,7 @@
         "frontend-options/src/main.ts",
         "frontend-options/src/style.css"
       ],
-      "status": "SOURCE_AND_CONTAINER_DOM_PASS",
+      "status": "SOURCE_CONTAINER_DOM_AND_ACTUAL_BROWSER_PASS",
       "acceptance_path": "Top 操作指南 ? or stage 操作前 / 中 / 后 ↗ → glossary disclosures → 定位…",
       "evidence": [
         "Topics derive from current page and retained detail state, not inferred fills",
@@ -73,7 +94,23 @@
         "Locator only scrolls/focuses visible existing node; missing target explicit, no expand/click/network",
         "Abort restores highlight/tabindex; phone retains compact accessible ? guide button"
       ],
-      "actual_browser": "PENDING_ROOT_VERIFICATION"
+      "actual_browser": "PASS_ROOT_VISIBLE_READONLY_ACCEPTANCE",
+      "browser_observations": [
+        "Archived guide shows actual ARCHIVED context; version/source glossary disclosure expanded",
+        "Locator leaves focus on archive-preview-open with openDialogs=[]; original snapshot modal was not automatically opened",
+        "Existing S14 BULLish draft stage opener dynamically shows DRAFT explanation; closing restores focus to 操作前 / 中 / 后 ↗",
+        "Rounds list shows neutral 轮次与委托记录 topic",
+        "Existing round5e5 CLOSED detail shows independent 已关闭轮次与归属复核 topic"
+      ],
+      "browser_evidence": [
+        "data/options/acceptance/ui-followup-20261018/local-archive-context-guide.ax.txt",
+        "data/options/acceptance/ui-followup-20261018/local-archive-context-guide.png",
+        "data/options/acceptance/ui-followup-20261018/local-draft-stage-guide.ax.txt",
+        "data/options/acceptance/ui-followup-20261018/local-draft-stage-guide.png",
+        "data/options/acceptance/ui-followup-20261018/local-rounds-list-guide.ax.txt",
+        "data/options/acceptance/ui-followup-20261018/local-closed-round-guide.ax.txt",
+        "data/options/acceptance/ui-followup-20261018/local-closed-round-guide.png"
+      ]
     }
   ],
   "verification": {
@@ -100,7 +137,7 @@
   },
   "remaining": {
     "confirmed_additional_unimplemented_nontrading_gap_in_this_bounded_review": [],
-    "browser_verification_of_these_changes": "Pending parent; source/DOM evidence is not pixel or actual browser certification",
+    "browser_verification_of_these_changes": "PASS for the listed actual visible/read-only paths; this does not certify every pixel, state or failure injection.",
     "previous_fault_injection_evidence_limit": [
       "401/403 recovery",
       "Invalid/expired cursor recovery",
@@ -113,5 +150,6 @@
       "Real or PAPER orders/fill acceptance",
       "All-page all-state pixel certification"
     ]
-  }
+  },
+  "browser_verified_at": "2026-10-18T09:32:03.986613+00:00"
 }
