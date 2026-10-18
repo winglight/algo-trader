@@ -8454,13 +8454,7 @@ class OrderExecutionService:
     async def _flush_order_updates_loop(self) -> None:
         try:
             while True:
-                try:
-                    await asyncio.wait_for(
-                        self._flush_event.wait(),
-                        timeout=self._flush_interval,
-                    )
-                except asyncio.TimeoutError:
-                    pass
+                await self._flush_event.wait()
                 self._flush_event.clear()
                 await self._flush_order_updates()
         except asyncio.CancelledError:
