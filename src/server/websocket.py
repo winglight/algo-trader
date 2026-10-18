@@ -19,6 +19,8 @@ from fastapi import status
 from fastapi.websockets import WebSocket
 from starlette.websockets import WebSocketState, WebSocketDisconnect
 
+from .browser_sessions import guard_browser_websocket
+
 from .market_subscriptions import MARKET_SYMBOL_TOPICS, parse_market_topic
 
 LOGGER = logging.getLogger(__name__)
@@ -443,7 +445,17 @@ class WebSocketHub:
                 continue
             await self._safe_send(client_id, websocket, dict(message))
 
+    async def close_invalid_browser_clients(self) -> None:
+        async with self._lock:
+            clients = list(self._clients.items())
+        for client_id, websocket in clients:
+            if not await guard_browser_websocket(websocket, force=True):
+                await self.unregister_client(client_id)
+
     async def _safe_send(self, client_id: str, websocket: WebSocket, message: Mapping[str, Any]) -> None:
+        if not await guard_browser_websocket(websocket):
+            await self.unregister_client(client_id)
+            return
         try:
             await websocket.send_json(_json_safe(message))
         except RuntimeError as exc:

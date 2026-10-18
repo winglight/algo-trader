@@ -105,6 +105,10 @@ def _get_service(request: Request) -> StrategySpecService:
 
 
 def _get_evaluation_service(request: Request) -> StrategySpecRuntimeEvaluationService:
+    path = request.url.path
+    if not path.endswith("/evaluation/baseline"):
+        raise HTTPException(410, detail={"code": "REPORTS_RETIRED", "redirect": "/reports"})
+
     service = getattr(request.app.state, "strategy_spec_runtime_evaluation_service", None)
     if not isinstance(service, StrategySpecRuntimeEvaluationService):
         raise HTTPException(
@@ -1097,10 +1101,12 @@ async def list_deployment_performance(
     request: Request,
     start_time: str | None = Query(default=None, alias="start_time"),
     end_time: str | None = Query(default=None, alias="end_time"),
+    scope_kind: str = Query(default="deployment", pattern="^(deployment|package)$"),
 ) -> StrategySpecDeploymentPerformanceListResponse:
     return await _get_service(request).list_deployment_performance(
         start_time=start_time,
         end_time=end_time,
+        scope_kind=scope_kind,
     )
 
 

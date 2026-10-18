@@ -282,7 +282,7 @@ class NoOvernightPositionSupervisor:
             if identity in self._cancel_confirmed:
                 continue
             confirmed = False
-            if order_id is None and client_id is None and adapter_id is None:
+            if order_id is None and client_id is None:
                 service._append_exit_log(symbol=symbol, event="risk.no_overnight.cancel_failed",
                     level="ERROR", details={"reason": "entry_order_identifier_missing"})
                 continue
@@ -294,12 +294,15 @@ class NoOvernightPositionSupervisor:
                 "order": dict(order), "requested_at": datetime.now(timezone.utc)}
             try:
                 response = await service._orders_client.cancel_order(
-                    id=order_id, adapter_order_id=adapter_id,
-                    client_order_id=client_id, reason="no_overnight_positions",
+                    **service._order_identifier(order_id, client_id),
+                    reason="no_overnight_positions",
                 )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                # No acknowledgement: allow the next reconciled sweep to retry
+                # the same cancellation instead of waiting forever on a 422.
+                self._cancel_requested.pop(identity, None)
                 service._append_exit_log(symbol=symbol, event="risk.no_overnight.cancel_failed",
                     level="ERROR", details={"order_id": order_id, "reason": str(exc)})
                 continue

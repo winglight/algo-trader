@@ -33,6 +33,7 @@ __all__ = ["router"]
 LOGGER = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/market", tags=["market-data-subscriptions"])
+_LATEST_BAR_READ_TIMEOUT_SECONDS = 8.0
 _SUBSCRIPTION_LIST_CACHE_MAX_TTL_SECONDS = 60.0
 _subscription_list_cache: dict[tuple[Any, ...], tuple[float, list[dict[str, Any]]]] = {}
 
@@ -1393,8 +1394,8 @@ async def get_latest_bar(
     local_symbol: str | None = Query(None, description="Local symbol"),
     timeframe: str | None = Query(None, description="Bar timeframe selector"),
     force_refresh: bool = Query(
-        True,
-        description="Force refresh from the downstream provider when possible",
+        False,
+        description="Force refresh from the downstream provider within the request timeout",
     ),
     service: MarketDataService = Depends(_get_service),
 ) -> dict[str, Any]:
@@ -1413,28 +1414,16 @@ async def get_latest_bar(
         local_symbol=local_symbol,
     )
     )
-    force_refresh_value = bool(force_refresh)
-    try:
-        if subscription_id_value:
-            latest = await service.get_latest_bar(
-                subscription_id_value,
-                force_refresh=force_refresh_value,
-            )
-        else:
-            latest = await service.get_latest_bar_by_symbol(
-                symbol_value,
-                timeframe=timeframe,
-                sec_type=sec_type_value,
-                exchange=exchange_value,
-                currency=currency_value,
-                local_symbol=local_symbol_value,
-                ensure_snapshot=force_refresh_value,
-            )
-    except SymbolSubscriptionAmbiguousError as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    except RealTimeDataUnavailableError as exc:
-        if subscription_id_value and exc.reason == "subscription_missing":
-            try:
+    force_refresh_value = force_refresh is True
+
+    async def _read_latest() -> Mapping[str, Any] | None:
+        try:
+            if subscription_id_value:
+                latest = await service.get_latest_bar(
+                    subscription_id_value,
+                    force_refresh=force_refresh_value,
+                )
+            else:
                 latest = await service.get_latest_bar_by_symbol(
                     symbol_value,
                     timeframe=timeframe,
@@ -1444,10 +1433,35 @@ async def get_latest_bar(
                     local_symbol=local_symbol_value,
                     ensure_snapshot=force_refresh_value,
                 )
-            except RealTimeDataUnavailableError as fallback_exc:
-                _raise_realtime_unavailable_http(fallback_exc)
-        else:
-            _raise_realtime_unavailable_http(exc)
+        except SymbolSubscriptionAmbiguousError as exc:
+            raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        except RealTimeDataUnavailableError as exc:
+            if subscription_id_value and exc.reason == "subscription_missing":
+                try:
+                    latest = await service.get_latest_bar_by_symbol(
+                        symbol_value,
+                        timeframe=timeframe,
+                        sec_type=sec_type_value,
+                        exchange=exchange_value,
+                        currency=currency_value,
+                        local_symbol=local_symbol_value,
+                        ensure_snapshot=force_refresh_value,
+                    )
+                except RealTimeDataUnavailableError as fallback_exc:
+                    _raise_realtime_unavailable_http(fallback_exc)
+            else:
+                _raise_realtime_unavailable_http(exc)
+        return latest
+
+    try:
+        latest = await asyncio.wait_for(
+            _read_latest(), timeout=_LATEST_BAR_READ_TIMEOUT_SECONDS
+        )
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Latest bar is not ready; retry while market data is loading",
+        ) from exc
     if latest is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

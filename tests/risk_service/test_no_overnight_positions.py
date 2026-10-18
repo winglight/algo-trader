@@ -554,3 +554,19 @@ async def test_qualified_calendar_source_contract_id_aliases(alias):
     order = {"symbol": "MNQ", "account": "DU1", "contract_id": 123,
              "strategy": "spec-deployment:10", "position_effect": "OPEN"}
     assert risk._session_risk_supervisor._entry_belongs_to_record(order, rec, "MNQ", "DU1")
+
+
+@pytest.mark.asyncio
+async def test_session_cancel_uses_one_identifier_and_retries_failed_rpc():
+    risk, account, orders = await service(pending=True)
+    rows = [{"id": 3, "client_order_id": "entry-3", "adapter_order_id": "native-3",
+        "symbol": "MNQ", "side": "BUY", "quantity": 1, "status": "Submitted",
+        "account": "DU1", "position_effect": "OPEN", "strategy": "spec-deployment:10", "contract_id": 123}]
+    supervisor = risk._session_risk_supervisor
+    orders.fail_cancel = True
+    for _ in range(2):
+        assert not await supervisor.cancel_entries(record(), symbol="MNQ", account="DU1",
+                                                   contract_id=123, orders=rows)
+    assert orders.cancels == [{"id": 3, "reason": "no_overnight_positions"}] * 2
+    assert not supervisor._cancel_requested
+    assert not orders.submissions

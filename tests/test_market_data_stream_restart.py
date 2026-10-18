@@ -354,7 +354,8 @@ async def test_throttled_new_timestamp_bar_update_is_published(monkeypatch) -> N
 
 
 @pytest.mark.asyncio
-async def test_closed_bar_confirmation_publishes_only_exact_target_bar(monkeypatch) -> None:
+@pytest.mark.parametrize("watermark_offset", [None, 0, 5])
+async def test_closed_bar_confirmation_publishes_only_exact_target_bar(monkeypatch, watermark_offset) -> None:
     service = MarketDataService(MarketDataServiceSettings())
     config = MarketDataSubscription(
         symbol="MNQ",
@@ -381,8 +382,13 @@ async def test_closed_bar_confirmation_publishes_only_exact_target_bar(monkeypat
 
     class _FakeClient:
         async def get_historical_data(self, _contract, **_kwargs):
+            assert _kwargs["duration"] == "1800 S"
             return [exact_bar]
 
+    if watermark_offset is not None:
+        service._bar_watermarks[config.subscription_id] = (
+            exact_bar.time + timedelta(minutes=watermark_offset)
+        ).isoformat()
     publish = AsyncMock()
     monkeypatch.setattr(service, "_ensure_ib_client", AsyncMock(return_value=_FakeClient()))
     monkeypatch.setattr(service, "_live_market_data_paused", lambda **_kwargs: (False, 0.0))
@@ -390,7 +396,10 @@ async def test_closed_bar_confirmation_publishes_only_exact_target_bar(monkeypat
 
     await service._confirm_closed_bar_after_close(handle, target_close)
 
-    publish.assert_awaited_once_with(handle, exact_bar, delivery_kind='READ')
+    if watermark_offset == 5:
+        publish.assert_not_awaited()
+    else:
+        publish.assert_awaited_once_with(handle, exact_bar, delivery_kind='READ')
 
 
 @pytest.mark.asyncio
@@ -1266,6 +1275,7 @@ async def test_stream_watchdog_does_not_restart_bar_stream_within_bar_interval()
             enable_ticker=False,
             enable_bars=True,
             resolved_bar_timeframe=lambda _settings: "bar_1m",
+            resolved_bar_use_rth=lambda _settings: False,
         ),
         stream_started_at=lambda stream: monotonic() - 45.0,
     )
@@ -1278,7 +1288,7 @@ async def test_stream_watchdog_does_not_restart_bar_stream_within_bar_interval()
 
 
 @pytest.mark.asyncio
-async def test_stream_watchdog_restarts_bar_stream_after_interval_grace() -> None:
+async def test_quiet_bar_stream_does_not_restart_on_an_interval() -> None:
     service = MarketDataService(MarketDataServiceSettings())
     service._ib_client = SimpleNamespace(
         connection_state_snapshot=lambda: {"connected": True}
@@ -1294,6 +1304,7 @@ async def test_stream_watchdog_restarts_bar_stream_after_interval_grace() -> Non
             enable_ticker=False,
             enable_bars=True,
             resolved_bar_timeframe=lambda _settings: "bar_5m",
+            resolved_bar_use_rth=lambda _settings: False,
         ),
         stream_started_at=lambda stream: monotonic() - 370.0,
     )
@@ -1302,9 +1313,7 @@ async def test_stream_watchdog_restarts_bar_stream_after_interval_grace() -> Non
 
     await service._check_stream_activity(timeout_seconds=30.0)
 
-    restart_stream.assert_awaited_once()
-    assert restart_stream.await_args.args[1] == "bars"
-    assert restart_stream.await_args.kwargs["force"] is True
+    restart_stream.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1331,6 +1340,7 @@ async def test_stream_watchdog_respects_bar_restart_backoff_during_persistent_st
             enable_ticker=False,
             enable_bars=True,
             resolved_bar_timeframe=lambda _settings: "bar_1h",
+            resolved_bar_use_rth=lambda _settings: False,
         ),
         stream_started_at=lambda stream: monotonic() - 7200.0,
     )
@@ -1367,6 +1377,7 @@ async def test_stream_watchdog_skips_bar_restart_while_bootstrap_task_is_running
             enable_ticker=False,
             enable_bars=True,
             resolved_bar_timeframe=lambda _settings: "bar_5m",
+            resolved_bar_use_rth=lambda _settings: False,
         ),
         stream_started_at=lambda stream: monotonic() - 900.0,
     )

@@ -1317,7 +1317,7 @@ def test_cloud_heartbeat_detects_explicit_unbind_and_requires_onboarding_immedia
         assert method == "POST"
         assert path == "/cloud/license/runtime-lease/lease_cloud/heartbeat"
         assert session_token == "cloud-session"
-        assert runtime_access_token is None
+        assert runtime_access_token == "runtime-token"
         raise PermissionError('cloud_request_failed:403:{"detail":"lease_inactive"}')
 
     monkeypatch.setattr(LocalLicenseManager, "_cloud_request", fake_cloud_request)
@@ -1379,7 +1379,7 @@ def test_cloud_revalidation_detects_revoked_environment_without_offline_grace(
         assert method == "GET"
         assert path == "/cloud/me/local-environments"
         assert session_token == "cloud-session"
-        assert runtime_access_token is None
+        assert runtime_access_token == "runtime-token"
         return {
             "items": [
                 {
@@ -1758,3 +1758,32 @@ def test_local_license_redis_key_cannot_be_overridden_by_environment(monkeypatch
     manager = LocalLicenseManager(redis_client=_MemoryLicenseRedis())
 
     assert manager._redis_key == license_state.LOCAL_LICENSE_REDIS_STATE_KEY
+
+
+def test_background_license_checks_prefer_runtime_token_over_expired_session(monkeypatch):
+    monkeypatch.setenv("ATI_CLOUD_LICENSE_SYNC_ENABLED", "1")
+    now = datetime.now(timezone.utc)
+    manager = LocalLicenseManager.default()
+    manager.save_state({
+        **license_state._default_state(install_secret="test-install-secret"),
+        "license_state": "active",
+        "activation_required": False,
+        "environment_id": "env_cloud",
+        "runtime_lease": {"cloud_lease_id": "lease_cloud", "expires_at": (now + timedelta(hours=6)).isoformat(), "offline_hard_deadline_at": (now + timedelta(days=7)).isoformat()},
+        "cloud_authorization": {"enabled": True, "session_token": "expired-session", "runtime_access_token": "valid-runtime", "runtime_access_token_expires_at": (now + timedelta(days=30)).isoformat()},
+    })
+    calls = []
+
+    def request(method, url, *, content, headers, timeout):
+        assert headers.get("Authorization") == "Bearer valid-runtime"
+        assert "cookie" not in headers
+        calls.append(url)
+        if method == "GET":
+            return httpx.Response(200, json={"items": [{"id": "env_cloud", "status": "active"}]})
+        return httpx.Response(200, json={"lease": {"id": "lease_cloud", "environmentId": "env_cloud", "status": "active", "allowedServices": ["core"], "expiresAt": (now + timedelta(hours=6)).isoformat(), "offlineHardDeadlineAt": (now + timedelta(days=7)).isoformat()}})
+
+    monkeypatch.setattr(license_state.httpx, "request", request)
+    manager.revalidate_cloud_binding()
+    manager.heartbeat_runtime_lease()
+    manager.renew_runtime_lease()
+    assert len(calls) == 3

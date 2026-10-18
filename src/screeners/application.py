@@ -4,14 +4,12 @@ from __future__ import annotations
 
 import logging
 import os
-import hmac
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
 
-from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI
 
 from ati_shared_sdk.app_logging.config import LoggingConfig
 from ati_shared_sdk.app_logging.environment import build_logging_config
@@ -297,6 +295,8 @@ def create_app(
         if resources.redis_manager is not None:
             from ati_shared_sdk.common.change_signals import ChangeSignals
             runtime_signals = ChangeSignals(resources.redis_manager)
+            if repository is not None:
+                repository.report_signals = runtime_signals
             if isinstance(runtime_coordinator, RuntimeCoordinator):
                 runtime_coordinator.start_source_events(runtime_signals)
             if isinstance(broker_runner_client, ScreenersBrokerRunnerClient):
@@ -400,27 +400,6 @@ def create_app(
         lifespan=lifespan,
     )
     app.add_middleware(RequestIdMiddleware, header_name=settings.request_id_header)
-
-    @app.middleware("http")
-    async def require_gateway_for_screeners(request: Request, call_next):
-        if not (
-            settings.admin_preview_enabled
-            and request.url.path.startswith("/screeners")
-        ):
-            return await call_next(request)
-        expected = settings.gateway_shared_secret or ""
-        if not expected:
-            return JSONResponse(
-                status_code=503,
-                content={"detail": {"code": "screeners_gateway_secret_missing"}},
-            )
-        supplied = request.headers.get("X-Screeners-Gateway-Secret", "")
-        if not hmac.compare_digest(supplied, expected):
-            return JSONResponse(
-                status_code=403,
-                content={"detail": {"code": "screeners_gateway_required"}},
-            )
-        return await call_next(request)
 
     configure_redoc_docs(
         app,

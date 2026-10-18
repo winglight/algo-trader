@@ -1,5 +1,6 @@
 
 import json
+import sqlite3
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
@@ -16,7 +17,6 @@ from algo_trader_broker_sdk.metadata import validate_adapter_metadata
 
 from ati_shared_sdk.common.orders import OrderSide
 from ati_shared_sdk.database import BaseRepository
-from ati_shared_sdk.common.performance_attribution import allocate_order, load_entries, number, value
 from .models import (
     OrderFillRecord,
     FundingLedgerRecord,
@@ -53,7 +53,9 @@ class OrderRepository(BaseRepository):
                 """UPDATE orders SET status = ?, rejection_reason = ?, updated_at = ?
                 WHERE id = ? AND status IN (?, ?) AND created_at <= ?
                 AND (adapter_order_id IS NULL OR adapter_order_id = '')
-                AND COALESCE(filled_quantity, 0) = 0 AND is_deleted = 0""",
+                AND COALESCE(filled_quantity, 0) = 0 AND is_deleted = 0
+                AND COALESCE(reduce_only, 0) = 0
+                AND COALESCE(position_effect, '') NOT IN ('CLOSE', 'REDUCE')""",
                 (OrderStatus.INACTIVE.value, reason, self._format_datetime(datetime.now(timezone.utc)),order_id,
                  OrderStatus.SUBMITTED.value,OrderStatus.PENDING_SUBMIT.value,self._format_datetime(cutoff)))
             if getattr(result,'rowcount',0):
@@ -74,6 +76,8 @@ class OrderRepository(BaseRepository):
         "created_at",
         "updated_at",
         "command_id",
+        "spec_exit_key",
+        "spec_exit_dispatch_state",
         "order_id",
         "client_order_id",
         "adapter_id",
@@ -232,44 +236,19 @@ class OrderRepository(BaseRepository):
     async def list_spec_deployment_daily_metrics(
         self, deployment_ids: Sequence[int], *, start_at: datetime, end_at: datetime
     ) -> list[dict[str, float | int]]:
-        """Use matched entry prices for cards, including shared close orders."""
-        normalized_ids = sorted({int(item) for item in deployment_ids if int(item) > 0})
-        totals = {identifier: {"deployment_id": identifier, "daily_pnl": 0.0, "daily_trades": 0} for identifier in normalized_ids}
-        if not normalized_ids:
-            return []
-        available = await self._get_available_columns()
-        if not {"deployment_id", "status", "created_at"}.issubset(available):
-            return list(totals.values())
-        timestamps = [column for column in ("executed_at", "updated_at", "created_at") if column in available]
-        time_sql = f"COALESCE({', '.join(timestamps)})"
-        matches = [f"deployment_id IN ({', '.join('?' for _ in normalized_ids)})"]
-        params: list[Any] = list(normalized_ids)
-        for column in ("entry_strategy_ids", "entry_order_links"):
-            if column in available:
-                for identifier in normalized_ids:
-                    matches.append(f"{column} LIKE ?")
-                    params.append(f'%"spec-deployment:{identifier}"%')
-        deleted = " AND COALESCE(is_deleted, 0) = 0" if "is_deleted" in available else ""
-        filled = "(LOWER(status) IN ('filled', 'partially_filled', 'inactive')"
-        filled += " OR COALESCE(filled_quantity, 0) > 0)" if "filled_quantity" in available else ")"
-        rows = [dict(row) for row in await self.fetch_all(
-            f"SELECT * FROM orders WHERE ({' OR '.join(matches)}) AND {filled} "
-            f"AND {time_sql} >= ? AND {time_sql} < ?{deleted}",
-            (*params, start_at, end_at),
-        )]
-        entries = await load_entries(self.fetch_all, rows)
-        for identifier, metrics in totals.items():
-            owner = f"spec-deployment:{identifier}"
-            for row in rows:
-                allocated = allocate_order(row, {owner}, entries)
-                if allocated is None:
-                    continue
-                # Non-close rows belong only to their direct deployment.
-                if allocated is row and int(value(row, "deployment_id", "deploymentId") or 0) != identifier:
-                    continue
-                metrics["daily_pnl"] += (number(value(allocated, "realized_pnl", "pnl")) or 0.0) - (number(value(allocated, "commission")) or 0.0)
-                metrics["daily_trades"] += 1
-        return list(totals.values())
+        from src.orders.performance_service import PerformanceService
+        ledger = await PerformanceService(self).ledger()
+        items = []
+        for identifier in sorted({int(item) for item in deployment_ids if int(item) > 0}):
+            snapshot = ledger.snapshot(start=start_at, end=end_at, owners={f"spec-deployment:{identifier}"})
+            metrics = snapshot["metrics"]
+            items.append({"deployment_id": identifier,
+                          "daily_pnl": float(metrics["netRealizedPnl"]) if metrics["netRealizedPnl"] is not None else None,
+                          "daily_trades": metrics["tradeCount"],
+                          "ledger_revision": snapshot["ledgerRevision"],
+                          "calculation_version": snapshot["calculationVersion"],
+                          "quality": snapshot["quality"]})
+        return items
 
     def __init__(
         self,
@@ -279,6 +258,7 @@ class OrderRepository(BaseRepository):
         super().__init__(session_factory, retry_policy)
         self._orders_columns: set[str] | None = None
         self._columns_lock = asyncio.Lock()
+        self._spec_exit_unique_indexes: set[str] = set()
 
     async def upsert_funding_entry(
         self, entry: FundingLedgerEntryV1 | Mapping[str, Any]
@@ -455,6 +435,10 @@ class OrderRepository(BaseRepository):
             setattr(order, field_name, fields.get(field_name))
 
     async def create(self, order: OrderRecord) -> OrderRecord:
+        if order.spec_exit_key is not None:
+            await self.validate_spec_exit_admission_schema()
+            if order.spec_exit_dispatch_state != "PREPARED":
+                raise ValueError("spec exit rows must be created PREPARED")
         order.adapter_id = self._normalise_identifier(order.adapter_id) or ""
         if not order.adapter_id:
             raise ValueError("adapter_id is required for order persistence")
@@ -462,6 +446,8 @@ class OrderRepository(BaseRepository):
         self._hydrate_broker_neutral_order(order)
         columns, values = self._build_order_insert_columns(order)
         available = await self._get_available_columns()
+        if order.spec_exit_key and not {"spec_exit_key", "spec_exit_dispatch_state"}.issubset(available):
+            raise RuntimeError("spec_exit_admission_schema_unavailable")
 
         if "symbol" not in available:
             raise ValueError("orders table is missing required column 'symbol'")
@@ -503,7 +489,12 @@ class OrderRepository(BaseRepository):
                     if row is not None:
                         session.after_commit(lambda order_id=row['id']:self._record_changed(order_id))
                 break
-            except Exception:
+            except Exception as exc:
+                if order.spec_exit_key and self._is_spec_exit_key_conflict(exc):
+                    existing = await self.get_by_spec_exit_key(order.spec_exit_key)
+                    if existing is not None:
+                        return existing
+                    raise
                 delay = delays[min(attempt, len(delays) - 1)]
                 attempt += 1
                 if attempt >= len(delays):
@@ -567,6 +558,124 @@ class OrderRepository(BaseRepository):
         if row is None:
             return None
         return OrderRecord.from_row(row)
+
+    async def validate_spec_exit_admission_schema(self) -> None:
+        """Fail closed only for spec exits unless their durable admission exists.
+
+        Do not use the generic column-introspection fallback: inferred columns
+        cannot establish either nullable legacy compatibility or uniqueness.
+        """
+        required = {"spec_exit_key", "spec_exit_dispatch_state"}
+        try:
+            columns = await self.fetch_all("PRAGMA table_info(orders)")
+        except Exception:
+            columns = []
+        if columns:
+            by_name = {row.get("name"): row for row in columns}
+            if not required.issubset(by_name) or any(
+                by_name[name].get("notnull") for name in required
+            ):
+                raise RuntimeError("spec_exit_admission_schema_unavailable")
+            indexes = await self.fetch_all("PRAGMA index_list(orders)")
+            for index in indexes:
+                if not index.get("unique") or index.get("partial"):
+                    continue
+                name = str(index.get("name") or "").replace("'", "''")
+                details = await self.fetch_all(f"PRAGMA index_info('{name}')")
+                if len(details) == 1 and details[0].get("name") == "spec_exit_key":
+                    self._orders_columns = set(by_name)
+                    self._spec_exit_unique_indexes = {str(index["name"])}
+                    return
+        else:
+            columns = await self.fetch_all("SHOW COLUMNS FROM orders")
+            by_name = {row.get("Field", row.get("field")): row for row in columns}
+            if not required.issubset(by_name) or any(
+                str(by_name[name].get("Null", by_name[name].get("null"))).upper() != "YES"
+                for name in required
+            ):
+                raise RuntimeError("spec_exit_admission_schema_unavailable")
+            indexes = await self.fetch_all("SHOW INDEX FROM orders")
+            grouped: dict[str, list[Mapping[str, Any]]] = {}
+            for index in indexes:
+                grouped.setdefault(str(index.get("Key_name")), []).append(index)
+            for details in grouped.values():
+                if (len(details) == 1 and int(details[0].get("Non_unique", 1)) == 0
+                        and details[0].get("Column_name") == "spec_exit_key"
+                        and details[0].get("Sub_part") is None):
+                    self._orders_columns = set(by_name)
+                    self._spec_exit_unique_indexes = {str(details[0]["Key_name"])}
+                    return
+        raise RuntimeError("spec_exit_admission_unique_index_unavailable")
+
+    def _is_spec_exit_key_conflict(self, exc: BaseException) -> bool:
+        if not isinstance(exc, (IntegrityError, sqlite3.IntegrityError)):
+            return False
+        message = str(getattr(exc, "orig", exc)).lower()
+        verified_index = any(
+            f"'{name.lower()}'" in message or f".{name.lower()}'" in message
+            for name in self._spec_exit_unique_indexes
+        )
+        return (verified_index and "duplicate" in message) or (
+            "unique constraint failed: orders.spec_exit_key" in message
+        )
+
+    async def get_by_spec_exit_key(self, key: str) -> OrderRecord | None:
+        row = await self.fetch_one("SELECT * FROM orders WHERE spec_exit_key = ?", (key,))
+        return OrderRecord.from_row(row) if row is not None else None
+
+    async def claim_spec_exit_dispatch(self, order: OrderRecord) -> bool:
+        """Commit admitted quantity and dispatch ownership in one CAS.
+
+        An unacknowledged commit must never be treated as permission to send.
+        The caller can read the same durable row, but cannot blindly redispatch.
+        """
+        async with self.session_factory() as session:
+            result = await session.execute(
+                "UPDATE orders SET spec_exit_dispatch_state = 'DISPATCHING', "
+                "status = ?, rejection_reason = NULL, "
+                "quantity = ?, quantity_decimal = ?, remaining_quantity = ?, updated_at = ? "
+                "WHERE id = ? AND spec_exit_key = ? AND spec_exit_dispatch_state = 'PREPARED' "
+                "AND status IN (?, ?) AND COALESCE(filled_quantity, 0) = 0 "
+                "AND adapter_order_id IS NULL AND adapter_order_ref IS NULL "
+                "AND broker_order_id IS NULL AND broker_permanent_id IS NULL "
+                "AND executed_at IS NULL AND is_deleted = 0",
+                (OrderStatus.PENDING_SUBMIT.value, order.quantity, order.quantity_decimal, order.quantity,
+                 self._format_datetime(datetime.now(timezone.utc)), order.id,
+                 order.spec_exit_key, OrderStatus.PENDING_SUBMIT.value, OrderStatus.REJECTED.value),
+            )
+            won = result.rowcount == 1
+            await session.commit()
+        return won
+
+    async def reject_prepared_spec_exit(self, order: OrderRecord, reason: str) -> None:
+        """A losing admission check cannot reject another worker's dispatch."""
+        await self.execute(
+            "UPDATE orders SET status = ?, rejection_reason = ?, updated_at = ? "
+            "WHERE id = ? AND spec_exit_key = ? AND spec_exit_dispatch_state = 'PREPARED' "
+            "AND status IN (?, ?) AND COALESCE(filled_quantity, 0) = 0 "
+            "AND adapter_order_id IS NULL AND adapter_order_ref IS NULL "
+            "AND broker_order_id IS NULL AND broker_permanent_id IS NULL "
+            "AND executed_at IS NULL AND is_deleted = 0",
+            (OrderStatus.REJECTED.value, reason,
+             self._format_datetime(datetime.now(timezone.utc)), order.id,
+             order.spec_exit_key, OrderStatus.PENDING_SUBMIT.value, OrderStatus.REJECTED.value),
+        )
+
+    async def mark_spec_exit_order_known(self, order: OrderRecord) -> OrderRecord:
+        """Expose known broker identity/outcome without changing broker lifecycle state."""
+        await self.execute(
+            "UPDATE orders SET spec_exit_dispatch_state = 'ORDER_KNOWN', updated_at = ? "
+            "WHERE id = ? AND spec_exit_key = ? AND spec_exit_dispatch_state = 'DISPATCHING' "
+            "AND (adapter_order_id IS NOT NULL OR adapter_order_ref IS NOT NULL "
+            "OR broker_order_id IS NOT NULL OR broker_permanent_id IS NOT NULL "
+            "OR executed_at IS NOT NULL OR COALESCE(filled_quantity, 0) > 0 OR status = ?)",
+            (self._format_datetime(datetime.now(timezone.utc)), order.id, order.spec_exit_key,
+             OrderStatus.REJECTED.value),
+        )
+        refreshed = await self.get_by_id(order.id)
+        if refreshed is None:
+            raise RuntimeError("spec_exit_admission_record_unavailable")
+        return refreshed
 
     async def get_by_adapter_order_id(
         self, adapter_id: str, adapter_order_id: str
@@ -731,6 +840,8 @@ class OrderRepository(BaseRepository):
 
     async def update_fields(self, order_id: int, fields: Mapping[str, Any]) -> OrderRecord | None:
         fields = dict(fields)
+        if "spec_exit_key" in fields or "spec_exit_dispatch_state" in fields:
+            raise ValueError("spec exit identity and dispatch phase require their dedicated CAS methods")
         if "adapter_id" in fields:
             current = await self.get_by_id(order_id)
             incoming_adapter = self._normalise_identifier(fields.get("adapter_id"))
@@ -836,6 +947,24 @@ class OrderRepository(BaseRepository):
         )
         for order_id in order_ids:
             self._record_changed(order_id)
+
+    async def list_close_admission_orders(
+        self, *, symbol: str, adapter_id: str, account: str | None
+    ) -> List[OrderRecord]:
+        """Read durable reservations and fills, including cancelled partial fills.
+
+        Do not use the performance/report query: it excludes non-FILLED orders.
+        Account and adapter isolation are mandatory for execution admission.
+        """
+        rows = await self.fetch_all(
+            "SELECT * FROM orders WHERE is_deleted = 0 AND symbol = ? "
+            "AND adapter_id = ? AND UPPER(TRIM(COALESCE(account, ''))) = ? "
+            "AND (parent_order_id IS NULL OR parent_order_id = '' "
+            "OR COALESCE(filled_quantity, 0) = 0 "
+            "OR status NOT IN ('Filled', 'Cancelled', 'ApiCancelled', 'Inactive', 'Rejected'))",
+            [symbol, adapter_id, str(account or "").strip().upper()],
+        )
+        return [OrderRecord.from_row(row) for row in rows]
 
     async def list_open_orders(self) -> List[OrderRecord]:
         active_statuses = [
@@ -1141,6 +1270,7 @@ class OrderRepository(BaseRepository):
         realized_total = 0.0
         has_commission = False
         has_realized_pnl = False
+        has_nonzero_realized_evidence = False
         last_fill: datetime | None = None
         last_fill_price: float | None = None
 
@@ -1189,7 +1319,9 @@ class OrderRepository(BaseRepository):
             ]
             if realized_candidates:
                 has_realized_pnl = True
-                realized_total += _f(realized_candidates[-1].realized_pnl)
+                contribution = _f(realized_candidates[-1].realized_pnl)
+                realized_total += contribution
+                has_nonzero_realized_evidence |= abs(contribution) > 1e-9
             group_times = [
                 candidate.fill_time
                 for candidate in group
@@ -1221,7 +1353,11 @@ class OrderRepository(BaseRepository):
         ):
             commission_total_value = None
         realized_total_value = self._round_currency(realized_total) if has_realized_pnl else None
-        if realized_total_value is not None and abs(float(realized_total_value)) <= 1e-9:
+        realized_authoritative_zero = bool(
+            has_nonzero_realized_evidence and abs(realized_total) <= 1e-9
+        )
+        if (realized_total_value is not None and abs(float(realized_total_value)) <= 1e-9
+                and not realized_authoritative_zero):
             realized_total_value = None
 
         return {
@@ -1231,6 +1367,7 @@ class OrderRepository(BaseRepository):
             "costs_total": commission_total_value,
             "commission_authoritative_zero": commission_authoritative_zero,
             "realized_pnl": realized_total_value,
+            "realized_authoritative_zero": realized_authoritative_zero,
             "last_fill_time": last_fill,
             "last_fill_price": last_fill_price,
         }

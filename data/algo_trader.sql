@@ -359,6 +359,8 @@ CREATE TABLE IF NOT EXISTS spec_runtime_events (
 CREATE TABLE IF NOT EXISTS orders (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     command_id VARCHAR(191) NULL,
+    spec_exit_key CHAR(64) NULL,
+    spec_exit_dispatch_state VARCHAR(16) NULL,
     client_order_id VARCHAR(191) NULL,
     adapter_id VARCHAR(64) NOT NULL,
     adapter_order_id VARCHAR(191) NULL,
@@ -447,6 +449,7 @@ CREATE TABLE IF NOT EXISTS orders (
     correlation_id VARCHAR(191) NULL,
     pricing_policy VARCHAR(64) NULL,
     is_deleted TINYINT(1) NOT NULL DEFAULT 0,
+    CONSTRAINT uq_orders_spec_exit_key UNIQUE KEY (spec_exit_key),
     CONSTRAINT uq_orders_adapter_ref UNIQUE KEY (adapter_id, adapter_order_ref),
     CONSTRAINT uq_orders_adapter_order UNIQUE KEY (adapter_id, adapter_order_id),
     CONSTRAINT uq_orders_execution_target_broker_order UNIQUE KEY (execution_target_id, broker_order_id),
@@ -1021,118 +1024,11 @@ CREATE TABLE IF NOT EXISTS spec_runtime_backtest_baselines (
     KEY idx_spec_runtime_backtest_baselines_package_id (package_id)
 );
 
-CREATE TABLE IF NOT EXISTS spec_runtime_daily_performance (
-    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    performance_id VARCHAR(191) NOT NULL,
-    deployment_id BIGINT UNSIGNED NOT NULL,
-    package_id VARCHAR(191) NULL,
-    version_id VARCHAR(191) NULL,
-    trade_date DATE NOT NULL,
-    realized_pnl DOUBLE NOT NULL DEFAULT 0,
-    unrealized_pnl DOUBLE NOT NULL DEFAULT 0,
-    total_pnl DOUBLE NOT NULL DEFAULT 0,
-    trade_count INT NOT NULL DEFAULT 0,
-    win_rate DOUBLE NULL,
-    average_win DOUBLE NULL,
-    average_loss DOUBLE NULL,
-    expectancy DOUBLE NULL,
-    profit_factor DOUBLE NULL,
-    max_drawdown DOUBLE NULL,
-    consecutive_losses INT NULL,
-    average_slippage DOUBLE NULL,
-    order_rejections INT NOT NULL DEFAULT 0,
-    kill_switch_events INT NOT NULL DEFAULT 0,
-    metrics_json LONGTEXT NOT NULL,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    CONSTRAINT uq_spec_runtime_daily_performance_id UNIQUE KEY (performance_id),
-    CONSTRAINT uq_spec_runtime_daily_performance_deployment_date UNIQUE KEY (deployment_id, trade_date),
-    KEY idx_spec_runtime_daily_performance_date (trade_date)
-);
 
-CREATE TABLE IF NOT EXISTS spec_runtime_performance_reports (
-    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    report_id VARCHAR(191) NOT NULL,
-    deployment_id BIGINT UNSIGNED NULL,
-    package_id VARCHAR(191) NULL,
-    version_id VARCHAR(191) NULL,
-    period_type VARCHAR(32) NOT NULL,
-    period_start DATETIME NOT NULL,
-    period_end DATETIME NOT NULL,
-    recommendation VARCHAR(64) NOT NULL,
-    drift_type VARCHAR(64) NULL,
-    llm_log_id VARCHAR(191) NULL,
-    report_json LONGTEXT NOT NULL,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT uq_spec_runtime_performance_reports_report_id UNIQUE KEY (report_id),
-    KEY idx_spec_runtime_performance_reports_deployment_period (deployment_id, period_type, period_start),
-    KEY idx_spec_runtime_performance_reports_package_period (package_id, period_type, period_start),
-    KEY idx_spec_runtime_performance_reports_created_at (created_at)
-);
 
-CREATE TABLE IF NOT EXISTS spec_runtime_period_reports (
-    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    report_id VARCHAR(191) NOT NULL,
-    schema_version VARCHAR(64) NOT NULL,
-    period_type VARCHAR(32) NOT NULL,
-    period_start DATETIME NOT NULL,
-    period_end DATETIME NOT NULL,
-    timezone VARCHAR(64) NOT NULL,
-    status VARCHAR(32) NOT NULL,
-    data_status VARCHAR(32) NOT NULL,
-    trade_count INT NOT NULL DEFAULT 0,
-    strategy_count INT NOT NULL DEFAULT 0,
-    net_pnl DOUBLE NOT NULL DEFAULT 0,
-    final_recommendation VARCHAR(64) NULL,
-    llm_status VARCHAR(64) NULL,
-    llm_log_id VARCHAR(191) NULL,
-    report_json LONGTEXT NOT NULL,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT uq_spec_runtime_period_reports_report_id UNIQUE KEY (report_id),
-    KEY idx_spec_runtime_period_reports_period (period_type, period_start, period_end),
-    KEY idx_spec_runtime_period_reports_created_at (created_at),
-    KEY idx_spec_runtime_period_reports_status (status, data_status)
-);
 
-CREATE TABLE IF NOT EXISTS spec_runtime_report_task_runs (
-    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    run_id VARCHAR(191) NOT NULL,
-    trigger_type VARCHAR(32) NOT NULL,
-    status VARCHAR(32) NOT NULL,
-    started_at DATETIME NOT NULL,
-    completed_at DATETIME NULL,
-    generated_count INT NOT NULL DEFAULT 0,
-    skipped_count INT NOT NULL DEFAULT 0,
-    error_count INT NOT NULL DEFAULT 0,
-    llm_log_ids_json LONGTEXT NULL,
-    details_json LONGTEXT NOT NULL,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT uq_spec_runtime_report_task_runs_run_id UNIQUE KEY (run_id),
-    KEY idx_spec_runtime_report_task_runs_started_at (started_at),
-    KEY idx_spec_runtime_report_task_runs_status (status)
-);
 
-CREATE TABLE IF NOT EXISTS spec_runtime_report_schedule_executions (
-    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    execution_key VARCHAR(191) NOT NULL,
-    trigger_type VARCHAR(32) NOT NULL,
-    period_type VARCHAR(32) NOT NULL,
-    period_start DATETIME NOT NULL,
-    period_end DATETIME NOT NULL,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT uq_spec_runtime_report_schedule_executions_key UNIQUE KEY (execution_key),
-    KEY idx_spec_runtime_report_schedule_executions_period (trigger_type, period_type, period_start, period_end)
-);
 
-CREATE TABLE IF NOT EXISTS spec_runtime_evaluation_settings (
-    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    settings_key VARCHAR(191) NOT NULL DEFAULT 'default',
-    settings_json LONGTEXT NOT NULL,
-    updated_by VARCHAR(191) NULL,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    CONSTRAINT uq_spec_runtime_evaluation_settings_key UNIQUE KEY (settings_key)
-);
 
 CREATE TABLE IF NOT EXISTS screeners_definitions (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -3244,3 +3140,70 @@ CREATE TABLE IF NOT EXISTS option_local_research_outbox (
     FOREIGN KEY (round_id) REFERENCES option_local_round(round_id)
 );
 -- ATI_OPTIONS_V9_LOCAL_IMPORTS_END
+
+-- Append-only report evidence, independent of mutable candidates and trace retention.
+-- This file provisions schema only. No historical rows or empty scans are backfilled.
+CREATE TABLE IF NOT EXISTS screeners_report_scan_days (
+    day_key CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    screener_id VARCHAR(191) NOT NULL,
+    definition_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    session_date DATE NOT NULL,
+    plan_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    plan_json LONGTEXT NOT NULL CHECK (JSON_VALID(plan_json)),
+    archived_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    PRIMARY KEY (day_key),
+    UNIQUE KEY uq_report_scan_plan (screener_id, definition_hash, session_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS screeners_report_scan_revisions (
+    day_key CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    logical_scan_id CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    revision INT UNSIGNED NOT NULL CHECK (revision > 0),
+    scheduled_at DATETIME(6) NOT NULL,
+    available_at DATETIME(6) NOT NULL,
+    status ENUM('COMPLETE', 'COMPLETE_EMPTY', 'PARTIAL', 'FAILED') NOT NULL,
+    content_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    event_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    scan_json LONGTEXT NOT NULL CHECK (JSON_VALID(scan_json)),
+    archived_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    PRIMARY KEY (day_key, logical_scan_id, revision),
+    UNIQUE KEY uq_report_scan_slot_revision (day_key, scheduled_at, revision),
+    UNIQUE KEY uq_report_scan_event (day_key, logical_scan_id, event_hash),
+    CONSTRAINT fk_report_scan_day FOREIGN KEY (day_key)
+        REFERENCES screeners_report_scan_days(day_key) ON DELETE RESTRICT ON UPDATE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Durable isolated report jobs. Apply only through the authorized deployment flow.
+CREATE TABLE IF NOT EXISTS report_combination_jobs (
+    job_id VARCHAR(64) PRIMARY KEY, combo_id VARCHAR(64) NOT NULL,
+    session_date DATE NOT NULL, snapshot_hash VARCHAR(64) NOT NULL,
+    input_hash VARCHAR(64) NOT NULL, input_json LONGTEXT NOT NULL,
+    generation BIGINT NOT NULL,
+    request_id VARCHAR(64) NULL,
+    state VARCHAR(40) NOT NULL, attempt INT NOT NULL DEFAULT 0,
+    lease_token VARCHAR(64) NULL, lease_until DATETIME(6) NULL,
+    next_retry_at DATETIME(6) NULL, reason VARCHAR(191) NULL,
+    created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    UNIQUE KEY uq_report_day_generation(combo_id, session_date, generation),
+    UNIQUE KEY uq_report_manual_request(combo_id,request_id),
+    KEY ix_report_jobs_due(state, next_retry_at, lease_until)
+);
+
+CREATE TABLE IF NOT EXISTS report_combination_job_heads (
+    combo_id VARCHAR(64) NOT NULL, session_date DATE NOT NULL,
+    desired_job_id VARCHAR(64) NOT NULL, generation BIGINT NOT NULL,
+    PRIMARY KEY(combo_id,session_date)
+);
+
+CREATE TABLE IF NOT EXISTS report_combination_day_results (
+    job_id VARCHAR(64) PRIMARY KEY, combo_id VARCHAR(64) NOT NULL,
+    session_date DATE NOT NULL, revision BIGINT NOT NULL,
+    input_hash VARCHAR(64) NOT NULL, state VARCHAR(40) NOT NULL,
+    net_pnl DECIMAL(28,10) NOT NULL, trade_count INT NOT NULL,
+    gross_pnl DECIMAL(28,10) NOT NULL, fees DECIMAL(28,10) NOT NULL,
+    price_view VARCHAR(64) NULL,
+    evidence_json LONGTEXT NOT NULL,
+    created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    UNIQUE KEY uq_report_day_revision(combo_id, session_date, revision)
+);

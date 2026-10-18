@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ati_shared_sdk.common.performance_attribution import allocate_order, decode_json, load_entries
+from ati_shared_sdk.common.performance_attribution import allocate_order, decode_json
 
 import asyncio
 import contextlib
@@ -92,6 +92,7 @@ from ati_shared_sdk.common.risk_ee_spec import (
     validate_strategy_spec_risk_ee,
 )
 from ati_shared_sdk.common.risk_runtime import evaluate_runtime_risk_rule
+from ati_shared_sdk.common.pretrade_risk import resolve_pretrade_risk_distance
 from ati_shared_sdk.common.strategy_v3_runtime import (
     compile_strategy_v3_exit,
     compile_strategy_v3_risk,
@@ -160,7 +161,6 @@ from .schemas import (
     StrategySpecPerformanceDayPoint,
     StrategySpecPerformanceDetailResponse,
     StrategySpecPerformanceOrderSummary,
-    StrategySpecPositionGroupSummary,
     StrategySpecPackageSummary,
     StrategySpecPerformanceSummaryResponse,
     StrategySpecRuntimeEventListResponse,
@@ -224,15 +224,22 @@ def _normalize_runtime_timeframe(value: Any) -> str | None:
 
 def _resolve_spec_primary_timeframe(bundle: StrategyPackageBundle) -> str | None:
     """Keep the exported decision clock; never infer it from subscription order."""
-    spec = bundle.normalized_spec
+    manifest = getattr(bundle, "manifest", None)
+    return _resolve_exit_primary_timeframe(
+        bundle.normalized_spec, universe=getattr(manifest, "universe_spec", None)
+    )
+
+
+def _resolve_exit_primary_timeframe(
+    spec: StrategySpecDocument, *, universe: Mapping[str, Any] | None = None,
+) -> str | None:
+    """Use the same declared decision clock for live execution and EE compilation."""
     bars = [item for item in spec.data_subscription_spec.subscriptions if item.stream == "bars"]
     available = set()
     for item in bars:
         require_fixed_bar_timeframe_seconds(item.timeframe)
         available.add(normalize_workflow_timeframe_token(item.timeframe))
     explicit = getattr(spec, "primary_timeframe", None)
-    manifest = getattr(bundle, "manifest", None)
-    universe = getattr(manifest, "universe_spec", None)
     if explicit is None and isinstance(universe, Mapping):
         explicit = universe.get("primaryTimeframe")
     if explicit is not None:
@@ -1416,6 +1423,26 @@ class StrategySpecService:
                             _SUBSCRIPTION_RECOVERY_NONE,
                             _SUBSCRIPTION_RECOVERY_RECOVERED,
                         }:
+                            recovery_task = self._subscription_recovery_tasks.get(deployment_id)
+                            if recovery_task is not None and not recovery_task.done():
+                                continue
+                            # A live stream can be current while compiler-required
+                            # history is still warming. Preserve its retry budget
+                            # until coverage, rather than just transport, recovers.
+                            history_pending = any(
+                                str(state.get("reason") or "").startswith("feature_history_")
+                                for state in (
+                                    recovery_state,
+                                    self._subscription_recovery_state_from_deployment(projected),
+                                )
+                            )
+                            if history_pending and not await self._ensure_workflow_history_coverage(
+                                projected, warm_if_missing=False
+                            ):
+                                self._queue_market_data_subscription_recovery(
+                                    projected, force_existing=False
+                                )
+                                continue
                             subscription_ids = [
                                 subscription_id
                                 for binding in list(
@@ -1613,7 +1640,9 @@ class StrategySpecService:
         version_id: int,
     ) -> StrategySpecRiskEEEditablePayload:
         bundle = await self._get_version_bundle_or_raise(version_id)
-        effective = self._runtime_rule_payload_from_spec(bundle.normalized_spec)
+        effective = self._runtime_rule_payload_from_spec(
+            bundle.normalized_spec, universe=bundle.manifest.universe_spec
+        )
         return self._runtime_rule_editable(effective)
 
     async def resolve_version_risk_ee_editable(
@@ -1622,7 +1651,9 @@ class StrategySpecService:
         editable: StrategySpecRiskEEEditablePayload,
     ) -> StrategySpecRiskEESpecPayload:
         bundle = await self._get_version_bundle_or_raise(version_id)
-        base = self._runtime_rule_payload_from_spec(bundle.normalized_spec)
+        base = self._runtime_rule_payload_from_spec(
+            bundle.normalized_spec, universe=bundle.manifest.universe_spec
+        )
         resolved = self._apply_editable_runtime_rules(base, editable)
         validation = self._validate_runtime_rule_payload(
             bundle.normalized_spec,
@@ -2059,6 +2090,49 @@ class StrategySpecService:
                 "Failed to sync Strategy Spec history cache targets",
                 extra={"deployment_id": deployment_id, "target_count": len(targets)},
             )
+
+    async def _ensure_workflow_history_coverage(
+        self,
+        deployment: Mapping[str, Any],
+        bundle: StrategyPackageBundle | None = None,
+        *,
+        warm_if_missing: bool = True,
+    ) -> bool:
+        """Repair feature history independently of healthy realtime subscriptions.
+
+        Called from the existing recovery task, so its in-flight deduplication
+        and persisted cooldown also bound failed/partial history warm attempts.
+        A successful sync request is NOT proof that feature coverage is ready.
+        """
+        active_bundle = bundle or await self._get_version_bundle_or_raise(
+            int(deployment["version_id"])
+        )
+        workflow = self._build_workflow_definition(active_bundle, dict(deployment))
+        required_node_ids = {
+            node.node_id
+            for node in list(getattr(workflow, "nodes", []) or [])
+            if str(node.type or "").strip().lower()
+            in {"input.market_bars", "source.market_bars"}
+        }
+        if not required_node_ids:
+            return True
+        inputs = await self._build_workflow_runtime_inputs(
+            workflow=workflow,
+            deployment=deployment,
+            end_at=datetime.now(timezone.utc),
+            history_coverage_only=True,
+        )
+        if required_node_ids.issubset(inputs):
+            return True
+        if not warm_if_missing:
+            return False
+        # Keep ALL owner targets: sync uses remove_missing=True. The target
+        # builder retains compiler-derived bounded windows and symbol overrides;
+        # Market Data merges owner demands and deduplicates active target warms.
+        await self._sync_history_cache_targets(
+            deployment, active_bundle, wait_for_warm=False
+        )
+        return False
 
     async def _wait_for_startup_history_ready(
         self,
@@ -3741,7 +3815,9 @@ class StrategySpecService:
                 saw_runtime_contract = True
             raw = candidate.get("runtimeSignals")
             if isinstance(raw, list):
-                signals.extend(dict(item) for item in raw if isinstance(item, dict))
+                for item in raw:
+                    if isinstance(item, dict) and item not in signals:
+                        signals.append(dict(item))
             latest_signal = candidate.get("latestSignal")
             if not signals and isinstance(latest_signal, dict):
                 signals.append(dict(latest_signal))
@@ -3969,30 +4045,11 @@ class StrategySpecService:
         effective_spec: StrategySpecDocument | None,
         atr: float | None,
     ) -> float | None:
-        declared = cls._resolve_signal_price(signal, "riskDistance")
-        if declared is not None:
-            return declared
-        if effective_spec is None or effective_spec.exit_engine_spec is None:
-            return None
-        ee = effective_spec.exit_engine_spec.model_dump(
-            by_alias=True,
-            exclude_none=True,
-            mode="json",
+        return resolve_pretrade_risk_distance(
+            signal,
+            effective_spec.exit_engine_spec if effective_spec is not None else None,
+            atr,
         )
-        fixed_stop = cls._ee_rule_params(ee, "risk", "hard_stop.fixed_points")
-        fixed_value = cls._number_or_none(fixed_stop.get("value"))
-        if fixed_value is not None and fixed_value > 0:
-            return fixed_value
-        atr_stop = cls._ee_rule_params(ee, "risk", "hard_stop.atr_multiple")
-        atr_multiple = cls._number_or_none(atr_stop.get("value"))
-        if (
-            atr is not None
-            and atr > 0
-            and atr_multiple is not None
-            and atr_multiple > 0
-        ):
-            return atr * atr_multiple
-        return None
 
     @staticmethod
     def _resolve_signal_atr(
@@ -4378,16 +4435,9 @@ class StrategySpecService:
             if not isinstance(bar, Mapping):
                 continue
             timestamp_at = self._parse_utc_datetime(bar.get("timestamp") or bar.get("time"))
-            cme_daily_close = (
-                self._cme_daily_provider_bar_close(
-                    {"symbol": bar.get("symbol") or symbol, "timeframe": timeframe},
-                    timestamp_at,
-                )
-                if interval == timedelta(days=1) and timestamp_at is not None
-                else None
-            )
-            if bar.get("is_closed") is not True and cme_daily_close is None:
-                continue
+            # Backfilled cache bars may omit the live-only closed marker.
+            # The shared boundary resolver rejects explicit open/future bars
+            # and can prove closure from the timestamp plus interval.
             end_at = self._closed_workflow_bar_end(
                 {**dict(bar), "symbol": bar.get("symbol") or symbol},
                 timeframe=timeframe,
@@ -5961,7 +6011,7 @@ class StrategySpecService:
                     run_id=run_id,
                     node_id=node_id,
                     event_scope="runtime",
-                    event_type="runtime",
+                    event_type="signal" if node_type == "execution.trade_signal_batch" else "runtime",
                     event_name="workflow.node_completed",
                     trace_type="workflow_node",
                     trace_id=f"{run_id}:{node_id or 'node'}:{trace_token}:completed",
@@ -6026,6 +6076,7 @@ class StrategySpecService:
         deployment: Mapping[str, Any],
         end_at: datetime | None = None,
         trigger_timeframe: str | None = None,
+        history_coverage_only: bool = False,
     ) -> dict[str, Any]:
         workflow_inputs: dict[str, Any] = {}
         default_symbol = str(workflow.execution_profile.symbol or "").strip().upper() or None
@@ -6141,7 +6192,24 @@ class StrategySpecService:
                 bars = closed_bars
                 if not bars:
                     continue
-                coverage = HistoryCoveragePlanner().evaluate(
+                # Live admission is scoped to this latest causal row. Calendar
+                # features outside their configured session are inactive; their
+                # unchanged history obligation is checked again on every tick.
+                coverage_planner = HistoryCoveragePlanner()
+                evaluate_coverage = getattr(coverage_planner, "evaluate_live", None)
+                if not callable(evaluate_coverage):
+                    # A separately mounted SDK may lag the runtime deployment.
+                    # Retain strict admission until the coordinated SDK update;
+                    # never turn a missing capability into a ready result.
+                    evaluate_coverage = coverage_planner.evaluate
+                    if not getattr(self, "_live_history_sdk_warning_emitted", False):
+                        LOGGER.warning(
+                            "Shared SDK lacks live history admission; using strict coverage. "
+                            "Update the mounted ati-shared-sdk with the runtime to enable "
+                            "inactive-session admission."
+                        )
+                        self._live_history_sdk_warning_emitted = True
+                coverage = evaluate_coverage(
                     tuple(bars),
                     required_history,
                 )
@@ -6184,7 +6252,7 @@ class StrategySpecService:
                     normalized_trigger_timeframe is None
                     or normalized_timeframe == normalized_trigger_timeframe
                 )
-                if require_fresh_bar and self._bar_binding_update_due(
+                if not history_coverage_only and require_fresh_bar and self._bar_binding_update_due(
                     {
                         "symbol": config.get("symbol")
                         or getattr(getattr(workflow, "execution_profile", None), "symbol", None),
@@ -6213,7 +6281,7 @@ class StrategySpecService:
             if str(node.type or "").strip().lower()
             in {"source.position_context", "source.account_positions"}
         ]
-        if position_nodes:
+        if position_nodes and not history_coverage_only:
             groups = await self.repository.list_position_groups(
                 deployment_id=int(deployment["deployment_id"]),
                 limit=50,
@@ -7293,6 +7361,291 @@ class StrategySpecService:
             await self.stop_deployment(deployment_id)
             return True
 
+    @classmethod
+    def _runtime_uses_ml_authority(
+        cls, deployment: Mapping[str, Any], effective_spec: Any,
+    ) -> bool:
+        override = cls._normalize_runtime_override(deployment.get("runtime_override"))
+        extensions = cls._mapping_or_attr(effective_spec, "extensions")
+        return (
+            str(deployment.get("package_type") or "").strip().upper() == "ML_STRATEGY_PACKAGE"
+            or "mlRuntime" in override
+            or isinstance(extensions, Mapping) and "mlRuntime" in extensions
+        )
+
+    @classmethod
+    def _runtime_reverse_signal_enabled(cls, effective_spec: Any) -> bool:
+        """Gate on the executable effective EE, never a template or rule ID."""
+        ee = cls._mapping_or_attr(effective_spec, "exit_engine_spec", "exitEngineSpec")
+        if cls._mapping_or_attr(ee, "enabled") is not True:
+            return False
+        strategy_ee = cls._mapping_or_attr(ee, "strategy_ee_spec", "strategyEESpec")
+        layers = cls._mapping_or_attr(strategy_ee, "layers")
+        for rule in cls._mapping_or_attr(layers, "state") or []:
+            if cls._mapping_or_attr(rule, "enabled") is not True:
+                continue
+            params = cls._mapping_or_attr(rule, "params")
+            if resolve_ee_rule_semantic(
+                cls._mapping_or_attr(rule, "type"),
+                params if isinstance(params, Mapping) else None,
+            ) == "reverse_signal.reduce_then_close":
+                return True
+        return False
+
+    @classmethod
+    def _runtime_signal_market_bar(
+        cls, *, symbol: str, trigger: Mapping[str, Any], workflow: Any,
+        workflow_inputs: Mapping[str, Any] | None,
+        source_timeframe: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Select an actual closed source row, never a signal price or later quote."""
+        if trigger.get("isClosed") is not True or workflow is None or not workflow_inputs:
+            return None
+        timeframe = _normalize_runtime_timeframe(source_timeframe or trigger.get("timeframe"))
+        end_at = cls._parse_utc_datetime(trigger.get("timestamp"))
+        if not timeframe or end_at is None:
+            return None
+        profile = getattr(workflow, "execution_profile", None)
+        matches: list[dict[str, Any]] = []
+        for node in list(getattr(workflow, "nodes", []) or []):
+            if str(node.type or "").strip().lower() not in {"source.market_bars", "input.market_bars"}:
+                continue
+            config = dict(node.config or {})
+            node_symbol = str(config.get("symbol") or getattr(profile, "symbol", None) or "").strip().upper()
+            node_timeframe = _normalize_runtime_timeframe(config.get("timeframe") or getattr(profile, "timeframe", None))
+            if node_symbol != symbol or node_timeframe != timeframe:
+                continue
+            rows = workflow_inputs.get(node.node_id)
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                if not isinstance(row, Mapping) or row.get("is_closed") is not True:
+                    continue
+                if str(row.get("symbol") or node_symbol).strip().upper() != symbol:
+                    continue
+                if _normalize_runtime_timeframe(row.get("timeframe") or node_timeframe) != timeframe:
+                    continue
+                row_end = cls._parse_utc_datetime(row.get("end"))
+                row_start = cls._parse_utc_datetime(row.get("start") or row.get("timestamp"))
+                if row_end != end_at or row_start is None:
+                    continue
+                candidate = {
+                    "symbol": symbol, "timeframe": timeframe,
+                    "start": row_start.isoformat(), "end": row_end.isoformat(), "is_closed": True,
+                    **{key: row.get(key) for key in ("open", "high", "low", "close")},
+                    **{key: row[key] for key in ("volume", "averageVolume") if key in row},
+                }
+                if candidate not in matches:
+                    matches.append(candidate)
+        # Conflicting provider rows cannot establish one authoritative close.
+        return matches[0] if len(matches) == 1 else None
+
+    @classmethod
+    def _runtime_signal_confirmed_bars(
+        cls, *, symbol: str, trigger: Mapping[str, Any], workflow: Any,
+        workflow_inputs: Mapping[str, Any] | None,
+    ) -> list[dict[str, Any]]:
+        """Carry source evidence for simultaneous closes, not cached stale frames."""
+        if workflow is None or not workflow_inputs or trigger.get("isClosed") is not True:
+            return []
+        profile = getattr(workflow, "execution_profile", None)
+        source_timeframes: set[str] = set()
+        for node in list(getattr(workflow, "nodes", []) or []):
+            if str(node.type or "").strip().lower() not in {"source.market_bars", "input.market_bars"}:
+                continue
+            config = dict(node.config or {})
+            node_symbol = str(config.get("symbol") or getattr(profile, "symbol", None) or "").strip().upper()
+            timeframe = _normalize_runtime_timeframe(config.get("timeframe") or getattr(profile, "timeframe", None))
+            if node_symbol == symbol and timeframe:
+                source_timeframes.add(timeframe)
+        confirmed: list[dict[str, Any]] = []
+        for timeframe in sorted(source_timeframes):
+            bar = cls._runtime_signal_market_bar(
+                symbol=symbol, trigger=trigger, workflow=workflow, workflow_inputs=workflow_inputs,
+                source_timeframe=timeframe,
+            )
+            if bar is not None:
+                confirmed.append(bar)
+        return confirmed
+
+    async def _route_runtime_signals_to_risk(
+        self,
+        *,
+        signals: list[dict[str, Any]],
+        deployment: Mapping[str, Any],
+        effective_spec: Any,
+        ml_runtime_spec: Any,
+        runtime_symbol: str,
+        signal_node_id: str,
+        trigger: Mapping[str, Any] | None,
+        workflow_summary: Mapping[str, Any] | None,
+        workflow_trace: Mapping[str, Any] | None,
+        workflow: Any = None,
+        workflow_inputs: Mapping[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Let Risk consume complete contract batches before any entry is attempted.
+
+        This transport owns neither positions nor EE decisions. Only an explicit,
+        unambiguous allow_entry receipt may rejoin the existing entry pipeline.
+        """
+        if (
+            ml_runtime_spec is not None
+            or self._runtime_uses_ml_authority(deployment, effective_spec)
+            or not self._runtime_reverse_signal_enabled(effective_spec)
+            or not signals
+        ):
+            return signals
+
+        scope = {
+            "workflowId": effective_spec.metadata.workflow_id,
+            "strategyId": str(deployment.get("package_key") or ""),
+            # Registration hashes the effective document, including overlays.
+            "specHash": compute_strategy_spec_hash(effective_spec),
+            "deploymentId": int(deployment.get("deployment_id") or 0),
+        }
+        trigger = trigger or {}
+        batches: dict[tuple[str, str | None], dict[str, Any]] = {}
+        indexed_signals: list[tuple[str, dict[str, Any]]] = []
+
+        def digest(value: Any) -> str:
+            return hashlib.sha256(json.dumps(
+                value, sort_keys=True, ensure_ascii=False, default=str, separators=(",", ":"),
+            ).encode("utf-8")).hexdigest()
+
+        for signal in signals:
+            symbol = str(signal.get("symbol") or runtime_symbol or "").strip().upper()
+            identity = self._resolve_runtime_contract_identity(
+                symbol=symbol, signal=signal, trigger=trigger,
+                workflow_summary=workflow_summary, workflow_trace=workflow_trace,
+            )
+            contract_token = self._contract_identity_token(identity)
+            key = (symbol, contract_token)
+            batch = batches.setdefault(key, {
+                **scope,
+                "symbol": symbol,
+                "contractId": self._coerce_int(identity.get("contract_id")),
+                "localSymbol": self._string_or_none(identity.get("local_symbol")),
+                "marketTimestamp": trigger.get("timestamp"),
+                "marketTimeframe": _normalize_runtime_timeframe(trigger.get("timeframe")),
+                "marketBar": self._runtime_signal_market_bar(
+                    symbol=symbol, trigger=trigger, workflow=workflow, workflow_inputs=workflow_inputs,
+                ),
+                "confirmedBars": self._runtime_signal_confirmed_bars(
+                    symbol=symbol, trigger=trigger, workflow=workflow, workflow_inputs=workflow_inputs,
+                ),
+                **{key: trigger[source] for key, source in (
+                    ("marketBarTimestamp", "barTimestamp"),
+                    ("marketBarStart", "barStart"),
+                    ("marketBarEnd", "barEnd"),
+                ) if trigger.get(source) is not None},
+                # A timeframe alone is not evidence of a completed bar.
+                "isBarClose": trigger.get("isClosed") is True,
+                "signals": {},
+            })
+            wire_signal = {
+                "action": str(signal.get("action") or "").strip().upper(),
+                "routeKey": signal.get("routeKey"),
+                "routeEpisodeId": signal.get("routeEpisodeId"),
+                "producerNodeId": signal.get("producerNodeId"),
+                "timestamp": signal.get("timestamp"),
+            }
+            signal_id = "strategy-signal-" + digest({
+                **scope, "symbol": symbol, "contract": contract_token, **wire_signal,
+            })
+            if signal_id in batch["signals"]:
+                continue
+            batch["signals"][signal_id] = {"signalId": signal_id, **wire_signal}
+            indexed_signals.append((signal_id, signal))
+
+        allowed: set[str] = set()
+        original_signals = dict(indexed_signals)
+        evaluate = getattr(self._risk_client, "evaluate_strategy_signals", None)
+        for batch in batches.values():
+            wire_signals = batch.pop("signals")
+            request = {**batch, "signals": [wire_signals[key] for key in sorted(wire_signals)]}
+            request_id = "strategy-signal-batch-" + digest(request)
+            request["requestId"] = request_id
+            events: list[Any] = []
+            results: dict[str, Mapping[str, Any]] = {}
+            failure: str | None = None
+            error_detail: str | None = None
+            if not callable(evaluate):
+                failure = "strategy_signal_evaluation_unavailable"
+            else:
+                try:
+                    response = await evaluate(request)
+                except Exception as exc:
+                    failure = "strategy_signal_evaluation_unavailable"
+                    error_detail = str(exc)
+                else:
+                    rows = response.get("results") if isinstance(response, Mapping) else None
+                    raw_events = response.get("events", []) if isinstance(response, Mapping) else None
+                    if not isinstance(rows, list) or not isinstance(raw_events, list):
+                        failure = "strategy_signal_response_invalid"
+                    else:
+                        events = raw_events
+                        for row in rows:
+                            result_id = row.get("signalId") if isinstance(row, Mapping) else None
+                            if (
+                                not isinstance(result_id, str)
+                                or result_id not in wire_signals
+                                or result_id in results
+                                or not isinstance(row.get("disposition"), str)
+                                or row.get("disposition") not in {"allow_entry", "consumed", "rejected"}
+                            ):
+                                failure = "strategy_signal_response_invalid"
+                                break
+                            results[result_id] = row
+                        if set(results) != set(wire_signals):
+                            failure = "strategy_signal_response_invalid"
+
+            await self.repository.record_event(
+                package_id=int(deployment["package_id"]),
+                version_id=int(deployment["version_id"]),
+                deployment_id=int(deployment["deployment_id"]),
+                run_id=str(deployment.get("run_id") or ""),
+                event_scope="runtime", event_type="risk", event_name="risk.exit_evaluated",
+                trace_type="risk", trace_id=request_id, node_id=signal_node_id,
+                severity="error" if failure else "info",
+                payload={
+                    **request, "results": list(results.values()), "events": events,
+                    "reason": failure, "error": error_detail, "authority": "RISK_EXIT_ENGINE",
+                },
+            )
+            for result_id, wire_signal in wire_signals.items():
+                row = results.get(result_id) or {}
+                disposition = "rejected" if failure else row.get("disposition")
+                original_signal = original_signals[result_id]
+                is_entry = (
+                    wire_signal["action"] in {"BUY", "SELL"}
+                    and str(original_signal.get("intentType") or "ENTRY").strip().upper() == "ENTRY"
+                    and str(original_signal.get("positionEffect") or "OPEN").strip().upper()
+                    in {"OPEN", "INCREASE"}
+                )
+                if disposition == "allow_entry" and is_entry:
+                    allowed.add(result_id)
+                    continue
+                reason = failure or row.get("reason") or "strategy_signal_not_allowed_as_entry"
+                if disposition == "allow_entry":
+                    disposition = "rejected"
+                    reason = "strategy_signal_not_allowed_as_entry"
+                await self.repository.record_event(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=int(deployment["deployment_id"]),
+                    run_id=str(deployment.get("run_id") or ""),
+                    event_scope="runtime", event_type="signal", event_name="signal.ignored",
+                    trace_type="signal", trace_id=f"{request_id}:{result_id}",
+                    node_id=wire_signal.get("producerNodeId") or signal_node_id,
+                    severity="info" if disposition == "consumed" else "warning",
+                    payload={
+                        **wire_signal, "symbol": batch["symbol"], "requestId": request_id,
+                        "disposition": disposition, "reason": reason, "orderSubmitted": False,
+                        "authority": "RISK_EXIT_ENGINE", "trigger": self._runtime_trigger_payload(trigger),
+                    },
+                )
+        return [signal for signal_id, signal in indexed_signals if signal_id in allowed]
+
     async def _emit_runtime_signal_flow(
         self,
         *,
@@ -7875,6 +8228,20 @@ class StrategySpecService:
             if effective_spec is not None
             else None
         )
+        signals = await self._route_runtime_signals_to_risk(
+            signals=signals,
+            deployment=deployment,
+            effective_spec=effective_spec,
+            ml_runtime_spec=ml_runtime_spec,
+            runtime_symbol=runtime_symbol,
+            signal_node_id=signal_node_id,
+            trigger=trigger,
+            workflow_summary=workflow_summary,
+            workflow_trace=workflow_trace,
+            workflow=workflow,
+            workflow_inputs=workflow_inputs,
+        )
+        mark_stage("route_strategy_signals_to_risk")
         for signal in signals:
             side = self._normalize_signal_action(signal.get("action"))
             symbol = (
@@ -7889,6 +8256,44 @@ class StrategySpecService:
                 .upper()
             )
             if not side or not symbol:
+                # Workflow exit actions are valid observations, but cannot be
+                # submitted through the BUY/SELL entry-order path. Keep the
+                # rejection visible instead of silently losing the signal.
+                signal_stamp = hashlib.sha1(
+                    json.dumps(signal, sort_keys=True, default=str).encode("utf-8")
+                ).hexdigest()[:12]
+                trace_id = f"signal:ignored:{deployment['deployment_id']}:{signal_stamp}"
+                if not await self.repository.runtime_event_exists(
+                    trace_type="signal", trace_id=trace_id, event_name="signal.ignored"
+                ):
+                    await self.repository.record_event(
+                        package_id=int(deployment["package_id"]),
+                        version_id=int(deployment["version_id"]),
+                        deployment_id=int(deployment["deployment_id"]),
+                        run_id=run_id,
+                        event_scope="runtime",
+                        event_type="signal",
+                        event_name="signal.ignored",
+                        trace_type="signal",
+                        trace_id=trace_id,
+                        node_id=signal_node_id,
+                        severity=(
+                            "info" if symbol and str(signal.get("action") or "").upper()
+                            in {"EXIT_LONG", "EXIT_SHORT"} else "warning"
+                        ),
+                        payload={
+                            "action": signal.get("action"),
+                            "symbol": symbol,
+                            "timestamp": signal.get("timestamp"),
+                            "reason": (
+                                "missing_symbol" if not symbol
+                                else "action_not_supported_by_entry_order_path"
+                            ),
+                            "orderSubmitted": False,
+                            "rawSignal": dict(signal),
+                            "trigger": self._runtime_trigger_payload(trigger),
+                        },
+                    )
                 continue
             contract_identity = self._resolve_runtime_contract_identity(
                 symbol=symbol,
@@ -10839,19 +11244,14 @@ class StrategySpecService:
     @staticmethod
     def _runtime_rule_payload_from_spec(
         spec: StrategySpecDocument,
+        *,
+        universe: Mapping[str, Any] | None = None,
     ) -> StrategySpecRiskEESpecPayload:
         if spec.spec_layering_mode == "strategy_v3":
             projection = spec.strategy_v3_projection
             if not isinstance(projection, Mapping):
                 raise ValueError("strategy_v3 StrategySpec is missing strategyV3Projection.")
-            timeframe = next(
-                (
-                    item.timeframe
-                    for item in spec.data_subscription_spec.subscriptions
-                    if item.stream == "bars" and item.timeframe
-                ),
-                None,
-            )
+            timeframe = _resolve_exit_primary_timeframe(spec, universe=universe)
             if not timeframe:
                 raise ValueError(
                     "strategy_v3 StrategySpec requires a bars subscription timeframe "
@@ -11103,7 +11503,9 @@ class StrategySpecService:
         bundle: StrategyPackageBundle,
         deployment: Mapping[str, Any],
     ) -> StrategySpecDocument:
-        base = self._runtime_rule_payload_from_spec(bundle.normalized_spec)
+        base = self._runtime_rule_payload_from_spec(
+            bundle.normalized_spec, universe=bundle.manifest.universe_spec
+        )
         overlay = self._runtime_rule_overlay_from_runtime_override(deployment.get("runtime_override"))
         effective = self._merge_runtime_rule_payload(base, overlay)
         effective = self._apply_screener_quantity_to_runtime_rules(
@@ -11173,6 +11575,7 @@ class StrategySpecService:
                 "symbolOverride": deployment.get("symbol_override"),
                 "symbol": symbol,
                 "symbols": list(symbols),
+                "runtimeKind": "ml" if self._runtime_uses_ml_authority(deployment, spec) else "non_ml",
                 **self._risk_runtime_session_metadata(spec, deployment=deployment),
             },
         }
@@ -11280,9 +11683,10 @@ class StrategySpecService:
             if str(deployment.get("status") or "").strip().lower() != "running":
                 continue
             try:
-                projected = await self._ensure_runtime_projection(
-                    dict(deployment), project_events=False
-                )
+                # Risk/EE configuration is authoritative in the persisted
+                # deployment and SPEC. Reading it must not rebuild or write the
+                # runtime projection on every position evaluation.
+                projected = dict(deployment)
                 version_id = self._coerce_int(projected.get("version_id"))
                 if version_id is None:
                     continue
@@ -11788,7 +12192,9 @@ class StrategySpecService:
         bundle: StrategyPackageBundle,
     ) -> StrategySpecRiskEESummaryResponse:
         deployment_id = int(deployment["deployment_id"])
-        base = self._runtime_rule_payload_from_spec(bundle.normalized_spec)
+        base = self._runtime_rule_payload_from_spec(
+            bundle.normalized_spec, universe=bundle.manifest.universe_spec
+        )
         overlay = self._runtime_rule_overlay_from_runtime_override(deployment.get("runtime_override"))
         effective = self._merge_runtime_rule_payload(base, overlay)
         effective = self._apply_symbol_override_to_runtime_rules(
@@ -11821,7 +12227,9 @@ class StrategySpecService:
         if deployment is None:
             raise KeyError("deployment not found")
         bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
-        base = self._runtime_rule_payload_from_spec(bundle.normalized_spec)
+        base = self._runtime_rule_payload_from_spec(
+            bundle.normalized_spec, universe=bundle.manifest.universe_spec
+        )
         overlay = StrategySpecRiskEESpecPayload(
             riskManagementSpec=request.risk_management_spec,
             exitEngineSpec=request.exit_engine_spec,
@@ -11887,7 +12295,9 @@ class StrategySpecService:
         if deployment is None:
             raise KeyError("deployment not found")
         bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
-        base = self._runtime_rule_payload_from_spec(bundle.normalized_spec)
+        base = self._runtime_rule_payload_from_spec(
+            bundle.normalized_spec, universe=bundle.manifest.universe_spec
+        )
         overlay = self._runtime_rule_overlay_from_runtime_override(deployment.get("runtime_override"))
         effective = self._merge_runtime_rule_payload(base, overlay)
         effective = self._apply_symbol_override_to_runtime_rules(effective, deployment.get("symbol_override"))
@@ -14105,6 +14515,22 @@ class StrategySpecService:
                 snapshots=snapshots,
                 history_snapshots=history_snapshots,
             ):
+                if not await self._ensure_workflow_history_coverage(deployment):
+                    await self._persist_subscription_recovery_state(
+                        deployment,
+                        self._subscription_recovery_payload(
+                            status=_SUBSCRIPTION_RECOVERY_IN_PROGRESS,
+                            reason="feature_history_warm_requested_waiting_for_coverage",
+                            subscription_ids=subscription_ids,
+                            cooldown_seconds=cooldown_seconds,
+                            next_allowed_at=next_allowed_at,
+                            attempt_count=attempt_count,
+                        ),
+                    )
+                    await self._wait_and_wake_deployment_runtime_for_pending_cached_bars(
+                        deployment, subscription_ids=subscription_ids
+                    )
+                    return
                 deployment = await self._mark_market_data_subscriptions_ensured(
                     deployment,
                     subscription_bindings=[
@@ -14302,6 +14728,18 @@ class StrategySpecService:
             risk_rows,
             order_rows,
         ) = await runtime_events_future
+        # Older releases stored trade-signal node outputs only as runtime
+        # events. Surface those existing observations without rewriting history
+        # or promoting them into executable signal.generated events.
+        signal_rows = self._sort_runtime_events_desc([
+            *signal_rows,
+            *[
+                row for row in runtime_rows
+                if str(row.get("event_name") or "") == "workflow.node_completed"
+                and isinstance(row.get("payload"), Mapping)
+                and str(row["payload"].get("nodeType") or "") == "execution.trade_signal_batch"
+            ],
+        ])
         live_subscription_rows = (
             self._build_live_subscription_summaries(
                 deployment,
@@ -14580,6 +15018,7 @@ class StrategySpecService:
                 "confidence",
                 "entryPrice",
                 "latestSignalAction",
+                "orderSubmitted",
                 "signalAction",
                 "signal_action",
             },
@@ -14652,165 +15091,68 @@ class StrategySpecService:
         )
 
     async def get_performance_summary(self) -> StrategySpecPerformanceSummaryResponse:
+        from .performance import load_performance_ledger
         packages = await self.repository.list_packages()
         deployments = await self.repository.list_deployments()
-        version_rows = (
-            await asyncio.gather(
-            *[
-                self.repository.list_versions_for_package(int(package["id"]))
-                for package in packages
-            ]
-            )
-            if packages
-            else []
-        )
-        version_count = sum(len(items) for items in version_rows)
-        supports_order_summary = (
-            not hasattr(self.repository, "list_orders_for_spec")
-            and hasattr(self.repository, "summarize_orders_for_spec")
-        )
-        summaries = (
-            await asyncio.gather(
-            *[
-                self.repository.summarize_orders_for_spec(
-                    package_id=int(deployment["package_id"]),
-                    version_id=int(deployment["version_id"]),
-                    deployment_id=int(deployment["deployment_id"]),
-                    start_time=None,
-                    end_time=None,
-                )
-                for deployment in deployments
-            ]
-            )
-            if deployments and supports_order_summary
-            else []
-        )
-        if supports_order_summary:
-            total_realized_pnl = sum(float((item or {}).get("realized_pnl") or 0.0) for item in summaries)
-            total_unrealized_pnl = sum(float((item or {}).get("unrealized_pnl") or 0.0) for item in summaries)
-            total_trade_count = sum(int((item or {}).get("trade_count") or 0) for item in summaries)
-        else:
-            details = (
-                await asyncio.gather(
-                    *[
-                        self._build_performance_detail(
-                            scope="deployment",
-                            deployment=deployment,
-                            package=None,
-                            include_recent_orders=False,
-                            include_position_groups=False,
-                        )
-                        for deployment in deployments
-                    ]
-                )
-                if deployments
-                else []
-            )
-            total_realized_pnl = sum(detail.realized_pnl for detail in details)
-            total_unrealized_pnl = sum(detail.unrealized_pnl for detail in details)
-            total_trade_count = sum(detail.trade_count for detail in details)
-        active_count = sum(1 for item in deployments if str(item["status"]) == "running")
+        versions = await asyncio.gather(*[self.repository.list_versions_for_package(int(p["id"])) for p in packages])
+        ledger = await load_performance_ledger(self._orders_client, matched_reporting=True)
+        owner_ids = {f"spec-deployment:{int(d['deployment_id'])}" for d in deployments}
+        # Persisted opening owners survive deployment deletion.
+        owner_ids.update(e["owner"] for e in ledger.events if e["owner"].startswith("spec-deployment:"))
+        snapshot = ledger.snapshot(owners=owner_ids)
+        m = snapshot["metrics"]
         return StrategySpecPerformanceSummaryResponse(
-            packageCount=len(packages),
-            versionCount=version_count,
-            deploymentCount=len(deployments),
-            activeDeploymentCount=active_count,
-            totalRealizedPnl=total_realized_pnl,
-            totalUnrealizedPnl=total_unrealized_pnl,
-            totalTradeCount=total_trade_count,
+            packageCount=len(packages), versionCount=sum(map(len, versions)),
+            deploymentCount=len(deployments), activeDeploymentCount=sum(d["status"] == "running" for d in deployments),
+            totalRealizedPnl=float(m["grossRealizedPnl"]) if m["grossRealizedPnl"] is not None else None,
+            totalUnrealizedPnl=None, totalTradeCount=m["tradeCount"],
+            quality=snapshot["quality"], reportingScope=snapshot.get("reportingScope"),
         )
 
-    async def list_deployment_performance(
-        self,
-        *,
-        start_time: str | None = None,
-        end_time: str | None = None,
-    ) -> StrategySpecDeploymentPerformanceListResponse:
+    async def list_deployment_performance(self, *, start_time: str | None = None,
+                                         end_time: str | None = None, scope_kind: str = "deployment") -> StrategySpecDeploymentPerformanceListResponse:
+        from .performance import load_performance_ledger
+        from ati_shared_sdk.common.accounting.performance import timestamp
         deployments = await self.repository.list_deployments()
-        normalized_deployments = (
-            await asyncio.gather(
-            *[
-                self._ensure_runtime_projection(item, project_events=False)
-                if str(item["status"]) == "running"
-                else asyncio.sleep(0, result=item)
-                for item in deployments
-            ]
-            )
-            if deployments
-            else []
-        )
-        details = (
-            await asyncio.gather(
-            *[
-                self._build_performance_detail(
-                    scope="deployment",
-                    deployment=deployment,
-                    package=None,
-                    start_time=start_time,
-                    end_time=end_time,
-                    include_recent_orders=False,
-                )
-                for deployment in normalized_deployments
-            ]
-            )
-            if normalized_deployments
-            else []
-        )
-        items: list[StrategySpecDeploymentPerformanceSummary] = []
-        total_net_pnl = 0.0
-        total_realized_pnl = 0.0
-        total_unrealized_pnl = 0.0
-        total_commission = 0.0
-        total_trade_count = 0
-        total_filled_order_count = 0
-        for current, detail in zip(normalized_deployments, details):
-            runtime_state = current.get("runtime_state") or {}
-            item = StrategySpecDeploymentPerformanceSummary(
-                deploymentId=int(current["deployment_id"]),
-                packageId=int(current["package_id"]),
-                versionId=int(current["version_id"]),
-                packageKey=str(current["package_key"]),
-                packageName=detail.package_name or "",
-                versionLabel=str(current["version_label"]),
-                status=str(current["status"]),
-                symbol=self._string_or_none(runtime_state.get("symbol"))
-                or self._string_or_none(current.get("symbol_override")),
-                runId=self._string_or_none(current.get("run_id")),
-                netPnl=detail.net_pnl,
-                realizedPnl=detail.realized_pnl,
-                unrealizedPnl=detail.unrealized_pnl,
-                commission=detail.commission,
-                tradeCount=detail.trade_count,
-                filledOrderCount=detail.filled_order_count,
-                winRate=detail.win_rate,
-                profitFactor=detail.profit_factor,
-                maxDrawdown=detail.max_drawdown,
-                sharpe=detail.sharpe,
-                openPositionGroupCount=detail.open_position_group_count,
-                closedPositionGroupCount=detail.closed_position_group_count,
-                lastHeartbeatAt=current.get("last_heartbeat_at"),
-                updatedAt=detail.updated_at,
-            )
-            items.append(item)
-            total_net_pnl += item.net_pnl
-            total_realized_pnl += item.realized_pnl
-            total_unrealized_pnl += item.unrealized_pnl
-            total_commission += item.commission
-            total_trade_count += item.trade_count
-            total_filled_order_count += item.filled_order_count
-        return StrategySpecDeploymentPerformanceListResponse(
-            items=items,
-            summary=StrategySpecDeploymentPerformanceRangeSummary(
-                deploymentCount=len(items),
-                activeDeploymentCount=sum(1 for item in items if item.status == "running"),
-                totalNetPnl=total_net_pnl,
-                totalRealizedPnl=total_realized_pnl,
-                totalUnrealizedPnl=total_unrealized_pnl,
-                totalCommission=total_commission,
-                totalTradeCount=total_trade_count,
-                totalFilledOrderCount=total_filled_order_count,
-            ),
-        )
+        ledger = await load_performance_ledger(self._orders_client, matched_reporting=True)
+        if scope_kind == "package":
+            packages = await self.repository.list_packages()
+            entities = [(p, None) for p in packages]
+        else:
+            entities = [(None, d) for d in deployments]
+        details = await asyncio.gather(*[self._build_performance_detail(
+            scope=scope_kind, deployment=d, package=p, start_time=start_time, end_time=end_time,
+            include_recent_orders=False, include_position_groups=False, performance_ledger=ledger,
+        ) for p, d in entities])
+        items = []
+        for (package, deployment), detail in zip(entities, details):
+            current = deployment or {}
+            package_deployments = [d for d in deployments if int(d["package_id"]) == detail.package_id]
+            items.append(StrategySpecDeploymentPerformanceSummary(
+                deploymentId=int(current.get("deployment_id") or -detail.package_id), packageId=detail.package_id,
+                versionId=int(current.get("version_id") or 0), packageKey=detail.package_key or "", packageName=detail.package_name or "",
+                versionLabel=str(current.get("version_label") or f"{len(package_deployments)} deployments"),
+                status=str(current.get("status") or f"{sum(d['status'] == 'running' for d in package_deployments)}/{len(package_deployments)} running"),
+                symbol=current.get("symbol_override"), runId=current.get("run_id"),
+                netPnl=detail.net_pnl, realizedPnl=detail.realized_pnl, unrealizedPnl=None, commission=detail.commission,
+                tradeCount=detail.trade_count, filledOrderCount=detail.filled_order_count, winRate=detail.win_rate,
+                profitFactor=detail.profit_factor, maxDrawdown=detail.max_drawdown, sharpe=detail.sharpe,
+                openPositionGroupCount=0, closedPositionGroupCount=detail.trade_count,
+                updatedAt=detail.updated_at, ledgerRevision=detail.ledger_revision,
+                calculationVersion=detail.calculation_version, quality=detail.quality,
+                reportingScope=detail.reporting_scope,
+            ))
+        owners = {e["owner"] for e in ledger.events if e["owner"].startswith("spec-deployment:")}
+        snapshot = ledger.snapshot(start=timestamp(start_time), end=timestamp(end_time), owners=owners)
+        metrics = snapshot["metrics"]
+        def money(key):
+            return float(metrics[key]) if metrics[key] is not None else None
+        return StrategySpecDeploymentPerformanceListResponse(items=items, summary=StrategySpecDeploymentPerformanceRangeSummary(
+            deploymentCount=len(deployments), activeDeploymentCount=sum(d["status"] == "running" for d in deployments),
+            totalNetPnl=money("netRealizedPnl"), totalRealizedPnl=money("grossRealizedPnl"), totalUnrealizedPnl=None,
+            totalCommission=money("fees"), totalTradeCount=metrics["tradeCount"], totalFilledOrderCount=metrics["filledOrderCount"],
+            quality=snapshot["quality"], reportingScope=snapshot.get("reportingScope"),
+        ))
 
     async def get_package_performance(
         self,
@@ -15165,283 +15507,71 @@ class StrategySpecService:
         include_recent_orders: bool = True,
         include_position_groups: bool = True,
         include_all_deployment_versions: bool = False,
+        performance_ledger: Any | None = None,
     ) -> StrategySpecPerformanceDetailResponse:
+        from .performance import load_performance_ledger
         package_id = int(package["id"]) if package is not None else int(deployment["package_id"])
         package_row = package or await self.repository.get_package(package_id)
-        version_id = int(deployment["version_id"]) if deployment is not None else None
         deployment_id = int(deployment["deployment_id"]) if deployment is not None else None
-        order_version_id = (
-            None if include_all_deployment_versions and deployment_id is not None else version_id
-        )
-        normalized_orders_page = max(1, int(orders_page))
-        normalized_orders_page_size = max(1, min(int(orders_page_size), 200))
-        page_offset = (normalized_orders_page - 1) * normalized_orders_page_size
-        # Performance attribution can span multiple deployment owners on one
-        # close order. SQL totals cannot safely assign that order without
-        # expanding entry_order_links, so calculate from the canonical rows.
-        supports_order_aggregates = False
-        if supports_order_aggregates:
-            (
-                summary,
-                day_rows,
-                paged_orders,
-                filled_orders_total,
-                position_groups,
-            ) = await asyncio.gather(
-                self.repository.summarize_orders_for_spec(
-                    package_id=package_id,
-                    version_id=order_version_id,
-                    deployment_id=deployment_id,
-                    start_time=start_time,
-                    end_time=end_time,
-                ),
-                self.repository.list_order_performance_days(
-                    package_id=package_id,
-                    version_id=order_version_id,
-                    deployment_id=deployment_id,
-                    start_time=start_time,
-                    end_time=end_time,
-                ),
-                self.repository.list_orders_for_spec(
-                    package_id=package_id,
-                    version_id=order_version_id,
-                    deployment_id=deployment_id,
-                    start_time=start_time,
-                    end_time=end_time,
-                    filled_only=True,
-                    limit=normalized_orders_page_size,
-                    offset=page_offset,
-                )
-                if include_recent_orders
-                else asyncio.sleep(0, result=[]),
-                self.repository.count_orders_for_spec(
-                    package_id=package_id,
-                    version_id=order_version_id,
-                    deployment_id=deployment_id,
-                    start_time=start_time,
-                    end_time=end_time,
-                    filled_only=True,
-                )
-                if include_recent_orders
-                else asyncio.sleep(0, result=0),
-                self.repository.list_position_groups(
-                    package_id=package_id,
-                    version_id=order_version_id,
-                    deployment_id=deployment_id,
-                    limit=200,
-                )
-                if include_position_groups
-                else asyncio.sleep(0, result=[]),
-            )
-            realized_pnl = float((summary or {}).get("realized_pnl") or 0.0)
-            unrealized_pnl = float((summary or {}).get("unrealized_pnl") or 0.0)
-            commission = float((summary or {}).get("commission") or 0.0)
-            trade_count = int((summary or {}).get("trade_count") or 0)
-            filled_order_count = int((summary or {}).get("filled_order_count") or 0)
-            winning_order_count = int((summary or {}).get("winning_order_count") or 0)
-            gross_profit = float((summary or {}).get("gross_profit") or 0.0)
-            gross_loss = float((summary or {}).get("gross_loss") or 0.0)
-            by_day_source = {
-                str(row.get("day_key") or "unknown"): {
-                    "realizedPnl": float(row.get("realized_pnl") or 0.0),
-                    "unrealizedPnl": float(row.get("unrealized_pnl") or 0.0),
-                    "commission": float(row.get("commission") or 0.0),
-                    "tradeCount": int(row.get("trade_count") or 0),
-                }
-                for row in day_rows
-            }
-        else:
-            orders, performance_owner_ids = await self._list_orders_for_performance_scope(
-                package_id=package_id,
-                version_id=order_version_id,
-                deployment_id=deployment_id,
-                start_time=start_time,
-                end_time=end_time,
-            )
-            position_groups = (
-                await self.repository.list_position_groups(
-                    package_id=package_id,
-                    version_id=order_version_id,
-                    deployment_id=deployment_id,
-                    limit=200,
-                )
-                if include_position_groups
-                else []
-            )
-            entries = (
-                await load_entries(self.repository.fetch_all, orders)
-                if hasattr(self.repository, "fetch_all") else {}
-            )
-            normalized_orders = []
-            for row in orders:
-                allocated = self._allocate_order_to_performance_owners(
-                    self._normalize_order_row(row),
-                    performance_owner_ids,
-                    entries,
-                )
-                if allocated is not None:
-                    normalized_orders.append(allocated)
-            filled_orders = [
-                item
-                for item in normalized_orders
-                if str(item.get("status") or "").lower()
-                in {"filled", "partially_filled", "inactive"}
-                or (item.get("filledQuantity") or 0) > 0
-            ]
-            filled_orders.sort(
-                key=lambda item: (
-                    str(item.get("executedAt") or item.get("updatedAt") or ""),
-                    int(item.get("orderId") or 0),
-                ),
-                reverse=True,
-            )
-            filled_orders_total = len(filled_orders) if include_recent_orders else 0
-            paged_orders = (
-                filled_orders[page_offset : page_offset + normalized_orders_page_size]
-                if include_recent_orders
-                else []
-            )
-            realized_pnl = sum(item.get("realizedPnl") or 0.0 for item in normalized_orders)
-            unrealized_pnl = sum(item.get("unrealizedPnl") or 0.0 for item in normalized_orders)
-            commission = sum(item.get("commission") or 0.0 for item in normalized_orders)
-            trade_count = len([item for item in normalized_orders if (item.get("filledQuantity") or 0) > 0])
-            filled_order_count = len(
-                [
-                    item
-                    for item in normalized_orders
-                    if str(item.get("status") or "").lower() in {"filled", "partially_filled", "inactive"}
-                    or (item.get("filledQuantity") or 0) > 0
-                ]
-            )
-            winning_orders = [item for item in normalized_orders if (item.get("realizedPnl") or 0.0) > 0]
-            losing_orders = [item for item in normalized_orders if (item.get("realizedPnl") or 0.0) < 0]
-            winning_order_count = len(winning_orders)
-            gross_profit = sum(item.get("realizedPnl") or 0.0 for item in winning_orders)
-            gross_loss = sum(abs(item.get("realizedPnl") or 0.0) for item in losing_orders)
-            by_day_source = {}
-            for item in normalized_orders:
-                ts = str(item.get("executedAt") or item.get("updatedAt") or "")
-                day_key = ts[:10] if len(ts) >= 10 else "unknown"
-                bucket = by_day_source.setdefault(
-                    day_key,
-                    {
-                        "realizedPnl": 0.0,
-                        "unrealizedPnl": 0.0,
-                        "commission": 0.0,
-                        "tradeCount": 0,
-                    },
-                )
-                bucket["realizedPnl"] = float(bucket["realizedPnl"]) + float(item.get("realizedPnl") or 0.0)
-                bucket["unrealizedPnl"] = float(bucket["unrealizedPnl"]) + float(item.get("unrealizedPnl") or 0.0)
-                bucket["commission"] = float(bucket.get("commission") or 0.0) + float(item.get("commission") or 0.0)
-                if (item.get("filledQuantity") or 0) > 0:
-                    bucket["tradeCount"] = int(bucket["tradeCount"]) + 1
-        win_rate = (winning_order_count / trade_count) if trade_count > 0 else None
-        profit_factor = (gross_profit / gross_loss) if gross_loss > 0 else None
-        by_day_map: dict[str, dict[str, float | int]] = defaultdict(
-            lambda: {
-                "realizedPnl": 0.0,
-                "unrealizedPnl": 0.0,
-                "commission": 0.0,
-                "netPnl": 0.0,
-                "tradeCount": 0,
-            }
-        )
-        for day_key, source_bucket in by_day_source.items():
-            bucket = by_day_map[day_key]
-            bucket["realizedPnl"] = float(bucket["realizedPnl"]) + float(source_bucket.get("realizedPnl") or 0.0)
-            bucket["unrealizedPnl"] = float(bucket["unrealizedPnl"]) + float(source_bucket.get("unrealizedPnl") or 0.0)
-            bucket["commission"] = float(bucket.get("commission") or 0.0) + float(source_bucket.get("commission") or 0.0)
-            bucket["tradeCount"] = int(bucket["tradeCount"]) + int(source_bucket.get("tradeCount") or 0)
-            bucket["netPnl"] = (
-                float(bucket["realizedPnl"])
-                + float(bucket["unrealizedPnl"])
-                - float(bucket.get("commission") or 0.0)
-            )
-        for day_key in self._range_day_keys(start_time, end_time):
-            _ = by_day_map[day_key]
-        sorted_days = sorted(by_day_map.items(), key=lambda item: item[0])
-        running_pnl = 0.0
-        peak_pnl = 0.0
-        max_drawdown = 0.0
-        by_day = []
-        daily_returns: list[float] = []
-        for day_key, bucket in sorted_days:
-            running_pnl += float(bucket["realizedPnl"])
-            peak_pnl = max(peak_pnl, running_pnl)
-            max_drawdown = min(max_drawdown, running_pnl - peak_pnl)
-            daily_returns.append(float(bucket["netPnl"]))
-            by_day.append(
-                StrategySpecPerformanceDayPoint(
-                    date=day_key,
-                    realizedPnl=float(bucket["realizedPnl"]),
-                    unrealizedPnl=float(bucket["unrealizedPnl"]),
-                    netPnl=float(bucket["netPnl"]),
-                    tradeCount=int(bucket["tradeCount"]),
-                )
-            )
-        sharpe = self._compute_daily_sharpe(daily_returns)
-        recent_orders = [
-            StrategySpecPerformanceOrderSummary(
-                orderId=int(item["orderId"]),
-                packageVersionId=item.get("packageVersionId"),
-                positionGroupId=item.get("positionGroupId"),
-                symbol=str(item.get("symbol") or ""),
-                side=item.get("side"),
-                status=item.get("status"),
-                quantity=item.get("quantity"),
-                filledQuantity=item.get("filledQuantity"),
-                avgFillPrice=item.get("avgFillPrice"),
-                realizedPnl=item.get("realizedPnl"),
-                unrealizedPnl=item.get("unrealizedPnl"),
-                commission=item.get("commission"),
-                intentType=item.get("intentType"),
-                intentId=item.get("intentId"),
-                signalNodeId=item.get("signalNodeId"),
-                correlationId=item.get("correlationId"),
-                executedAt=item.get("executedAt"),
-                updatedAt=item.get("updatedAt"),
-                metadata=item.get("metadata") or {},
-            )
-            for item in [
-                item if "orderId" in item else self._normalize_order_row(item)
-                for item in paged_orders
-            ]
-        ]
-        position_group_items = [
-            StrategySpecPositionGroupSummary.model_validate(item)
-            for item in position_groups
-        ]
+        # Historical versions remain attributed to their opening lots, even when
+        # a running deployment has since switched to a newer strategy version.
+        from ati_shared_sdk.common.accounting.performance import timestamp
+        ledger = performance_ledger or await load_performance_ledger(self._orders_client, matched_reporting=True)
+        snapshot = ledger.snapshot(start=timestamp(start_time), end=timestamp(end_time),
+                                   owners={f"spec-deployment:{deployment_id}"} if deployment_id else None,
+                                   package_id=None if deployment_id else package_id)
+        snapshot["scope"] = {"asOf": datetime.now(timezone.utc).isoformat()}
+        metrics = snapshot["metrics"]
+        def monetary(key):
+            raw = metrics.get(key)
+            return float(raw) if raw is not None else None
+        events = snapshot["events"]
+        recent = []
+        order_ids = list(dict.fromkeys(e["orderId"] for e in reversed(events) if e["orderId"]))
+        page = max(1, orders_page)
+        page_size = max(1, min(orders_page_size, 200))
+        if include_recent_orders:
+            for identifier in order_ids[(page-1)*page_size:page*page_size]:
+                items = [e for e in events if e["orderId"] == identifier]
+                last = items[-1]
+                gross = None if any(e["gross"] is None for e in items) else sum(e["gross"] for e in items)
+                fee = None if any(e["fee"] is None for e in items) else sum(e["fee"] for e in items)
+                recent.append(StrategySpecPerformanceOrderSummary(
+                    orderId=int(identifier), symbol=last["symbol"], side=last["side"],
+                    status="filled", filledQuantity=float(sum(e["qty"] for e in items)),
+                    avgFillPrice=float(sum(e["price"] * e["qty"] for e in items) / sum(e["qty"] for e in items)), realizedPnl=float(gross) if gross is not None else None,
+                    commission=float(fee) if fee is not None else None,
+                    executedAt=last["at"].isoformat(), packageVersionId=last["versionId"],
+                    metadata={"calculationVersion": snapshot["calculationVersion"], "ledgerRevision": snapshot["ledgerRevision"]},
+                ))
+        position_groups = await self.repository.list_position_groups(
+            package_id=package_id, deployment_id=deployment_id,
+            version_id=None, limit=200,
+        ) if include_position_groups else []
         return StrategySpecPerformanceDetailResponse(
-            scope=scope,
-            packageId=package_id,
-            versionId=version_id,
-            deploymentId=deployment_id,
-            packageKey=str((package_row or deployment).get("package_key") or (package_row or deployment).get("packageKey") or ""),
-            packageName=str((package_row or deployment).get("name") or ""),
-            versionLabel=str(deployment.get("version_label") or "") if deployment is not None else None,
-            deploymentStatus=str(deployment.get("status") or "") if deployment is not None else None,
-            realizedPnl=realized_pnl,
-            unrealizedPnl=unrealized_pnl,
-            commission=commission,
-            netPnl=realized_pnl + unrealized_pnl - commission,
-            tradeCount=trade_count,
-            filledOrderCount=filled_order_count,
-            winRate=win_rate,
-            profitFactor=self._finite_or_none(profit_factor),
-            maxDrawdown=self._finite_or_none(max_drawdown) if by_day else None,
-            sharpe=self._finite_or_none(sharpe),
-            openPositionGroupCount=sum(1 for item in position_group_items if item.status == "open"),
-            closedPositionGroupCount=sum(1 for item in position_group_items if item.status != "open"),
-            byDay=by_day,
-            recentOrders=recent_orders,
-            positionGroups=position_group_items,
-            rangeStart=start_time,
-            rangeEnd=end_time,
-            ordersPage=normalized_orders_page,
-            ordersPageSize=normalized_orders_page_size,
-            ordersTotal=filled_orders_total,
-            updatedAt=datetime.now(timezone.utc).isoformat(),
+            scope=scope, packageId=package_id,
+            versionId=int(deployment["version_id"]) if deployment else None,
+            deploymentId=deployment_id, packageKey=str((package_row or {}).get("package_key") or ""),
+            packageName=str((package_row or {}).get("name") or (deployment or {}).get("package_name") or ""),
+            versionLabel=str(deployment.get("version_label") or "") if deployment else None,
+            deploymentStatus=str(deployment.get("status") or "") if deployment else None,
+            realizedPnl=monetary("grossRealizedPnl"), unrealizedPnl=None,
+            commission=monetary("fees"), netPnl=monetary("netRealizedPnl"),
+            tradeCount=metrics["tradeCount"], filledOrderCount=metrics["filledOrderCount"],
+            winRate=metrics["winRate"], profitFactor=metrics["profitFactor"],
+            maxDrawdown=monetary("maxDrawdown"), sharpe=None,
+            byDay=[StrategySpecPerformanceDayPoint(
+                date=d["date"], realizedPnl=float(d["grossRealizedPnl"]) if d["grossRealizedPnl"] is not None else None,
+                netPnl=float(d["netRealizedPnl"]) if d["netRealizedPnl"] is not None else None,
+                unrealizedPnl=None, tradeCount=d["tradeCount"],
+            ) for d in snapshot["byDay"]],
+            recentOrders=recent, positionGroups=position_groups,
+            openPositionGroupCount=sum(1 for g in position_groups if g["status"] == "open"),
+            closedPositionGroupCount=sum(1 for g in position_groups if g["status"] != "open"),
+            rangeStart=start_time, rangeEnd=end_time, ordersPage=page, ordersPageSize=page_size,
+            ordersTotal=len(order_ids), updatedAt=snapshot["scope"]["asOf"],
+            ledgerRevision=snapshot["ledgerRevision"], calculationVersion=snapshot["calculationVersion"],
+            quality=snapshot["quality"], reportingScope=snapshot.get("reportingScope"),
         )
 
     @classmethod
@@ -16091,5 +16221,3 @@ class StrategySpecService:
         if not isinstance(payload, dict):
             raise RuntimeError(f"{error_prefix}: payload must be a JSON object")
         return payload
-
-

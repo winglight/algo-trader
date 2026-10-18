@@ -1,0 +1,233 @@
+"""Desktop reports: read the canonical ledger, never legacy report artifacts."""
+
+from __future__ import annotations
+
+import asyncio
+
+from datetime import date, datetime
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Query, Request
+from pydantic import BaseModel, Field
+
+from ati_shared_sdk.common.accounting.performance import MARKET_TZ, period_bounds
+from ati_shared_sdk.common.screeners_api import ScreenersServiceClient
+from ati_shared_sdk.shared.service_config import ServiceConfigResolver
+
+from .performance import load_performance_ledger
+
+router = APIRouter(prefix="/spec/reports/v2", tags=["reports"])
+
+
+def repository(request: Request):
+    result = getattr(request.app.state, "strategy_spec_repository", None)
+    if result is None:
+        raise HTTPException(503, detail="Report repository unavailable")
+    return result
+
+
+def combinations(request: Request):
+    from .combination_reports import CombinationReports
+
+    state = request.app.state
+    client = getattr(state, "screeners_client", None)
+    if client is None:
+        async def resolve():
+            discovery = getattr(state, "service_discovery", None)
+            if discovery is None:
+                return None
+            return (await ServiceConfigResolver("screeners", discovery=discovery).resolve()).base_url
+
+        client = ScreenersServiceClient(
+            base_url_resolver=resolve,
+        )
+        state.screeners_client = client
+    return CombinationReports(
+        repository(request), state.strategy_spec_service, screeners_client=client,
+        refresh_service=getattr(state, "combination_refresh_service", None),
+        request_headers={key: value for key, value in request.headers.items()
+                         if key.lower() in {"authorization", "x-request-id"}},
+    )
+
+
+class PairRequest(BaseModel):
+    screenerId: str = Field(min_length=1, max_length=191)
+    packageId: int = Field(gt=0)
+    snapshotToken: str | None = None
+    autoUpdate: bool = False
+
+
+@router.get("/options")
+async def report_options(request: Request):
+    return await combinations(request).options()
+
+
+@router.get("/combinations")
+async def combination_list(request: Request):
+    return {"items": await combinations(request).list()}
+
+
+@router.post("/combinations/preview")
+async def combination_preview(payload: PairRequest, request: Request):
+    try:
+        snapshot, token, _ = await combinations(request).preview(
+            payload.screenerId, payload.packageId
+        )
+        return {"snapshot": snapshot, "snapshotToken": token}
+    except KeyError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
+
+
+@router.post("/combinations")
+async def combination_create(payload: PairRequest, request: Request):
+    try:
+        result, created = await combinations(request).create(
+            payload.screenerId, payload.packageId, payload.snapshotToken, payload.autoUpdate
+        )
+        return {"combination": result, "created": created}
+    except KeyError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+
+
+@router.get("/combinations/{combo_id}")
+async def combination_detail(combo_id: str, request: Request):
+    try:
+        return await combinations(request).get(combo_id)
+    except KeyError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+
+
+class AutoUpdateRequest(BaseModel):
+    autoUpdate: bool
+    expectedRevision: int = Field(gt=0)
+
+
+class ReplanDayRequest(BaseModel):
+    expectedRevision: int = Field(gt=0)
+    requestId: str = Field(min_length=16, max_length=64, pattern=r"^[a-zA-Z0-9-]+$")
+
+
+class InitialHistoryRequest(ReplanDayRequest):
+    startDate: date
+    endDate: date
+
+
+@router.post("/combinations/{combo_id}/backfill", status_code=202)
+async def combination_backfill(combo_id: str, payload: InitialHistoryRequest, request: Request):
+    refresh = getattr(request.app.state, "combination_refresh_service", None)
+    if refresh is None:
+        raise HTTPException(409, detail="REPORT_HISTORICAL_ENGINE_UNAVAILABLE")
+    try:
+        return await refresh.request_initial_history(combo_id, payload.startDate, payload.endDate,
+            expected_revision=payload.expectedRevision, request_id=payload.requestId)
+    except KeyError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+
+
+@router.post("/combinations/{combo_id}/days/{session_date}/replan")
+async def combination_replan(combo_id: str, session_date: date, payload: ReplanDayRequest, request: Request):
+    refresh = getattr(request.app.state, "combination_refresh_service", None)
+    if refresh is None:
+        raise HTTPException(409, detail="REPORT_HISTORICAL_ENGINE_UNAVAILABLE")
+    try:
+        return await refresh.request_replan(combo_id, session_date,
+            expected_revision=payload.expectedRevision, request_id=payload.requestId)
+    except KeyError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+
+
+@router.patch("/combinations/{combo_id}")
+async def combination_auto_update(combo_id: str, payload: AutoUpdateRequest, request: Request):
+    try:
+        return await combinations(request).set_auto_update(
+            combo_id, payload.autoUpdate, payload.expectedRevision
+        )
+    except KeyError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+
+
+@router.get("/account")
+async def account_report(
+    request: Request,
+    grain: str = Query("month", pattern="^(day|week|month|year)$"),
+    anchor_date: date | None = Query(None, alias="anchorDate"),
+) -> dict[str, Any]:
+    repo = repository(request)
+    anchor = anchor_date or datetime.now(MARKET_TZ).date()
+    start, end = period_bounds(grain, anchor)
+    orders_client = getattr(request.app.state, "orders_client", None)
+    if orders_client is None:
+        await load_performance_ledger(None)
+    # Independent reads should not add their latencies. The ledger remains
+    # request-scoped; never cache financial results across fills/profile switches.
+    ledger, packages = await asyncio.gather(
+        load_performance_ledger(orders_client,
+                                matched_reporting=True),
+        repo.list_packages(),
+    )
+    snapshot = ledger.snapshot(start=start, end=end)
+    result = {key: value for key, value in snapshot.items() if key not in {"events", "rounds"}}
+    result["scope"] = {
+        "grain": grain,
+        "anchorDate": anchor.isoformat(),
+        "from": start.astimezone(MARKET_TZ).date().isoformat(),
+        "toExclusive": end.astimezone(MARKET_TZ).date().isoformat(),
+        "asOf": datetime.now(MARKET_TZ).isoformat(),
+    }
+    names = {int(p["id"]): p["name"] for p in packages}
+    strategies = []
+    ids = sorted({e["packageId"] for e in snapshot["events"] if e["packageId"] is not None})
+    for identifier in ids:
+        scoped = ledger.snapshot(start=start, end=end, package_id=identifier)
+        first = next(e for e in snapshot["events"] if e["packageId"] == identifier)
+        strategies.append(
+            {
+                "strategyId": f"package:{identifier}",
+                "packageId": identifier,
+                "name": names.get(identifier, first["name"]),
+                "versions": [c for c in scoped["contributions"]],
+                "quality": scoped["quality"],
+                **({"reportingScope": scoped["reportingScope"]} if "reportingScope" in scoped else {}),
+                **scoped["metrics"],
+            }
+        )
+    # Strategy orders outside SPEC still participate in account reconciliation.
+    for owner in sorted(
+        {
+            e["owner"]
+            for e in snapshot["events"]
+            if e["packageId"] is None and e["owner"] not in {"MANUAL", "UNATTRIBUTED"}
+        }
+    ):
+        scoped = ledger.snapshot(start=start, end=end, owners={owner})
+        first = next(e for e in snapshot["events"] if e["owner"] == owner)
+        strategies.append(
+            {
+                "strategyId": f"owner:{owner}",
+                "packageId": None,
+                "name": first["name"],
+                "versions": scoped["contributions"],
+                "quality": scoped["quality"],
+                **({"reportingScope": scoped["reportingScope"]} if "reportingScope" in scoped else {}),
+                **scoped["metrics"],
+            }
+        )
+    result["strategies"] = strategies
+    other = ledger.snapshot(start=start, end=end, owners={"MANUAL", "UNATTRIBUTED"})
+    result["reconciliation"] = {
+        "manualAndUnattributed": other["metrics"]["netRealizedPnl"],
+        "status": snapshot["quality"]["status"],
+        "brokerDelta": None,
+        **({"reportingScope": snapshot["reportingScope"]} if "reportingScope" in snapshot else {}),
+    }
+    return result

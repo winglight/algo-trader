@@ -6,6 +6,9 @@ import http.client as http_client
 import importlib
 import importlib.util
 import json
+import logging
+import re
+import traceback
 import hmac
 import hashlib
 import os
@@ -44,6 +47,7 @@ from tools.service_scheduler import (
 _LICENSE_BOOTSTRAP_SERVICES = frozenset({"api", "frontend", "service-watchdog"})
 
 
+COLLECTOR_HEALTH_PATH = "/watchdog/collect/healthz"
 DEFAULT_STATE_PATH = "logs/service_watchdog.state.json"
 _STATE_FILE_LOCK = threading.RLock()
 DISABLED_SCHEDULED_JOB_NAMES = frozenset({"sync_market_data_to_vps"})
@@ -208,9 +212,147 @@ def _maintenance_blocks_service(service_name: str) -> bool:
     return isinstance(services, list) and service_name in services
 
 
-def _log(message: str) -> None:
-    now = _utc_now().isoformat()
-    print(f"[service-watchdog] {now} {message}", flush=True)
+_LOG_LOCK = threading.RLock()
+_LOG_RECENT: dict[str, float] = {}
+_LOG_MAX_BYTES = 5 * 1024 * 1024
+_LOG_BACKUPS = 3
+_LOG_WRITE_FAILURE_AT = float("-inf")
+
+
+def _diagnostic_log_path() -> Path:
+    # Both profiles already mount the state directory: /app/logs (Trading)
+    # and /logs (Cloud). No source-only helper or new volume is required.
+    return _state_path().parent / "service_watchdog" / "service_watchdog.log"
+
+
+def _redact_log_text(value: str) -> str:
+    # Drop whole URLs (including userinfo, paths and query secrets), auth headers,
+    # common key/value secrets and long opaque tokens. Never log event payloads.
+    value = re.sub(r"(?i)\b[a-z][a-z0-9+.-]*://[^\s\"'<>]+", "[url]", str(value))
+    value = re.sub(r"(?i)\b(?:bearer|basic)\s+\S+", "[auth]", value)
+    secret_key = r"(?<![\w.-])[\w.-]{0,80}(?:password|passwd|secret|token|api[_-]?key|authorization|cookie)[\w.-]{0,80}"
+    value = re.sub(r"(?i)(" + secret_key + r"[\"']?\s*[:=]\s*)(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*')", r"\1[redacted]", value)
+    value = re.sub(r"(?i)(" + secret_key + r"[\"']?\s*[:=]\s*)[^,;\s]+", r"\1[redacted]", value)
+    value = re.sub(r"(?i)(--" + secret_key.removeprefix(r"(?<![\w.-])") + r"\s+)(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|\S+)", r"\1[redacted]", value)
+    value = re.sub(r"\b[A-Za-z0-9_+/=-]{40,}\b", "[opaque]", value)
+    return value
+
+
+def _emit_log(record: Mapping[str, Any]) -> None:
+    global _LOG_WRITE_FAILURE_AT
+    line = json.dumps(dict(record), ensure_ascii=False, separators=(",", ":"))
+    # stdout and disk are independent, best-effort sinks; neither failure may
+    # escape into service monitoring or recursively invoke the logger.
+    try:
+        print(line, flush=True)
+    except Exception:
+        pass
+    try:
+        path = _diagnostic_log_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() and path.stat().st_size + len(line.encode("utf-8")) + 1 > _LOG_MAX_BYTES:
+            for index in range(_LOG_BACKUPS, 0, -1):
+                source = path if index == 1 else Path(f"{path}.{index - 1}")
+                destination = Path(f"{path}.{index}")
+                if source.exists():
+                    source.replace(destination)
+        with path.open("a", encoding="utf-8") as output:
+            output.write(line + "\n")
+            output.flush()
+    except Exception as exc:
+        now = time.monotonic()
+        if now - _LOG_WRITE_FAILURE_AT >= 60:
+            _LOG_WRITE_FAILURE_AT = now
+            try:
+                print(json.dumps({"timestamp": _utc_now().isoformat(), "level": "WARNING",
+                    "logger": "service_watchdog", "message": "diagnostic file sink unavailable",
+                    "error_type": type(exc).__name__}), flush=True)
+            except Exception:
+                pass
+
+
+def _log(message: str, *, level: str = "INFO", key: str | None = None,
+         interval: float = 30.0) -> None:
+    message = str(message).encode("utf-8", errors="replace").decode("utf-8")
+    if len(message.encode("utf-8")) > 65536:
+        message = "oversized diagnostic message omitted [truncated]"
+    message = _redact_log_text(message)
+    if level == "INFO" and any(word in message.lower() for word in ("failed", "unhealthy", "unavailable")):
+        level = "WARNING"
+    # Stable keys suppress changing counters/latencies without hiding a transition.
+    key = key or (level + ":" + re.sub(r"\d+(?:\.\d+)?", "#", message))
+    with _LOG_LOCK:
+        now = time.monotonic()
+        previous = _LOG_RECENT.get(key)
+        if previous is not None and now - previous < interval:
+            return
+        if len(_LOG_RECENT) >= 512 and key not in _LOG_RECENT:
+            _LOG_RECENT.pop(next(iter(_LOG_RECENT)))
+        _LOG_RECENT[key] = now
+        _emit_log({"timestamp": _utc_now().isoformat(), "level": level,
+                   "logger": "service_watchdog", "message": message})
+
+
+def _log_exception(message: str, exc: BaseException, *, key: str) -> None:
+    # Preserve every traceback frame and chained exception type, but deliberately
+    # omit exception values, source lines and locals, which can contain secrets.
+    chains: list[str] = []
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        frames = traceback.extract_tb(current.__traceback__)
+        chains.append(type(current).__name__ + "\n" + "\n".join(
+            f"  {Path(frame.filename).name}:{frame.lineno} in {frame.name}"
+            for frame in frames))
+        current = current.__cause__ or (None if current.__suppress_context__ else current.__context__)
+    _log(message + ": " + "Caused by: ".join(chains), level="ERROR", key=key, interval=60)
+
+
+class _RegistryDiagnosticHandler(logging.Handler):
+    def emit(self, record: logging.LogRecord) -> None:
+        # SDK registry messages interpolate arbitrary Redis errors; keep the
+        # static event template only. Our observed registrar logs safe stacks.
+        if record.exc_info and isinstance(record.exc_info[1], BaseException):
+            _log_exception("registry dependency exception", record.exc_info[1],
+                           key="registry-exception:" + str(record.msg))
+        else:
+            _log("registry: " + str(record.msg), level=record.levelname,
+                 key="registry-template:" + str(record.msg), interval=60)
+
+
+def _log_worker_reconcile_result(result: Mapping[str, Any]) -> None:
+    # Do not persist raw subprocess output; it may contain configuration or
+    # credentials. Count only known manager outcomes, never claim version parity.
+    output = str(result.get("stdout") or "") + "\n" + str(result.get("stderr") or "")
+    counts = {"already_running": 0, "started": 0, "ready": 0,
+              "recreating": 0, "deferred_active": 0, "preserved_unreachable": 0}
+    for line in output.splitlines():
+        for key, suffix in (("already_running", " already running"), ("started", " started"),
+                            ("ready", " ready"), ("recreating", "; recreating"),
+                            ("deferred_active", "configuration drift deferred while jobs are active"),
+                            ("preserved_unreachable", "health probe unavailable; preserving running worker")):
+            if line.endswith(suffix):
+                counts[key] += 1
+    succeeded = bool(result.get("succeeded"))
+    changes = counts["started"] or counts["recreating"]
+    deferred = counts["deferred_active"] or counts["preserved_unreachable"]
+    status = "failed" if not succeeded else "deferred" if deferred else "changed" if changes else "completed"
+    _log("worker pool reconcile " + status + " " + json.dumps({
+        **counts, "succeeded": succeeded, "blocked": bool(result.get("blocked")),
+        "return_code": result.get("return_code") if isinstance(result.get("return_code"), int) else None,
+    }, sort_keys=True), level="WARNING" if not succeeded or deferred else "INFO",
+        key="worker-reconcile:" + status, interval=60 if status != "completed" else 300)
+
+
+def _configure_registry_diagnostics() -> None:
+    for name in ("ati_shared_sdk.redis_client.service_registry", "ati_shared_sdk.redis_client.manager"):
+        logger = logging.getLogger(name)
+        if not any(isinstance(handler, _RegistryDiagnosticHandler) for handler in logger.handlers):
+            logger.handlers = [_RegistryDiagnosticHandler()]
+        logger.setLevel(logging.INFO)
+        logger.propagate = False
+
 
 
 def _forward_failure_metadata(exc: Exception, *, url: str, timeout: float) -> dict[str, Any]:
@@ -302,7 +444,7 @@ def _publish_watchdog_notification(
         if status_code >= 400:
             _log(f"notification publish failed status={status_code} url={url}")
     except Exception as exc:
-        _log(f"notification publish failed url={url}: {exc}")
+        _log_exception("notification publish failed", exc, key="notification-publish-failed")
 
 
 async def _publish_watchdog_notification_async(
@@ -460,6 +602,23 @@ class StudioWorkerPoolConfig:
     container_concurrency: int = 8
 
 
+def _collector_registry_environment() -> dict[str, str]:
+    """Select existing shared connection/registry settings for the collector."""
+    from ati_shared_sdk.common.env_shared import load_env_file
+
+    try:
+        shared = load_env_file(Path(_PROJECT_ROOT) / ".env")
+    except (OSError, UnicodeError) as exc:
+        _log(f"collector shared connection file unavailable: {type(exc).__name__}")
+        shared = {}
+    keys = ("REDIS_URL", "SERVICE_DISCOVERY_REGISTRY_KEY", "AUDIT_SERVICE_REGISTRY_KEY")
+    return {key: os.environ.get(key, shared.get(key, "")) for key in keys}
+
+
+def _collector_docker_runtime() -> bool:
+    return bool(os.getenv("DOCKER_CONTAINER")) or Path("/.dockerenv").exists()
+
+
 class EventCollector:
     """HTTP collector embedded in service watchdog."""
 
@@ -484,6 +643,16 @@ class EventCollector:
         self._queue_path = Path(config.queue_path).expanduser()
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
+        self._discovery_manager: Any = None
+        self._audit_discovery: Any = None
+        self._audit_resolver: Any = None
+        self._registrar: Any = None
+        self._registration_task: asyncio.Task[None] | None = None
+        self._refresh_audit_endpoint = False
+        self._registration_status = "not_started"
+        self._registration_last_success_at: str | None = None
+        self._registration_error_type: str | None = None
+        self._forward_status = "idle"
 
         self._accepted = 0
         self._dropped = 0
@@ -503,9 +672,157 @@ class EventCollector:
 
     @property
     def audit_endpoint(self) -> str:
-        if not self._config.audit_service_url:
+        if self._config.audit_service_url:
+            return self._config.audit_service_url.rstrip("/") + "/audit/events/ingest"
+        return (self._audit_resolver.current() or "") if self._audit_resolver else ""
+
+    def start_discovery(self) -> None:
+        """Schedule registration on the watchdog loop without delaying startup."""
+        if not self.enabled or self._server is None or self._registration_task is not None:
+            return
+        self._registration_status = "initializing"
+        _configure_registry_diagnostics()
+        _log("collector discovery initialization started", key="collector-discovery-start", interval=0)
+        try:
+            connection = _collector_registry_environment()
+            redis_url = connection["REDIS_URL"].strip()
+            registry_key = connection["SERVICE_DISCOVERY_REGISTRY_KEY"].strip() or "services:registry"
+            audit_registry_key = connection["AUDIT_SERVICE_REGISTRY_KEY"].strip() or registry_key
+            if not redis_url:
+                self._registration_status = "missing_redis"
+                _log("collector discovery unavailable: REDIS_URL is absent", level="WARNING")
+                return
+            from ati_shared_sdk.common.discovery import (
+                RedisServiceDiscovery,
+                ServiceEndpointResolver,
+            )
+            from ati_shared_sdk.common.service_config import resolve_service_base_url
+            from ati_shared_sdk.redis_client.manager import RedisClientManager
+            from ati_shared_sdk.redis_client.service_registry import (
+                ServiceRegistrar,
+                ServiceRegistrationConfig,
+            )
+            from ati_shared_sdk.redis_client.settings import RedisSettings
+            from redis import asyncio as redis_asyncio
+
+            # Match the existing environment generator's Docker/native address
+            # convention. Bind addresses must never be advertised as 0.0.0.0.
+            host = self._config.host
+            if _collector_docker_runtime() and host in {"127.0.0.1", "localhost", "0.0.0.0"}:
+                host = "service-watchdog"
+            if host in {"0.0.0.0", "::"}:
+                host = "127.0.0.1"
+            port = self._server.server_address[1]
+            base_url = resolve_service_base_url(None, "http", host, port)
+            timeout = self.forward_timeout
+            manager = RedisClientManager(
+                RedisSettings(retry_retries=1),
+                client_factory=lambda _kwargs: redis_asyncio.from_url(
+                    redis_url, socket_timeout=timeout, socket_connect_timeout=timeout,
+                ),
+            )
+            self._discovery_manager = manager
+            self._audit_discovery = RedisServiceDiscovery(manager, registry_key=audit_registry_key)
+            self._audit_resolver = ServiceEndpointResolver(
+                None, "audit", resolver=self._discover_audit_endpoint, refresh_interval=5.0,
+                retain_last_known=False,
+            )
+            owner = self
+
+            class ObservedRegistrar(ServiceRegistrar):
+                async def _write_registration(self) -> None:
+                    try:
+                        await super()._write_registration()
+                    except Exception as exc:
+                        owner._registration_status = "failed"
+                        owner._registration_error_type = type(exc).__name__
+                        _log_exception("collector registry write failed", exc,
+                                       key="collector-registry-write-failed")
+                        raise
+                    recovered = owner._registration_status != "registered"
+                    owner._registration_status = "registered"
+                    owner._registration_error_type = None
+                    owner._registration_last_success_at = _utc_now().isoformat()
+                    if recovered:
+                        _log("collector registration confirmed; heartbeat active", key="collector-registered", interval=0)
+
+            self._registrar = ObservedRegistrar(
+                manager,
+                ServiceRegistrationConfig(
+                    name="audit-collector", url=base_url, registry_key=registry_key,
+                    metadata={
+                        "health_path": COLLECTOR_HEALTH_PATH,
+                        "config": {"rest": {"base_url": base_url}},
+                        "audit_collector": {
+                            "version": 1,
+                            "events_path": "/watchdog/collect/events",
+                            "stats_path": "/watchdog/collect/stats",
+                            "health_path": COLLECTOR_HEALTH_PATH,
+                        },
+                    },
+                    heartbeat_interval=5.0,
+                ),
+                retry_attempts=1,
+            )
+            self._registration_task = asyncio.create_task(self._register_collector())
+        except Exception as exc:  # noqa: BLE001 - audit must not stop watchdog
+            self._registration_status = "initialization_failed"
+            self._registration_error_type = type(exc).__name__
+            _log_exception("collector discovery initialization failed", exc, key="collector-discovery-failed")
+
+    async def _register_collector(self) -> None:
+        # ServiceRegistrar retries initial failure in its heartbeat loop. Each
+        # attempt is bounded by the Redis connection/command timeouts above.
+        try:
+            await self._registrar.start()
+        except Exception as exc:  # noqa: BLE001 - audit must not stop watchdog
+            self._registration_status = "failed"
+            self._registration_error_type = type(exc).__name__
+            _log_exception("collector registration task failed", exc, key="collector-registration-task-failed")
+
+    async def _discover_audit_endpoint(self, name: str) -> Any:
+        from ati_shared_sdk.common.audit_discovery import resolve_audit_endpoint
+
+        instance = await self._audit_discovery.get_service(name)
+        return resolve_audit_endpoint(instance, "audit_ingest", "events_path")
+
+    async def resolve_audit_endpoint(self) -> str:
+        if self._config.audit_service_url or self._audit_resolver is None:
+            return self.audit_endpoint
+        force = self._refresh_audit_endpoint
+        self._refresh_audit_endpoint = False
+        try:
+            return await asyncio.wait_for(
+                self._audit_resolver.refresh(force=force), timeout=self.forward_timeout,
+            ) or ""
+        except Exception:  # noqa: BLE001 - discovery outages must not stop watchdog
             return ""
-        return self._config.audit_service_url.rstrip("/") + "/audit/events/ingest"
+
+    async def stop_discovery(self) -> None:
+        task, self._registration_task = self._registration_task, None
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        registrar, self._registrar = self._registrar, None
+        manager, self._discovery_manager = self._discovery_manager, None
+        try:
+            if registrar is not None:
+                await asyncio.wait_for(registrar.stop(), timeout=self.forward_timeout + 1.0)
+        except Exception as exc:  # noqa: BLE001 - audit must not stop watchdog
+            _log_exception("collector deregistration failed", exc, key="collector-deregister-failed")
+        finally:
+            if manager is not None:
+                try:
+                    await asyncio.wait_for(manager.close(), timeout=self.forward_timeout + 1.0)
+                except Exception as exc:  # noqa: BLE001 - audit must not stop watchdog
+                    _log_exception("collector discovery cleanup failed", exc, key="collector-cleanup-failed")
+            self._audit_discovery = None
+            self._audit_resolver = None
+            self._registration_status = "stopped"
+            _log("collector discovery stopped", key="collector-discovery-stopped", interval=0)
 
     @property
     def auth_token(self) -> str | None:
@@ -550,7 +867,7 @@ class EventCollector:
                     return None
 
             def do_GET(self) -> None:  # noqa: N802
-                if self.path == "/watchdog/collect/healthz":
+                if self.path == COLLECTOR_HEALTH_PATH:
                     self._send_json(
                         200,
                         {
@@ -1461,6 +1778,10 @@ class EventCollector:
     def stats(self) -> dict[str, Any]:
         with self._lock:
             return {
+                "registration_status": self._registration_status,
+                "registration_last_success_at": self._registration_last_success_at,
+                "registration_error_type": self._registration_error_type,
+                "forward_status": self._forward_status,
                 "queue_size": len(self._queue),
                 "request_count": self._request_count,
                 "accepted": self._accepted,
@@ -2003,10 +2324,12 @@ async def _flush_collector_events(collector: EventCollector) -> bool:
     if not events:
         return True
 
-    url = collector.audit_endpoint
+    url = await collector.resolve_audit_endpoint()
     if not url:
+        collector._forward_status = "ingest_unavailable"
+        _log("collector ingest discovery unavailable; queued events retained", level="WARNING", key="collector-ingest-unavailable", interval=60)
         collector.mark_forward_failure(
-            reason="audit ingest url is not configured",
+            reason="audit ingest endpoint is unavailable through service discovery",
             batch_size=len(events),
             sample_events=events,
             details={"operation": "forward_audit_events"},
@@ -2036,8 +2359,12 @@ async def _flush_collector_events(collector: EventCollector) -> bool:
     try:
         await asyncio.to_thread(_forward)
         collector.mark_forward_success(len(events))
+        if collector._forward_status != "forwarding":
+            _log("collector forwarding recovered; events delivered", key="collector-forwarding", interval=0)
+        collector._forward_status = "forwarding"
         return True
     except Exception as exc:
+        collector._refresh_audit_endpoint = True
         failure_details = _forward_failure_metadata(exc, url=url, timeout=timeout)
         collector.mark_forward_failure(
             reason=str(failure_details.get("reason") or str(exc)),
@@ -2046,7 +2373,8 @@ async def _flush_collector_events(collector: EventCollector) -> bool:
             details=failure_details,
         )
         collector.requeue_front(events)
-        _log(f"collector forward failed: {failure_details['reason']}; requeued {len(events)} events")
+        collector._forward_status = "forward_failed"
+        _log_exception("collector forward failed; queued events retained", exc, key="collector-forward-failed")
     return False
 
 
@@ -2134,7 +2462,7 @@ def _parse_services(raw: str | None) -> list[ServiceTarget]:
             continue
         parts = [part.strip() for part in entry.split("|")]
         if len(parts) < 2:
-            _log(f"skip invalid entry: {entry}")
+            _log("skip invalid entry (configuration value omitted)", level="WARNING")
             continue
         name = parts[0]
         health_url = parts[1] if len(parts) > 1 else ""
@@ -2176,13 +2504,13 @@ def _parse_services(raw: str | None) -> list[ServiceTarget]:
                 restart_mode = "auto"
 
         if not name or not health_url:
-            _log(f"skip incomplete entry: {entry}")
+            _log("skip incomplete entry (configuration value omitted)", level="WARNING")
             continue
         if restart_mode == "docker" and not docker_container:
-            _log(f"skip entry without docker container: {entry}")
+            _log("skip entry without docker container (configuration value omitted)", level="WARNING")
             continue
         if restart_mode in {"command", "auto"} and not restart_command and not docker_container:
-            _log(f"skip entry without restart strategy: {entry}")
+            _log("skip entry without restart strategy (configuration value omitted)", level="WARNING")
             continue
         targets.append(
             ServiceTarget(
@@ -2439,7 +2767,7 @@ async def _run_once(
                 delay = min(cap, base * (2**exponent))
                 state.prehealthy_next_check_at = now + timedelta(seconds=delay)
                 _log(
-                    f"{target.name} not ready yet (status={result.status_code} error={result.error}); "
+                    f"{target.name} not ready yet (status={result.status_code} error_present={bool(result.error)}); "
                     f"retry gate in {delay:.1f}s with exponential backoff, restart disabled "
                     "until first healthy signal"
                 )
@@ -2453,7 +2781,7 @@ async def _run_once(
         state.last_error = result.error
         _log(
             f"{target.name} unhealthy #{state.failures}/{target_max_failures} "
-            f"status={result.status_code} error={result.error}"
+            f"status={result.status_code} error_present={bool(result.error)}"
         )
 
         if state.failures < target_max_failures:
@@ -2514,7 +2842,7 @@ async def _run_once(
             else shlex.quote(target.restart_command or "")
         )
         _log(
-            f"{target.name} triggering restart via {restart_desc} "
+            f"{target.name} triggering restart (mode={target.restart_mode}) "
             f"(timeout={restart_timeout:.1f}s)"
         )
         ok, reason = await asyncio.to_thread(
@@ -2537,7 +2865,7 @@ async def _run_once(
                 else:
                     restart_detail = shlex.quote(target.restart_command or "")
                 _log(
-                    f"{target.name} restarted by {restart_detail}"
+                    f"{target.name} restart completed (mode={target.restart_mode})"
                 )
                 state.failures = 0
                 state.first_failure_at = None
@@ -2581,7 +2909,7 @@ async def _run_once(
                     f"post-restart health failed status={check_after_restart.status_code} "
                     f"error={check_after_restart.error}"
                 )
-                _log(f"{target.name} restart validation failed: {detail}")
+                _log(f"{target.name} restart validation failed status={check_after_restart.status_code}")
                 state.last_restart_ok = False
                 state.last_restart_error = detail
                 state.last_error = detail
@@ -2614,7 +2942,7 @@ async def _run_once(
                 )
         else:
             _log(
-                f"{target.name} restart failed: {reason or 'unknown error'}"
+                f"{target.name} restart failed (mode={target.restart_mode})"
             )
             state.last_restart_ok = False
             state.last_restart_error = reason or "unknown error"
@@ -2688,10 +3016,7 @@ async def _enforce_license_targets(targets: Sequence[ServiceTarget]) -> None:
         try:
             result = await controller.container_action(target.docker_container, "stop")
         except Exception as exc:
-            _log(
-                f"failed to stop unlicensed container for service={target.name} "
-                f"container={target.docker_container}: {exc}"
-            )
+            _log_exception(f"failed to stop unlicensed container for service={target.name}", exc, key="unlicensed-stop-failed")
             continue
         if result.get("succeeded"):
             _log(
@@ -2721,7 +3046,7 @@ async def _enforce_license_targets(targets: Sequence[ServiceTarget]) -> None:
         else:
             _log(
                 f"failed to stop unlicensed container for service={target.name} "
-                f"container={target.docker_container}: {result.get('detail')}"
+                f"container={target.docker_container} (runtime returned failure)"
             )
 
 
@@ -2794,7 +3119,7 @@ async def _load_dynamic_scheduled_jobs_from_redis() -> list[ScheduledHttpJob] | 
             )
         return jobs
     except Exception as exc:
-        _log(f"failed to load dynamic scheduled jobs from Redis: {exc}")
+        _log_exception("dynamic scheduled job discovery failed", exc, key="scheduled-discovery-failed")
         return None
     finally:
         await client.aclose()
@@ -3092,7 +3417,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         scheduled_jobs = parse_scheduled_jobs(str(args.scheduled_jobs or ""))
     except Exception as exc:
-        _log(f"invalid scheduled job config: {exc}")
+        _log_exception("invalid scheduled job config", exc, key="scheduled-config-failed")
         return 1
     disabled_scheduled_jobs = [
         job.name for job in scheduled_jobs if job.name in DISABLED_SCHEDULED_JOB_NAMES
@@ -3108,6 +3433,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if reset_count > 0:
         _log(f"reset persisted failure counters for {reset_count} service(s) on startup")
 
+    _log(f"watchdog startup pid={os.getpid()} collector_enabled={collector_enabled} "
+         f"worker_pool_enabled={studio_worker_pool_config.enabled}", key="watchdog-startup", interval=0)
     _log(
         "watching targets: "
         + ", ".join(f"{target.name}={target.health_url}" for target in targets)
@@ -3298,8 +3625,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 collector.on_change = None
             await events.close()
 
+    async def _run() -> None:
+        if collector is not None:
+            collector.start_discovery()
+        try:
+            await _loop()
+        finally:
+            if collector is not None:
+                await collector.stop_discovery()
+
     try:
-        asyncio.run(_loop())
+        asyncio.run(_run())
         return 0
     except KeyboardInterrupt:
         return 1

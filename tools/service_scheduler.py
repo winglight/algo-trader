@@ -321,20 +321,23 @@ async def run_due_jobs(
                 state.failure_count += 1
                 state.last_error = f"HTTP {status_code}: {response_text[:500]}"
                 if logger is not None:
-                    logger(f"scheduled job {job.name} failed {state.last_error}")
+                    logger(f"scheduled job {job.name} failed status={status_code}")
         except Exception as exc:
             state.last_finished_at = _utc_now()
             state.last_status = "failed"
             state.failure_count += 1
             state.last_error = str(exc)
             if logger is not None:
-                logger(f"scheduled job {job.name} failed: {exc}")
+                logger(f"scheduled job {job.name} failed error_type={type(exc).__name__}")
 
 
 def _job_target_label(job: ScheduledHttpJob) -> str:
+    # Persist only execution metadata. Commands, URLs and response/error text
+    # can contain credentials or private job output; retain them only in the
+    # existing execution/state paths, never in the diagnostic logger callback.
     if job.job_type == "command":
-        return f"command {job.command}"
-    return f"{job.method} {job.url}"
+        return "type=command"
+    return f"type=http method={job.method}"
 
 
 def _run_job(job: ScheduledHttpJob) -> tuple[int, str]:

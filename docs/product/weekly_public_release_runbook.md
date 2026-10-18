@@ -56,6 +56,13 @@ bash algo-trader/scripts/deploy/weekly_public_release.sh --install-cron
 python -m pytest tests/test_service_import_boundaries.py
 ```
 
+若 `--status` 只显示 `build_images` 和构建脚本退出码，先查看其 `log_file`
+的末尾；该阶段也包含构建前预检，失败不代表 Docker 已开始构建。
+2026-10-15 的 `0.1.44` 发布被 Strategy Spec 对 Orders、Screeners 的直接
+实现导入阻止。修复为 Orders HTTP 账本接口和 SDK 中的 Screeners HTTP 客户端；
+发布时需同时同步 Algo Trader 与 Shared SDK。账本通过字符串传输金额，
+保留一次查询的版本号、归属和质量标记，消费端不回退到跨服务数据库查询。
+
 2026-10-02 的修复同时修改了 Algo Trader 与 Shared SDK；发布前需同步两者。
 策略绩效的数据库查询由 Orders 执行，Strategy 通过
 `POST /orders/strategy-performance/query` 查询，因此这两个运行服务应使用

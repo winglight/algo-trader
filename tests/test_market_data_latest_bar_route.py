@@ -43,7 +43,7 @@ async def test_get_latest_bar_symbol_lookup_maps_force_refresh_to_ensure_snapsho
 
 
 @pytest.mark.asyncio
-async def test_get_latest_bar_symbol_lookup_defaults_to_snapshot() -> None:
+async def test_get_latest_bar_symbol_lookup_defaults_to_cache() -> None:
     service = _Service()
     service.get_latest_bar_by_symbol.return_value = {"subscription_id": "MNQ|bar_1h", "close": 1.0}
 
@@ -65,7 +65,7 @@ async def test_get_latest_bar_symbol_lookup_defaults_to_snapshot() -> None:
         exchange=None,
         currency=None,
         local_symbol=None,
-        ensure_snapshot=True,
+        ensure_snapshot=False,
     )
 
 

@@ -398,6 +398,7 @@ class OrderExecutionService:
         self._ib_client: BrokerRunnerClient | None = None
         self._broker_manifest_cache: Mapping[str, Any] | None = None
         self._ib_lock = asyncio.Lock()
+        self._close_submission_lock = asyncio.Lock()
         self._ib_supervisor = ib_client_supervisor
         self._resubscription_registered = False
         self._pending_updates: dict[str, list[TradeUpdate]] = {}
@@ -1087,25 +1088,24 @@ class OrderExecutionService:
     def _is_reduce_only_submission(self, submission: OrderSubmission | None) -> bool:
         if submission is None:
             return False
+        if self._boolish(submission.reduce_only) is True:
+            return True
+        effect = self._normalise_position_effect(submission.position_effect)
         raw_payload = submission.raw_payload
-        if not isinstance(raw_payload, Mapping):
-            return False
-        containers: list[Mapping[str, Any]] = [raw_payload]
-        metadata = raw_payload.get("metadata")
-        if isinstance(metadata, Mapping):
-            containers.append(metadata)
+        containers = [raw_payload] if isinstance(raw_payload, Mapping) else []
+        if containers and isinstance(raw_payload.get("metadata"), Mapping):
+            containers.append(raw_payload["metadata"])
+        # A partial close explicitly has close_position=false and reduce_only=true.
+        # False flags must not hide an independently declared close-only constraint.
         for container in containers:
-            close_flag = self._boolish(container.get("close_position"))
-            if close_flag is not None:
-                return close_flag
-            reduce_flag = self._boolish(
-                container.get("reduce_only")
-                if "reduce_only" in container
-                else container.get("reduceOnly")
+            if any(self._boolish(container.get(key)) is True for key in (
+                "close_position", "closePosition", "reduce_only", "reduceOnly"
+            )):
+                return True
+            effect = effect or self._normalise_position_effect(
+                container.get("position_effect") or container.get("positionEffect")
             )
-            if reduce_flag is not None:
-                return reduce_flag
-        return False
+        return effect in {PositionEffect.CLOSE, PositionEffect.REDUCE}
 
     async def _enforce_global_risk_gate(
         self, submission: OrderSubmission | None = None
@@ -1491,7 +1491,7 @@ class OrderExecutionService:
                 position_account = self._normalize_account(
                     getattr(position, "account", None)
                 )
-                if position_account and position_account != normalized_account:
+                if position_account != normalized_account:
                     continue
             if contract_id is not None:
                 position_contract_id = self._safe_int(
@@ -1518,7 +1518,7 @@ class OrderExecutionService:
             matches.append(position)
         if not matches:
             return None
-        if contract_id is None and not normalized_local_symbol and len(matches) > 1:
+        if len(matches) > 1:
             raise OrderExecutionError(
                 f"multiple_open_contracts_match_symbol:{normalized_symbol}"
             )
@@ -1817,6 +1817,7 @@ class OrderExecutionService:
         raw_metadata.setdefault("last_trade_date", last_trade_date)
         raw_metadata.setdefault("lastTradeDate", last_trade_date)
         submission = OrderSubmission(
+            reduce_only=bool(intent.reduce_only),
             symbol=intent.symbol,
             side=OrderSide.BUY if intent.side == "buy" else OrderSide.SELL,
             quantity=float(intent.quantity),
@@ -2028,6 +2029,7 @@ class OrderExecutionService:
         if signal.reason:
             notes_parts.append(str(signal.reason).strip())
         submission = OrderSubmission(
+            reduce_only=True,
             symbol=signal.symbol,
             side=close_side,
             quantity=submit_quantity,
@@ -2077,8 +2079,122 @@ class OrderExecutionService:
         )
         return await self.submit_order(submission)
 
+    def _spec_exit_submission_key(self, submission: OrderSubmission) -> str | None:
+        """Activate durable admission only for the internal Risk spec contract."""
+        raw = submission.raw_payload if isinstance(submission.raw_payload, Mapping) else {}
+        metadata = raw.get("metadata") if isinstance(raw.get("metadata"), Mapping) else {}
+        key = metadata.get("spec_exit_key")
+        marker = metadata.get("spec_exit_admission")
+        if key is None and marker is None:
+            return None
+        if (marker != "v1" or not isinstance(key, str)
+                or re.fullmatch(r"[0-9a-f]{64}", key) is None
+                or submission.command_id != f"risk-spec-ee:{key}"
+                or submission.client_order_id != f"rsee-{key[:32]}"
+                or self._normalise_order_source(submission.order_source) is not OrderSource.RISK
+                or not submission.reduce_only
+                or self._normalise_position_effect(submission.position_effect)
+                not in {PositionEffect.CLOSE, PositionEffect.REDUCE}
+                or not self._normalize_account(submission.account)
+                or not submission.workflow_id or not submission.spec_hash
+                or len(submission.workflow_id) > 191 or len(submission.spec_hash) > 191
+                or not submission.deployment_id or submission.deployment_id <= 0
+                or str(submission.sec_type or "").upper() in {"CRYPTO", "CRYPTO_SPOT", "CRYPTO_PERPETUAL"}
+                or (self._contract_id_from_submission(submission) is None
+                    and not submission.local_symbol)):
+            raise OrderExecutionError("spec_exit_admission_invalid_identity")
+        entry_ids = metadata.get("spec_exit_entry_order_ids")
+        if (not isinstance(entry_ids, list) or not entry_ids
+                or any(not str(value).isdigit() or int(value) <= 0 for value in entry_ids)
+                or len(set(map(str, entry_ids))) != len(entry_ids)):
+            raise OrderExecutionError("spec_exit_admission_invalid_entry_lifecycle")
+        values = [self._safe_float(metadata.get(name)) for name in (
+            "spec_exit_initial_quantity", "spec_exit_target_remaining", "spec_exit_max_close_quantity"
+        )]
+        if any(value is None or not math.isfinite(value) for value in values):
+            raise OrderExecutionError("spec_exit_admission_invalid_quantity_bounds")
+        initial, target, maximum = values
+        if (initial <= 0 or target < 0 or maximum <= 0 or target >= initial
+                or maximum > initial - target + 1e-9):
+            raise OrderExecutionError("spec_exit_admission_invalid_quantity_bounds")
+        if (metadata.get("expected_position_side") not in {"LONG", "SHORT"}
+                or self._parse_datetime_hint(metadata.get("expected_position_opened_at")) is None):
+            raise OrderExecutionError("spec_exit_admission_invalid_entry_lifecycle")
+        return key
+
+    def _spec_exit_request_identity(self, submission: OrderSubmission) -> dict[str, Any]:
+        """Immutable request identity, excluding refreshed quantity and trace clocks."""
+        metadata = submission.raw_payload["metadata"]
+        identity = {}
+        for name in (
+            "command_id", "client_order_id", "symbol", "side", "order_type", "limit_price",
+            "stop_price", "tif", "exchange", "currency", "sec_type", "local_symbol",
+            "last_trade_date", "strike", "right", "underlying_symbol", "multiplier",
+            "primary_exchange", "trading_class", "contract_fingerprint", "workflow_id",
+            "spec_hash", "deployment_id", "position_group_id", "metrics_owner_id",
+            "position_effect", "execution_policy_id", "outside_rth", "rule_id",
+        ):
+            value = getattr(submission, name)
+            identity[name] = getattr(value, "value", value)
+        identity["account"] = self._normalize_account(submission.account)
+        identity["contract_id"] = self._contract_id_from_submission(submission)
+        identity["entry_order_ids"] = sorted(map(str, metadata["spec_exit_entry_order_ids"]))
+        for name in ("spec_exit_initial_quantity", "spec_exit_target_remaining",
+                     "spec_exit_max_close_quantity", "expected_position_opened_at",
+                     "expected_position_side", "performanceEntryLinks", "spec_exit_entry_adapter_id"):
+            identity[name] = metadata.get(name)
+        return identity
+
+    def _resume_spec_exit_record(
+        self, submission: OrderSubmission, record: OrderRecord, adapter_id: str
+    ) -> bool:
+        """Validate a replay, then restore the persisted lot and quantity intent."""
+        raw = record.raw_payload if isinstance(record.raw_payload, Mapping) else {}
+        metadata = raw.get("metadata") if isinstance(raw.get("metadata"), Mapping) else {}
+        if (record.adapter_id != adapter_id
+                or self._normalize_account(record.account) != self._normalize_account(submission.account)
+                or any(getattr(record, name) != getattr(submission, name)
+                       for name in ("symbol", "side", "workflow_id", "spec_hash", "deployment_id",
+                                    "local_symbol", "contract_fingerprint"))
+                or record.spec_exit_key != self._spec_exit_submission_key(submission)
+                or metadata.get("spec_exit_request") != self._spec_exit_request_identity(submission)):
+            raise OrderExecutionError("spec_exit_admission_identity_conflict")
+        if (record.spec_exit_dispatch_state != "PREPARED"
+                or record.status not in {OrderStatus.PENDING_SUBMIT, OrderStatus.REJECTED}
+                or record.adapter_order_id or record.adapter_order_ref
+                or record.broker_order_id or record.broker_permanent_id or record.executed_at
+                or (record.filled_quantity or 0) > 0
+                or record.is_deleted):
+            return False
+        submission.raw_payload = dict(raw)
+        submission.quantity = float(record.quantity)
+        submission.quantity_decimal = record.quantity_decimal
+        return True
+
+    async def _read_spec_exit_record(self, record: OrderRecord) -> OrderRecord:
+        existing = await self._repository.get_by_spec_exit_key(record.spec_exit_key)
+        if existing is None:
+            raise OrderExecutionError("spec_exit_admission_record_unavailable")
+        return existing
+
     async def submit_order(self, submission: OrderSubmission, *, resume_delivery=None) -> OrderRecord:
-        """Submit an order to IBKR and persist the initial record."""
+        """Serialize close admission through durable reservation and dispatch."""
+        raw = submission.raw_payload if isinstance(submission.raw_payload, Mapping) else {}
+        metadata = raw.get("metadata") if isinstance(raw.get("metadata"), Mapping) else {}
+        if "spec_exit_key" in metadata or "spec_exit_admission" in metadata:
+            # Recovery restores stored metadata and may clip quantity. Do not
+            # mutate the caller's original intent if it retries the same object.
+            submission = replace(submission)
+        submission.reduce_only = self._is_reduce_only_submission(submission)
+        if submission.reduce_only:
+            if self._normalise_position_effect(submission.position_effect) is PositionEffect.REVERSE:
+                raise OrderExecutionError("reduce_only_conflicts_with_reverse")
+            async with self._close_submission_lock:
+                return await self._submit_order(submission, resume_delivery=resume_delivery)
+        return await self._submit_order(submission, resume_delivery=resume_delivery)
+
+    async def _submit_order(self, submission: OrderSubmission, *, resume_delivery=None) -> OrderRecord:
+        """Submit an order to the active broker and persist the initial record."""
 
         await self._ensure_broker_switch_allows_submission()
 
@@ -2112,7 +2228,13 @@ class OrderExecutionService:
         command_id = _truncate_varchar(
             self._normalise_identifier(submission.command_id)
         )
-        if command_id is not None:
+        spec_exit_key = self._spec_exit_submission_key(submission)
+        if spec_exit_key:
+            try:
+                await self._repository.validate_spec_exit_admission_schema()
+            except Exception as exc:
+                raise OrderExecutionError("spec_exit_admission_schema_unavailable") from exc
+        if command_id is not None and not spec_exit_key:
             submission.command_id = command_id
             existing = await self._repository.get_by_command_id(command_id)
             if existing is not None:
@@ -2137,6 +2259,10 @@ class OrderExecutionService:
                     return existing
 
         active_adapter_id, adapter_environment = await self._active_adapter_identity()
+        if spec_exit_key:
+            opening_adapter = submission.raw_payload["metadata"].get("spec_exit_entry_adapter_id")
+            if opening_adapter is not None and opening_adapter != active_adapter_id:
+                raise OrderExecutionError("spec_exit_entry_adapter_changed")
         if adapter_environment == "SIMULATED":
             raise OrderExecutionError(
                 "Sim broker adapter orders are not persisted to the live orders database; "
@@ -2186,6 +2312,9 @@ class OrderExecutionService:
             self._normalise_position_effect(submission.position_effect)
             or self._normalise_position_effect(raw_effect)
         )
+
+        if submission.reduce_only and submission.position_effect is PositionEffect.REVERSE:
+            raise OrderExecutionError("reduce_only_conflicts_with_reverse")
 
         if order_type not in {
             OrderType.MARKET,
@@ -2270,6 +2399,28 @@ class OrderExecutionService:
         except BrokerCapabilityError as exc:
             raise OrderExecutionError(str(exc)) from exc
 
+        if submission.reduce_only and not (is_crypto_spot or is_crypto_perpetual) and not submission.account:
+            # Resolve the account before persisting the reservation. An empty-account
+            # row would otherwise be invisible to another worker using the real account.
+            position = await self._load_open_position(
+                symbol=submission.symbol,
+                contract_id=self._contract_id_from_submission(submission),
+                local_symbol=submission.local_symbol,
+            )
+            submission.account = self._normalize_account(getattr(position, "account", None))
+            if not submission.account:
+                raise OrderExecutionError("close_account_unconfirmed")
+
+        existing_spec_exit = None
+        if spec_exit_key:
+            # The unique spec key, not the non-unique legacy command_id column,
+            # is the durable ownership identity for this path.
+            existing_spec_exit = await self._repository.get_by_spec_exit_key(spec_exit_key)
+            if existing_spec_exit is not None and not self._resume_spec_exit_record(
+                submission, existing_spec_exit, active_adapter_id
+            ):
+                return existing_spec_exit
+
         command_id = submission.command_id or str(uuid4())
         if not self._normalise_identifier(submission.client_order_id):
             # Persist a stable idempotency key before the adapter call.  UUID
@@ -2278,7 +2429,7 @@ class OrderExecutionService:
             submission.client_order_id = str(uuid4())
         now = datetime.now(timezone.utc)
         try:
-            pending_record = delivery_pending or await self._create_pending_record(
+            pending_record = delivery_pending or existing_spec_exit or await self._create_pending_record(
                 submission,
                 command_id,
                 sec_type,
@@ -2305,6 +2456,12 @@ class OrderExecutionService:
                 "failed to persist order before submission"
             ) from exc
 
+        if spec_exit_key and existing_spec_exit is None:
+            # A concurrent INSERT loser receives the winner's row. Revalidate
+            # immutable payload before it can attempt the dispatch CAS.
+            if not self._resume_spec_exit_record(submission, pending_record, active_adapter_id):
+                return pending_record
+
         if (is_crypto_spot or is_crypto_perpetual) and pending_record.id is not None:
             prepared = await self._repository.update_fields(
                 pending_record.id,
@@ -2315,13 +2472,18 @@ class OrderExecutionService:
             if prepared is not None:
                 pending_record = prepared
 
+        if pending_record.id is not None:
+            self._inflight_submission_ids.add(pending_record.id)
+        dispatch_started = False
+        spec_claim_attempted = False
         async def send_to_broker(intent=None):
-            if pending_record.id is not None:
-                self._inflight_submission_ids.add(pending_record.id)
+            nonlocal dispatch_started
             if intent is not None:
                 require(sec_type == "STK", "BROKER_GUARDED_ASSET_UNAVAILABLE", "This asset requires its own guarded native writer.")
+                dispatch_started = True
                 return await self._submit_to_ib(submission=submission, sec_type=sec_type, exchange=exchange,
                     currency=currency, tif=tif, admission_intent=intent)
+            dispatch_started = True
             if is_crypto_spot:
                 return await self._submit_crypto_spot_order(
                     submission=submission,
@@ -2345,6 +2507,16 @@ class OrderExecutionService:
                     tif=tif,
                 )
         try:
+            if submission.reduce_only:
+                await self._admit_close_submission(submission, pending_record, active_adapter_id)
+            if spec_exit_key:
+                spec_claim_attempted = True
+                if not await self._repository.claim_spec_exit_dispatch(pending_record):
+                    self._inflight_submission_ids.discard(pending_record.id)
+                    return await self._read_spec_exit_record(pending_record)
+                pending_record.spec_exit_dispatch_state = "DISPATCHING"
+                pending_record.status = OrderStatus.PENDING_SUBMIT
+                pending_record.rejection_reason = None
             result = (await self._exposure_admission.dispatch(pending_record, submission, send_to_broker)
                       if self._exposure_admission is not None else await send_to_broker())
         except OptionDomainError as exc:
@@ -2352,6 +2524,11 @@ class OrderExecutionService:
                 raise
             raise OrderExecutionError(str(exc)) from exc
         except IBOrderError as exc:
+            if spec_exit_key and not dispatch_started:
+                if not spec_claim_attempted and isinstance(exc, OrderExecutionError):
+                    await self._repository.reject_prepared_spec_exit(pending_record, str(exc))
+                self._inflight_submission_ids.discard(pending_record.id)
+                return await self._read_spec_exit_record(pending_record)
             if getattr(exc, "code", None) == "broker_order_outcome_unknown":
                 LOGGER.error(
                     "Broker order submission outcome is unknown; automatic retry is blocked",
@@ -2372,10 +2549,24 @@ class OrderExecutionService:
             if pending_record.id is not None:
                 updated = await self._repository.get_by_id(pending_record.id)
                 if updated is not None:
+                    if spec_exit_key:
+                        return await self._repository.mark_spec_exit_order_known(updated)
                     return updated
             return pending_record
         except Exception as exc:
             await self._handle_ib_gateway_failure(exc, context="submit_order")
+            if spec_exit_key and not dispatch_started:
+                if not spec_claim_attempted and isinstance(exc, OrderExecutionError):
+                    await self._repository.reject_prepared_spec_exit(pending_record, str(exc))
+                self._inflight_submission_ids.discard(pending_record.id)
+                return await self._read_spec_exit_record(pending_record)
+            if dispatch_started and submission.reduce_only:
+                # A transport timeout can occur after broker acceptance. Keep the
+                # durable reservation until broker reconciliation proves an outcome;
+                # marking it rejected would allow a second close to cross flat.
+                LOGGER.error("Close submission outcome unknown; reservation retained", exc_info=True,
+                             extra={"orders.order_id": pending_record.id})
+                return pending_record
             await self._mark_submission_failed(
                 pending_record,
                 exc,
@@ -2395,6 +2586,8 @@ class OrderExecutionService:
             exchange,
             tif,
         )
+        if spec_exit_key:
+            final_order = await self._repository.mark_spec_exit_order_known(final_order)
         if (is_crypto_spot or is_crypto_perpetual) and final_order.id is not None:
             neutral_fields = self._crypto_neutral_fields(
                 submission,
@@ -2409,6 +2602,274 @@ class OrderExecutionService:
         self._maybe_schedule_market_timeout(final_order)
 
         return final_order
+
+    @staticmethod
+    def spec_exit_record_matches_scope(record: OrderRecord, scope: Mapping[str, Any]) -> bool:
+        """Verify an existing row against caller-known execution scope, without disclosure.
+
+        This is an identity consistency check, not authentication. Missing qualified
+        contract or lifecycle evidence is never interpreted as an affirmative match.
+        """
+        def timestamp(value: Any) -> datetime | None:
+            try:
+                parsed = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+                return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
+            except (TypeError, ValueError):
+                return None
+
+        if record.is_deleted:
+            return False
+        if str(record.account or "").strip().upper() != str(scope["expected_account"]).strip().upper():
+            return False
+        if scope.get("expected_adapter_id") is not None and record.adapter_id != scope["expected_adapter_id"]:
+            return False
+        deployment = scope["expected_deployment_id"]
+        owner = f"spec-deployment:{deployment}"
+        if record.deployment_id is not None and record.deployment_id != deployment:
+            return False
+        if str(record.metrics_owner_id or "").startswith("spec-deployment:") and record.metrics_owner_id != owner:
+            return False
+        if record.deployment_id != deployment and record.metrics_owner_id != owner:
+            return False
+        for field in ("workflow_id", "spec_hash"):
+            stored = getattr(record, field, None)
+            if stored and stored != scope["expected_" + field]:
+                return False
+        raw = record.raw_payload if isinstance(record.raw_payload, Mapping) else {}
+        metadata = raw.get("metadata") if isinstance(raw.get("metadata"), Mapping) else {}
+        expected_contract = scope.get("expected_contract_id")
+        if expected_contract is None and not scope.get("expected_local_symbol"):
+            return False
+        if expected_contract is not None:
+            identities = []
+            fingerprint = str(record.contract_fingerprint or "")
+            if fingerprint.startswith("conid:"):
+                identities.append(fingerprint[6:])
+            for container in (raw, metadata):
+                for key in ("contract_id", "contractId", "conId"):
+                    if container.get(key) is not None:
+                        identities.append(container[key])
+            try:
+                if not identities or any(int(value) != expected_contract for value in identities):
+                    return False
+            except (TypeError, ValueError):
+                return False
+        expected_local = scope.get("expected_local_symbol")
+        if expected_local is not None and record.local_symbol != expected_local:
+            return False
+        if scope.get("expected_opened_at") is not None:
+            expected_opened = timestamp(scope["expected_opened_at"])
+            explicit_opened = record.position_opened_at or metadata.get("expected_position_opened_at")
+            actual_opened = timestamp(explicit_opened or record.executed_at or record.order_timestamp)
+            if expected_opened is None or actual_opened is None or actual_opened != expected_opened:
+                return False
+        return True
+
+    def _same_close_contract(self, left: OrderRecord, right: OrderRecord) -> bool:
+        if str(left.symbol or "").upper() != str(right.symbol or "").upper():
+            return False
+        if left.sec_type and right.sec_type and left.sec_type != right.sec_type:
+            return False
+        if left.contract_fingerprint and right.contract_fingerprint:
+            return left.contract_fingerprint == right.contract_fingerprint
+        def contract_id(record: OrderRecord) -> int | None:
+            fingerprint = str(record.contract_fingerprint or "")
+            if fingerprint.startswith("conid:"):
+                return self._safe_int(fingerprint[6:])
+            for payload in self._iter_order_payload_mappings(record):
+                value = self._safe_int(payload.get("contract_id") or payload.get("contractId"))
+                if value is not None:
+                    return value
+            return None
+        left_id, right_id = contract_id(left), contract_id(right)
+        if left_id is not None and right_id is not None:
+            return left_id == right_id
+        if left.local_symbol and right.local_symbol:
+            return left.local_symbol == right.local_symbol
+        # Missing identity is not evidence that a same-symbol order belongs to a
+        # different contract. Keep its reservation until identity is reconciled.
+        return True
+
+    def _known_protected_lifecycle_remaining(
+        self, pending: OrderRecord, records: list[OrderRecord]
+    ) -> float | None:
+        """Recover a known protected strategy lot after an Orders/Risk restart.
+
+        A missing preview link is not itself evidence of flatness. Require a
+        persisted protective close, its actual entry lots, and the same explicit
+        deployment owner. A subsequent opening fill starts a new lifecycle.
+        External/manual positions without this evidence continue using broker state.
+        """
+        from .close_admission import linked_entry_remaining, linked_quantities
+
+        owner = pending.metrics_owner_id
+        if not owner or pending.deployment_id is None:
+            return None
+        scoped = [record for record in records
+                  if record.metrics_owner_id == owner and record.deployment_id == pending.deployment_id]
+        protected = [record for record in scoped if record.id != pending.id
+                     and record.side == pending.side and record.filled_quantity
+                     and any(self._boolish(payload.get("protective_stop")) is True
+                             for payload in self._iter_order_payload_mappings(record))
+                     and linked_quantities(record)]
+        if not protected:
+            return None
+        latest = max(protected, key=lambda record: record.id or 0)
+        links = linked_quantities(latest)
+        entry_ids = {str(record.id) for record in scoped if str(record.id) in links}
+        if entry_ids != set(links):
+            return None
+        # A later opening order is positive new-lifecycle evidence, even when its
+        # timestamp is coarser than the prior stop fill's timestamp.
+        newest_entry_id = max(int(identifier) for identifier in entry_ids)
+        if any((record.id or 0) > newest_entry_id and record.side != pending.side
+               and record.filled_quantity and not record.reduce_only
+               for record in scoped):
+            return None
+        target = replace(pending, entry_order_links=latest.entry_order_links,
+                         raw_payload=latest.raw_payload)
+        return linked_entry_remaining(target, records)
+
+    async def _admit_close_submission(
+        self, submission: OrderSubmission, pending: OrderRecord, adapter_id: str
+    ) -> None:
+        """Recheck non-native reduce-only orders immediately before dispatch.
+
+        Broker positions bound exposure; scoped entry links and protective fills
+        can further restrict it even when the broker's position cache lags.
+        Persisted outstanding closes reserve capacity across subsequent requests.
+        """
+        if str(submission.sec_type or "").upper() in {"CRYPTO_SPOT", "CRYPTO_PERPETUAL"}:
+            return  # Existing crypto admission/native reduce-only policy applies.
+        from .close_admission import linked_entry_remaining, linked_quantities, number
+
+        account = pending.account or submission.account
+        records = await self._repository.list_close_admission_orders(
+            symbol=pending.symbol, adapter_id=adapter_id, account=account
+        )
+        records = [record for record in records if self._same_close_contract(pending, record)]
+        raw = submission.raw_payload if isinstance(submission.raw_payload, Mapping) else {}
+        metadata = raw.get("metadata") if isinstance(raw.get("metadata"), Mapping) else {}
+        predecessor_id = self._safe_int(metadata.get("protective_order_id"))
+        protective_remaining: float | None = None
+        terminal = {OrderStatus.CANCELLED, OrderStatus.API_CANCELLED, OrderStatus.FILLED, OrderStatus.INACTIVE}
+        if predecessor_id is not None:
+            predecessor = next((record for record in records if record.id == predecessor_id), None)
+            if (predecessor is None or predecessor.status not in terminal
+                    or _is_auto_inactive_zombie_reason(predecessor.rejection_reason)):
+                raise OrderExecutionError("close_protective_handoff_unconfirmed")
+            protective_remaining = max(number(predecessor.quantity) - number(predecessor.filled_quantity), 0.0)
+            if predecessor.status is OrderStatus.FILLED or protective_remaining <= 1e-9:
+                raise OrderExecutionError("close_protective_order_already_filled")
+            predecessor_target = replace(pending, entry_order_links=predecessor.entry_order_links,
+                                         raw_payload=predecessor.raw_payload)
+            predecessor_lot_remaining = linked_entry_remaining(predecessor_target, records)
+            if predecessor_lot_remaining is not None:
+                protective_remaining = min(protective_remaining, predecessor_lot_remaining)
+
+        position = await self._load_open_position(
+            symbol=submission.symbol, account=account,
+            contract_id=self._contract_id_from_submission(submission),
+            local_symbol=submission.local_symbol,
+        )
+        position_qty = self._safe_float(getattr(position, "position", None))
+        if position_qty is None or abs(position_qty) <= 1e-9:
+            raise OrderExecutionError("close_no_open_position")
+        if (submission.side is OrderSide.BUY) != (position_qty < 0):
+            raise OrderExecutionError("close_side_does_not_reduce_position")
+        expected_side = str(metadata.get("expected_position_side") or "").strip().upper()
+        if expected_side in {"LONG", "SHORT"} and (expected_side == "SHORT") != (position_qty < 0):
+            raise OrderExecutionError("close_position_lifecycle_changed")
+        available = abs(position_qty)
+        if protective_remaining is not None:
+            available = min(available, protective_remaining)
+        target = pending
+        if metadata.get("performanceEntryLinks"):
+            # An already evaluated event belongs to its original lot. Never retarget
+            # it to a same-side reopened position merely because preview changed.
+            target = replace(pending, entry_order_links=metadata["performanceEntryLinks"],
+                             raw_payload={"metadata": metadata})
+        expected_opened = self._parse_datetime_hint(metadata.get("expected_position_opened_at"))
+        if expected_opened is not None:
+            remaining_opened: list[datetime] = []
+            for identifier in linked_quantities(target):
+                entry = next((record for record in records if str(record.id) == identifier), None)
+                if entry is None:
+                    continue
+                single_lot = replace(target, entry_order_links=[{"order_id": identifier, "quantity": entry.filled_quantity}])
+                remaining = linked_entry_remaining(single_lot, records)
+                opened = self._ensure_aware_datetime(
+                    (entry.position_opened_at if pending.spec_exit_key else None)
+                    or entry.executed_at or entry.order_timestamp
+                )
+                if remaining is not None and remaining > 1e-9 and opened is not None:
+                    remaining_opened.append(opened)
+            if remaining_opened and min(remaining_opened) > expected_opened:
+                raise OrderExecutionError("close_position_lifecycle_changed")
+        linked_remaining = linked_entry_remaining(target, records)
+        if linked_remaining is None:
+            linked_remaining = self._known_protected_lifecycle_remaining(pending, records)
+        if linked_remaining is not None:
+            available = min(available, linked_remaining)
+        if pending.spec_exit_key:
+            # Recheck the original opening lifecycle, never a same-side reopen.
+            entry_ids = set(map(str, metadata["spec_exit_entry_order_ids"]))
+            originals = [record for record in records if str(record.id) in entry_ids]
+            original_scope = {
+                "expected_account": account,
+                "expected_adapter_id": adapter_id,
+                "expected_deployment_id": pending.deployment_id,
+                "expected_workflow_id": pending.workflow_id,
+                "expected_spec_hash": pending.spec_hash,
+                "expected_contract_id": self._contract_id_from_submission(submission),
+                "expected_local_symbol": submission.local_symbol,
+                "expected_opened_at": metadata["expected_position_opened_at"],
+            }
+            if len(originals) != len(entry_ids) or any(
+                not self.spec_exit_record_matches_scope(record, original_scope)
+                or record.side == submission.side or number(record.filled_quantity) <= 0
+                or record.reduce_only or self._order_is_exit_submission(record)
+                for record in originals
+            ):
+                raise OrderExecutionError("spec_exit_original_entry_unconfirmed")
+            original_target = replace(pending, entry_order_links=[
+                {"order_id": str(record.id), "quantity": number(record.filled_quantity)}
+                for record in originals
+            ])
+            original_remaining = linked_entry_remaining(original_target, records)
+            if original_remaining is None:
+                raise OrderExecutionError("spec_exit_original_entry_unconfirmed")
+            available = min(available, float(metadata["spec_exit_max_close_quantity"]),
+                            max(min(original_remaining, abs(position_qty))
+                                - float(metadata["spec_exit_target_remaining"]), 0.0))
+        reserved = 0.0
+        for record in records:
+            unresolved_zombie = _is_auto_inactive_zombie_reason(record.rejection_reason)
+            if record.id == pending.id or (record.status in terminal and not unresolved_zombie) or record.status is OrderStatus.REJECTED:
+                continue
+            if record.side != submission.side or not (record.reduce_only or self._order_is_exit_submission(record)):
+                continue
+            # PENDING_SUBMIT and unknown/cancel-in-flight states still reserve.
+            reserved += max(number(record.quantity) - number(record.filled_quantity), 0.0)
+        available = max(available - reserved, 0.0)
+        if available <= 1e-9:
+            raise OrderExecutionError("close_quantity_already_filled_or_reserved")
+        if submission.quantity > available + 1e-9:
+            # Preserve legitimate partial closes, but never cross through flat.
+            submission.quantity = available
+            submission.quantity_decimal = canonical_decimal_string(str(available))
+            if not pending.spec_exit_key:
+                updated = await self._repository.update_fields(pending.id, {
+                    "quantity": available,
+                    "quantity_decimal": submission.quantity_decimal,
+                    "remaining_quantity": available,
+                    "reduce_only": True,
+                })
+                if updated is None:
+                    raise OrderExecutionError("close_quantity_reservation_update_failed")
+            pending.quantity = available
+            pending.quantity_decimal = submission.quantity_decimal
+            pending.remaining_quantity = available
 
     async def _apply_execution_preferences(self, submission: OrderSubmission) -> None:
         if submission.account:
@@ -4206,10 +4667,13 @@ class OrderExecutionService:
         position_effect_value = self._normalise_position_effect(
             submission.position_effect
         )
+        spec_exit_key = self._spec_exit_submission_key(submission)
 
         record = OrderRecord(
             command_id=command_id_value,
             client_order_id=client_order_id_value,
+            spec_exit_key=spec_exit_key,
+            spec_exit_dispatch_state="PREPARED" if spec_exit_key else None,
             adapter_id=adapter_id,
             adapter_metadata=empty_adapter_metadata(),
             symbol=submission.symbol,
@@ -4220,7 +4684,7 @@ class OrderExecutionService:
             price=submission.limit_price,
             limit_price=submission.limit_price,
             stop_price=submission.stop_price,
-            status=OrderStatus.SUBMITTED,
+            status=OrderStatus.PENDING_SUBMIT if spec_exit_key else OrderStatus.SUBMITTED,
             order_timestamp=now,
             order_source=submission.order_source,
             strategy=strategy_value,
@@ -4292,6 +4756,20 @@ class OrderExecutionService:
             ]
             record.entry_strategy_ids = list(preview_attribution.strategy_ids)
             record.entry_strategy_names = list(preview_attribution.strategy_names)
+        # Keep the intended lot links stable across partial fills and later
+        # order annotations. This is captured only for newly submitted orders.
+        performance_payload = dict(record.raw_payload or {})
+        performance_metadata = dict(performance_payload.get("metadata") or {})
+        if record.spec_exit_key:
+            performance_metadata["spec_exit_request"] = self._spec_exit_request_identity(submission)
+            if "performanceEntryLinks" in performance_metadata:
+                record.entry_order_links = performance_metadata["performanceEntryLinks"]
+            else:
+                performance_metadata["performanceEntryLinks"] = list(record.entry_order_links or [])
+        else:
+            performance_metadata["performanceEntryLinks"] = list(record.entry_order_links or [])
+        performance_payload["metadata"] = performance_metadata
+        record.raw_payload = performance_payload
         return await self._repository.create(record)
 
     def _resolve_submission_metrics_owner(
@@ -5848,10 +6326,36 @@ class OrderExecutionService:
             )
         if fill_time.tzinfo is None:
             fill_time = fill_time.replace(tzinfo=timezone.utc)
+        # Freeze evidence from this execution callback, not today's selected
+        # broker account. Publishers redact account keys from UI payloads.
+        metadata = dict(validate_adapter_metadata(update.adapter_metadata))
+        evidence = {}
+        for execution in execution_sources:
+            if execution.get("execId"):
+                evidence["sourceExecutionId"] = str(execution["execId"])
+            for key in ("acctNumber", "account", "accountId"):
+                account = self._normalise_identifier(execution.get(key))
+                if account:
+                    evidence["account"] = account
+                    break
+        if isinstance(message, Mapping) and isinstance(message.get("contract"), Mapping):
+            contract = message["contract"]
+            for source, target in (("conId", "contractId"), ("localSymbol", "localSymbol"), ("currency", "currency")):
+                if contract.get(source) not in (None, "", 0):
+                    evidence[target] = contract[source]
+        extensions = dict(metadata.get("extensions") or {})
+        accounting = dict(extensions.get("accounting") or {})
+        # New accounting starts with fills captured by this pipeline. Existing
+        # stored fills are not retagged or backfilled when fees are updated.
+        accounting["performanceVersion"] = "fill-lot-performance.v2"
+        if evidence:
+            accounting["executionEvidence"] = evidence
+        extensions["accounting"] = accounting
+        metadata["extensions"] = extensions
         return _ExecutionFill(
             adapter_id=update.adapter_id,
             adapter_execution_id=adapter_execution_id,
-            adapter_metadata=validate_adapter_metadata(update.adapter_metadata),
+            adapter_metadata=validate_adapter_metadata(metadata),
             fill_time=fill_time,
             quantity=quantity,
             price=price,
@@ -5996,6 +6500,7 @@ class OrderExecutionService:
             ):
                 commission_update = self._normalise_commission_value(
                     fill.commission,
+                    preserve_sign=True,
                     allow_zero=self._has_authoritative_zero_commission(
                         fill.adapter_metadata
                     ),
@@ -6231,12 +6736,13 @@ class OrderExecutionService:
             order_id=order.id,
             adapter_id=fill.adapter_id,
             adapter_execution_id=fill.adapter_execution_id,
-            adapter_metadata=fill.adapter_metadata,
+            adapter_metadata=self._freeze_fill_ownership(fill.adapter_metadata, order),
             fill_time=fill.fill_time,
             quantity=fill.quantity,
             price=fill.price,
             commission=self._normalise_commission_value(
                 fill.commission,
+                preserve_sign=True,
                 allow_zero=self._has_authoritative_zero_commission(
                     fill.adapter_metadata
                 ),
@@ -6329,12 +6835,31 @@ class OrderExecutionService:
                 )
         return True, stored_timestamp, fill_tracked, False
 
+    @staticmethod
+    def _freeze_fill_ownership(metadata: Mapping[str, Any], order: OrderRecord) -> dict[str, Any]:
+        result = dict(metadata)
+        extensions = dict(result.get("extensions") or {})
+        accounting = dict(extensions.get("accounting") or {})
+        intent = (order.raw_payload or {}).get("metadata") or {}
+        accounting["ownership"] = {
+            "ownerId": order.metrics_owner_id or (f"spec-deployment:{order.deployment_id}" if order.deployment_id else order.strategy)
+                       or ("MANUAL" if order.order_source is OrderSource.MANUAL else "UNATTRIBUTED"),
+            "packageId": order.package_id, "versionId": order.package_version_id,
+            "deploymentId": order.deployment_id, "positionGroupId": order.position_group_id,
+            "entryLinks": list(intent.get("performanceEntryLinks", order.entry_order_links or [])),
+        }
+        extensions["accounting"] = accounting
+        result["extensions"] = extensions
+        return result
+
     async def _backfill_existing_fill_metrics_from_update(
         self,
         order: OrderRecord,
         update: TradeUpdate,
     ) -> tuple[bool, datetime | None]:
         _require_legacy_order(order)
+        # The boolean means a persisted execution was matched, even if its
+        # metrics were already identical. Replays must not be accumulated again.
         if order.id is None:
             return False, None
 
@@ -6361,7 +6886,10 @@ class OrderExecutionService:
             existing.commission is None
             or abs(existing.commission - fill.commission) > 1e-9
         ):
-            commission_update = self._normalise_commission_value(fill.commission)
+            commission_update = self._normalise_commission_value(
+                fill.commission, preserve_sign=True,
+                allow_zero=self._has_authoritative_zero_commission(fill.adapter_metadata),
+            )
             if commission_update is not None:
                 updates["commission"] = commission_update
         if fill.realized_pnl is not None and (
@@ -6382,13 +6910,19 @@ class OrderExecutionService:
             updates["fill_time"] = fill.fill_time
 
         if not updates:
-            return False, self._ensure_aware_datetime(existing.fill_time)
+            return True, self._ensure_aware_datetime(existing.fill_time)
 
-        refreshed = await self._repository.update_fill_fields(
-            fill.adapter_id, fill.adapter_execution_id, **updates
-        )
+        try:
+            refreshed = await self._repository.update_fill_fields(
+                fill.adapter_id, fill.adapter_execution_id, **updates
+            )
+        except Exception:
+            LOGGER.exception("Failed to persist metrics for an existing execution")
+            # Matching the execution remains true even if its correction failed.
+            # Reconcile only persisted values and permit the next callback retry.
+            return True, self._ensure_aware_datetime(existing.fill_time)
         if refreshed is None:
-            return False, self._ensure_aware_datetime(existing.fill_time)
+            return True, self._ensure_aware_datetime(existing.fill_time)
         return True, self._ensure_aware_datetime(refreshed.fill_time)
 
     async def _spawn_child_order_from_fill(
@@ -6417,6 +6951,17 @@ class OrderExecutionService:
             adapter_order_id=None,
             adapter_order_ref=None,
             adapter_metadata=parent.adapter_metadata,
+            instrument_id=parent.instrument_id,
+            asset_class=parent.asset_class,
+            local_symbol=parent.local_symbol,
+            contract_fingerprint=parent.contract_fingerprint,
+            position_effect=parent.position_effect,
+            reduce_only=parent.reduce_only,
+            entry_order_links=parent.entry_order_links,
+            package_id=parent.package_id,
+            package_version_id=parent.package_version_id,
+            deployment_id=parent.deployment_id,
+            position_group_id=parent.position_group_id,
             symbol=parent.symbol,
             action=parent.action or (parent.side.value if parent.side else None),
             side=parent.side,
@@ -6449,7 +6994,7 @@ class OrderExecutionService:
             invoker_price=parent.invoker_price,
             account=parent.account,
             source="child_fill",
-            raw_payload=None,
+            raw_payload=parent.raw_payload,
             metrics_owner_id=parent.metrics_owner_id,
         )
         created = await self._repository.create(child)
@@ -6853,6 +7398,13 @@ class OrderExecutionService:
             # A declared close must never become a phantom opposite-side lot
             # merely because its opening fill is absent from cached history.
             close_only = True
+        if close_only:
+            # This is an executed snapshot, not a submission preview. Its
+            # filled quantity is authoritative: pre-trade position hints may
+            # be stale, zero, or smaller than the actual fill. Letting a hint
+            # cap consumption leaves phantom inventory that a later exit can
+            # freeze into performanceEntryLinks (and even inherit its owner).
+            current_position = None
         return FilledOrderSnapshot(
             order_id=record.id,
             symbol=record.symbol,
@@ -7381,19 +7933,16 @@ class OrderExecutionService:
         if allow_trade_metrics and allow_pnl_metrics and realized_total is not None:
             realized_rounded = self._round_currency(realized_total)
             realized_value = self._safe_float(realized_rounded)
-            zero_realized_placeholder = (
-                realized_value is not None and abs(realized_value) <= tolerance
-            )
-            if (
-                not zero_realized_placeholder
-                and _should_apply_metric(realized_rounded, order.realized_pnl)
+            # A persisted aggregate can legitimately net to zero (for example
+            # two opposite-profit partial fills). Missing evidence is None.
+            if realized_value is not None and (
+                abs(realized_value) > tolerance
+                or aggregated_metrics.get("realized_authoritative_zero") is True
             ):
-                updates["realized_pnl"] = realized_rounded
-            if (
-                not zero_realized_placeholder
-                and _should_apply_metric(realized_rounded, order.pnl)
-            ):
-                updates["pnl"] = realized_rounded
+                if _should_apply_metric(realized_rounded, order.realized_pnl):
+                    updates["realized_pnl"] = realized_rounded
+                if _should_apply_metric(realized_rounded, order.pnl):
+                    updates["pnl"] = realized_rounded
 
         agg_fill_time = aggregated_metrics.get("last_fill_time")
         if isinstance(agg_fill_time, datetime):
@@ -7915,11 +8464,12 @@ class OrderExecutionService:
         value: Any,
         *,
         allow_zero: bool = False,
+        preserve_sign: bool = False,
     ) -> float | None:
         amount = self._safe_float(value)
         if amount is None:
             return None
-        rounded = self._round_commission(abs(amount))
+        rounded = self._round_commission(amount if preserve_sign else abs(amount))
         if rounded is None:
             return None
         if abs(rounded) <= 1e-9:
@@ -9078,6 +9628,9 @@ class OrderExecutionService:
         self, order: OrderRecord, update: TradeUpdate
     ) -> OrderRecord:
         _require_legacy_order(order)
+        # Aggregated snapshots below may mutate `order` before buffering. Keep
+        # the true pre-callback state for change detection and fill deltas.
+        previous_record = self._snapshot_order(order)
         updates: dict[str, Any] = {}
         incoming_metadata = validate_adapter_metadata(update.adapter_metadata)
         incoming_extensions = incoming_metadata.get("extensions")
@@ -9477,19 +10030,20 @@ class OrderExecutionService:
         elif order_pk is not None:
             try:
                 (
-                    fill_metrics_updated,
+                    persisted_fill_matched,
                     last_fill_time,
                 ) = await self._backfill_existing_fill_metrics_from_update(
                     order,
                     update,
                 )
             except Exception:
-                fill_metrics_updated = False
+                persisted_fill_matched = False
                 LOGGER.exception(
                     "Failed to backfill existing fill metrics",
                     extra={"orders.id": order_pk, "adapter_order_id": order.adapter_order_id},
                 )
-            if fill_metrics_updated:
+            if persisted_fill_matched:
+                fill_tracked = True
                 try:
                     aggregated_metrics = await self._repository.aggregate_fill_metrics(
                         order_pk
@@ -9539,18 +10093,24 @@ class OrderExecutionService:
                 allow_trade_metrics=allow_trade_metrics_initial,
             )
             updates.update(metric_updates)
-            epsilon = 1e-9
-            aggregated_metric_fields = {
-                key
-                for key, value in metric_updates.items()
-                if (
-                    value is not None
-                    and (
-                        not isinstance(value, (int, float))
-                        or abs(float(value)) > epsilon
-                    )
+            # Authority comes from persisted fills, not from whether the value
+            # differed from the order snapshot. An equal aggregate still blocks
+            # fallback addition of the same execution's callback.
+            if allow_trade_metrics_initial:
+                aggregate_commission = self._normalise_commission_value(
+                    aggregated_metrics.get("costs_total"),
+                    allow_zero=bool(aggregated_metrics.get("commission_authoritative_zero")),
                 )
-            }
+                if aggregate_commission is not None:
+                    aggregated_metric_fields.add("commission")
+                aggregate_realized = self._safe_float(aggregated_metrics.get("realized_pnl"))
+                if (
+                    self._allow_order_pnl_metric_updates(order)
+                    and aggregate_realized is not None
+                    and (abs(aggregate_realized) > 1e-9
+                         or aggregated_metrics.get("realized_authoritative_zero") is True)
+                ):
+                    aggregated_metric_fields.update({"realized_pnl", "pnl"})
             if any(field in metric_updates for field in trade_metric_fields):
                 trade_metrics_applied = True
             if metric_updates and order.id is not None:
@@ -10193,7 +10753,7 @@ class OrderExecutionService:
         if not updates:
             return order
 
-        await self._buffer_order_update(order, updates, event_time, update)
+        await self._buffer_order_update(previous_record, updates, event_time, update)
 
         if order.id is not None:
             for key in self._extract_execution_identifiers(update):
@@ -10651,6 +11211,13 @@ class OrderExecutionService:
         *,
         previous_record: OrderRecord | None = None,
     ) -> None:
+        if not self._publisher:
+            return
+        # Commission-only corrections must invalidate performance even when
+        # the order status has not changed.
+        await self._publish_spec_daily_metrics(record, event_time)
+        if not self._settings.enable_status_events:
+            return
         if not self._has_publishable_status_change(
             previous_record=previous_record,
             current_record=record,
@@ -10668,11 +11235,22 @@ class OrderExecutionService:
         payload = self._serialise_record(record, event_time)
         if update and update.message:
             payload["event"] = _strip_account_fields(dict(update.message))
+        # Consumers may refresh their read model asynchronously. Never replay
+        # the full performance ledger on the order execution callback path.
+        accounting_fields = (
+            "filled_quantity", "avg_fill_price", "commission", "realized_pnl",
+            "entry_order_links", "position_effect", "parent_order_id",
+            "adapter_id", "account", "deployment_id", "package_version_id",
+        )
+        payload["pnl_invalidated"] = (
+            previous_record is None
+            or any(getattr(previous_record, key, None) != getattr(record, key, None)
+                   for key in accounting_fields)
+        )
         payload["status_changed"] = status_changed
         await self._publisher.publish(
             self._channel(self._settings.redis_status_channel), payload
         )
-        await self._publish_spec_daily_metrics(record, event_time)
         await self._publish_broker_rejection_alert(
             record=record,
             event_time=event_time,
@@ -10698,7 +11276,8 @@ class OrderExecutionService:
                     deployment_ids.add(identifier)
         if not deployment_ids:
             return
-        trading_now = event_time.astimezone(ZoneInfo("America/New_York"))
+        published_at = datetime.now(timezone.utc)
+        trading_now = published_at.astimezone(ZoneInfo("America/New_York"))
         day_start = trading_now.replace(hour=0, minute=0, second=0, microsecond=0)
         day_end = day_start + timedelta(days=1)
         try:
@@ -10715,8 +11294,11 @@ class OrderExecutionService:
                         "dailyPnl": metrics["daily_pnl"],
                         "dailyTrades": metrics["daily_trades"],
                         "tradingDate": day_start.date().isoformat(),
-                        "updatedAt": event_time.astimezone(timezone.utc).isoformat(),
+                        "updatedAt": published_at.isoformat(),
                         "sourceOrderId": record.id,
+                        "ledgerRevision": metrics.get("ledger_revision"),
+                        "calculationVersion": metrics.get("calculation_version"),
+                        "quality": metrics.get("quality"),
                     },
                 )
         except Exception:

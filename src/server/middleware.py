@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timezone
 import os
@@ -10,6 +11,9 @@ from typing import Mapping, Sequence
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp
+from ati_shared_sdk.common.request_id_middleware import RequestIdMiddleware
+
+from .browser_sessions import AUTH_CACHE_HEADERS, SessionUnavailable, browser_eula_accepted, verify_trading_access
 
 from .license import subscription_upgrade_detail
 from .security import (
@@ -17,7 +21,6 @@ from .security import (
     InvalidTokenError,
     TokenExpiredError,
     parse_authorization_header,
-    verify_token,
 )
 
 __all__ = [
@@ -350,8 +353,6 @@ class CredentialedWildcardCORSMiddleware(BaseHTTPMiddleware):
         return response
 
 
-from ati_shared_sdk.common.request_id_middleware import RequestIdMiddleware
-
 
 class AuthMiddleware(BaseHTTPMiddleware):
     """Parse bearer tokens and populate the request state."""
@@ -368,8 +369,13 @@ class AuthMiddleware(BaseHTTPMiddleware):
         self._exempt_paths = tuple(exempt_paths or ())
 
     async def dispatch(self, request, call_next):  # type: ignore[override]
+        auth_response = (_normalize_request_path(request.url.path) == "/login"
+                         or _starts_with_any(_normalize_request_path(request.url.path), ("/auth",)))
         if request.url.path in self._exempt_paths:
-            return await _call_next_allowing_client_disconnect(request, call_next)
+            response = await _call_next_allowing_client_disconnect(request, call_next)
+            if auth_response:
+                response.headers.update(AUTH_CACHE_HEADERS)
+            return response
 
         auth_header = request.headers.get("Authorization")
         token = parse_authorization_header(auth_header)
@@ -383,7 +389,15 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 token_source = "cookie"
         if token:
             try:
-                payload = verify_token(token, self._secret)
+                payload = await asyncio.to_thread(verify_trading_access, request.app, token, self._secret)
+                if payload.get("sid"):
+                    if token_source != "header":
+                        raise InvalidTokenError("Browser access requires bearer header")
+                    request.state.browser_session_id = payload["sid"]
+                    request.state.browser_access_claims = payload
+            except SessionUnavailable:
+                return JSONResponse(status_code=503, content={"detail": {"code": "auth_unavailable"}},
+                                    headers={"Cache-Control": "no-store"})
             except TokenExpiredError:
                 auth_error_value = "Token expired"
             except InvalidTokenError:  # pragma: no cover - defensive
@@ -413,8 +427,21 @@ class AuthMiddleware(BaseHTTPMiddleware):
             auth_error_value = "Not authenticated"
 
         request.state.auth_error = auth_error_value
+        if user_present and getattr(request.state, "browser_session_id", None):
+            path = _normalize_request_path(request.url.path)
+            if not _starts_with_any(path, ("/auth", "/license")):
+                try:
+                    accepted = await asyncio.to_thread(browser_eula_accepted, request.app, request.state.user.username)
+                except SessionUnavailable:
+                    return JSONResponse(status_code=503, content={"detail": {"code": "auth_unavailable"}},
+                                        headers=AUTH_CACHE_HEADERS)
+                if not accepted:
+                    return JSONResponse(status_code=403, content={"detail": {"code": "eula_acceptance_required"}},
+                                        headers=AUTH_CACHE_HEADERS)
 
         response = await _call_next_allowing_client_disconnect(request, call_next)
+        if auth_response:
+            response.headers.update(AUTH_CACHE_HEADERS)
         if response.status_code == 401:
             auth_error = getattr(request.state, "auth_error", None)
             user = getattr(request.state, "user", None)

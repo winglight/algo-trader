@@ -134,7 +134,7 @@ def test_liveness_stays_up_and_readiness_names_missing_dependencies() -> None:
     )
 
 
-def test_admin_preview_rejects_direct_service_port_without_gateway_secret() -> None:
+def test_direct_service_calls_do_not_require_gateway_secret() -> None:
     app = create_app(
         settings=_settings(
             admin_preview_enabled=True,
@@ -144,16 +144,16 @@ def test_admin_preview_rejects_direct_service_port_without_gateway_secret() -> N
     )
 
     with TestClient(app) as client:
-        denied = client.get("/screeners/definitions")
-        allowed = client.get(
+        direct = client.get("/screeners/definitions")
+        with_user = client.get(
             "/screeners/definitions",
-            headers={"X-Screeners-Gateway-Secret": "gateway-only-secret"},
+            headers={"Authorization": "Bearer current-user-token"},
         )
 
-    assert denied.status_code == 403
-    assert denied.json()["detail"]["code"] == "screeners_gateway_required"
-    assert allowed.status_code == 503
-    assert allowed.json()["detail"]["code"] == "screeners_database_unavailable"
+    # Both calls reach the domain handler; the fixture has no database.
+    assert direct.status_code == with_user.status_code == 503
+    assert direct.json()["detail"]["code"] == "screeners_database_unavailable"
+    assert with_user.json()["detail"]["code"] == "screeners_database_unavailable"
 
 
 @pytest.mark.asyncio

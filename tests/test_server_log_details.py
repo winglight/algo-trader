@@ -1,0 +1,315 @@
+"""Real router/reader/auth tests using synthetic local logs only."""
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from starlette.requests import Request
+
+from ati_shared_sdk.app_logging import LoggingConfig
+from ati_shared_sdk.common.http_security import create_access_token
+from ati_shared_sdk.common.log_reader import LogReader
+from src.server import log_details as details
+from src.server.middleware import AuthMiddleware, LocalFeatureEntitlementMiddleware
+
+# Load the real system router without importing every unrelated trading route.
+_spec = importlib.util.spec_from_file_location(
+    "log_detail_system_routes", Path(__file__).parents[1] / "src/server/routes/system.py"
+)
+system = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(system)
+
+
+def token(username="owner", roles=("admin",), expiry=60):
+    return create_access_token(username, secret="synthetic-log-test-secret", expire_minutes=expiry, roles=roles)
+
+
+def headers(username="owner", roles=("admin",), expiry=60):
+    return {"Authorization": f"Bearer {token(username, roles, expiry)}"}
+
+
+def record(message="cache unavailable", **fields):
+    return {
+        "timestamp": "2026-10-15T05:00:00+00:00", "level": "ERROR",
+        "message": message, "logger": "strategy_spec", "request_id": "synthetic-request",
+        **fields,
+    }
+
+
+@pytest.fixture
+def env(tmp_path):
+    log_dir = tmp_path / "logs" / "api"
+    log_dir.mkdir(parents=True)
+    config = LoggingConfig(module_name="api", log_dir=log_dir)
+    path = config.resolve_log_path()
+    path.write_text(json.dumps(record(coverage={"gaps": [{"required": 60, "available": 24}]})) + "\n")
+    app = FastAPI()
+    app.state.settings = SimpleNamespace(jwt_secret="synthetic-log-test-secret")
+    app.state.resources = SimpleNamespace(logging_config=config)
+    app.state.auth_optional = False
+    app.add_middleware(AuthMiddleware, secret=app.state.settings.jwt_secret)
+    app.include_router(system.router)
+    return SimpleNamespace(app=app, client=TestClient(app), path=path, root=tmp_path / "logs")
+
+
+def listed(env, module=None):
+    params = {"summary_only": "true"}
+    if module:
+        params["module"] = module
+    response = env.client.get("/system/logs", params=params, headers=headers())
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def detail(env, log_id, auth=None):
+    return env.client.get(f"/system/logs/details/{log_id}", headers=auth or headers())
+
+
+def test_summary_opt_in_is_lazy_and_legacy_payload_unchanged(env, monkeypatch):
+    content = record(exc_info="Traceback (most recent call last):\nSyntheticError", coverage={"gaps": [1]})
+    env.path.write_text(json.dumps(content) + "\nplain legacy record\n")
+    def forbidden(*args, **kwargs):
+        raise AssertionError("list must not resolve details")
+    monkeypatch.setattr(system, "read_detail", forbidden)
+    result = listed(env)
+    assert result["pagination"]["total"] == 2
+    for item in result["entries"]:
+        assert set(item) == {"timestamp", "level", "message", "logger", "request_id", "sequence", "log_id"}
+        assert "Traceback" not in json.dumps(item)
+    legacy = env.client.get("/system/logs", headers=headers()).json()["entries"]
+    assert legacy[0]["context"]["exc_info"] == content["exc_info"]
+    assert legacy[1]["raw"] == "plain legacy record"
+    assert "log_id" not in legacy[0]
+
+
+def test_single_requested_detail_has_real_stack_and_coverage(env):
+    stack = "Traceback (most recent call last):\n  File 'worker.py', line 10\nRuntimeError: fixture"
+    env.path.write_text(json.dumps(record(exc_info=stack, coverage={"gaps": [{"missing": 36}]}, recovery="queued")) + "\n")
+    log_id = listed(env)["entries"][0]["log_id"]
+    response = detail(env, log_id)
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload == {"log_id": log_id, "stacktrace": stack, "stacktrace_status": "available", "context": {"coverage": {"gaps": [{"missing": 36}]}, "recovery": "queued"}, "truncated": False, "redacted": False}
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_no_historical_stack_is_fabricated(env):
+    payload = detail(env, listed(env)["entries"][0]["log_id"]).json()
+    assert payload["stacktrace"] is None
+    assert payload["stacktrace_status"] == "not_recorded"
+    assert payload["context"]["coverage"]["gaps"][0]["available"] == 24
+
+
+def test_plaintext_following_lines_are_not_attached_to_other_record(env):
+    env.path.write_text("failure summary\nTraceback (most recent call last):\nprivate adjacent line\n")
+    entry = next(x for x in listed(env)["entries"] if x["message"] == "failure summary")
+    assert detail(env, entry["log_id"]).json()["stacktrace"] is None
+
+
+def test_message_traceback_is_summary_only_until_expanded(env):
+    message = "failure summary\nTraceback (most recent call last):\nRuntimeError: fixture"
+    env.path.write_text(json.dumps(record(message)) + "\n")
+    entry = listed(env)["entries"][0]
+    assert entry["message"] == "failure summary"
+    assert detail(env, entry["log_id"]).json()["stacktrace"] == message
+
+
+@pytest.mark.parametrize("auth,expected", [(None, 401), (headers(roles=("reader",)), 403), (headers(expiry=-1), 401)])
+def test_unauthorized_does_not_read_any_files(env, monkeypatch, auth, expected):
+    log_id = listed(env)["entries"][0]["log_id"]
+    def forbidden(*args, **kwargs):
+        raise AssertionError("unauthorized file lookup")
+    monkeypatch.setattr(system, "_prepare_log_readers", forbidden)
+    for url in ("/system/logs?summary_only=true", f"/system/logs/details/{log_id}"):
+        assert env.client.get(url, headers=auth or {}).status_code == expected
+
+
+def test_other_admin_cannot_reuse_owner_id_and_anonymous_mode_stays_closed(env):
+    log_id = listed(env)["entries"][0]["log_id"]
+    assert detail(env, log_id, headers("another-admin")).status_code == 404
+    env.app.state.auth_optional = True
+    env.app.state.anonymous_roles = ("admin",)
+    assert env.client.get(f"/system/logs/details/{log_id}").status_code == 401
+
+
+@pytest.mark.parametrize("bad_id", ["unknown", "l1.a.1.a.a", "x" * 600])
+def test_invalid_identifier_is_safe_404(env, bad_id):
+    response = detail(env, bad_id)
+    assert response.status_code == 404
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_tampered_id_is_404_without_lookup(env, monkeypatch):
+    log_id = listed(env)["entries"][0]["log_id"]
+    monkeypatch.setattr(system, "_prepare_log_readers", lambda *args: pytest.fail("lookup called"))
+    bad_id = log_id[:-1] + ("0" if log_id[-1] != "0" else "1")
+    assert detail(env, bad_id).status_code == 404
+
+
+def test_append_rotation_and_duplicate_rows_have_stable_safe_identity(env):
+    env.path.write_text("same message\nsame message\n")
+    entries = listed(env)["entries"]
+    assert len({entry["log_id"] for entry in entries}) == 2
+    old_id = entries[0]["log_id"]
+    with env.path.open("a") as handle:
+        handle.write("new record\n")
+    assert old_id in {entry["log_id"] for entry in listed(env)["entries"]}
+    rotation = env.path.with_suffix(".log.2026-10-14")
+    env.path.rename(rotation)
+    env.path.write_text("replacement record\n")
+    assert detail(env, old_id).status_code == 200
+    rotation.unlink()
+    response = detail(env, old_id)
+    assert response.status_code == 410
+    assert response.json()["detail"]["code"] == "log_detail_expired"
+
+
+def test_aggregate_module_resolution_not_foo_path_or_neighbor(env):
+    other = env.root / "z_service"
+    other.mkdir()
+    (other / "z_service.log").write_text(json.dumps(record("other", coverage={"gaps": ["other-module"]})) + "\n")
+    entries = listed(env, "all")["entries"]
+    target = next(x for x in entries if x["message"] == "other")
+    assert detail(env, target["log_id"]).json()["context"]["coverage"]["gaps"] == ["other-module"]
+    first_id = target["log_id"]
+    earlier = env.root / "aaa"
+    earlier.mkdir()
+    (earlier / "aaa.log").write_text("new module\n")
+    target2 = next(x for x in listed(env, "all")["entries"] if x["message"] == "other")
+    assert first_id == target2["log_id"]
+
+
+def test_symlink_outside_root_and_signed_traversal_do_not_read(env, tmp_path):
+    log_id = listed(env)["entries"][0]["log_id"]
+    outside = tmp_path / "not-a-log"
+    outside.write_bytes(env.path.read_bytes())
+    env.path.unlink()
+    env.path.symlink_to(outside)
+    assert detail(env, log_id).status_code == 404
+    entry = LogReader(outside)._load_entries()[0]
+    bad_id = details._id_for(entry, "../not-a-log", "owner", b"synthetic-log-test-secret")
+    assert detail(env, bad_id).status_code == 404
+
+
+@pytest.mark.parametrize("text", [
+    "Authorization: Digest username=alice, response=fixture-hidden",
+    "Cookie: sessionid=fixture-hidden; csrftoken=fixture-other",
+    "Set-Cookie: sid=fixture-hidden; HttpOnly",
+    "Proxy-Authorization: Basic fixture-hidden",
+    "Bearer fixture-hidden",
+    "https://user:fixture-hidden@example.test/?token=fixture-other",
+    "password = 'fixture-hidden'\napi_key=fixture-other",
+    "-----BEGIN PRIVATE KEY-----\nfixture-hidden\n-----END PRIVATE KEY-----",
+])
+def test_text_and_stack_redaction(env, text):
+    env.path.write_text(json.dumps(record(exc_info=text)) + "\n")
+    response = detail(env, listed(env)["entries"][0]["log_id"])
+    assert response.status_code == 200
+    payload = response.json()
+    assert "fixture-hidden" not in json.dumps(payload)
+    assert "fixture-other" not in json.dumps(payload)
+    assert payload["redacted"] is True
+
+
+def test_nested_sensitive_fields_redacted_but_gap_counts_retained(env):
+    env.path.write_text(json.dumps(record(context={"items": [{"accessToken": "hidden", "nested": {"password": "hidden"}}], "ENV": {"VALUE": "hidden"}}, coverage={"gaps": [{"missing": 36}]})) + "\n")
+    response = detail(env, listed(env)["entries"][0]["log_id"])
+    assert "hidden" not in response.text
+    assert response.json()["context"]["coverage"]["gaps"][0]["missing"] == 36
+
+
+def test_large_and_deep_detail_is_bounded_and_reports_truncation(env):
+    nested = {"large": "x" * 200000}
+    for _ in range(30):
+        nested = {"level": nested}
+    env.path.write_text(json.dumps(record(exc_info="x" * 100000, nested=nested)) + "\n")
+    response = detail(env, listed(env)["entries"][0]["log_id"])
+    assert response.status_code == 200
+    assert response.json()["truncated"] is True
+    assert len(response.content) < 70000
+
+
+def test_scan_and_record_limits_are_explicit(env, monkeypatch):
+    log_id = listed(env)["entries"][0]["log_id"]
+    monkeypatch.setattr(details, "MAX_RECORD_BYTES", 8)
+    assert detail(env, log_id).json()["detail"]["code"] == "log_detail_too_large"
+    monkeypatch.setattr(details, "MAX_SCAN_BYTES", 8)
+    assert detail(env, log_id).json()["detail"]["code"] == "log_detail_scan_limit"
+
+
+def test_nonfinite_context_is_json_safe(env):
+    env.path.write_text(json.dumps(record(stats={"nan": float("nan"), "infinity": float("inf")})) + "\n")
+    response = detail(env, listed(env)["entries"][0]["log_id"])
+    assert response.status_code == 200
+    assert response.json()["context"]["stats"] == {"nan": "nan", "infinity": "inf"}
+
+
+def test_json_exc_text_is_real_stack_but_plain_traceback_header_is_not(env):
+    env.path.write_text(json.dumps(record(exc_text="stored exception text")) + "\nTraceback (most recent call last):\n")
+    entries = listed(env)["entries"]
+    stored = next(entry for entry in entries if entry["message"] == "cache unavailable")
+    plain = next(entry for entry in entries if entry["message"].startswith("Traceback"))
+    assert detail(env, stored["log_id"]).json()["stacktrace"] == "stored exception text"
+    assert detail(env, plain["log_id"]).json()["stacktrace_status"] == "not_recorded"
+
+
+def test_summary_file_reads_are_not_n_plus_one(env, monkeypatch):
+    from ati_shared_sdk.common.log_files import LogFileTool
+    env.path.write_text("\n".join(json.dumps(record(f"row-{i}")) for i in range(200)) + "\n")
+    calls = []
+    original = LogFileTool.iter_lines
+    def count_reads(tool):
+        calls.append(tool.path)
+        yield from original(tool)
+    monkeypatch.setattr(LogFileTool, "iter_lines", count_reads)
+    summary = listed(env)
+    assert len(summary["entries"]) == 100
+    assert calls == [env.path]
+    calls.clear()
+    env.client.get("/system/logs", headers=headers())
+    assert calls == [env.path]
+
+
+def test_cookie_and_jwt_in_summary_are_also_redacted(env):
+    env.path.write_text(json.dumps(record("Authorization=Digest fixture-hidden", exc_info=token("hidden"))) + "\n")
+    entry = listed(env)["entries"][0]
+    assert "fixture-hidden" not in entry["message"]
+    payload = detail(env, entry["log_id"]).json()
+    assert payload["stacktrace"] == "[REDACTED]"
+
+
+def test_local_membership_entitlement_still_applies(env):
+    # Same actual middleware and route prefix as the production application.
+    env.app.state.license_manager = SimpleNamespace(snapshot=lambda: {"runtime_lease": {"entitlements": {"local_trading.logs.enabled": False}}})
+    env.app.add_middleware(LocalFeatureEntitlementMiddleware)
+    response = env.client.get("/system/logs/details/unknown", headers=headers())
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "cloud_subscription_upgrade_required"
+
+
+@pytest.mark.asyncio
+async def test_sse_summary_no_detail_resolver_and_cursor_preserved(env, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from ati_shared_sdk.common.http_security import AuthenticatedUser
+    request = Request({"type": "http", "app": env.app, "headers": []})
+    request.state.user = AuthenticatedUser("owner", ("admin",), datetime.now(timezone.utc), datetime.now(timezone.utc) + timedelta(hours=1))
+    monkeypatch.setattr(system, "read_detail", lambda *args: pytest.fail("SSE resolved detail"))
+    checks = iter([False, True])
+    async def disconnected():
+        return next(checks)
+    request.is_disconnected = disconnected
+    async def no_sleep(*args):
+        return None
+    monkeypatch.setattr(system.asyncio, "sleep", no_sleep)
+    response = await system.log_events(request, after_sequence=None, limit=100, levels=[], start=None, end=None, search=None, module=None, summary_only=True)
+    frames = [frame async for frame in response.body_iterator]
+    assert len(frames) == 1
+    payload = json.loads(frames[0].removeprefix("data: "))
+    assert payload["entries"][0]["log_id"]
+    assert "context" not in payload["entries"][0]
+    assert payload["latest_sequence"] == 0

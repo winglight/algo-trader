@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ati_shared_sdk.common.pretrade_risk import bind_pretrade_risk_rule
+
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
@@ -691,12 +693,9 @@ def evaluate_order_v2(
             rule_id = str(rule.get("ruleId") or rule.get("rule_id") or "").strip()
             if rule_type in {"max_position_age", "max_unrealized_loss", "no_overnight_positions"}:
                 continue
-            runtime_rule = dict(rule)
-            if scope == "order" and rule_type == "max_risk_per_trade" and _float_param(params, "atrMultiple", "atr_multiple") is None:
-                atr_multiple = _risk_stop_atr_multiple(record)
-                if atr_multiple is not None:
-                    params = {**params, "atrMultiple": atr_multiple}
-                    runtime_rule["params"] = params
+            runtime_rule = bind_pretrade_risk_rule(
+                rule, scope=scope, exit_engine_spec=record.exit_engine_spec,
+            )
             result = evaluate_runtime_risk_rule(
                 runtime_rule,
                 scope=scope,
@@ -889,6 +888,10 @@ def evaluate_exit_v2(
     position_opened_at: str | datetime | None = None,
     signal_action: str | None = None,
     signal_side: str | None = None,
+    signal_route_key: str | None = None,
+    signal_route_episode_id: str | None = None,
+    owner_route_key: str | None = None,
+    entry_route_episode_id: str | None = None,
     market_timeframe: str | None = None,
     is_bar_close: bool = False,
     confirmed_timeframes: Sequence[str] = (),
@@ -950,6 +953,10 @@ def evaluate_exit_v2(
             context.state_metrics.holding_seconds = 0
     if holding_seconds is not None:
         context.state_metrics.holding_seconds = max(0, int(holding_seconds))
+    if owner_route_key is not None:
+        context.position.owner_route_key = owner_route_key
+    if entry_route_episode_id is not None:
+        context.position.entry_route_episode_id = entry_route_episode_id
     snapshot_signal_action, snapshot_signal_side = ee_signal_context_from_action(signal_action, signal_side)
     decision = evaluate_ee(
         ee_spec,
@@ -968,6 +975,8 @@ def evaluate_exit_v2(
             confirmedTimeframes=list(confirmed_timeframes),
             signalAction=snapshot_signal_action,
             signalSide=snapshot_signal_side,
+            signalRouteKey=signal_route_key,
+            signalRouteEpisodeId=signal_route_episode_id,
         ),
     )
     payload = decision.model_dump(by_alias=True, mode="json")
@@ -1118,4 +1127,3 @@ def _runtime_metrics(record: SpecRuntimeRecord, *, shadowed_asset_rules: int) ->
         "shadowedAssetRules": shadowed_asset_rules,
         "sourcePackageKey": record.source_package_key,
     }
-

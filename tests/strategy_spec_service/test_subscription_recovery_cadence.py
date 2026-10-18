@@ -1467,7 +1467,12 @@ async def test_background_subscription_sync_wakes_unprocessed_live_push(
 
 
 @pytest.mark.asyncio
-async def test_periodic_sync_clears_persisted_in_progress_recovery_and_publishes() -> None:
+@pytest.mark.parametrize("history_ready", [None, False, True])
+@pytest.mark.parametrize("active_recovery", [False, True])
+async def test_periodic_sync_clears_persisted_in_progress_recovery_and_publishes(
+    history_ready: bool | None,
+    active_recovery: bool,
+) -> None:
     now = datetime.now(timezone.utc).replace(microsecond=0)
     deployment = {
         "deployment_id": 8,
@@ -1491,6 +1496,12 @@ async def test_periodic_sync_clears_persisted_in_progress_recovery_and_publishes
     }
     repository = _RecoveryRepository()
     repository.deployments = [deployment]
+    if history_ready is not None:
+        deployment["runtime_state"]["subscriptionRecovery"].update({
+            "reason": "feature_history_warm_requested_waiting_for_coverage",
+            "attemptCount": 4,
+            "nextAllowedAt": (now + timedelta(minutes=20)).isoformat(),
+        })
     service = StrategySpecService(
         repository=repository,  # type: ignore[arg-type]
         market_data_client=_SnapshotMarketDataClient(
@@ -1512,6 +1523,10 @@ async def test_periodic_sync_clears_persisted_in_progress_recovery_and_publishes
     async def _publish(_current: dict, *, reason: str):
         published.append(reason)
 
+    async def _history_coverage(_current: dict, *, warm_if_missing: bool = True):
+        assert warm_if_missing is False
+        return history_ready
+
     service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
     service._load_cached_history_snapshots = _load_cached_history  # type: ignore[method-assign]
     service._build_live_subscription_summaries = lambda *_args, **_kwargs: []  # type: ignore[method-assign]
@@ -1520,8 +1535,37 @@ async def test_periodic_sync_clears_persisted_in_progress_recovery_and_publishes
     )
     service._wake_deployment_runtime_for_pending_cached_bars = _wake  # type: ignore[method-assign]
     service._publish_runtime_update = _publish  # type: ignore[method-assign]
+    service._ensure_workflow_history_coverage = _history_coverage  # type: ignore[method-assign]
 
-    assert await service.synchronize_running_market_data_subscriptions() is True
+    recovery_task = None
+    if active_recovery:
+        recovery_task = asyncio.create_task(asyncio.Event().wait())
+        service._subscription_recovery_tasks[8] = recovery_task
+    try:
+        assert await service.synchronize_running_market_data_subscriptions() is True
+        if history_ready is False:
+            # A cooldown changes the in-memory reason; the next periodic check
+            # must still honour the persisted history repair state.
+            assert await service.synchronize_running_market_data_subscriptions() is True
+    finally:
+        if recovery_task is not None:
+            recovery_task.cancel()
+            await asyncio.gather(recovery_task, return_exceptions=True)
+    if active_recovery:
+        assert repository.runtime_state is None
+        assert not woke
+        assert not published
+        return
+    if history_ready is False:
+        assert repository.runtime_state is None
+        recovery = service._subscription_recovery_state_for_deployment(deployment)
+        assert recovery["status"] == "skipped_by_cooldown"
+        assert recovery["attemptCount"] == 4
+        assert recovery["nextAllowedAt"] == deployment["runtime_state"]["subscriptionRecovery"]["nextAllowedAt"]
+        assert not service._subscription_recovery_tasks
+        assert not woke
+        assert not published
+        return
     assert repository.runtime_state is not None
     recovery = repository.runtime_state["subscriptionRecovery"]
     assert recovery["status"] == "recovered"

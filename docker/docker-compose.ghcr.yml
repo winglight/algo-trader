@@ -41,7 +41,7 @@ services:
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/orders-service:latest
     container_name: algo-trader-orders
     ports:
-      - "8101:8101"
+      - "127.0.0.1:8101:8101"
     volumes:
       - ../data:/app/data
       - ../logs:/app/logs
@@ -147,6 +147,7 @@ services:
     ports:
       - "8110:8110"
     volumes:
+      - ../.env:/app/.env:ro
       - ../data:/app/data
       - ../logs:/app/logs
       - /var/run/docker.sock:/var/run/docker.sock

@@ -39,63 +39,6 @@ def test_lot_price_not_profit_ratio_determines_each_owner(side, close_price, exp
     assert allocate_order(close, {"spec-deployment:99"}, by_id) is None
 
 
-@pytest.mark.asyncio
-async def test_cards_and_modal_use_same_lot_pnl_and_charge_fees_once():
-    entries, closes = _orders()
-    rows = entries + closes
-    repo = object.__new__(OrderRepository)
-
-    async def columns():
-        return set().union(*(row.keys() for row in rows)) | {"created_at"}
-
-    async def fetch_all(sql, params):
-        if "WHERE id IN" in sql:
-            return [row for row in entries if row["id"] in params]
-        return rows
-
-    repo._get_available_columns = columns
-    repo.fetch_all = fetch_all
-    metrics = await repo.list_spec_deployment_daily_metrics(
-        [1, 2], start_at=datetime(2026, 10, 1, tzinfo=timezone.utc), end_at=datetime(2026, 10, 2, tzinfo=timezone.utc)
-    )
-    assert [item["daily_pnl"] for item in metrics] == pytest.approx([600.5, 560.5])
-    assert [item["daily_trades"] for item in metrics] == [3, 3]
-
-    class PerformanceRepository:
-        async def list_packages(self):
-            return [{"id": identifier} for identifier in (1, 2)]
-
-        async def list_deployments(self):
-            return [{"deployment_id": identifier, "package_id": identifier, "version_id": identifier, "package_key": str(identifier), "status": "running"} for identifier in (1, 2)]
-
-        async def list_versions_for_package(self, package_id):
-            return [{"id": package_id}]
-
-        async def summarize_orders_for_spec(self, **kwargs):
-            raise AssertionError("shared close performance must not use raw SQL SUM")
-
-        async def get_package(self, package_id):
-            return {"id": package_id, "package_key": str(package_id), "name": str(package_id)}
-
-        async def list_orders_for_spec(self, **kwargs):
-            return [row for row in rows if row["deployment_id"] == kwargs["deployment_id"] or row in closes]
-
-        async def fetch_all(self, sql, params):
-            return await fetch_all(sql, params)
-
-    service = StrategySpecService(repository=PerformanceRepository())
-    details = []
-    for identifier in (1, 2):
-        details.append(await service._build_performance_detail(
-            scope="deployment", deployment={"deployment_id": identifier, "package_id": identifier, "version_id": identifier, "package_key": str(identifier), "status": "running"}, package=None,
-            include_position_groups=False, include_recent_orders=False,
-        ))
-    assert [detail.realized_pnl for detail in details] == pytest.approx([602.5, 562.5])
-    assert sum(detail.realized_pnl for detail in details) == pytest.approx(1165)
-    summary = await service.get_performance_summary()
-    assert summary.total_realized_pnl == pytest.approx(1165)
-    assert sum(detail.commission for detail in details) == pytest.approx(4)
-    assert [detail.net_pnl for detail in details] == pytest.approx([item["daily_pnl"] for item in metrics])
 
 
 @pytest.mark.asyncio

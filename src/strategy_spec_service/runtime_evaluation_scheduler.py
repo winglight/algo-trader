@@ -25,12 +25,8 @@ class StrategySpecRuntimeEvaluationScheduler:
         self._task: asyncio.Task[None] | None = None
 
     def start(self) -> None:
-        if self._task is not None and not self._task.done():
-            return
-        self._task = asyncio.create_task(
-            self._run(),
-            name="strategy-spec-runtime-evaluation-scheduler",
-        )
+        # Legacy report production is permanently retired.
+        return
 
     async def stop(self) -> None:
         task = self._task

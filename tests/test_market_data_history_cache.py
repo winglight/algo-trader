@@ -114,7 +114,10 @@ class _FakeRedis:
         self.expirations.append((key, seconds))
 
     async def lrange(self, key: str, start: int, end: int) -> list[Any]:
-        return list(self.lists.get(key, []))
+        values = self.lists.get(key, [])
+        start = start if start >= 0 else max(0, len(values) + start)
+        end = end if end >= 0 else len(values) + end
+        return list(values[start : end + 1])
 
     def pipeline(self) -> _FakePipeline:
         return _FakePipeline(self)
@@ -578,3 +581,67 @@ async def test_cache_change_hints_preserve_idle_and_announce_completed_warm():
     assert observed == [{}]
     assert len(signals.hints) == 2
     await manager.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("capacity,expected_status", [(1000, "degraded"), (50000, "ready")])
+async def test_calendar_history_cannot_report_ready_after_retention_discards_sessions(
+    capacity: int, expected_status: str,
+) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    redis = _FakeRedis()
+    start = datetime(2026, 9, 1, 13, 30, tzinfo=timezone.utc)
+    bars = [
+        {
+            "timestamp": (start + timedelta(days=day, minutes=5 * index)).isoformat(),
+            "open": 100, "high": 101, "low": 99, "close": 100, "volume": 10,
+        }
+        for day in range(20)
+        for index in range(120)
+    ]
+
+    async def fetch(*_args, **_kwargs):
+        return bars
+
+    manager = HistoryCacheManager(
+        redis_manager=_FakeRedisManager(redis), max_bars=capacity, fetcher=fetch,
+    )
+    target = HistoryCacheTarget(symbol="MNQ", timeframe="bar_5m", metadata={
+        "startTime": start.isoformat(), "endTime": bars[-1]["timestamp"],
+        "historyRequirement": {
+            "barWarmup": 14,
+            "calendarWindows": [{
+                "type": "session_time", "sessions": 14,
+                "sessionTimezone": "America/New_York", "bucketMinutes": 5,
+                "includeCurrent": False, "minimumComparableSessions": 14,
+            }],
+        },
+    })
+    await manager.sync_targets([target], owner_id="spec-deployment:44")
+    await asyncio.gather(*list(manager._tasks))
+    status = (await manager.status())[0]
+    assert status["status"] == expected_status
+    assert status["bar_count"] == min(capacity, len(bars))
+    if capacity == 1000:
+        assert "history_cache_capacity_insufficient" in status["reason"]
+        assert status["covered_start"] == bars[-1000]["timestamp"]
+    else:
+        assert status["reason"] is None
+
+
+@pytest.mark.asyncio
+async def test_history_cache_status_never_transfers_full_history() -> None:
+    redis = _FakeRedis()
+    calls = []
+    original = redis.lrange
+
+    async def bounded_range(key, start, end):
+        assert (start, end) in {(0, 0), (-1, -1)}
+        calls.append((start, end))
+        return await original(key, start, end)
+
+    redis.lrange = bounded_range
+    manager = HistoryCacheManager(redis_manager=_FakeRedisManager(redis), provider=_FakeProvider(), fetcher=None)
+    assert await manager._bar_time_bounds(redis, key=redis_bar_key("MNQ", "1m"), symbol="MNQ") == (None, None)
+    assert calls == [(0, 0), (-1, -1)]

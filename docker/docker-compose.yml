@@ -94,7 +94,7 @@ services:
       additional_contexts: *ati-shared-sdk-build-contexts
     container_name: algo-trader-orders
     ports:
-      - "8101:8101"
+      - "127.0.0.1:8101:8101"
     volumes:
       - ../:/app
       - *ati-shared-sdk-volume

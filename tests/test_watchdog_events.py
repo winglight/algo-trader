@@ -99,6 +99,8 @@ def test_watchdog_main_idle_has_no_repeated_health_config_or_pool_calls(monkeypa
         def __init__(self,*a,**k): pass
         def start(self): pass
         def stop(self): pass
+        def start_discovery(self): pass
+        async def stop_discovery(self): pass
         def reconcile_studio_worker_pool_from_config(self):
             calls['pool'] += 1
             return {'succeeded':True}

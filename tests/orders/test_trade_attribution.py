@@ -487,8 +487,8 @@ def test_partial_close_uses_remaining_close_quantity_when_position_hint_is_prese
     result = build_close_order_attributions(records)
 
     reverse = result["3"]
-    assert [link.order_id for link in reverse.entry_links] == ["1", "2"]
-    assert [link.quantity for link in reverse.entry_links] == [1.0, 1.0]
+    assert [link.order_id for link in reverse.entry_links] == ["1"]
+    assert [link.quantity for link in reverse.entry_links] == [2.0]
 
 
 class _DummyRepository:
@@ -1272,3 +1272,91 @@ async def test_submit_order_intent_rejects_future_without_contract_identity(
 
     with pytest.raises(OrderExecutionError, match="FUT order intent must provide"):
         await service.submit_order_intent(intent)
+
+
+
+@pytest.mark.parametrize("side,hint", [(OrderSide.SELL, 0), (OrderSide.SELL, 0.5), (OrderSide.BUY, 0), (OrderSide.BUY, -0.5)])
+def test_executed_close_consumes_actual_quantity_despite_stale_position_hint(side, hint):
+    service = _service()
+    opening_side = OrderSide.BUY if side is OrderSide.SELL else OrderSide.SELL
+    records = [
+        OrderRecord(adapter_id="ib", id=380, symbol="MNQ", side=opening_side,
+                    quantity=2, filled_quantity=2, status=OrderStatus.FILLED,
+                    position_effect=PositionEffect.OPEN, executed_at=_dt(9, 0),
+                    strategy="spec-deployment:6"),
+        OrderRecord(adapter_id="ib", id=381, symbol="MNQ", side=side,
+                    quantity=2, filled_quantity=2, status=OrderStatus.FILLED,
+                    position_effect=PositionEffect.CLOSE, executed_at=_dt(9, 1),
+                    raw_payload={"metadata": {"position": hint, "close_position": True}}),
+        OrderRecord(adapter_id="ib", id=393, symbol="MNQ", side=opening_side,
+                    quantity=1, filled_quantity=1, status=OrderStatus.FILLED,
+                    position_effect=PositionEffect.OPEN, executed_at=_dt(9, 2),
+                    strategy="spec-deployment:8"),
+        OrderRecord(adapter_id="ib", id=394, symbol="MNQ", side=side,
+                    quantity=1, filled_quantity=1, status=OrderStatus.FILLED,
+                    position_effect=PositionEffect.CLOSE, executed_at=_dt(9, 3)),
+    ]
+    snapshots = [service._to_filled_order_snapshot(record) for record in records]
+    result = build_close_order_attributions(snapshots)
+    assert [(link.order_id, link.quantity) for link in result["381"].entry_links] == [("380", 2)]
+    assert [(link.order_id, link.quantity) for link in result["394"].entry_links] == [("393", 1)]
+    assert result["394"].strategy_ids == ["spec-deployment:8"]
+    assert build_close_order_attributions(snapshots) == result
+
+
+def test_executed_reduce_consumes_only_filled_quantity_and_never_opens_phantom_lot():
+    service = _service()
+    def record(identifier, side, qty, effect, minute, hint=None):
+        return OrderRecord(adapter_id="ib", id=identifier, symbol="MNQ", side=side,
+                           quantity=10, filled_quantity=qty, status=OrderStatus.FILLED,
+                           position_effect=effect, executed_at=_dt(9, minute),
+                           raw_payload={"metadata": {"position": hint}})
+    records = [record(1, OrderSide.BUY, 3, PositionEffect.OPEN, 0),
+               record(2, OrderSide.SELL, 1, PositionEffect.REDUCE, 1, 0),
+               record(3, OrderSide.SELL, 2, PositionEffect.CLOSE, 2, 0),
+               record(4, OrderSide.SELL, 1, PositionEffect.CLOSE, 3, 0),
+               record(5, OrderSide.BUY, 1, PositionEffect.CLOSE, 4, 0)]
+    result = build_close_order_attributions([service._to_filled_order_snapshot(r) for r in records])
+    assert [link.quantity for link in result["2"].entry_links] == [1]
+    assert [link.quantity for link in result["3"].entry_links] == [2]
+    assert "4" not in result and "5" not in result
+
+
+@pytest.mark.asyncio
+async def test_replayed_links_conserve_multifill_inventory_and_realized_pnl():
+    from src.orders.performance_service import PerformanceService
+    from tests.orders.performance_fixtures import FactsRepository, execution
+
+    service = _service()
+    records = []
+    for identifier, side, qty, owner, minute, effect in [
+        (380, OrderSide.BUY, 2, 'spec-deployment:6', 0, PositionEffect.OPEN),
+        (381, OrderSide.SELL, 2, 'spec-deployment:6', 1, PositionEffect.CLOSE),
+        (393, OrderSide.BUY, 1, 'spec-deployment:8', 2, PositionEffect.OPEN),
+        (394, OrderSide.SELL, 1, 'spec-deployment:8', 3, PositionEffect.CLOSE),
+    ]:
+        records.append(OrderRecord(adapter_id='ib', id=identifier, symbol='MNQ', side=side,
+                                   quantity=qty, filled_quantity=qty, status=OrderStatus.FILLED,
+                                   position_effect=effect, executed_at=_dt(9, minute), strategy=owner,
+                                   raw_payload={'metadata': {'position': 0}}))
+    attributions = build_close_order_attributions([service._to_filled_order_snapshot(r) for r in records])
+    rows = []
+    for identifier, order, side, qty, price, owner, fee, minute in [
+        ('open6', 380, 'BUY', 2, 100, 'spec-deployment:6', 1, 0),
+        ('close6a', 381, 'SELL', 1, 110, 'spec-deployment:6', .5, 1),
+        ('close6b', 381, 'SELL', 1, 110, 'spec-deployment:6', .5, 1),
+        ('open8', 393, 'BUY', 1, 120, 'spec-deployment:8', 1, 2),
+        ('close8', 394, 'SELL', 1, 125, 'spec-deployment:8', 1, 3),
+    ]:
+        links = [link.as_dict() for link in attributions[str(order)].entry_links] if str(order) in attributions else []
+        rows.append(execution(identifier, order, side, qty, price, owner, fee,
+                              entry_order_links=links, position_effect='CLOSE' if links else 'OPEN'))
+        rows[-1]['fill_time'] = _dt(9, minute)
+    ledger = await PerformanceService(FactsRepository(rows)).ledger()
+    result = ledger.snapshot()
+    assert result['quality']['status'] == 'COMPLETE'
+    assert float(result['metrics']['netRealizedPnl']) == 21
+    assert all(lot.remaining == 0 for lots in ledger.lots.values() for lot in lots)
+    assert float(ledger.snapshot(owners={'spec-deployment:8'})['metrics']['netRealizedPnl']) == 3
+    duplicate = await PerformanceService(FactsRepository([*rows, rows[-1]])).ledger()
+    assert duplicate.snapshot() == result

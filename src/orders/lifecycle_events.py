@@ -47,6 +47,12 @@ class OrderLifecycleEvents:
                 continue
             if order.id in self.service._inflight_submission_ids:
                 continue
+            # Main's durable close admission retains unknown outcomes until
+            # native reconciliation. The event-driven orphan monitor must
+            # preserve the same protection without restoring its polling loop.
+            is_exit = getattr(self.service, '_order_is_exit_submission', None)
+            if getattr(order, 'reduce_only', False) or callable(is_exit) and is_exit(order):
+                continue
             if order.status not in {OrderStatus.SUBMITTED,OrderStatus.PENDING_SUBMIT} or order.created_at is None:
                 continue
             candidates.add(order.id)
