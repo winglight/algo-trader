@@ -1,6 +1,6 @@
 {
   "schema": "ati.options.nontrading-acceptance/v1",
-  "updated_at": "2026-10-18T10:49:13.646470+00:00",
+  "updated_at": "2026-10-18T10:56:45.820095+00:00",
   "overall_status": "PARTIAL_ACTUAL_ACCEPTANCE",
   "scope": {
     "real_trading_authorized": false,
@@ -1621,5 +1621,29 @@
     "new_orders_or_rounds": 0,
     "whole_current_plan_flow_passed": false,
     "all_pages_pixel_identity_certified": false
+  },
+  "risk_option_meaning_correction_20261018": {
+    "recorded_at": "2026-10-18T10:56:45.820095+00:00",
+    "user_instruction": "不要随便改名",
+    "no_product_schema_or_value_rename": true,
+    "clarification": "500 is the existing risk option; previous phrase research limit was inaccurate. No total research cost/iteration/concurrency budget is inferred.",
+    "source_of_truth": "cloud/data/options/acceptance/risk-field-meaning-correction-20261018.json",
+    "S19_extra_cash_override": "Agent error:500 max_cash_collateral_usd_per_group was independently added. Old result retained but not an accepted risk-only/funding qualification. No replacement amount assumed.",
+    "S15_S16_S17": "500 max_expiry_loss_usd_per_group only; no cash collateral or capital amount set. Agent finite stress condition separate. All selections research-only, netmaxloss/fees unknown."
+  },
+  "S15_S16_S17_native_research_20261018": {
+    "audit": "cloud/data/options/acceptance/event-surface-native-research-audit-20261018.json",
+    "scans_succeeded": 3,
+    "retained_counts": {
+      "S15": 75,
+      "S16": 974,
+      "S17": 2
+    },
+    "research_selections_saved": 3,
+    "selection_confirmations": 0,
+    "bundles_or_local_imports": 0,
+    "new_orders": 0,
+    "provenance": "Agent conditional inputs, broker snapshot1842; no verified alpha or profitability claim.",
+    "fee_and_net_max_loss_unknown": true
   }
 }

@@ -36,7 +36,7 @@
     {
       "id": "S14_S17_IMPLEMENTATION",
       "status": "IMPLEMENTED",
-      "result": "四模板已实现并发布，S14两条件组合已实际评估保存并接受本地草案。S15-S17现已券商优先查询、补预登记正式事件/独立经验条件与302/302 READY快照；原生筛选评估保存仍在继续，不称已完成。"
+      "result": "四模板已实现并发布。S14条件看多/看空已保存及本地草案接受。S15/S16/S17使用预登记条件和券商冻结快照，原生筛选分别75/974/2候选，各评估并保存1研究组合；费用及净最大损失未知，0确认/0交付/0本地导入，不视为已交易或已验证优势。"
     },
     {
       "id": "SEVEN_TRADING_TEMPLATES",
@@ -81,11 +81,20 @@
     "data/options/acceptance/main-sync-20261018.json"
   ],
   "remaining_research_coverage": [
-    "S15/S16/S17: pre-registered conditional evidence and READY snapshot available; native screening/evaluation/save not yet completed",
+    "S15/S16/S17: native research/evaluation/save completed; local draft delivery/import and actual nonempty evaluation UI remain open",
     "S10: real one-cent pricing-reference allocation acceptance sample",
     "S18: valid0DTE snapshot/combination",
-    "S19: bounded500 scan completed with0candidates due Greek time skew/missing; qualified candidate remains open"
+    "S19: extra cash500 override was an Agent assumption error; old scan is preserved but not an accepted risk-only/funding qualification. All384 rows were Greek-rejected before cash filter; correct parameter lineage and qualified Greek evidence remain open."
   ],
-  "updated_at": "2026-10-18T10:49:13.648962+00:00",
-  "concrete_task_board": "data/options/acceptance/nontrading-task-board-20261018.json"
+  "updated_at": "2026-10-18T10:56:45.820095+00:00",
+  "concrete_task_board": "data/options/acceptance/nontrading-task-board-20261018.json",
+  "risk_option_meaning_correction": {
+    "recorded_at": "2026-10-18T10:56:45.820095+00:00",
+    "user_instruction": "不要随便改名",
+    "no_product_schema_or_value_rename": true,
+    "clarification": "500 is the existing risk option; previous phrase research limit was inaccurate. No total research cost/iteration/concurrency budget is inferred.",
+    "source_of_truth": "cloud/data/options/acceptance/risk-field-meaning-correction-20261018.json",
+    "S19_extra_cash_override": "Agent error:500 max_cash_collateral_usd_per_group was independently added. Old result retained but not an accepted risk-only/funding qualification. No replacement amount assumed.",
+    "S15_S16_S17": "500 max_expiry_loss_usd_per_group only; no cash collateral or capital amount set. Agent finite stress condition separate. All selections research-only, netmaxloss/fees unknown."
+  }
 }

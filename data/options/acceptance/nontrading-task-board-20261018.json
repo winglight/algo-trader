@@ -1,6 +1,6 @@
 {
   "schema": "ati.options.nontrading-task-board/v1",
-  "updated_at": "2026-10-18T10:48:25.132915+00:00",
+  "updated_at": "2026-10-18T10:56:07.825424+00:00",
   "scope": "原六类剩余项的本轮具体工程/验收清单；每行按其命名结果验收，代码guard与真实主链分别计数，不新增交易。",
   "excluded": [
     "所有真实或PAPER下单/启动/撤改/成交验收"
@@ -151,25 +151,25 @@
       "id": "C-R15",
       "category": "定价与策略数据",
       "name": "事件前买波动原生研究/保存",
-      "status": "OPEN_READY_SNAPSHOT",
-      "evidence": "券商接口先查；正式事件/独立经验波动条件已预登记；302/302冻结快照READY",
-      "remaining": "原生研究已恢复准备：direct options流程不依赖Agents/worker池重启；按原生合同prepare/screen/evaluate/save，无虚构forecast/Greek时钟。"
+      "status": "CLOSED_RESEARCH_SELECTION_ACTUAL",
+      "evidence": "Native scan SUCCEEDEDv3; 75 retained; CURRENT_QUOTE evaluation and research selection saved: option-selection-33af43cf2f49bc8cd3b395f8aa6b54cc38c24ea0",
+      "remaining": "Research-only conditional result, no profitability/alpha promise, fees and netmaxloss unknown; no confirmation/bundle/local import/trade."
     },
     {
       "id": "C-R16",
       "category": "定价与策略数据",
       "name": "事件后波动回落原生研究/保存",
-      "status": "OPEN_READY_SNAPSHOT",
-      "evidence": "券商接口先查；正式事件/独立经验波动条件已预登记；302/302冻结快照READY",
-      "remaining": "原生研究已恢复准备：direct options流程不依赖Agents/worker池重启；按原生合同prepare/screen/evaluate/save，无虚构forecast/Greek时钟。"
+      "status": "CLOSED_RESEARCH_SELECTION_ACTUAL",
+      "evidence": "Native scan SUCCEEDEDv3; 974 retained; CURRENT_QUOTE evaluation and research selection saved: option-selection-e8b094fc9583f3356b7f00c62b677f1cdd249394",
+      "remaining": "Research-only conditional result, no profitability/alpha promise, fees and netmaxloss unknown; no confirmation/bundle/local import/trade."
     },
     {
       "id": "C-R17",
       "category": "定价与策略数据",
       "name": "偏斜敏感价差原生研究/保存",
-      "status": "OPEN_READY_SNAPSHOT",
-      "evidence": "券商接口先查；正式事件/独立经验波动条件已预登记；302/302冻结快照READY",
-      "remaining": "原生研究已恢复准备：direct options流程不依赖Agents/worker池重启；按原生合同prepare/screen/evaluate/save，无虚构forecast/Greek时钟。"
+      "status": "CLOSED_RESEARCH_SELECTION_ACTUAL",
+      "evidence": "Native scan SUCCEEDEDv3; 2 retained; CURRENT_QUOTE evaluation and research selection saved: option-selection-d04be5ec25b7d9f243ab54081baa06ca6476facf",
+      "remaining": "Research-only conditional result, no profitability/alpha promise, fees and netmaxloss unknown; no confirmation/bundle/local import/trade."
     },
     {
       "id": "C-R18",
@@ -183,9 +183,17 @@
       "id": "C-R19SCAN",
       "category": "定价与策略数据",
       "name": "S19限定500研究风险/现金筛选覆盖",
-      "status": "CLOSED",
+      "status": "PARAMETER_ASSUMPTION_INVALID",
       "evidence": "真实scan e48faef9… SUCCEEDED/384组合，0候选",
-      "remaining": "378 Greek时点偏差+6缺Greek，未到资金筛选，不能声称现金资格通过。"
+      "remaining": "378 Greek时点偏差+6缺Greek，未到资金筛选，不能声称现金资格通过。",
+      "annotation": {
+        "original_name_preserved": true,
+        "mistake": "Agent independently overrode max_cash_collateral_usd_per_group=500; not implied by existing max_expiry_loss_usd_per_group=500.",
+        "result_boundary": "Actual scan completed but is not an accepted risk-only/funding qualification result;378 Greek time skew+6 Greek missing occurred before cash filter.",
+        "no_renaming": true,
+        "no_account_or_risk_setting_change": true,
+        "no_replacement_cash_limit_assumed": true
+      }
     },
     {
       "id": "C-R19QUALIFIED",
@@ -273,7 +281,7 @@
       "name": "真实非空条件情景表",
       "status": "WAIT_REAL_RESEARCH_SAMPLE",
       "evidence": "现有7评估+1推荐记录都NONE/0scenario，已完成已知样本排查",
-      "remaining": "在正当策略研究自然产生非空情景后验收，不造业务样本。"
+      "remaining": "Existing original7+1known evaluations have0scenarios. NewS15–17research conditional results now saved; independently inspect whether they provide the actual nonempty evaluation table sample before UI acceptance."
     },
     {
       "id": "UI-FINAL-BUILD",
@@ -293,13 +301,14 @@
     }
   ],
   "counts_by_status": {
-    "CLOSED": 13,
+    "CLOSED": 12,
     "OPEN": 3,
     "WAIT_MARKET": 4,
     "WAIT_MANAGEMENT_DECISION": 1,
     "WAIT_PREREQUISITE": 2,
     "WAIT_NATIVE_SAMPLE": 1,
-    "OPEN_READY_SNAPSHOT": 3,
+    "CLOSED_RESEARCH_SELECTION_ACTUAL": 3,
+    "PARAMETER_ASSUMPTION_INVALID": 1,
     "WAIT_BROKER_EVIDENCE": 1,
     "WAIT_CANDIDATE": 1,
     "WAIT_CLIENT_REFRESH": 1,
@@ -311,5 +320,14 @@
     "CLOSED_COMPONENT_ACCEPTANCE只表示命名组件恢复合同通过。",
     "状态依赖源时点；原生报价、能力、风险不冒充现在有效。",
     "后续新证据按ID更新，不通过重新分大类掩盖未完成。"
-  ]
+  ],
+  "budget_term_correction": {
+    "at": "2026-10-18T10:56:07.825416+00:00",
+    "user_instruction": "不要随便改名",
+    "product_and_schema_names_preserved": true,
+    "meaning": "500 is an existing risk option value, not an additional total research budget, cost, iteration cap or concurrency cap.",
+    "S15_S16_S17_native_field": "parameters.max_expiry_loss_usd_per_group → effective_spec.budget_policy.max_expiry_loss_usd_per_group",
+    "existing_risk_values_or_account_limits_changed": false,
+    "S19_extra_cash_override_mistake_recorded": true
+  }
 }
