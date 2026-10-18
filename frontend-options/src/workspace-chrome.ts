@@ -1,3 +1,4 @@
+import {notificationNames} from './notifications-page';
 import {request} from './api';
 type Row=Record<string,any>;
 const nyTime=(value:string)=>{const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).formatToParts(new Date(value)),get=(type:string)=>parts.find(part=>part.type===type)?.value;return `${get('month')}-${get('day')} ${get('hour')}:${get('minute')}:${get('second')} ET`;};
@@ -13,10 +14,10 @@ export function bindWorkspaceChrome(workspace:HTMLElement,signal:AbortSignal,esc
   const timer=setInterval(tick,1000);
   controls.querySelector('[data-top-guide]')!.addEventListener('click',()=>workspace.querySelector<HTMLDialogElement>('#workspace-guide')?.showModal(),{signal});
   const dialog=document.createElement('dialog');dialog.className='workspace-notifications proposal-dialog';dialog.setAttribute('aria-labelledby','workspace-notifications-title');
-  dialog.innerHTML='<header><h2 id="workspace-notifications-title">交易通知</h2><button type="button" data-close-notifications aria-label="关闭交易通知">×</button></header><p class="section-note">当前用户全部组合的本地持久事件；请求受理和实际成交分别记录。</p><div data-notifications-list aria-live="polite"></div><footer><button type="button" data-refresh-notifications>刷新通知</button><button type="button" data-more-notifications hidden>更早通知</button><button type="button" data-close-notifications>返回工作区</button></footer>';
+  dialog.innerHTML='<header><h2 id="workspace-notifications-title">交易通知</h2><button type="button" data-close-notifications aria-label="关闭交易通知">×</button></header><p class="section-note">当前用户全部组合的本地持久事件；请求受理和实际成交分别记录。</p><div data-notifications-list aria-live="polite"></div><footer><a class="button" href="/options/notifications" data-nav>查看全部通知</a><button type="button" data-refresh-notifications>刷新通知</button><button type="button" data-more-notifications hidden>更早通知</button><button type="button" data-close-notifications>返回工作区</button></footer>';
   workspace.append(dialog);
   let reading:AbortController|undefined,cursor:string|null=null,items:Row[]=[];
-  const names:Row={'import.command.receive':'组合包已接收','import.command.review':'本地复核已请求','import.command.accept':'组合已接受为草案','import.state':'导入状态已更新','command.preferences':'交易参数已保存','command.draft':'交易草案已保存','command.confirm':'价格计划已确认','command.start':'本轮开始请求已受理','command.stop':'停止新开仓请求已受理','round.state':'交易轮次状态更新','grant.state':'入场许可状态更新','control.state':'交易操作状态更新','command.workspace_estimate':'逐腿估价已完成','command.proposal':'方案比较已生成','command.adopt':'价格方案已采用'};
+  const names=notificationNames;
   const list=dialog.querySelector<HTMLElement>('[data-notifications-list]')!,more=dialog.querySelector<HTMLButtonElement>('[data-more-notifications]')!,refresh=dialog.querySelector<HTMLButtonElement>('[data-refresh-notifications]')!;
   async function load(append=false){
     reading?.abort();const current=reading=new AbortController();more.disabled=refresh.disabled=true;list.setAttribute('aria-busy','true');

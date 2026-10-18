@@ -16,16 +16,21 @@ export function importReview(item:Row,esc:(v:unknown)=>string){
     return `<article class="import-review-item"><div class="card-title"><div><h2>${esc(selection.underlying)} · ${esc(structures[String(selection.structure)] || selection.structure)}</h2><small>${esc(selection.selection_id)}</small></div><span class="badge">${esc(result?state[String(result.status)] || result.status:'待本地复核')}</span></div><div class="table-wrap"><table aria-label="逐腿独立复核"><thead><tr><th>精确合约身份</th><th>比例</th><th>云端 Bid / Ask</th><th>本地 Bid / Ask</th><th>本地映射</th></tr></thead><tbody>${rows(selection.legs).map(leg=>{
       const contract=object(leg.contract),binding=bindings.find(v=>v.canonical_id===contract.contract_id || v.contract_id===contract.contract_id),quote=quotes.find(v=>v.canonical_id===contract.contract_id || v.contract_id===contract.contract_id);
       return `<tr><td><b>${esc(optionLabel(contract))} · ${esc(contract.expiry)}</b><small>${esc(contract.settlement)} · ×${esc(contract.multiplier)} ${esc(contract.currency)}</small></td><td>${esc(leg.ratio)}</td><td data-cloud-leg="${esc(contract.contract_id)}">— / —</td><td>${esc(quote?.bid)} / ${esc(quote?.ask)}</td><td>${binding?'<span class="badge green">精确匹配</span>':'待复核'}</td></tr>`;
-    }).join('')}</tbody></table></div><p class="import-target">用户目标 ${esc(date(selection.target_at))}</p>${Array.isArray(result?.reason_codes)&&result.reason_codes.length?`<div class="notice">${result.reason_codes.map(esc).join(' · ')}</div>`:''}</article>`;
+    }).join('')}</tbody></table></div><div class="import-price-diff" data-import-prices="${esc(selection.selection_id)}"><span>云端净参考价 <b>—</b></span><span>本地复核净参考价 <b>—</b></span><span>差异 <b>—</b></span></div><p class="import-target">用户目标 ${esc(date(selection.target_at))}</p>${Array.isArray(result?.reason_codes)&&result.reason_codes.length?`<div class="notice">${result.reason_codes.map(esc).join(' · ')}</div>`:''}</article>`;
   }).join('')}<details class="technical-details"><summary>组合包版本与有效期</summary><dl><div><dt>签发方</dt><dd>${esc(bundle.iss)}</dd></div><div><dt>环境</dt><dd>${esc(bundle.environment)}</dd></div><div><dt>有效期</dt><dd>${esc(typeof bundle.exp==='number'?date(bundle.exp*1000):undefined)}</dd></div><div><dt>复核版本</dt><dd>${esc(review.review_version)}</dd></div></dl></details></div>`;
 }
 
 export async function loadCloudReference(item:Row,signal:AbortSignal,esc:(v:unknown)=>string){
   try{const facts=await request<{items:Row[]}>('/imports/'+encodeURIComponent(String(item.import_id))+'/cloud-reference',signal);
     if(signal.aborted || document.querySelector('#detail')?.getAttribute('data-object')!==item.import_id)return;
-    for(const selection of facts.items)for(const quote of rows(selection.quotes)){
+    for(const selection of facts.items){
+      const comparison=Array.from(document.querySelectorAll<HTMLElement>('[data-import-prices]')).find(v=>v.dataset.importPrices===selection.selection_id);
+      const difference=selection.difference_signed_price;
+      if(comparison)comparison.innerHTML=`<span>云端净参考价 <b>${esc(selection.cloud_entry_signed_price)}</b></span><span>本地复核净参考价 <b>${esc(selection.local_review_entry_signed_price)}</b></span><span>差异 <b>${difference!=null && difference!=='0' && !String(difference).startsWith('-')?'+':''}${esc(difference)}</b></span><small>每单位权利金；两侧分别保留原观察时点，不作为当前执行价。</small>`;
+      for(const quote of rows(selection.quotes)){
       const cell=Array.from(document.querySelectorAll<HTMLElement>('[data-cloud-leg]')).find(v=>v.dataset.cloudLeg===quote.contract_id);
       if(cell){cell.innerHTML=esc(quote.bid)+' / '+esc(quote.ask);cell.title='云端冻结报价 '+date(quote.quote_at);}
+      }
     }
   }catch(error){if(!signal.aborted && document.querySelector('#detail')?.getAttribute('data-object')===item.import_id){
     const note=document.createElement('p');note.className='notice';note.textContent='云端冻结报价暂未读取：'+(error instanceof Error?error.message:'读取失败');document.querySelector('.import-review-body')?.append(note);
