@@ -13,6 +13,14 @@ import tools.service_watchdog as service_watchdog
 import tools as tools_pkg
 
 
+def _desired_fixture(collector, count, concurrency, *, pool_enabled=True):
+    collector._worker_desired.accept({"schemaVersion": "studio-worker-pool-desired.v1", "revision": 1,
+        "initializationId": "1" * 32, "initializationSeedHash": "2" * 64,
+        "config": {"enabled": True, "poolEnabled": pool_enabled, "containerCount": count,
+                   "containerConcurrency": concurrency}})
+    collector._worker_desired.record_applied = lambda _: True
+
+
 def test_license_service_name_normalizes_broker_runner() -> None:
     assert service_watchdog._normalize_license_service_name("broker-runner") == "broker_runner"
     assert service_watchdog._normalize_license_service_name("broker-runner-service") == "broker_runner"
@@ -180,6 +188,7 @@ def test_studio_worker_pool_reconcile_runs_configured_script(tmp_path: Path) -> 
         ),
     )
 
+    _desired_fixture(collector, 3, 7)
     result = collector._reconcile_studio_worker_pool(
         collector._studio_worker_pool,
         {
@@ -204,7 +213,7 @@ def test_studio_worker_pool_reconcile_runs_configured_script(tmp_path: Path) -> 
     }
 
 
-def test_studio_worker_pool_periodic_reconcile_uses_watchdog_owned_config(tmp_path: Path) -> None:
+def test_studio_worker_pool_periodic_reconcile_uses_event_maintained_desired_config(tmp_path: Path) -> None:
     marker = tmp_path / "marker.txt"
     script = tmp_path / "run_studio_worker_pool.sh"
     marker_path = str(marker).replace("'", "'\\''")
@@ -237,12 +246,15 @@ def test_studio_worker_pool_periodic_reconcile_uses_watchdog_owned_config(tmp_pa
         studio_worker_pool=config,
     )
 
+    _desired_fixture(collector, 2, 4)
     result = collector.reconcile_studio_worker_pool_from_config()
+    repeated = collector.reconcile_studio_worker_pool_from_config()
+    assert repeated["desired_count"] == 2
 
     assert result["succeeded"] is True
     assert result["reason"] == "watchdog_periodic_reconcile"
     assert result["source"] == "service-watchdog"
-    assert marker.read_text(encoding="utf-8") == "reconcile 3 7"
+    assert marker.read_text(encoding="utf-8") == "reconcile 2 4"
 
 
 def test_studio_worker_pool_config_reads_reconcile_interval() -> None:
@@ -339,6 +351,7 @@ def test_studio_worker_pool_reconcile_stops_when_pool_disabled(tmp_path: Path) -
         ),
     )
 
+    _desired_fixture(collector, 5, 8, pool_enabled=False)
     result = collector._reconcile_studio_worker_pool(
         collector._studio_worker_pool,
         {"enabled": True, "poolEnabled": False, "containerCount": 5},
@@ -383,6 +396,7 @@ def test_studio_worker_pool_restart_uses_configured_pool_size(tmp_path: Path) ->
         ),
     )
 
+    _desired_fixture(collector, 3, 7)
     result = collector._restart_studio_worker_pool(collector._studio_worker_pool, {})
 
     assert result["succeeded"] is True

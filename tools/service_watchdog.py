@@ -36,6 +36,7 @@ if _PROJECT_ROOT not in sys.path:
 from ati_shared_sdk.common.market_hours import is_market_open
 from ati_shared_sdk.common.license_state import LocalLicenseManager
 from ati_shared_sdk.common.runtime_control import DockerRuntimeController
+from tools.studio_worker_desired import WorkerDesiredConfig, DesiredActionRevoked, run_pinned_action  # noqa: E402
 from tools.service_scheduler import (
     ScheduledHttpJob,
     ScheduledJobState,
@@ -638,6 +639,7 @@ class EventCollector:
         self._studio_worker_pool = studio_worker_pool
         self._lock = threading.Lock()
         self._studio_worker_pool_action_lock = threading.Lock()
+        self._worker_desired = WorkerDesiredConfig(_collector_registry_environment().get("REDIS_URL", ""))
         self._queue: deque[dict[str, Any]] = deque()
         self._queue_path = Path(config.queue_path).expanduser()
         self._server: ThreadingHTTPServer | None = None
@@ -1045,6 +1047,7 @@ class EventCollector:
         )
 
     def stop(self) -> None:
+        self._worker_desired.stop()
         server = self._server
         self._server = None
         if server is None:
@@ -1554,16 +1557,12 @@ class EventCollector:
                 "detail": "studio worker pool watchdog disabled",
             }
         return self._reconcile_studio_worker_pool(
-            config,
-            {
-                "enabled": True,
-                "poolEnabled": True,
-                "containerCount": config.container_count,
-                "containerConcurrency": config.container_concurrency,
-                "reason": "watchdog_periodic_reconcile",
-                "source": "service-watchdog",
-            },
-        )
+            config, {"reason": "watchdog_periodic_reconcile", "source": "service-watchdog"})
+
+    def start_worker_desired_config(self) -> None:
+        if self._studio_worker_pool and self._studio_worker_pool.enabled:
+            self._worker_desired.start()
+
 
     def _restart_studio_worker_pool(
         self,
@@ -1596,21 +1595,21 @@ class EventCollector:
         if action not in {"reconcile", "restart"}:
             raise ValueError(f"unsupported studio worker pool action: {action}")
         request_payload = payload if isinstance(payload, Mapping) else {}
-        enabled = bool(request_payload.get("enabled", True))
-        pool_enabled = bool(request_payload.get("poolEnabled", True))
-        raw_count = request_payload.get("containerCount")
-        try:
-            desired_count = int(raw_count)
-        except (TypeError, ValueError):
-            desired_count = config.container_count
-        if not enabled or not pool_enabled:
-            desired_count = 0
-        desired_count = max(config.min_count, min(config.max_count, desired_count))
-        raw_concurrency = request_payload.get("containerConcurrency")
-        try:
-            container_concurrency = max(1, int(raw_concurrency))
-        except (TypeError, ValueError):
-            container_concurrency = config.container_concurrency
+        snapshot = self._worker_desired.snapshot()
+        if snapshot is None:
+            return {"succeeded": False, "blocked": True, "phase": "UNKNOWN",
+                    "detail": "Persisted worker desired configuration is unavailable; pool was not changed"}
+        desired = snapshot["config"]
+        revision = snapshot["revision"]
+        if request_payload.get("desiredRevision", revision) != revision or any(
+                key in request_payload and request_payload[key] != desired[key] for key in desired):
+            return {"succeeded": False, "blocked": True, "phase": "PENDING",
+                    "desired_revision": revision, "detail": "Worker desired revision changed; refresh configuration"}
+        desired_count = desired["containerCount"] if desired["enabled"] and desired["poolEnabled"] else 0
+        container_concurrency = desired["containerConcurrency"]
+        if not config.min_count <= desired_count <= config.max_count:
+            return {"succeeded": False, "blocked": True, "phase": "PENDING", "desired_revision": revision,
+                    "detail": "Persisted desired capacity exceeds watchdog safety limits; pool was not changed"}
         reason = str(request_payload.get("reason") or f"studio_worker_pool_{action}").strip()
         source = str(request_payload.get("source") or "watchdog_api").strip()
 
@@ -1626,14 +1625,15 @@ class EventCollector:
         command = [str(script), action, str(desired_count)]
         env = os.environ.copy()
         env["STRATEGY_STUDIO_WORKER_POOL_CONTAINER_COUNT"] = str(desired_count)
+        env["STRATEGY_STUDIO_WORKER_MAINTENANCE_OWNER_TOKEN"] = uuid.uuid4().hex
         env["STRATEGY_STUDIO_WORKER_POOL_CONTAINER_CONCURRENCY"] = str(container_concurrency)
         env["STRATEGY_STUDIO_WORKFLOW_CONTRACT_VERSION"] = str(
             request_payload.get("workflowContractVersion") or ""
         ).strip()
         started = time.monotonic()
         try:
-            completed = subprocess.run(
-                command,
+            completed = run_pinned_action(
+                self._worker_desired, revision, command,
                 cwd=config.cwd,
                 env=env,
                 stdout=subprocess.PIPE,
@@ -1642,9 +1642,22 @@ class EventCollector:
                 timeout=config.timeout,
                 close_fds=True,
             )
+        except DesiredActionRevoked as exc:
+            observed = {"desiredRevision": revision, "phase": "UNKNOWN", "config": dict(desired),
+                        "initializationId": snapshot["initializationId"],
+                        "initializationSeedHash": snapshot["initializationSeedHash"],
+                        "verifiedAt": _utc_now().isoformat(),
+                        "detail": str(exc), "source": "service-watchdog"}
+            try:
+                self._worker_desired.record_applied(observed)
+            except Exception:
+                pass
+            return {"succeeded": False, "blocked": True, "phase": "UNKNOWN", "desired_revision": revision,
+                    "detail": str(exc), "stdout": exc.stdout, "stderr": exc.stderr,
+                    "desired_count": desired_count, "container_concurrency": container_concurrency}
         except subprocess.TimeoutExpired as exc:
             duration_ms = (time.monotonic() - started) * 1000
-            return {
+            result = {
                 "succeeded": False,
                 "blocked": False,
                 "detail": f"studio worker pool {action} timeout>{config.timeout:.1f}s",
@@ -1658,10 +1671,19 @@ class EventCollector:
                 "reason": reason,
                 "source": source,
             }
+            try:
+                self._worker_desired.record_applied({"desiredRevision": revision, "phase": "UNKNOWN",
+                    "config": dict(desired), "initializationId": snapshot["initializationId"],
+                    "initializationSeedHash": snapshot["initializationSeedHash"],
+                    "verifiedAt": _utc_now().isoformat(), "source": "service-watchdog"})
+            except Exception:
+                pass
+            result.update(phase="UNKNOWN", desired_revision=revision)
+            return result
         duration_ms = (time.monotonic() - started) * 1000
         ok = completed.returncode == 0
         detail = f"studio worker pool {action} completed" if ok else f"studio worker pool {action} failed"
-        return {
+        result = {
             "succeeded": ok,
             "blocked": False,
             "detail": detail,
@@ -1671,10 +1693,39 @@ class EventCollector:
             "stderr": completed.stderr,
             "duration_ms": duration_ms,
             "desired_count": desired_count,
+            "desired_revision": revision,
             "container_concurrency": container_concurrency,
             "reason": reason,
             "source": source,
         }
+
+        report = None
+        for line in completed.stdout.splitlines():
+            if line.startswith("worker_pool_result="):
+                try:
+                    report = json.loads(line.partition("=")[2])
+                except ValueError:
+                    pass
+        applied = bool(ok and isinstance(report, dict)
+                       and report.get("schemaVersion") == "studio-worker-pool-action.v1"
+                       and report.get("action") == action and report.get("succeeded") is True
+                       and report.get("applied") is True
+                       and all(type(report.get(key)) is int and report[key] == 0
+                               for key in ("deferred_active", "preserved_unreachable", "draining")))
+        result["phase"] = "APPLIED" if applied else "PENDING" if ok else "FAILED"
+        result["pool_result"] = report
+        observed = {"desiredRevision": revision, "phase": result["phase"],
+                    "config": dict(desired), "poolResult": report,
+                    "succeeded": ok, "source": "service-watchdog",
+                    "initializationId": snapshot["initializationId"],
+                    "initializationSeedHash": snapshot["initializationSeedHash"],
+                    "verifiedAt": _utc_now().isoformat()}
+        try:
+            self._worker_desired.record_applied(observed)
+        except Exception:
+            result["phase"] = "UNKNOWN"
+            result["detail"] = "Pool action finished; application acknowledgement could not be persisted"
+        return result
 
     def enqueue_many(self, events: Sequence[Mapping[str, Any]]) -> tuple[int, int]:
         accepted = 0
@@ -3561,6 +3612,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     if collector is not None:
         collector.start()
+        collector.start_worker_desired_config()
     if scheduled_jobs:
         _log(
             "scheduled jobs enabled: "
@@ -3631,8 +3683,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     studio_worker_pool_reconcile_task = None
                 if (
                     studio_worker_pool_reconcile_task is None
-                    and now_monotonic >= next_studio_worker_pool_reconcile_at
+                    and (now_monotonic >= next_studio_worker_pool_reconcile_at or collector._worker_desired.changed.is_set())
                 ):
+                    collector._worker_desired.changed.clear()
                     studio_worker_pool_reconcile_task = asyncio.create_task(
                         asyncio.to_thread(
                             collector.reconcile_studio_worker_pool_from_config,
