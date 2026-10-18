@@ -8,6 +8,7 @@ from ati_shared_sdk.common.options.classification import (
 )
 
 import asyncio
+from contextlib import suppress
 from datetime import datetime, timezone
 import logging
 import math
@@ -133,11 +134,12 @@ class RiskDataMonitor:
                 await consumer(channel)
             except asyncio.CancelledError:
                 raise
-            except Exception:  # pragma: no cover - consumers are defensive
-                LOGGER.exception(
-                    "Risk %s subscription supervisor caught an unexpected failure",
-                    name,
-                )
+            except Exception as exc:
+                from ati_shared_sdk.common.event_consumers import transport_failure
+                if not transport_failure(exc):
+                    LOGGER.exception("Risk %s subscription rejected; awaiting explicit source reconfiguration", name)
+                    return
+                LOGGER.warning("Risk %s event transport disconnected", name, exc_info=True)
             if self._shutdown.is_set():
                 return
             LOGGER.warning(
@@ -167,143 +169,191 @@ class RiskDataMonitor:
         self._shutdown.set()
 
     async def _consume_prices(self, channel: str) -> None:
+        listener = None
         try:
-            async for payload in await self._pubsub.listen(channel):
-                if not isinstance(payload, Mapping):
-                    LOGGER.debug(
-                        "Ignoring non-mapping price payload on %s: %s",
-                        channel,
-                        payload,
-                    )
-                    continue
+            listener = await self._pubsub.listen(channel)
+            async for payload in listener:
                 try:
-                    price = await self._state.update_price(payload)
-                except Exception:  # pragma: no cover - defensive logging
-                    LOGGER.exception(
-                        "Failed to update price cache from %s for payload: %s",
-                        channel,
-                        payload,
-                    )
-                    continue
-                if price is None:
-                    continue
-                await self._evaluate_price(price)
-                await self._service.publish_exit_summary_snapshot()
+                    if not isinstance(payload, Mapping):
+                        LOGGER.debug(
+                            "Ignoring non-mapping price payload on %s: %s",
+                            channel,
+                            payload,
+                        )
+                        continue
+                    try:
+                        price = await self._state.update_price(payload)
+                    except Exception:  # pragma: no cover - defensive logging
+                        LOGGER.exception(
+                            "Failed to update price cache from %s for payload: %s",
+                            channel,
+                            payload,
+                        )
+                        continue
+                    if price is None:
+                        continue
+                    await self._evaluate_price(price)
+                    await self._service.publish_exit_summary_snapshot()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    LOGGER.exception("Rejected Risk event on %s; awaiting next event", channel)
         except asyncio.CancelledError:
             raise
         except Exception:  # pragma: no cover - unexpected runtime failure
             LOGGER.exception("Price subscription task failed for channel %s", channel)
+            raise
+        finally:
+            if listener is not None and callable(getattr(listener, 'aclose', None)):
+                with suppress(Exception):
+                    await listener.aclose()
 
     async def _consume_positions(self, channel: str) -> None:
+        listener = None
         try:
-            async for payload in await self._pubsub.listen(channel):
-                if not isinstance(payload, Mapping):
-                    LOGGER.debug("Ignoring non-mapping position payload: %s", payload)
-                    continue
-                flat_symbols = _extract_flat_position_symbols(payload)
-                if flat_symbols:
-                    try:
-                        await self._service.clear_spec_ee_state_for_flat_symbols(flat_symbols)
-                        await self._service.deactivate_rules_for_symbols(flat_symbols)
-                    except Exception:  # pragma: no cover - defensive logging
-                        LOGGER.exception(
-                            "Failed to deactivate risk rules for flat symbols: %s",
-                            sorted(flat_symbols),
-                        )
+            listener = await self._pubsub.listen(channel)
+            async for payload in listener:
                 try:
-                    await self._state.update_account_prices(payload)
-                    positions = await self._state.update_positions(payload)
-                except Exception:  # pragma: no cover - defensive logging
-                    LOGGER.exception("Failed to update position cache for payload: %s", payload)
-                    continue
-                self._service.request_market_data_refresh_for_positions(positions)
-                notify = getattr(self._service, 'session_positions_changed', None)
-                if callable(notify):
-                    notify(positions)
-                if not positions:
-                    continue
-                await self._evaluate_positions(positions)
-                await self._service.publish_exit_summary_snapshot()
+                    if not isinstance(payload, Mapping):
+                        LOGGER.debug("Ignoring non-mapping position payload: %s", payload)
+                        continue
+                    flat_symbols = _extract_flat_position_symbols(payload)
+                    if flat_symbols:
+                        try:
+                            await self._service.clear_spec_ee_state_for_flat_symbols(flat_symbols)
+                            await self._service.deactivate_rules_for_symbols(flat_symbols)
+                        except Exception:  # pragma: no cover - defensive logging
+                            LOGGER.exception(
+                                "Failed to deactivate risk rules for flat symbols: %s",
+                                sorted(flat_symbols),
+                            )
+                    try:
+                        await self._state.update_account_prices(payload)
+                        positions = await self._state.update_positions(payload)
+                    except Exception:  # pragma: no cover - defensive logging
+                        LOGGER.exception("Failed to update position cache for payload: %s", payload)
+                        continue
+                    self._service.request_market_data_refresh_for_positions(positions)
+                    notify = getattr(self._service, 'session_positions_changed', None)
+                    if callable(notify):
+                        notify(positions)
+                    if not positions:
+                        continue
+                    await self._evaluate_positions(positions)
+                    await self._service.publish_exit_summary_snapshot()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    LOGGER.exception("Rejected Risk event on %s; awaiting next event", channel)
         except asyncio.CancelledError:
             raise
         except Exception:  # pragma: no cover - unexpected runtime failure
             LOGGER.exception("Position subscription task failed for channel %s", channel)
+            raise
+        finally:
+            if listener is not None and callable(getattr(listener, 'aclose', None)):
+                with suppress(Exception):
+                    await listener.aclose()
 
     async def _consume_bars(self, channel: str) -> None:
+        listener = None
         try:
-            async for payload in await self._pubsub.listen(channel):
-                if not isinstance(payload, Mapping):
-                    LOGGER.debug("Ignoring non-mapping bar payload on %s: %s", channel, payload)
-                    continue
-                symbol, interval, bars = self._extract_bar_payload(payload)
-                if not symbol or interval is None or not bars:
-                    continue
+            listener = await self._pubsub.listen(channel)
+            async for payload in listener:
                 try:
-                    await self._update_daily_atr(payload)
-                except Exception:  # pragma: no cover - defensive logging
-                    LOGGER.exception(
-                        "Failed to update ATR cache from %s for payload: %s",
-                        channel,
-                        payload,
-                    )
-                    continue
-                price = None
-                for bar in bars:
-                    price = await self._state.update_price_from_bar(
-                        symbol,
-                        bar,
-                        timeframe=interval,
-                    )
-                if price is not None:
-                    await self._evaluate_price(price)
-                else:
-                    position = await self._state.get_position(symbol)
-                    if position is not None:
-                        await self._service.recover_missing_live_market_price(
-                            position,
-                            reason="bar_trigger_no_price",
-                            restart_on_failure=False,
+                    if not isinstance(payload, Mapping):
+                        LOGGER.debug("Ignoring non-mapping bar payload on %s: %s", channel, payload)
+                        continue
+                    symbol, interval, bars = self._extract_bar_payload(payload)
+                    if not symbol or interval is None or not bars:
+                        continue
+                    try:
+                        await self._update_daily_atr(payload)
+                    except Exception:  # pragma: no cover - defensive logging
+                        LOGGER.exception(
+                            "Failed to update ATR cache from %s for payload: %s",
+                            channel,
+                            payload,
                         )
-                        price = await self._state.get_price(
-                            position.symbol,
-                            local_symbol=position.local_symbol,
-                            contract_id=position.contract_id,
+                        continue
+                    price = None
+                    for bar in bars:
+                        price = await self._state.update_price_from_bar(
+                            symbol,
+                            bar,
+                            timeframe=interval,
                         )
-                        if price is not None:
-                            await self._evaluate_position(position, price)
-                        else:
-                            LOGGER.debug(
-                                "Skipping bar-triggered risk evaluation for %s because no live market-data price is cached",
-                                position.symbol,
-                                extra={
-                                    "event": "risk.position.no_price_for_bar_trigger",
-                                    "symbol": position.symbol,
-                                },
+                    if price is not None:
+                        await self._evaluate_price(price)
+                    else:
+                        position = await self._state.get_position(symbol)
+                        if position is not None:
+                            await self._service.recover_missing_live_market_price(
+                                position,
+                                reason="bar_trigger_no_price",
+                                restart_on_failure=False,
                             )
-                await self._service.publish_exit_summary_snapshot()
+                            price = await self._state.get_price(
+                                position.symbol,
+                                local_symbol=position.local_symbol,
+                                contract_id=position.contract_id,
+                            )
+                            if price is not None:
+                                await self._evaluate_position(position, price)
+                            else:
+                                LOGGER.debug(
+                                    "Skipping bar-triggered risk evaluation for %s because no live market-data price is cached",
+                                    position.symbol,
+                                    extra={
+                                        "event": "risk.position.no_price_for_bar_trigger",
+                                        "symbol": position.symbol,
+                                    },
+                                )
+                    await self._service.publish_exit_summary_snapshot()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    LOGGER.exception("Rejected Risk event on %s; awaiting next event", channel)
         except asyncio.CancelledError:
             raise
         except Exception:  # pragma: no cover - unexpected runtime failure
             LOGGER.exception("Bar subscription task failed for channel %s", channel)
+            raise
+        finally:
+            if listener is not None and callable(getattr(listener, 'aclose', None)):
+                with suppress(Exception):
+                    await listener.aclose()
 
     async def _consume_order_fills(self, channel: str) -> None:
+        listener = None
         try:
-            async for payload in await self._pubsub.listen(channel):
-                if not isinstance(payload, Mapping):
-                    LOGGER.debug("Ignoring non-mapping order fill payload on %s: %s", channel, payload)
-                    continue
+            listener = await self._pubsub.listen(channel)
+            async for payload in listener:
                 try:
-                    recorded = self._service.record_order_runner_fill(payload)
-                except Exception:  # pragma: no cover - defensive logging
-                    LOGGER.exception("Failed to record order runner fill audit from %s: %s", channel, payload)
-                    continue
-                if recorded:
-                    await self._service.publish_exit_summary_snapshot()
-                await self._recover_positions_after_fill(payload)
+                    if not isinstance(payload, Mapping):
+                        LOGGER.debug("Ignoring non-mapping order fill payload on %s: %s", channel, payload)
+                        continue
+                    try:
+                        recorded = self._service.record_order_runner_fill(payload)
+                    except Exception:  # pragma: no cover - defensive logging
+                        LOGGER.exception("Failed to record order runner fill audit from %s: %s", channel, payload)
+                        continue
+                    if recorded:
+                        await self._service.publish_exit_summary_snapshot()
+                    await self._recover_positions_after_fill(payload)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    LOGGER.exception("Rejected Risk event on %s; awaiting next event", channel)
         except asyncio.CancelledError:
             raise
         except Exception:  # pragma: no cover - unexpected runtime failure
             LOGGER.exception("Order fill subscription task failed for channel %s", channel)
+            raise
+        finally:
+            if listener is not None and callable(getattr(listener, 'aclose', None)):
+                with suppress(Exception):
+                    await listener.aclose()
 
     async def _recover_positions_after_fill(self, payload: Mapping[str, object]) -> None:
         if is_contract_position(payload):
