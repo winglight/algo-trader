@@ -685,6 +685,19 @@ async def forward_redis_events(
         except asyncio.TimeoutError:
             return
 
+    async def _blocking_message():
+        read = asyncio.create_task(pubsub.get_message(ignore_subscribe_messages=True, timeout=None))
+        stopped = asyncio.create_task(stop_event.wait()) if stop_event is not None else None
+        tasks = {read} | ({stopped} if stopped is not None else set())
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            return read.result() if read.done() else None
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
     async def _start_heartbeat(current_pubsub: Any) -> asyncio.Task | None:
         ping = getattr(current_pubsub, "ping", None)
         if not callable(ping):
@@ -715,6 +728,9 @@ async def forward_redis_events(
         except Exception as exc:
             LOGGER.error("Unable to obtain Redis client for WebSocket forwarding: %s", exc)
             status and status.mark_failure(exc)
+            from ati_shared_sdk.common.event_consumers import transport_failure
+            if not transport_failure(exc) and not _is_transport_closed_error(exc):
+                break
             if status and status.should_halt():
                 break
             backoff_delay = min(backoff_delay * 2, max_reconnect_backoff)
@@ -787,10 +803,7 @@ async def forward_redis_events(
             else:
                 while stop_event is None or not stop_event.is_set():
                     try:
-                        message = await pubsub.get_message(  # type: ignore[call-arg]
-                            ignore_subscribe_messages=True,
-                            timeout=listen_timeout,
-                        )
+                        message = await _blocking_message()
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:
@@ -801,7 +814,7 @@ async def forward_redis_events(
                             LOGGER.debug("Redis Pub/Sub transport closed: %s", exc)
                         else:
                             LOGGER.warning("Error while reading from Redis Pub/Sub: %s", exc)
-                        break
+                        raise
 
                     if not message:
                         continue
@@ -854,6 +867,10 @@ async def forward_redis_events(
             if _is_pubsub_timeout_error(exc):
                 continue
             status and status.mark_failure(exc)
+            from ati_shared_sdk.common.event_consumers import transport_failure
+            if not transport_failure(exc) and not _is_transport_closed_error(exc):
+                LOGGER.exception('Redis forwarding source rejected; awaiting explicit restart')
+                break
             if _is_transport_closed_error(exc):
                 LOGGER.debug("Redis Pub/Sub transport closed: %s", exc)
             else:
