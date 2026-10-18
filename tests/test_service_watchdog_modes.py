@@ -204,7 +204,7 @@ def test_studio_worker_pool_reconcile_runs_configured_script(tmp_path: Path) -> 
     }
 
 
-def test_studio_worker_pool_periodic_reconcile_uses_watchdog_owned_config(tmp_path: Path) -> None:
+def test_studio_worker_pool_source_reconcile_uses_watchdog_owned_config(tmp_path: Path) -> None:
     marker = tmp_path / "marker.txt"
     script = tmp_path / "run_studio_worker_pool.sh"
     marker_path = str(marker).replace("'", "'\\''")
@@ -240,7 +240,7 @@ def test_studio_worker_pool_periodic_reconcile_uses_watchdog_owned_config(tmp_pa
     result = collector.reconcile_studio_worker_pool_from_config()
 
     assert result["succeeded"] is True
-    assert result["reason"] == "watchdog_periodic_reconcile"
+    assert result["reason"] == "watchdog_source_changed"
     assert result["source"] == "service-watchdog"
     assert marker.read_text(encoding="utf-8") == "reconcile 3 7"
 
@@ -739,7 +739,7 @@ def test_ib_gateway_restart_notification_preserves_reason(monkeypatch) -> None:
     assert metadata["detail"] is None
 
 
-def test_ib_gateway_restart_retries_when_readiness_fails(monkeypatch) -> None:
+def test_ib_gateway_restart_waits_for_source_when_readiness_is_pending(monkeypatch) -> None:
     restart_calls: list[str] = []
     readiness_results = iter(
         [
@@ -788,53 +788,45 @@ def test_ib_gateway_restart_retries_when_readiness_fails(monkeypatch) -> None:
         )
     )
 
-    assert result["succeeded"] is True
-    assert result["restart_attempts"] == 2
-    assert result["readiness"]["ready"] is True
-    assert restart_calls == ["ib-gateway:restart", "ib-gateway:restart"]
+    assert result["succeeded"] is False
+    assert result["restart_attempts"] == 1
+    assert result["readiness"]["ready"] is False
+    assert restart_calls == ["ib-gateway:restart"]
 
 
-def test_wait_for_ib_gateway_ready_requires_stable_vnc_and_api(monkeypatch) -> None:
-    class _FakeController:
-        async def fetch_container_status(self, container: str):
-            return {"exists": True, "running": True, "status": "running"}
-
-    vnc_calls = 0
-    api_calls = 0
-
-    async def _vnc(*_args, **_kwargs):  # type: ignore[no-untyped-def]
-        nonlocal vnc_calls
-        vnc_calls += 1
-        return True, None
-
-    async def _api(*_args, **_kwargs):  # type: ignore[no-untyped-def]
-        nonlocal api_calls
-        api_calls += 1
-        return True, None
-
-    monkeypatch.setattr(service_watchdog, "_probe_vnc_endpoint", _vnc)
-    monkeypatch.setattr(service_watchdog, "_probe_ib_api_endpoint", _api)
-
-    config = service_watchdog.IBGatewayWatchdogConfig(
-        enabled=True,
-        container="ib-gateway",
-        docker_host="unix:///var/run/docker.sock",
-        restart_timeout=5.0,
-        max_uptime_seconds=0.0,
-        restart_cooldown_seconds=0.0,
-        post_restart_grace_seconds=0.0,
-        readiness_timeout_seconds=1.0,
-        readiness_probe_interval_seconds=0.001,
-        readiness_stable_successes=3,
-    )
-    result = asyncio.run(
-        service_watchdog._wait_for_ib_gateway_ready(config, _FakeController())
-    )
-
-    assert result["ready"] is True
-    assert result["stable_successes"] == 3
-    assert vnc_calls == 3
-    assert api_calls == 3
+def test_gateway_readiness_observes_own_runner_only_after_real_changes(monkeypatch) -> None:
+    from unittest.mock import AsyncMock, Mock
+    import httpx
+    from types import SimpleNamespace
+    observed = []
+    native_probe = AsyncMock(side_effect=AssertionError("native data belongs to Runner adapter"))
+    monkeypatch.setattr(service_watchdog, "_probe_vnc_endpoint", native_probe, raising=False)
+    monkeypatch.setattr(service_watchdog, "_probe_ib_api_endpoint", native_probe, raising=False)
+    async def wait(read, ready, **kwargs):
+        # The shared dependency event waiter is separately covered. A real source
+        # change, not elapsed time, permits this second observation.
+        first = await read()
+        assert not ready(first)
+        observed.append(('service.registry','broker-runner'))
+        second = await read()
+        assert ready(second)
+    monkeypatch.setattr('src.server.dependency_events.wait_for_dependency', wait)
+    class Client:
+        def __init__(self, **kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self,*a): pass
+        async def get(self,url):
+            assert url.endswith('/readyz')
+            ready = bool(observed)
+            return httpx.Response(200,json={'status':'ready' if ready else 'starting',
+                'connection':{'connected':ready}},request=httpx.Request('GET',url))
+    monkeypatch.setattr(httpx,'AsyncClient',Client)
+    monkeypatch.delenv('REDIS_URL',raising=False)
+    config = service_watchdog.IBGatewayWatchdogConfig(enabled=True,container='ib-gateway',docker_host='',
+        restart_timeout=5,max_uptime_seconds=0,restart_cooldown_seconds=0,post_restart_grace_seconds=0)
+    result = asyncio.run(service_watchdog._wait_for_ib_gateway_ready(config,object()))
+    assert result['ready'] and result['attempts'] == 2
+    native_probe.assert_not_called()
 
 
 def test_restore_states_resets_persisted_failures_by_default() -> None:
@@ -915,11 +907,16 @@ def test_startup_readiness_waits_until_all_targets_seen_healthy(monkeypatch) -> 
             latency_ms=1.0,
         )
 
-    async def _fast_sleep(_: float) -> None:
-        return None
-
+    from tools.watchdog_events import WatchdogEvents
+    class Sources(WatchdogEvents):
+        def start(self,*args,**kwargs):
+            self.notify('startup')
+        async def next(self):
+            if calls['market-data'] == 1:
+                self.notify('services','market-data')
+            return await super().next()
+    monkeypatch.setattr('tools.watchdog_events.WatchdogEvents',Sources)
     monkeypatch.setattr(service_watchdog, "_check_health", _fake_check)
-    monkeypatch.setattr(service_watchdog.asyncio, "sleep", _fast_sleep)
 
     seen = asyncio.run(
         service_watchdog._await_startup_readiness(
@@ -931,8 +928,8 @@ def test_startup_readiness_waits_until_all_targets_seen_healthy(monkeypatch) -> 
     )
 
     assert seen == {"api", "market-data"}
-    assert calls["api"] >= 1
-    assert calls["market-data"] >= 2
+    assert calls["api"] == 1
+    assert calls["market-data"] == 2
 
 
 def test_run_once_skips_restart_until_service_seen_healthy(monkeypatch) -> None:

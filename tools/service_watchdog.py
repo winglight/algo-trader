@@ -473,6 +473,7 @@ class EventCollector:
         studio_worker_pool: StudioWorkerPoolConfig | None = None,
     ) -> None:
         self._config = config
+        self.on_change = None
         self._service_targets = {target.name: target for target in service_targets or []}
         self._restart_timeout = max(1.0, float(restart_timeout))
         self._ib_gateway_watchdog = ib_gateway_watchdog
@@ -1243,7 +1244,7 @@ class EventCollector:
                 "poolEnabled": True,
                 "containerCount": config.container_count,
                 "containerConcurrency": config.container_concurrency,
-                "reason": "watchdog_periodic_reconcile",
+                "reason": "watchdog_source_changed",
                 "source": "service-watchdog",
             },
         )
@@ -1294,6 +1295,8 @@ class EventCollector:
             container_concurrency = max(1, int(raw_concurrency))
         except (TypeError, ValueError):
             container_concurrency = config.container_concurrency
+        self._studio_worker_pool = replace(config, container_count=desired_count,
+            container_concurrency=container_concurrency)
         reason = str(request_payload.get("reason") or f"studio_worker_pool_{action}").strip()
         source = str(request_payload.get("source") or "watchdog_api").strip()
 
@@ -1378,6 +1381,8 @@ class EventCollector:
                 accepted += 1
                 self._accepted += 1
             self._persist_queue_locked()
+        if accepted and self.on_change is not None:
+            self.on_change("audit")
         return accepted, dropped
 
     def requeue_front(self, events: Sequence[Mapping[str, Any]]) -> None:
@@ -1778,132 +1783,41 @@ def _ib_gateway_restart_allowed(
     return True, None, None
 
 
-async def _probe_vnc_endpoint(host: str, port: int, timeout: float) -> tuple[bool, str | None]:
-    writer: asyncio.StreamWriter | None = None
-    try:
-        reader, writer = await asyncio.wait_for(
-            asyncio.open_connection(host=host, port=port),
-            timeout=timeout,
-        )
-        banner = await asyncio.wait_for(reader.readexactly(12), timeout=timeout)
-        if not banner.startswith(b"RFB "):
-            return False, f"unexpected VNC banner: {banner!r}"
-        return True, None
-    except Exception as exc:
-        return False, str(exc)
-    finally:
-        if writer is not None:
-            writer.close()
-            try:
-                await writer.wait_closed()
-            except Exception:
-                pass
-
-
-async def _probe_ib_api_endpoint(host: str, port: int, timeout: float) -> tuple[bool, str | None]:
-    """Complete the IB API version handshake without opening a client session."""
-    writer: asyncio.StreamWriter | None = None
-    try:
-        reader, writer = await asyncio.wait_for(
-            asyncio.open_connection(host=host, port=port),
-            timeout=timeout,
-        )
-        version_range = b"v100..178"
-        writer.write(b"API\0" + len(version_range).to_bytes(4, "big") + version_range)
-        await asyncio.wait_for(writer.drain(), timeout=timeout)
-        size_bytes = await asyncio.wait_for(reader.readexactly(4), timeout=timeout)
-        payload_size = int.from_bytes(size_bytes, "big")
-        if payload_size <= 0 or payload_size > 4096:
-            return False, f"invalid IB API handshake size: {payload_size}"
-        payload = await asyncio.wait_for(reader.readexactly(payload_size), timeout=timeout)
-        server_version = payload.split(b"\0", 1)[0]
-        if not server_version.isdigit():
-            return False, f"invalid IB API handshake payload: {payload[:80]!r}"
-        return True, None
-    except Exception as exc:
-        return False, str(exc)
-    finally:
-        if writer is not None:
-            writer.close()
-            try:
-                await writer.wait_closed()
-            except Exception:
-                pass
-
-
 async def _wait_for_ib_gateway_ready(
     config: IBGatewayWatchdogConfig,
     controller: DockerRuntimeController,
 ) -> dict[str, Any]:
-    deadline = time.monotonic() + config.readiness_timeout_seconds
-    stable_successes = 0
+    from src.server.dependency_events import wait_for_dependency
+    from ati_shared_sdk.common.change_signals import ChangeSignals
+    import httpx
+    client = None
+    signals = None
+    redis_url = str(os.getenv("REDIS_URL") or "").strip()
+    if redis_url:
+        from redis import asyncio as redis_asyncio
+        client = redis_asyncio.from_url(redis_url, decode_responses=True, socket_timeout=None)
+        async def get_client(): return client
+        from types import SimpleNamespace
+        signals = ChangeSignals(SimpleNamespace(get_client=get_client))
     attempts = 0
-    last_detail = "IB Gateway readiness checks have not started"
-
-    while time.monotonic() < deadline:
+    async def read():
+        nonlocal attempts
         attempts += 1
-        try:
-            status = await controller.fetch_container_status(config.container)
-        except Exception as exc:
-            stable_successes = 0
-            last_detail = f"container inspection failed: {exc}"
-            remaining = deadline - time.monotonic()
-            if remaining > 0:
-                await asyncio.sleep(min(config.readiness_probe_interval_seconds, remaining))
-            continue
-        if status.get("running") is not True:
-            stable_successes = 0
-            last_detail = f"container is not running (status={status.get('status')})"
-        else:
-            vnc_result, api_result = await asyncio.gather(
-                _probe_vnc_endpoint(
-                    config.readiness_host,
-                    config.readiness_vnc_port,
-                    config.readiness_probe_timeout_seconds,
-                ),
-                _probe_ib_api_endpoint(
-                    config.readiness_host,
-                    config.readiness_api_port,
-                    config.readiness_probe_timeout_seconds,
-                ),
-            )
-            vnc_ok, vnc_error = vnc_result
-            api_ok, api_error = api_result
-            if vnc_ok and api_ok:
-                stable_successes += 1
-                last_detail = (
-                    "container, VNC and IB API are ready "
-                    f"({stable_successes}/{config.readiness_stable_successes} stable checks)"
-                )
-                if stable_successes >= config.readiness_stable_successes:
-                    return {
-                        "ready": True,
-                        "attempts": attempts,
-                        "stable_successes": stable_successes,
-                        "detail": last_detail,
-                    }
-            else:
-                stable_successes = 0
-                failures = []
-                if not vnc_ok:
-                    failures.append(f"VNC: {vnc_error}")
-                if not api_ok:
-                    failures.append(f"IB API: {api_error}")
-                last_detail = "; ".join(failures)
-
-        remaining = deadline - time.monotonic()
-        if remaining > 0:
-            await asyncio.sleep(min(config.readiness_probe_interval_seconds, remaining))
-
-    return {
-        "ready": False,
-        "attempts": attempts,
-        "stable_successes": stable_successes,
-        "detail": (
-            f"IB Gateway was not fully ready after {config.readiness_timeout_seconds:.1f}s: "
-            f"{last_detail}"
-        ),
-    }
+        base = os.getenv("BROKER_RUNNER_URL", "http://broker-runner:8110").rstrip("/")
+        async with httpx.AsyncClient(timeout=config.readiness_probe_timeout_seconds) as http:
+            response = await http.get(base+"/readyz")
+            response.raise_for_status()
+            return response.json()
+    try:
+        await wait_for_dependency(read, lambda value: isinstance(value, dict) and
+            value.get("status") == "ready" and bool((value.get("connection") or {}).get("connected")),
+            signals=signals, services={"broker-runner"}, timeout=config.readiness_timeout_seconds)
+        return {"ready": True, "attempts": attempts, "detail": "Own Runner reported ready"}
+    except TimeoutError:
+        return {"ready": False, "attempts": attempts, "detail": "Runner readiness awaits a real source change"}
+    finally:
+        if client is not None:
+            await client.aclose()
 
 
 async def _restart_ib_gateway(
@@ -1984,22 +1898,12 @@ async def _restart_ib_gateway(
     result: dict[str, Any] = {}
     readiness: dict[str, Any] | None = None
     attempts_used = 0
-    for restart_attempt in range(1, config.restart_attempts + 1):
-        attempts_used = restart_attempt
-        result = dict(await controller.container_action(config.container, "restart"))
-        if not result.get("succeeded"):
-            break
+    attempts_used = 1
+    result = dict(await controller.container_action(config.container, "restart"))
+    if result.get("succeeded"):
         readiness = await _wait_for_ib_gateway_ready(config, controller)
-        if readiness.get("ready"):
-            result["detail"] = str(readiness.get("detail") or "IB Gateway is ready")
-            break
-        result["succeeded"] = False
-        result["detail"] = str(readiness.get("detail") or "IB Gateway readiness failed")
-        if restart_attempt < config.restart_attempts:
-            _log(
-                "ib gateway readiness failed; retrying container restart "
-                f"(attempt={restart_attempt}/{config.restart_attempts} detail={result['detail']})"
-            )
+        result["succeeded"] = bool(readiness.get("ready"))
+        result["detail"] = str(readiness.get("detail") or "Runner readiness is pending")
     result["restart_attempts"] = attempts_used
     if readiness is not None:
         result["readiness"] = readiness
@@ -2094,10 +1998,10 @@ async def _run_ib_gateway_watchdog_once(
     return result
 
 
-async def _flush_collector_events(collector: EventCollector) -> None:
+async def _flush_collector_events(collector: EventCollector) -> bool:
     events = collector.dequeue_batch(collector.flush_batch_size)
     if not events:
-        return
+        return True
 
     url = collector.audit_endpoint
     if not url:
@@ -2108,7 +2012,7 @@ async def _flush_collector_events(collector: EventCollector) -> None:
             details={"operation": "forward_audit_events"},
         )
         collector.requeue_front(events)
-        return
+        return False
     token = collector.auth_token
     timeout = collector.forward_timeout
     payload = {"events": events}
@@ -2132,6 +2036,7 @@ async def _flush_collector_events(collector: EventCollector) -> None:
     try:
         await asyncio.to_thread(_forward)
         collector.mark_forward_success(len(events))
+        return True
     except Exception as exc:
         failure_details = _forward_failure_metadata(exc, url=url, timeout=timeout)
         collector.mark_forward_failure(
@@ -2142,6 +2047,7 @@ async def _flush_collector_events(collector: EventCollector) -> None:
         )
         collector.requeue_front(events)
         _log(f"collector forward failed: {failure_details['reason']}; requeued {len(events)} events")
+    return False
 
 
 def _restore_states(
@@ -2820,8 +2726,8 @@ async def _enforce_license_targets(targets: Sequence[ServiceTarget]) -> None:
 
 
 def _license_suspends_service_watchdog() -> tuple[bool, dict[str, Any]]:
-    manager = LocalLicenseManager.default()
     try:
+        manager = LocalLicenseManager.default()
         snapshot = manager.snapshot()
     except Exception as exc:
         return True, {
@@ -2894,6 +2800,25 @@ async def _load_dynamic_scheduled_jobs_from_redis() -> list[ScheduledHttpJob] | 
         await client.aclose()
 
 
+async def _renew_schedule_status_cache(snapshot):
+    """Renew only the local applied-config lease; never reread the plans."""
+    redis_url = str(os.getenv("REDIS_URL") or "").strip()
+    key = str(os.getenv("SERVICE_WATCHDOG_DYNAMIC_SCHEDULE_STATUS_KEY")
+              or "cloud:studio-md:watchdog:schedules:status").strip()
+    if not redis_url or not key:
+        return False
+    from redis import asyncio as redis_asyncio
+    client = redis_asyncio.from_url(redis_url, decode_responses=True)
+    try:
+        await client.set(key, json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")), ex=300)
+        return True
+    except Exception:
+        _log("Applied schedule cache lease not renewed; awaiting source recovery")
+        return False
+    finally:
+        await client.aclose()
+
+
 def _merge_scheduled_jobs(
     static_jobs: list[ScheduledHttpJob],
     dynamic_jobs: list[ScheduledHttpJob],
@@ -2946,51 +2871,30 @@ async def _await_startup_readiness(
 ) -> set[str]:
     if max_wait <= 0 or not targets:
         return set()
-
-    started_at = time.monotonic()
-    pending = {target.name for target in targets}
-    seen_healthy: set[str] = set()
-    total = len(pending)
-
-    while pending:
-        checks = [asyncio.create_task(_check_health(target, timeout)) for target in targets]
-        results = await asyncio.gather(*checks, return_exceptions=True)
-        for target, raw_result in zip(targets, results):
-            if target.name not in pending:
-                continue
-            if isinstance(raw_result, Exception):
-                continue
-            if raw_result.healthy:
-                seen_healthy.add(target.name)
-                pending.discard(target.name)
-
-        if not pending:
-            _log("startup readiness reached; all services reported healthy at least once")
-            return seen_healthy
-
-        elapsed = time.monotonic() - started_at
-        remaining = max_wait - elapsed
-        sample = ", ".join(sorted(pending)[:3])
-        suffix = "..." if len(pending) > 3 else ""
-        _log(
-            "startup readiness pending "
-            f"{len(pending)}/{total} service(s): {sample}{suffix}; "
-            f"remaining_wait={max(0.0, remaining):.1f}s"
-        )
-        if remaining <= 0:
-            _log(
-                "startup readiness wait timed out; entering active monitoring with "
-                "failure counters enabled"
-            )
-            return seen_healthy
-        sleep_for = min(max(0.5, interval), remaining)
-        await asyncio.sleep(sleep_for)
-    return seen_healthy
+    from tools.watchdog_events import WatchdogEvents
+    events = WatchdogEvents()
+    events.start(targets, redis_url=str(os.getenv("REDIS_URL") or "").strip())
+    pending, seen = {target.name for target in targets}, set()
+    try:
+        async with asyncio.timeout(max_wait):
+            while pending:
+                await events.next()
+                selected = [target for target in targets if target.name in pending]
+                results = await asyncio.gather(*(_check_health(target, timeout) for target in selected), return_exceptions=True)
+                for target, result in zip(selected, results):
+                    if not isinstance(result, Exception) and result.healthy:
+                        seen.add(target.name)
+                        pending.remove(target.name)
+    except TimeoutError:
+        _log("Startup readiness deadline reached; awaiting service source notifications")
+    finally:
+        await events.close()
+    return seen
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Watch service /healthz endpoints and restart on repeated failures."
+        description="React to service lifecycle/config events and exact maintenance deadlines."
     )
     parser.add_argument(
         "--services",
@@ -3005,7 +2909,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--interval",
         type=float,
         default=float(os.getenv("SERVICE_WATCHDOG_INTERVAL", "20")),
-        help="Watch interval seconds (<=0 means run once).",
+        help="Legacy compatibility argument; <=0 runs once, otherwise wait for events.",
     )
     parser.add_argument(
         "--startup-delay",
@@ -3215,8 +3119,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"max_uptime={ib_gateway_watchdog.max_uptime_seconds:.1f}s, "
             f"cooldown={ib_gateway_watchdog.restart_cooldown_seconds:.1f}s, "
             f"readiness_timeout={ib_gateway_watchdog.readiness_timeout_seconds:.1f}s, "
-            f"stable_checks={ib_gateway_watchdog.readiness_stable_successes}, "
-            f"restart_attempts={ib_gateway_watchdog.restart_attempts}, "
+            
+            
             f"skip_us_equity_hours={ib_gateway_watchdog.skip_us_equity_market_hours})"
         )
     if studio_worker_pool_config.enabled:
@@ -3225,7 +3129,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"(script={studio_worker_pool_config.script_path}, "
             f"cwd={studio_worker_pool_config.cwd}, "
             f"timeout={studio_worker_pool_config.timeout:.1f}s, "
-            f"reconcile_interval={studio_worker_pool_config.reconcile_interval_seconds:.1f}s, "
+            f"trigger=source_events, "
             f"max_count={studio_worker_pool_config.max_count})"
         )
     if collector is not None:
@@ -3237,191 +3141,122 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
 
     async def _loop() -> None:
+        from tools.watchdog_events import WatchdogEvents
+        from tools.service_scheduler import next_due_time
+        events = WatchdogEvents()
+        once = interval <= 0
         active_scheduled_jobs = list(scheduled_jobs)
-        next_studio_worker_pool_reconcile_at: float = 0.0
-        studio_worker_pool_reconcile_task: asyncio.Task[dict[str, Any]] | None = None
-        studio_worker_pool_last_result: dict[str, Any] | None = None
-        last_ib_gateway_restart_at: datetime | None = None
-        next_ib_gateway_restart_attempt_at: datetime | None = None
-        license_watchdog_suspended_last = False
+        applied_schedule_status = None
+        license_suspended, license_snapshot = True, {}
+        last_ib_gateway_restart_at = None
+        next_ib_gateway_restart_attempt_at = None
+        worker_pool_last_result = None
+        startup_until = _utc_now()+timedelta(seconds=startup_max_wait)
+        if startup_max_wait > 0:
+            events.at("startup-ready", startup_until)
+        if collector is not None:
+            collector.on_change = events.notify_threadsafe
         if startup_delay > 0:
-            _log(f"startup delay {startup_delay:.1f}s")
             await asyncio.sleep(startup_delay)
-        license_suspended, license_snapshot = _license_suspends_service_watchdog()
-        if license_suspended:
-            license_watchdog_suspended_last = True
-            _reset_service_failure_state_for_license_suspend(states)
-            _log(
-                "service health watchdog suspended by local license state "
-                f"(license_state={license_snapshot.get('license_state')} "
-                f"activation_required={bool(license_snapshot.get('activation_required'))})"
-            )
-        if startup_max_wait > 0 and not license_suspended:
-            _log(
-                "startup readiness wait enabled "
-                f"(max_wait={startup_max_wait:.1f}s)"
-            )
-            ready_targets = await _await_startup_readiness(
-                targets=targets,
-                timeout=timeout,
-                interval=max(1.0, interval),
-                max_wait=startup_max_wait,
-            )
-            for target_name in ready_targets:
-                states.setdefault(target_name, ServiceState()).seen_healthy = True
-
-        while True:
-            if studio_worker_pool_config.enabled and collector is not None:
-                now_monotonic = time.monotonic()
-                if (
-                    studio_worker_pool_reconcile_task is not None
-                    and studio_worker_pool_reconcile_task.done()
-                ):
+        if once:
+            events.notify("startup")
+        else:
+            events.start(targets, gateway=ib_gateway_watchdog,
+                worker_pool=studio_worker_pool_config.enabled,
+                redis_url=str(os.getenv("REDIS_URL") or "").strip())
+        try:
+            while True:
+                batch = await events.next()
+                startup = "startup" in batch
+                deadlines = batch.get("deadline", set())
+                license_change = startup or "license" in batch or "license" in deadlines
+                schedules_change = startup or "schedules" in batch
+                full_services = startup or "startup-ready" in deadlines or license_change or "maintenance" in batch or "*" in batch.get("services", set())
+                if license_change:
+                    await _enforce_license_targets(targets)
+                    license_suspended, license_snapshot = _license_suspends_service_watchdog()
+                    lease = license_snapshot.get("runtime_lease") or {}
+                    candidates = [_parse_timestamp(lease.get(key)) for key in ("expires_at", "offline_hard_deadline_at")]
+                    candidates += [_parse_timestamp(license_snapshot.get("binding_grace_expires_at"))]
+                    future = [at for at in candidates if at is not None and at > _utc_now()]
+                    events.at("license", min(future) if future else None)
+                    if license_suspended:
+                        _reset_service_failure_state_for_license_suspend(states)
+                if schedules_change:
+                    dynamic = await _load_dynamic_scheduled_jobs_from_redis()
+                    if dynamic is not None:
+                        active_scheduled_jobs = _merge_scheduled_jobs(scheduled_jobs, dynamic)
+                        if str(os.getenv("REDIS_URL") or "").strip():
+                            applied_schedule_status = {"loadedAt": _utc_now().isoformat(), "jobs": [job.name for job in dynamic]}
+                            events.at("schedule-cache", _utc_now()+timedelta(seconds=270))
+                    for name in list(events.deadlines):
+                        if name.startswith("cron:"):
+                            events.at(name, None)
+                if "schedule-cache" in deadlines and applied_schedule_status is not None:
+                    if await _renew_schedule_status_cache(applied_schedule_status):
+                        events.at("schedule-cache", _utc_now()+timedelta(seconds=270))
+                selected_names = set(batch.get("services", set()))
+                selected_names.update(name[7:] for name in deadlines if name.startswith("health:"))
+                selected = [target for target in targets if full_services or target.name in selected_names]
+                if selected and not license_suspended:
+                    for target in selected:
+                        state = states.setdefault(target.name, ServiceState())
+                        # Native process failure or the end of a real failure grace
+                        # window replaces repeated HTTP samples as the retry gate.
+                        if target.name in batch.get("failure", set()) or "health:"+target.name in deadlines:
+                            state.failures = max(state.failures, int(target.max_failures or max_failures)-1)
+                    effective = [replace(target, restart_before_first_healthy=False)
+                        if not states[target.name].seen_healthy and _utc_now() < startup_until else target
+                        for target in selected]
+                    await _run_once(targets=effective, states=states, timeout=timeout,
+                        check_interval=0, max_failures=max_failures, restart_timeout=restart_timeout,
+                        restart_cooldown=restart_cooldown, post_restart_grace=post_restart_grace,
+                        min_uptime_before_restart=min_uptime_before_restart,
+                        min_unhealthy_duration=min_unhealthy_duration)
+                    for target in selected:
+                        state = states[target.name]
+                        if (state.first_failure_at is not None and state.seen_healthy
+                                and (state.last_restart_at is None or state.last_restart_at < state.first_failure_at)):
+                            at = state.first_failure_at + timedelta(seconds=min_unhealthy_duration)
+                            if state.first_healthy_at is not None:
+                                at = max(at, state.first_healthy_at+timedelta(seconds=min_uptime_before_restart))
+                            events.at("health:"+target.name, at)
+                        else:
+                            events.at("health:"+target.name, None)
+                gateway_change = startup or "gateway" in batch or bool({"gateway-max", "gateway-retry"} & deadlines)
+                if gateway_change and ib_gateway_watchdog.enabled:
+                    result = await _run_ib_gateway_watchdog_once(ib_gateway_watchdog,
+                        last_restart_at=last_ib_gateway_restart_at,
+                        next_attempt_at=next_ib_gateway_restart_attempt_at)
+                    if result is not None:
+                        if result.get("succeeded"):
+                            last_ib_gateway_restart_at = _utc_now()
+                            next_ib_gateway_restart_attempt_at = None
+                        elif result.get("blocked"):
+                            next_ib_gateway_restart_attempt_at = _parse_timestamp(result.get("retry_at"))
+                            events.at("gateway-retry", next_ib_gateway_restart_attempt_at)
                     try:
-                        studio_worker_pool_last_result = studio_worker_pool_reconcile_task.result()
-                    except Exception as exc:
-                        studio_worker_pool_last_result = {
-                            "succeeded": False,
-                            "detail": str(exc).strip() or type(exc).__name__,
-                            "reason": "watchdog_periodic_reconcile",
-                            "source": "service-watchdog",
-                        }
-                    if studio_worker_pool_last_result.get("succeeded"):
-                        _log(
-                            "studio worker pool reconcile completed "
-                            f"(duration_ms={studio_worker_pool_last_result.get('duration_ms')})"
-                        )
-                    else:
-                        _log(
-                            "studio worker pool reconcile failed "
-                            f"(detail={studio_worker_pool_last_result.get('detail')})"
-                        )
-                    studio_worker_pool_reconcile_task = None
-                if (
-                    studio_worker_pool_reconcile_task is None
-                    and now_monotonic >= next_studio_worker_pool_reconcile_at
-                ):
-                    studio_worker_pool_reconcile_task = asyncio.create_task(
-                        asyncio.to_thread(
-                            collector.reconcile_studio_worker_pool_from_config,
-                        ),
-                        name="studio-worker-pool-reconcile",
-                    )
-                    next_studio_worker_pool_reconcile_at = (
-                        now_monotonic
-                        + studio_worker_pool_config.reconcile_interval_seconds
-                    )
-            dynamic_scheduled_jobs = await _load_dynamic_scheduled_jobs_from_redis()
-            if dynamic_scheduled_jobs is not None:
-                active_scheduled_jobs = _merge_scheduled_jobs(
-                    scheduled_jobs,
-                    dynamic_scheduled_jobs,
-                )
-            await _enforce_license_targets(targets)
-            license_suspended, license_snapshot = _license_suspends_service_watchdog()
-            if license_suspended:
-                _reset_service_failure_state_for_license_suspend(states)
-                if not license_watchdog_suspended_last:
-                    _log(
-                        "service health watchdog suspended by local license state "
-                        f"(license_state={license_snapshot.get('license_state')} "
-                        f"activation_required={bool(license_snapshot.get('activation_required'))})"
-                    )
-                license_watchdog_suspended_last = True
-                if collector is not None:
-                    await _flush_collector_events(collector)
-                if active_scheduled_jobs:
-                    await run_due_jobs(
-                        active_scheduled_jobs,
-                        scheduled_job_states,
-                        logger=_log,
-                    )
-                _save_state(
-                    {
-                        "updated_at": _utc_now().isoformat(),
-                        "services": {
-                            target.name: states.setdefault(target.name, ServiceState()).to_payload()
-                            for target in targets
-                        },
-                        "license_suspended": {
-                            "active": True,
-                            "license_state": license_snapshot.get("license_state"),
-                            "activation_required": bool(license_snapshot.get("activation_required")),
-                        },
-                        "collector": collector.stats() if collector is not None else None,
-                        "scheduled_jobs": {
-                            name: state.to_payload()
-                            for name, state in scheduled_job_states.items()
-                        },
-                    }
-                )
-                if interval <= 0:
-                    break
-                await asyncio.sleep(interval)
-                continue
-            if license_watchdog_suspended_last:
-                _log(
-                    "service health watchdog resumed after local license state cleared "
-                    f"(license_state={license_snapshot.get('license_state')} "
-                    f"activation_required={bool(license_snapshot.get('activation_required'))})"
-                )
-            license_watchdog_suspended_last = False
-            await _run_once(
-                targets=targets,
-                states=states,
-                timeout=timeout,
-                check_interval=max(1.0, interval),
-                max_failures=max_failures,
-                restart_timeout=restart_timeout,
-                restart_cooldown=restart_cooldown,
-                post_restart_grace=post_restart_grace,
-                min_uptime_before_restart=min_uptime_before_restart,
-                min_unhealthy_duration=min_unhealthy_duration,
-            )
-            if ib_gateway_watchdog.enabled:
-                ib_result = await _run_ib_gateway_watchdog_once(
-                    ib_gateway_watchdog,
-                    last_restart_at=last_ib_gateway_restart_at,
-                    next_attempt_at=next_ib_gateway_restart_attempt_at,
-                )
-                if ib_result is not None:
-                    if ib_result.get("succeeded"):
-                        last_ib_gateway_restart_at = _utc_now()
-                        next_ib_gateway_restart_attempt_at = None
-                        _log(
-                            "ib gateway restart triggered "
-                            f"(reason={ib_result.get('reason')} uptime={ib_result.get('uptime_seconds')})"
-                        )
-                        if ib_gateway_watchdog.post_restart_grace_seconds > 0:
-                            await asyncio.sleep(ib_gateway_watchdog.post_restart_grace_seconds)
-                    elif ib_result.get("blocked"):
-                        parsed_retry_at = _parse_timestamp(ib_result.get("retry_at"))
-                        if parsed_retry_at is not None:
-                            next_ib_gateway_restart_attempt_at = parsed_retry_at
-                        _log(
-                            "ib gateway restart deferred "
-                            f"(reason={ib_result.get('reason')} detail={ib_result.get('detail')} "
-                            f"retry_at={ib_result.get('retry_at')})"
-                        )
-                    elif ib_result.get("reason") == "container_not_found":
-                        _log(str(ib_result.get("detail")))
-            if collector is not None:
-                await _flush_collector_events(collector)
-            if active_scheduled_jobs:
-                await run_due_jobs(
-                    active_scheduled_jobs,
-                    scheduled_job_states,
-                    logger=_log,
-                )
-            _save_state(
-                {
-                    "updated_at": _utc_now().isoformat(),
-                    "services": {
-                        target.name: states.setdefault(target.name, ServiceState()).to_payload()
-                        for target in targets
-                    },
+                        status = await DockerRuntimeController(host=ib_gateway_watchdog.docker_host).fetch_container_status(ib_gateway_watchdog.container)
+                        started = _parse_timestamp(status.get("started_at"))
+                        if status.get("running") and started is not None:
+                            events.at("gateway-max", started+timedelta(seconds=ib_gateway_watchdog.max_uptime_seconds))
+                    except Exception:
+                        _log("Gateway lifecycle evidence unavailable; awaiting native event")
+                if collector is not None and studio_worker_pool_config.enabled and (startup or "worker-pool" in batch):
+                    worker_pool_last_result = await asyncio.to_thread(collector.reconcile_studio_worker_pool_from_config)
+                if collector is not None and (startup or "audit" in batch):
+                    forwarded = await _flush_collector_events(collector)
+                    # Drain a successful bounded batch without waiting for a clock.
+                    if collector.queue_size() and forwarded:
+                        events.notify("audit")
+                if startup or schedules_change or any(name.startswith("cron:") for name in deadlines):
+                    await run_due_jobs(active_scheduled_jobs, scheduled_job_states, logger=_log)
+                    for job in active_scheduled_jobs:
+                        events.at("cron:"+job.name, next_due_time(job))
+                _save_state({"updated_at": _utc_now().isoformat(),
+                    "services": {target.name: states.setdefault(target.name, ServiceState()).to_payload() for target in targets},
                     "config": {
-                        "interval": interval,
+                        "interval": 0, "event_driven": True,
                         "timeout": timeout,
                         "max_failures": max_failures,
                         "restart_timeout": restart_timeout,
@@ -3446,34 +3281,22 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "scheduled_jobs_enabled": bool(scheduled_jobs),
                         "scheduled_jobs": [job.name for job in scheduled_jobs],
                     },
+                    "license_suspended": {"active": license_suspended,
+                        "license_state": license_snapshot.get("license_state")},
                     "collector": collector.stats() if collector is not None else None,
-                    "scheduled_jobs": {
-                        name: state.to_payload()
-                        for name, state in scheduled_job_states.items()
-                    },
-                    "ib_gateway_watchdog": {
-                        "enabled": ib_gateway_watchdog.enabled,
+                    "scheduled_jobs": {name: state.to_payload() for name, state in scheduled_job_states.items()},
+                    "ib_gateway_watchdog": {"enabled": ib_gateway_watchdog.enabled,
                         "container": ib_gateway_watchdog.container,
-                        "last_restart_at": (
-                            last_ib_gateway_restart_at.isoformat()
-                            if last_ib_gateway_restart_at is not None
-                            else None
-                        ),
-                    },
-                    "studio_worker_pool_watchdog": {
-                        "enabled": studio_worker_pool_config.enabled,
-                        "reconcile_interval_seconds": studio_worker_pool_config.reconcile_interval_seconds,
-                        "reconcile_active": bool(
-                            studio_worker_pool_reconcile_task is not None
-                            and not studio_worker_pool_reconcile_task.done()
-                        ),
-                        "last_result": studio_worker_pool_last_result,
-                    },
-                }
-            )
-            if interval <= 0:
-                break
-            await asyncio.sleep(interval)
+                        "last_restart_at": last_ib_gateway_restart_at.isoformat() if last_ib_gateway_restart_at else None},
+                    "studio_worker_pool_watchdog": {"enabled": studio_worker_pool_config.enabled,
+                                                   "event_driven": True, "reconcile_interval_seconds": 0,
+                                                   "last_result": worker_pool_last_result}})
+                if once:
+                    return
+        finally:
+            if collector is not None:
+                collector.on_change = None
+            await events.close()
 
     try:
         asyncio.run(_loop())
