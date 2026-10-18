@@ -1,0 +1,151 @@
+{
+  "schema": "ati.options.followup-ui/v1",
+  "updated_at": "2026-10-18T08:10:02.345267+00:00",
+  "mode": "READONLY_AND_RESEARCH_DRAFT_ONLY",
+  "no_real_or_paper_orders": true,
+  "actual_cases": {
+    "original_confirmed_archive": {
+      "status": "PASS",
+      "plan_version": 2,
+      "plan_hash": "bc9f96df252eab1bd6df7e47eb12f84723e2fd61c96c86f7e67434176202142d",
+      "plan_id": "plan_3543506a-c8fb-443f-bf55-7a15fdc903a3",
+      "source_entry_A": [
+        "2.37",
+        "1.59"
+      ],
+      "market_subscription_created": false
+    },
+    "account_limits": {
+      "status": "CORRECT_BLOCK_VISIBLE_AFTER_EXPLICIT_RETRY",
+      "code": "EXECUTION_TARGET_CHANGED",
+      "fallback_form_or_zero": false,
+      "changes": false,
+      "projection_as_of": "2026-10-18T08:06:17Z",
+      "current_generation": 17,
+      "risk_generation": 0,
+      "same_profile": false,
+      "same_generation": false
+    },
+    "retained_receipt_export": {
+      "status": "ACTUAL_DOWNLOAD_PASS",
+      "revision": 4,
+      "item_statuses": [
+        "REVIEWED"
+      ],
+      "sha256": "0af821628a6863cb843856b127431580b044688572cda0d8f4baf4a794df69a8",
+      "accept_called": false
+    },
+    "mobile_baskets375": {
+      "status": "PASS",
+      "viewport": 375,
+      "document_width": 375,
+      "grid_columns": "281px",
+      "cards_at_capture": 16
+    },
+    "mobile_inbox375": {
+      "status": "PASS_AFTER_FIX",
+      "before_document_width": 389,
+      "after_document_width": 375,
+      "viewport": 375,
+      "table_wrapper_client_width": 273,
+      "table_wrapper_scroll_width": 386,
+      "table_wrapper_overflow_x": "auto"
+    },
+    "tablet_inbox760": {
+      "status": "PASS",
+      "viewport": 760,
+      "document_width": 760,
+      "screenshot_raster_is_not_viewport_proof": true
+    },
+    "mobile_import_dialog375": {
+      "status": "PASS",
+      "viewport": 375,
+      "document_width": 375,
+      "dialog_left": 16,
+      "dialog_right": 359,
+      "dialog_client_width": 341,
+      "dialog_scroll_width": 341,
+      "visible_buttons_outside_viewport": 0,
+      "existing_items": 7,
+      "mutations": 0
+    },
+    "tablet_import_dialog760": {
+      "status": "PASS",
+      "viewport": 760,
+      "document_width": 760,
+      "dialog_left": 22.796875,
+      "dialog_right": 737.1953125,
+      "dialog_client_width": 712,
+      "dialog_scroll_width": 712,
+      "mutations": 0
+    },
+    "s14_imports": {
+      "status": "ACTUAL_PASS",
+      "reference": "data/options/acceptance/native-s14-local-import-20261018.json",
+      "catalog_total": 18,
+      "drafts": 18,
+      "confirmed": 0,
+      "running": 0,
+      "valid_or_preparing": 7,
+      "historical": 11
+    }
+  },
+  "proofs": {
+    "local-account-limits-blocked.ax.txt": {
+      "bytes": 12872,
+      "sha256": "213f3d0d10be2076134e460b70796a247ad5673b5e7a2faa0e7eab852010ac7c"
+    },
+    "local-account-limits-blocked.png": {
+      "bytes": 66445,
+      "sha256": "2a48ac23d1a081201e2e6e29264d10bf10bfcfe3c6ff7366ac1205c7a3f909e8"
+    },
+    "local-baskets-mobile375.ax.txt": {
+      "bytes": 17921,
+      "sha256": "6d7386a000198e27bbb17c7ba0467fc1aed5fbfd1ca810868d853a0d552cd2ee"
+    },
+    "local-baskets-mobile375.png": {
+      "bytes": 35944,
+      "sha256": "58a137742f4a78b38741b5ffdbf941892fbacecceb4e081ec0463631dccf6ea8"
+    },
+    "local-import-dialog-mobile375.png": {
+      "bytes": 37389,
+      "sha256": "c7492b2021b2a89f71aa8ea24dbb35e985a96415719c3a07d2379480d35944ab"
+    },
+    "local-inbox-mobile375.png": {
+      "bytes": 32716,
+      "sha256": "03ed7c20b1a016639a5719d3879d0911942eb3282b52519f2b0d08a34e7560a5"
+    },
+    "local-inbox-tablet760.png": {
+      "bytes": 36975,
+      "sha256": "4b1e9a02138d3af661be22b15f2618d40ae10c04362873ddf040641e9a0ab29f"
+    },
+    "local-original-confirmed-snapshot.ax.txt": {
+      "bytes": 1956,
+      "sha256": "0129780373a388baf47bb4919e5d069620cf4e83f10486601bd2247d4c9af363"
+    },
+    "local-original-confirmed-snapshot.png": {
+      "bytes": 58714,
+      "sha256": "74485e9a55b575f02e67f413667f93ab73bdf114e537a06e75bfe46d689e8653"
+    },
+    "retained-reviewed-receipt.json": {
+      "bytes": 788,
+      "sha256": "0af821628a6863cb843856b127431580b044688572cda0d8f4baf4a794df69a8"
+    },
+    "s14-bearish-accepted.ax.txt": {
+      "bytes": 19144,
+      "sha256": "c9ef9f1ba190e92ce868f4734e802bcc2c7cc07d9d19daac30548f320116a129"
+    },
+    "s14-bearish-accepted.png": {
+      "bytes": 71996,
+      "sha256": "040718da4afbb4a81271038398c84e2365ce374e9cd899a30f08b2f488ce0fc5"
+    },
+    "s14-bullish-accepted.ax.txt": {
+      "bytes": 19617,
+      "sha256": "2e36422f03b3a98a0f48a7c536111618d0920898aece763dbf340ecf1bde94c0"
+    },
+    "s14-bullish-accepted.png": {
+      "bytes": 72031,
+      "sha256": "7a81146de83bffc34f00e2669c9803e8f933404290b2cbdb77c281bbec7990de"
+    }
+  }
+}
