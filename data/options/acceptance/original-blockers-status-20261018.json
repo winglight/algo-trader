@@ -1,0 +1,81 @@
+{
+  "schema": "ati.options.original-blockers-status/v1",
+  "as_of": "2026-10-18",
+  "scope": "No real or PAPER orders. Status counts refer to original10 categories; implementation completion is distinct from actual market/trade coverage.",
+  "original_category_counts": {
+    "implemented_or_nontrading_accepted": 3,
+    "partial_or_open": 6,
+    "excluded_by_user": 1
+  },
+  "items": [
+    {
+      "id": "SERVICE_STABILITY",
+      "status": "PARTIAL",
+      "result": "Redis读取失败误停修复已加载；核心容器稳定运行，非交易研究/导入路径已有实际证据；完整当前交易计划主流程仍未闭环。"
+    },
+    {
+      "id": "LOCAL_MARKET",
+      "status": "PARTIAL",
+      "result": "原生历史K线与导入合约图已显示；SSE消费者实测0→2→2→0，Cloud租约恢复续期；新鲜Bid/Ask、上游ACK和同步净清算仍未证明。"
+    },
+    {
+      "id": "CONFIRMABLE_PLAN",
+      "status": "OPEN",
+      "result": "当前16个本地草案、0确认、0运行。旧Oct16合约已失效；当前有效合约仍待真实开放日/新鲜数据下生成可确认计划。"
+    },
+    {
+      "id": "PRETRADE_DATA_CHAIN",
+      "status": "PARTIAL",
+      "result": "读取、能力、账户/代次与合约身份校验的修复及回归已通过；原资金/报价同步/锁竞争问题未由当前完整计划或交易验收全部证明。"
+    },
+    {
+      "id": "PRICING",
+      "status": "PARTIAL",
+      "result": "S10精度已有回放回归；S18旧1.10>1.00组合仍无效，未重新得到有效0DTE组合。"
+    },
+    {
+      "id": "S14_S17_IMPLEMENTATION",
+      "status": "IMPLEMENTED",
+      "result": "四个选择模板已实现并发布精确版本；真实候选所需事件/研究假设/独立波动或IV参考证据仍另行列为覆盖未完成。"
+    },
+    {
+      "id": "SEVEN_TRADING_TEMPLATES",
+      "status": "IMPLEMENTED",
+      "result": "T02/T04/T06/T07/T08/T09/T10已实现；本地8规则可见且逐项帮助可用。实际启动/保护/撤改/成交分支按用户指令不执行。"
+    },
+    {
+      "id": "S03_S08_S09_S13_CANDIDATES",
+      "status": "NON_TRADING_ACCEPTED",
+      "result": "四个模板已通过原生MCP实际筛选、评估、保存，并逐一在本地复核接受为草案；分别找到1/24/1256/3个候选，无成交覆盖声明。"
+    },
+    {
+      "id": "REAL_TRADING_ACCEPTANCE",
+      "status": "EXCLUDED_BY_USER",
+      "result": "27轮及AI到执行、自动启动、撤改限价、成交回传等新交易分支没有执行，本轮不列作通过。"
+    },
+    {
+      "id": "ALL_PAGES_AND_CONTROLS",
+      "status": "PARTIAL_FINITE_AUDIT_DONE",
+      "result": "Studio12路由83控件路径/24弹窗路径及Local12导航/工作区已建立有限审计；G01–G07控件修复已通过实际UI读取/交互，G07新popup目标未由CUA暴露；不声称所有视口/错误态/交易态逐像素一比一。"
+    }
+  ],
+  "goals": {
+    "all_selected_combinations_local_import": "PARTIAL:16 drafts, remaining sourced-profile/valid0DTE/horizon evidence and confirmable plan unresolved",
+    "native_mcp_workflow": "PARTIAL:real research/selection/import passes; validity correctly blocked closed calendar; server16 tools/current connector cached13",
+    "prototype_parity": "PARTIAL:finite nonmarket control audit and fixes verified; no claim of all transaction states/pixel identity"
+  },
+  "evidence": [
+    "data/options/acceptance/native-local-import-remaining-20261018.json",
+    "data/options/acceptance/local-final-control-ui-20261018.json",
+    "data/options/acceptance/local-market-disconnect-cleanup-20261018.json",
+    "cloud/data/options/acceptance/remaining-profile-input-gaps-20261018.json"
+  ],
+  "remaining_research_coverage": [
+    "S14:explicit sourced direction/horizon hypothesis",
+    "S15:event identity/time and independent expected move",
+    "S16:event realization and independent forward volatility hypothesis",
+    "S17:independent per-contract reference IV surface",
+    "S18:valid0DTE snapshot/combination",
+    "S19:matching30–60DTE/cash collateral research scope"
+  ]
+}

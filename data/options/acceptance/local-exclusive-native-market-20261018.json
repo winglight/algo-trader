@@ -1,0 +1,74 @@
+{
+  "schema": "ati.options.local-exclusive-native-market/v1",
+  "mode": "NON_TRADING",
+  "temporary_priority": "LOCAL",
+  "cloud_native_streams_enabled_during_check": false,
+  "cloud_native_lease_families_empty_at": "2026-10-18T06:12:53Z",
+  "local_workspace": "basket_180d2ed0e458e2095e2024cc032babb0fdf805d033183c89d4b0d76e8f37fd60",
+  "historical_date_ny": "2026-10-16",
+  "actual_results": {
+    "local_consumers_registered": {
+      "option_quotes": 1,
+      "option_underlying_quotes": 1
+    },
+    "connection_limit_error_reproduced": false,
+    "native_subscription_ack_proved": false,
+    "fresh_quotes_proved": false,
+    "underlying_native_candles_visually_rendered": true,
+    "option_native_candles_visually_rendered": true,
+    "history_window": "09:30:00–16:15:00 ET",
+    "pagination": "WINDOW_FULLY_READ",
+    "source_coverage": "PARTIAL",
+    "net_liquidation_reference": "UNKNOWN_NO_SYNCHRONIZED_FRESH_QUOTES"
+  },
+  "limitations": [
+    "Registered consumer count and waiting UI do not prove upstream subscription ACK. Existing adapter discards native subscription messages.",
+    "Historical trade candles are not live Bid/Ask and cannot substitute for executable prices or synchronized net liquidation.",
+    "No plans confirmed, grants, starts, orders, replacements or cancellations performed."
+  ],
+  "cloud_restored": true,
+  "evidence": [
+    {
+      "path": "data/options/acceptance/ui-20261018/local-exclusive-native-history.png",
+      "sha256": "e6eccbb9f05333e65f1fb3fce66e93b29b300919bfa8dcfebd96b78f01345333"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-exclusive-native-history.ax.txt",
+      "sha256": "4bde056cf9809161ca44669de126af8e56e181d015e7528cc94d515b07e61e41"
+    }
+  ],
+  "cloud_restoration": {
+    "native_streams_enabled": true,
+    "health_and_ready": "HEALTHY",
+    "first_lease_sample": "2026-10-18T06:52:11Z",
+    "first_ttl_seconds": [
+      110,
+      110
+    ],
+    "renewed_lease_sample": "2026-10-18T06:53:05Z",
+    "renewed_ttl_seconds": [
+      119,
+      118
+    ],
+    "same_lease_ids": true,
+    "local_consumers_after_restoration": 0,
+    "upstream_subscription_ack_proved": false
+  },
+  "disconnect_cleanup": {
+    "status": "ACTUAL_BROWSER_PASS",
+    "sequence": [
+      0,
+      2,
+      2,
+      0
+    ],
+    "steps": [
+      "before workspace",
+      "workspace entered",
+      "historical day refresh",
+      "left workspace"
+    ],
+    "evidence": "data/options/acceptance/local-market-disconnect-cleanup-20261018.json",
+    "forced_stream_stops": 0
+  }
+}

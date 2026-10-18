@@ -163,5 +163,12 @@
     "no_service_restart": true,
     "no_shared_summary_edit": true,
     "test_data_in_docs": false
+  },
+  "latest_actual_ui": {
+    "status": "FINITE_CONTROLS_VERIFIED_WITH_EXPLICIT_POPUP_LIMIT",
+    "evidence": "data/options/acceptance/local-final-control-ui-20261018.json",
+    "coverage_copy": "ACTUAL PASS:5Min79 bars, sourcePARTIAL/page complete/cursor exhausted explicitly distinguished",
+    "notification_link": "ACTUAL RENDER PASS:48 matching LocalBasket links on existing50row page; unread state unchanged",
+    "popup_limit": "Configured G07 link rendered and clicked; IAB exposed no new popup destination tab, not asserted."
   }
 }

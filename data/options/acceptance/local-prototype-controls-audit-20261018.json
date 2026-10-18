@@ -1,7 +1,7 @@
 {
   "schema": "ati.options.local-prototype-control-audit/v1",
   "date": "2026-10-18",
-  "status": "PARTIAL_EXPLICIT_CONTROL_GAPS",
+  "status": "FINITE_NONMARKET_CONTROL_GAPS_RESOLVED_WITH_EXPLICIT_RUNTIME_LIMITATIONS",
   "scope": "12 Local navigation entries plus workspace; static prototype/source comparison, prior actual read-only page captures, isolated DOM/native-schema MariaDB tests. No workspace or upstream subscription opened during this audit.",
   "baseline": [
     "cloud/docs/ati_options_v9/ATI_Local_Options_V9.html",
@@ -74,7 +74,7 @@
       ],
       "verification": "SOURCE_AND_PRIOR_RUNTIME_PASS",
       "notes": [
-        "未再次批量标已读。原型“查看组合”被审计详情路径替代；LocalBasket事件可再提供直接组合快捷链接。"
+        "No additional read-state mutation. LocalBasket notifications with explicit aggregate ID now retain audit detail and add encoded owned basket link; no ID/other event types do not guess a link."
       ]
     },
     {
@@ -243,7 +243,32 @@
       "proof": "18 backend tests including2 real MariaDB tests; frontend-options/tests/basket-library.cjs PASS"
     }
   ],
-  "remaining_specific_nonmarket_gaps": [
+  "intentional_production_adaptations": [
+    "No synthetic demo loader, clock advance, quote playback speed or fake broker controls in real Local UI.",
+    "Signed automatic receipt/ACK delivery replaces HTML demo file transport; local export is still only retained evidence.",
+    "Six additional service operation pages have no standalone visual baseline in the V9 HTML; each is explicitly audited above."
+  ],
+  "verification": {
+    "unit_and_event_tests": "16 passed",
+    "isolated_mariadb": "2 passed, own temporary database/container stopped and removed",
+    "dom": [
+      "archive-snapshot.cjs PASS",
+      "import-receipt.cjs PASS",
+      "basket-library.cjs PASS"
+    ],
+    "frontend_build": "tsc --noEmit and Vite 45 modules PASS",
+    "new_runtime_status": "Waiting for root safe reload/read; independent CUA browser inventory became empty, no alternate browser technology used."
+  },
+  "prior_evidence_index": "data/options/acceptance/local-ui-parity-20261018.json",
+  "boundaries": {
+    "no_trading": true,
+    "no_upload_consent_change": true,
+    "no_shared_summary_edit": true,
+    "no_upstream_subscriptions_created": true,
+    "no_shared_container_restarts": true,
+    "test_data_in_docs": false
+  },
+  "historical_remaining_specific_nonmarket_gaps": [
     {
       "id": "G01",
       "page": "performance",
@@ -303,29 +328,17 @@
       "market_required": false
     }
   ],
-  "intentional_production_adaptations": [
-    "No synthetic demo loader, clock advance, quote playback speed or fake broker controls in real Local UI.",
-    "Signed automatic receipt/ACK delivery replaces HTML demo file transport; local export is still only retained evidence.",
-    "Six additional service operation pages have no standalone visual baseline in the V9 HTML; each is explicitly audited above."
-  ],
-  "verification": {
-    "unit_and_event_tests": "16 passed",
-    "isolated_mariadb": "2 passed, own temporary database/container stopped and removed",
-    "dom": [
-      "archive-snapshot.cjs PASS",
-      "import-receipt.cjs PASS",
-      "basket-library.cjs PASS"
+  "remaining_specific_nonmarket_gaps": [],
+  "latest_resolution": {
+    "source_commits": [
+      "2a663e932",
+      "a16fbda32",
+      "f99ddcfdd",
+      "ceca5eee9"
     ],
-    "frontend_build": "tsc --noEmit and Vite 45 modules PASS",
-    "new_runtime_status": "Waiting for root safe reload/read; independent CUA browser inventory became empty, no alternate browser technology used."
-  },
-  "prior_evidence_index": "data/options/acceptance/local-ui-parity-20261018.json",
-  "boundaries": {
-    "no_trading": true,
-    "no_upload_consent_change": true,
-    "no_shared_summary_edit": true,
-    "no_upstream_subscriptions_created": true,
-    "no_shared_container_restarts": true,
-    "test_data_in_docs": false
+    "actual_ui_evidence": "data/options/acceptance/local-final-control-ui-20261018.json",
+    "implementation_and_regressions": "data/options/acceptance/local-readonly-controls-completion-20261018.json",
+    "seven_controls": "G01–G06 actual read/interaction passed; G07 configured link rendered/clicked; popup destination not exposed by CUA.",
+    "scope": "Historical audit details above remain dated observations. No claim of all trade states, viewports or pixel identity. Market freshness and confirmable plan remain open."
   }
 }

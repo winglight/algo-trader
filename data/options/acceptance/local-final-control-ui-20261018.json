@@ -1,0 +1,186 @@
+{
+  "schema": "ati.options.local-final-control-ui/v1",
+  "date": "2026-10-18",
+  "mode": "NON_TRADING",
+  "controls": {
+    "G01": {
+      "status": "ACTUAL_UI_PASS",
+      "result": "Actual win-rate column rendered; provisional-only round remains unknown. After reload, explicit server sort asc and desc both return actual rows without error. All retained rates unknown; numerical ordering is proved by regression cases, not this sample.",
+      "sort_routes": [
+        "/options/performance?sort=win_rate&direction=asc",
+        "/options/performance?sort=win_rate&direction=desc"
+      ]
+    },
+    "G05": {
+      "status": "ACTUAL_UI_PASS",
+      "result": "T01 v1 opens lazy read-only modal on same performance route; actual PAPER closed round -81/+85, fees3.642408 PROVISIONAL, net0.357592."
+    },
+    "G06": {
+      "status": "ACTUAL_UI_PASS",
+      "result": "Pre-consent field introduction opens and closes; upload consent remains OFF revision2, pending ACK0."
+    },
+    "G04": {
+      "status": "ACTUAL_UI_PASS",
+      "result": "S13 card settings shortcut opens existing trade-settings at ?intent=settings; close returns /options/baskets; no fields changed or saved.",
+      "consumer_samples": [
+        {
+          "at": "2026-10-18T06:56:17.877847Z",
+          "phase": "before",
+          "count": 0
+        },
+        {
+          "at": "2026-10-18T06:58:37.563431Z",
+          "phase": "open",
+          "count": 0
+        },
+        {
+          "at": "2026-10-18T06:59:00.613027Z",
+          "phase": "closed",
+          "count": 0
+        }
+      ],
+      "all_channels_and_options_single_listeners_empty": true
+    },
+    "G07": {
+      "status": "ACTUAL_UI_LINK_RENDER_PASS",
+      "result": "Reselect modal renders configured public Studio origin http://localhost:5274/ with target=_blank; exact link clicked. CUA did not expose a newly opened tab, so no separate popup destination assertion. Existing Cloud same origin is functional."
+    },
+    "G03": {
+      "status": "ACTUAL_UI_PASS",
+      "result": "Lifecycle and valuation components both loaded in this Local Options process; installed SDK0.2.0rc10. Lifecycle algorithm undeclared/unknown; valuation american_escrowed_crr.v1. No remote deployment equivalence claim."
+    },
+    "G02": {
+      "status": "ACTUAL_UI_PASS",
+      "result": "S13 SPY769C Oct21 clicked; Friday Oct16 native candles rendered with200bars. Explicit next page more than30s after first request accumulated286bars and exhausted cursor. No re-review/receipt write by either history call.",
+      "history_date": "2026-10-16",
+      "retained_review_at": "2026-10-18T06:56:53.306767Z",
+      "retained_review_expires_at": "2026-10-18T07:01:53.306767Z",
+      "receipt_before_and_after": "receipt_ebe942c768004c4241e3bd8bb221a258e0fdf27cdbfc88f6b0deebb2e0ea6896",
+      "receipt_revision_before_and_after": 4,
+      "history_request_after_reload": "2026-10-18T07:02:30Z",
+      "next_page_clicked_after": "2026-10-18T07:03:09Z",
+      "counts": [
+        200,
+        286
+      ],
+      "qualification_policy": "Fresh native qualification per explicit page; exact retained binding identity unchanged. Expired acceptance review is used only as immutable identity evidence, not acceptance/trade authorization.",
+      "coverage_note": "ACTUAL UI after final patch:5Min79 native bars, source PARTIAL, page complete, cursor exhausted explicitly does not equal full source coverage.",
+      "request_times_are_operator_observation_bounds": true
+    }
+  },
+  "evidence": [
+    {
+      "path": "data/options/acceptance/ui-20261018/local-performance-drill-modal.png",
+      "sha256": "e545d3acaa255918b6ecbb1fdaad6791028c30e81c3ea9feeddf7c7ebf4f577c"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-performance-drill-modal.ax.txt",
+      "sha256": "1fb06c0c63fc8d9c66965c7b1abb0ba91d757f3174867b0c83c3f999077ac2a9"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-research-fields-modal.png",
+      "sha256": "34142a9f6bdbef1d2c56be386493fe16133a12dc8d08541e3049ab70f9374adf"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-research-fields-modal.ax.txt",
+      "sha256": "201fde96f84c5b05560263423530eda439ac93c90b3e5d11162fdef4398aae8f"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-settings-shortcut-modal.png",
+      "sha256": "0db6d0880a7dacb927bfdea2750707e250c7f3c671cbbfbe504f753594a12304"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-settings-shortcut-modal.ax.txt",
+      "sha256": "b496acbd1298b5722135aaf18b680a20ca02ed1ba5a9b23bd14cb35d85903d93"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-configured-studio-link.png",
+      "sha256": "8b8642d4db0ace081609803ff18bf1fdfaba285cade5ab1ddf2b18b9db5a9813"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-configured-studio-link.ax.txt",
+      "sha256": "52657d287e0473f94be6ca7864abd8cf22b61f37ca293b7a1e09a8f13dcc9416"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-runtime-component-cards.png",
+      "sha256": "7553cd1e33ec59e0f0be5af04e850743ec30ccf6c063ed95f615c41302063f5f"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-runtime-component-cards.ax.txt",
+      "sha256": "82e2783807344d6274ea7259a483f54d48362ab5877db9fd238dc0bf6143b209"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-import-native-chart.png",
+      "sha256": "af119135494c0fa7ca4cb2a069a9375c53a7ecb1379a172c40bf9a14a227ec20"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-import-native-chart.ax.txt",
+      "sha256": "57d084d9df789f35d7aa3e8cc260fb8d162a8cd1b6f8c8d017eca93f43a9f033"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-import-native-chart-next-page.png",
+      "sha256": "2cf79b3b0afd4f3e02cc76d7bff85ab06a7b2a992971fc9c6e5de4a2b78138e1"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-import-native-chart-next-page.ax.txt",
+      "sha256": "deed77b8d1c7e447972064ffb20745b262ae5da80e862637a2b4bdd0f2582f33"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-win-rate-sort-desc.png",
+      "sha256": "c9dc240b96518b329618badf4df15ebcd84754c64c06bd5ef0fec8592fea88e3"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-win-rate-sort-desc.ax.txt",
+      "sha256": "18cd461ab1697308412c94a95f986889be7a03a17a33c8779af7cad96d240f28"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-notification-basket-links.png",
+      "sha256": "16cbda11ebf02b056f8d735ac79fd9cfbcb782e8377defa1dc4b7028de86a10e"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-notification-basket-links.ax.txt",
+      "sha256": "084d3f9070c8d06747d59b6e7675eef41c49722319d1fb856be5619ebd8e1a40"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-import-native-chart-coverage.png",
+      "sha256": "9d9ed00789273c43b8a70974f707b6f97e75a5a9d69b0467b63dcef375c47125"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-import-native-chart-coverage.ax.txt",
+      "sha256": "e5deb64a5683533dfa3d1283bfc7e546f85a42dfcc2c03ec15bc06c806a54ba3"
+    }
+  ],
+  "boundaries": {
+    "orders_submitted": 0,
+    "consent_changes": 0,
+    "plans_confirmed": 0
+  },
+  "status": "SEVEN_FINITE_NONMARKET_CONTROLS_ACTUALLY_VERIFIED_WITH_POPUP_TARGET_LIMITATION",
+  "additional_controls": {
+    "notification_basket_link": {
+      "status": "ACTUAL_RENDER_PASS",
+      "result": "Next actual retained notification page has48 LocalBasket links on50 rows, each retains audit detail and uses exact encoded basket path; unread state not changed. No workspace opened via these links."
+    }
+  },
+  "source_commits": [
+    "2a663e932",
+    "a16fbda32",
+    "f99ddcfdd",
+    "ceca5eee9"
+  ],
+  "final_operational_observation": {
+    "local_observed_at": "2026-10-18T07:07:03.339527Z",
+    "local_consumers": 0,
+    "local_channels": 0,
+    "local_single_listeners": [],
+    "cloud_observed_at": "2026-10-18T07:07:02.167718Z",
+    "cloud_health": "ok",
+    "cloud_ready": "all_ready",
+    "cloud_lease_families_present": 2,
+    "cloud_lease_ttl_seconds": [
+      93,
+      93
+    ],
+    "operation": "Import history REST modal only; no realtime consumers introduced."
+  }
+}
