@@ -1,0 +1,21 @@
+const assert=require('node:assert/strict'),path=require('node:path');
+const modules=process.env.ATI_NODE_MODULES||'/app/node_modules';
+const {JSDOM}=require(path.join(modules,'jsdom')),esbuild=require(path.join(modules,'esbuild'));
+(async()=>{
+ const dom=new JSDOM('<main></main>',{url:'http://localhost:5173/options/performance?environment=PAPER&template_id=T01&cursor=old',pretendToBeVisual:true});
+ Object.assign(global,{window:dom.window,document:dom.window.document,location:dom.window.location,AbortController:dom.window.AbortController});
+ await esbuild.build({entryPoints:[path.resolve(__dirname,'../src/performance-page.ts')],bundle:true,platform:'node',format:'cjs',outfile:'/tmp/options-performance-sort.cjs'});
+ const {performancePage,bindPerformanceSort}=require('/tmp/options-performance-sort.cjs');
+ const esc=value=>String(value??'—');const summary={closed_rounds:1,known_net_rounds:0,winning_rounds:null,fees_cash:'3.64',net_pnl:'0.35',provisional_rounds:1};
+ document.querySelector('main').innerHTML=performancePage({summary,view:'templates',environment:'PAPER',filters:{sort:'net_pnl',direction:'asc'},items:[{...summary,template_id:'T01',template_version:1}]},esc);
+ let route;const signal=new AbortController();bindPerformanceSort(signal.signal,value=>route=value);
+ assert.match(document.querySelector('.performance-summary').textContent,/盈利轮次未知/);
+ assert.match(document.querySelector('tbody').textContent,/未知/);
+ document.querySelector('[data-performance-sort="net_pnl"]').click();
+ let query=new URL('http://localhost'+route).searchParams;
+ assert.equal(query.get('template_id'),'T01');assert.equal(query.get('environment'),'PAPER');assert.equal(query.get('cursor'),null);assert.equal(query.get('sort'),'net_pnl');assert.equal(query.get('direction'),'asc');
+ dom.reconfigure({url:'http://localhost:5173/options/performance?environment=PAPER&sort=net_pnl&direction=asc&cursor=old'});
+ document.querySelector('[data-performance-sort="net_pnl"]').click();query=new URL('http://localhost'+route).searchParams;assert.equal(query.get('direction'),'desc');assert.equal(query.get('cursor'),null);
+ signal.abort();route=null;document.querySelector('[data-performance-sort="fees_cash"]').click();assert.equal(route,null);
+ dom.window.close();process.stdout.write('PASS: server sort navigation preserves filters, resets cursor, toggles direction, and provisional winners stay unknown.\n');
+})().catch(error=>{process.stderr.write(error.stack+'\n');process.exitCode=1;});

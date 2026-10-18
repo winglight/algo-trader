@@ -30,6 +30,8 @@ class PerformanceQuery(ListOptions):
     view: Literal['templates', 'rounds', 'days'] = 'templates'
     template_id: Identifier | None = None
     template_version: int | None = Field(default=None, ge=1)
+    sort: Literal['closed_rounds','winning_rounds','net_pnl','fees_cash','average_net','profit_factor','max_round_loss','average_holding_minutes','overnight_rounds','manual_rounds'] | None = None
+    direction: Literal['asc','desc'] = 'asc'
 
 
 
@@ -221,22 +223,34 @@ class LocalPerformance:
 
 def metrics(items):
     closed = [item for item in items if item['realized']]
-    known = [item for item in closed if item['net_pnl'] is not None]
+    known = [item for item in closed if item['net_pnl'] is not None and item['fees_status'] == 'FINAL']
     with localcontext() as ctx:
         ctx.prec = 160
         total = lambda name: decimal_string(sum((D(item[name]) for item in closed), Decimal(0))) if closed and all(item[name] is not None for item in closed) else None
         gains = sum((max(Decimal(0), D(item['net_pnl'])) for item in known), Decimal(0))
         losses = sum((max(Decimal(0), -D(item['net_pnl'])) for item in known), Decimal(0))
         net = total('net_pnl')
-        return dict(closed_rounds=len(closed), known_net_rounds=len(known), winning_rounds=sum(D(item['net_pnl']) > 0 for item in known),
+        return dict(closed_rounds=len(closed), known_net_rounds=len(known), winning_rounds=sum(D(item['net_pnl']) > 0 for item in known) if known else None,
+            win_rate=decimal_string((Decimal(sum(D(item['net_pnl']) > 0 for item in known))*100/len(known)).quantize(Decimal('0.000000000001'))) if known else None,
             net_pnl=net, gross_pnl=total('gross_pnl'), fees_cash=total('fees_cash'),
             provisional_rounds=sum(item['fees_status'] != 'FINAL' for item in closed),
             average_net=decimal_string((D(net)/len(closed)).quantize(Decimal('0.000000000001'))) if closed and net is not None else None,
-            profit_factor=decimal_string((gains/losses).quantize(Decimal('0.000000000001'))) if losses and len(known)==len(closed) else None,
+            profit_factor=decimal_string((gains/losses).quantize(Decimal('0.000000000001'))) if losses else None,
             max_round_loss=decimal_string(max((max(Decimal(0), -D(item['net_pnl'])) for item in known), default=Decimal(0))) if len(known)==len(closed) and closed else None,
             average_holding_minutes=decimal_string((sum((D(item['holding_minutes']) for item in closed), Decimal(0))/len(closed)).quantize(Decimal('0.000000000001'))) if closed and all(item['holding_minutes'] is not None for item in closed) else None,
             overnight_rounds=sum(item['overnight'] is True for item in closed), manual_rounds=sum(bool(item['manual_interventions']) for item in closed),
             max_drawdown=None, drawdown_reason='EQUITY_SERIES_REQUIRED')
+
+
+def ordered_performance(items, query):
+    """Sort the complete retained projection before cursor slicing; unknowns last."""
+    if query.sort is None:
+        return items
+    # Existing source order supplies a deterministic tie break. None must remain
+    # last in either direction, never become a zero-value financial result.
+    known = [item for item in items if item.get(query.sort) is not None]
+    unknown = [item for item in items if item.get(query.sort) is None]
+    return sorted(known, key=lambda item: D(item[query.sort]), reverse=query.direction == 'desc') + unknown
 
 
 async def performance_page(repository, subject, query, *, export=False):
@@ -319,6 +333,7 @@ async def performance_page(repository, subject, query, *, export=False):
         if item['realized'] and item['closed_ny_date']:
             days.setdefault(item['closed_ny_date'], []).append(item)
     daily = [dict(closed_ny_date=day, **metrics(values)) for day, values in sorted(days.items(), reverse=True)]
+    groups, daily, items = [ordered_performance(values, query) for values in (groups, daily, items)]
     if export:
         require(len(items)<=10000, 'EXPORT_TOO_LARGE', 'Narrow the export range to at most 10000 rounds.')
         if query.view == 'days':

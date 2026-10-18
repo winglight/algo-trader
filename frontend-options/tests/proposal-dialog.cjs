@@ -12,7 +12,7 @@ const esbuild=require('/app/node_modules/esbuild');
   await esbuild.build({stdin:{contents:`export {planActions,bindPlanActions} from '${source}/plan-actions';export {calls} from 'proposal-api';`,resolveDir:source,loader:'ts'},bundle:true,platform:'node',format:'cjs',outfile:'/tmp/options-proposal-dialog.cjs',plugins:[{name:'proposal-api',setup(build){
     build.onResolve({filter:/^(\.\/api|proposal-api)$/},()=>({path:'api',namespace:'proposal'}));
     build.onLoad({filter:/.*/,namespace:'proposal'},()=>({loader:'js',contents:`
-      export const calls=[];export class ApiError extends Error {};export function watchStream(){};export function downloadCsv(){};
+      export const calls=[];export class ApiError extends Error {};export class StreamTransportError extends Error {};export function watchStream(){};export function downloadCsv(){};
       export async function request(path,signal,body){calls.push({path,body});if(path.endsWith('/proposals'))return {resource_id:'quote'};
         return {proposal_id:'quote',proposal_hash:'quote-hash',groups:1,valuation_at:'2026-10-13T13:30:00Z',price_layers:[],variants:[{variant_id:'T01',entry_signed_limit:'0.99',expiry_risk_cash:{max_loss_cash:'101.6'},available:true,reason_codes:[]},{variant_id:'CUSTOM',entry_signed_limit:'1.01',expiry_risk_cash:{max_loss_cash:'103.6'},available:true,reason_codes:[]},{variant_id:'T03',available:false,reason_codes:['TARGET_AT_MISSING']}]};}
     `}));
