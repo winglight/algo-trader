@@ -1,0 +1,127 @@
+{
+  "schema": "ati.options.native-stream-priority-diagnosis/v1",
+  "as_of": "2026-10-18T06:07:57.416537Z",
+  "mode": "READ_ONLY",
+  "changes_performed": [],
+  "current_observations": {
+    "local_broker_stream_status": {
+      "active_stream_count": 0,
+      "stream_counts": {},
+      "adapter_change_allowed": true,
+      "blocker": null,
+      "note": "All Local workspace observations in this subtask have been left; current tab is performance. This is BrokerStreamManager count, not an upstream broker account-wide inventory."
+    },
+    "cloud_native_leases": [
+      {
+        "family": "option",
+        "lease_hash_prefix": "7f6431284430",
+        "first_observed_ttl": 100,
+        "second_observed_ttl": 95
+      },
+      {
+        "family": "underlying_stock",
+        "lease_hash_prefix": "df49a1819489",
+        "first_observed_ttl": 109,
+        "second_observed_ttl": 103
+      }
+    ],
+    "lease_semantics": "Both same lease keys remained positive over several minutes; Cloud native transports renew 120-second Redis ownership leases every 30 seconds after authentication/subscription send. This supports continued service-owned sockets; lease data does not prove new weekend quote ticks or enumerate broker account-wide external clients.",
+    "cloud_enabled_connection": {
+      "connection_id": "alpaca-options-local-inst_91f6a2aa5685",
+      "tenant_scope": "tenant:tenant_admin",
+      "declared_option_feeds": [
+        "indicative",
+        "provider_native"
+      ],
+      "declared_stock_feeds": [
+        "iex"
+      ],
+      "resolved_default_option_feed": "indicative"
+    },
+    "workspace_error": "MARKET_DATA_CONNECTION_LIMIT: Alpaca market-data connection limit exceeded",
+    "attribution_limit": "Cloud has one observed option stream owner and one stock stream owner. Other machines or sessions using the same upstream credential cannot be ruled out from these local projections."
+  },
+  "source_findings": [
+    {
+      "file": "cloud/backend/src/cloud_market_data/application.py",
+      "lines": [
+        244
+      ],
+      "finding": "CLOUD_OPTION_NATIVE_STREAMS_ENABLED startup-only flag defaults true. Provider.live_hub, underlying_live and chain cache are service-owned."
+    },
+    {
+      "file": "cloud/backend/src/cloud_market_data/option_chain_cache.py",
+      "lines": [
+        129,
+        133,
+        145,
+        176
+      ],
+      "finding": "On startup, enabled tenant-scoped Alpaca connections warm SPY/QQQ. Quote/catalog use pins option and underlying streams; closing browser consumers does not release these cache pins."
+    },
+    {
+      "file": "cloud/backend/src/cloud_market_data/option_live.py",
+      "lines": [
+        85,
+        98,
+        243
+      ],
+      "finding": "One shared socket per hash(credential,feed), persistent cache-only listeners, 120-second ownership lease, 30-second renewals; close cancels pins and feeds."
+    },
+    {
+      "file": "cloud/backend/src/cloud_market_data/underlying_live.py",
+      "lines": [
+        45,
+        51,
+        75,
+        96,
+        126
+      ],
+      "finding": "One stock socket per credential/feed; target pins survive listener close; service close cancels feed tasks."
+    },
+    {
+      "file": "algo-trader/src/broker_runner/application.py",
+      "lines": [
+        1044
+      ],
+      "finding": "GET /broker/streams/status provides safe aggregate local ownership counts without creating subscriptions."
+    },
+    {
+      "file": "algo-trader/adapters/packages/alpaca-paper/src/algo_trader_broker_adapter_alpaca_paper/clients.py",
+      "lines": [
+        449,
+        473
+      ],
+      "finding": "Local option consumers share feed socket; final subscriber close releases it."
+    }
+  ],
+  "existing_pause_control": {
+    "config": "CLOUD_OPTION_NATIVE_STREAMS_ENABLED=false",
+    "public_dynamic_pause_api": false,
+    "requires_container_recreate": true,
+    "container": "cloud-studio-market-data",
+    "compose_file": "/Users/chenyu/work/algo-trader-intelligence/cloud/docker/docker-compose.cloud-local.yml",
+    "restart_alone_insufficient": true
+  },
+  "proposed_operator_steps": [
+    "Let current Cloud MCP freeze/scan work finish before maintenance; do not stop Gateway, Strategy Studio, Local Orders, Risk, Account, broker runner or Local options service.",
+    "Create a temporary Compose override outside docs with only services.cloud-studio-market-data.environment.CLOUD_OPTION_NATIVE_STREAMS_ENABLED set to string false.",
+    "Run docker compose with the verified original compose file plus that override: up -d --no-deps --force-recreate cloud-studio-market-data. Do not change provider credentials, entitlement scopes, subscriptions or account activation.",
+    "Verify Cloud healthz/readyz and wait only for graceful prior socket teardown. Read only the two existing Redis lease families to confirm old Cloud leases disappear; this must not itself create a broker stream.",
+    "Then open/refresh only the intended Local workspace using the existing UI. Confirm native subscription ACK/state and preserved error code. Weekend lack of fresh ticks must remain explicit; use actual retained history to verify charts, not synthetic quote substitution.",
+    "After Local verification leave its workspace/close live subscriber, then recreate only cloud-studio-market-data using the original Compose file without override to restore the original enabled default. Confirm Cloud health and expected renewed leases."
+  ],
+  "expected_impact": {
+    "paused": "Cloud persistent option quotes/trades and underlying native streams, and new forward native stream collection requests. Frontend live consumers receive explicit NATIVE_STREAMS_PAUSED. Restart briefly interrupts this one service.",
+    "preserved": "Saved research, snapshot/selection/bundle facts, exported receipts, Local drafts/confirmed plans/protection, real historical fills and fees, credentials/permissions and upload consent.",
+    "still_available": "Explicit REST historical/catalog/snapshot reads remain allowed subject to their original freshness and evidence gates. The pause does not fabricate current quote timestamps.",
+    "risk": "In-progress forward collections may record a source gap or remain pending; inspect their existing state before the single-service restart. Freeing observed Cloud sockets is expected to remove the local contention but cannot prove no external client consumes the broker account connection allowance."
+  },
+  "diagnostic_safety": {
+    "upstream_connections_created": 0,
+    "configuration_changed": false,
+    "services_stopped_or_restarted": false,
+    "credentials_or_raw_environment_or_sensitive_logs_printed": false,
+    "method": "Existing Broker status GET; configured internal Redis client SCAN/TTL over two exact ownership families; existing repository list_connections filtered to feed metadata only; static source inspection."
+  }
+}
