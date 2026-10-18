@@ -1,0 +1,19 @@
+{
+  "as_of": "2026-10-18T11:02:37.431585+00:00",
+  "only_computer_use_tools": "CUA",
+  "inventory_call": "await cua.getState()",
+  "inventory_browser_result": [],
+  "create_call": "await cua.createBrowserTab('iab','http://localhost:5273/options/performance',{visible:false})",
+  "create_result": "Browser is not available: iab",
+  "new_tab_created": false,
+  "screenshots_or_ax_available": false,
+  "root_tab_9_11_touched": false,
+  "browser_fetch_or_hidden_state_used": false,
+  "viewport_changed": false,
+  "known_handle_probe": "await cua.getTab('9',{browser:'2'})",
+  "known_handle_authorized_read_only_by_parent": true,
+  "known_handle_result": "Browser is not available: 2",
+  "subagent_ui_surface_available": false,
+  "product_defect": false,
+  "further_retry_stopped": true
+}

@@ -1,0 +1,447 @@
+{
+  "schema": "ati.options.local-readonly-browser-witness/v1",
+  "as_of": "2026-10-18T11:03:49.514017+00:00",
+  "source": "../cloud/data/options/acceptance/ui-all-states-finite-residual-20261018.json",
+  "source_sha256": "227f5d459ff7d0d513a7e2871e2f70da0382364174dd1d51ebe64e15e7c373d5",
+  "scope": "Only side=LOCAL and state=READONLY_BROWSER_WITNESS, 24 finite cases",
+  "availability_evidence": "data/options/acceptance/local-readonly-browser-witness-20261018/browser-availability.json",
+  "status": "BLOCKED_SUBAGENT_UI_SURFACE_UNAVAILABLE_NOT_PRODUCT_DEFECT",
+  "counts": {
+    "target_cases": 24,
+    "actual_interaction_pass": 0,
+    "not_run_browser_unavailable": 24
+  },
+  "cases": [
+    {
+      "case_id": "LOC-02-C04",
+      "route": "/options/baskets",
+      "control_or_dialog": "真实已实现净收益与暂计费用说明 / 当前浮盈未知",
+      "minimum_next_action": "真实闭合金融数据在绩效已实际；补对应owned组合卡的已实现/暂计费用/未知浮盈只读核对，不取实时报价。",
+      "original_state": "READONLY_BROWSER_WITNESS",
+      "result": "NOT_RUN_BROWSER_UNAVAILABLE",
+      "actual_click_performed": false,
+      "actual_screenshot_ax": [],
+      "source_or_dom_substituted_for_actual_ui": false,
+      "pending_safety_boundary": "Only retained-data UI navigation/filter/read/export; any action that writes business state must be skipped.",
+      "root_safe_ui_steps": [
+        "组合库切已归档目录，定位已有closed轮次对应owned组合卡",
+        "核对已实现净收益、暂计费用文字、当前浮盈未知，保存同卡AX/截图"
+      ],
+      "boundary_skip_condition": "只查看留存卡片；不进入实时工作区补浮盈，不补金融样本。"
+    },
+    {
+      "case_id": "LOC-03-C01",
+      "route": "/options/performance",
+      "control_or_dialog": "纽约平仓日、PAPER/LIVE、模板版本等筛选",
+      "minimum_next_action": "NY日期/模板与days视图已有实际；补Local独立PAPER→LIVE→PAPER只读过滤，不切真实交易账户。",
+      "original_state": "READONLY_BROWSER_WITNESS",
+      "result": "NOT_RUN_BROWSER_UNAVAILABLE",
+      "actual_click_performed": false,
+      "actual_screenshot_ax": [],
+      "source_or_dom_substituted_for_actual_ui": false,
+      "pending_safety_boundary": "Only retained-data UI navigation/filter/read/export; any action that writes business state must be skipped.",
+      "root_safe_ui_steps": [
+        "绩效保持现有NY日期，记录PAPER结果",
+        "仅改报表环境为LIVE并查询；再恢复PAPER查询",
+        "各存URL/筛选可见值及结果AX/截图"
+      ],
+      "boundary_skip_condition": "这是报表过滤，不切换执行账户，不改日期/模板名称或资金选项。"
+    },
+    {
+      "case_id": "LOC-03-C02",
+      "route": "/options/performance",
+      "control_or_dialog": "完整过滤结果服务器排序再分页",
+      "minimum_next_action": "胜率asc/desc已有实际，数字排序与游标由DOM/后端回归；补其它实际数值列排序与有cursor时翻页，无cursor不造轮次。",
+      "original_state": "READONLY_BROWSER_WITNESS",
+      "result": "NOT_RUN_BROWSER_UNAVAILABLE",
+      "actual_click_performed": false,
+      "actual_screenshot_ax": [],
+      "source_or_dom_substituted_for_actual_ui": false,
+      "pending_safety_boundary": "Only retained-data UI navigation/filter/read/export; any action that writes business state must be skipped.",
+      "root_safe_ui_steps": [
+        "在已有绩效完整结果点净收益/费用/轮次等数值表头升降序",
+        "保留排序指示与行值；存在下一页按钮才实际点翻页并记录",
+        "恢复原排序；无cursor明确记分页无现成样本"
+      ],
+      "boundary_skip_condition": "不造轮次；实际点击不代替完整排序/游标回归；不点刷新投影。"
+    },
+    {
+      "case_id": "LOC-03-C04",
+      "route": "/options/performance",
+      "control_or_dialog": "模板/日下钻实际轮次、成交费用跳转",
+      "minimum_next_action": "T01聚合只读下钻实际已过；补days行下钻及成交费用目标链接，复用旧round。",
+      "original_state": "READONLY_BROWSER_WITNESS",
+      "result": "NOT_RUN_BROWSER_UNAVAILABLE",
+      "actual_click_performed": false,
+      "actual_screenshot_ax": [],
+      "source_or_dom_substituted_for_actual_ui": false,
+      "pending_safety_boundary": "Only retained-data UI navigation/filter/read/export; any action that writes business state must be skipped.",
+      "root_safe_ui_steps": [
+        "绩效只读切纽约交易日视图",
+        "点已有day聚合行下钻",
+        "打开既有closed轮次/成交费用链接，记录目标round身份后返回"
+      ],
+      "boundary_skip_condition": "只读留存轮次；不触发对账、费用分摊或交易动作。"
+    },
+    {
+      "case_id": "LOC-04-C01",
+      "route": "/options/notifications",
+      "control_or_dialog": "未读筛选、未读总计",
+      "minimum_next_action": "切未读/全部并核未读总计，仅GET不标已读。",
+      "original_state": "READONLY_BROWSER_WITNESS",
+      "result": "NOT_RUN_BROWSER_UNAVAILABLE",
+      "actual_click_performed": false,
+      "actual_screenshot_ax": [],
+      "source_or_dom_substituted_for_actual_ui": false,
+      "pending_safety_boundary": "Only retained-data UI navigation/filter/read/export; any action that writes business state must be skipped.",
+      "root_safe_ui_steps": [
+        "通知切只看未读/全部，分别记录未读总数与列表",
+        "恢复原筛选并保存AX/截图"
+      ],
+      "boundary_skip_condition": "不点击任何标已读/全部已读动作。"
+    },
+    {
+      "case_id": "LOC-04-C03",
+      "route": "/options/notifications",
+      "control_or_dialog": "审计详情、顶部通知弹窗/分页",
+      "minimum_next_action": "审计详情另有实际；补通知顶部弹窗与已有分页，不标已读；LocalBasket快捷链接只render实际通过。",
+      "original_state": "READONLY_BROWSER_WITNESS",
+      "result": "NOT_RUN_BROWSER_UNAVAILABLE",
+      "actual_click_performed": false,
+      "actual_screenshot_ax": [],
+      "source_or_dom_substituted_for_actual_ui": false,
+      "pending_safety_boundary": "Only retained-data UI navigation/filter/read/export; any action that writes business state must be skipped.",
+      "root_safe_ui_steps": [
+        "顶部通知按钮打开弹窗",
+        "有更早通知/下一页才点击分页，记录条目与总计",
+        "只读核对已有通知owned对象链接后关闭"
+      ],
+      "boundary_skip_condition": "不标已读、不为分页新建通知。"
+    },
+    {
+      "case_id": "LOC-05-C03",
+      "route": "/options/settings",
+      "control_or_dialog": "按需研究批次列表、批次详情与筛选",
+      "minimum_next_action": "显式打开既有研究批次列表、筛选及owned批次详情/ACK；保持同意OFF，不新回传。",
+      "original_state": "READONLY_BROWSER_WITNESS",
+      "result": "NOT_RUN_BROWSER_UNAVAILABLE",
+      "actual_click_performed": false,
+      "actual_screenshot_ax": [],
+      "source_or_dom_substituted_for_actual_ui": false,
+      "pending_safety_boundary": "Only retained-data UI navigation/filter/read/export; any action that writes business state must be skipped.",
+      "root_safe_ui_steps": [
+        "设置页只点查看研究批次",
+        "对现有批次做状态/日期过滤并打开owned详情",
+        "核对批次/同意版本与匹配ACK内容，关闭面板"
+      ],
+      "boundary_skip_condition": "同意保持OFF；不保存、不启用、不新建或发送批次。"
+    },
+    {
+      "case_id": "LOC-06-C03",
+      "route": "/options/templates",
+      "control_or_dialog": "完整定义按需展开",
+      "minimum_next_action": "在一份已安装模型介绍中显式展开完整真实定义再收起；不安装或采用。",
+      "original_state": "READONLY_BROWSER_WITNESS",
+      "result": "NOT_RUN_BROWSER_UNAVAILABLE",
+      "actual_click_performed": false,
+      "actual_screenshot_ax": [],
+      "source_or_dom_substituted_for_actual_ui": false,
+      "pending_safety_boundary": "Only retained-data UI navigation/filter/read/export; any action that writes business state must be skipped.",
+      "root_safe_ui_steps": [
+        "已安装模型页打开一份真实模型介绍",
+        "显式展开完整定义并保存可见内容",
+        "收起完整定义，关闭介绍"
+      ],
+      "boundary_skip_condition": "不安装/应用模板，不修改定义。"
+    },
+    {
+      "case_id": "LOC-06-C04",
+      "route": "/options/templates",
+      "control_or_dialog": "真实版本与计划/绩效引用跳转",
+      "minimum_next_action": "运行真实版本卡已实际；补从模型页版本/计划/绩效引用链接到已有对象后返回。",
+      "original_state": "READONLY_BROWSER_WITNESS",
+      "result": "NOT_RUN_BROWSER_UNAVAILABLE",
+      "actual_click_performed": false,
+      "actual_screenshot_ax": [],
+      "source_or_dom_substituted_for_actual_ui": false,
+      "pending_safety_boundary": "Only retained-data UI navigation/filter/read/export; any action that writes business state must be skipped.",
+      "root_safe_ui_steps": [
+        "从已安装版本行打开已有计划/绩效引用链接",
+        "核目标URL、版本/模板过滤与已有数据后返回"
+      ],
+      "boundary_skip_condition": "引用无现成对象可记空态；不创建计划/样本。"
+    },
+    {
+      "case_id": "LOC-07-C03",
+      "route": "/options/rounds",
+      "control_or_dialog": "按需订单与成交六标签",
+      "minimum_next_action": "orders路由六标签实际已过；仅round详情上下文的同组件六标签入口缺独立点击证据，复用现有闭合轮次。",
+      "original_state": "READONLY_BROWSER_WITNESS",
+      "result": "NOT_RUN_BROWSER_UNAVAILABLE",
+      "actual_click_performed": false,
+      "actual_screenshot_ax": [],
+      "source_or_dom_substituted_for_actual_ui": false,
+      "pending_safety_boundary": "Only retained-data UI navigation/filter/read/export; any action that writes business state must be skipped.",
+      "root_safe_ui_steps": [
+        "rounds列表打开既有closed round",
+        "在该详情上下文依次点订单/成交/费用等现存六标签",
+        "记录每个tab标题、当前round与结果后返回"
+      ],
+      "boundary_skip_condition": "不同于orders入口的已有证据；不点撤改/对账或刷新投影。"
+    },
+    {
+      "case_id": "LOC-08-C03",
+      "route": "/options/accounts",
+      "control_or_dialog": "管理连接链接",
+      "minimum_next_action": "管理连接链接可见；打开其管理页只读核目的后返回，不激活/切换账户。",
+      "original_state": "READONLY_BROWSER_WITNESS",
+      "result": "NOT_RUN_BROWSER_UNAVAILABLE",
+      "actual_click_performed": false,
+      "actual_screenshot_ax": [],
+      "source_or_dom_substituted_for_actual_ui": false,
+      "pending_safety_boundary": "Only retained-data UI navigation/filter/read/export; any action that writes business state must be skipped.",
+      "root_safe_ui_steps": [
+        "账户页点可见管理连接链接",
+        "只读核目标管理页与返回导航，立即返回"
+      ],
+      "boundary_skip_condition": "不得激活/切换/保存连接；目的页要求写入才可继续时边界跳过。"
+    },
+    {
+      "case_id": "LOC-09-C03",
+      "route": "/options/orders",
+      "control_or_dialog": "原生订单身份和成交身份按需展开",
+      "minimum_next_action": "打开已有订单/成交原生身份详情，核owner和精确order/fill id，不发券商动作。",
+      "original_state": "READONLY_BROWSER_WITNESS",
+      "result": "NOT_RUN_BROWSER_UNAVAILABLE",
+      "actual_click_performed": false,
+      "actual_screenshot_ax": [],
+      "source_or_dom_substituted_for_actual_ui": false,
+      "pending_safety_boundary": "Only retained-data UI navigation/filter/read/export; any action that writes business state must be skipped.",
+      "root_safe_ui_steps": [
+        "orders既有closed轮次打开实际订单/成交标签",
+        "点已存在的原生身份详情展开",
+        "核对对应owned round与精确order/fill身份，再关闭"
+      ],
+      "boundary_skip_condition": "不执行券商订单操作；敏感账号/凭据不写入证据。"
+    },
+    {
+      "case_id": "LOC-09-C04",
+      "route": "/options/orders",
+      "control_or_dialog": "各标签筛选/导出/显式刷新",
+      "minimum_next_action": "六标签正常实际已过；剩余对应筛选/CSV导出/刷新类型的显式操作，均只读原轮次，不对账写入或撤改。",
+      "original_state": "READONLY_BROWSER_WITNESS",
+      "result": "NOT_RUN_BROWSER_UNAVAILABLE",
+      "actual_click_performed": false,
+      "actual_screenshot_ax": [],
+      "source_or_dom_substituted_for_actual_ui": false,
+      "pending_safety_boundary": "Only retained-data UI navigation/filter/read/export; any action that writes business state must be skipped.",
+      "root_safe_ui_steps": [
+        "在原closed轮次各只读tab修改展示过滤并查询",
+        "仅有留存数据导出才下载CSV，保存文件并核表头/条目身份",
+        "显式刷新只有确定为只读GET才点，记录类型"
+      ],
+      "boundary_skip_condition": "刷新投影/对账/费用分配属于写入则边界跳过；不撤改。"
+    },
+    {
+      "case_id": "LOC-10-C03",
+      "route": "/options/calendar",
+      "control_or_dialog": "明确点击后读取券商边界",
+      "minimum_next_action": "选择已有日历事项点一次“查看券商边界”，核返回边界或明确只读拒绝；需现有可查询broker target，不激活账户。",
+      "original_state": "READONLY_BROWSER_WITNESS",
+      "result": "NOT_RUN_BROWSER_UNAVAILABLE",
+      "actual_click_performed": false,
+      "actual_screenshot_ax": [],
+      "source_or_dom_substituted_for_actual_ui": false,
+      "pending_safety_boundary": "Only retained-data UI navigation/filter/read/export; any action that writes business state must be skipped.",
+      "root_safe_ui_steps": [
+        "选已有日历事项，显式点查看券商边界一次",
+        "记录返回的真实边界或明确错误，关闭详情"
+      ],
+      "boundary_skip_condition": "只用既有target；需要激活、切换或额外授权才能读取则跳过，不猜结算/交易时刻。"
+    },
+    {
+      "case_id": "LOC-10-C04",
+      "route": "/options/calendar",
+      "control_or_dialog": "对应组合/轮次处理链接、筛选/导出",
+      "minimum_next_action": "日历真实时点已实际；补筛选/CSV及已有owned对象链接，不执行日历动作。",
+      "original_state": "READONLY_BROWSER_WITNESS",
+      "result": "NOT_RUN_BROWSER_UNAVAILABLE",
+      "actual_click_performed": false,
+      "actual_screenshot_ax": [],
+      "source_or_dom_substituted_for_actual_ui": false,
+      "pending_safety_boundary": "Only retained-data UI navigation/filter/read/export; any action that writes business state must be skipped.",
+      "root_safe_ui_steps": [
+        "日历页执行只读现成筛选并导出CSV",
+        "点已有owned组合/轮次处理链接核目标后返回"
+      ],
+      "boundary_skip_condition": "不执行日历对应业务动作；链接将进入新实时订阅frame时不为补证继续。"
+    },
+    {
+      "case_id": "LOC-11-C03",
+      "route": "/options/health",
+      "control_or_dialog": "脱敏诊断下载、审计与轮次链接",
+      "minimum_next_action": "下载脱敏当前诊断/本轮诊断并核文件，不重启或重试业务；对应audit/round链接仅只读导航。",
+      "original_state": "READONLY_BROWSER_WITNESS",
+      "result": "NOT_RUN_BROWSER_UNAVAILABLE",
+      "actual_click_performed": false,
+      "actual_screenshot_ax": [],
+      "source_or_dom_substituted_for_actual_ui": false,
+      "pending_safety_boundary": "Only retained-data UI navigation/filter/read/export; any action that writes business state must be skipped.",
+      "root_safe_ui_steps": [
+        "健康页下载当前脱敏诊断",
+        "既有轮次入口下载对应本轮诊断，核文件范围",
+        "只读打开对应audit/round链接后返回"
+      ],
+      "boundary_skip_condition": "不重启、不重试业务；不得把原始日志/身份/金融详情未经脱敏写入证据。"
+    },
+    {
+      "case_id": "LOC-12-C01",
+      "route": "/options/audit",
+      "control_or_dialog": "真实持久事件筛选与导出",
+      "minimum_next_action": "审计列表已有实际，补筛选及当前过滤CSV导出，不新增审计事件来造数据。",
+      "original_state": "READONLY_BROWSER_WITNESS",
+      "result": "NOT_RUN_BROWSER_UNAVAILABLE",
+      "actual_click_performed": false,
+      "actual_screenshot_ax": [],
+      "source_or_dom_substituted_for_actual_ui": false,
+      "pending_safety_boundary": "Only retained-data UI navigation/filter/read/export; any action that writes business state must be skipped.",
+      "root_safe_ui_steps": [
+        "审计列表用已有真实事件类型/对象过滤",
+        "点击当前过滤CSV导出，保存文件并核字段/条目",
+        "恢复原过滤"
+      ],
+      "boundary_skip_condition": "不新增审计事件来造数据，不重放命令。"
+    },
+    {
+      "case_id": "LOC-12-C02",
+      "route": "/options/audit",
+      "control_or_dialog": "事件详情 -> 对应owned对象",
+      "minimum_next_action": "实际audit详情已打开；补LocalBasket/round型事件的owned对象链接，核id，不进行交易动作。",
+      "original_state": "READONLY_BROWSER_WITNESS",
+      "result": "NOT_RUN_BROWSER_UNAVAILABLE",
+      "actual_click_performed": false,
+      "actual_screenshot_ax": [],
+      "source_or_dom_substituted_for_actual_ui": false,
+      "pending_safety_boundary": "Only retained-data UI navigation/filter/read/export; any action that writes business state must be skipped.",
+      "root_safe_ui_steps": [
+        "打开已有LocalBasket/round型审计事件详情",
+        "点对应owned对象链接并核URL与身份",
+        "返回事件详情/列表"
+      ],
+      "boundary_skip_condition": "不能把trace折叠当对象导航；新实时workspace订阅将发生则停在边界。"
+    },
+    {
+      "case_id": "LOC-W-C03",
+      "route": "/options/baskets/{owned} workspace",
+      "control_or_dialog": "A/B/手填来源与可选观点",
+      "minimum_next_action": "既有固定NY目标与草案指南已实际；补A/B/手填来源与观点字段展开/恢复，不计算/保存/采用计划。",
+      "original_state": "READONLY_BROWSER_WITNESS",
+      "result": "NOT_RUN_BROWSER_UNAVAILABLE",
+      "actual_click_performed": false,
+      "actual_screenshot_ax": [],
+      "source_or_dom_substituted_for_actual_ui": false,
+      "pending_safety_boundary": "No writes/consent/save/activation/orders; workspace controls must reuse an already-open no-new-subscription frame.",
+      "root_safe_ui_steps": [
+        "只复用已正常打开的非执行工作区",
+        "A/B/手填来源只切展示并恢复；可选观点字段展开再收起",
+        "记录原/后值一致与未保存状态"
+      ],
+      "boundary_skip_condition": "不编辑任何数值/500选项，不计算、保存、生成或采用；没有现成frame则等正常打开。"
+    },
+    {
+      "case_id": "LOC-W-C07",
+      "route": "/options/baskets/{owned} workspace",
+      "control_or_dialog": "布局编辑/收起/面板放大/工作区全屏",
+      "minimum_next_action": "在已打开的非执行工作区只改布局：编辑/收起/面板放大/全屏，再恢复；不为此新建订阅，若无可用只读frame则等待下次正常打开。",
+      "original_state": "READONLY_BROWSER_WITNESS",
+      "result": "NOT_RUN_BROWSER_UNAVAILABLE",
+      "actual_click_performed": false,
+      "actual_screenshot_ax": [],
+      "source_or_dom_substituted_for_actual_ui": false,
+      "pending_safety_boundary": "No writes/consent/save/activation/orders; workspace controls must reuse an already-open no-new-subscription frame.",
+      "root_safe_ui_steps": [
+        "只复用现成非执行工作区",
+        "布局编辑、面板收起/恢复、放大/恢复、全屏/退出逐步操作",
+        "恢复原布局并保存各控件状态"
+      ],
+      "boundary_skip_condition": "不得为清单新建实时订阅；仅UI布局调整，禁止改交易设置。"
+    },
+    {
+      "case_id": "LOC-W-C08",
+      "route": "/options/baskets/{owned} workspace",
+      "control_or_dialog": "真实行情日期/周期/布局/合约图表弹窗",
+      "minimum_next_action": "原生Friday日期/周期/分页与PARTIAL已实际；仅图表布局切换还缺该入口实际操作，复用已有图形不采新数据。",
+      "original_state": "READONLY_BROWSER_WITNESS",
+      "result": "NOT_RUN_BROWSER_UNAVAILABLE",
+      "actual_click_performed": false,
+      "actual_screenshot_ax": [],
+      "source_or_dom_substituted_for_actual_ui": false,
+      "pending_safety_boundary": "No writes/consent/save/activation/orders; workspace controls must reuse an already-open no-new-subscription frame.",
+      "root_safe_ui_steps": [
+        "复用已有历史图形与已读数据",
+        "仅切图表布局后恢复，记录图形与布局状态"
+      ],
+      "boundary_skip_condition": "不改历史日期/周期触发新请求，不重新采数据或创建订阅；无现成图则跳过。"
+    },
+    {
+      "case_id": "LOC-W-C09",
+      "route": "/options/baskets/{owned} workspace",
+      "control_or_dialog": "来源弹窗与持久事件",
+      "minimum_next_action": "打开已有来源说明/持久事件弹窗，再关闭；不能把审计页trace展开当工作区来源弹窗已点。",
+      "original_state": "READONLY_BROWSER_WITNESS",
+      "result": "NOT_RUN_BROWSER_UNAVAILABLE",
+      "actual_click_performed": false,
+      "actual_screenshot_ax": [],
+      "source_or_dom_substituted_for_actual_ui": false,
+      "pending_safety_boundary": "No writes/consent/save/activation/orders; workspace controls must reuse an already-open no-new-subscription frame.",
+      "root_safe_ui_steps": [
+        "在现成工作区显式打开研究来源弹窗，保存AX/截图并关闭",
+        "显式打开持久事件弹窗再关闭"
+      ],
+      "boundary_skip_condition": "不以审计trace替代；无无订阅只读frame则边界跳过。"
+    },
+    {
+      "case_id": "LOC-W-C10",
+      "route": "/options/baskets/{owned} workspace",
+      "control_or_dialog": "已结束轮次归档与CSV",
+      "minimum_next_action": "归档目录/原快照已实际；归档工作区的CSV是独立出口，绩效days CSV不替代它。对已有闭合轮次只读导出核内容。",
+      "original_state": "READONLY_BROWSER_WITNESS",
+      "result": "NOT_RUN_BROWSER_UNAVAILABLE",
+      "actual_click_performed": false,
+      "actual_screenshot_ax": [],
+      "source_or_dom_substituted_for_actual_ui": false,
+      "pending_safety_boundary": "No writes/consent/save/activation/orders; workspace controls must reuse an already-open no-new-subscription frame.",
+      "root_safe_ui_steps": [
+        "复用已结束轮次归档只读面板",
+        "点击该面板独立CSV出口，下载并核closed round/计划版本/费用字段"
+      ],
+      "boundary_skip_condition": "不能用绩效days CSV替代；不可达则记边界，不新建样本/工作区订阅。"
+    },
+    {
+      "case_id": "LOC-W-C12",
+      "route": "/options/baskets/{owned} workspace",
+      "control_or_dialog": "暂计费用归档胜率未知，不出现null / 0",
+      "minimum_next_action": "暂计费用未知胜率在绩效已有真实1轮证据；补工作区已结束轮次归档具体位置不出现null/零胜率，已有数据即可。",
+      "original_state": "READONLY_BROWSER_WITNESS",
+      "result": "NOT_RUN_BROWSER_UNAVAILABLE",
+      "actual_click_performed": false,
+      "actual_screenshot_ax": [],
+      "source_or_dom_substituted_for_actual_ui": false,
+      "pending_safety_boundary": "No writes/consent/save/activation/orders; workspace controls must reuse an already-open no-new-subscription frame.",
+      "root_safe_ui_steps": [
+        "复用既有closed round的归档统计具体位置",
+        "核暂计费用提示、盈利/胜率未知与真实轮次计数，不出现null或假0胜率",
+        "记录该具体组件AX/截图"
+      ],
+      "boundary_skip_condition": "无对应留存样本或无安全只读frame则记证据边界；不改费用或造样本。"
+    }
+  ],
+  "naming_or_500_option_values_changed": false,
+  "business_write_performed": false,
+  "canonical_or_residual_master_changed": false,
+  "notes": [
+    "Both new-IAB creation and one parent-authorized known browser handle failed before returning a page state.",
+    "This is an unavailable subagent computer-use surface, not a product bug. No further retry/workaround or user capability-recovery question will be made.",
+    "All 24 original cases remain open; listed root handoff actions are not executed evidence. No source/DOM substitution."
+  ]
+}
