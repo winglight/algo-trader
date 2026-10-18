@@ -3,7 +3,7 @@ import base64
 from datetime import datetime, timezone
 
 from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_string, decimal_value, digest, exact_sum, strict_json_loads, utc_datetime, utc_string
-from ati_shared_sdk.common.options.entry_client import OptionEntryPrepared
+from .retained_preparation import round_preparation_session
 from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.lifecycle_allocation import LifecycleAllocationQuery
@@ -67,11 +67,13 @@ async def lifecycle_page(service, round_id, subject, *, cursor=None, limit=50, s
         if sequence is not None:
             raise OptionDomainError('LIFECYCLE_RECEIPT_NOT_FOUND','This round has no matching lifecycle receipt.',status=404)
         return dict(**metadata,items=[],next_cursor=None,kind='lifecycle',source_state='NOT_PREPARED',source_count=0)
-    OptionEntryPrepared.model_validate(current['preparation']).check(entry)
+    round_preparation_session(current, entry)
     query=LifecycleAllocationQuery(context=entry.context,after_sequence=after,limit=limit)
-    await service.guard.guard(entry.context)
+    if current['state']!='CLOSED':
+        await service.guard.guard(entry.context)
     page=await service.orders.lifecycle_allocations(query)
-    await service.guard.guard(entry.context)
+    if current['state']!='CLOSED':
+        await service.guard.guard(entry.context)
     require(page.query==query,'LIFECYCLE_SCOPE_CHANGED','Orders returned another lifecycle query.')
     items=[]
     for receipt in page.receipts:
@@ -118,16 +120,18 @@ async def reconciliation_page(service, round_id, subject, *, cursor=None, limit=
         if service.protection is None:
             issue('SOURCE_UNAVAILABLE','Guardian',round_id,['PROTECTION_UNCONFIGURED'])
         else:
-            prepared=OptionEntryPrepared.model_validate(current['preparation']).check(entry)
-            await service.guard.guard(entry.context)
+            prepared=round_preparation_session(current, entry)
+            if current['state']!='CLOSED':
+                await service.guard.guard(entry.context)
             try:
-                details=await service.protection.get(prepared.protection.session.protection_session_id,entry.context)
+                details=await service.protection.get(prepared.protection_session_id,entry.context)
             except OptionDomainError as exc:
                 issue('SOURCE_UNAVAILABLE','Guardian',round_id,[exc.code])
-            await service.guard.guard(entry.context)
+            if current['state']!='CLOSED':
+                await service.guard.guard(entry.context)
             if details is not None:
                 require(details.spec==entry.spec and details.session.round_id==round_id and details.session.execution_target==entry.context
-                    and details.session.protection_session_id==prepared.protection.session.protection_session_id,
+                    and details.session.protection_session_id==prepared.protection_session_id,
                     'PROTECTION_SCOPE_CHANGED','Guardian returned another round.')
         if details is not None:
             session=details.session

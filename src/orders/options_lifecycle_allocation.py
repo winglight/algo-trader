@@ -115,7 +115,9 @@ class OptionLifecycleAllocationService:
         query=DeliveryLotQuery.model_validate(query.model_dump(mode='json'))
         require(self.ownership is not None and self.ownership.guard is not None,
             'LIFECYCLE_ALLOCATION_UNAVAILABLE','Delivery queries require scoped Orders ownership.')
-        await self.ownership.guard.guard(query.context)
+        # This view reads retained attribution only. Reconnecting the native
+        # adapter must not hide the old account's scoped delivery history.
+        # Allocation, stock exits and their independent proofs remain guarded.
         async with self.ownership.repository.sessions() as session:
             await lock_account(session,query.context)
             lots=[item for item in await delivery_balances(session,query.context)
@@ -128,7 +130,6 @@ class OptionLifecycleAllocationService:
             following=[item for item in lots if query.after_lot_id is None or item.lot_id>query.after_lot_id]
             items=following[:query.limit]
             now=(await row(session,'SELECT UTC_TIMESTAMP(6) AS now',{}))['now'].replace(tzinfo=timezone.utc)
-        await self.ownership.guard.guard(query.context)
         return DeliveryLotPage(query=query,items=items,checkpoint=checkpoint,
             next_lot_id=items[-1].lot_id if items else query.after_lot_id,has_more=len(following)>query.limit,observed_at=utc_string(now))
 
@@ -137,7 +138,9 @@ class OptionLifecycleAllocationService:
         request = LifecycleAllocationQuery.model_validate(request.model_dump(mode="json"))
         require(self.ownership is not None and self.ownership.guard is not None,
                 "LIFECYCLE_ALLOCATION_UNAVAILABLE", "Lifecycle queries require scoped Orders ownership.")
-        await self.ownership.guard.guard(request.context)
+        # Like research_snapshot, this archive never refreshes native evidence
+        # or dispatches an order. lock_account and retained() validate identity
+        # and original evidence hashes within the requested account scope.
         async with self.ownership.repository.sessions() as session:
             await lock_account(session, request.context)
             states = await rows(session, """SELECT * FROM option_lifecycle_allocation
@@ -170,7 +173,6 @@ class OptionLifecycleAllocationService:
                         ancestor=parent
                     affected[receipt.event.revision_ref]=[LifecycleLotIdentity(**{key:getattr(item,key)
                         for key in ('lot_id','basket_id','round_id','leg_id','contract_id')}) for item in ancestor.attributions]
-        await self.ownership.guard.guard(request.context)
         return LifecycleAllocationPage(query=request, receipts=receipts, has_more=len(states) > request.limit,
             next_sequence=receipts[-1].financial_sequence if receipts else request.after_sequence,affected_lots=affected)
 

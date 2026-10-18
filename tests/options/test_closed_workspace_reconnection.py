@@ -22,7 +22,7 @@ async def test_completed_same_plan_reads_retained_facts_after_reconnection(state
         protection=SimpleNamespace(get=AsyncMock(return_value=details)))
     evidence = object()
     with patch('src.options_service.workspace_views.OptionEntryRequest.model_validate', return_value=entry), \
-         patch('src.options_service.workspace_views.OptionEntryPrepared.model_validate', return_value=checked), \
+         patch('src.options_service.workspace_views.round_preparation_session', return_value=prepared.protection.session), \
          patch('src.options_service.workspace_views.round_orders_evidence', AsyncMock(return_value=(current, entry, evidence))):
         result = await load_workspace(service, 'basket', 'owner', 'plan', spec)
     assert result['evidence'] is evidence

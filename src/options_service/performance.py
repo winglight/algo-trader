@@ -13,13 +13,14 @@ from zoneinfo import ZoneInfo
 from pydantic import Field
 from ati_shared_sdk.common.options.account_evidence import Identifier, account_key
 from ati_shared_sdk.common.change_workers import run_change_worker
-from ati_shared_sdk.common.options.models import ExecutionTarget, ProtectionSession, Reservation, OptionExecutionSpec
+from ati_shared_sdk.common.options.models import ExecutionTarget
 from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_string, decimal_value as D, digest, strict_json_loads, utc_datetime, utc_string
 from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
 from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.round_cashflows import project_round_cashflows
 from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery
+from .retained_preparation import retained_reporting_preparation
 from .queries import ListOptions
 from .repository import checked, row, wire
 
@@ -30,36 +31,6 @@ class PerformanceQuery(ListOptions):
     template_id: Identifier | None = None
     template_version: int | None = Field(default=None, ge=1)
 
-
-def retained_reporting_preparation(request, raw):
-    """Read a hashed historical preparation without re-running today's admission.
-
-    This identity is only for financial reporting. Execution continues to use
-    OptionEntryPrepared and the current independent Account/Risk validators.
-    """
-    protection = raw.get('protection', {})
-    authority = protection.get('entry_authorization') or {}
-    evidence = authority.get('risk_evidence') or {}
-    require(isinstance(evidence, dict) and isinstance(evidence.get('account'),dict)
-        and isinstance(evidence.get('metrics'),dict), 'PERFORMANCE_PREPARATION_INVALID', 'Retained admission evidence is missing.')
-    session = ProtectionSession.model_validate(protection.get('session'))
-    reservation = Reservation.model_validate(raw.get('reservation'))
-    plan = OptionExecutionSpec.model_validate(protection.get('spec'))
-    body = request.model_dump(mode='json')
-    require(raw.get('request_hash') == digest(body) and evidence.get('request') == body
-        and evidence.get('evidence_hash') == digest({k:v for k,v in evidence.items() if k!='evidence_hash'})
-        and plan == request.spec and session.plan_hash == content_hash('OptionExecutionSpec',body['spec'])
-        and session.execution_target == request.context and session.round_id == request.round_id
-        and reservation.execution_target == request.context and reservation.owner_domain=='OPTIONS'
-        and reservation.owner_id == request.round_id and reservation.command_id == request.command_id
-        and protection.get('reservation_id') == reservation.reservation_id
-        and reservation.claim_hash == authority.get('claim_hash')
-        and reservation.account_checkpoint == evidence['account'].get('checkpoint')
-        and reservation.held_bp_cash == evidence['metrics'].get('required_buying_power')
-        and reservation.held_risk_cash == evidence['metrics'].get('incremental_max_loss_cash')
-        and reservation.status=='HELD' and session.status=='PREPARED',
-        'PERFORMANCE_PREPARATION_INVALID','Retained preparation scope, hash or financial amounts changed.')
-    return session, reservation
 
 
 def require_projection_lease(saved, token, now):
