@@ -18,7 +18,7 @@
         "same_generation": false
       },
       "root_cause": "Risk check_context rejects profile/generation mismatch. No default limit or implicit admission success substituted. No migration/activation attempted.",
-      "verification": "DOM PASS; actual updated panel pending root."
+      "verification": "ACTUAL blocked panel render PASS: root screenshot/AX contains unknown status, EXECUTION_TARGET_CHANGED, explicit retry/close and no replacement limit. DOM retry/close PASS; no risk admission change."
     },
     {
       "id": "L09",
@@ -31,21 +31,62 @@
       },
       "before": "Archived basket omitted from active directory; normal workspace binds market despite historical context.",
       "after": "Exact round basket link to ?intent=archive; actual main route reads owned retained basket and opens original frozen plan/reference modal without editor, market/frame or event-follow bindings. Existing owner/hash read guards retained.",
-      "verification": "Actual-main DOM and original archive-snapshot DOM PASS; live root pending."
+      "verification": "ACTUAL read-only original confirmed snapshot PASS: root observed v2/hash bc9f96df252eab1bd6df7e47eb12f84723e2fd61c96c86f7e67434176202142d and retained reference; actual-main DOM proves no editor/market/events bindings."
     },
     {
       "id": "L10",
       "control": "Receipt export review vs acceptance semantics",
       "before": "Fixed export acceptance caption incorrectly described latest REVIEWED receipt after explicit re-review.",
       "after": "Export retained receipt caption and literal distinct result statuses; exact last_receipt JSON exported, without re-review/reacceptance/API.",
-      "verification": "ACCEPTED and REVIEWED DOM PASS; actual root pending."
+      "verification": "ACTUAL browser download and JSON read PASS reported by root: current receipt v4/results REVIEWED. DOM compares exact exported JSON for both ACCEPTED v3 fixture and REVIEWED v4 fixture without API. Root actual download SHA prefix 0af821; not substituted for a verified full local artifact hash here."
     },
     {
       "id": "L11",
       "control": "Mobile inbox/library/modal layout",
       "before": "Late desktop inbox 250px+detail and three-column basket grids lacked mobile override.",
       "after": "Mobile inbox/cards single column, two-column metrics, wrapped source/header/footer, single-column dialog catalogue. Tablet basket cards two columns. Native tables keep explicit local horizontal scrolling.",
-      "verification": "CSS parses in production build; actual375/760px viewport root pending. No pixel-equivalence claim."
+      "verification": "ACTUAL375/760 CSS viewport/document width PASS reported by root after targeted inbox containment fix;375 basket grid single-column also passed. Screenshots retained and hashed below;760 capture is downscaled416x900 JPEG, not an original760px pixel-equivalence baseline.",
+      "actual_regression": {
+        "before": {
+          "viewport_css_px": 375,
+          "document_width_css_px": 389,
+          "status": "FAIL_14PX_PAGE_OVERFLOW"
+        },
+        "fix": "Allow wrapping and shrinkable long-selection header within review article; explicitly constrain article/body and table scroll viewport instead of hiding whole-page overflow.",
+        "after375": {
+          "viewport_css_px": 375,
+          "document_width_css_px": 375,
+          "non_table_overflow": false,
+          "detail": {
+            "left": 56,
+            "right": 367,
+            "width": 311,
+            "client_width": 309,
+            "scroll_width": 309
+          },
+          "body": {
+            "left": 57,
+            "right": 366,
+            "width": 309
+          },
+          "review_item": {
+            "left": 75,
+            "right": 348,
+            "width": 273
+          },
+          "table_wrap": {
+            "client_width": 273,
+            "scroll_width": 386,
+            "overflow_x": "auto"
+          }
+        },
+        "after760": {
+          "viewport_css_px": 760,
+          "document_width_css_px": 760
+        },
+        "measured_by": "root actual browser DOM",
+        "pixel_identity_claim": false
+      }
     },
     {
       "id": "L12",
@@ -69,7 +110,7 @@
       "settings-route-intent.cjs PASS",
       "proposal-dialog.cjs PASS (explicit calculation, local sort, close without adoption; isolated fixture only)"
     ],
-    "build": "tsc --noEmit + Vite46 modules PASS",
+    "build": "tsc --noEmit + Vite46 modules PASS after final scoped inbox containment patch",
     "runtime": "All tests/build in Docker; no service restart by this agent."
   },
   "boundaries": {
@@ -84,7 +125,7 @@
     "shared_summary_edited": false
   },
   "actual_root_followup": {
-    "status": "PENDING",
+    "status": "ACTUAL_READONLY_SNAPSHOT_RECEIPT_AND_RESPONSIVE_WIDTH_PASS_WITH_EXPLICIT_LIMITS",
     "paths": [
       "/options/accounts → 查看账户限额 → 重新读取 → 收起",
       "/options/rounds/round_5e5f1ea0-6b5c-4956-a0b9-a4e712b33028 → 原组合归档（只读） → 查看原分析与确认快照",
@@ -96,18 +137,18 @@
     {
       "route": "/options/accounts",
       "case": "Real Risk initial-generation mismatch after inline-panel patch",
-      "status": "ROOT_ACTUAL_PENDING",
+      "status": "ACTUAL_BLOCKER_RENDER_PASS_RETRY_DOM_PASS",
       "guard": "No activation, policy migration or limit write"
     },
     {
       "route": "/options/baskets/{owned}?intent=archive",
       "case": "Open/close original historical confirmed snapshot and retained reference; no native consumer",
-      "status": "ROOT_ACTUAL_PENDING"
+      "status": "ACTUAL_READONLY_SNAPSHOT_PASS"
     },
     {
       "route": "/options/inbox",
       "case": "Export exact current REVIEWED v4 receipt; separately preserve any previously exported ACCEPTED v3 as older evidence",
-      "status": "ROOT_ACTUAL_PENDING",
+      "status": "ACTUAL_CURRENT_REVIEWED_V4_DOWNLOAD_PASS_OLDER_ACCEPTED_HISTORY_NOT_RECREATED",
       "guard": "No reacceptance or guessed accepted state"
     },
     {
@@ -117,8 +158,8 @@
         "import dialog"
       ],
       "case": "375px and760px screenshots after responsive patch",
-      "status": "ROOT_ACTUAL_PENDING",
-      "limit": "Native tables intentionally scroll locally; no actual pixel-size assertion from DOM"
+      "status": "ACTUAL_INBOX_375_760_AND_BASKETS_375_WIDTH_PASS",
+      "limit": "Import dialog mobile viewport not independently re-exercised.760 screenshot downscaled; no all-pixel identity claim."
     },
     {
       "routes": [
@@ -154,6 +195,36 @@
       "case": "Empty final-fee filter and delayed missing/stale closed projection in actual UI",
       "status": "DOM_AND_BACKEND_ONLY",
       "known": "Existing one real provisional-fee closed round verifies unknown win rate/PF, not every mixed missing-result state"
+    }
+  ],
+  "actual_evidence": [
+    {
+      "path": "data/options/acceptance/ui-followup-20261018/local-account-limits-blocked.png",
+      "sha256": "2a48ac23d1a081201e2e6e29264d10bf10bfcfe3c6ff7366ac1205c7a3f909e8"
+    },
+    {
+      "path": "data/options/acceptance/ui-followup-20261018/local-account-limits-blocked.ax.txt",
+      "sha256": "213f3d0d10be2076134e460b70796a247ad5673b5e7a2faa0e7eab852010ac7c"
+    },
+    {
+      "path": "data/options/acceptance/ui-followup-20261018/local-original-confirmed-snapshot.png",
+      "sha256": "74485e9a55b575f02e67f413667f93ab73bdf114e537a06e75bfe46d689e8653"
+    },
+    {
+      "path": "data/options/acceptance/ui-followup-20261018/local-original-confirmed-snapshot.ax.txt",
+      "sha256": "0129780373a388baf47bb4919e5d069620cf4e83f10486601bd2247d4c9af363"
+    },
+    {
+      "path": "data/options/acceptance/ui-followup-20261018/local-baskets-mobile375.png",
+      "sha256": "58a137742f4a78b38741b5ffdbf941892fbacecceb4e081ec0463631dccf6ea8"
+    },
+    {
+      "path": "data/options/acceptance/ui-followup-20261018/local-inbox-mobile375.png",
+      "sha256": "03ed7c20b1a016639a5719d3879d0911942eb3282b52519f2b0d08a34e7560a5"
+    },
+    {
+      "path": "data/options/acceptance/ui-followup-20261018/local-inbox-tablet760.png",
+      "sha256": "4b1e9a02138d3af661be22b15f2618d40ae10c04362873ddf040641e9a0ab29f"
     }
   ]
 }
