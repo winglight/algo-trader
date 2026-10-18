@@ -164,8 +164,11 @@ class CatalogCoordinator:
                     break
                 except asyncio.CancelledError:
                     raise
-                except Exception as exc:  # retry policy records the final stable code
+                except Exception as exc:
                     last_error = exc
+                    from ati_shared_sdk.common.event_consumers import transport_failure
+                    if not transport_failure(exc):
+                        break
                     if attempt < self.settings.catalog_retry_attempts:
                         await asyncio.sleep(
                             self.settings.catalog_retry_delay_seconds * attempt
@@ -185,7 +188,7 @@ class CatalogCoordinator:
                     error_detail={
                         "type": type(error).__name__,
                         "message": str(error)[:1000],
-                        "attempts": self.settings.catalog_retry_attempts,
+                        "attempts": attempt,
                         "lastKnownGoodPreserved": True,
                     },
                 )

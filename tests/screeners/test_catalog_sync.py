@@ -185,6 +185,8 @@ async def test_abnormal_item_count_drop_does_not_activate() -> None:
         await coordinator.sync()
 
     assert repository.calls == []
+    assert coordinator.broker_runner.calls == 1
+    assert next(iter(repository.sync_runs.values()))["error_detail"]["attempts"] == 1
     assert next(iter(repository.sync_runs.values()))["status"] == "FAILED"
     assert next(iter(repository.sync_runs.values()))["error_detail"][
         "lastKnownGoodPreserved"
